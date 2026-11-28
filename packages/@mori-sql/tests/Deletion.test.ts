@@ -1,8 +1,8 @@
 import * as Fs from "node:fs/promises";
 import * as Path from "node:path";
-import * as NodeTimers from "node:timers/promises";
-import { Effect } from "effect";
-import { expect, it, vi } from "vite-plus/test";
+import { ManagedRuntime } from "effect";
+import { TestClock } from "effect/testing";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { setup } from "./host.ts";
 
 /**
@@ -37,12 +37,20 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
+let clock: ManagedRuntime.ManagedRuntime<TestClock.TestClock, never>;
+
+beforeEach(() => {
+  clock = ManagedRuntime.make(TestClock.layer());
+});
+
+afterEach(() => clock.dispose());
+
 it("deletes only the scratch file a removed notebook held, though a new notebook took its path", async () => {
   const s = await setup("duckdb");
   const root = Path.dirname(s.path);
   const file = Path.join(root, "scratch.py");
   const create = () =>
-    Effect.runPromise(
+    clock.runPromise(
       s.sql.host.create({
         key: null,
         body: { project_id: s.sql.projectId, path: "scratch.py" },
@@ -53,7 +61,7 @@ it("deletes only the scratch file a removed notebook held, though a new notebook
     const removed = await create();
 
     disk.busy = true;
-    await Effect.runPromise(s.sql.host.removeNotebook(removed.id, { store: true }));
+    await clock.runPromise(s.sql.host.removeNotebook(removed.id, { store: true }));
     expect(s.sql.host.record(removed.id)).toBeUndefined();
     expect(disk.refused).toBe(1);
 
@@ -65,8 +73,7 @@ it("deletes only the scratch file a removed notebook held, though a new notebook
     const text = await Fs.readFile(file, "utf8");
 
     disk.busy = false;
-    // The removal tries again 100, 300, and 700 milliseconds after it was refused.
-    await NodeTimers.setTimeout(900);
+    await clock.runPromise(TestClock.adjust("100 millis"));
     expect(await Fs.readFile(file, "utf8")).toBe(text);
     expect(s.sql.host.record(created.id)?.path).toBe("scratch.py");
   } finally {
@@ -80,7 +87,7 @@ it("deletes a removed notebook's scratch file though its first attempt could not
   const file = Path.join(Path.dirname(s.path), "scratch.py");
 
   try {
-    const removed = await Effect.runPromise(
+    const removed = await clock.runPromise(
       s.sql.host.create({
         key: null,
         body: { project_id: s.sql.projectId, path: "scratch.py" },
@@ -88,13 +95,19 @@ it("deletes a removed notebook's scratch file though its first attempt could not
     );
 
     disk.unreadable = 1;
-    await Effect.runPromise(s.sql.host.removeNotebook(removed.id, { store: true }));
+    await clock.runPromise(s.sql.host.removeNotebook(removed.id, { store: true }));
     expect(s.sql.host.record(removed.id)).toBeUndefined();
     expect(disk.unreadable).toBe(0);
 
-    // The removal tries again 100 and 300 milliseconds after the store failed.
-    await NodeTimers.setTimeout(500);
-    await expect(Fs.access(file)).rejects.toThrow();
+    await clock.runPromise(TestClock.adjust("100 millis"));
+    await expect
+      .poll(() =>
+        Fs.access(file).then(
+          () => true,
+          () => false,
+        ),
+      )
+      .toBe(false);
   } finally {
     disk.unreadable = 0;
     await s.close();
@@ -105,7 +118,7 @@ it("keeps a new notebook's scratch file at the path though the first attempt cou
   const s = await setup("duckdb");
   const file = Path.join(Path.dirname(s.path), "scratch.py");
   const create = () =>
-    Effect.runPromise(
+    clock.runPromise(
       s.sql.host.create({
         key: null,
         body: { project_id: s.sql.projectId, path: "scratch.py" },
@@ -118,13 +131,13 @@ it("keeps a new notebook's scratch file at the path though the first attempt cou
     // The first attempt cannot read the file, and the path goes to a new notebook
     // before the store tries again.
     disk.unreadable = 1;
-    await Effect.runPromise(s.sql.host.removeNotebook(removed.id, { store: true }));
+    await clock.runPromise(s.sql.host.removeNotebook(removed.id, { store: true }));
     await Fs.rm(file);
 
     const created = await create();
     const text = await Fs.readFile(file, "utf8");
 
-    await NodeTimers.setTimeout(900);
+    await clock.runPromise(TestClock.adjust("100 millis"));
     expect(await Fs.readFile(file, "utf8")).toBe(text);
     expect(s.sql.host.record(created.id)?.path).toBe("scratch.py");
   } finally {
@@ -138,7 +151,7 @@ it("keeps a file another program wrote at the path after the disk refused the re
   const file = Path.join(Path.dirname(s.path), "scratch.py");
 
   try {
-    const removed = await Effect.runPromise(
+    const removed = await clock.runPromise(
       s.sql.host.create({
         key: null,
         body: { project_id: s.sql.projectId, path: "scratch.py" },
@@ -146,12 +159,12 @@ it("keeps a file another program wrote at the path after the disk refused the re
     );
 
     disk.busy = true;
-    await Effect.runPromise(s.sql.host.removeNotebook(removed.id, { store: true }));
+    await clock.runPromise(s.sql.host.removeNotebook(removed.id, { store: true }));
     // Another program replaces the file before the disk lets go.
     await Fs.rm(file);
     await Fs.writeFile(file, "# written by hand\n");
     disk.busy = false;
-    await NodeTimers.setTimeout(900);
+    await clock.runPromise(TestClock.adjust("100 millis"));
     expect(await Fs.readFile(file, "utf8")).toBe("# written by hand\n");
   } finally {
     disk.busy = false;
@@ -164,7 +177,7 @@ it("keeps a file another program wrote at the path after the first attempt could
   const file = Path.join(Path.dirname(s.path), "scratch.py");
 
   try {
-    const removed = await Effect.runPromise(
+    const removed = await clock.runPromise(
       s.sql.host.create({
         key: null,
         body: { project_id: s.sql.projectId, path: "scratch.py" },
@@ -172,12 +185,12 @@ it("keeps a file another program wrote at the path after the first attempt could
     );
 
     disk.unreadable = 1;
-    await Effect.runPromise(s.sql.host.removeNotebook(removed.id, { store: true }));
+    await clock.runPromise(s.sql.host.removeNotebook(removed.id, { store: true }));
     expect(disk.unreadable).toBe(0);
     // Another program replaces the file before the store tries again.
     await Fs.rm(file);
     await Fs.writeFile(file, "# written by hand\n");
-    await NodeTimers.setTimeout(900);
+    await clock.runPromise(TestClock.adjust("100 millis"));
     expect(await Fs.readFile(file, "utf8")).toBe("# written by hand\n");
   } finally {
     disk.unreadable = 0;

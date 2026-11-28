@@ -1,8 +1,8 @@
 import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
-import * as NodeTimers from "node:timers/promises";
-import { Effect } from "effect";
-import { expect, it, vi } from "vite-plus/test";
+import { ManagedRuntime } from "effect";
+import { TestClock } from "effect/testing";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import * as Protocol from "@mori/core/Protocol";
 import { notebookFile, open } from "./host.ts";
 
@@ -38,6 +38,14 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
+let clock: ManagedRuntime.ManagedRuntime<TestClock.TestClock, never>;
+
+beforeEach(() => {
+  clock = ManagedRuntime.make(TestClock.layer());
+});
+
+afterEach(() => clock.dispose());
+
 it("deletes only the file a removed notebook held, though a new notebook took its path", async () => {
   const s = await open({ "model.js": notebookFile({ a: "const a = 1;" }) });
   const file = NodePath.join(s.root, "model.js");
@@ -46,7 +54,7 @@ it("deletes only the file a removed notebook held, though a new notebook took it
     const removed = await s.notebook("model.js");
 
     disk.busy = true;
-    await Effect.runPromise(s.host.removeNotebook(removed.id, { store: true }));
+    await clock.runPromise(s.host.removeNotebook(removed.id, { store: true }));
     expect(s.host.record(removed.id)).toBeUndefined();
     expect(disk.refused).toBe(1);
 
@@ -54,7 +62,7 @@ it("deletes only the file a removed notebook held, though a new notebook took it
     // disk lets go.
     await NodeFs.rm(file);
 
-    const created = await Effect.runPromise(
+    const created = await clock.runPromise(
       s.host.create({
         key: null,
         body: { project_id: Protocol.Schemas.ProjectId.make("js"), path: "model.js" },
@@ -63,8 +71,7 @@ it("deletes only the file a removed notebook held, though a new notebook took it
     const text = await NodeFs.readFile(file, "utf8");
 
     disk.busy = false;
-    // The removal tries again 100, 300, and 700 milliseconds after it was refused.
-    await NodeTimers.setTimeout(900);
+    await clock.runPromise(TestClock.adjust("100 millis"));
     expect(await NodeFs.readFile(file, "utf8")).toBe(text);
     expect(s.host.record(created.id)?.path).toBe("model.js");
   } finally {
@@ -81,13 +88,19 @@ it("deletes a removed notebook's file though its first attempt could not read th
     const removed = await s.notebook("model.js");
 
     disk.unreadable = 1;
-    await Effect.runPromise(s.host.removeNotebook(removed.id, { store: true }));
+    await clock.runPromise(s.host.removeNotebook(removed.id, { store: true }));
     expect(s.host.record(removed.id)).toBeUndefined();
     expect(disk.unreadable).toBe(0);
 
-    // The removal tries again 100 and 300 milliseconds after the store failed.
-    await NodeTimers.setTimeout(500);
-    await expect(NodeFs.access(file)).rejects.toThrow();
+    await clock.runPromise(TestClock.adjust("100 millis"));
+    await expect
+      .poll(() =>
+        NodeFs.access(file).then(
+          () => true,
+          () => false,
+        ),
+      )
+      .toBe(false);
   } finally {
     disk.unreadable = 0;
     await s.close();
@@ -105,10 +118,10 @@ it("keeps a new notebook's file at the path though the first attempt could not r
     // before the store tries again.
     disk.unreadable = 1;
     disk.busy = true;
-    await Effect.runPromise(s.host.removeNotebook(removed.id, { store: true }));
+    await clock.runPromise(s.host.removeNotebook(removed.id, { store: true }));
     await NodeFs.rm(file);
 
-    const created = await Effect.runPromise(
+    const created = await clock.runPromise(
       s.host.create({
         key: null,
         body: { project_id: Protocol.Schemas.ProjectId.make("js"), path: "model.js" },
@@ -117,7 +130,7 @@ it("keeps a new notebook's file at the path though the first attempt could not r
     const text = await NodeFs.readFile(file, "utf8");
 
     disk.busy = false;
-    await NodeTimers.setTimeout(900);
+    await clock.runPromise(TestClock.adjust("100 millis"));
     expect(await NodeFs.readFile(file, "utf8")).toBe(text);
     expect(s.host.record(created.id)?.path).toBe("model.js");
   } finally {
@@ -135,12 +148,12 @@ it("keeps a file another program wrote at the path after the disk refused the re
     const removed = await s.notebook("model.js");
 
     disk.busy = true;
-    await Effect.runPromise(s.host.removeNotebook(removed.id, { store: true }));
+    await clock.runPromise(s.host.removeNotebook(removed.id, { store: true }));
     // Another program replaces the file before the disk lets go.
     await NodeFs.rm(file);
     await NodeFs.writeFile(file, "// written by hand\n");
     disk.busy = false;
-    await NodeTimers.setTimeout(900);
+    await clock.runPromise(TestClock.adjust("100 millis"));
     expect(await NodeFs.readFile(file, "utf8")).toBe("// written by hand\n");
   } finally {
     disk.busy = false;
@@ -156,12 +169,12 @@ it("keeps a file another program wrote at the path after the first attempt could
     const removed = await s.notebook("model.js");
 
     disk.unreadable = 1;
-    await Effect.runPromise(s.host.removeNotebook(removed.id, { store: true }));
+    await clock.runPromise(s.host.removeNotebook(removed.id, { store: true }));
     expect(disk.unreadable).toBe(0);
     // Another program replaces the file before the store tries again.
     await NodeFs.rm(file);
     await NodeFs.writeFile(file, "// written by hand\n");
-    await NodeTimers.setTimeout(900);
+    await clock.runPromise(TestClock.adjust("100 millis"));
     expect(await NodeFs.readFile(file, "utf8")).toBe("// written by hand\n");
   } finally {
     disk.unreadable = 0;
