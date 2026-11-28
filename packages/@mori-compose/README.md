@@ -1,6 +1,6 @@
 # @mori/compose
 
-Serve composite notebooks, whose cells run in different engines and form one reactive graph, to any marimo host client. [Host protocol](../../vendor/host-protocol/README.md) · [Serving a notebook](../@mori-core/README.md)
+Serve composite notebooks, whose cells run in different engines and form one reactive graph, to any marimo host client. [Host protocol](../../vendor/host-protocol/README.md) · [Serving a notebook](../@mori-core/README.md) · [Design](../../docs/compose/DESIGN.md)
 
 ```ts
 import * as Http from "@mori/core/Http";
