@@ -79,29 +79,36 @@ jobs:
           key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
           restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Cache prepared marimo dependencies
-        id: marimo
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: |
-            vendor/client
-            vendor/host-protocol
-          key: marimo-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package.json', 'bun.lock', 'apps/*/package.json', 'packages/*/package.json', 'scripts/setup.ts', 'scripts/marimo.ts') }}
+      - name: Prepare the pinned marimo checkout for integration and conformance
+        run: |
+          bun setup --checks
+          echo "MARIMO_CHECKOUT=$(bun -p 'require("node:path").resolve(".cache/marimo", require("./package.json").marimo.revision)')" >> "$GITHUB_ENV"
 
-      - name: Prepare marimo dependencies
-        if: steps.marimo.outputs.cache-hit != 'true'
-        run: bun setup --checks
+      - name: Install uv
+        run: |
+          python3 -m venv "$RUNNER_TEMP/uv"
+          "$RUNNER_TEMP/uv/bin/pip" install uv==0.13.10
+          echo "$RUNNER_TEMP/uv/bin" >> "$GITHUB_PATH"
 
-      - name: Install dependencies from cached vendor packages
-        if: steps.marimo.outputs.cache-hit == 'true'
-        run: bun install --frozen-lockfile
+      - name: Prepare the Python engine
+        run: uv sync --locked --no-dev --extra sql --python 3.13 --project "$MARIMO_CHECKOUT"
 
       - name: Install Chromium for browser tests
         working-directory: apps/@mori-cli
         run: bunx playwright install --with-deps chromium
 
       - name: Test with coverage
-        run: bun run test:coverage
+        run: |
+          bun run test:coverage --reporter=default --reporter=junit --outputFile.junit="$RUNNER_TEMP/tests.xml"
+          python3 - <<'PYTHON'
+          import os, pathlib, xml.etree.ElementTree as ET
+          report = ET.parse(pathlib.Path(os.environ["RUNNER_TEMP"], "tests.xml"))
+          cases = [case for suite in report.iter("testsuite") if "Python.test.ts" in suite.attrib["name"] for case in suite.iter("testcase")]
+          assert cases and all(case.find("skipped") is None for case in cases), "Python integration suite did not run"
+          PYTHON
+
+      - name: Run DuckDB host conformance
+        run: python3 scripts/conformance.py sql
 
       - name: Coverage summary
         if: ${{ !cancelled() && hashFiles('coverage/coverage-summary.json') != '' }}
