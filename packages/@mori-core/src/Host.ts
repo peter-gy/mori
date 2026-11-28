@@ -36,8 +36,9 @@ import * as Document from "./Document.ts";
 import * as Idempotency from "./Idempotency.ts";
 import * as Ids from "./Ids.ts";
 import * as Notebook from "./Notebook.ts";
-import { Problems, Schemas } from "./Protocol.ts";
-import type * as Protocol from "./Protocol.ts";
+import type { Schemas } from "./Protocol.ts";
+import { Problems } from "./Protocol.ts";
+import * as Protocol from "./Protocol.ts";
 import * as StreamLog from "./StreamLog.ts";
 
 /** Every operation this version of the protocol defines, in the order hosts list them. */
@@ -312,7 +313,7 @@ interface Entry {
   readonly fingerprint: Document.Fingerprint | undefined;
 }
 
-const kindNames = new Set<string>(Schemas.ObjectKind.literals);
+const kindNames = new Set<string>(Protocol.events.ObjectKind.literals);
 
 const notFound = (id: string) =>
   new Problems.NotFoundProblem({ detail: `No notebook ${id}` });

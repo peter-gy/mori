@@ -42,6 +42,7 @@
  *
  * @module
  */
+import type { Capture } from "./Value.ts";
 import { Data, Schema } from "effect";
 import type { Effect, Scope } from "effect";
 import type * as Document from "./Document.ts";
@@ -259,6 +260,13 @@ export interface Saved {
  * the notebook waits for it before the next command.
  */
 export interface Backend {
+  /** Samples a binding while it holds the requested revision. */
+  readonly readValue?:
+    | ((
+        name: string,
+        revision: Protocol.Revision,
+      ) => Effect.Effect<Capture | null, BackendError>)
+    | undefined;
   /**
    * Launches a runtime and reports `Starting`, then `Running` or `Exited`.
    *

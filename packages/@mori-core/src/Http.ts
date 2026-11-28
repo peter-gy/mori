@@ -33,8 +33,8 @@
  */
 import * as NodeCrypto from "node:crypto";
 import type * as NodeHttp from "node:http";
-import type { Duration, Stream } from "effect";
-import { Context, Effect, Layer, Option, Redacted, Schema } from "effect";
+import type { Duration } from "effect";
+import { Context, Effect, Layer, Option, Redacted, Schema, Stream } from "effect";
 import {
   HttpRouter,
   HttpServer,
@@ -43,6 +43,8 @@ import {
 } from "effect/http";
 import type { HttpApiEndpoint } from "effect/http-api";
 import { HttpApiBuilder, OpenApi } from "effect/http-api";
+import * as Value from "./Value.ts";
+import * as Values from "@mori/protocol/Values";
 import * as Host from "./Host.ts";
 import * as Protocol from "./Protocol.ts";
 import { Problems } from "./Protocol.ts";
@@ -354,7 +356,10 @@ const security = (options: Options) =>
             );
           }
 
-          if (matched.method !== "GET") {
+          if (
+            matched.operation !== "events" &&
+            matched.operation !== "notebook.events"
+          ) {
             const rejected = yield* host
               .check(matched.operation, matched.params.notebook_id ?? null)
               .pipe(Effect.flip, Effect.option);
@@ -426,6 +431,32 @@ const notebookGroup = (options: Options) =>
       const host = yield* Host.Service;
 
       return handlers.handleAll({
+        readValue: ({ params, query, headers }) =>
+          Effect.gen(function* () {
+            const notebook = yield* host.notebook(params.notebookId);
+            const capture = yield* notebook.readValue(query.name, {
+              execution_id: query.executionId,
+              update: query.update,
+            });
+            if (!Value.accepts(headers.accept, capture.encoding)) {
+              return yield* new Values.NotAcceptableProblem({
+                encodings: [capture.encoding],
+              });
+            }
+            const digest = NodeCrypto.createHash("sha256");
+            for (const chunk of capture.chunks) {
+              digest.update(chunk);
+            }
+            return HttpServerResponse.stream(Stream.fromIterable(capture.chunks), {
+              contentType: Value.mediaTypes[capture.encoding],
+              headers: {
+                "cache-control": "no-store",
+                "mori-capture": capture.mode,
+                "mori-digest": digest.digest("hex"),
+                "mori-captured-at": capture.capturedAt,
+              },
+            });
+          }),
         delete: ({ params, headers }) =>
           host
             .delete({

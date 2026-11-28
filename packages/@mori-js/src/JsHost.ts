@@ -53,7 +53,10 @@ export interface Options {
 }
 
 /** The operations a JavaScript host offers. */
-const operations = Host.operations.filter((operation) => operation !== "notebook.open");
+const operations = [
+  ...Host.operations.filter((operation) => operation !== "notebook.open"),
+  "mori.value.read",
+];
 
 const internal = (cause: unknown) =>
   new Protocol.Problems.InternalProblem({ detail: String(cause) });

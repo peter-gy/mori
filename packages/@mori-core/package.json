@@ -18,10 +18,15 @@
     "./StreamLog": "./src/StreamLog.ts",
     "./Transfer": "./src/Transfer.ts",
     "./testing/MockBackend": "./tests/MockBackend.ts",
-    "./testing/EngineContract": "./tests/EngineContract.ts"
+    "./testing/EngineContract": "./tests/EngineContract.ts",
+    "./Value": "./src/Value.ts",
+    "./Table": "./src/Table.ts",
+    "./testing/ValueContract": "./tests/ValueContract.ts"
   },
   "dependencies": {
     "@marimo-team/host-protocol": "file:../../vendor/host-protocol",
+    "@mori/protocol": "workspace:*",
+    "apache-arrow": "^21.2.0",
     "effect": "4.1.7"
   },
   "devDependencies": {

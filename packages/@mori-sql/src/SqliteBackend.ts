@@ -258,6 +258,18 @@ export const open = Effect.fnUntraced(function* (
 
   const driver: Driver = {
     catalog: { engine: "sqlite", path, version, relations },
+    async readTable(name) {
+      const { arrow } = await worker.call(connection, { op: "read", name });
+      if (!arrow) {
+        throw new Error("Missing SQLite Arrow stream");
+      }
+      return {
+        encoding: "arrow",
+        mode: "sample",
+        capturedAt: arrow.capturedAt,
+        chunks: arrow.chunks.map((chunk) => Buffer.from(chunk, "base64")),
+      };
+    },
     async execute(sql, signal) {
       const snapshot = analyzeCell(sql, "sqlite").statementKind !== "select";
 

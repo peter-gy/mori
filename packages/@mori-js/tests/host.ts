@@ -121,6 +121,7 @@ export function result(state: State, cellId: string) {
 }
 
 export interface Opened {
+  readonly url: string;
   readonly root: string;
   readonly client: Client;
   readonly host: Host.Interface;
@@ -239,7 +240,16 @@ export async function open(
       return attach(client, host, record.id);
     };
 
-    return { root, client, host, project, notebooks: records, notebook, close };
+    return {
+      root,
+      url: `http://127.0.0.1:${port}${Protocol.basePath}`,
+      client,
+      host,
+      project,
+      notebooks: records,
+      notebook,
+      close,
+    };
   } catch (error) {
     await close();
     throw error;

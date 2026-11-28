@@ -10,6 +10,7 @@
  *
  * @module
  */
+import type { Capture } from "../Value.ts";
 import { Cause, Data, Deferred, Effect, Exit, Option, Predicate } from "effect";
 import type * as Scope from "effect/Scope";
 import * as Backend from "../Backend.ts";
@@ -24,6 +25,12 @@ export class Fault extends Data.TaggedError("Fault")<{
 
 /** A backend's commands, each answering what went wrong as a {@link Fault}. */
 export interface Engine {
+  readonly readValue?:
+    | ((
+        name: string,
+        revision: Protocol.Revision,
+      ) => Effect.Effect<Capture | null, Fault>)
+    | undefined;
   readonly start: (
     runtimeId: Protocol.RuntimeId,
     decisions?: Readonly<Record<string, string>>,
@@ -133,11 +140,15 @@ export const make = (
         );
       });
 
+    const readValue = backend.readValue;
     const execute = backend.execute;
     const analyze = backend.analyze;
     const save = backend.save;
 
     return {
+      readValue:
+        readValue &&
+        ((name, revision) => call("readValue", () => readValue(name, revision))),
       start: (runtimeId, decisions) =>
         call("start", () => backend.start(runtimeId, decisions)),
       stop: (runtimeId) => call("stop", () => backend.stop(runtimeId)),

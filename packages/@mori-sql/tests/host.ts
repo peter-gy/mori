@@ -163,6 +163,7 @@ export async function setup(engine: "duckdb" | "sqlite", options: Options = {}) 
 
     return {
       sql,
+      url: "http://127.0.0.1:" + address.port + Protocol.basePath,
       path,
       client,
       notebook,

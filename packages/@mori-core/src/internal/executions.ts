@@ -153,15 +153,18 @@ export class Executions {
       : null;
   }
 
+  /** The current binding reported by the live runtime. */
+  variable(name: string) {
+    const bound = this.#names.get(name);
+    return bound && this.#results.get(bound.executionId)?.variables.get(bound.itemId);
+  }
+
   /** The revision each name holds now, or null for an unbound name. */
   revisions(names: Iterable<string>): Record<string, Protocol.Revision | null> {
     const revisions: Array<readonly [string, Protocol.Revision | null]> = [];
 
     for (const name of names) {
-      const bound = this.#names.get(name);
-
-      const item =
-        bound && this.#results.get(bound.executionId)?.variables.get(bound.itemId);
+      const item = this.variable(name);
 
       revisions.push([name, item ? { ...item.revision } : null]);
     }

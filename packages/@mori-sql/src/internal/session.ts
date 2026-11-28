@@ -1,6 +1,7 @@
 /** Evaluates a cell and its SQL bindings inside a native database session. @module */
 import * as Backend from "@mori/core/Backend";
 import type * as Protocol from "@mori/core/Protocol";
+import type { Capture } from "@mori/core/Value";
 import type * as Transfer from "@mori/core/Transfer";
 import { Data, Effect } from "effect";
 import * as Analysis from "../SqlAnalysis.ts";
@@ -21,6 +22,7 @@ export const attempt = <A>(work: () => Promise<A>) =>
  */
 export interface Driver {
   catalog: Render.Catalog;
+  readTable?: (name: string) => Promise<Capture>;
   execute: (sql: string, signal: AbortSignal) => Promise<Render.Result>;
   /** Creates or replaces a session view over the supplied query. */
   bind: (name: string, sql: string, signal: AbortSignal) => Promise<void>;

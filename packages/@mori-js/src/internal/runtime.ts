@@ -814,6 +814,15 @@ export const make = (options: Options): Backend.Make =>
             },
           );
         }),
+      readValue: (name, revision) =>
+        Effect.tryPromise({
+          try: async () =>
+            engine?.read(name, revision.execution_id, revision.update) ?? null,
+          catch: (cause) =>
+            new Backend.BackendError({
+              message: cause instanceof Error ? cause.message : String(cause),
+            }),
+        }),
       stop: (runtimeId) =>
         Effect.suspend(() => {
           // The launch in progress sees the new generation and ends its worker.

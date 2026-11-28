@@ -43,6 +43,7 @@ export const operations = [
   "runtime.run",
   "runtime.interrupt",
   "runtime.cancel",
+  "mori.value.read",
 ] as const;
 
 const supported = /\.(sqlite3?|db|duckdb)$/i;

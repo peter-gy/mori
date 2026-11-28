@@ -32,6 +32,8 @@ import * as NodeStream from "node:stream";
 import * as NodeUtil from "node:util";
 import * as NodeVm from "node:vm";
 import * as NodeWorker from "node:worker_threads";
+import * as Value from "@mori/core/Value";
+import * as Table from "@mori/core/Table";
 import * as Transfer from "@mori/core/Transfer";
 import { Predicate, Result, Schema } from "effect";
 import { marked } from "marked";
@@ -46,6 +48,7 @@ const { flag } = Schema.decodeUnknownSync(
 )(NodeWorker.workerData);
 /** The interrupt counter, then the last cancelled run. */
 const signals = new Int32Array(flag);
+const revisions = new Map<string, { executionId: string; update: number }>();
 const namespace = new Map<string, unknown>();
 
 const post = (reply: Messages.Reply) => port?.postMessage(reply);
@@ -293,6 +296,7 @@ async function evaluate(
       const bound: unknown = values[index];
 
       namespace.set(name, bound);
+      revisions.set(name, { executionId: request.executionId, update: 0 });
 
       return { name, type: Render.typeName(bound), preview: Render.preview(bound) };
     });
@@ -331,6 +335,12 @@ async function run(request: typeof Messages.Run.Type) {
         : [{ name, type: Render.typeName(value), preview: Render.preview(value) }];
     });
 
+    for (const { name } of updated) {
+      const revision = revisions.get(name);
+      if (revision) {
+        revision.update += 1;
+      }
+    }
     return { result, updated };
   } finally {
     current = null;
@@ -397,6 +407,7 @@ function load(request: typeof Messages.Load.Type): Messages.Result {
   const value = decoded.success;
 
   namespace.set(request.name, value);
+  revisions.set(request.name, { executionId: request.executionId, update: 0 });
 
   return {
     status: "succeeded",
@@ -444,9 +455,35 @@ port?.on("message", (message: unknown) => {
         current.abandon();
       }
       break;
+    case "read": {
+      const revision = revisions.get(request.name);
+      let result: (typeof Messages.Sample.Type)["result"] = null;
+      if (
+        revision?.executionId === request.executionId &&
+        revision.update === request.update
+      ) {
+        try {
+          const value: unknown = namespace.get(request.name);
+          const capture =
+            Array.isArray(value) && value.length > 0 && Predicate.isObject(value[0])
+              ? Table.records(value)
+              : Value.json(value);
+          result = {
+            encoding: capture.encoding,
+            chunks: capture.chunks,
+            capturedAt: capture.capturedAt,
+          };
+        } catch (error) {
+          result = { error: error instanceof Error ? error.message : String(error) };
+        }
+      }
+      post({ kind: "sample", id: request.id, result });
+      break;
+    }
     case "forget":
       for (const name of request.names) {
         namespace.delete(name);
+        revisions.delete(name);
       }
       break;
     case "run":

@@ -1,4 +1,5 @@
 /** SQLite's synchronous stepping runs in a disposable Node process. @module */
+import * as Table from "@mori/core/Table";
 import { DatabaseSync, constants } from "node:sqlite";
 import { isUint8Array } from "node:util/types";
 import * as Crypto from "node:crypto";
@@ -14,6 +15,7 @@ export type Request =
       views: Array<string>;
       image?: string;
     }
+  | { op: "read"; name: string }
   | { op: "execute"; sql: string; snapshot: boolean }
   | { op: "bind"; name: string; sql: string }
   | { op: "discard"; name: string }
@@ -21,6 +23,7 @@ export type Request =
 
 export interface Reply {
   error?: string;
+  arrow?: { chunks: ReadonlyArray<string>; capturedAt: string };
   result?: Result;
   hashes?: Record<string, string>;
   views?: Array<string>;
@@ -69,6 +72,27 @@ function handle(request: Request): Reply {
       }
 
       return {};
+    case "read": {
+      const statement = db.prepare("SELECT * FROM " + quote(request.name));
+      statement.setReadBigInts(true);
+      statement.setReturnArrays(true);
+      const table = new Table.Builder(
+        statement.columns().map((column) => ({
+          name: column.name,
+          type: Table.sqlType(column.type ?? ""),
+        })),
+      );
+      for (const row of statement.iterate()) {
+        table.append(Object.values(row));
+      }
+      const capture = table.finish();
+      return {
+        arrow: {
+          capturedAt: capture.capturedAt,
+          chunks: capture.chunks.map((chunk) => Buffer.from(chunk).toString("base64")),
+        },
+      };
+    }
     case "discard":
       db.exec("DROP VIEW IF EXISTS temp." + quote(request.name));
 

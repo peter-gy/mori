@@ -7,29 +7,26 @@
  * @module
  */
 import { Host, Notebook, Schemas } from "@marimo-team/host-protocol/experimental";
+import { events } from "@mori/protocol";
 import type { Schema } from "effect";
 
 export { Host, Notebook, Schemas };
 
 export * as Problems from "@marimo-team/host-protocol/Problems";
 
-/** The path under which a host serves version 1 of the API. */
-export const basePath = "/api/marimo/v1";
-
-/** The host API, including the experimental analysis and emit features, under {@link basePath}. */
-export const Api = Host.Api.prefix(basePath);
+export { Api, basePath, events } from "@mori/protocol";
 
 /** Any event the catalog stream carries. */
-export const CatalogEvent = Host.StreamEvent;
+export const CatalogEvent = events.CatalogStreamEvent;
 
 /** A decoded catalog stream event. */
-export type CatalogEvent = Host.StreamEvent;
+export type CatalogEvent = typeof CatalogEvent.Type;
 
 /** Any event a notebook stream carries. */
-export const NotebookEvent = Notebook.StreamEvent;
+export const NotebookEvent = events.NotebookStreamEvent;
 
 /** A decoded notebook stream event. */
-export type NotebookEvent = Notebook.StreamEvent;
+export type NotebookEvent = typeof NotebookEvent.Type;
 
 /** Any event either stream carries. */
 export type Event = CatalogEvent | NotebookEvent;
@@ -38,7 +35,7 @@ export type Event = CatalogEvent | NotebookEvent;
 export type EventName = Event["event"];
 
 /** The kinds `kinds` accepts, such as `cell`, `analysis`, or `custom`. */
-export type ObjectKind = typeof Schemas.ObjectKind.Type;
+export type ObjectKind = typeof events.ObjectKind.Type;
 
 export type HostObject = Of<typeof Schemas.Host>;
 

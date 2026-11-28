@@ -55,3 +55,9 @@ Notebook code runs in the worker with the privileges of the user running the hos
 ## Interrupting
 
 An interrupt stops the running execution and the work earlier executions left running, and keeps the namespace. Every loop iteration and function call in cell code checks for an interrupt, so even `while (true) {}` stops, and an execution that is awaiting is abandoned. Work that starts after the interrupt is unaffected. Cancelling a run stops that run's executions and the work they left running in the same way. Code those checks cannot reach, such as a loop built with `new Function`, keeps the worker busy. When the execution has not ended a second after the interrupt, the host replaces the worker, unbinds every variable, and reruns ancestors the next time a cell needs them. Stopping or restarting the runtime ends the worker and its namespace. Cells cannot ask for input, so `input.reply` always finds no prompt.
+
+Read a published variable with `GET /api/marimo/v1/notebooks/{id}/value`.
+Send its `name`, `execution_id`, and `update` as query parameters and the host
+token as a bearer credential. The worker samples JSON values up to 16 MiB and
+encodes arrays of plain records with matching columns as Arrow IPC. A 412
+response includes the current binding so a reader can request its revision.

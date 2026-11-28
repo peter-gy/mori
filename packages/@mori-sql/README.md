@@ -20,3 +20,10 @@ Set `onCellChange: "lazy"` to run only the requested cells and the stale cells t
 Files open read-only by default. Saving writes notebook edits to `<database>.mori.json`. Set `readWrite: true` to let SQL change the database itself. For an isolated writable copy, use `forkDatabase(notebookId)` on the workspace returned by `createSqlHost`. Deleting a catalog notebook unregisters it.
 
 SQLite runs queries in a Node.js child process so cancellation can interrupt synchronous queries. Use Node.js 24.16 or a newer release with `node:sqlite` database serialization for in-memory SQLite notebooks. The host checks SQLite's data version every second and compares table contents after a commit. Set `pollIntervalMs: 0` to drive checks explicitly with `checkExternalChanges()`. [Node.js SQLite API](https://nodejs.org/api/sqlite.html)
+
+`mori.value.read` reads a named binding under its database session lock. Request
+`/api/marimo/v1/notebooks/{id}/value` with the variable's `name`,
+`execution_id`, and `update`. A parameter returns JSON. A relation returns an
+Arrow IPC stream containing its rows, including rows beyond the display
+preview. The response identifies the sample with its capture time and SHA-256
+digest. A changed revision returns 412.

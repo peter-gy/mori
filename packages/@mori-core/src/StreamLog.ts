@@ -27,6 +27,7 @@
  */
 import { Clock, Duration, Effect, Queue, Scope, Stream } from "effect";
 import type { Cause, Semaphore } from "effect";
+import { objectDefinitions } from "@mori/protocol";
 import type * as Protocol from "./Protocol.ts";
 
 /** One event and where it belongs. */
@@ -214,8 +215,15 @@ export const catalog = (kinds: ReadonlySet<string> | null = null): Filter => ({
   runId: null,
 });
 
-const catalogKinds = new Set(["host", "project", "notebook", "runtime", "attachment"]);
-const hostKinds = new Set(["host", "project"]);
+const kindsOn = (stream: "catalog" | "notebook") =>
+  new Set<string>(
+    objectDefinitions
+      .filter((object) => object.streams.some((name) => name === stream))
+      .map((object) => object.kind),
+  );
+const catalogKinds = kindsOn("catalog");
+const notebookKinds = kindsOn("notebook");
+notebookKinds.add("custom");
 
 /** The kind an event describes, so `cell.removed` is a `cell` event. */
 export const kindOf = (event: string): string =>
@@ -238,7 +246,7 @@ export function matches(entry: Entry, filter: Filter): boolean {
     if (!catalogKinds.has(kind)) {
       return false;
     }
-  } else if (entry.notebookId !== filter.notebookId || hostKinds.has(kind)) {
+  } else if (entry.notebookId !== filter.notebookId || !notebookKinds.has(kind)) {
     return false;
   }
 

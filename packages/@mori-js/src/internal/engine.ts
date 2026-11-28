@@ -14,6 +14,7 @@
  *
  * @module
  */
+import type { Capture } from "@mori/core/Value";
 import * as NodeWorker from "node:worker_threads";
 import { Result, Schema } from "effect";
 import * as Messages from "./messages.ts";
@@ -51,6 +52,11 @@ export interface Done {
 
 /** A running worker. */
 export interface Engine {
+  readonly read: (
+    name: string,
+    executionId: string,
+    update: number,
+  ) => Promise<Capture | null>;
   /**
    * Evaluates an execution. Resolves `cancelled` when the worker stops or is replaced.
    *
@@ -87,6 +93,17 @@ export async function spawn(handlers: Handlers): Promise<Engine> {
     run: number;
     resolve: (done: Done) => void;
   } | null = null;
+  let serial = 0;
+  const readers = new Map<
+    number,
+    (sample: (typeof Messages.Sample.Type)["result"]) => void
+  >();
+  const closeReaders = () => {
+    for (const deliver of readers.values()) {
+      deliver(null);
+    }
+    readers.clear();
+  };
   let stopping = false;
   let timer: NodeJS.Timeout | undefined;
   let current: Launched | null = null;
@@ -123,6 +140,10 @@ export async function spawn(handlers: Handlers): Promise<Engine> {
         }
 
         switch (reply.kind) {
+          case "sample":
+            readers.get(reply.id)?.(reply.result);
+            readers.delete(reply.id);
+            break;
           case "ready":
             ready = true;
             resolve({ worker, signals: new Int32Array(flag) });
@@ -154,6 +175,7 @@ export async function spawn(handlers: Handlers): Promise<Engine> {
         }
 
         current = null;
+        closeReaders();
         settle(cancelled);
         handlers.exit(reason ?? "The worker exited with code " + code);
       });
@@ -170,6 +192,7 @@ export async function spawn(handlers: Handlers): Promise<Engine> {
     }
 
     current = null;
+    closeReaders();
     replacing = launch();
     void stuck.worker.terminate();
     void replacing.then(
@@ -202,6 +225,34 @@ export async function spawn(handlers: Handlers): Promise<Engine> {
   };
 
   return {
+    read: async (name, executionId, update) => {
+      if (!current || stopping) {
+        return null;
+      }
+      const id = ++serial;
+      const { promise, resolve } =
+        Promise.withResolvers<(typeof Messages.Sample.Type)["result"]>();
+      readers.set(id, resolve);
+      try {
+        current.worker.postMessage({
+          kind: "read",
+          name,
+          executionId,
+          update,
+          id,
+        } satisfies Messages.Request);
+        const sample = await promise;
+        if (sample === null) {
+          return null;
+        }
+        if ("error" in sample) {
+          throw new Error(sample.error);
+        }
+        return { ...sample, mode: "sample" };
+      } finally {
+        readers.delete(id);
+      }
+    },
     run: async (request) => {
       const launched = await ready();
 
@@ -252,6 +303,7 @@ export async function spawn(handlers: Handlers): Promise<Engine> {
     },
     stop: async () => {
       stopping = true;
+      closeReaders();
       const launched = current;
 
       current = null;

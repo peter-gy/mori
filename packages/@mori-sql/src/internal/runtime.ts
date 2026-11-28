@@ -3,6 +3,7 @@ import * as Backend from "@mori/core/Backend";
 import * as Document from "@mori/core/Document";
 import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
+import * as Value from "@mori/core/Value";
 import * as Transfer from "@mori/core/Transfer";
 import { Effect, Result, Scope, Semaphore } from "effect";
 import * as Analysis from "../SqlAnalysis.ts";
@@ -746,6 +747,27 @@ export const makeRuntime = Effect.fnUntraced(function* (
   );
 
   const backend: Backend.Backend = {
+    readValue: (name, revision) =>
+      permit.withPermits(1)(
+        attempt(async () => {
+          const current = revisions.get(name);
+          if (
+            !live ||
+            current?.execution_id !== revision.execution_id ||
+            current.update !== revision.update
+          ) {
+            return null;
+          }
+          const literal = parameters.get(name);
+          if (literal) {
+            return Value.json(valueOf(literal));
+          }
+          if (!driver.readTable) {
+            return null;
+          }
+          return driver.readTable(name);
+        }),
+      ),
     start: (id) =>
       Effect.suspend(() => {
         live = true;

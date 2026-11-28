@@ -74,7 +74,22 @@ const Interrupt = Schema.Struct({ kind: Schema.Literal("interrupt") });
 const Cancel = Schema.Struct({ kind: Schema.Literal("cancel"), run: Schema.Number });
 
 /** A message the worker receives. */
-export const Request = Schema.Union([Run, Load, Export, Forget, Interrupt, Cancel]);
+const Read = Schema.Struct({
+  kind: Schema.Literal("read"),
+  id: Schema.Number,
+  name: Schema.String,
+  executionId: Schema.String,
+  update: Schema.Int,
+});
+export const Request = Schema.Union([
+  Run,
+  Load,
+  Export,
+  Forget,
+  Interrupt,
+  Cancel,
+  Read,
+]);
 
 export type Request = typeof Request.Type;
 
@@ -108,7 +123,21 @@ export const Result = Schema.Union([
 export type Result = typeof Result.Type;
 
 /** A message the worker sends. */
+export const Sample = Schema.Struct({
+  kind: Schema.Literal("sample"),
+  id: Schema.Number,
+  result: Schema.Union([
+    Schema.Struct({
+      encoding: Schema.Literals(["arrow", "json"]),
+      chunks: Schema.Array(Schema.Uint8Array),
+      capturedAt: Schema.String,
+    }),
+    Schema.Struct({ error: Schema.String }),
+    Schema.Null,
+  ]),
+});
 export const Reply = Schema.Union([
+  Sample,
   Schema.Struct({ kind: Schema.Literal("ready") }),
   Schema.Struct({
     kind: Schema.Literal("console"),

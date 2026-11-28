@@ -19,12 +19,15 @@ import {
   Exit,
   Queue,
   Ref,
+  Result,
   Scope,
   Semaphore,
 } from "effect";
 import type * as Backend from "./Backend.ts";
 import * as Document from "./Document.ts";
 import * as Ids from "./Ids.ts";
+import type * as Value from "./Value.ts";
+import * as Values from "@mori/protocol/Values";
 import * as Engine from "./internal/engine.ts";
 import { Executions } from "./internal/executions.ts";
 import type { Change } from "./internal/executions.ts";
@@ -54,6 +57,18 @@ export interface AttachmentInput {
 
 /** The commands and state of one notebook. */
 export interface Interface {
+  /** Reads bytes while the name holds the requested revision. */
+  readonly readValue: (
+    name: string,
+    revision: Protocol.Revision,
+  ) => Effect.Effect<
+    Value.Capture,
+    | Problems.NotFoundProblem
+    | Problems.NoRuntimeProblem
+    | Problems.UnsupportedOperationProblem
+    | Values.StaleRevisionProblem
+    | Values.NotAcceptableProblem
+  >;
   readonly id: Protocol.NotebookId;
   /** The current revision of the document. */
   readonly document: Effect.Effect<Document.State>;
@@ -1154,7 +1169,46 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     return run;
   });
 
+  const readValue: Interface["readValue"] = Effect.fnUntraced(
+    function* (name, revision) {
+      const read = engine.readValue;
+      if (!read) {
+        return yield* new Problems.UnsupportedOperationProblem({
+          detail: "This engine cannot read values",
+        });
+      }
+      const check = locked(
+        Effect.gen(function* () {
+          yield* absorb;
+          yield* requireLive();
+          const variable = executions.variable(name);
+          if (
+            variable?.revision.execution_id !== revision.execution_id ||
+            variable.revision.update !== revision.update
+          ) {
+            return yield* new Values.StaleRevisionProblem({
+              variable: variable ?? null,
+            });
+          }
+        }),
+      );
+      yield* check;
+      const result = yield* Effect.result(read(name, revision));
+      yield* check;
+      if (Result.isFailure(result) || result.success === null) {
+        return yield* new Values.NotAcceptableProblem({
+          encodings: [],
+          detail: Result.isFailure(result)
+            ? result.failure.message
+            : "The engine holds no capture of this binding",
+        });
+      }
+      return result.success;
+    },
+  );
+
   const handle: Handle = {
+    readValue,
     id: notebookId,
     document: Ref.get(document),
     runtime: Effect.sync(() => runtime),

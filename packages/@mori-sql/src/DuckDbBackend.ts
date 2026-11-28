@@ -1,13 +1,25 @@
 /** Opens a DuckDB catalog and scoped native execution connections. @module */
+import * as Table from "@mori/core/Table";
 import * as Fs from "node:fs/promises";
 import { DuckDBInstance, DuckDBTypeId } from "@duckdb/node-api";
-import type { DuckDBConnection } from "@duckdb/node-api";
+import type { DuckDBConnection, DuckDBValue } from "@duckdb/node-api";
 import { Effect, Predicate, Schema } from "effect";
 import { PREVIEW_LIMIT, previewValue } from "./Render.ts";
 import type { CatalogRelation, Column } from "./Render.ts";
 import { quote } from "./internal/lexer.ts";
 import { attempt } from "./internal/session.ts";
 import type { Driver } from "./internal/session.ts";
+
+/** Preserves exact integers and binary buffers supplied by DuckDB. */
+function sqlValue(value: DuckDBValue, type: string) {
+  if (typeof value === "number" && Table.sqlType(type) === "integer") {
+    return BigInt(value);
+  }
+  if (Predicate.isObject(value) && Predicate.isUint8Array(value.bytes)) {
+    return value.bytes;
+  }
+  return value;
+}
 
 function text(value: unknown): string {
   if (typeof value !== "string") {
@@ -108,6 +120,28 @@ export const open = Effect.fnUntraced(function* (path: string, readWrite = false
 
   const driver: Driver = {
     catalog: { engine: "duckdb", path, ...meta },
+    async readTable(name) {
+      const result = await execution.stream("SELECT * FROM " + quote(name));
+      const columns = result
+        .columnNames()
+        .map((label, i) => ({ name: label, type: result.columnType(i).toString() }));
+      const table = new Table.Builder(
+        columns.map(({ name: label, type }) => ({
+          name: label,
+          type: Table.sqlType(type),
+        })),
+      );
+      for await (const chunk of result) {
+        for (let i = 0; i < chunk.rowCount; i++) {
+          table.append(
+            chunk
+              .getRowValues(i)
+              .map((value, index) => sqlValue(value, columns[index].type)),
+          );
+        }
+      }
+      return table.finish();
+    },
     async execute(sql, signal) {
       signal.throwIfAborted();
       const prepared = await execution.prepare(sql);

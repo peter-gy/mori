@@ -136,3 +136,8 @@ yield *
 
 The record stays in `~/.local/state/marimo/hosts-v1` while the scope is open, so
 marimo's discovery and clients built on it can find the host.
+
+A host that offers `mori.value.read` supplies `Backend.readValue`. The host
+checks the notebook's permission before resolving the name. Core checks its
+revision before sampling and again before returning the bytes. Backends also
+check the requested revision at the point where they read the binding.
