@@ -44,7 +44,7 @@ tailscale serve --bg --https=2780 http://127.0.0.1:2780
 bun apps/@mori-cli/src/main.ts demo --public-origin https://<machine>.<tailnet>.ts.net:2780
 ```
 
-The demo prints a launch link for each origin.
+The demo prints a launch link for each origin. Anyone who opens one can edit and run code on every host the gateway lists, with your user's privileges, so share it only with people you would give a shell on this machine. Pages on a public origin cannot add hosts. [What a launch link grants](../../packages/@mori-gateway/README.md#what-a-launch-link-grants)
 
 ## Embedding
 

@@ -11,7 +11,12 @@
  * - `managed` hosts the program that runs the gateway started itself,
  * - `local` hosts that published a discovery record under `hosts-v1`, such as
  *   `marimo edit` or `mori serve` in another terminal,
- * - `manual` hosts registered through `POST /api/hosts` with a URL and token.
+ * - `manual` hosts registered through `POST /api/hosts` with a URL and token, from a
+ *   page on the loopback origin.
+ *
+ * Every holder of the launch link shares one session with the operator's authority:
+ * the gateway forwards their requests with each host's full token, so they can edit,
+ * save, and run code on every host it lists, as the user that runs those hosts.
  *
  * Every host answers through the same marimo host protocol, so a client that renders
  * one renders them all, and switching hosts is switching an id in a URL.
@@ -280,6 +285,10 @@ const isInside = (root: string, path: string) => {
     !NodePath.isAbsolute(inside)
   );
 };
+
+/** Whether `origin`, one the gateway answers as, is a page on this machine. */
+const isLoopback = (origin: string) =>
+  ["127.0.0.1", "localhost", "[::1]"].includes(new URL(origin).hostname);
 
 /**
  * Creates the gateway's request handler.
@@ -678,6 +687,17 @@ export function createHandler(options: Options & { readonly origin: () => string
     }
 
     if (url.pathname === "/api/hosts" && request.method === "POST") {
+      // A registration makes this machine connect to any URL with any token, so only
+      // a page on the loopback origin, in the operator's own browser, may add one.
+      if (origin === undefined || !isLoopback(origin)) {
+        json(response, 403, {
+          code: "registration-local-only",
+          error: "Add hosts from the launch link on the machine that runs the gateway.",
+        });
+
+        return;
+      }
+
       try {
         const body = await readBody(request, registrationLimit);
 

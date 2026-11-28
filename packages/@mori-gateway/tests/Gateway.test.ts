@@ -298,6 +298,55 @@ describe("Gateway.serve", () => {
     });
   });
 
+  it("registers hosts only from a page on the loopback origin", async () => {
+    const publicOrigin = "https://mori.example.ts.net:8443";
+    const served = await start({ publicOrigins: [publicOrigin] });
+    const headers = await session(served);
+    const body = JSON.stringify({
+      url: "http://127.0.0.1:9/api/marimo/v1",
+      token: "t",
+    });
+    const remote = await new Promise<{ status: number | undefined; body: string }>(
+      (resolve, reject) => {
+        const request = NodeHttp.request(
+          {
+            host: "127.0.0.1",
+            port: served.port,
+            path: "/api/hosts",
+            method: "POST",
+            headers: {
+              host: new URL(publicOrigin).host,
+              origin: publicOrigin,
+              authorization: headers.authorization,
+            },
+          },
+          (response) => {
+            let text = "";
+            response.on("data", (chunk: Buffer) => {
+              text += chunk.toString();
+            });
+            response.on("end", () =>
+              resolve({ status: response.statusCode, body: text }),
+            );
+          },
+        );
+        request.on("error", reject);
+        request.end(body);
+      },
+    );
+
+    expect(remote.status).toBe(403);
+    expect(JSON.parse(remote.body)).toMatchObject({ code: "registration-local-only" });
+
+    const local = await fetch(`${served.origin}/api/hosts`, {
+      method: "POST",
+      headers: { ...headers, origin: `http://localhost:${served.port}` },
+      body,
+    });
+
+    expect(local.status).toBe(201);
+  });
+
   it("reports a stopped host as unreachable", async () => {
     const served = await start({
       hosts: [

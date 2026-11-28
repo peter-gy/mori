@@ -34,7 +34,7 @@ A discovered record named `marimo` has the engine `python`. A record named `mori
 | `POST /api/session`               | Takes `Authorization: Bearer <launchKey>` and answers `{ token }`, the session token. The launch link carries the key as `#key=<launchKey>`                        |
 | `GET /api/session`                | `200` with a valid session, `401 { code: "session-required" }` without                                                                                             |
 | `GET /api/hosts`                  | Host summaries: `id`, `name`, `url`, `source`, `engine`, `description`, `pid`                                                                                      |
-| `POST /api/hosts`                 | Registers a manual host and returns its summary with `201`                                                                                                         |
+| `POST /api/hosts`                 | Registers a manual host and returns its summary with `201`. A page on a public origin gets `403 { code: "registration-local-only" }`                               |
 | `* /api/hosts/<id>/marimo/<path>` | Forwards to `<host url>/<path>` with the host's token. Unknown ids answer `404 { code: "host-unavailable" }`, unreachable hosts `502 { code: "host-unreachable" }` |
 
 Every route except `POST /api/session` requires `Authorization: Bearer <token>` with the session token. The gateway reads no cookies, because browsers share cookies between every port of `127.0.0.1`, so any other local service could receive one. The web app keeps the token in `sessionStorage`, so a reload keeps the tab's session and a new tab needs the launch link again.
@@ -58,3 +58,9 @@ Gateway.serve({
 ```
 
 `Served.links` then holds a launch link for each public origin. API requests from another site are refused, and every request that changes state must carry an `Origin` header naming one of these origins.
+
+## What a launch link grants
+
+The launch key is the gateway's only credential, and every tab that trades it gets the same session. The gateway forwards that session's requests with each host's full token, so whoever holds the link can read, edit, save, create, and delete notebooks on every listed host, and run their code. JavaScript and Python cells run with the privileges of the user that started their host, so a launch link carries that user's access to the machine. Give the link only to someone you would give a shell on it.
+
+A page on a public origin uses the hosts the gateway lists and cannot register new ones, since a registration makes the gateway connect from this machine to any URL. The operator adds hosts from the loopback launch link. The gateway has no separate user accounts or per-host permissions, so a deployment shared between people needs an authenticating proxy in front of it that admits only people trusted with all of its hosts.
