@@ -53,8 +53,8 @@ export interface Options {
   readonly grants?: ReadonlyArray<Sources.Grant> | undefined;
   /** The host's own composite notebooks, which every composite on it may link. */
   readonly own?: Sources.Own | undefined;
-  /** The notebook's absolute path while it has one, which names its cells in ancestry. */
-  readonly path?: (() => string | null) | undefined;
+  /** The composite host's instance, which names its cells in ancestry. */
+  readonly instance: string;
   /** The most links a linked value may have crossed. Defaults to 8. */
   readonly linkDepth?: number | undefined;
   readonly engines: ReadonlyArray<{
@@ -399,6 +399,7 @@ export const make =
         const linked: Protocol.Links = {
           notebook_id: ctx.notebookId,
           document_etag: statusDocument.etag,
+          host: options.instance,
           links: links.state(statusDocument),
         };
         const next = {
@@ -420,6 +421,17 @@ export const make =
             : report(Backend.Event.Links({ links: linked })),
         );
       });
+      /** The cells that read `name` from `cell`. */
+      const readers = (cell: string, name: string) =>
+        statusDocument.cells
+          .values()
+          .filter(
+            (c) =>
+              graph?.cells[c.id]?.parents?.some((p) => p === cell) &&
+              graph.cells[c.id]?.refs.includes(name),
+          )
+          .map((c) => c.id)
+          .toArray();
       const links = yield* Links.make({
         sources: new Sources.Sources(
           options.root ?? ".",
@@ -457,18 +469,9 @@ export const make =
         discard: (name, revision) => {
           captures.delete(captureKey(name, revision));
         },
-        readers: (cell, name) =>
-          statusDocument.cells
-            .values()
-            .filter(
-              (c) =>
-                graph?.cells[c.id]?.parents?.some((p) => p === cell) &&
-                graph.cells[c.id]?.refs.includes(name),
-            )
-            .map((c) => c.id)
-            .toArray(),
-        downstream: (cell) => {
-          const reached = new Set([cell]);
+        readers,
+        downstream: (cell, name) => {
+          const reached = new Set<string>(readers(cell, name));
 
           for (const id of reached) {
             for (const other of statusDocument.cells.keys()) {
@@ -480,7 +483,8 @@ export const make =
 
           return reached;
         },
-        path: options.path ?? (() => null),
+        instance: options.instance,
+        notebook: ctx.notebookId,
         depth: options.linkDepth ?? 8,
         autorun: options.onCellChange === "autorun",
       });

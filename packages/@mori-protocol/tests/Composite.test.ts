@@ -1,0 +1,42 @@
+import * as NodeFs from "node:fs/promises";
+import { Schema } from "effect";
+import { describe, expect, it } from "vite-plus/test";
+import { events } from "../src/Contract.ts";
+
+const fixture = new URL(
+  "../features/composite/fixtures/notebook-events.sse",
+  import.meta.url,
+);
+
+/** The events of a server-sent event stream with one `data` line each. */
+async function read(url: URL) {
+  const text = await NodeFs.readFile(url, "utf8");
+  return text
+    .trim()
+    .split("\n\n")
+    .map((block) => {
+      const event = /^event: (.+)$/m.exec(block)?.[1];
+      const data = /^data: (.+)$/m.exec(block)?.[1];
+      return { event, data: JSON.parse(data ?? "null") as unknown };
+    });
+}
+
+describe("the composite feature", () => {
+  it("decodes the stream example on the notebook stream", async () => {
+    const decode = Schema.decodeUnknownSync(events.NotebookStreamEvent);
+    const decoded = (await read(fixture)).map((event) => decode(event));
+    expect(decoded.map(({ event }) => event)).toEqual([
+      "mori.composite",
+      "mori.links",
+      "mori.segment",
+      "mori.segment.removed",
+    ]);
+  });
+
+  it("carries engines on the catalog stream and links on notebook streams alone", async () => {
+    const decode = Schema.decodeUnknownResult(events.CatalogStreamEvent);
+    const [composite, links] = await read(fixture);
+    expect(decode(composite)._tag).toBe("Success");
+    expect(decode(links)._tag).toBe("Failure");
+  });
+});

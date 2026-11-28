@@ -16,7 +16,7 @@ export function LinkedSource<M>(
       h.p.children(
         h.strong.children(link.notebook?.path ?? link.locator),
         " · ",
-        [link.host, link.status].filter(Boolean).join(" · "),
+        [link.grant, link.status].filter(Boolean).join(" · "),
       ),
       link.message !== null &&
         h.p.class("linked-source-message").children(link.message),
@@ -38,7 +38,9 @@ export function LinkedSource<M>(
               binding.state,
               " · ",
               binding.freshness,
-              binding.depth > 1 && ` · ${binding.depth} links from its source`,
+              sample !== undefined &&
+                sample.depth > 1 &&
+                ` · ${sample.depth} links from its source`,
               sample &&
                 h.p.children(
                   "Sampled ",

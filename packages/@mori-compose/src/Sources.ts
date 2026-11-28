@@ -19,7 +19,6 @@
 import * as Path from "node:path";
 import * as Crypto from "node:crypto";
 import * as Freshness from "@mori/clients/Freshness";
-import * as Graph from "@mori/clients/Graph";
 import * as Session from "@mori/clients/Session";
 import { Schemas } from "@mori/core/Protocol";
 import type * as Protocol from "@mori/core/Protocol";
@@ -66,7 +65,7 @@ export interface Binding {
     readonly name: string;
     readonly path: string;
   };
-  /** The absolute path the link resolved, which names the source in ancestry. */
+  /** The absolute path the link resolved when it attached, which ancestry shows. */
   readonly path: string;
   /** How samples are taken: through the value endpoint, or by the scratch sampler. */
   readonly read: "value" | "sampler";
@@ -79,7 +78,8 @@ type Resolution =
   | { status: "resolved"; binding: Binding }
   | { status: "unresolved" | "ambiguous" | "disconnected"; message: string };
 
-type Ancestor = Protocol.Links["links"][string]["names"][string]["ancestry"][number];
+type Ancestor =
+  Protocol.Links["links"][string]["names"][string]["samples"][number]["ancestry"][number];
 
 /** The way a grant may read a notebook that offers `operations`, if any. */
 const readOf = (
@@ -300,63 +300,133 @@ export function variable(binding: Binding, name: string) {
   );
 }
 
-/** Where a sampled value comes from, as a link publishes it. */
+/** Where a sampled revision comes from, as a link publishes it with the sample. */
 export interface Provenance {
-  /** The source cells the value derives from, across every composite hop. */
+  /** The source bindings the revision derives from, across every composite hop. */
   readonly ancestry: ReadonlyArray<Ancestor>;
-  /** How many links the value crossed, one for a terminal source. */
+  /** How many links the revision crossed, one for a terminal source. */
   readonly depth: number;
   /**
-   * Whether the value is current where it was computed. A composite source's value is
-   * outdated when a linked value it derives from is outdated in its own source.
+   * Whether the revision is current where it was computed. A composite source's revision
+   * is outdated when a linked revision it derives from is outdated in its own source.
    */
   readonly freshness: "current" | "outdated" | "unknown";
 }
 
 /**
- * The provenance of the value that source `cell` computed: the cell and its ancestors in
- * the source's graph, and, through each link cell among them, the provenance the source
- * published for that link.
+ * The provenance of revision `revision` of the source's `name`, or undefined until the
+ * source has published it.
+ *
+ * Provenance follows what each execution actually read. It starts at the execution that
+ * bound the revision and follows the revisions that execution recorded in `depends_on`.
+ * A revision a composite source's link cell bound contributes the provenance the source
+ * published with that sample. Other names of the same link stay out, so two values that
+ * cross one link together keep separate ancestry.
+ *
+ * An execution records `depends_on` once it completes, and a composite publishes a
+ * sample after binding its revision, so provenance is undefined while an execution on
+ * the path is unfinished or a composite source has not yet published the sample.
  */
-export function provenance(binding: Binding, cell: string | undefined): Provenance {
-  if (cell === undefined) {
-    return { ancestry: [], depth: 1, freshness: "unknown" };
-  }
+export function provenance(
+  binding: Binding,
+  name: string,
+  revision: Protocol.Revision | VariableOutput["revision"],
+): Provenance | undefined {
   const state = binding.session.state;
-  const graph = Graph.build(
-    Session.cells(state).map((item) => item.id),
-    state.analysis,
-  );
-  const parents = new Map(graph.nodes.map((node) => [node.id, node.parents]));
-  const closure = [cell];
-  for (const id of closure) {
-    for (const parent of parents.get(id) ?? []) {
-      if (!closure.includes(parent)) {
-        closure.push(parent);
-      }
-    }
+  const published = state.links;
+
+  if (binding.grant.engine === "compose" && published === null) {
+    return undefined;
   }
-  const ancestry = new Map<string, Ancestor>(
-    closure.map((id) => [
-      JSON.stringify([binding.path, id]),
-      { path: binding.path, cell: id },
-    ]),
-  );
+
+  const host = published?.host ?? null;
+  const ancestry = new Map<string, Ancestor>();
+  const add = (ancestor: Ancestor) =>
+    ancestry.set(
+      JSON.stringify([
+        ancestor.host,
+        ancestor.notebook_id,
+        ancestor.cell_id,
+        ancestor.name,
+        // Ids of hosts without an instance can repeat across hosts.
+        ancestor.host === null ? ancestor.locator : null,
+      ]),
+      ancestor,
+    );
+  const variables = [...state.variables.values()];
+  const visited = new Set<string>();
+  const reads: Array<readonly [string, VariableOutput["revision"]]> = [
+    [name, revision],
+  ];
   let depth = 1;
   let outdated = false;
-  for (const id of closure) {
-    for (const name of Object.values(state.links?.links[id]?.names ?? {})) {
-      depth = Math.max(depth, name.depth + 1);
-      outdated ||= name.freshness === "outdated";
-      for (const ancestor of name.ancestry) {
-        ancestry.set(JSON.stringify([ancestor.path, ancestor.cell]), ancestor);
+  let cell: string | undefined;
+
+  for (const [read, at] of reads) {
+    const key = JSON.stringify([read, at.execution_id, at.update]);
+
+    if (visited.has(key)) {
+      continue;
+    }
+    visited.add(key);
+    // A reader of a revision whose execution the source has since retired is outdated,
+    // and the cell that binds the name now stands in for the one that bound it then.
+    const execution =
+      state.executions.get(at.execution_id) ??
+      state.executions.get(
+        variables.find((variable) => variable.name === read)?.execution_id ?? "",
+      );
+
+    if (execution?.cell_id === null || execution?.cell_id === undefined) {
+      continue;
+    }
+    cell ??= execution.cell_id;
+    add({
+      host,
+      notebook_id: binding.notebook.id,
+      cell_id: Schemas.CellId.make(execution.cell_id),
+      name: read,
+      locator: binding.path,
+    });
+    const link = published?.links[execution.cell_id];
+
+    if (link !== undefined) {
+      const linked = link.names[read];
+      const sample = linked?.samples.find((candidate) =>
+        same(candidate.local_revision, at),
+      );
+
+      if (linked === undefined || sample === undefined) {
+        return undefined;
+      }
+      depth = Math.max(depth, sample.depth + 1);
+      outdated ||= linked.freshness === "outdated";
+
+      for (const ancestor of sample.ancestry) {
+        add(ancestor);
+      }
+      continue;
+    }
+    if (execution.state.status !== "completed") {
+      return undefined;
+    }
+    for (const [dependency, held] of Object.entries(execution.state.depends_on)) {
+      if (held !== null) {
+        reads.push([dependency, held]);
       }
     }
   }
-  const own = Freshness.compute(state).get(cell)?.status;
+
+  const own =
+    cell === undefined ? undefined : Freshness.compute(state).get(cell)?.status;
+
   return {
     ancestry: [...ancestry.values()].sort(
-      (a, b) => a.path.localeCompare(b.path) || a.cell.localeCompare(b.cell),
+      (a, b) =>
+        a.locator.localeCompare(b.locator) ||
+        a.notebook_id.localeCompare(b.notebook_id) ||
+        a.cell_id.localeCompare(b.cell_id) ||
+        a.name.localeCompare(b.name),
     ),
     depth,
     freshness:

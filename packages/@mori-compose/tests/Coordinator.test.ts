@@ -52,6 +52,7 @@ const markdownBackend = Effect.fnUntraced(function* () {
   const backend = yield* Coordinator.make({
     engines: [],
     spool,
+    instance: "host-test",
     onCellChange: "autorun",
   })({
     notebookId: document.notebookId,

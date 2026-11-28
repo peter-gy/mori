@@ -1,14 +1,15 @@
 /**
  * Tracks granted notebook bindings and commits samples to the composite spool.
  *
- * Every commit records where the sample comes from: the source cells it derives from,
- * across every composite it passed through, and how many links it crossed. A sample
- * whose ancestry includes this notebook's link cell or a cell that reads it would feed
- * the notebook its own output, so the commit refuses it with `link-cycle` and the link
- * keeps its previous sample. Ancestry is cell-level, so two composites that import
- * independent values from each other stay legal. A sample that crossed more links than
- * the host's bound is refused the same way, which stops a chain of distinct updates
- * that ancestry published too late to catch.
+ * Every sample records where it comes from: the source bindings its revision derives
+ * from, across every composite it passed through, and how many links it crossed, as
+ * {@link Sources.provenance} traces them through what each execution read. A sample
+ * whose ancestry includes this link's own binding of the name, or a cell that reads that
+ * name, would feed the notebook its own output, so the commit refuses it with `link-cycle` and the link
+ * keeps its previous sample. Ancestry follows revisions, so two composites that import
+ * independent values from each other stay legal, even through one link cell. A sample
+ * that crossed more links than the host's bound is refused the same way, which stops a
+ * chain of distinct updates that ancestry published too late to catch.
  *
  * @module
  */
@@ -66,10 +67,12 @@ export interface Options {
   readonly referenced: (name: string, revision: Protocol.Revision) => boolean;
   readonly discard: (name: string, revision: Protocol.Revision) => void;
   readonly readers: (cell: string, name: string) => ReadonlyArray<Protocol.CellId>;
-  /** The link cell and every cell that reads it, directly or through other cells. */
-  readonly downstream: (cell: string) => ReadonlySet<string>;
-  /** This notebook's absolute path, which names its cells in ancestry, or null. */
-  readonly path: () => string | null;
+  /** The cells that read `name` from link `cell`, directly or through other cells. */
+  readonly downstream: (cell: string, name: string) => ReadonlySet<string>;
+  /** The composite host's instance, which names its cells in ancestry. */
+  readonly instance: string;
+  /** This notebook, which names its cells in ancestry. */
+  readonly notebook: Protocol.NotebookId;
   /** The most links a sample may have crossed. */
   readonly depth: number;
   readonly autorun: boolean;
@@ -83,8 +86,6 @@ const blank = (source: string): Name => ({
   source,
   state: "disconnected",
   freshness: "unknown",
-  ancestry: [],
-  depth: 0,
   samples: [],
 });
 
@@ -120,6 +121,33 @@ function codeOf(binding: Sources.Binding) {
 /** The source notebook a binding names within one source host session. */
 const identity = (binding: Sources.Binding) =>
   JSON.stringify([binding.grant.name, binding.notebook.id]);
+/**
+ * Waits until the source has published the provenance of every name it binds, which a
+ * composite source does just after binding a revision and any source does once the
+ * execution that bound it completes.
+ */
+const traced = (binding: Sources.Binding, names: ReadonlyArray<string>) =>
+  Effect.callback<void>((resume) => {
+    const known = () =>
+      names.every((name) => {
+        const v = Sources.variable(binding, name);
+        return (
+          v === undefined || Sources.provenance(binding, name, v.revision) !== undefined
+        );
+      });
+    if (known()) {
+      resume(Effect.void);
+      return;
+    }
+    const detach = binding.session.subscribe(() => {
+      if (known()) {
+        detach();
+        resume(Effect.void);
+      }
+    });
+    return Effect.sync(detach);
+  });
+
 export const make = Effect.fnUntraced(function* (options: Options) {
   const links = new Map<string, Link>();
   /** The source notebook each link cell last committed a sample of in this session. */
@@ -181,7 +209,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           locator: parsed.argument ?? "",
           status: link?.status ?? "unresolved",
           message: link?.message ?? null,
-          host: binding?.grant.name ?? null,
+          grant: binding?.grant.name ?? null,
           notebook: binding?.notebook ?? null,
           names: link
             ? Object.fromEntries(link.names)
@@ -218,16 +246,17 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
   /** Why a sample of `local` with `provenance` would feed this notebook its own output. */
   const refusal = (link: Link, local: string, provenance: Sources.Provenance) => {
-    const path = options.path();
-    const downstream = options.downstream(link.cell.id);
-    const fed =
-      path === null
-        ? undefined
-        : provenance.ancestry.find(
-            (ancestor) => ancestor.path === path && downstream.has(ancestor.cell),
-          );
+    const downstream = options.downstream(link.cell.id, local);
+    const fed = provenance.ancestry.find(
+      (ancestor) =>
+        ancestor.host === options.instance &&
+        ancestor.notebook_id === options.notebook &&
+        (ancestor.cell_id === link.cell.id
+          ? ancestor.name === local
+          : downstream.has(ancestor.cell_id)),
+    );
     if (fed !== undefined) {
-      return `${local} derives from ${fed.cell === link.cell.id ? "this link" : `cell ${fed.cell}`} of this notebook, which reads the link, so the link would feed the notebook its own output`;
+      return `${local} derives from ${fed.cell_id === link.cell.id ? "this link" : `cell ${fed.cell_id}`} of this notebook, which reads the link, so the link would feed the notebook its own output`;
     }
     if (provenance.depth > options.depth) {
       return `${local} crossed ${provenance.depth} links, more than this host's limit of ${options.depth}, so a chain of composites may be feeding back into itself`;
@@ -258,7 +287,14 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       const sourceCell = binding.session.state.executions.get(
         sampled.variable.execution_id,
       )?.cell_id;
-      const provenance = Sources.provenance(binding, sourceCell ?? undefined);
+      const provenance = Sources.provenance(
+        binding,
+        sampled.variable.name,
+        sampled.source_revision,
+      );
+      if (provenance === undefined) {
+        return yield* problem("The source's provenance moved before commit");
+      }
       const refused = refusal(link, local, provenance);
       if (refused !== undefined) {
         link.status = "cyclic";
@@ -288,6 +324,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         digest: blob.digest,
         captured_at: sampled.captured_at,
         capture: sampled.capture,
+        ancestry: provenance.ancestry,
+        depth: provenance.depth,
       };
       if (sourceCell) {
         link.sourceCells.set(local, sourceCell);
@@ -296,8 +334,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         source: name.source,
         state: "held",
         freshness: provenance.freshness,
-        ancestry: provenance.ancestry,
-        depth: provenance.depth,
         samples: [
           ...name.samples.filter((old) => {
             if (old.local_revision.update === localRevision.update) {
@@ -435,6 +471,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       yield* options.publish;
       return yield* problem(link.message);
     }
+    yield* traced(resolved.binding, [...definition.names.values()]);
     const values = yield* Effect.forEach([...definition.names], ([local, source]) =>
       transfer(link, local, source, resolved.binding),
     );
@@ -570,9 +607,11 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           ]);
         }
       } else if (
-        v.revision.execution_id !== held.source_revision.execution_id ||
-        v.revision.update !== held.source_revision.update ||
-        name.state === "unbound"
+        (v.revision.execution_id !== held.source_revision.execution_id ||
+          v.revision.update !== held.source_revision.update ||
+          name.state === "unbound") &&
+        // A moved revision waits for a later refresh until its provenance is published.
+        Sources.provenance(binding, name.source, v.revision) !== undefined
       ) {
         const result = yield* Effect.result(
           transfer(link, local, name.source, binding).pipe(
@@ -588,12 +627,17 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             freshness: "unknown",
           });
         }
-      } else {
-        const cell = link.sourceCells.get(local);
+      } else if (
+        v.revision.execution_id === held.source_revision.execution_id &&
+        v.revision.update === held.source_revision.update &&
+        name.state !== "unbound"
+      ) {
         link.names.set(local, {
           ...name,
           state: "held",
-          freshness: Sources.provenance(binding, cell).freshness,
+          freshness:
+            Sources.provenance(binding, name.source, v.revision)?.freshness ??
+            name.freshness,
         });
       }
     }

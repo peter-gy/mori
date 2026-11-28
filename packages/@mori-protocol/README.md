@@ -9,11 +9,12 @@ bun run --cwd packages/@mori-protocol openapi
 The command prints an OpenAPI document with routes under `/api/marimo/v1`.
 The catalog and notebook streams carry a `mori.composite` record for each composite
 notebook, which names its document revision and engines. Notebook streams also carry
-`mori.links`, the notebook's link cells with their samples and provenance, and
-`mori.segment` records, one per step of a composite run's plan, which name the step's
-engine, its executions, and the values it read from other engines. A segment is
-routed with its run, and the host sends `mori.segment.removed` when it releases the
-run.
+`mori.links`, the notebook's link cells with their samples and each sample's
+provenance, and `mori.segment` records, one per step of a composite run's plan, which
+name the step's engine, its executions, and the values it read from other engines. A
+segment is routed with its run, and the host sends `mori.segment.removed` when it
+releases the run. The [composite feature spec](features/composite/spec.md) defines
+each object's identity, lifetime, and reset behavior.
 
 Use `make(apiUrl, token)` from `@mori/protocol/Client` with Effect's HTTP
 transport. Pass the API URL published in the discovery record, including

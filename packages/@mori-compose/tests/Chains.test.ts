@@ -40,6 +40,15 @@ const until = async (
   }
 };
 
+/** A binding a sample derives from, as `ancestry` names it. */
+const ancestor = (
+  host: string | null,
+  notebook: string,
+  cell: string,
+  name: string,
+  locator: string,
+) => ({ host, notebook_id: notebook, cell_id: cell, name, locator });
+
 const preview = (state: Session.NotebookState, name: string) =>
   [...state.variables.values()].find((variable) => variable.name === name)?.preview;
 
@@ -99,14 +108,17 @@ it("carries a source's staleness through a chain of two composites and back", as
             preview(s, "report") === "21" &&
             linked(s, "link", "total")?.freshness === "current",
         );
-        const total = linked(current, "link", "total");
+        const total = linked(current, "link", "total")?.samples.at(-1);
         const firstPath = Path.join(await NodeFs.realpath(compose.root), "first.mori");
+        const host = upstream.state.links?.host ?? null;
+        expect(host).toEqual(expect.any(String));
         expect(total?.depth).toBe(2);
+        expect(total?.ancestry).toHaveLength(3);
         expect(total?.ancestry).toEqual(
           expect.arrayContaining([
-            { path: firstPath, cell: "total" },
-            { path: firstPath, cell: "link" },
-            { path, cell: "rate" },
+            ancestor(host, first.id, "link", "rate", firstPath),
+            ancestor(host, first.id, "total", "total", firstPath),
+            ancestor(null, rates.id, "rate", "rate", path),
           ]),
         );
 
@@ -215,6 +227,136 @@ it("keeps independent values flowing both ways and refuses a value that feeds ba
     } finally {
       leftStream.close();
       rightStream.close();
+    }
+  } finally {
+    await compose.close();
+  }
+}, 60_000);
+
+it("follows the revisions an execution read, not every name its link imports", async () => {
+  const compose = await open({
+    "a.mori": document({
+      x: "%%js\nconst x = 1;",
+      y: "%%js\nconst y = 2;",
+    }),
+    "b.mori": document({
+      link: "%%link ./a.mori\nx = x\ny = y",
+      z: "%%js\nconst z = x + 10;",
+    }),
+    "c.mori": document({ link: "%%link ./b.mori\nz = z" }),
+  });
+  try {
+    const [a, b, c] = await Promise.all(
+      ["a.mori", "b.mori", "c.mori"].map((path) => compose.notebook(path)),
+    );
+    const middle = watch(compose.client.url, b.id);
+    const downstream = watch(compose.client.url, c.id);
+    try {
+      await Promise.all([middle.ready, downstream.ready]);
+      for (const notebook of [a, b, c]) {
+        await notebook.start();
+      }
+      await a.run("x", "y");
+      expect((await b.run("link")).state).toMatchObject({
+        outcome: { kind: "succeeded" },
+      });
+      expect((await c.run("link")).state).toMatchObject({
+        outcome: { kind: "succeeded" },
+      });
+      const held = await until(
+        downstream,
+        "z held",
+        (s) => linked(s, "link", "z")?.freshness === "current",
+      );
+      const root = await NodeFs.realpath(compose.root);
+      const host = held.links?.host ?? null;
+      expect(linked(held, "link", "z")?.samples.at(-1)?.ancestry).toEqual([
+        ancestor(host, a.id, "x", "x", Path.join(root, "a.mori")),
+        ancestor(host, b.id, "link", "x", Path.join(root, "b.mori")),
+        ancestor(host, b.id, "z", "z", Path.join(root, "b.mori")),
+      ]);
+
+      // An edit to y that has not run outdates y in the middle notebook and leaves z,
+      // which read only x, current downstream.
+      await a.replace("y", "%%js\nconst y = 3;");
+      await until(
+        middle,
+        "y outdated",
+        (s) =>
+          linked(s, "link", "y")?.freshness === "outdated" &&
+          linked(s, "link", "x")?.freshness === "current",
+      );
+      const rerun = await c.run("link");
+      expect(rerun.state).toMatchObject({ outcome: { kind: "succeeded" } });
+      const resampled = await until(downstream, "z resampled", (s) =>
+        [...s.executions.values()].some(
+          (execution) =>
+            execution.run_id === rerun.id &&
+            execution.id ===
+              linked(s, "link", "z")?.samples.at(-1)?.local_revision.execution_id,
+        ),
+      );
+      expect(linked(resampled, "link", "z")?.freshness).toBe("current");
+
+      // An edit to x outdates z downstream.
+      await a.replace("x", "%%js\nconst x = 5;");
+      await until(
+        downstream,
+        "z outdated",
+        (s) => linked(s, "link", "z")?.freshness === "outdated",
+      );
+    } finally {
+      middle.close();
+      downstream.close();
+    }
+  } finally {
+    await compose.close();
+  }
+}, 60_000);
+
+it("accepts a value that returns through a link it did not derive from", async () => {
+  const compose = await open({
+    "a.mori": document({
+      x: "%%js\nconst x = 1;",
+      y: "%%js\nconst y = 2;",
+      back: "%%link ./b.mori\nback = z",
+    }),
+    "b.mori": document({
+      link: "%%link ./a.mori\nx = x\ny = y",
+      z: "%%js\nconst z = x + 10;",
+    }),
+  });
+  try {
+    const a = await compose.notebook("a.mori");
+    const b = await compose.notebook("b.mori");
+    const source = watch(compose.client.url, a.id);
+    const middle = watch(compose.client.url, b.id);
+    try {
+      await Promise.all([source.ready, middle.ready]);
+      await a.start();
+      await b.start();
+      await a.run("x", "y");
+      expect((await b.run("link")).state).toMatchObject({
+        outcome: { kind: "succeeded" },
+      });
+      await until(middle, "z", (s) => preview(s, "z") === "11");
+
+      // y now reads z back, so x reaches y through both notebooks: x → z → back → y.
+      await a.replace("y", "%%js\nconst y = back * 2;");
+      expect((await a.run("back")).state).toMatchObject({
+        outcome: { kind: "succeeded" },
+      });
+      await until(source, "y", (s) => preview(s, "y") === "22");
+      const settled = await until(
+        middle,
+        "y sampled",
+        (s) => preview(s, "y") === "22" && linked(s, "link", "y")?.state === "held",
+      );
+      expect(settled.links?.links.link?.status).toBe("resolved");
+      expect(source.state.links?.links.back?.status).toBe("resolved");
+    } finally {
+      source.close();
+      middle.close();
     }
   } finally {
     await compose.close();

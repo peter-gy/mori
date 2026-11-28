@@ -287,6 +287,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   // Composite notebooks link each other through the host's own API, served in process
   // to a token only the host holds, as any granted source is.
   const token = Ids.make("own");
+  /** Names this host's cells in the ancestry of values that cross links. */
+  const instanceId = Ids.make("host");
   const api = yield* Effect.acquireRelease(
     Effect.sync(() => Http.toWebHandler(Layer.succeed(Host.Service, host), { token })),
     (handler) => Effect.promise(() => handler.dispose()),
@@ -374,11 +376,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       ),
       grants: options.grants,
       own,
-      path: () => {
-        const path = location(ctx.notebookId);
-
-        return path === null ? null : NodePath.resolve(root, path);
-      },
+      instance: instanceId,
       linkDepth: options.linkDepth,
       root,
       spool,

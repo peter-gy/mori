@@ -1,0 +1,12 @@
+event: mori.composite
+data: {"mori.composite":{"notebook_id":"nb-b","document_etag":"d41c9e07","engines":{"js":{"status":"ready","version":null,"message":null}}}}
+
+event: mori.links
+data: {"mori.links":{"notebook_id":"nb-b","document_etag":"d41c9e07","host":"host-6q2v0k8m3x1d9c4f","links":{"link":{"locator":"./a.mori","grant":"mori-compose","notebook":{"id":"nb-a","name":"a.mori","path":"a.mori"},"status":"resolved","message":null,"names":{"x":{"source":"x","state":"held","freshness":"current","samples":[{"local_revision":{"execution_id":"ex-b1","update":0},"source_revision":{"execution_id":"ex-a1","update":0},"digest":"5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9","capture":"snapshot","captured_at":"2026-11-28T10:00:01.000Z","ancestry":[{"host":"host-6q2v0k8m3x1d9c4f","notebook_id":"nb-a","cell_id":"x","name":"x","locator":"/work/a.mori"}],"depth":1}]},"y":{"source":"y","state":"held","freshness":"outdated","samples":[{"local_revision":{"execution_id":"ex-b1","update":0},"source_revision":{"execution_id":"ex-a2","update":0},"digest":"d4735e3a265e16eee03f59718b9b5d03019c07d8b6c51f90da3a666eec13ab35","capture":"snapshot","captured_at":"2026-11-28T10:00:01.000Z","ancestry":[{"host":"host-6q2v0k8m3x1d9c4f","notebook_id":"nb-a","cell_id":"y","name":"y","locator":"/work/a.mori"}],"depth":1}]}}}}}}
+
+event: mori.segment
+data: {"mori.segment":{"id":"seg-1","run_id":"run-1","engine":"js","execution_ids":["ex-b2"],"state":"completed","started_at":"2026-11-28T10:00:01.100Z","completed_at":"2026-11-28T10:00:01.140Z","inputs":[{"name":"x","revision":{"execution_id":"ex-b1","update":0},"digest":"5feceb66ffc86f38d952786c6d696c79c2dbc239dd4e91b46729d73a27fb57e9","encoding":"json","bytes":1,"capture_ms":3,"materialize_ms":2}]}}
+
+event: mori.segment.removed
+data: {"id":"seg-1"}
+

@@ -372,6 +372,7 @@ is current.
 | Projection and private cell  | ids the coordinator mints                                      | the composite notebook's load                             |
 | Child object                 | (child host instance, child notebook, child runtime, child id) | the child runtime                                         |
 | Link source                  | the locator under its grant, resolved per host session         | restarts and port changes, by resolving again             |
+| Ancestor of a linked value   | (composite host instance, notebook id, cell id, variable name) | the source host session                                   |
 
 marimo mints notebook ids at random in each process (`mint` in `marimo/_core/ids.py`, called
 from `marimo/_server/host/index.py`), and hosts take a free port on each start, so durable
@@ -968,13 +969,19 @@ cell in it, and those cells fail without running.
 Links can only form a cycle when a composite links another composite. Three mechanisms keep
 composite sources safe.
 
-- **Ancestry.** Each linked name in `mori.links` publishes its `ancestry`, the cells its
-  held sample derives from, each named by its notebook's absolute path, and its `depth`, the
-  number of links it crossed. The reader computes both at commit from the source's analysis:
-  the definer of the source name and its ancestors, plus the ancestry and depth the source
-  published for each link cell among them.
-- **A check at every commit.** A sample whose ancestry includes the reader's link cell or a
-  cell that reads it, directly or through other cells, would feed the reader its own output.
+- **Ancestry.** Each sample in `mori.links` publishes its `ancestry`, the bindings its
+  revision derives from, and its `depth`, the number of links it crossed. An ancestor is a
+  variable and the cell that bound it, identified by the composite host's instance, the
+  notebook id, the cell id, and the name, with the resolved path as a label. A source that
+  publishes no instance, such as a SQL, JavaScript, or stock marimo host, gets a null
+  instance. The reader computes both from what executions read: the execution that bound
+  the sampled revision, the revisions it recorded in `depends_on`, theirs in turn, and, for a
+  revision a source's link cell bound, the ancestry and depth the source published with that
+  sample. The reader commits only once every execution on that path has completed and the
+  source has published each linked sample on it.
+- **A check at every commit.** A sample whose ancestry includes the reader's link binding of
+  the same name, or a cell that reads that name, directly or through other cells, would feed
+  the reader its own output.
   The commit refuses it: a link cell's execution fails with an error of `kind: "link-cycle"`,
   an update publishes nothing, and the link reports status `cyclic` with a `message` naming
   the cell, while the previous sample stays held.
@@ -982,9 +989,12 @@ composite sources safe.
   refused the same way, which stops a chain of distinct updates that a stale ancestry could
   not catch.
 
-Ancestry is cell-level, so two notebooks that import independent values from each other stay
-legal. Two composites that link each other publish `mori.links` only when it changes,
-since each wakes on the other's records.
+Ancestry follows revisions, and a link cell's names are separate bindings, so two notebooks
+that import independent values from each other stay legal, even when one link cell imports
+several of them. A source `a` defining `x` and `y`, a middle notebook importing both and
+computing `z = x + 10`, and `y = back * 2` in `a` reading `z` back form the chain
+`x → z → back → y`, which commits. Two composites that link each other publish
+`mori.links` only when it changes, since each wakes on the other's records.
 
 ### 3.9 Consistency
 
@@ -1508,6 +1518,9 @@ the encoding the backend chose, as its `events` route answers with `text/event-s
 
 ### 5.3 The `composite` feature
 
+The [feature spec](../../packages/@mori-protocol/features/composite/spec.md) defines each
+object's identity, lifetime, and reset behavior, with a stream example its tests decode.
+
 `mori.composite` is one record per composite notebook on the catalog and notebook streams,
 replaced in full and present in snapshots while it describes the current document. Its state
 is bounded by the document: one entry per engine. A launcher reads it from the catalog
@@ -1533,19 +1546,21 @@ see. Its state is bounded by the document and the retained samples: one entry pe
 export const Links = Schema.Struct({
   notebook_id: NotebookId,
   document_etag: Etag,
+  /** The composite host's instance, minted when it starts, which names its cells in ancestry. */
+  host: Schema.String,
   links: Schema.Record(Schema.String, Link),
 }).annotate({ identifier: "MoriLinks" });
 ```
 
-`Link` carries the locator, the grant's host record name, the resolved notebook
-(`id`, `name`, `path`) or null, a status (`resolving`, `resolved`, `unresolved`, `ambiguous`,
+`Link` carries the locator, the name of the grant it reads under, the resolved notebook (`id`,
+`name`, `path`) or null, a status (`resolving`, `resolved`, `unresolved`, `ambiguous`,
 `replaced`, `disconnected`, `cyclic`) with a `message` that says why it is not resolved, and per
 local name its source name, state from [3.5](#35-links-as-inputs), source freshness
-(`current`, `outdated`, `unbound`, `unknown`), `ancestry` and `depth` from
-[3.8](#38-cycles), and the samples retained executions still read, each with its local
-revision, source revision, digest, capture mode, and capture time. A composite source's
-freshness is `outdated` when a linked name in the closure of the source cell is outdated, so
-staleness travels down a chain of composites.
+(`current`, `outdated`, `unbound`, `unknown`), and the samples retained executions still read.
+Each sample carries its local revision, source revision, digest, capture mode, capture time,
+and the `ancestry` and `depth` from [3.8](#38-cycles) of the revision it read. A composite
+source's freshness is `outdated` when a linked revision on the sampled revision's path is
+outdated, so staleness travels down a chain of composites.
 
 `mori.segment` is run-scoped and removable, so a reconnecting client can rebuild a run's
 lanes and transfers:

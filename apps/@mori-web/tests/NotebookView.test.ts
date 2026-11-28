@@ -61,6 +61,16 @@ const sample = (update: number, source: string) => ({
   digest: "digest",
   capture: "sample" as const,
   captured_at: "2026-11-20T12:00:00Z",
+  ancestry: [
+    {
+      host: null,
+      notebook_id: "n-source",
+      cell_id: "rate",
+      name: "rate",
+      locator: "/work/pricing.js",
+    },
+  ],
+  depth: 1,
 });
 
 describe("NotebookView", () => {
@@ -73,7 +83,7 @@ describe("NotebookView", () => {
           links: {
             threshold: {
               locator: "js:../pricing.js",
-              host: "finance",
+              grant: "finance",
               notebook: { id: "n-source", name: "pricing", path: "pricing.js" },
               status: "disconnected",
               message: "The source is not connected",
@@ -82,8 +92,6 @@ describe("NotebookView", () => {
                   source: "rate",
                   state: "held",
                   freshness: "unknown",
-                  ancestry: [{ path: "/work/pricing.js", cell: "rate" }],
-                  depth: 1,
                   samples: [sample(3, "source-a"), sample(4, "source-b")],
                 },
               },

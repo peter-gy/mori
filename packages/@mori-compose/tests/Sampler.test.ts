@@ -125,7 +125,7 @@ live("the stock marimo sampler", () => {
             );
             const [sample] = held.links?.links.link?.names.level?.samples ?? [];
             expect(held.links?.links.link).toMatchObject({
-              host: "marimo",
+              grant: "marimo",
               status: "resolved",
               notebook: { path: "rates.py" },
             });
