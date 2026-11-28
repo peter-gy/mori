@@ -111,7 +111,13 @@ describe("freshness over a live host", () => {
       ["b", "use x"],
     ]);
     await run(["a", "b"]);
-    await served!.report(Backend.Event.VariableUpdated({ name: "x", preview: "2" }));
+    await served!.report(
+      Backend.Event.VariableUpdated({
+        runtimeId: served!.runtimeId(),
+        name: "x",
+        preview: "2",
+      }),
+    );
     await session!.waitFor((state) =>
       [...state.variables.values()].some((v) => v.revision.update === 1),
     );

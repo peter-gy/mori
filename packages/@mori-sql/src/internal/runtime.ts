@@ -148,6 +148,8 @@ export const makeRuntime = Effect.fnUntraced(function* (
    */
   let live = false;
   let generation = 0;
+  /** The runtime the engine serves, whose namespace variable reports describe. */
+  let current: Protocol.RuntimeId | null = null;
   const report = ctx.report;
 
   const interrupt = Effect.sync(() => {
@@ -166,7 +168,11 @@ export const makeRuntime = Effect.fnUntraced(function* (
     if (revision) {
       revisions.set(name, { ...revision, update: revision.update + 1 });
     }
-    yield* report(Backend.Event.VariableUpdated({ name, exemptCell }));
+    if (current !== null) {
+      yield* report(
+        Backend.Event.VariableUpdated({ runtimeId: current, name, exemptCell }),
+      );
+    }
   });
 
   const readChanges = Effect.fnUntraced(function* (exemptCell?: Protocol.CellId) {
@@ -492,8 +498,8 @@ export const makeRuntime = Effect.fnUntraced(function* (
       owners.delete(name);
       revisions.delete(name);
 
-      if (!plannedCells.has(owner)) {
-        yield* report(Backend.Event.VariableUnbound({ name }));
+      if (!plannedCells.has(owner) && current !== null) {
+        yield* report(Backend.Event.VariableUnbound({ runtimeId: current, name }));
       }
     }
   });
@@ -772,6 +778,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
   );
 
   const backend: Backend.Backend = {
+    prepare: () => Effect.void,
     readValue: (name, revision) =>
       permit.withPermits(1)(
         attempt(async () => {
@@ -797,6 +804,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
       Effect.suspend(() => {
         live = true;
         generation += 1;
+        current = id;
 
         return report(
           Backend.Event.Running({ runtimeId: id, version: catalog.version }),
@@ -828,7 +836,10 @@ export const makeRuntime = Effect.fnUntraced(function* (
     runCells,
     interrupt,
     cancel: (id) => Effect.suspend(() => (active?.id === id ? interrupt : Effect.void)),
-    replyInput: () => Effect.void,
+    replyInput: (inputId) =>
+      Effect.fail(
+        new Protocol.Problems.NotFoundProblem({ detail: `No input ${inputId}` }),
+      ),
     forget: () => Effect.void,
     analyze,
     save,

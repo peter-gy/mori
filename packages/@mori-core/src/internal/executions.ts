@@ -524,6 +524,7 @@ export class Executions {
     name: string,
     type: string | null,
     preview: string | null,
+    revision?: Protocol.Revision,
   ): Array<Change> {
     const result = this.#results.get(executionId);
 
@@ -536,7 +537,7 @@ export class Executions {
       id: existing?.id ?? Ids.item(),
       execution_id: result.execution.id,
       name,
-      revision: { execution_id: result.execution.id, update: 0 },
+      revision: revision ?? { execution_id: result.execution.id, update: 0 },
       type,
       preview,
     };

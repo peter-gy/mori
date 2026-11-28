@@ -281,6 +281,9 @@ export const make =
 
       const projections = new Map<string, Projection.Projection>();
 
+      /** The composite runtime variable reports describe. */
+      const runtimeOf = () => Protocol.Schemas.RuntimeId.make(runtime?.id ?? "");
+
       /** The records of the live composite runtime for one engine's child. */
       let statusDocument = ctx.document;
       const engineStates = new Map<string, Protocol.Composite["engines"][string]>();
@@ -1063,7 +1066,9 @@ export const make =
           while (current.update < variable.revision.update) {
             current = { ...current, update: current.update + 1 };
             revisions.set(variable.name, current);
-            yield* report(Backend.Event.VariableUpdated(details));
+            yield* report(
+              Backend.Event.VariableUpdated({ runtimeId: runtimeOf(), ...details }),
+            );
           }
         });
 
@@ -1079,7 +1084,12 @@ export const make =
             revisions.get(bound.name)?.execution_id === bound.exec.id
           ) {
             revisions.delete(bound.name);
-            yield* report(Backend.Event.VariableUnbound({ name: bound.name }));
+            yield* report(
+              Backend.Event.VariableUnbound({
+                runtimeId: runtimeOf(),
+                name: bound.name,
+              }),
+            );
           }
         });
 
@@ -1724,6 +1734,7 @@ export const make =
       });
 
       const backend: Backend.Backend = {
+        prepare: () => Effect.void,
         readValue: (name, revision) =>
           Effect.gen(function* () {
             const captured = captures.get(captureKey(name, revision));

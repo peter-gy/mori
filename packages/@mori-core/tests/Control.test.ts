@@ -151,6 +151,7 @@ const planning =
     const planned = new Map<string, Protocol.ExecutionId>();
 
     return Effect.succeed({
+      prepare: () => Effect.void,
       start: (runtimeId) => report(Backend.Event.Running({ runtimeId })),
       stop: (runtimeId) => report(Backend.Event.Stopped({ runtimeId })),
       runCells: ({ runId, document, cellIds }) =>
@@ -884,6 +885,7 @@ const coordinating =
       const call = { key: null, notebookId, body: {} };
 
       return {
+        prepare: () => Effect.void,
         start: (runtimeId) =>
           coordinated(
             Effect.gen(function* () {

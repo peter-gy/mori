@@ -31,19 +31,31 @@ export interface Engine {
         revision: Protocol.Revision,
       ) => Effect.Effect<Capture | null, Fault>)
     | undefined;
+  /** Prepares a runtime. A request for decisions passes through as it is. */
+  readonly prepare: (
+    decisions: Readonly<Record<string, string>> | undefined,
+  ) => Effect.Effect<
+    Prepared,
+    Fault | Protocol.Problems.DecisionRequiredProblem,
+    Scope.Scope
+  >;
   readonly start: (
     runtimeId: Protocol.RuntimeId,
-    decisions?: Readonly<Record<string, string>>,
+    prepared: Prepared,
   ) => Effect.Effect<void, Fault>;
   readonly stop: (runtimeId: Protocol.RuntimeId) => Effect.Effect<void, Fault>;
   readonly runCells: (run: Backend.CellRun) => Effect.Effect<void, Fault>;
   readonly execute: ((run: Backend.CodeRun) => Effect.Effect<void, Fault>) | undefined;
   readonly interrupt: Effect.Effect<void, Fault>;
   readonly cancel: (runId: Protocol.RunId) => Effect.Effect<void, Fault>;
+  /** Delivers an answer. A refusal passes through as it is. */
   readonly replyInput: (
     inputId: Protocol.ItemId,
     value: string,
-  ) => Effect.Effect<void, Fault>;
+  ) => Effect.Effect<
+    void,
+    Fault | Protocol.Problems.ConflictProblem | Protocol.Problems.NotFoundProblem
+  >;
   readonly forget: (runId: Protocol.RunId) => Effect.Effect<void, Fault>;
   readonly analyze:
     | ((
@@ -62,6 +74,14 @@ export interface Engine {
     | undefined;
   /** Refuses every later call and waits until the calls in flight have returned. */
   readonly retire: Effect.Effect<void>;
+}
+
+/**
+ * What a backend's preparation handed over, which the engine passes back to the same
+ * backend's `start` without looking inside.
+ */
+export interface Prepared {
+  readonly value: unknown;
 }
 
 /** What went wrong in `cause`, in words a record can carry. */
@@ -103,11 +123,11 @@ export const make = (
      * other failure, a defect, or an exception becomes a `Fault`. An interruption stays
      * an interruption.
      */
-    const call = <A, E, K = never>(
+    const call = <A, E, K = never, R = never>(
       operation: string,
-      invoke: () => Effect.Effect<A, E>,
+      invoke: () => Effect.Effect<A, E, R>,
       kept: (error: E) => error is E & K = (error): error is E & K => false,
-    ): Effect.Effect<A, Fault | K> =>
+    ): Effect.Effect<A, Fault | K, R> =>
       Effect.suspend(() => {
         if (retired) {
           return Effect.fail(
@@ -117,7 +137,7 @@ export const make = (
         active += 1;
 
         return Effect.suspend(invoke).pipe(
-          Effect.catchCause((cause): Effect.Effect<never, Fault | K> => {
+          Effect.catchCause((cause): Effect.Effect<never, Fault | K, R> => {
             if (Cause.hasInterruptsOnly(cause)) {
               return Effect.interrupt;
             }
@@ -149,8 +169,16 @@ export const make = (
       readValue:
         readValue &&
         ((name, revision) => call("readValue", () => readValue(name, revision))),
-      start: (runtimeId, decisions) =>
-        call("start", () => backend.start(runtimeId, decisions)),
+      prepare: (decisions) =>
+        call(
+          "prepare",
+          () =>
+            Effect.map(backend.prepare(decisions), (value): Prepared => ({ value })),
+          (error): error is Protocol.Problems.DecisionRequiredProblem =>
+            Predicate.isTagged(error, "DecisionRequiredProblem"),
+        ),
+      start: (runtimeId, prepared) =>
+        call("start", () => backend.start(runtimeId, prepared.value)),
       stop: (runtimeId) => call("stop", () => backend.stop(runtimeId)),
       runCells: (run) => call("runCells", () => backend.runCells(run)),
       execute:
@@ -160,7 +188,17 @@ export const make = (
       interrupt: call("interrupt", () => backend.interrupt),
       cancel: (runId) => call("cancel", () => backend.cancel(runId)),
       replyInput: (inputId, value) =>
-        call("replyInput", () => backend.replyInput(inputId, value)),
+        call(
+          "replyInput",
+          () => backend.replyInput(inputId, value),
+          (
+            error,
+          ): error is
+            | Protocol.Problems.ConflictProblem
+            | Protocol.Problems.NotFoundProblem =>
+            Predicate.isTagged(error, "ConflictProblem") ||
+            Predicate.isTagged(error, "NotFoundProblem"),
+        ),
       forget: (runId) => call("forget", () => backend.forget(runId)),
       analyze:
         analyze === undefined

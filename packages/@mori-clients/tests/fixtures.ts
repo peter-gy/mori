@@ -26,6 +26,8 @@ export interface Served {
   readonly drop: () => void;
   /** Reports a backend event for the notebook, such as a variable update. */
   readonly report: (event: Backend.Event) => Promise<void>;
+  /** The runtime the notebook's backend last started. */
+  readonly runtimeId: () => Protocol.RuntimeId;
   readonly close: () => Promise<void>;
 }
 
@@ -99,6 +101,15 @@ export async function serve(
         throw new Error("The mock backend was not created");
       }
       await Effect.runPromise(instance.report(event));
+    },
+    runtimeId: () => {
+      const runtime = mock.instances.get(notebookId)?.runtime() ?? null;
+
+      if (runtime === null) {
+        throw new Error("The mock backend has not started a runtime");
+      }
+
+      return runtime;
     },
     close: async () => {
       server.closeAllConnections();

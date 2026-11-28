@@ -135,6 +135,8 @@ export const make = (options: Options): Backend.Make =>
     const revisions = new Map<string, Protocol.Revision>();
     const results = new Map<string, Result>();
     let engine: Engine.Engine | null = null;
+    /** The runtime the worker serves, whose namespace variable reports describe. */
+    let current: Protocol.RuntimeId | null = null;
     let active: Active | null = null;
     let tokens = 0;
     /** Counts launches and stops, so a launch or worker of an ended runtime is ignored. */
@@ -166,7 +168,7 @@ export const make = (options: Options): Backend.Make =>
         }
 
         for (const name of owners.keys()) {
-          report(Backend.Event.VariableUnbound({ name }));
+          report(Backend.Event.VariableUnbound({ runtimeId, name }));
         }
 
         forgetAll();
@@ -269,7 +271,10 @@ export const make = (options: Options): Backend.Make =>
       for (const name of gone) {
         owners.delete(name);
         revisions.delete(name);
-        report(Backend.Event.VariableUnbound({ name }));
+
+        if (current !== null) {
+          report(Backend.Event.VariableUnbound({ runtimeId: current, name }));
+        }
       }
 
       for (const id of results.keys()) {
@@ -712,9 +717,9 @@ export const make = (options: Options): Backend.Make =>
       for (const variable of updated) {
         const revision = revisions.get(variable.name);
 
-        if (revision !== undefined) {
+        if (revision !== undefined && current !== null) {
           revisions.set(variable.name, { ...revision, update: revision.update + 1 });
-          report(Backend.Event.VariableUpdated(variable));
+          report(Backend.Event.VariableUpdated({ runtimeId: current, ...variable }));
         }
       }
 
@@ -796,9 +801,12 @@ export const make = (options: Options): Backend.Make =>
     yield* Effect.addFinalizer(() => shutdown);
 
     const backend: Backend.Backend = {
+      prepare: () => Effect.void,
       start: (runtimeId) =>
         Effect.sync(() => {
           const launch = ++generation;
+
+          current = runtimeId;
 
           launching = Engine.spawn(handlers(runtimeId, launch)).then(
             async (spawned) => {
@@ -846,7 +854,10 @@ export const make = (options: Options): Backend.Make =>
       execute: (run) => activate(run.runId, (state) => execute(run, state)),
       cancel,
       interrupt,
-      replyInput: () => Effect.void,
+      replyInput: (inputId) =>
+        Effect.fail(
+          new Protocol.Problems.NotFoundProblem({ detail: `No input ${inputId}` }),
+        ),
       forget: () => Effect.void,
       analyze: (document) =>
         Effect.sync(() => {

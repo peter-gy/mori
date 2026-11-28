@@ -15,6 +15,7 @@
  *
  * const make: Backend.Make = ({ report }) =>
  *   Effect.succeed({
+ *     prepare: () => Effect.void,
  *     start: (runtimeId) => report(Backend.Event.Running({ runtimeId })),
  *     stop: (runtimeId) => report(Backend.Event.Stopped({ runtimeId })),
  *     runCells: ({ runId, document, cellIds }) =>
@@ -160,32 +161,37 @@ export type Event = Data.TaggedEnum<{
   };
   /** Removes the execution's console entries. */
   ConsoleCleared: { readonly executionId: Protocol.ExecutionId };
-  /** A cell execution bound a name. Report it before the execution completes. */
+  /**
+   * A cell execution bound a name. Report it before the execution completes.
+   *
+   * `revision` names the value's revision when the execution carried forward the value
+   * of an earlier execution, as a Python cell that imports a module again does. The
+   * binding starts at the execution's own revision, update 0, otherwise.
+   */
   VariableBound: {
     readonly executionId: Protocol.ExecutionId;
     readonly name: string;
     readonly type?: string | null | undefined;
     readonly preview?: string | null | undefined;
+    readonly revision?: Protocol.Revision | undefined;
   };
   /**
    * The value bound to `name` changed without binding it again.
    *
    * The revision's `update` advances, which outdates results that read the value.
    * `exemptCell` names the cell whose own code made the update, whose result stays
-   * current when it held the previous revision. A backend reports it before it reports
-   * the end of the runtime whose namespace changed, since it names no runtime.
+   * current when it held the previous revision. A report for a runtime that is no
+   * longer live is dropped.
    */
   VariableUpdated: {
+    readonly runtimeId: Protocol.RuntimeId;
     readonly name: string;
     readonly type?: string | null | undefined;
     readonly preview?: string | null | undefined;
     readonly exemptCell?: Protocol.CellId | undefined;
   };
-  /**
-   * The name left the namespace. A backend reports it before it reports the end of the
-   * runtime whose namespace changed, since it names no runtime.
-   */
-  VariableUnbound: { readonly name: string };
+  /** The name left the namespace. A report for a runtime that is no longer live is dropped. */
+  VariableUnbound: { readonly runtimeId: Protocol.RuntimeId; readonly name: string };
   /** A running execution asked for a line of text. */
   InputRequested: {
     readonly executionId: Protocol.ExecutionId;
@@ -243,6 +249,12 @@ export interface Saved {
 /**
  * The commands a notebook sends to its engine.
  *
+ * A runtime starts in two steps. {@link Backend.prepare} acquires what the runtime
+ * needs before anything is public, and may ask the client for decisions. The notebook
+ * then publishes the runtime `starting` and hands the preparation to
+ * {@link Backend.start}, which adopts it. `Prepared` is what one preparation hands to
+ * its start.
+ *
  * The notebook sends `start`, `stop`, `interrupt`, `cancel`, `replyInput`, and each run
  * it hands over one at a time, never two at once, and a restart's replacement starts
  * only after every call of the old runtime returned. It makes no call while holding the
@@ -261,7 +273,7 @@ export interface Saved {
  * it goes away, and the backend answers each command once it has taken the work, since
  * the notebook waits for it before the next command.
  */
-export interface Backend {
+export interface Backend<Prepared = void> {
   /** Samples a binding while it holds the requested revision. */
   readonly readValue?:
     | ((
@@ -270,16 +282,33 @@ export interface Backend {
       ) => Effect.Effect<Capture | null, BackendError>)
     | undefined;
   /**
-   * Launches a runtime and reports `Starting`, then `Running` or `Exited`.
+   * Acquires what a runtime needs, in the scope the notebook gives it, before the
+   * runtime is published.
    *
    * `decisions` are the choices the client sent with `runtime.start`, keyed by the
-   * decision ids of an earlier `DecisionRequiredProblem`. They are undefined when the
-   * client sent none, and for the replacement a restart starts.
+   * decision ids of an earlier `DecisionRequiredProblem`, and undefined when it sent
+   * none. A restart's replacement prepares with the decisions the runtime it replaces
+   * started with. Fail with `DecisionRequiredProblem` to ask the client, which answers
+   * `runtime.start` with it and publishes nothing, or with a `BackendError`, which
+   * publishes the runtime and ends it `failed` with the message.
+   *
+   * The notebook calls it outside its control, so a command may run meanwhile. Two
+   * starts that arrive while one preparation runs share it. The scope closes once the
+   * runtime the preparation was handed to has ended, or at once when it was handed to
+   * none, so a release in the scope undoes a preparation no runtime adopted.
    */
-  readonly start: (
-    runtimeId: Protocol.RuntimeId,
-    decisions?: Readonly<Record<string, string>>,
-  ) => Effect.Effect<void>;
+  prepare(
+    decisions: Readonly<Record<string, string>> | undefined,
+  ): Effect.Effect<
+    Prepared,
+    BackendError | Protocol.Problems.DecisionRequiredProblem,
+    Scope.Scope
+  >;
+  /**
+   * Launches a runtime from its preparation and reports `Starting`, then `Running` or
+   * `Exited`.
+   */
+  start(runtimeId: Protocol.RuntimeId, prepared: Prepared): Effect.Effect<void>;
   /** Stops the runtime and reports `Stopped` once it has. */
   readonly stop: (runtimeId: Protocol.RuntimeId) => Effect.Effect<void>;
   /**
@@ -306,8 +335,21 @@ export interface Backend {
   readonly cancel: (runId: Protocol.RunId) => Effect.Effect<void>;
   /** Interrupts active work, including work outside a run. An idle runtime ignores it. */
   readonly interrupt: Effect.Effect<void>;
-  /** Delivers `value` to the pending prompt `inputId` alone. */
-  readonly replyInput: (inputId: Protocol.ItemId, value: string) => Effect.Effect<void>;
+  /**
+   * Delivers `value` to the pending prompt `inputId` alone.
+   *
+   * The notebook publishes the input `answered` once it returns. Fail with a problem
+   * when the engine refuses the answer, as a mirrored prompt the engine already
+   * answered or removed is, and the notebook answers the reply with it and leaves the
+   * input pending.
+   */
+  readonly replyInput: (
+    inputId: Protocol.ItemId,
+    value: string,
+  ) => Effect.Effect<
+    void,
+    Protocol.Problems.ConflictProblem | Protocol.Problems.NotFoundProblem
+  >;
   /** Releases a run the notebook no longer retains. Later reports about it are dropped. */
   readonly forget: (runId: Protocol.RunId) => Effect.Effect<void>;
   /**
@@ -366,7 +408,12 @@ export interface Context {
   readonly report: (event: Event) => Effect.Effect<void>;
 }
 
-/** Builds the backend for one notebook. The scope closes when the notebook goes away. */
+/**
+ * Builds the backend for one notebook. The scope closes when the notebook goes away.
+ *
+ * The notebook hands each preparation back to the backend that made it, so the type of
+ * a preparation stays the backend's own.
+ */
 export type Make = (
   context: Context,
-) => Effect.Effect<Backend, BackendError, Scope.Scope>;
+) => Effect.Effect<Backend<unknown>, BackendError, Scope.Scope>;

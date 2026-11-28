@@ -68,7 +68,7 @@ const markdownBackend = Effect.fnUntraced(function* () {
   });
   const runId = Protocol.Schemas.RunId.make("run-1");
 
-  yield* backend.start(Protocol.Schemas.RuntimeId.make("rt-1"));
+  yield* backend.start(Protocol.Schemas.RuntimeId.make("rt-1"), undefined);
   yield* backend.runCells({
     runId,
     document,

@@ -334,7 +334,7 @@ it.live.each(["cells", "code"] as const)(
         });
       const runId = Schemas.RunId.make("run-1");
 
-      yield* backend.start(Schemas.RuntimeId.make("rt-1"));
+      yield* backend.start(Schemas.RuntimeId.make("rt-1"), undefined);
       yield* reported("Running");
       yield* kind === "cells"
         ? backend.runCells({ runId, document, cellIds: [Schemas.CellId.make("a")] })
@@ -378,7 +378,7 @@ it.live("skips nothing of a run cancelled as soon as the notebook hands it over"
     });
     const runId = Schemas.RunId.make("run-1");
 
-    yield* backend.start(Schemas.RuntimeId.make("rt-1"));
+    yield* backend.start(Schemas.RuntimeId.make("rt-1"), undefined);
 
     for (
       let attempt = 0;

@@ -13,10 +13,11 @@ import * as Backend from "@mori/core/Backend";
 import * as Host from "@mori/core/Host";
 import * as Http from "@mori/core/Http";
 import * as Ids from "@mori/core/Ids";
-import { Schemas } from "@mori/core/Protocol";
+import { Problems, Schemas } from "@mori/core/Protocol";
 
 const echo: Backend.Make = ({ report }) =>
   Effect.succeed({
+    prepare: () => Effect.void,
     start: (runtimeId) => report(Backend.Event.Running({ runtimeId })),
     stop: (runtimeId) => report(Backend.Event.Stopped({ runtimeId })),
     runCells: ({ runId, document, cellIds }) =>
@@ -40,7 +41,8 @@ const echo: Backend.Make = ({ report }) =>
       }),
     cancel: () => Effect.void,
     interrupt: Effect.void,
-    replyInput: () => Effect.void,
+    replyInput: (inputId) =>
+      Effect.fail(new Problems.NotFoundProblem({ detail: `No input ${inputId}` })),
     forget: () => Effect.void,
   });
 
@@ -105,7 +107,11 @@ host's pings. The host builds when it receives its first request. Under Node, pa
 
 ## What the engine provides
 
-The notebook owns the protocol state, so a backend only runs work. Runs reach
+The notebook owns the protocol state, so a backend only runs work. A runtime starts
+in two steps: `prepare` acquires what it needs before anything is public and may
+fail with `DecisionRequiredProblem` to ask the client, then `start` adopts the
+preparation once the runtime is published. A restart prepares its replacement with
+the decisions the old runtime started with. Runs reach
 `runCells` one at a time in the order the host accepted them, with the document
 as it was when each was accepted. Cancelling a run the backend has not received,
 or interrupting while runs wait, completes them without calling the backend.
@@ -119,8 +125,12 @@ reports `DocumentChanged` when the store changes outside the host, and
 that read it.
 
 A command that throws, dies, or fails ends its runtime `failed`, naming the
-command, and a reply that cannot be delivered ends its input's run instead. Report
-each variable change before the end of the runtime whose namespace changed. An
+command. The notebook publishes an input `answered` once `replyInput` returns, and a
+reply that cannot be delivered ends its input's run. `replyInput` fails with a
+problem when the engine refuses the answer, which answers the reply and leaves the
+input pending. Variable updates and unbinds name their runtime, and the notebook
+drops one whose runtime has ended. Report each variable change before the end of
+the runtime whose namespace changed. An
 engine's tests check that with `EngineContract.suite` from
 `@mori/core/testing/EngineContract`. Removing a notebook, or closing its host, waits
 for the backend calls in flight before the backend's scope closes.

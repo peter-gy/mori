@@ -14,7 +14,7 @@ import * as Backend from "../src/Backend.ts";
 import type * as Document from "../src/Document.ts";
 import * as Ids from "../src/Ids.ts";
 import type * as Protocol from "../src/Protocol.ts";
-import { Schemas } from "../src/Protocol.ts";
+import { Problems, Schemas } from "../src/Protocol.ts";
 
 export interface Options {
   /** How long a runtime takes to become ready, in milliseconds. */
@@ -29,6 +29,12 @@ export interface Options {
   readonly withoutExecute?: boolean;
   /** Replaces the default save, which accepts every revision. */
   readonly save?: Backend.Backend["save"];
+  /** A decision every start must carry, which a preparation without it asks for. */
+  readonly needs?: {
+    readonly id: string;
+    readonly prompt: string;
+    readonly options: ReadonlyArray<{ readonly id: string; readonly label: string }>;
+  };
 }
 
 /** What a test can observe and drive for one notebook's backend. */
@@ -37,6 +43,8 @@ export interface Instance {
   /** The decisions each `start` received, in call order. */
   readonly decisions: Array<Readonly<Record<string, string>> | undefined>;
   readonly report: (event: Backend.Event) => Effect.Effect<void>;
+  /** The runtime the backend last started, or null before its first start. */
+  readonly runtime: () => Protocol.RuntimeId | null;
   /** Makes the live runtime exit on its own. */
   readonly crash: (reason: string) => Effect.Effect<void>;
 }
@@ -234,6 +242,7 @@ export function make(options: Options = {}) {
         calls,
         decisions,
         report,
+        runtime: () => runtimeId,
         crash: (reason) =>
           Effect.gen(function* () {
             crashed = true;
@@ -248,7 +257,15 @@ export function make(options: Options = {}) {
 
       instances.set(notebookId, instance);
 
-      const commands: Backend.Backend = {
+      const commands: Backend.Backend<Readonly<Record<string, string>> | undefined> = {
+        prepare: (choices) =>
+          Effect.suspend(() =>
+            options.needs !== undefined && choices?.[options.needs.id] === undefined
+              ? Effect.fail(
+                  new Problems.DecisionRequiredProblem({ decisions: [options.needs] }),
+                )
+              : Effect.succeed(choices),
+          ),
         start: (id, choices) =>
           Effect.gen(function* () {
             calls.push(`start ${id}`);

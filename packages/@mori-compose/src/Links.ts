@@ -234,7 +234,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         };
         yield* options.context.report(
           updated
-            ? Backend.Event.VariableUpdated(info)
+            ? Backend.Event.VariableUpdated({ ...info, runtimeId: link.runtime })
             : Backend.Event.VariableBound({ ...info, executionId: link.execution }),
         );
         if (!initial) {
@@ -440,7 +440,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           options.revisions.get(local)?.execution_id === link.execution
         ) {
           options.revisions.delete(local);
-          yield* options.context.report(Backend.Event.VariableUnbound({ name: local }));
+          yield* options.context.report(
+            Backend.Event.VariableUnbound({ runtimeId: link.runtime, name: local }),
+          );
         }
         link.names.set(local, {
           ...name,

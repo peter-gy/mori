@@ -262,6 +262,21 @@ type RecordKind =
   | "input";
 
 /** A command's decision, or the start of a published runtime the backend is owed first. */
+/** A runtime's preparation, from the start that asked for it until a runtime adopts it. */
+interface Preparation {
+  readonly decisions: Readonly<Record<string, string>> | undefined;
+  readonly scope: Scope.Closeable;
+  /** Done once the backend prepared, or failed to, which a start reports. */
+  readonly done: Deferred.Deferred<
+    Result.Result<Engine.Prepared, Engine.Fault>,
+    Problems.DecisionRequiredProblem
+  >;
+  /** The runtime that adopted it, once one has. */
+  runtime: Protocol.Runtime | null;
+  /** Set once its scope closed with no runtime adopting it. */
+  discarded: boolean;
+}
+
 type Decided<A> =
   | { readonly _tag: "Ran"; readonly value: A }
   | { readonly _tag: "Owed"; readonly runtime: Protocol.Runtime };
@@ -306,6 +321,12 @@ export const make = Effect.fnUntraced(function* (options: Options) {
    * reaches the backend ahead of it.
    */
   let launching: Protocol.Runtime | null = null;
+  /** The preparation starts share while it runs, until a runtime adopts it or none can. */
+  let preparing: Preparation | null = null;
+  /** The scope of each runtime's preparation, which closes once the runtime has ended. */
+  const prepared = new Map<string, Scope.Closeable>();
+  /** The decisions each runtime started with, which a restart's replacement reuses. */
+  const decided = new Map<string, Readonly<Record<string, string>> | undefined>();
   /** The latest published state of each run a cancellation is answering for. */
   const answering = new Map<string, Protocol.Run>();
   let runtimeRequest: string | null = null;
@@ -787,6 +808,16 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       state: { status: "ended", ended_at: now(), outcome },
     });
     yield* closeRunner();
+
+    const preparation = prepared.get(current.id);
+
+    prepared.delete(current.id);
+
+    // Closing the preparation may call the backend, which no one does under the host
+    // lock, so it closes in a fiber of its own.
+    if (preparation !== undefined) {
+      yield* Scope.close(preparation, Exit.void).pipe(Effect.forkIn(scope));
+    }
   });
 
   /** Publishes a runtime `starting` and opens its runner, ahead of the backend's `start`. */
@@ -962,14 +993,24 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             event.name,
             event.type ?? null,
             event.preview ?? null,
+            event.revision,
           ),
         );
       case "VariableUpdated":
-        return yield* apply(
-          executions.update(event.name, event.type, event.preview, event.exemptCell),
-        );
+        return runtime?.id !== event.runtimeId || runtime.state.status === "ended"
+          ? undefined
+          : yield* apply(
+              executions.update(
+                event.name,
+                event.type,
+                event.preview,
+                event.exemptCell,
+              ),
+            );
       case "VariableUnbound":
-        return yield* apply(executions.unbind(event.name));
+        return runtime?.id !== event.runtimeId || runtime.state.status === "ended"
+          ? undefined
+          : yield* apply(executions.unbind(event.name));
       case "InputRequested":
         return yield* apply(
           executions.request(
@@ -1065,11 +1106,116 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             return [decided.value, yield* call(decided.value)] as const;
           }
 
-          yield* engine
-            .start(decided.runtime.id)
-            .pipe(Effect.catch((error) => faulted(decided.runtime.id, error)));
+          yield* relaunch(decided.runtime);
         }
       }),
+    );
+
+  /**
+   * Prepares and starts a restart's replacement with the decisions the runtime it
+   * replaces started with. Runs under control. A preparation that asks for a new
+   * decision ends the replacement `failed`, naming it, and the client answers it with
+   * an explicit start.
+   */
+  const relaunch = (next: Protocol.Runtime) =>
+    Effect.gen(function* () {
+      const own = yield* Scope.fork(scope);
+      const ready = yield* engine
+        .prepare(decided.get(next.id))
+        .pipe(Scope.provide(own), Effect.result);
+
+      if (Result.isSuccess(ready)) {
+        prepared.set(next.id, own);
+
+        return yield* engine
+          .start(next.id, ready.success)
+          .pipe(Effect.catch((error) => faulted(next.id, error)));
+      }
+
+      yield* Scope.close(own, Exit.void);
+      const failure = ready.failure;
+
+      yield* faulted(
+        next.id,
+        failure._tag === "Fault"
+          ? failure
+          : new Engine.Fault({
+              operation: "prepare",
+              message: `The runtime needs a decision: ${failure.decisions
+                .map((decision) => decision.id)
+                .join(", ")}`,
+            }),
+      );
+    });
+
+  /**
+   * The preparation a start adopts, shared with every start that arrives while it
+   * runs. It runs in a fiber of the notebook's own, outside control, so a client that
+   * goes away leaves it to the others, and a request for decisions fails every start
+   * that shared it.
+   */
+  const prepare = (decisions: Readonly<Record<string, string>> | undefined) =>
+    Effect.suspend(() => {
+      if (preparing !== null && !preparing.discarded) {
+        return Effect.succeed(preparing);
+      }
+
+      return Effect.gen(function* () {
+        const own = yield* Scope.fork(scope);
+        const preparation: Preparation = {
+          decisions,
+          scope: own,
+          done: Deferred.makeUnsafe(),
+          runtime: null,
+          discarded: false,
+        };
+
+        preparing = preparation;
+        yield* engine.prepare(decisions).pipe(
+          Scope.provide(own),
+          Effect.matchEffect({
+            onSuccess: (value) =>
+              Deferred.succeed(preparation.done, Result.succeed(value)),
+            onFailure: (failure) =>
+              failure._tag === "Fault"
+                ? Deferred.succeed(preparation.done, Result.fail(failure))
+                : Effect.andThen(
+                    discard(preparation),
+                    Deferred.fail(preparation.done, failure),
+                  ),
+          }),
+          Effect.onInterrupt(() => Deferred.interrupt(preparation.done)),
+          Effect.forkIn(scope),
+        );
+
+        return preparation;
+      });
+    });
+
+  /** Closes a preparation no runtime adopted, so no later start adopts it. */
+  const discard = (preparation: Preparation) =>
+    Effect.suspend(() => {
+      if (preparation.runtime !== null || preparation.discarded) {
+        return Effect.void;
+      }
+
+      preparation.discarded = true;
+
+      if (preparing === preparation) {
+        preparing = null;
+      }
+
+      return Scope.close(preparation.scope, Exit.void);
+    });
+
+  /** Publishes an input `answered`, once the backend arranged its delivery. */
+  const publishAnswer = (input: Protocol.Input, requestId: string | null) =>
+    locked(
+      Effect.suspend(() =>
+        executions.input(input.id)?.status === "pending"
+          ? apply(executions.answer(input, requestId ?? ""))
+          : Effect.void,
+      ),
     );
 
   /**
@@ -1396,14 +1542,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       }),
 
     start: (requestId, decisions) =>
-      controlled(
-        decide(
+      Effect.gen(function* () {
+        const admissible = locked(
           Effect.gen(function* () {
             yield* require();
-
-            if (runtime !== null && runtime.state.status !== "ended") {
-              return { runtime, started: false };
-            }
 
             if (deleting) {
               return yield* new Problems.ConflictProblem({
@@ -1411,21 +1553,71 @@ export const make = Effect.fnUntraced(function* (options: Options) {
               });
             }
 
-            removeRuntime(requestId);
-            const next = newRuntime();
-            runtimeRequest = requestId;
-            yield* begin(next);
-
-            return { runtime: next, started: true };
+            return runtime !== null && runtime.state.status !== "ended"
+              ? runtime
+              : null;
           }),
-          ({ runtime: next, started }) =>
-            started
-              ? engine
-                  .start(next.id, decisions)
-                  .pipe(Effect.catch((error) => faulted(next.id, error)))
-              : Effect.void,
-        ),
-      ).pipe(Effect.map(([began]) => began)),
+        );
+        const live = yield* admissible;
+
+        if (live !== null) {
+          return { runtime: live, started: false };
+        }
+
+        const preparation = yield* prepare(decisions);
+        const ready = yield* Deferred.await(preparation.done);
+
+        const [began] = yield* controlled(
+          decide(
+            Effect.gen(function* () {
+              yield* require();
+
+              // A start that shared the preparation answers with the runtime that
+              // adopted it, and one that finds another runtime live leaves it unused.
+              if (preparation.runtime !== null) {
+                return { runtime: preparation.runtime, started: false };
+              }
+
+              if (runtime !== null && runtime.state.status !== "ended") {
+                return { runtime, started: false };
+              }
+
+              if (deleting || preparation.discarded) {
+                return yield* new Problems.ConflictProblem({
+                  detail: deleting
+                    ? `Notebook ${notebookId} is being deleted`
+                    : "Another start gave up the runtime's preparation",
+                });
+              }
+
+              removeRuntime(requestId);
+              const next = newRuntime();
+              runtimeRequest = requestId;
+              preparation.runtime = next;
+
+              if (preparing === preparation) {
+                preparing = null;
+              }
+
+              prepared.set(next.id, preparation.scope);
+              decided.set(next.id, preparation.decisions);
+              yield* begin(next);
+
+              return { runtime: next, started: true };
+            }),
+            ({ runtime: next, started }) =>
+              !started
+                ? Effect.void
+                : Result.isSuccess(ready)
+                  ? engine
+                      .start(next.id, ready.success)
+                      .pipe(Effect.catch((error) => faulted(next.id, error)))
+                  : faulted(next.id, ready.failure),
+          ),
+        ).pipe(Effect.ensuring(discard(preparation)));
+
+        return began;
+      }),
 
     stop: (requestId) =>
       controlled(
@@ -1482,6 +1674,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             runtimeRequest = requestId;
             const next = newRuntime();
             replacement = { runtime: next, requestId };
+            decided.set(next.id, decided.get(live.id));
             setRuntime({ ...live, state: { status: "stopping" } });
             yield* apply(executions.cancelInputs(undefined, requestId));
             yield* closeDispatch();
@@ -1659,20 +1852,32 @@ export const make = Effect.fnUntraced(function* (options: Options) {
               });
             }
 
-            // The input is answered before the backend has the value, so the stream
-            // shows the answer ahead of everything the reply sets off.
-            yield* apply(executions.answer(input, requestId ?? ""));
-
-            return { ...input, status: "answered" as const };
+            return input;
           }),
-          // The reply is accepted once answered, so a delivery that fails ends the
-          // input's run instead of the reply.
-          (answered) =>
-            engine
-              .replyInput(answered.id, value)
-              .pipe(Effect.catch((error) => undelivered(answered, error))),
+          // The backend arranges delivery first and the input is answered once it
+          // has, so the reply is accepted. A delivery whose outcome is unknown is
+          // accepted too, and ends the input's run.
+          (input) =>
+            engine.replyInput(input.id, value).pipe(
+              Effect.matchEffect({
+                onSuccess: () => Effect.as(publishAnswer(input, requestId), null),
+                onFailure: (error) =>
+                  error._tag === "Fault"
+                    ? publishAnswer(input, requestId).pipe(
+                        Effect.andThen(undelivered(input, error)),
+                        Effect.as(null),
+                      )
+                    : Effect.succeed(error),
+              }),
+            ),
         ),
-      ).pipe(Effect.map(([answered]) => answered)),
+      ).pipe(
+        Effect.flatMap(([input, refused]) =>
+          refused === null
+            ? Effect.succeed({ ...input, status: "answered" as const })
+            : Effect.fail(refused),
+        ),
+      ),
 
     emit: (custom, requestId) =>
       locked(

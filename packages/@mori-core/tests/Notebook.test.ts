@@ -669,6 +669,7 @@ group("runs", () => {
       yield* stream.until((entry) => describe(entry) === "run:completed:succeeded");
       yield* instance.report(
         Backend.Event.VariableUpdated({
+          runtimeId: Schemas.RuntimeId.make(instance.runtime() ?? ""),
           name: "x",
           preview: "2",
           exemptCell: cellId("a"),

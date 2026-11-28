@@ -1,0 +1,338 @@
+import { describe as group, expect, it } from "@effect/vitest";
+import { Effect, Fiber } from "effect";
+import * as Backend from "../src/Backend.ts";
+import * as Host from "../src/Host.ts";
+import { Problems, Schemas } from "../src/Protocol.ts";
+import type * as Protocol from "../src/Protocol.ts";
+import type * as StreamLog from "../src/StreamLog.ts";
+import * as MockBackend from "./MockBackend.ts";
+import { body, cell, cellId, describe, project, projectId, watch } from "./fixtures.ts";
+
+const n1 = Schemas.NotebookId.make("n1");
+
+/** The body of the last entry, which the test waited for. */
+const last = <A>(entries: ReadonlyArray<StreamLog.Entry>): A => {
+  const entry = entries.at(-1);
+
+  if (entry === undefined) {
+    throw new Error("No entry arrived");
+  }
+
+  return body<A>(entry);
+};
+const call = { key: null, notebookId: n1, body: {} };
+
+const kernel = {
+  id: "kernel",
+  prompt: "Which kernel?",
+  options: [{ id: "fresh", label: "A fresh kernel" }],
+};
+
+/** A host with one notebook whose backend `wrap` changes. */
+const world = Effect.fnUntraced(function* (
+  options: {
+    readonly cells?: ReadonlyArray<Protocol.CellInput>;
+    readonly mock?: MockBackend.Options;
+    readonly wrap?: (backend: Backend.Backend<unknown>) => Backend.Backend<unknown>;
+  } = {},
+) {
+  const host = yield* Host.make();
+  const mock = MockBackend.make(options.mock);
+  const wrap = options.wrap ?? ((backend) => backend);
+  const backend: Backend.Make = (context) => Effect.map(mock.backend(context), wrap);
+
+  yield* host.addProject(project, { backend });
+  yield* host.registerNotebook({
+    projectId,
+    id: n1,
+    name: "Prepared",
+    cells: options.cells ?? [cell("a", "let x = 1")],
+    backend,
+  });
+
+  const handle = yield* host.notebook(n1);
+  const stream = yield* Effect.flatMap(host.events({ notebookId: n1 }), watch);
+
+  yield* stream.ready;
+
+  const instance = mock.instances.get(n1);
+
+  if (instance === undefined) {
+    return yield* Effect.die(new Error("The mock backend was not created"));
+  }
+
+  return { host, handle, stream, instance };
+});
+
+group("a runtime's preparation", () => {
+  it.live("asks for a decision before it publishes a runtime", () =>
+    Effect.gen(function* () {
+      const { host, handle, instance } = yield* world({ mock: { needs: kernel } });
+
+      const asked = yield* host.start({ ...call, key: "s1" }).pipe(Effect.flip);
+
+      expect(asked._tag).toBe("DecisionRequiredProblem");
+      expect(asked._tag === "DecisionRequiredProblem" && asked.decisions).toEqual([
+        kernel,
+      ]);
+      expect(yield* handle.runtime).toBeNull();
+
+      const started = yield* host.start({
+        ...call,
+        key: "s2",
+        body: { decisions: { kernel: "fresh" } },
+      });
+
+      expect(started.started).toBe(true);
+      expect(instance.decisions).toEqual([{ kernel: "fresh" }]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("restarts with the decisions the runtime it replaces started with", () =>
+    Effect.gen(function* () {
+      const { host, stream, instance } = yield* world({ mock: { needs: kernel } });
+
+      yield* host.start({ ...call, body: { decisions: { kernel: "fresh" } } });
+      yield* stream.until((entry) => describe(entry) === "runtime:ready");
+      const replacement = yield* host.restart(call);
+      yield* stream.until(
+        (entry) =>
+          describe(entry) === "runtime:ready" &&
+          body<Protocol.Runtime>(entry).id === replacement.id,
+      );
+
+      expect(instance.decisions).toEqual([{ kernel: "fresh" }, { kernel: "fresh" }]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("shares one preparation between starts that arrive while it runs", () =>
+    Effect.gen(function* () {
+      let prepared = 0;
+      const { host } = yield* world({
+        wrap: (backend) => ({
+          ...backend,
+          prepare: (decisions) =>
+            Effect.sync(() => (prepared += 1)).pipe(
+              Effect.andThen(Effect.sleep(50)),
+              Effect.andThen(backend.prepare(decisions)),
+            ),
+        }),
+      });
+
+      const [first, second] = yield* Effect.all(
+        [host.start({ ...call, key: "a" }), host.start({ ...call, key: "b" })],
+        { concurrency: "unbounded" },
+      );
+
+      expect(prepared).toBe(1);
+      expect(first.runtime.id).toBe(second.runtime.id);
+      expect(
+        [first.started, second.started].toSorted((a, b) => Number(a) - Number(b)),
+      ).toEqual([false, true]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("closes a preparation's scope once its runtime has ended", () =>
+    Effect.gen(function* () {
+      const released: Array<string> = [];
+      const { host, handle, stream } = yield* world({
+        wrap: (backend) => ({
+          ...backend,
+          prepare: (decisions) =>
+            Effect.andThen(
+              Effect.addFinalizer(() => Effect.sync(() => released.push("released"))),
+              backend.prepare(decisions),
+            ),
+        }),
+      });
+
+      yield* host.start(call);
+      yield* stream.until((entry) => describe(entry) === "runtime:ready");
+
+      expect(released).toEqual([]);
+
+      const stopped = yield* host.stop(call);
+
+      yield* handle.awaitEnded(stopped.id);
+      yield* Effect.sleep(10);
+
+      expect(released).toEqual(["released"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("ends a runtime failed when its preparation fails", () =>
+    Effect.gen(function* () {
+      const { host, stream } = yield* world({
+        wrap: (backend) => ({
+          ...backend,
+          prepare: () =>
+            Effect.fail(new Backend.BackendError({ message: "no kernel today" })),
+        }),
+      });
+
+      const started = yield* host.start(call);
+      const events = yield* stream.until(
+        (entry) => describe(entry) === "runtime:ended:failed",
+      );
+      const ended = last<Protocol.Runtime>(events);
+
+      expect(started.started).toBe(true);
+      expect(ended.state.status === "ended" && ended.state.outcome).toMatchObject({
+        kind: "failed",
+        message: "The engine's prepare failed: no kernel today",
+      });
+    }).pipe(Effect.scoped),
+  );
+});
+
+group("variable reports", () => {
+  it.live("drops an update or unbind for a runtime that has ended", () =>
+    Effect.gen(function* () {
+      const { host, handle, stream, instance } = yield* world();
+
+      yield* host.start(call);
+      yield* stream.until((entry) => describe(entry) === "runtime:ready");
+      yield* host.run({ ...call, body: { cells: [{ id: cellId("a") }] } });
+      yield* stream.until((entry) => describe(entry) === "run:completed:succeeded");
+
+      const first = instance.runtime();
+      const stopped = yield* host.stop(call);
+
+      yield* handle.awaitEnded(stopped.id);
+
+      if (first === null) {
+        return yield* Effect.die(new Error("No runtime started"));
+      }
+
+      yield* stream.drain;
+      yield* instance.report(
+        Backend.Event.VariableUpdated({ runtimeId: first, name: "x" }),
+      );
+      yield* instance.report(
+        Backend.Event.VariableUnbound({ runtimeId: first, name: "x" }),
+      );
+      yield* host.start({ ...call, key: "again" });
+      const events = yield* stream.until(
+        (entry) => describe(entry) === "runtime:ready",
+      );
+
+      expect(
+        events.map(describe).filter((name) => name.startsWith("variable")),
+      ).toEqual([]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("binds a value carried forward at the revision it keeps", () =>
+    Effect.gen(function* () {
+      const { host, stream, instance } = yield* world();
+
+      yield* host.start(call);
+      yield* stream.until((entry) => describe(entry) === "runtime:ready");
+      yield* host.run({ ...call, body: { cells: [{ id: cellId("a") }] } });
+      const events = yield* stream.until(
+        (entry) => describe(entry) === "run:completed:succeeded",
+      );
+      const execution = events
+        .filter((entry) => entry.event === "execution")
+        .map((entry) => body<Protocol.Execution>(entry))
+        .at(-1);
+
+      if (execution === undefined) {
+        return yield* Effect.die(new Error("No execution"));
+      }
+
+      const carried = {
+        execution_id: Schemas.ExecutionId.make("ex-earlier"),
+        update: 2,
+      };
+
+      yield* instance.report(
+        Backend.Event.VariableBound({
+          executionId: execution.id,
+          name: "json",
+          revision: carried,
+        }),
+      );
+      const bound = yield* stream.until((entry) => entry.event === "variable");
+
+      expect(last<Protocol.Variable>(bound)).toMatchObject({
+        name: "json",
+        execution_id: execution.id,
+        revision: carried,
+      });
+    }).pipe(Effect.scoped),
+  );
+});
+
+group("input replies", () => {
+  it.live(
+    "answers a reply the engine refuses with its problem and keeps the input",
+    () =>
+      Effect.gen(function* () {
+        const { host, stream } = yield* world({
+          cells: [cell("a", "ask name?")],
+          wrap: (backend) => ({
+            ...backend,
+            replyInput: (inputId) =>
+              Effect.fail(
+                new Problems.ConflictProblem({
+                  detail: `The engine answered ${inputId}`,
+                }),
+              ),
+          }),
+        });
+
+        yield* host.start(call);
+        yield* stream.until((entry) => describe(entry) === "runtime:ready");
+        yield* host.run({ ...call, body: { cells: [{ id: cellId("a") }] } });
+        const asked = yield* stream.until(
+          (entry) => describe(entry) === "input:pending",
+        );
+        const input = last<Protocol.Input>(asked);
+
+        const refused = yield* host
+          .reply({ ...call, body: { inputId: input.id, value: "Ada" } })
+          .pipe(Effect.flip);
+
+        expect(refused._tag).toBe("ConflictProblem");
+
+        const fresh = yield* Effect.flatMap(host.events({ notebookId: n1 }), watch);
+        const snapshot = yield* fresh.ready;
+        const pending = snapshot
+          .filter((entry) => entry.event === "input")
+          .map((entry) => body<Protocol.Input>(entry).status);
+
+        expect(pending).toEqual(["pending"]);
+      }).pipe(Effect.scoped),
+  );
+
+  it.live("publishes the answer once the engine arranged its delivery", () =>
+    Effect.gen(function* () {
+      const { host, stream } = yield* world({
+        cells: [cell("a", "ask name?")],
+        wrap: (backend) => ({
+          ...backend,
+          replyInput: (inputId, value) =>
+            Effect.andThen(Effect.sleep(20), backend.replyInput(inputId, value)),
+        }),
+      });
+
+      yield* host.start(call);
+      yield* stream.until((entry) => describe(entry) === "runtime:ready");
+      yield* host.run({ ...call, body: { cells: [{ id: cellId("a") }] } });
+      const asked = yield* stream.until((entry) => describe(entry) === "input:pending");
+      const input = last<Protocol.Input>(asked);
+      const replying = yield* host
+        .reply({ ...call, body: { inputId: input.id, value: "Ada" } })
+        .pipe(Effect.forkChild);
+
+      yield* Effect.sleep(5);
+      expect((yield* stream.drain).map(describe)).not.toContain("input:answered");
+
+      const answered = yield* Fiber.join(replying);
+
+      expect(answered.status).toBe("answered");
+      yield* stream.until((entry) => describe(entry) === "run:completed:succeeded");
+    }).pipe(Effect.scoped),
+  );
+});
