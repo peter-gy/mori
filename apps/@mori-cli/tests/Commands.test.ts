@@ -8,6 +8,7 @@ import * as MockBackend from "@mori/core/testing/MockBackend";
 import * as Session from "@mori/clients/Session";
 import { Effect, Exit, Layer, Scope } from "effect";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import * as Connect from "../src/Connect.ts";
 import * as Commands from "../src/Commands.ts";
 import { serveHost } from "../src/Serve.ts";
 
@@ -238,7 +239,20 @@ describe("inspect", () => {
     try {
       const served = await serveCompose(root);
 
-      await Commands.inspect({ url: served.api, token: served.token });
+      const target = {
+        url: served.api,
+        token: served.token,
+        name: "compose",
+        pid: null,
+      };
+      const catalog = await Connect.catalog(target);
+      const tier = [...catalog.notebooks.values()].find(
+        (notebook) => notebook.path === "tier.mori",
+      );
+      if (!tier) {
+        throw new Error("The demo did not publish tier.mori");
+      }
+      await Commands.inspect(target, tier.id);
 
       const lines = output.join("").split("\n");
 

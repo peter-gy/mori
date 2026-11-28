@@ -51,15 +51,21 @@ growth = growth
 A link resolves its path against the composite project root. Each assignment binds the local name on the left to the source name on the right. Start the source runtime and run the cells that bind the names before running the link. The notebook in the example must appear in a host grant with the `mori.value.read` operation.
 
 ```ts
-const grants = [{
-  name: "mori-js",
-  engine: "js" as const,
-  url: source.api,
-  token: source.token,
-  paths: [pricingPath],
-  operations: ["mori.value.read" as const],
-}];
-const host = ComposeHost.layer({ root, engines: [Engines.sql(), Engines.js()], grants });
+const grants = [
+  {
+    name: "mori-js",
+    engine: "js" as const,
+    url: source.api,
+    token: source.token,
+    paths: [pricingPath],
+    operations: ["mori.value.read" as const],
+  },
+];
+const host = ComposeHost.layer({
+  root,
+  engines: [Engines.sql(), Engines.js()],
+  grants,
+});
 ```
 
 Here `source` is the JavaScript listener and `pricingPath` is the absolute notebook path in its catalog. Readers of the composite can read imported values. Links sharing a granted source notebook share a stream attachment.

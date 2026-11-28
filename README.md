@@ -16,18 +16,19 @@ MARIMO_CHECKOUT=~/src/marimo bun apps/@mori-cli/src/main.ts demo
 
 ## Workspaces
 
-| Workspace                                | Role                                                                                                                                                                                                   |
-| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [@mori/core](packages/@mori-core/)       | The protocol engine every host shares: documents, the event log, idempotency, notebooks, the catalog, HTTP, and discovery records. A host implements its [Backend](packages/@mori-core/src/Backend.ts) |
-| [@mori/sql](packages/@mori-sql/)         | Host for `.duckdb` and `.sqlite` files, with tables, views, and queries as cells and foreign keys and view reads as edges                                                                              |
-| [@mori/js](packages/@mori-js/)           | Host for JavaScript notebooks evaluated reactively in a worker thread, with SVG charts and interruptible loops                                                                                         |
-| [@mori/compose](packages/@mori-compose/) | Host for composite notebooks, whose `%%sql` and `%%js` cells run in private DuckDB and JavaScript notebooks and form one reactive graph                                                                |
-| [@mori/gateway](packages/@mori-gateway/) | One browser origin for every host on the machine, holding host tokens on the server                                                                                                                    |
-| [@mori/clients](packages/@mori-clients/) | Client sessions, freshness, the dependency graph, and the auditor agent, over the mori Effect client                                                                                                   |
-| [@mori/view](packages/@mori-view/)       | The contract for a custom view and the live notebook models views read                                                                                                                                 |
-| [@mori/design](packages/@mori-design/)   | Design tokens and styled primitives for views built on [Effect UI](https://github.com/Effect-TS/ui)                                                                                                    |
-| [@mori/web](apps/@mori-web/)             | The browser app: a launcher of hosts and side-by-side panes, each showing one notebook through a different view                                                                                        |
-| [@mori/cli](apps/@mori-cli/)             | The `mori` command: `demo`, `web`, `serve`, `examples`, `hosts`, `inspect`, `watch`, `query`, `audit`                                                                                                  |
+| Workspace                                  | Role                                                                                                                                                                                                   |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [@mori/protocol](packages/@mori-protocol/) | Host operations and stream schemas, the Effect client, and the OpenAPI document                                                                                                                        |
+| [@mori/core](packages/@mori-core/)         | The protocol engine every host shares: documents, the event log, idempotency, notebooks, the catalog, HTTP, and discovery records. A host implements its [Backend](packages/@mori-core/src/Backend.ts) |
+| [@mori/sql](packages/@mori-sql/)           | Host for `.duckdb` and `.sqlite` files, with tables, views, and queries as cells and foreign keys and view reads as edges                                                                              |
+| [@mori/js](packages/@mori-js/)             | Host for JavaScript notebooks evaluated reactively in a worker thread, with SVG charts and interruptible loops                                                                                         |
+| [@mori/compose](packages/@mori-compose/)   | Host for composite notebooks, whose `%%sql` and `%%js` cells run in private DuckDB and JavaScript notebooks and form one reactive graph                                                                |
+| [@mori/gateway](packages/@mori-gateway/)   | One browser origin for every host on the machine, holding host tokens on the server                                                                                                                    |
+| [@mori/clients](packages/@mori-clients/)   | Client sessions, freshness, the dependency graph, and the auditor agent, over the mori Effect client                                                                                                   |
+| [@mori/view](packages/@mori-view/)         | The contract for a custom view and the live notebook models views read                                                                                                                                 |
+| [@mori/design](packages/@mori-design/)     | Design tokens and styled primitives for views built on [Effect UI](https://github.com/Effect-TS/ui)                                                                                                    |
+| [@mori/web](apps/@mori-web/)               | The browser app: a launcher of hosts and side-by-side panes, each showing one notebook through a different view                                                                                        |
+| [@mori/cli](apps/@mori-cli/)               | The `mori` command: `demo`, `web`, `serve`, `examples`, `hosts`, `inspect`, `watch`, `query`, `audit`                                                                                                  |
 
 ## Getting started
 
