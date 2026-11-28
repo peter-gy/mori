@@ -1,4 +1,4 @@
-/** Resolves explicit CLI grants and starts the two notebooks the revenue example reads.
+/** Resolves explicit CLI grants and starts the notebooks the composite examples read.
  * @module
  */
 import * as Path from "node:path";
@@ -7,7 +7,24 @@ import type { ComposeHost } from "@mori/compose";
 import { discoverHosts } from "@mori/protocol/Discovery";
 import { UsageError } from "./Connect.ts";
 
-/** Grants value reads on individual catalog paths served by named local hosts. */
+/**
+ * The kind of source each local host record name serves, and the operation a link uses
+ * to read it. A stock marimo source is sampled through scratch runs.
+ */
+const kinds = new Map<
+  string,
+  {
+    readonly engine: ComposeHost.Grant["engine"];
+    readonly operation: ComposeHost.Grant["operations"][number];
+  }
+>([
+  ["mori-sql", { engine: "sql", operation: "mori.value.read" }],
+  ["mori-js", { engine: "js", operation: "mori.value.read" }],
+  ["mori-compose", { engine: "compose", operation: "mori.value.read" }],
+  ["marimo", { engine: "python", operation: "runtime.execute" }],
+]);
+
+/** Grants reads of individual catalog paths served by named local hosts. */
 export async function granted(
   selections: ReadonlyArray<string>,
 ): Promise<ReadonlyArray<ComposeHost.Grant>> {
@@ -30,9 +47,11 @@ export async function granted(
   const records = await Array.fromAsync(discoverHosts());
   const grants: Array<ComposeHost.Grant> = [];
   for (const [name, selected] of requested) {
-    const engine = name === "mori-js" ? "js" : name === "mori-sql" ? "sql" : undefined;
-    if (!engine) {
-      throw new UsageError("Source grants require a native SQL or JavaScript host");
+    const kind = kinds.get(name);
+    if (!kind) {
+      throw new UsageError(
+        "Source grants name a mori-sql, mori-js, mori-compose, or marimo host",
+      );
     }
     const matches = records.filter((record) => record.name === name);
     const [record] = matches;
@@ -53,23 +72,23 @@ export async function granted(
           const root = state.projects.get(notebook.project_id)?.root;
           return notebook.path === path &&
             root &&
-            notebook.operations.includes("mori.value.read")
+            notebook.operations.includes(kind.operation)
             ? [Path.resolve(root, path)]
             : [];
         });
         if (eligible.length !== 1) {
           throw new UsageError(
-            `Expected one notebook permitting value reads at ${name}:${path}`,
+            `Expected one notebook permitting ${kind.operation} at ${name}:${path}`,
           );
         }
         return eligible[0];
       });
       grants.push({
         name,
-        engine,
+        engine: kind.engine,
         url: record.url,
         token: record.token,
-        operations: ["mori.value.read"],
+        operations: [kind.operation],
         paths,
       });
     } finally {
@@ -79,11 +98,11 @@ export async function granted(
   return grants;
 }
 
-/** Runs the named cells in a demo source notebook before the launcher opens. */
+/** Runs the named cells, or every cell, in a demo source notebook before the launcher opens. */
 export async function seed(
   grant: ComposeHost.Grant,
   path: string,
-  cells: ReadonlyArray<string>,
+  cells: ReadonlyArray<string> | "all",
 ) {
   const host = new Session.HostSession(
     Session.connect({ url: grant.url, token: grant.token }),
@@ -103,7 +122,9 @@ export async function seed(
         throw new Error(start.problem.title);
       }
       await session.waitFor((s) => s.runtime?.state.status === "ready");
-      const run = await session.client.run({ cells: cells.map((id) => ({ id })) });
+      const ids =
+        cells === "all" ? Session.cells(session.state).map((cell) => cell.id) : cells;
+      const run = await session.client.run({ cells: ids.map((id) => ({ id })) });
       if (!run.ok) {
         throw new Error(run.problem.title);
       }

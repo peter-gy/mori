@@ -175,7 +175,7 @@ describe("mori serve", () => {
     );
     expect(await missing.exited).toBe(1);
     expect(missing.stderr()).toContain(
-      "Expected one notebook permitting value reads at mori-js:missing.js",
+      "Expected one notebook permitting mori.value.read at mori-js:missing.js",
     );
 
     const sourceRecord = (
@@ -852,7 +852,7 @@ describe("mori demo", () => {
     const composite = await NodeFs.readdir(
       NodePath.join(run.cwd, "examples", "compose"),
     );
-    expect(composite.toSorted()).toEqual(["revenue.mori", "tier.mori"]);
+    expect(composite.toSorted()).toEqual(["outlook.mori", "revenue.mori", "tier.mori"]);
 
     run.child.kill("SIGTERM");
     expect(await run.exited).toBe(0);

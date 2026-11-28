@@ -515,18 +515,37 @@ async function demo(values: Values, target: string | undefined) {
         operations: ["mori.value.read"],
         paths: [NodeFs.realpathSync(NodePath.join(paths.js, "pricing.js"))],
       };
+      const marimo = python === undefined ? undefined : yield* Fiber.join(python);
+      // outlook.mori samples the queue simulation through scratch runs on marimo.
+      const pythonGrant: ComposeHost.Grant | undefined =
+        marimo === undefined
+          ? undefined
+          : {
+              name: "marimo",
+              engine: "python",
+              url: marimo.url,
+              token: marimo.token,
+              operations: ["runtime.execute"],
+              paths: [NodeFs.realpathSync(NodePath.join(paths.python, "queueing.py"))],
+            };
       yield* Effect.promise(() =>
         Promise.all([
           Sources.seed(sqlGrant, "ecommerce_analytics.duckdb", [
             "rel-analytics.customer_ltv_segments",
           ]),
           Sources.seed(jsGrant, "pricing.js", ["growth", "churn", "months"]),
+          ...(pythonGrant === undefined
+            ? []
+            : [Sources.seed(pythonGrant, "queueing.py", "all")]),
         ]),
       );
       const compose = yield* serveHost({
         host: ComposeHost.layer({
           root: paths.compose,
-          grants: [sqlGrant, jsGrant],
+          grants:
+            pythonGrant === undefined
+              ? [sqlGrant, jsGrant]
+              : [sqlGrant, jsGrant, pythonGrant],
           engines: composeEngines(checkout),
         }),
         port: 0,
@@ -562,9 +581,7 @@ async function demo(values: Values, target: string | undefined) {
         },
       ];
 
-      if (python !== undefined) {
-        const marimo = yield* Fiber.join(python);
-
+      if (marimo !== undefined) {
         hosts.push({
           id: "python",
           name: "marimo",

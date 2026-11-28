@@ -1,0 +1,19 @@
+# mori-compose notebook v1
+# {}
+# %% {"id":"note","name":"note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":250}
+%%md
+# Staffing outlook
+
+This notebook reads the revenue forecast from `revenue.mori`, another composite notebook, and the checkout queue from `queueing.py`, a stock marimo notebook. Run `revenue.mori` and `queueing.py` first, then run this notebook.
+# %% {"id":"forecast","name":"forecast","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":59}
+%%link ./revenue.mori
+customers = customers
+margin = margin
+# %% {"id":"queue","name":"queue","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":54}
+%%link python:../python/queueing.py
+checkout = summary
+# %% {"id":"outlook","name":"outlook","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":271}
+%%js
+const _last = margin.at(-1);
+
+md`In month ${_last.month} the forecast serves **${customers.at(-1)}** high-value customers for **$${Math.round(_last.mrr)}** of monthly revenue. At current staffing, the p95 checkout wait is **${checkout["p95 wait"].toFixed(1)} min**.`

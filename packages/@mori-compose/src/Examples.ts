@@ -1,11 +1,13 @@
 /**
- * Writes the example composite notebook that `mori demo` serves.
+ * Writes the example composite notebooks that `mori demo` serves.
  *
- * `tier.mori`, kept in the repository's `examples/compose`, holds a threshold in
- * DuckDB, a Python cell that turns it into a plan, and a JavaScript cell that labels
- * the plan, so editing the SQL literal outdates the Python and JavaScript results
- * until the threshold runs again. A second Python cell asks for its customer with
- * `input()`.
+ * The notebooks live in the repository's `examples/compose`. `tier.mori` holds a
+ * threshold in DuckDB, a Python cell that turns it into a plan, and a JavaScript cell
+ * that labels the plan, so editing the SQL literal outdates the Python and JavaScript
+ * results until the threshold runs again. A second Python cell asks for its customer
+ * with `input()`. `revenue.mori` forecasts revenue from linked DuckDB and JavaScript
+ * notebooks, and `outlook.mori` links `revenue.mori`, another composite on the same
+ * host, and the stock marimo notebook `queueing.py`.
  *
  * @module
  */
