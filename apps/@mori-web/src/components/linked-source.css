@@ -1,0 +1,8 @@
+.linked-source {
+  font-size: 0.82rem;
+  overflow-wrap: anywhere;
+  margin-block: 0.5rem;
+}
+.linked-source p {
+  margin: 0.25rem 0;
+}

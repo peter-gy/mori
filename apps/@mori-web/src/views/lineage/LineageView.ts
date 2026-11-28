@@ -3,6 +3,7 @@
  *
  * @module
  */
+import { LinkedSource } from "../../components/LinkedSource.ts";
 import { UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { Icon, Logo, Tag, cellEngineLabel, cellLogo } from "@mori/design";
@@ -61,6 +62,8 @@ const Reads = Definition.fragment(
             cell.status === "outdated" ? "outdated" : statusText(cell),
           ),
         ),
+      Object.hasOwn(snapshot.links, cell.id) &&
+        LinkedSource(h, snapshot.links[cell.id]),
       cell.execution !== null &&
         h.p
           .class("lineage-execution")
@@ -122,6 +125,9 @@ const Reads = Definition.fragment(
                         Engine(h, producer.engine),
                       handoff && h.span.class("lineage-handoff").children("Handoff"),
                     ),
+                    source &&
+                      Object.hasOwn(snapshot.links, source.id) &&
+                      LinkedSource(h, snapshot.links[source.id], read),
                     read.revision !== null &&
                       h.div
                         .class("lineage-revision")

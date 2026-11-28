@@ -29,6 +29,7 @@
  *
  * @module
  */
+import { LinkedSource } from "../../components/LinkedSource.ts";
 import { Command, Component, Mount, UiSchema } from "@effect/ui";
 import { Menu, ToastProvider } from "@effect/ui-kit";
 import { Html } from "@effect/ui/html";
@@ -646,6 +647,7 @@ const CellView = NotebookViewDef.fragment(
     glowing: boolean,
     menu: boolean,
     language: Language,
+    link: Snapshot.Snapshot["links"][string] | undefined,
     handoffs: ReadonlyArray<Composite.Handoff>,
     near: boolean,
   ) => {
@@ -777,6 +779,7 @@ const CellView = NotebookViewDef.fragment(
           }),
         actions.length > 0 && CellMenu(h, cell, menu, actions),
       ),
+      link && LinkedSource(h, link),
       handoffs.length > 0 &&
         h.ul
           .class("nb-handoffs")
@@ -975,6 +978,9 @@ export const NotebookView = NotebookViewDef.make({
               glows(model.glowing, cell),
               model.menu === cell.id,
               languageOf(cell.engine, snapshot.path, shownCode(cell, draft)),
+              Object.hasOwn(snapshot.links, cell.id)
+                ? snapshot.links[cell.id]
+                : undefined,
               handoffs?.get(cell.id) ?? [],
               cell.index < eagerCells || model.near.has(cell.id),
             );

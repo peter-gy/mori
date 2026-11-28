@@ -16,6 +16,7 @@ import {
   NotebookViewMessage,
   WaitBeforeRun,
 } from "../src/views/notebook/NotebookView.ts";
+import { LineageView } from "../src/views/lineage/LineageView.ts";
 import { forecast, tier } from "./notebooks.ts";
 
 const props = { host: "py", notebook: "n1", selected: null };
@@ -58,7 +59,58 @@ const stale = (current: string) =>
     decisions: [],
   });
 
+const sample = (update: number, source: string) => ({
+  local_revision: { execution_id: "e-sql", update },
+  source_revision: { execution_id: source, update: 0 },
+  digest: "digest",
+  capture: "sample" as const,
+  captured_at: "2026-11-20T12:00:00Z",
+});
+
 describe("NotebookView", () => {
+  it.effect(
+    "shows linked source health and the sampled revision each consumer read",
+    () =>
+      Effect.gen(function* () {
+        const linked: Snapshot.Snapshot = {
+          ...tier(),
+          links: {
+            threshold: {
+              locator: "js:../pricing.js",
+              host: "finance",
+              notebook: { id: "n-source", name: "pricing", path: "pricing.js" },
+              status: "disconnected",
+              names: {
+                threshold: {
+                  source: "rate",
+                  state: "held",
+                  freshness: "unknown",
+                  samples: [sample(3, "source-a"), sample(4, "source-b")],
+                },
+              },
+            },
+          },
+        };
+        const notebook = yield* HtmlScene.make(NotebookView, props);
+        notebook
+          .loaded("notebook", linked)
+          .expect(Locator.text("pricing.js"))
+          .toExist()
+          .expect(Locator.text("source-b"))
+          .toExist();
+        const lineage = yield* HtmlScene.make(LineageView, {
+          ...props,
+          selected: "tier",
+        });
+        lineage
+          .loaded("notebook", linked)
+          .expect(Locator.text("source-a"))
+          .toExist()
+          .expect(Locator.text("finance · disconnected", { exact: false }))
+          .toExist();
+      }),
+  );
+
   it.effect("shows the engine a composite cell names and nudges its literal", () =>
     Effect.gen(function* () {
       const s = yield* HtmlScene.make(NotebookView, props);
