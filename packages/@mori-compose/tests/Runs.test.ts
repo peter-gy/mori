@@ -1,6 +1,5 @@
 import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
-import * as NodeTimers from "node:timers/promises";
 import { describe, expect, it } from "@effect/vitest";
 import { Engines } from "../src/index.ts";
 import { controlled } from "./faults.ts";
@@ -232,13 +231,13 @@ describe("composite runs", () => {
       [Engines.sql(), js.engine],
     );
 
+    const analysis = Promise.withResolvers<void>();
+
     try {
-      // An edit makes the run wait for the analysis of its own revision, which the
-      // JavaScript engine is slow to answer.
       js.inject({
         operation: "edit",
         kind: "hold",
-        until: NodeTimers.setTimeout(1500),
+        until: analysis.promise,
       });
       const edited = await notebook.replace("threshold", "%%sql\nthreshold = 300");
       const run = data(
@@ -248,6 +247,7 @@ describe("composite runs", () => {
       );
 
       data(await notebook.client.cancel({ runId: run.id }));
+      analysis.resolve();
       const completed = await notebook.finish(run.id);
 
       expect(completed.state).toMatchObject({
@@ -256,6 +256,7 @@ describe("composite runs", () => {
         outcome: { kind: "cancelled" },
       });
     } finally {
+      analysis.resolve();
       stream.close();
       await s.close();
     }
