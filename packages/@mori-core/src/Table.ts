@@ -75,6 +75,74 @@ class Writer extends Arrow.RecordBatchStreamWriter {
   }
 }
 
+const isList = (type: Arrow.DataType): type is Arrow.List<Arrow.DataType> =>
+  Arrow.DataType.isList(type);
+
+// Arrow's timestamp builder takes floating-point milliseconds, including in children.
+function columnData(
+  name: string,
+  type: Arrow.DataType,
+  values: Array<unknown>,
+): Arrow.Data {
+  if (
+    !Arrow.DataType.isTimestamp(type) &&
+    !isList(type) &&
+    !Arrow.DataType.isStruct(type)
+  ) {
+    return Arrow.vectorFromArray(values, type).data[0];
+  }
+  const nullBitmap = new Uint8Array(Math.ceil(values.length / 8));
+  let nullCount = 0;
+  for (const [i, value] of values.entries()) {
+    if (value === null) {
+      nullCount++;
+    } else {
+      nullBitmap[i >> 3] |= 1 << (i % 8);
+    }
+  }
+  const validity = { length: values.length, nullBitmap, nullCount };
+  if (Arrow.DataType.isTimestamp(type)) {
+    const data = BigInt64Array.from(values, (value) => {
+      if (value === null) {
+        return 0n;
+      }
+      if (typeof value !== "bigint") {
+        throw new Error("Expected an integral timestamp in " + name);
+      }
+      return value;
+    });
+    return Arrow.makeData({ type, data, ...validity });
+  }
+  if (isList(type)) {
+    const items: Array<unknown> = [];
+    const valueOffsets = new Int32Array(values.length + 1);
+    for (const [i, value] of values.entries()) {
+      if (Array.isArray(value)) {
+        for (const item of value) {
+          items.push(item);
+        }
+      }
+      valueOffsets[i + 1] = items.length;
+    }
+    return Arrow.makeData({
+      type,
+      valueOffsets,
+      child: columnData(name, type.valueType, items),
+      ...validity,
+    });
+  }
+  const children = type.children.map((field: Arrow.Field<Arrow.DataType>) =>
+    columnData(
+      field.name,
+      field.type,
+      values.map((value) =>
+        Predicate.hasProperty(value, field.name) ? value[field.name] : null,
+      ),
+    ),
+  );
+  return Arrow.makeData({ type, children, ...validity });
+}
+
 /** Accumulates bounded record batches and closes them with one Arrow stream footer. */
 export class Builder {
   readonly #writer: Writer;
@@ -136,32 +204,10 @@ export class Builder {
       this.#types[i] = kind;
       const type = typeof kind === "object" ? kind : types[kind];
       const values = this.#rows.map((row) => row[i]);
-      if (Arrow.DataType.isTimestamp(type)) {
-        const bitmap = new Uint8Array(Math.ceil(values.length / 8));
-        const data = BigInt64Array.from(values, (v, index) => {
-          if (v === null) {
-            return 0n;
-          }
-          if (typeof v !== "bigint") {
-            throw new Error("Expected an integral timestamp in " + column.name);
-          }
-          bitmap[index >> 3] |= 1 << (index % 8);
-          return v;
-        });
-        return [
-          column.name,
-          Arrow.makeVector(
-            Arrow.makeData({
-              type,
-              data,
-              nullBitmap: bitmap,
-              length: data.length,
-              nullCount: values.filter((v) => v === null).length,
-            }),
-          ),
-        ] as const;
-      }
-      return [column.name, Arrow.vectorFromArray(values, type)] as const;
+      return [
+        column.name,
+        Arrow.makeVector(columnData(column.name, type, values)),
+      ] as const;
     });
     const table = columns.length
       ? new Arrow.Table(Object.fromEntries(columns))

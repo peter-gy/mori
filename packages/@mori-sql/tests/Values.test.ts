@@ -39,7 +39,7 @@ it("preserves nested DuckDB fields, scaled decimals, and microsecond timestamps 
   try {
     await host.add(
       "typed",
-      `typed = mo.sql(f"""SELECT [1,NULL,3] AS xs, struct_pack(label := 'a', ok := true) AS meta, 12.34::DECIMAL(8,2) AS amount, TIMESTAMP '2024-03-01 12:01:02.123456' AS stamp""")`,
+      `typed = mo.sql(f"""SELECT [1,NULL,3] AS xs, struct_pack(label := 'a', ok := true) AS meta, 12.34::DECIMAL(8,2) AS amount, TIMESTAMP '2300-03-01 12:01:02.123457' AS stamp, [NULL, struct_pack(t := stamp)] AS events""")`,
     );
     await host.run("typed");
     const variable = (await snapshot(host.notebook)).variables.find(
@@ -53,11 +53,15 @@ it("preserves nested DuckDB fields, scaled decimals, and microsecond timestamps 
       meta: Arrow.Struct<{ label: Arrow.Utf8; ok: Arrow.Bool }>;
       amount: Arrow.Decimal;
       stamp: Arrow.TimestampMicrosecond;
+      events: Arrow.List<Arrow.Struct<{ t: Arrow.TimestampMicrosecond }>>;
     }>(await read(host.url, "local-sql", host.handle.id, variable));
     expect(result.getChild("amount")?.type.toString()).toContain("Decimal");
     expect(result.getChild("meta")?.get(0)?.toJSON()).toEqual({ label: "a", ok: true });
     expect(Array.from(result.getChild("xs")?.get(0) ?? [])).toEqual([1n, null, 3n]);
-    expect(result.getChild("stamp")?.data[0].values[0]).toBe(1_709_294_462_123_456n);
+    expect(result.getChild("stamp")?.data[0].values[0]).toBe(10_418_932_862_123_457n);
+    const events = result.getChild("events")?.get(0);
+    expect(events?.get(0)).toBeNull();
+    expect(events?.getChild("t")?.data[0].values[1]).toBe(10_418_932_862_123_457n);
   } finally {
     await host.close();
   }

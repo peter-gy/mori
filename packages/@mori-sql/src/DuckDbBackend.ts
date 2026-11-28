@@ -42,7 +42,7 @@ type ArrowField =
   | Uint32Array
   | ReadonlyArray<ArrowField>
   | { readonly [name: string]: ArrowField };
-function sqlValue(value: DuckDBValue, type: DuckDBType, nested = false): ArrowField {
+function sqlValue(value: DuckDBValue, type: DuckDBType): ArrowField {
   if (value === null) {
     return null;
   }
@@ -56,7 +56,7 @@ function sqlValue(value: DuckDBValue, type: DuckDBType, nested = false): ArrowFi
     "items" in value &&
     (type.typeId === DuckDBTypeId.ARRAY || type.typeId === DuckDBTypeId.LIST)
   ) {
-    return value.items.map((item) => sqlValue(item, type.valueType, true));
+    return value.items.map((item) => sqlValue(item, type.valueType));
   }
   if (
     "entries" in value &&
@@ -67,7 +67,7 @@ function sqlValue(value: DuckDBValue, type: DuckDBType, nested = false): ArrowFi
     return Object.fromEntries(
       type.entryNames.map((name, i) => [
         name,
-        sqlValue(entries[name], type.entryTypes[i], true),
+        sqlValue(entries[name], type.entryTypes[i]),
       ]),
     );
   }
@@ -78,7 +78,7 @@ function sqlValue(value: DuckDBValue, type: DuckDBType, nested = false): ArrowFi
     return value.days * 86_400_000;
   }
   if ("micros" in value) {
-    return nested ? Number(value.micros) / 1000 : value.micros;
+    return value.micros;
   }
   if ("value" in value && "scale" in value && typeof value.value === "bigint") {
     const words = new Uint32Array(4);
