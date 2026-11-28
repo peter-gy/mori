@@ -11,6 +11,7 @@ import type { Change } from "@marimo-team/client/protocol";
 import * as AsciiGraph from "@mori/clients/AsciiGraph";
 import * as AuditorAgent from "@mori/clients/AuditorAgent";
 import * as Freshness from "@mori/clients/Freshness";
+import * as Graph from "@mori/clients/Graph";
 import * as Session from "@mori/clients/Session";
 import * as SqlDisplay from "@mori/clients/SqlDisplay";
 import { Effect } from "effect";
@@ -354,6 +355,30 @@ function refuseStart(state: Session.NotebookState, flags: QueryFlags) {
   }
 }
 
+/**
+ * The code `query` writes for `text`.
+ *
+ * Text whose first line is an engine marker, such as `%%sql`, is written as typed. A
+ * composite notebook, served by `mori-compose` or holding marked cells, gets SQL under
+ * a `%%sql` marker and anything else as Python. JavaScript hosts run the text as typed,
+ * and elsewhere SQL goes through `mo.sql`.
+ */
+function queryCode(target: Connect.Target, state: Session.NotebookState, text: string) {
+  if (
+    Graph.engine(text.trimStart()) !== null ||
+    target.name === "mori-js" ||
+    !SqlDisplay.looksLikeSql(text)
+  ) {
+    return text;
+  }
+
+  const composite =
+    target.name === "mori-compose" ||
+    [...state.cells.values()].some((cell) => Graph.engine(cell.code) !== null);
+
+  return composite ? `%%sql\n${text}` : SqlDisplay.sql(text);
+}
+
 /** Writes SQL or Python into a query cell, runs it, and prints its result and lineage. */
 export async function query(
   flags: QueryFlags,
@@ -368,11 +393,7 @@ export async function query(
     let state = await session.ready;
 
     refuseStart(state, flags);
-    // JavaScript hosts run the text as typed. Elsewhere SQL goes through `mo.sql`.
-    const code =
-      target.name !== "mori-js" && SqlDisplay.looksLikeSql(text)
-        ? SqlDisplay.sql(text)
-        : text;
+    const code = queryCode(target, state, text);
 
     const changes = (current: Session.NotebookState): Array<Change> => {
       const existing = current.cells.get(cellId);

@@ -78,6 +78,19 @@ async function read(
   }
 }
 
+/** The id of the first notebook `served` lists. */
+async function firstNotebook(served: { readonly api: string; readonly token: string }) {
+  const session = new Session.HostSession(
+    Session.connect({ url: served.api, token: served.token }),
+  );
+
+  try {
+    return [...(await session.ready).notebooks.keys()][0] ?? "";
+  } finally {
+    session.close();
+  }
+}
+
 /** Serves the composite example notebooks written under `root`. */
 async function serveCompose(root: string) {
   await writeExamples(NodePath.join(root, "notebooks"));
@@ -151,6 +164,37 @@ describe("query", () => {
 
     expect([...state.cells.keys()]).toEqual(["a"]);
   });
+
+  it("writes SQL for a composite notebook under a %%sql marker", async () => {
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+
+    const root = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-query-"));
+
+    try {
+      const served = await serveCompose(root);
+      const workspace = await firstNotebook(served);
+
+      await Commands.query(
+        { url: served.api, token: served.token, start: true },
+        workspace,
+        "SELECT 42 AS answer",
+      );
+
+      const state = await read(served, workspace);
+
+      expect(state.cells.get("mori_query")?.code).toBe("%%sql\nSELECT 42 AS answer");
+      expect([...state.runs.values()].at(-1)?.state).toMatchObject({
+        status: "completed",
+        outcome: { kind: "succeeded" },
+      });
+    } finally {
+      for (const scope of scopes.splice(0)) {
+        await Effect.runPromise(Scope.close(scope, Exit.void));
+      }
+
+      await NodeFs.rm(root, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
 
 describe("direct connections", () => {
