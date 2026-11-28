@@ -20,9 +20,11 @@ export function read(
 }
 
 /** Decodes an Arrow stream for assertions on the wire data. */
-export async function table(response: Response) {
+export async function table<T extends Arrow.TypeMap = Arrow.TypeMap>(
+  response: Response,
+) {
   if (!response.ok) {
     throw new Error(await response.text());
   }
-  return Arrow.tableFromIPC(new Uint8Array(await response.arrayBuffer()));
+  return Arrow.tableFromIPC<T>(new Uint8Array(await response.arrayBuffer()));
 }

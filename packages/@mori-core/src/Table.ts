@@ -13,7 +13,7 @@ export interface Column {
   readonly type?: ColumnType | undefined;
 }
 
-function classify(value: unknown): ColumnType {
+function classify(value: unknown): keyof typeof types {
   if (value === null) {
     return "null";
   }
@@ -349,6 +349,15 @@ export function sqlType(name: string): ColumnType | undefined {
     return "binary";
   }
   return undefined;
+}
+
+/** Resolves the Arrow type used by a SQL field inside a list or struct. */
+export function dataType(name: string): Arrow.DataType {
+  const type = sqlType(name);
+  if (!type) {
+    throw new Error("Cast SQL type " + name + " before transferring it");
+  }
+  return typeof type === "string" ? types[type] : type;
 }
 
 /** Requires a complete IPC stream, including its end marker. */

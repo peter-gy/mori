@@ -1,3 +1,4 @@
+import type * as Arrow from "apache-arrow";
 import { read, table } from "@mori/core/testing/ValueContract";
 import { expect, it } from "vite-plus/test";
 import { setup, snapshot } from "./host.ts";
@@ -32,3 +33,32 @@ it.each(["duckdb", "sqlite"] as const)(
     }
   },
 );
+
+it("preserves nested DuckDB fields, scaled decimals, and microsecond timestamps in IPC", async () => {
+  const host = await setup("duckdb");
+  try {
+    await host.add(
+      "typed",
+      `typed = mo.sql(f"""SELECT [1,NULL,3] AS xs, struct_pack(label := 'a', ok := true) AS meta, 12.34::DECIMAL(8,2) AS amount, TIMESTAMP '2024-03-01 12:01:02.123456' AS stamp""")`,
+    );
+    await host.run("typed");
+    const variable = (await snapshot(host.notebook)).variables.find(
+      (v) => v.name === "typed",
+    );
+    if (!variable) {
+      throw new Error("Missing typed relation");
+    }
+    const result = await table<{
+      xs: Arrow.List<Arrow.Int64>;
+      meta: Arrow.Struct<{ label: Arrow.Utf8; ok: Arrow.Bool }>;
+      amount: Arrow.Decimal;
+      stamp: Arrow.TimestampMicrosecond;
+    }>(await read(host.url, "local-sql", host.handle.id, variable));
+    expect(result.getChild("amount")?.type.toString()).toContain("Decimal");
+    expect(result.getChild("meta")?.get(0)?.toJSON()).toEqual({ label: "a", ok: true });
+    expect(Array.from(result.getChild("xs")?.get(0) ?? [])).toEqual([1n, null, 3n]);
+    expect(result.getChild("stamp")?.data[0].values[0]).toBe(1_709_294_462_123_456n);
+  } finally {
+    await host.close();
+  }
+});

@@ -1,8 +1,9 @@
 /** Opens a DuckDB catalog and scoped native execution connections. @module */
+import * as Arrow from "apache-arrow";
 import * as Table from "@mori/core/Table";
 import * as Fs from "node:fs/promises";
 import { DuckDBInstance, DuckDBTypeId } from "@duckdb/node-api";
-import type { DuckDBConnection, DuckDBValue } from "@duckdb/node-api";
+import type { DuckDBConnection, DuckDBValue, DuckDBType } from "@duckdb/node-api";
 import { Effect, Predicate, Schema } from "effect";
 import { PREVIEW_LIMIT, previewValue } from "./Render.ts";
 import type { CatalogRelation, Column } from "./Render.ts";
@@ -11,29 +12,82 @@ import { attempt } from "./internal/session.ts";
 import type { Driver } from "./internal/session.ts";
 
 /** Preserves exact integers and binary buffers supplied by DuckDB. */
-function sqlValue(value: DuckDBValue, type: string) {
-  if (typeof value === "number" && Table.sqlType(type) === "integer") {
+function arrowType(type: DuckDBType): Arrow.DataType {
+  switch (type.typeId) {
+    case DuckDBTypeId.ARRAY:
+    case DuckDBTypeId.LIST:
+      return new Arrow.List(new Arrow.Field("item", arrowType(type.valueType), true));
+    case DuckDBTypeId.STRUCT:
+      return new Arrow.Struct(
+        type.entryNames.map(
+          (name, i) => new Arrow.Field(name, arrowType(type.entryTypes[i]), true),
+        ),
+      );
+    case DuckDBTypeId.ENUM:
+      return new Arrow.Utf8();
+    case DuckDBTypeId.UBIGINT:
+      return new Arrow.Uint64();
+    default:
+      return Table.dataType(type.toString());
+  }
+}
+
+type ArrowField =
+  | null
+  | string
+  | number
+  | boolean
+  | bigint
+  | Uint8Array
+  | Uint32Array
+  | ReadonlyArray<ArrowField>
+  | { readonly [name: string]: ArrowField };
+function sqlValue(value: DuckDBValue, type: DuckDBType, nested = false): ArrowField {
+  if (value === null) {
+    return null;
+  }
+  if (typeof value === "number" && Table.sqlType(type.toString()) === "integer") {
     return BigInt(value);
   }
-  if (Predicate.isObject(value) && Predicate.isUint8Array(value.bytes)) {
+  if (typeof value !== "object") {
+    return value;
+  }
+  if (
+    "items" in value &&
+    (type.typeId === DuckDBTypeId.ARRAY || type.typeId === DuckDBTypeId.LIST)
+  ) {
+    return value.items.map((item) => sqlValue(item, type.valueType, true));
+  }
+  if (
+    "entries" in value &&
+    type.typeId === DuckDBTypeId.STRUCT &&
+    !Array.isArray(value.entries)
+  ) {
+    const entries = value.entries;
+    return Object.fromEntries(
+      type.entryNames.map((name, i) => [
+        name,
+        sqlValue(entries[name], type.entryTypes[i], true),
+      ]),
+    );
+  }
+  if ("bytes" in value && Predicate.isUint8Array(value.bytes)) {
     return value.bytes;
   }
-  if (Predicate.isObject(value)) {
-    if (typeof value.days === "number") {
-      return value.days * 86_400_000;
-    }
-    if (typeof value.micros === "bigint") {
-      return value.micros;
-    }
-    if (typeof value.value === "bigint" && typeof value.scale === "number") {
-      const words = new Uint32Array(4);
-      for (let i = 0; i < words.length; i++) {
-        words[i] = Number(BigInt.asUintN(32, value.value >> BigInt(i * 32)));
-      }
-      return words;
-    }
+  if ("days" in value) {
+    return value.days * 86_400_000;
   }
-  return value;
+  if ("micros" in value) {
+    return nested ? Number(value.micros) / 1000 : value.micros;
+  }
+  if ("value" in value && "scale" in value && typeof value.value === "bigint") {
+    const words = new Uint32Array(4);
+    for (let i = 0; i < words.length; i++) {
+      words[i] = Number(BigInt.asUintN(32, value.value >> BigInt(i * 32)));
+    }
+    return words;
+  }
+  throw new Error("Cast SQL type " + type.toString() + " before transferring it");
 }
 
 function text(value: unknown): string {
@@ -139,11 +193,11 @@ export const open = Effect.fnUntraced(function* (path: string, readWrite = false
       const result = await execution.stream("SELECT * FROM " + quote(name));
       const columns = result
         .columnNames()
-        .map((label, i) => ({ name: label, type: result.columnType(i).toString() }));
+        .map((label, i) => ({ name: label, type: result.columnType(i) }));
       const table = new Table.Builder(
         columns.map(({ name: label, type }) => ({
           name: label,
-          type: Table.sqlType(type),
+          type: arrowType(type),
         })),
       );
       for await (const chunk of result) {
