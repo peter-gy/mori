@@ -545,7 +545,6 @@ function scratch(
   spool: Spool.Spool,
   owner: string,
 ): Effect.Effect<Sample, Error> {
-  const notebookId = "sampler-" + crypto.randomUUID();
   const session = binding.session;
 
   return Effect.gen(function* () {
@@ -559,8 +558,7 @@ function scratch(
     if (!Python.forms.accepts(name)) {
       return yield* Effect.fail(new Error(`${name} is not a Python name`));
     }
-    const incoming = yield* spool.files.incoming(notebookId);
-    yield* spool.stage(notebookId, [], 1);
+    const { notebookId, incoming } = yield* spool.sampleDirectory;
     const code = Python.bound({
       incoming,
       path: spool.files.path,
@@ -650,5 +648,5 @@ function scratch(
       variable: result.variable,
       ms: Date.now() - began,
     };
-  }).pipe(Effect.ensuring(spool.settle(notebookId)));
+  }).pipe(Effect.scoped);
 }

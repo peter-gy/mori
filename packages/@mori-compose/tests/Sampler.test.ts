@@ -6,7 +6,9 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit, Scope } from "effect";
 import { Marimo } from "../src/index.ts";
 import type { ComposeHost } from "../src/index.ts";
-import { document, open } from "./host.ts";
+import * as Sources from "../src/Sources.ts";
+import * as Spool from "../src/Spool.ts";
+import { document, open, until } from "./host.ts";
 
 /**
  * A marimo checkout at the revision mori vendors. The source is a stock `marimo edit`
@@ -186,6 +188,66 @@ live("the stock marimo sampler", () => {
       await Effect.runPromise(Scope.close(scope, Exit.void));
     }
   }, 180_000);
+
+  it("releases each scratch directory after success, refusal, and cancellation", async () => {
+    const scope = Scope.makeUnsafe();
+    try {
+      const marimo = await source(scope);
+      const sources = new Sources.Sources(marimo.root, [
+        marimo.grant(["runtime.execute"]),
+      ]);
+      try {
+        const directory = NodePath.join(marimo.root, ".spool");
+        const spool = await Effect.runPromise(Spool.make({ directory, budget: 1 }));
+        const entries = () => NodeFs.readdir(NodePath.join(directory, "incoming"));
+        const projection = await Effect.runPromise(spool.files.incoming("projection"));
+        const baseline = await entries();
+        const resolved = await sources.resolve(
+          marimo.path,
+          () => {},
+          new AbortController().signal,
+        );
+        if (resolved.status !== "resolved") {
+          throw new Error(resolved.message);
+        }
+        const take = Sources.take(resolved.binding, "rate", "level", spool, "sample");
+        await Effect.runPromise(take);
+        expect(await entries()).toEqual(baseline);
+        // The retained one-byte sample leaves no room for another scratch export.
+        await expect(Effect.runPromise(take)).rejects.toThrow(/budget/);
+        expect(await entries()).toEqual(baseline);
+        await Effect.runPromise(spool.release("sample"));
+
+        const resume = NodePath.join(marimo.root, ".resume");
+        const blocked = await marimo.rates.client.execute({
+          code: `import pathlib, time\nwhile not pathlib.Path(${JSON.stringify(resume)}).exists():\n    time.sleep(0.05)`,
+        });
+        if (!blocked.ok) {
+          throw new Error(blocked.problem.title);
+        }
+        const controller = new AbortController();
+        const cancelled = Effect.runPromiseExit(take, { signal: controller.signal });
+        try {
+          await until(async () => (await entries()).length === baseline.length + 1);
+        } finally {
+          controller.abort();
+          await NodeFs.writeFile(resume, "");
+        }
+        expect(Exit.hasInterrupts(await cancelled)).toBe(true);
+        await marimo.rates.settled(blocked.data.id);
+        expect(await entries()).toEqual(baseline);
+        expect(spool.resident()).toBe(0);
+        expect((await NodeFs.stat(projection)).isDirectory()).toBe(true);
+      } finally {
+        sources.close();
+        marimo.rates.close();
+        marimo.host.close();
+        await NodeFs.rm(marimo.root, { recursive: true, force: true });
+      }
+    } finally {
+      await Effect.runPromise(Scope.close(scope, Exit.void));
+    }
+  }, 120_000);
 
   it("refuses a stock marimo source without the runtime.execute grant", async () => {
     const scope = Scope.makeUnsafe();

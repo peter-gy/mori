@@ -98,7 +98,7 @@ A stock marimo notebook has no value endpoint. A grant with `engine: "python"` a
 checkout = summary
 ```
 
-The composite runs a generated export as a scratch run on the source, which the source's clients see in its runs, and reads the result from its spool, so the source must run on the same machine as the same user. It keeps the sample only when the source still holds the revision its stream showed when the scratch run started, and records the sample with that revision, its digest, and the time the scratch run started. The grant lets the composite run code inside that notebook, so give it only for notebooks you own.
+The composite runs a generated export as a scratch run on the source, which the source's clients see in its runs, and reads the result from its spool, so the source must run on the same machine as the same user. It keeps the sample only when the source still holds the revision its stream showed when the scratch run started, and records the sample with that revision, its digest, and the time the scratch run started. Each scratch run gets a private spool directory. The sampler releases that directory when the sample succeeds, fails, or is cancelled. The grant lets the composite run code inside that notebook, so give it only for notebooks you own.
 
 ## Notebook files
 

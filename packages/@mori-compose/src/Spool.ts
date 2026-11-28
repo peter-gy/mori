@@ -43,6 +43,7 @@ import type * as Protocol from "@mori/core/Protocol";
 import * as Value from "@mori/core/Value";
 import * as Table from "@mori/core/Table";
 import * as Transfer from "@mori/core/Transfer";
+import type { Scope } from "effect";
 import { Effect, Predicate, Result, Schema, Semaphore } from "effect";
 
 /** How large the spool may grow. */
@@ -80,6 +81,12 @@ export interface Spool {
   readonly engine: Transfer.Spool;
   /** What an engine out of the composite's process uses. */
   readonly files: Files;
+  /** Reserves space for one scratch export and releases its directory when the sample ends. */
+  readonly sampleDirectory: Effect.Effect<
+    { readonly notebookId: string; readonly incoming: string },
+    never,
+    Scope.Scope
+  >;
   /**
    * Verifies the receipt an export cell of `notebookId` showed for `name`, installs
    * its blob, and pins it for `owner`.
@@ -653,30 +660,42 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     files: {
       incoming: (notebookId) =>
         serial(
-          Effect.suspend(() => {
+          Effect.gen(function* () {
             const known = external.get(notebookId);
-
             if (known !== undefined) {
-              return Effect.succeed(known);
+              return known;
             }
-
             const directory = NodePath.join(
               incoming,
               `x-${Buffer.from(notebookId, "utf8").toString("hex")}`,
             );
-
-            external.set(notebookId, directory);
-
-            return Effect.as(
-              Effect.promise(() =>
-                NodeFs.mkdir(directory, { recursive: true, mode: 0o700 }),
-              ),
-              directory,
+            yield* Effect.promise(() =>
+              NodeFs.mkdir(directory, { recursive: true, mode: 0o700 }),
             );
+            external.set(notebookId, directory);
+            return directory;
           }),
         ),
       path: pathOf,
     },
+    sampleDirectory: Effect.gen(function* () {
+      const notebookId = "sampler-" + NodeCrypto.randomUUID();
+      const directory = yield* Effect.acquireRelease(
+        spool.files.incoming(notebookId),
+        (path) =>
+          Effect.andThen(
+            spool.settle(notebookId),
+            serial(
+              Effect.promise(async () => {
+                external.delete(notebookId);
+                await NodeFs.rm(path, { recursive: true, force: true });
+              }),
+            ),
+          ),
+      );
+      yield* spool.stage(notebookId, [], 1);
+      return { notebookId, incoming: directory };
+    }),
     adopt,
     blob: blobOf,
     stage: (notebookId, digests, exports = 0) =>
