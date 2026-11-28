@@ -130,15 +130,6 @@ async function openVerified(root: string, path: string, flags: number) {
   }
 }
 
-/** Opens the notebook file at `path` to read and write it, or null when it is gone. */
-export function open(root: string, path: string): Promise<NodeFs.FileHandle | null> {
-  return openVerified(root, path, O_RDWR).catch(absent);
-}
-
-/** Reads a file the host opened from its start. */
-export const contents = (handle: NodeFs.FileHandle): Promise<string> =>
-  handle.readFile("utf8");
-
 /**
  * The text of the notebook file at `path` and its identity, read through one handle,
  * or null when it is gone.
@@ -168,14 +159,14 @@ export async function read(
     }
 
     // A read at an explicit position leaves the handle's own position at the start.
-    return { text: await contents(handle), file: await identity(handle) };
+    return { text: await handle.readFile("utf8"), file: await identity(handle) };
   } finally {
     await handle.close();
   }
 }
 
-/** Replaces the contents of a file the host opened, which keeps its identity. */
-export async function overwrite(handle: NodeFs.FileHandle, text: string) {
+/** Writes `text` over the contents of a file opened to write. */
+async function overwrite(handle: NodeFs.FileHandle, text: string) {
   const data = Buffer.from(text, "utf8");
 
   await handle.truncate(0);

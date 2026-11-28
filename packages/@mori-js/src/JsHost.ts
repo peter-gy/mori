@@ -4,7 +4,9 @@
  * Every file under the root whose first line is a cell or app marker is a notebook,
  * whatever its extension. Creating, renaming, moving, saving, and deleting a notebook
  * change its file, one change at a time, and each change resolves the file's path
- * inside the root again and refuses symbolic links. Deleting a notebook removes its
+ * inside the root again and refuses symbolic links. A save writes a temporary file
+ * beside the notebook and renames it into place, so a failed save leaves the old file
+ * whole. Deleting a notebook removes its
  * file only while it is the file the host last created, read, or wrote there, so a
  * file another program put at the path stays. Each notebook's runtime is a
  * worker thread that holds its namespace, so a notebook's cells share values across
@@ -146,12 +148,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const location = (notebookId: string) =>
     paths.get(notebookId) ?? host.record(notebookId)?.path ?? null;
 
-  /** Records the file `handle` holds as the file at `path`. */
-  const record = (path: string, handle: NodeFs.FileHandle) =>
-    Effect.tryPromise({ try: () => Files.identity(handle), catch: backendError }).pipe(
-      Effect.map((file) => ledger.refresh(path, file)),
-    );
-
   const save =
     (notebookId: () => string): Backend.Backend["save"] =>
     (document, decisions) =>
@@ -166,60 +162,37 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           cells: [...document.cells.values()].map(Document.cellInput),
           appConfig: document.appConfig,
         });
+        const onDisk = yield* Effect.tryPromise({
+          try: () => Files.read(root, path),
+          catch: backendError,
+        });
+        const baseline = known.get(path);
 
-        return yield* Effect.acquireUseRelease(
-          Effect.tryPromise({ try: () => Files.open(root, path), catch: backendError }),
-          (handle) =>
-            Effect.gen(function* () {
-              const onDisk =
-                handle === null
-                  ? null
-                  : yield* Effect.tryPromise({
-                      try: () => Files.contents(handle),
-                      catch: backendError,
-                    });
-              const baseline = known.get(path);
+        if (baseline !== undefined && (onDisk?.text ?? null) !== baseline) {
+          if (decisions["file"] === "reload" && onDisk !== null) {
+            const contents = yield* Effect.try({
+              try: () => Format.parse(onDisk.text),
+              catch: backendError,
+            });
 
-              if (baseline !== undefined && onDisk !== baseline) {
-                if (
-                  decisions["file"] === "reload" &&
-                  onDisk !== null &&
-                  handle !== null
-                ) {
-                  const contents = yield* Effect.try({
-                    try: () => Format.parse(onDisk),
-                    catch: backendError,
-                  });
+            known.set(path, onDisk.text);
+            ledger.refresh(path, onDisk.file);
 
-                  known.set(path, onDisk);
-                  yield* record(path, handle);
+            return { cells: contents.cells, appConfig: contents.appConfig };
+          }
 
-                  return { cells: contents.cells, appConfig: contents.appConfig };
-                }
+          if (decisions["file"] !== "overwrite") {
+            return yield* changed(path, onDisk === null);
+          }
+        }
 
-                if (decisions["file"] !== "overwrite") {
-                  return yield* changed(path, onDisk === null);
-                }
-              }
+        const file = yield* Effect.tryPromise({
+          try: () => Files.replace(root, path, text),
+          catch: backendError,
+        });
 
-              if (handle === null) {
-                const file = yield* Effect.tryPromise({
-                  try: () => Files.create(root, path, text),
-                  catch: backendError,
-                });
-
-                ledger.refresh(path, file);
-              } else {
-                yield* Effect.tryPromise({
-                  try: () => Files.overwrite(handle, text),
-                  catch: backendError,
-                });
-                yield* record(path, handle);
-              }
-              known.set(path, text);
-            }),
-          (handle) => Effect.promise(async () => handle?.close()),
-        );
+        ledger.refresh(path, file);
+        known.set(path, text);
       }).pipe(changes.withPermits(1));
 
   const backend: Backend.Make = (ctx) =>

@@ -164,6 +164,38 @@ it("asks before saving over a file that changed on disk", async () => {
   }
 });
 
+it("replaces the notebook file in one step, so a failed save keeps the original", async () => {
+  const s = await open({ "locked/model.js": notebookFile({ a: "const a = 1;" }) });
+  const locked = NodePath.join(s.root, "locked");
+  const path = NodePath.join(locked, "model.js");
+  const held = NodePath.join(s.root, "held.js");
+
+  try {
+    const notebook = await s.notebook(NodePath.join("locked", "model.js"));
+
+    await NodeFs.link(path, held);
+    await notebook.replace("a", "const a = 2;");
+    data(await notebook.client.save());
+    expect(await NodeFs.readFile(held, "utf8")).toBe(
+      notebookFile({ a: "const a = 1;" }),
+    );
+    expect(await NodeFs.readFile(path, "utf8")).toBe(
+      notebookFile({ a: "const a = 2;" }),
+    );
+
+    await notebook.replace("a", "const a = 3;");
+    await NodeFs.chmod(locked, 0o555);
+    expect(await notebook.client.save()).toMatchObject({ ok: false });
+    expect(await NodeFs.readFile(path, "utf8")).toBe(
+      notebookFile({ a: "const a = 2;" }),
+    );
+    expect(await NodeFs.readdir(locked)).toEqual(["model.js"]);
+  } finally {
+    await NodeFs.chmod(locked, 0o755);
+    await s.close();
+  }
+});
+
 it("finds notebooks by their first line and reports files it cannot read", async () => {
   const s = await open({
     "plain.js": "export const x = 1;\n",
