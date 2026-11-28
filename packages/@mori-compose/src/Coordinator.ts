@@ -2030,10 +2030,11 @@ export const make =
           }),
         // A preparation starts the child runtime of each engine the document needs,
         // after the shutdowns of earlier runtimes ended theirs. Children a runtime never
-        // adopts stop with the preparation's scope.
+        // adopts stop with the preparation's scope, as when a stop cancels it.
         prepare: () =>
           Effect.gen(function* () {
             const children: Array<Prepared["children"][number]> = [];
+            const kinds = new Set<string>();
             let adopted = false;
 
             yield* Effect.addFinalizer(() =>
@@ -2041,7 +2042,19 @@ export const make =
                 ? Effect.void
                 : Effect.forEach(children, ({ child }) => Effect.ignore(child.stop), {
                     discard: true,
-                  }),
+                  }).pipe(
+                    Effect.andThen(
+                      Effect.sync(() => {
+                        // An engine that failed to start keeps its message.
+                        for (const kind of kinds) {
+                          if (engineStates.get(kind)?.status === "starting") {
+                            engineStates.delete(kind);
+                          }
+                        }
+                      }),
+                    ),
+                    Effect.andThen(publishState),
+                  ),
             );
             yield* Effect.forEach([...shutdowns], Deferred.await, { discard: true });
 
@@ -2052,6 +2065,7 @@ export const make =
                 continue;
               }
 
+              kinds.add(kind);
               engineStates.set(kind, {
                 status: "starting",
                 version: null,
@@ -2059,11 +2073,13 @@ export const make =
               });
               yield* publishState;
 
-              const started = yield* Effect.gen(function* () {
+              // A child's start and its place among the children are one step, so an
+              // interrupted preparation stops every child runtime it started.
+              yield* Effect.gen(function* () {
                 const child = yield* projection.execution;
                 const runtime = (yield* child.live) ?? (yield* child.start);
 
-                return { kind, child, runtime };
+                children.push({ kind, child, runtime });
               }).pipe(
                 Effect.tapError((error) =>
                   Effect.sync(() =>
@@ -2080,9 +2096,8 @@ export const make =
                       message: `The ${kind} engine could not start: ${error.message}`,
                     }),
                 ),
+                Effect.uninterruptible,
               );
-
-              children.push(started);
             }
 
             return {

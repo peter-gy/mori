@@ -478,3 +478,56 @@ describe("faults in a child engine", () => {
     }
   }, 60_000);
 });
+
+/** Whether the runtime of an engine's execution child has ended. */
+async function ended(engine: Controlled) {
+  const child = await Effect.runPromise(engine.host().notebook(engine.execution()));
+
+  return (await Effect.runPromise(child.runtime))?.state.status === "ended";
+}
+
+describe("a stop while a runtime prepares", () => {
+  it("stops the child runtimes the preparation started, and publishes no runtime", async () => {
+    const sql = controlled(Engines.sql());
+    const js = controlled(Engines.js());
+    const { promise: held, resolve: answer } = Promise.withResolvers<void>();
+
+    js.inject({ operation: "start", kind: "answer", until: held });
+
+    const s = await open({ "doc.mori": tier }, { engines: [sql.engine, js.engine] });
+
+    try {
+      const notebook = await s.notebook("doc.mori");
+      const stream = follow(notebook.client);
+
+      await until(() => stream.state.ready);
+
+      const starting = notebook.client.start();
+
+      await until(() => js.calls.some((call) => call.operation === "start"));
+
+      const stopped = await notebook.client.stop();
+
+      answer();
+
+      const refused = await starting;
+
+      expect(stopped.ok ? null : stopped.problem).toMatchObject({
+        type: "urn:marimo:problem:no-runtime",
+      });
+      expect(refused.ok ? null : refused.problem).toMatchObject({
+        type: "urn:marimo:problem:conflict",
+        detail: "A stop cancelled the runtime's preparation",
+      });
+      await until(async () => (await ended(sql)) && (await ended(js)));
+      expect(stream.state.runtime).toBeNull();
+
+      await notebook.start();
+      expect((await notebook.run("threshold")).state).toMatchObject({
+        outcome: { kind: "succeeded" },
+      });
+    } finally {
+      await s.close();
+    }
+  }, 60_000);
+});

@@ -1,5 +1,5 @@
 import { describe as group, expect, it } from "@effect/vitest";
-import { Effect, Fiber } from "effect";
+import { Deferred, Effect, Fiber } from "effect";
 import * as Backend from "../src/Backend.ts";
 import * as Host from "../src/Host.ts";
 import { Problems, Schemas } from "../src/Protocol.ts";
@@ -158,6 +158,75 @@ group("a runtime's preparation", () => {
 
       expect(released).toEqual(["released"]);
     }).pipe(Effect.scoped),
+  );
+
+  it.live(
+    "cancels a preparation that a stop arrives during, and prepares afresh after its release",
+    () =>
+      Effect.gen(function* () {
+        const entered = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const order: Array<string> = [];
+        let calls = 0;
+        const { host, handle, stream } = yield* world({
+          wrap: (backend) => ({
+            ...backend,
+            prepare: (decisions) =>
+              Effect.suspend(() => {
+                calls += 1;
+
+                if (calls > 1) {
+                  order.push("prepared again");
+
+                  return backend.prepare(decisions);
+                }
+
+                return Effect.addFinalizer(() =>
+                  Effect.sync(() => order.push("releasing")).pipe(
+                    Effect.andThen(Deferred.await(release)),
+                    Effect.andThen(Effect.sync(() => order.push("released"))),
+                  ),
+                ).pipe(
+                  Effect.andThen(Deferred.succeed(entered, undefined)),
+                  Effect.andThen(Effect.never),
+                );
+              }),
+          }),
+        });
+
+        const starting = yield* host
+          .start({ ...call, key: "s1" })
+          .pipe(Effect.forkChild);
+
+        yield* Deferred.await(entered);
+
+        const stopped = yield* host.stop(call).pipe(Effect.flip);
+        const refused = yield* Fiber.join(starting).pipe(Effect.flip);
+
+        expect(stopped).toMatchObject({
+          _tag: "NoRuntimeProblem",
+          detail:
+            "Notebook n1 has no runtime; the stop cancelled the one being prepared",
+        });
+        expect(refused).toMatchObject({
+          _tag: "ConflictProblem",
+          detail: "A stop cancelled the runtime's preparation",
+        });
+        expect(yield* handle.runtime).toBeNull();
+
+        const again = yield* host.start({ ...call, key: "s2" }).pipe(Effect.forkChild);
+
+        // The release is held open, so a start that did not wait for it prepares now.
+        yield* Effect.sleep(50);
+        expect(order).toEqual(["releasing"]);
+        yield* Deferred.succeed(release, undefined);
+
+        const started = yield* Fiber.join(again);
+
+        yield* stream.until((entry) => describe(entry) === "runtime:ready");
+        expect(started.started).toBe(true);
+        expect(order).toEqual(["releasing", "released", "prepared again"]);
+      }).pipe(Effect.scoped),
   );
 
   it.live("ends a runtime failed when its preparation fails", () =>

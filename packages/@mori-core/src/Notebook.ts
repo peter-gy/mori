@@ -17,6 +17,7 @@ import {
   Duration,
   Effect,
   Exit,
+  Fiber,
   Queue,
   Ref,
   Result,
@@ -122,6 +123,10 @@ export interface Interface {
    * with the runtime as the stream last published it when the backend's `stop` returned.
    *
    * Queued runs are cancelled at once, and none is handed to the backend afterwards.
+   * With no live runtime but a start's preparation under way, it cancels the
+   * preparation, whose starts answer `conflict`, and answers `no-runtime`. The backend's
+   * `prepare` is interrupted and its scope closes, so what it acquired is released
+   * before the next preparation begins.
    */
   readonly stop: (requestId: string | null) => Effect.Effect<Protocol.Runtime, Problem>;
   /**
@@ -267,14 +272,19 @@ type RecordKind =
 interface Preparation {
   readonly decisions: Readonly<Record<string, string>> | undefined;
   readonly scope: Scope.Closeable;
-  /** Done once the backend prepared, or failed to, which a start reports. */
+  /**
+   * Done once the backend prepared, or failed to, which a start reports. A stop that
+   * cancelled the preparation fails it with a conflict.
+   */
   readonly done: Deferred.Deferred<
     Result.Result<Engine.Prepared, Engine.Fault>,
-    Problems.DecisionRequiredProblem
+    Problems.DecisionRequiredProblem | Problems.ConflictProblem
   >;
+  /** The fiber that runs the backend's `prepare`. */
+  fiber: Fiber.Fiber<unknown> | null;
   /** The runtime that adopted it, once one has. */
   runtime: Protocol.Runtime | null;
-  /** Set once its scope closed with no runtime adopting it. */
+  /** Set once its scope closed, or began to, with no runtime adopting it. */
   discarded: boolean;
 }
 
@@ -324,6 +334,12 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   let launching: Protocol.Runtime | null = null;
   /** The preparation starts share while it runs, until a runtime adopts it or none can. */
   let preparing: Preparation | null = null;
+  /**
+   * Done once the last cancelled preparation's scope has closed. The next preparation
+   * waits for it, so what the backend acquires anew is never what the cancelled one is
+   * still releasing.
+   */
+  let releasing: Deferred.Deferred<void> | null = null;
   /** The scope of each runtime's preparation, which closes once the runtime has ended. */
   const prepared = new Map<string, Scope.Closeable>();
   /** The decisions each runtime started with, which a restart's replacement reuses. */
@@ -1167,13 +1183,22 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           decisions,
           scope: own,
           done: Deferred.makeUnsafe(),
+          fiber: null,
           runtime: null,
           discarded: false,
         };
+        const released = releasing;
 
         preparing = preparation;
-        yield* engine.prepare(decisions).pipe(
-          Scope.provide(own),
+        preparation.fiber = yield* Effect.andThen(
+          released === null ? Effect.void : Deferred.await(released),
+          // A stop may cancel the preparation before its fiber first runs.
+          Effect.suspend(() =>
+            preparation.discarded
+              ? Effect.interrupt
+              : engine.prepare(decisions).pipe(Scope.provide(own)),
+          ),
+        ).pipe(
           Effect.matchEffect({
             onSuccess: (value) =>
               Deferred.succeed(preparation.done, Result.succeed(value)),
@@ -1192,6 +1217,58 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         return preparation;
       });
     });
+
+  /**
+   * Cancels the preparation under way, which no runtime adopted, for a stop. The starts
+   * that share it answer `conflict`, and its scope closes once the backend's `prepare`
+   * has stopped, so the release in the scope undoes what it acquired. Answers whether
+   * there was one to cancel.
+   *
+   * It runs under the lock, and the interruption and the scope's close may call the
+   * backend, so they run in a fiber of their own.
+   */
+  const cancelPreparation = Effect.suspend(() => {
+    const preparation = preparing;
+
+    if (
+      preparation === null ||
+      preparation.runtime !== null ||
+      preparation.discarded
+    ) {
+      return Effect.succeed(false);
+    }
+
+    const released = Deferred.makeUnsafe<void>();
+
+    preparation.discarded = true;
+    preparing = null;
+    releasing = released;
+    Deferred.doneUnsafe(
+      preparation.done,
+      Exit.fail(
+        new Problems.ConflictProblem({
+          detail: "A stop cancelled the runtime's preparation",
+        }),
+      ),
+    );
+
+    return Effect.andThen(
+      preparation.fiber === null ? Effect.void : Fiber.interrupt(preparation.fiber),
+      Scope.close(preparation.scope, Exit.void),
+    ).pipe(
+      Effect.ensuring(
+        Effect.sync(() => {
+          Deferred.doneUnsafe(released, Exit.void);
+
+          if (releasing === released) {
+            releasing = null;
+          }
+        }),
+      ),
+      Effect.forkIn(scope),
+      Effect.as(true),
+    );
+  });
 
   /** Closes a preparation no runtime adopted, so no later start adopts it. */
   const discard = (preparation: Preparation) =>
@@ -1632,6 +1709,17 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       controlled(
         decide(
           Effect.gen(function* () {
+            // A runtime still preparing is not public yet, so the stop cancels the
+            // preparation and answers that there is no runtime.
+            if (
+              (runtime === null || runtime.state.status === "ended") &&
+              (yield* cancelPreparation)
+            ) {
+              return yield* new Problems.NoRuntimeProblem({
+                detail: `Notebook ${notebookId} has no runtime; the stop cancelled the one being prepared`,
+              });
+            }
+
             const live = yield* requireLive();
             runtimeRequest = requestId;
 
