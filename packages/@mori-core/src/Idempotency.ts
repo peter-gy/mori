@@ -55,7 +55,7 @@ export type Rejection =
   | Problems.ConflictProblem;
 
 /** Runs each mutation once per key. */
-export interface Interface {
+interface Interface {
   readonly execute: <A, E>(
     request: Request,
     work: Effect.Effect<A, E>,
@@ -104,7 +104,7 @@ function canonical(value: unknown): string {
 }
 
 /** The fingerprint of a request: SHA-256 over its operation, notebook, and payload. */
-export const fingerprint = (request: Omit<Request, "key">): string =>
+const fingerprint = (request: Omit<Request, "key">): string =>
   NodeCrypto.createHash("sha256")
     .update(canonical([request.operation, request.notebookId, request.payload]))
     .digest("hex");

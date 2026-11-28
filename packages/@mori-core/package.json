@@ -11,7 +11,6 @@
     "./Files": "./src/Files.ts",
     "./Host": "./src/Host.ts",
     "./Http": "./src/Http.ts",
-    "./Idempotency": "./src/Idempotency.ts",
     "./Ids": "./src/Ids.ts",
     "./Notebook": "./src/Notebook.ts",
     "./Protocol": "./src/Protocol.ts",

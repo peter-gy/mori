@@ -17,8 +17,6 @@ export * as Host from "./Host.ts";
 
 export * as Http from "./Http.ts";
 
-export * as Idempotency from "./Idempotency.ts";
-
 export * as Ids from "./Ids.ts";
 
 export * as Notebook from "./Notebook.ts";
