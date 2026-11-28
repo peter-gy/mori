@@ -40,6 +40,8 @@ import { once } from "node:events";
 import * as NodeFs from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
+import * as NodeZlib from "node:zlib";
 import { StreamRefused } from "@mori/clients/Client";
 import * as Session from "@mori/clients/Session";
 import { discoverHosts } from "@mori/protocol/Discovery";
@@ -248,6 +250,28 @@ const types = new Map([
   [".woff2", "font/woff2"],
   [".woff", "font/woff"],
 ]);
+
+const gzip = NodeUtil.promisify(NodeZlib.gzip);
+const compressible = new Set([".html", ".js", ".css", ".svg", ".json"]);
+
+function acceptsGzip(header: string | undefined) {
+  const quality = new Map<string, number>();
+
+  for (const entry of (header ?? "").toLowerCase().split(",")) {
+    const [name, ...parameters] = entry.trim().split(";");
+    const weight = parameters
+      .map((parameter) => parameter.trim())
+      .find((parameter) => parameter.startsWith("q="));
+
+    if (name !== undefined) {
+      quality.set(name.trim(), weight === undefined ? 1 : Number(weight.slice(2)));
+    }
+  }
+
+  const accepted = quality.get("gzip") ?? quality.get("*") ?? 0;
+
+  return accepted > 0 && accepted <= 1;
+}
 
 /** Checks that the submitted credentials can read a complete catalog. */
 async function catalogError(url: string, token: string, signal: AbortSignal) {
@@ -640,14 +664,27 @@ export function createHandler(options: Options & { readonly origin: () => string
       return;
     }
 
-    const type = types.get(NodePath.extname(page ? "index.html" : file));
+    const extension = NodePath.extname(page ? "index.html" : file);
+    const canCompress = body.length >= 1024 && compressible.has(extension);
+    const encoding = canCompress && acceptsGzip(request.headers["accept-encoding"]);
+    const payload = encoding ? await gzip(body) : body;
+
+    if (canCompress) {
+      response.setHeader("vary", "Accept-Encoding");
+    }
+
+    if (encoding) {
+      response.setHeader("content-encoding", "gzip");
+    }
+
     response.writeHead(200, {
-      "content-type": type ?? "application/octet-stream",
+      "content-type": types.get(extension) ?? "application/octet-stream",
+      "content-length": payload.length,
       "cache-control": asset ? "public, max-age=31536000, immutable" : "no-cache",
       "x-content-type-options": "nosniff",
       "referrer-policy": "no-referrer",
     });
-    response.end(request.method === "HEAD" ? undefined : body);
+    response.end(request.method === "HEAD" ? undefined : payload);
   }
 
   async function handle(

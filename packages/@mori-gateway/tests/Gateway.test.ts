@@ -525,3 +525,37 @@ describe("Gateway.serve", () => {
     );
   });
 });
+
+it("negotiates gzip for static JavaScript and keeps the original available", async () => {
+  const web = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-static-"));
+  const code = "console.log('loaded');\n".repeat(500);
+
+  try {
+    await NodeFs.mkdir(NodePath.join(web, "assets"));
+    await NodeFs.writeFile(NodePath.join(web, "assets", "app.js"), code);
+    const gateway = await start({ web });
+    const url = `${gateway.origin}/assets/app.js`;
+
+    const plain = await fetch(url, { headers: { "accept-encoding": "gzip;q=0, *" } });
+    expect(plain.headers.get("content-encoding")).toBeNull();
+    expect(plain.headers.get("vary")).toBe("Accept-Encoding");
+    expect(await plain.text()).toBe(code);
+
+    const compressed = await fetch(url, { headers: { "accept-encoding": "gzip" } });
+    expect(compressed.headers.get("content-encoding")).toBe("gzip");
+    expect(Number(compressed.headers.get("content-length"))).toBeLessThan(code.length);
+    expect(await compressed.text()).toBe(code);
+
+    const head = await fetch(url, {
+      method: "HEAD",
+      headers: { "accept-encoding": "gzip" },
+    });
+    expect(head.headers.get("content-encoding")).toBe("gzip");
+    expect(head.headers.get("content-length")).toBe(
+      compressed.headers.get("content-length"),
+    );
+    expect(await head.text()).toBe("");
+  } finally {
+    await NodeFs.rm(web, { recursive: true, force: true });
+  }
+});
