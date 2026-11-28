@@ -29,6 +29,7 @@
 import * as NodeChild from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs/promises";
+import * as NodeUrl from "node:url";
 import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
 import * as Ids from "@mori/core/Ids";
@@ -115,36 +116,29 @@ const findRecord = (port: number, stateDir: string | undefined) =>
     catch: () => new MarimoError({ message: "marimo did not publish its record" }),
   });
 
-/** Whether a process is still running. */
-const running = (pid: number) => {
-  try {
-    process.kill(pid, 0);
-
-    return true;
-  } catch {
-    return false;
-  }
-};
-
 /**
  * Starts `marimo edit` on `options.notebooks` and answers its API once it published
  * its discovery record.
  *
- * Closing the scope sends `SIGTERM`, then `SIGKILL` to `uv` and the marimo process
- * after ten seconds, and waits until both have exited.
+ * Closing the scope or losing the parent process sends `SIGTERM` to the owned
+ * process group. The supervisor gives it ten seconds before sending `SIGKILL`.
  */
 export const serve = Effect.fnUntraced(function* (options: ServeOptions) {
   const port = yield* freePort;
   const stateDir =
     options.state === undefined ? undefined : NodePath.join(options.state, "marimo");
-  /** The marimo process `uv` runs, once its record names it. */
-  let marimo: number | null = null;
   const { child, ended } = yield* Effect.acquireRelease(
     Effect.sync(() => {
+      // EOF on this private pipe also closes the group after an uncatchable parent exit.
       const child = NodeChild.spawn(
-        "uv",
+        process.execPath,
         [
+          NodeUrl.fileURLToPath(new URL("./supervise.mjs", import.meta.url)),
           "run",
+          "--locked",
+          "--no-dev",
+          "--extra",
+          "sql",
           "--project",
           options.checkout,
           "marimo",
@@ -155,46 +149,25 @@ export const serve = Effect.fnUntraced(function* (options: ServeOptions) {
           String(port),
         ],
         {
-          stdio: ["ignore", "ignore", "pipe"],
+          detached: true,
+          stdio: ["pipe", "ignore", "pipe"],
           env:
             options.state === undefined
               ? process.env
               : { ...process.env, XDG_STATE_HOME: options.state },
         },
       );
-      // Listen from the start, so an exit before the scope closes is not missed.
       const ended = new Promise<void>((resolve) => {
         child.once("close", () => resolve());
         child.once("error", () => resolve());
       });
-
       return { child, ended };
     }),
-    ({ child, ended }) => {
-      const gone = Effect.promise(() => ended).pipe(
-        Effect.andThen(
-          Effect.suspend(() =>
-            marimo !== null && running(marimo)
-              ? Effect.fail("running" as const)
-              : Effect.void,
-          ).pipe(Effect.retry(Schedule.spaced("50 millis"))),
-        ),
-      );
-
-      return Effect.sync(() => child.kill("SIGTERM")).pipe(
-        Effect.andThen(gone),
-        Effect.timeout("10 seconds"),
-        Effect.catch(() =>
-          Effect.sync(() => {
-            child.kill("SIGKILL");
-
-            if (marimo !== null && running(marimo)) {
-              process.kill(marimo, "SIGKILL");
-            }
-          }).pipe(Effect.andThen(gone), Effect.timeout("10 seconds"), Effect.ignore),
-        ),
-      );
-    },
+    ({ child, ended }) =>
+      Effect.promise(() => {
+        child.stdin.end();
+        return ended;
+      }),
   );
   let exited = false;
   void ended.then(() => {
@@ -214,8 +187,6 @@ export const serve = Effect.fnUntraced(function* (options: ServeOptions) {
         }),
     ),
   );
-
-  marimo = record.process.pid;
 
   const server: Server = { url: record.url, token: record.token };
 

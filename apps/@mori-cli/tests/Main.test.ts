@@ -3,6 +3,7 @@ import * as NodeFs from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
+import * as NodeUtil from "node:util";
 import * as NodeUrl from "node:url";
 import * as Session from "@mori/clients/Session";
 import { writeExamples } from "@mori/compose";
@@ -494,7 +495,99 @@ describe("mori web", () => {
   });
 });
 
+const processes = async () => {
+  const { stdout } = await NodeUtil.promisify(NodeChild.execFile)("ps", [
+    "-axo",
+    "pid=,ppid=,pgid=,stat=",
+  ]);
+  return stdout
+    .trim()
+    .split("\n")
+    .map((line) => {
+      const [pid, parent, group, state] = line.trim().split(/\s+/);
+      return {
+        pid: Number(pid),
+        parent: Number(parent),
+        group: Number(group),
+        state,
+      };
+    })
+    .filter((row) => !row.state?.startsWith("Z"));
+};
+
 describe("mori demo", () => {
+  it.skipIf(!process.env.MARIMO_CHECKOUT)(
+    "reaps both marimo process groups after the demo parent dies",
+    async () => {
+      const run = await spawn([
+        "demo",
+        "--port",
+        "0",
+        "--marimo",
+        process.env.MARIMO_CHECKOUT ?? "",
+        "--no-discovery",
+        "--web",
+        await webBuild(),
+      ]);
+      await expect
+        .poll(() => run.output().includes("Ctrl-C to stop"), { timeout: 60_000 })
+        .toBe(true);
+      const before = await processes();
+      const supervisors = new Set(
+        before.filter((row) => row.parent === run.child.pid).map((row) => row.pid),
+      );
+      const groups = before
+        .filter((row) => supervisors.has(row.parent) && row.pid === row.group)
+        .map((row) => row.group);
+      expect(groups).toHaveLength(2);
+      expect(
+        groups.every((group) =>
+          before.some((row) => row.group === group && row.pid !== group),
+        ),
+      ).toBe(true);
+      const descendants = new Set<number>();
+      const pending = [...supervisors];
+      for (const pid of pending) {
+        descendants.add(pid);
+        pending.push(
+          ...before.filter((row) => row.parent === pid).map((row) => row.pid),
+        );
+      }
+      const surviving = async () =>
+        (await processes()).filter(
+          (row) => descendants.has(row.pid) || groups.includes(row.group),
+        );
+      run.child.kill("SIGKILL");
+      await run.exited;
+      await expect
+        .poll(surviving, { timeout: 15_000 })
+        .toEqual([])
+        .catch(async (error: unknown) => {
+          for (const { pid } of await surviving()) {
+            process.kill(pid, "SIGKILL");
+          }
+          throw error;
+        });
+    },
+    85_000,
+  );
+
+  it("names the missing uv executable when starting a Python demo", async () => {
+    const bin = await temporary("mori-demo-bin-");
+    const { stdout } = await NodeUtil.promisify(NodeChild.execFile)("bun", [
+      "-p",
+      "process.execPath",
+    ]);
+    await NodeFs.symlink(stdout.trim(), NodePath.join(bin, "bun"));
+    await NodeFs.symlink(process.execPath, NodePath.join(bin, "node"));
+    const run = await spawn(
+      ["demo", "--port", "0", "--marimo", ".", "--web", await webBuild()],
+      { PATH: bin },
+    );
+    expect(await run.exited).toBe(1);
+    expect(run.stderr()).toMatch(/(?:spawn uv|not found[^\n]*uv)/i);
+  }, 30_000);
+
   it("reports an older Node.js before writing examples", async () => {
     const bin = await temporary("mori-node-bin-");
     await NodeFs.writeFile(NodePath.join(bin, "node"), "#!/bin/sh\necho v24.15.0\n", {
