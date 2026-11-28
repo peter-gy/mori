@@ -305,6 +305,9 @@ const refusal = (problem: Problem) =>
 
 const isChildError = Schema.is(Child.ChildError);
 
+const processLost =
+  "The Python engine stopped. Run the cell again to start a new Python process.";
+
 const unavailable = (message: string) =>
   new Child.ChildError({ message: `The python engine is unavailable: ${message}` });
 
@@ -334,10 +337,11 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
       generation.state = "retiring";
 
       for (const lose of generation.children) {
-        lose(`The python engine's process was retired: ${reason}`);
+        lose(processLost);
       }
 
-      return Scope.close(generation.scope, Exit.void).pipe(
+      return Effect.logWarning("Retiring the composite Python process", reason).pipe(
+        Effect.andThen(Scope.close(generation.scope, Exit.void)),
         Effect.ensuring(
           Effect.sync(() => {
             generation.state = "retired";
@@ -352,7 +356,7 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
   const lost = (generation: Generation, reason: string) =>
     Effect.andThen(
       retire(generation, reason),
-      Effect.fail(new Child.ChildError({ message: `The python engine ${reason}` })),
+      Effect.fail(new Child.ChildError({ message: processLost })),
     );
 
   /** Runs a request with the engine's `fetch`, as every request of the engine does. */
@@ -372,9 +376,7 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
   ): Effect.Effect<Answer<A>, Child.ChildError> =>
     Effect.suspend(() => {
       if (generation.state !== "live") {
-        return Effect.fail(
-          new Child.ChildError({ message: "The python engine's process was retired" }),
-        );
+        return Effect.fail(new Child.ChildError({ message: processLost }));
       }
 
       return fetching(call(client)).pipe(

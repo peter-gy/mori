@@ -577,11 +577,10 @@ const closed = (port: string) =>
   );
 
 live("the private marimo's process generations", () => {
-  for (const [fault, cause] of [
-    ["lose", "lost the answer to runtime.run"],
-    ["hold", "lost the answer to runtime.run: outlasted"],
-    ["reset", "its stream reset"],
-  ] as const) {
+  const message = expect.stringMatching(
+    /^(?:The python engine lost its records: )?The Python engine stopped\. Run the cell again to start a new Python process\.$/,
+  );
+  for (const fault of ["lose", "hold", "reset"] as const) {
     it(`retires the process when ${fault === "reset" ? "a stream resets" : fault === "lose" ? "a run's answer is lost" : "a run outlasts its bound"}, and the next runtime runs on a fresh one`, async () => {
       const python = breakable();
       const s = await open(
@@ -614,16 +613,13 @@ live("the private marimo's process generations", () => {
               edited.cells["threshold"]?.etag,
           );
           expect((await notebook.run("threshold")).state).toMatchObject({
-            outcome: { kind: "failed" },
+            outcome: { kind: "failed", message },
           });
         }
 
         await until(() => stream.state.runtime?.state.status === "ended", 30_000);
         expect(stream.state.runtime?.state).toMatchObject({
-          outcome: { kind: "failed", message: expect.stringContaining(cause) },
-        });
-        expect(stream.state.runtime?.state).toMatchObject({
-          outcome: { message: expect.stringContaining("python") },
+          outcome: { kind: "failed", message },
         });
 
         for (const port of before) {
