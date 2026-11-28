@@ -54,6 +54,7 @@ const stale = (current: string) =>
     detail: null,
     cell: "growth",
     current,
+    decisions: [],
   });
 
 describe("NotebookView", () => {

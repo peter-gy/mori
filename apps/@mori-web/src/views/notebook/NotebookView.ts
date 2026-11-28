@@ -62,6 +62,7 @@ import {
 } from "../../components/Afterglow.ts";
 import { ConsoleEntryView, MediaView } from "../../components/Media.ts";
 import { failure, notice } from "../../components/Notice.ts";
+import { SaveDecisionProvider, decide } from "../../components/SaveDecision.ts";
 import { Reveal } from "../../components/Reveal.ts";
 import { duration, explain, statusText } from "../../components/Result.ts";
 import { InputPrompt } from "./InputPrompt.ts";
@@ -109,6 +110,7 @@ export const NotebookViewMessage = UiSchema.TaggedEnum({
   SucceededSave: { etag: Schema.String },
   FailedEdit: { cell: Schema.String, error: Notebook.OperationFailed },
   FailedEditNudge: { cell: Schema.String, error: Notebook.OperationFailed },
+  FailedSave: { etag: Schema.String, error: Notebook.OperationFailed },
   FailedOperation: { error: Notebook.OperationFailed },
 });
 
@@ -210,7 +212,8 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
     Notebook.Save.make({ target, etag: accepted.document }).pipe(
       Command.match({
         onSuccess: (etag) => NotebookViewMessage.SucceededSave({ etag }),
-        onFailure: failed,
+        onFailure: (error) =>
+          NotebookViewMessage.FailedSave({ etag: accepted.document, error }),
       }),
     );
   const saving = (accepted: Notebook.Accepted) =>
@@ -461,6 +464,8 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
         ToastProvider,
         notice(failure(error)),
       ),
+    FailedSave: ({ etag, error }) =>
+      $.send(SaveDecisionProvider, decide(target, etag, error)),
     FailedOperation: ({ error }) => $.send(ToastProvider, notice(failure(error))),
   });
 });

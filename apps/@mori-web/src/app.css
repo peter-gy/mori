@@ -410,6 +410,19 @@
   margin-top: 4px;
 }
 
+.save-decision-choice {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.save-decision-choice .dialog-actions {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+
 /* Presence: one avatar per attached client */
 
 .presence {
@@ -467,6 +480,10 @@
 }
 
 /* Workspace */
+
+.workspace-frame {
+  display: contents;
+}
 
 .workspace {
   display: flex;

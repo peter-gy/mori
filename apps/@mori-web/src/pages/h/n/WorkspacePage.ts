@@ -34,6 +34,11 @@ import { Effect, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { failure, notice } from "../../../components/Notice.ts";
 import * as Pane from "../../../components/Pane.ts";
+import {
+  SaveDecisionDialog,
+  SaveDecisionProvider,
+  decide,
+} from "../../../components/SaveDecision.ts";
 import { Presence, RuntimeBadge } from "../../../components/Status.ts";
 import { AppRoute, defaultPanes, workspace } from "../../../routes.ts";
 
@@ -86,6 +91,7 @@ const WorkspacePageMessage = UiSchema.TaggedEnum({
   SucceededRun: { run: Schema.String },
   SucceededSave: { etag: Schema.String },
   SucceededControl: { action: Schema.String },
+  FailedSave: { etag: Schema.String, error: Notebook.OperationFailed },
   FailedEditNudge: { error: Notebook.OperationFailed },
   FailedOperation: { error: Notebook.OperationFailed },
 });
@@ -190,7 +196,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
     Notebook.Save.make({ target: targetOf(route), etag }).pipe(
       Command.match({
         onSuccess: (saved) => WorkspacePageMessage.SucceededSave({ etag: saved }),
-        onFailure: failed,
+        onFailure: (error) => WorkspacePageMessage.FailedSave({ etag, error }),
       }),
     );
 
@@ -628,7 +634,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       ),
   );
 
-  return WorkspacePageDef.make({
+  const Page = WorkspacePageDef.make({
     init: () => ({ popup: null, hintDismissed: false, nudge: null }),
     update: {
       SelectedCell: ($, { cell }) =>
@@ -793,6 +799,8 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       SucceededRun: ($) => $.model,
       SucceededSave: ($) => $.model,
       SucceededControl: ($) => $.model,
+      FailedSave: ($, { etag, error }) =>
+        $.send(SaveDecisionProvider, decide(targetOf($.props.route), etag, error)),
       FailedEditNudge: ($, { error }) =>
         $.evolve({ nudge: null }).send(ToastProvider, notice(failure(error))),
       FailedOperation: ($, { error }) => $.send(ToastProvider, notice(failure(error))),
@@ -954,6 +962,29 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
           ),
       );
     },
+  });
+
+  // The page and its panes send failed saves to one provider, which asks how to
+  // finish them in one dialog.
+  return Html.component({
+    name: "Workspace",
+    props: Schema.Struct({ route: WorkspaceRoute }),
+    model: Schema.Null,
+    message: Schema.Never,
+  }).make({
+    init: () => null,
+    update: ($) => $.model,
+    view: (h) =>
+      SaveDecisionProvider(h, {
+        props: {},
+        view: () =>
+          h.div
+            .class("workspace-frame")
+            .children(
+              Page(h, { props: { route: h.props.route } }),
+              SaveDecisionDialog(h, {}),
+            ),
+      }),
   });
 };
 

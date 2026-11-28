@@ -57,6 +57,14 @@ export class Disconnected extends Schema.TaggedError<Disconnected>()("Disconnect
   message: Schema.String,
 }) {}
 
+/** A choice a host needs before it completes an operation, with the options it offers. */
+export const Decision = Schema.Struct({
+  id: Schema.String,
+  prompt: Schema.String,
+  options: Schema.Array(Schema.Struct({ id: Schema.String, label: Schema.String })),
+});
+export type Decision = typeof Decision.Type;
+
 /** The host refused an operation or could not be reached, with its problem. */
 export class OperationFailed extends Schema.TaggedError<OperationFailed>()(
   "OperationFailed",
@@ -73,6 +81,12 @@ export class OperationFailed extends Schema.TaggedError<OperationFailed>()(
      * edit or a run and the document's for a save. Null when the cell is gone.
      */
     current: Schema.NullOr(Schema.String),
+    /**
+     * The choices the host needs before it completes the operation, such as whether
+     * a save reloads or overwrites a file that changed on disk. Empty for any other
+     * problem.
+     */
+    decisions: Schema.Array(Decision),
   },
 ) {}
 
@@ -346,6 +360,8 @@ const failure = (operation: string, problem: Problem, status: number) => {
         ? problem.document.etag
         : (problem.cell?.etag ?? null)
       : null,
+    decisions:
+      problem.type === "urn:marimo:problem:decision-required" ? problem.decisions : [],
   });
 };
 
@@ -363,6 +379,7 @@ const attempt = <T>(
         detail: null,
         cell: null,
         current: null,
+        decisions: [],
       }),
   });
 
@@ -464,11 +481,18 @@ export class Edit extends Command.Service<Edit>()("@mori/view/Notebook/Edit", {
  *
  * Another change that arrived first fails the save with a `412` {@link OperationFailed}
  * whose `current` is the document's etag now, so a save never writes changes the
- * view has not seen. A host that saves on its own reports it in
- * `Snapshot.Document.saved`.
+ * view has not seen. A host that needs a choice first, such as whether to reload or
+ * overwrite a file that changed on disk, fails it with `409` and the
+ * {@link OperationFailed.decisions} it needs, and a save sent again with `decisions`,
+ * each decision's id mapped to the option chosen, completes it. A host that saves on
+ * its own reports it in `Snapshot.Document.saved`.
  */
 export class Save extends Command.Service<Save>()("@mori/view/Notebook/Save", {
-  args: { target: Target, etag: Schema.String },
+  args: {
+    target: Target,
+    etag: Schema.String,
+    decisions: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  },
   success: Schema.String,
   error: OperationFailed,
 }) {
@@ -476,12 +500,16 @@ export class Save extends Command.Service<Save>()("@mori/view/Notebook/Save", {
     Effect.gen(function* () {
       const gateway = yield* Gateway.Service;
 
-      return ({ target, etag }) =>
+      return ({ target, etag, decisions }) =>
         send("notebook.save", (signal) =>
           gateway
             .client(target.host)
             .notebook(target.notebook)
-            .save({ ifMatch: `"${etag}"`, signal }),
+            .save(
+              decisions === undefined
+                ? { ifMatch: `"${etag}"`, signal }
+                : { ifMatch: `"${etag}"`, decisions: { ...decisions }, signal },
+            ),
         ).pipe(Effect.map(({ document }) => document.saved_etag ?? document.etag));
     }),
   );

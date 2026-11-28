@@ -103,13 +103,38 @@ const host = (
         };
       }),
     ),
-    Notebook.Save.toLayer(({ etag }) =>
-      Effect.sync(() => {
-        sent.push(`save ${etag}`);
+    // A document whose etag is `doc-disk` has a file that changed on disk, so its save
+    // needs a decision.
+    Notebook.Save.toLayer(({ etag, decisions }) => {
+      const picked = Object.entries(decisions ?? {}).map(
+        ([id, option]) => `${id}=${option}`,
+      );
 
-        return etag;
-      }),
-    ),
+      sent.push(["save", etag, ...picked].join(" "));
+
+      return etag === "doc-disk" && decisions === undefined
+        ? Effect.fail(
+            new Notebook.OperationFailed({
+              operation: "notebook.save",
+              status: 409,
+              title: "Decision required",
+              detail: "The notebook file changed on disk since it was read.",
+              cell: null,
+              current: null,
+              decisions: [
+                {
+                  id: "file",
+                  prompt: "Resolve the change to forecast.py",
+                  options: [
+                    { id: "reload", label: "Reload the file" },
+                    { id: "overwrite", label: "Save this revision over it" },
+                  ],
+                },
+              ],
+            }),
+          )
+        : Effect.succeed(etag);
+    }),
     Notebook.Run.toLayer(({ cells }) =>
       Effect.sync(() => {
         sent.push(`run ${cells.map((cell) => `${cell.id}@${cell.etag}`).join()}`);
@@ -293,3 +318,42 @@ it.layer(unsaved.layer, { buildPerTest: true })("App with unsaved edits", (it) =
     }),
   );
 });
+
+const conflicted = host("/h/py/n/n1?panes=graph", {
+  ...unsavedIdle(),
+  document: {
+    etag: "doc-disk",
+    orderEtag: "order-1",
+    savedEtag: "doc-1",
+    saved: false,
+  },
+});
+
+it.layer(conflicted.layer, { buildPerTest: true })(
+  "App with a file that changed on disk",
+  (it) => {
+    it.effect("asks whether to reload or overwrite, then saves with the choice", () =>
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(Web, props);
+
+        yield* play.click(HtmlLocator.role("button", { name: "Save" }));
+        yield* play.expect(Locator.text("Resolve the change to forecast.py")).toExist();
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Reload the file" }))
+          .toExist();
+        yield* play.expect(Locator.text("Unsaved changes")).toExist();
+
+        yield* play.click(
+          HtmlLocator.role("button", { name: "Save this revision over it" }),
+        );
+        assert.deepStrictEqual(conflicted.sent, [
+          "save doc-disk",
+          "save doc-disk file=overwrite",
+        ]);
+        yield* play
+          .expect(Locator.text("Resolve the change to forecast.py"))
+          .toBeAbsent();
+      }),
+    );
+  },
+);
