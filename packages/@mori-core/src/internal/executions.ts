@@ -579,6 +579,32 @@ export class Executions {
     return changes;
   }
 
+  /**
+   * Advances a completed execution's entry for `name` past the variable's latest
+   * update, when it held the revision just before it.
+   */
+  advance(executionId: string, name: string): Array<Change> {
+    const bound = this.#names.get(name);
+    const result = bound && this.#results.get(bound.executionId);
+    const variable = bound && result?.variables.get(bound.itemId);
+    const cellId = this.#results.get(executionId)?.execution.cell_id;
+
+    if (
+      !variable ||
+      variable.revision.update === 0 ||
+      !cellId ||
+      this.#cells.get(cellId) !== executionId
+    ) {
+      return [];
+    }
+
+    return this.#keepCurrent(
+      cellId,
+      { ...variable.revision, update: variable.revision.update - 1 },
+      variable,
+    );
+  }
+
   unbind(name: string): Array<Change> {
     const bound = this.#names.get(name);
     const result = bound && this.#results.get(bound.executionId);

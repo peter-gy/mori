@@ -1024,6 +1024,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
                 event.exemptCell,
               ),
             );
+      case "Advanced":
+        return runtime?.id !== event.runtimeId || runtime.state.status === "ended"
+          ? undefined
+          : yield* apply(executions.advance(event.executionId, event.name));
       case "VariableUnbound":
         return runtime?.id !== event.runtimeId || runtime.state.status === "ended"
           ? undefined
@@ -1244,11 +1248,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const cancelPreparation = Effect.suspend(() => {
     const preparation = preparing;
 
-    if (
-      preparation === null ||
-      preparation.runtime !== null ||
-      preparation.discarded
-    ) {
+    if (preparation === null || preparation.runtime !== null || preparation.discarded) {
       return Effect.succeed(false);
     }
 

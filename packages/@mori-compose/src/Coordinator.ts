@@ -138,20 +138,6 @@ interface Mirror {
   >;
   /** The public input each child input stands for, by child input id. */
   readonly inputs: Map<string, Protocol.ItemId>;
-  /**
-   * Child variable updates held until the next record shows whether the child
-   * republished the completion of the cell whose own code made them.
-   */
-  readonly updates: Array<Update>;
-}
-
-/** A child variable update the coordinator has not published yet. */
-interface Update {
-  readonly name: string;
-  readonly type: string | null;
-  readonly preview: string | null;
-  /** The child revision the update reached. */
-  readonly revision: Protocol.Revision;
 }
 
 /** What a composite runtime's preparation started: one child runtime per engine. */
@@ -171,7 +157,6 @@ const emptyMirror = (): Mirror => ({
   origins: new Map(),
   variables: new Map(),
   inputs: new Map(),
-  updates: [],
 });
 
 /** One child run a composite run admitted, until it ends. */
@@ -1005,6 +990,45 @@ export const make =
               );
             }
 
+            // A child republishes a completed execution whose own code updated a value
+            // it read, with the entry advanced to the update, so the public execution's
+            // entry advances with it and its result stays current.
+            if (exec.completed) {
+              if (state.status !== "completed") {
+                return;
+              }
+
+              for (const [name, read] of Object.entries(
+                dependsOf(mirror, state.depends_on),
+              )) {
+                const current = revisions.get(name);
+                const held = exec.reads?.[name];
+
+                if (
+                  read === null ||
+                  current === undefined ||
+                  read.execution_id !== current.execution_id ||
+                  read.update !== current.update ||
+                  held === undefined ||
+                  held === null ||
+                  held.update === read.update
+                ) {
+                  continue;
+                }
+
+                exec.reads = { ...exec.reads, [name]: read };
+                yield* report(
+                  Backend.Event.Advanced({
+                    runtimeId: runtimeOf(),
+                    executionId: exec.id,
+                    name,
+                  }),
+                );
+              }
+
+              return;
+            }
+
             // The child's own times go through, so an execution published late, as
             // after a held answer, keeps the duration the child measured.
             if (state.status === "running") {
@@ -1188,8 +1212,7 @@ export const make =
        * Brings a public binding to the execution and revision a child record names: a
        * record of another execution binds the name anew, at the revision it carried
        * forward when it kept an earlier execution's value, and each later update of the
-       * binding advances it to the child's revision. Updates wait in the mirror until
-       * the next record of the child.
+       * binding advances it to the child's revision, one public update at a time.
        */
       const advance = (mirror: Mirror, exec: Mirrored, variable: Protocol.Variable) =>
         Effect.gen(function* () {
@@ -1221,7 +1244,16 @@ export const make =
           const current = revisions.get(variable.name);
 
           if (current !== undefined && current.update < variable.revision.update) {
-            mirror.updates.push({ ...details, revision: variable.revision });
+            for (
+              let update = current.update + 1;
+              update <= variable.revision.update;
+              update++
+            ) {
+              revisions.set(variable.name, { ...current, update });
+              yield* report(
+                Backend.Event.VariableUpdated({ runtimeId: runtimeOf(), ...details }),
+              );
+            }
 
             return;
           }
@@ -1235,51 +1267,6 @@ export const make =
               revision: current,
             }),
           );
-        });
-
-      /**
-       * Publishes the updates a child held, each as far as the child revision it
-       * reached. An update the child paired with the republished completion of the cell
-       * whose own code made it names that cell, so its result stays current.
-       */
-      const publish = (mirror: Mirror, exempt?: Protocol.Execution) =>
-        Effect.gen(function* () {
-          for (const update of mirror.updates.splice(0)) {
-            const read =
-              exempt?.state.status === "completed"
-                ? exempt.state.depends_on[update.name]
-                : undefined;
-            const owner =
-              exempt === undefined ? undefined : mirror.executions.get(exempt.id);
-            const exemptCell =
-              owner?.kind === "cell" &&
-              read !== undefined &&
-              read !== null &&
-              read.execution_id === update.revision.execution_id &&
-              read.update === update.revision.update
-                ? Protocol.Schemas.CellId.make(owner.exec.cell)
-                : undefined;
-
-            for (
-              let current = revisions.get(update.name);
-              current !== undefined && current.update < update.revision.update;
-              current = revisions.get(update.name)
-            ) {
-              revisions.set(update.name, { ...current, update: current.update + 1 });
-              yield* report(
-                Backend.Event.VariableUpdated({
-                  runtimeId: runtimeOf(),
-                  name: update.name,
-                  type: update.type,
-                  preview: update.preview,
-                  exemptCell:
-                    current.update + 1 === update.revision.update
-                      ? exemptCell
-                      : undefined,
-                }),
-              );
-            }
-          }
         });
 
       /** Unbinds the public name a child variable item held, when it still holds it. */
@@ -1358,13 +1345,6 @@ export const make =
 
           if (records === undefined) {
             return;
-          }
-
-          if (records.updates.length > 0) {
-            yield* publish(
-              records,
-              record._tag === "Execution" ? record.execution : undefined,
-            );
           }
 
           switch (record._tag) {

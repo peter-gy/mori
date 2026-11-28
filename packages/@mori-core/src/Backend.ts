@@ -190,6 +190,21 @@ export type Event = Data.TaggedEnum<{
     readonly preview?: string | null | undefined;
     readonly exemptCell?: Protocol.CellId | undefined;
   };
+  /**
+   * The completed execution's own code updated `name` after it completed, so its
+   * `depends_on` entry for `name` advances to the variable's revision.
+   *
+   * It is `exemptCell` for a backend that learns which cell made an update only once
+   * the update was reported, as a host republishing that cell's completion tells it.
+   * The entry advances only from the revision just before the variable's, so a result
+   * that had already missed another update stays outdated. A report for a runtime
+   * that is no longer live is dropped.
+   */
+  Advanced: {
+    readonly runtimeId: Protocol.RuntimeId;
+    readonly executionId: Protocol.ExecutionId;
+    readonly name: string;
+  };
   /** The name left the namespace. A report for a runtime that is no longer live is dropped. */
   VariableUnbound: { readonly runtimeId: Protocol.RuntimeId; readonly name: string };
   /** A running execution asked for a line of text. */

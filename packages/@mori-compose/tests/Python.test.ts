@@ -290,6 +290,42 @@ live("a composite notebook with a Python engine", () => {
     }
   }, 120_000);
 
+  it("keeps a cell current past a state update its own thread made after it completed", async () => {
+    const s = await open(
+      {
+        "state.mori": document({
+          counter: "%%python\nimport marimo as mo\nget_n, set_n = mo.state(0)",
+          bump: "%%python\ndef _later():\n    import time\n    time.sleep(0.5)\n    set_n(get_n() + 1)\n\nmo.Thread(target=_later).start()",
+        }),
+      },
+      { engines: engines() },
+    );
+
+    try {
+      const notebook = await s.notebook("state.mori");
+      const stream = follow(notebook.client);
+
+      await until(() => stream.state.ready);
+      await notebook.start();
+      expect((await notebook.run("counter", "bump")).state).toMatchObject({
+        outcome: { kind: "succeeded" },
+      });
+
+      const counted = () =>
+        [...stream.state.variables.values()].find((item) => item.name === "get_n");
+
+      await until(() => counted()?.revision.update === 1, 30_000);
+      expect(counted()?.revision.execution_id).toBe(
+        latest(stream.state, "counter").execution?.id,
+      );
+      expect(freshness(stream.state).get("bump")).toBe("current");
+      expect(freshness(stream.state).get("counter")).toBe("current");
+      stream.close();
+    } finally {
+      await s.close();
+    }
+  }, 120_000);
+
   it("answers a Python cell's input() through the protocol", async () => {
     const s = await open(
       {

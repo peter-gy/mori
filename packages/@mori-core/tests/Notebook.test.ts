@@ -722,6 +722,62 @@ group("runs", () => {
       });
     }).pipe(Effect.scoped),
   );
+
+  it.live(
+    "advances a completed result past an update its own code made, only from the revision just before",
+    () =>
+      Effect.gen(function* () {
+        const { host, instance } = yield* setup({
+          cells: [cell("a", "let x = 1\nuse x")],
+        });
+
+        const stream = yield* startReady(host);
+        yield* host.run({
+          key: "r",
+          notebookId: n1,
+          body: { cells: [{ id: cellId("a") }] },
+        });
+        const ran = yield* stream.until(
+          (entry) => describe(entry) === "run:completed:succeeded",
+        );
+        const executionId = Schemas.ExecutionId.make(
+          body<Protocol.Execution>(
+            ran.find((entry) => describe(entry) === "execution:completed:succeeded")!,
+          ).id,
+        );
+        const runtimeId = Schemas.RuntimeId.make(instance.runtime() ?? "");
+        const updated = (preview: string) =>
+          instance.report(
+            Backend.Event.VariableUpdated({ runtimeId, name: "x", preview }),
+          );
+        const advanced = instance.report(
+          Backend.Event.Advanced({ runtimeId, executionId, name: "x" }),
+        );
+
+        yield* updated("2");
+        yield* advanced;
+
+        const kept = yield* stream.until((entry) => entry.event === "execution");
+
+        expect(body<Protocol.Execution>(kept.at(-1)!).state).toMatchObject({
+          depends_on: { x: { execution_id: executionId, update: 1 } },
+        });
+
+        // The result missed the update to 2, so the one to 3 leaves it outdated.
+        yield* updated("3");
+        yield* updated("4");
+        yield* advanced;
+        yield* updated("5");
+
+        const missed = yield* stream.until(
+          (entry) =>
+            entry.event === "variable" &&
+            body<Protocol.Variable>(entry).preview === "5",
+        );
+
+        expect(names(missed)).toEqual(["variable", "variable", "variable"]);
+      }).pipe(Effect.scoped),
+  );
 });
 
 group("documents", () => {
