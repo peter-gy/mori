@@ -202,8 +202,8 @@ describe("discovering composite notebooks", () => {
 
     try {
       expect(await writeExamples(root)).toEqual([
-        NodePath.join(root, "tier.mori"),
         NodePath.join(root, "revenue.mori"),
+        NodePath.join(root, "tier.mori"),
       ]);
 
       const s = await open({}, { root, state: NodePath.join(parent, "state") });

@@ -9,7 +9,7 @@ import * as NodeFs from "node:fs";
 import * as NodeFiles from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
-import { ComposeHost, Engines } from "@mori/compose";
+import { ComposeHost, Engines, Marimo } from "@mori/compose";
 import type * as Host from "@mori/core/Host";
 import type * as Gateway from "@mori/gateway/Gateway";
 import { JsHost } from "@mori/js";
@@ -21,7 +21,6 @@ import * as Sources from "./Sources.ts";
 import * as Commands from "./Commands.ts";
 import { UsageError } from "./Connect.ts";
 import * as Examples from "./Examples.ts";
-import * as Marimo from "./Marimo.ts";
 import { serveHost } from "./Serve.ts";
 import * as Signals from "./Signals.ts";
 import * as Web from "./Web.ts";
@@ -33,6 +32,8 @@ export interface BuildOptions {
   readonly readWrite?: boolean | undefined;
   readonly cellFormat?: CellFormat | undefined;
   readonly onCellChange?: "autorun" | "lazy" | undefined;
+  /** A marimo checkout whose `marimo edit` runs a composite host's Python cells. */
+  readonly python?: string | undefined;
 }
 
 /** An engine `mori serve <engine> <path>` can run. */
@@ -49,6 +50,15 @@ const sqlTarget = (path: string) =>
   NodeFs.existsSync(path) && NodeFs.statSync(path).isDirectory()
     ? { directory: path }
     : { files: [path] };
+
+/** A composite host's engines, with Python when a marimo checkout is given. */
+const composeEngines = (python: string | undefined) => [
+  Engines.sql(),
+  ...(python === undefined
+    ? []
+    : [Engines.python({ checkout: NodePath.resolve(python) })]),
+  Engines.js(),
+];
 
 /** The engines `mori serve` offers. */
 export const engines = new Map<string, Engine>([
@@ -75,11 +85,11 @@ export const engines = new Map<string, Engine>([
     "compose",
     {
       description:
-        "Composite notebooks whose cells run in DuckDB and JavaScript as one graph",
+        "Composite notebooks whose cells run in DuckDB, Python, and JavaScript as one graph",
       build: (path, options) =>
         ComposeHost.layer({
           root: NodePath.resolve(path),
-          engines: [Engines.sql(), Engines.js()],
+          engines: composeEngines(options.python),
           onCellChange: options.onCellChange,
           grants: options.grants,
         }),
@@ -111,11 +121,11 @@ Command flags
   audit   --no-run  --start  --no-patch
   serve   --port <n>  --token-file <path>  --print-token  --cors-origin <origin> (repeatable)  --no-discovery
           sql only: --read-write  --cell-format <mo-sql|raw>
-          compose only: --on-cell-change <autorun|lazy>
+          compose only: --on-cell-change <autorun|lazy>  --python <marimo checkout>
   web     --port <n>  --key-file <path>  --print-launch-link  --public-origin <origin> (repeatable)
           --no-discovery  --web <dir> (a built web app, default apps/@mori-web/dist)
-  demo    the web flags, and --marimo <checkout> to add marimo's Python host
-          (defaults to $MARIMO_CHECKOUT)
+  demo    the web flags, and --marimo <checkout> to add marimo's Python host and
+          run the composite host's Python cells (defaults to $MARIMO_CHECKOUT)
 `;
 
 const options = {
@@ -138,6 +148,7 @@ const options = {
   "print-launch-link": { type: "boolean" },
   "public-origin": { type: "string", multiple: true },
   marimo: { type: "string" },
+  python: { type: "string" },
   web: { type: "string" },
   help: { type: "boolean", short: "h" },
 } as const;
@@ -196,6 +207,7 @@ const commands = new Map<
         "read-write",
         "cell-format",
         "on-cell-change",
+        "python",
         "grant",
       ],
       min: 2,
@@ -366,6 +378,7 @@ async function serve(
           cellFormat,
           onCellChange,
           grants,
+          python: values.python,
         }),
         port,
         token,
@@ -480,7 +493,7 @@ async function demo(values: Values, target: string | undefined) {
         host: ComposeHost.layer({
           root: paths.compose,
           grants: [sqlGrant, jsGrant],
-          engines: [Engines.sql(), Engines.js()],
+          engines: composeEngines(checkout),
         }),
         port: 0,
         name: "mori-compose",
@@ -508,17 +521,27 @@ async function demo(values: Values, target: string | undefined) {
           url: compose.api,
           token: compose.token,
           engine: "compose",
-          description: "Notebooks whose DuckDB and JavaScript cells form one graph",
+          description:
+            checkout === undefined
+              ? "Notebooks whose DuckDB and JavaScript cells form one graph"
+              : "Notebooks whose DuckDB, Python, and JavaScript cells form one graph",
         },
       ];
 
       if (checkout !== undefined) {
-        hosts.push(
-          yield* Marimo.serve({
-            checkout: NodePath.resolve(checkout),
-            notebooks: paths.python,
-          }),
-        );
+        const marimo = yield* Marimo.serve({
+          checkout: NodePath.resolve(checkout),
+          notebooks: paths.python,
+        });
+
+        hosts.push({
+          id: "python",
+          name: "marimo",
+          url: marimo.url,
+          token: marimo.token,
+          engine: "python",
+          description: "marimo's reference host running Python notebooks",
+        });
       }
 
       const served = yield* Web.serve({
@@ -537,7 +560,7 @@ async function demo(values: Values, target: string | undefined) {
           checkout === undefined
             ? paint(
                 "dim",
-                "  python skipped: pass --marimo <checkout> or set MARIMO_CHECKOUT",
+                "  python skipped, in its own host and in composite notebooks: pass --marimo <checkout> or set MARIMO_CHECKOUT",
               )
             : "",
           "",

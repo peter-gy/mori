@@ -8,12 +8,15 @@ import { ComposeHost, Engines, writeExamples } from "@mori/compose";
 
 await writeExamples("notebooks");
 const app = Http.toWebHandler(
-  ComposeHost.layer({ root: "notebooks", engines: [Engines.sql(), Engines.js()] }),
+  ComposeHost.layer({
+    root: "notebooks",
+    engines: [Engines.sql(), Engines.python({ checkout: "../marimo" }), Engines.js()],
+  }),
   { token: "secret" },
 );
 ```
 
-Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes. `writeExamples` creates the directory when it is missing and writes `tier.mori`, where a JavaScript cell reads a threshold that a DuckDB cell holds.
+Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes. `writeExamples` creates the directory when it is missing and writes `tier.mori`, where a Python cell turns a threshold that a DuckDB cell holds into a plan and a JavaScript cell labels the plan. `Engines.python` runs `marimo edit` from a [marimo](https://github.com/marimo-team/marimo) checkout with [uv](https://docs.astral.sh/uv/), so leave it out on a machine without one.
 
 Serve roots whose parent directories and contents you and trusted local processes control.
 
@@ -31,7 +34,7 @@ threshold = 500
 const tier = threshold > 400 ? "premium" : "standard";
 ```
 
-`%%sql` cells are `@mori/sql` cells evaluated by DuckDB, `%%js` cells are `@mori/js` cells evaluated in a worker, and `%%md` cells render their Markdown. A cell without a marker is Python, so the same code computes the same thing on every composite host, and it fails with `engine-unavailable` on a host without a Python engine. A marker the host does not know fails with `unknown-engine`.
+`%%sql` cells are `@mori/sql` cells evaluated by DuckDB, `%%js` cells are `@mori/js` cells evaluated in a worker, `%%python` cells are marimo cells, and `%%md` cells render their Markdown. A cell without a marker is Python, so the same code computes the same thing on every composite host, and it fails with `engine-unavailable` on a host without a Python engine. A marker the host does not know fails with `unknown-engine`. A Python cell that calls `input()` publishes an input that any client answers with `input.reply`.
 
 A composite notebook has one namespace. Its analysis gives each cell the `parents` its own engine reports, with names another engine defines resolved to the cell that defines them, so a client draws one graph across engines. A name two engines define is a `multiple-definitions` error on both cells, and a cycle across engines is `cycle-dependencies`. Cells with such an error fail without running, and the cells that read them skip.
 
@@ -40,6 +43,8 @@ A composite notebook has one namespace. Its analysis gives each cell the `parent
 A run plans against the document it was accepted in, runs one engine at a time, and publishes one execution per cell under the composite's own ids. Running a cell also runs the cells that read from it, across engines, and every ancestor whose result is not current. Pass `onCellChange: "lazy"` to run only the requested cells and those ancestors.
 
 An export captures a value in its producer's run. The composite makes a fresh copy for each consumer, and the consumer records the public revision it read in `depends_on`. Scalars cross as JSON. Tables cross as [Apache Arrow IPC streams](https://arrow.apache.org/docs/format/Columnar.html#ipc-streaming-format). A SQL bridge exposes a table as a relation. A JavaScript bridge reads an array of records. An integer outside JavaScript's safe range or a decimal must be cast to a suitable type before conversion to records.
+
+DuckDB and JavaScript run in the composite host's process, and Python runs in a `marimo edit` process the host starts when a notebook first needs it, with a host record no client discovers. Each engine keeps private notebooks of its own that no client sees, and a runtime starts the engines its notebook's cells name before it reports `ready`. The host submits each request to marimo once, so a lost answer, a request that takes longer than 30 seconds, or a stream that breaks ends the marimo process: the runtime ends `failed`, naming the Python engine, and the next runtime starts a fresh process. Composite notebooks offer every notebook operation except `runtime.execute`, so scratch code answers `501`.
 
 Use `mori.value.read` with the name and revision reported by the notebook. A cross-engine export or committed link returns its held snapshot. For a binding still in an embedded engine, the composite translates the public revision and asks that engine for a live sample. Check `Mori-Capture` for the capture mode.
 

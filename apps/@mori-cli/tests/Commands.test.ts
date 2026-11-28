@@ -260,6 +260,7 @@ describe("inspect", () => {
         /threshold\s+%%sql\s/,
       );
       expect(lines.find((line) => line.includes(" tier "))).toMatch(/tier\s+%%js\s/);
+      expect(lines.find((line) => line.includes(" plan "))).toMatch(/plan\s+%%python$/);
       expect(lines.find((line) => line.includes(" intro "))).toMatch(/intro\s+%%md/);
     } finally {
       for (const scope of scopes.splice(0)) {

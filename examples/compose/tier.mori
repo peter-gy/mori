@@ -1,0 +1,27 @@
+# mori-compose notebook v1
+# {}
+# %% {"id":"intro","name":"intro","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":210}
+%%md
+# Customer tiers
+
+DuckDB holds the threshold, Python turns it into a plan, and a JavaScript worker
+labels the plan. Change `threshold` and the plan and its label go outdated until
+the threshold runs again.
+# %% {"id":"threshold","name":"threshold","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":21}
+%%sql
+threshold = 500
+# %% {"id":"plan","name":"plan","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":125}
+%%python
+plan = {
+    "tier": "premium" if threshold > 400 else "standard",
+    "discount": round(threshold / 100, 1),
+}
+plan
+# %% {"id":"tier","name":"tier","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":61}
+%%js
+const tier = `${plan.tier}, ${plan.discount}% off`;
+tier
+# %% {"id":"greeting","name":"greeting","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":74}
+%%python
+customer = input("Who is this plan for? ")
+f"Welcome, {customer}"

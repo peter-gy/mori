@@ -10,7 +10,7 @@ bun run --cwd apps/@mori-web build
 bun apps/@mori-cli/src/main.ts demo --port 0 --print-launch-link
 ```
 
-Open the launch link to browse the SQL, JavaScript, and composite examples. The build writes `apps/@mori-web/dist/index.html` and its assets. `mori demo` serves those files and writes example notebooks under `./mori-examples`. Pass a directory to choose where the notebooks go. Set `MARIMO_CHECKOUT` or pass `--marimo <checkout>` to serve marimo's Python host too. [Setup requirements](../../README.md#getting-started)
+Open the launch link to browse the SQL, JavaScript, and composite examples. The build writes `apps/@mori-web/dist/index.html` and its assets. `mori demo` serves those files and writes example notebooks under `./mori-examples`. Pass a directory to choose where the notebooks go. Set `MARIMO_CHECKOUT` or pass `--marimo <checkout>` to serve marimo's Python host and give the composite host a Python engine. [Setup requirements](../../README.md#getting-started)
 
 ## Commands
 
@@ -20,7 +20,7 @@ Open the launch link to browse the SQL, JavaScript, and composite examples. The 
 | `mori web`                     | The web app for every host that published a discovery record: `--port` (2780), `--key-file <path>`, `--print-launch-link`, `--public-origin`, `--no-discovery`, `--web <dir>` |
 | `mori serve sql <path>`        | A `.duckdb` or `.sqlite` file, or a directory of them, as a host. `--read-write`, `--cell-format <mo-sql\|raw>`                                                               |
 | `mori serve js <dir>`          | A directory of JavaScript notebooks as a host                                                                                                                                 |
-| `mori serve compose <dir>`     | A directory of composite notebooks, whose `%%sql` and `%%js` cells form one graph, as a host. `--on-cell-change <autorun\|lazy>`                                              |
+| `mori serve compose <dir>`     | A directory of composite notebooks, whose `%%sql`, `%%python`, and `%%js` cells form one graph, as a host. `--on-cell-change <autorun\|lazy>`, `--python <marimo checkout>`   |
 | `mori examples [dir]`          | Writes the example databases and notebooks without serving them                                                                                                               |
 | `mori hosts`                   | Lists running hosts and their notebooks                                                                                                                                       |
 | `mori inspect [notebook]`      | Prints the computation graph, freshness, and variables                                                                                                                        |
