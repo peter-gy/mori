@@ -22,18 +22,7 @@ import {
   freshness,
 } from "./views/registry.ts";
 
-// The launch link carries its key in the fragment, which never reaches a server log.
-// Read it once and drop it from the address bar before anything can copy it.
-const fragment = new URLSearchParams(globalThis.location.hash.slice(1));
-const launchKey = fragment.get("key");
-
-if (launchKey !== null) {
-  globalThis.history.replaceState(
-    null,
-    "",
-    globalThis.location.pathname + globalThis.location.search,
-  );
-}
+const launchKey = App.takeLaunchKey();
 
 const views = [notebook, graph, flow, lineage, runs, variables, freshness] as const;
 const Web = App.make<View.Requirements<(typeof views)[number]>>(views);

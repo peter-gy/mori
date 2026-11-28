@@ -36,7 +36,6 @@
 }
 
 .vars-row {
-  cursor: pointer;
   transition: background-color var(--duration-fast) var(--ease);
 }
 
@@ -83,10 +82,17 @@
 .vars-cell-label {
   display: inline-block;
   max-width: 160px;
+  padding: 2px 4px;
   overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  cursor: pointer;
   color: var(--ink-body);
   font-family: var(--font-mono);
   font-size: 11px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
   text-overflow: ellipsis;
   vertical-align: middle;
 }

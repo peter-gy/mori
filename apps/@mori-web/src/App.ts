@@ -7,14 +7,14 @@
  *
  * @module
  */
-import { Command, Component, Head, Router, UiSchema } from "@effect/ui";
+import { Command, Component, Head, Router, Subscription, UiSchema } from "@effect/ui";
 import { ToastProvider } from "@effect/ui-kit";
 import { Html, HtmlHead } from "@effect/ui/html";
 import { Button, Icon, Wordmark } from "@mori/design";
 import * as Gateway from "@mori/view/Gateway";
 import * as Host from "@mori/view/Host";
 import type * as View from "@mori/view/View";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Layer, Schema, Stream } from "effect";
 import { AppRoute } from "./routes.ts";
 import type { ViewInfo } from "./components/ViewInfo.ts";
 
@@ -22,31 +22,78 @@ export const AppMessage = UiSchema.TaggedEnum({
   ChangedRoute: { route: AppRoute },
   SucceededAuthenticate: {},
   FailedAuthenticate: { reason: Schema.String, session: Schema.Boolean },
-  ClickedRetry: {},
+  RequestedAuthentication: {},
 });
 export type AppMessage = typeof AppMessage.Type;
+
+/** Takes the launch key out of the address bar before exchanging it. */
+export function takeLaunchKey() {
+  if (typeof window === "undefined") {
+    return null;
+  }
+
+  const key = new URLSearchParams(window.location.hash.slice(1)).get("key");
+
+  if (key !== null) {
+    const address = new URL(window.location.href);
+    address.hash = "";
+    window.history.replaceState(window.history.state, "", address);
+  }
+
+  return key;
+}
+
+const launchLinks = Subscription.make(
+  "launch-link",
+  Stream.suspend(() =>
+    typeof window === "undefined"
+      ? Stream.empty
+      : Stream.fromEventListener(window, "hashchange").pipe(
+          Stream.filter(() =>
+            new URLSearchParams(window.location.hash.slice(1)).has("key"),
+          ),
+          Stream.map(() => AppMessage.RequestedAuthentication()),
+        ),
+  ),
+);
 
 /** Trades the launch key for a session, or checks the session the browser has. */
 export class Authenticate extends Command.Service<Authenticate>()("web/Authenticate", {
   args: { key: Schema.NullOr(Schema.String) },
   success: AppMessage,
+  mode: "switch",
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const gateway = yield* Gateway.Service;
 
+      let pending: string | null = null;
+
       return ({ key }) =>
-        Gateway.authenticate(key).pipe(
-          Effect.provideService(Gateway.Service, gateway),
-          Effect.match({
-            onSuccess: () => AppMessage.SucceededAuthenticate(),
-            onFailure: (error) =>
-              AppMessage.FailedAuthenticate({
-                reason: error.message,
-                session: error._tag === "SessionRequired",
-              }),
-          }),
-        );
+        Effect.suspend(() => {
+          pending = takeLaunchKey() ?? key ?? pending;
+
+          return Gateway.authenticate(pending).pipe(
+            Effect.provideService(Gateway.Service, gateway),
+            Effect.match({
+              onSuccess: () => {
+                pending = null;
+                return AppMessage.SucceededAuthenticate();
+              },
+              onFailure: (error) => {
+                const session = error._tag === "SessionRequired";
+                if (session) {
+                  pending = null;
+                }
+
+                return AppMessage.FailedAuthenticate({
+                  reason: error.message,
+                  session,
+                });
+              },
+            }),
+          );
+        });
     }),
   );
 }
@@ -93,10 +140,11 @@ const root = <R, Services>(
       SucceededAuthenticate: ($) => $.evolve({ session: "ready", reason: "" }),
       FailedAuthenticate: ($, { reason, session }) =>
         $.evolve({ session: session ? "required" : "unreachable", reason }),
-      ClickedRetry: ($) =>
+      RequestedAuthentication: ($) =>
         $.evolve({ session: "checking" }).run(Authenticate.make({ key: null })),
     },
     subscriptions: ({ model }) => [
+      launchLinks,
       Router.subscription(AppRoute, model.route, (route) =>
         AppMessage.ChangedRoute({ route }),
       ),
@@ -127,15 +175,17 @@ const root = <R, Services>(
                           .class("md-body")
                           .children(
                             model.session === "required"
-                              ? "mori web prints a link that carries its launch key. Open that link in this browser to start a session."
+                              ? "Open the link printed by mori web --print-launch-link to start a session in this browser."
                               : model.reason,
                           ),
                         model.session === "required" &&
                           h.pre
                             .class("gate-command")
-                            .children("bun apps/@mori-cli/src/main.ts web"),
+                            .children(
+                              "bun apps/@mori-cli/src/main.ts web --print-launch-link",
+                            ),
                         Button(h, { variant: "secondary" })
-                          .on("click", AppMessage.ClickedRetry())
+                          .on("click", AppMessage.RequestedAuthentication())
                           .children(Icon(h, "restart"), "Check again"),
                       ),
               ),

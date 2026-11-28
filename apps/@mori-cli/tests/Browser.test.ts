@@ -27,7 +27,7 @@ const notebook = [
   "rate * 2",
   "",
   "// @cell page",
-  'html`<p>Rendered in a frame at ${rate}</p><img src="x" onerror="parent.document.title = \'reached\'">`',
+  'html`<p>Rendered in a frame at ${rate}</p><img src="/output-image.png" onerror="parent.document.title = \'reached\'">`',
   "",
 ].join("\n");
 
@@ -45,16 +45,23 @@ let scope: Scope.Closeable;
 let browser: Playwright.Browser;
 let open: string;
 let directory: string;
+let upstream: { api: string; token: string };
 
 beforeAll(async () => {
   directory = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-browser-"));
   const web = NodePath.join(directory, "web");
   const notebooks = NodePath.join(directory, "notebooks");
+  const manual = NodePath.join(directory, "manual");
 
   await NodeFs.mkdir(notebooks);
+  await NodeFs.mkdir(manual);
   await NodeFs.writeFile(NodePath.join(notebooks, "model.js"), notebook);
   await NodeFs.writeFile(NodePath.join(notebooks, "long.js"), long);
   await NodeFs.writeFile(NodePath.join(notebooks, "conflict.js"), notebook);
+  await NodeFs.writeFile(
+    NodePath.join(notebooks, "variables.js"),
+    "// @cell rate\nconst rate = 2;\n",
+  );
   await execFile(
     NodePath.join(root, "node_modules/.bin/vp"),
     ["build", "--outDir", web, "--emptyOutDir"],
@@ -69,6 +76,13 @@ beforeAll(async () => {
         port: 0,
         discovery: false,
         name: "mori-js",
+      });
+
+      upstream = yield* serveHost({
+        host: JsHost.layer({ root: manual }),
+        port: 0,
+        discovery: false,
+        name: "manual-fixture",
       });
 
       return yield* Web.serve({
@@ -102,6 +116,13 @@ afterAll(async () => {
 it("launches, edits and runs a cell from the keyboard, and isolates HTML output", async () => {
   const page = await browser.newPage();
   const errors: Array<string> = [];
+  const imageRequests: Array<string> = [];
+
+  await page.route("**/output-image.png", (route) => {
+    imageRequests.push(route.request().url());
+
+    return route.fulfill({ status: 204 });
+  });
 
   page.on("pageerror", (error) => errors.push(error.message));
 
@@ -154,6 +175,7 @@ it("launches, edits and runs a cell from the keyboard, and isolates HTML output"
     ).toBe("refused");
     expect(await page.title()).not.toBe("reached");
     expect(errors).toEqual([]);
+    expect(imageRequests).toEqual([]);
   } finally {
     await page.close();
   }
@@ -238,6 +260,101 @@ it("keeps edits, reloads the file, or overwrites it when a save finds an externa
     await page.getByRole("button", { name: "Save this revision over it" }).click();
     await keepEditing.waitFor({ state: "hidden" });
     await expect.poll(() => NodeFs.readFile(path, "utf8")).toContain("const rate = 6;");
+  } finally {
+    await page.close();
+  }
+}, 120_000);
+
+it("accepts a launch link in an already-open tab", async () => {
+  const page = await browser.newPage();
+
+  try {
+    const origin = new URL(open).origin;
+    await page.goto(origin);
+    await page
+      .getByRole("heading", { name: "Open mori from its launch link" })
+      .waitFor();
+    await page.goto(open);
+    await page.getByRole("link", { name: /^model\.js/ }).waitFor();
+    expect(page.url()).toBe(origin + "/");
+  } finally {
+    await page.close();
+  }
+}, 120_000);
+
+it("retries a launch exchange after the address bar has been cleared", async () => {
+  const page = await browser.newPage();
+
+  try {
+    await page.route("**/api/session", (route) => route.abort(), { times: 1 });
+    await page.goto(open);
+    await page.getByRole("heading", { name: "The gateway is not answering" }).waitFor();
+    expect(new URL(page.url()).hash).toBe("");
+    await page.getByRole("button", { name: "Check again" }).click();
+    await page.getByRole("link", { name: /^model\.js/ }).waitFor();
+  } finally {
+    await page.close();
+  }
+}, 120_000);
+
+it("selects the cell that bound a variable with the keyboard", async () => {
+  const page = await browser.newPage();
+
+  try {
+    await page.goto(open);
+    const notebook = page.getByRole("link", { name: /^variables\.js/ });
+    const path = await notebook.getAttribute("href");
+
+    if (path === null) {
+      throw new Error("Expected a workspace link");
+    }
+
+    const workspace = new URL(path, open);
+    workspace.searchParams.set("panes", "variables,graph");
+    await page.goto(workspace.toString());
+    await page.getByRole("button", { name: /^Run stale/ }).click();
+
+    const boundBy = page
+      .getByRole("region", { name: "Variables view" })
+      .getByRole("button", { name: "rate", exact: true });
+    await boundBy.focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
+    expect(await boundBy.evaluate((button) => button === document.activeElement)).toBe(
+      true,
+    );
+    await page.keyboard.press("Enter");
+    const graph = page.getByRole("region", { name: "Graph view" });
+    const graphCell = graph.getByRole("button", { name: /^rate,/ });
+    await expect.poll(() => graphCell.getAttribute("aria-pressed")).toBe("true");
+    expect(await boundBy.getAttribute("aria-pressed")).toBe("true");
+    await boundBy.press("Space");
+    await expect.poll(() => graphCell.getAttribute("aria-pressed")).toBe("false");
+  } finally {
+    await page.close();
+  }
+}, 120_000);
+
+it("keeps the Add host form open when the token is refused", async () => {
+  const page = await browser.newPage();
+
+  try {
+    await page.goto(open);
+    await page.getByRole("button", { name: "Add host" }).click();
+    const dialog = page.getByRole("dialog", { name: "Add a host" });
+    await dialog.getByLabel("API URL").fill(upstream.api);
+    await dialog.getByLabel("Name").fill("Verified host");
+    await dialog.getByLabel("Token").fill("incorrect-test-token");
+    await dialog.getByRole("button", { name: "Add host" }).click();
+    await expect
+      .poll(() => dialog.getByRole("alert").textContent())
+      .toContain("The host refused the token");
+    expect(await dialog.getByLabel("API URL").inputValue()).toBe(upstream.api);
+    expect(await dialog.getByLabel("Name").inputValue()).toBe("Verified host");
+
+    await dialog.getByLabel("Token").fill(upstream.token);
+    await dialog.getByRole("button", { name: "Add host" }).click();
+    await page.getByRole("heading", { name: "Verified host" }).waitFor();
   } finally {
     await page.close();
   }

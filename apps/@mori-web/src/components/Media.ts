@@ -97,15 +97,17 @@ const sizer = `(() => {
   }).observe(root);
 })();`;
 
-/** The HTML with active content removed, as a head and a body for the frame. */
+/** Parses in a template so output resources stay inert before the frame policy applies. */
 function sanitize(html: string) {
-  const parsed = new DOMParser().parseFromString(html, "text/html");
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  const parsed = template.content;
 
   for (const element of parsed.querySelectorAll(blocked)) {
     element.remove();
   }
 
-  for (const element of parsed.body.querySelectorAll("*")) {
+  for (const element of parsed.querySelectorAll("*")) {
     for (const attribute of Array.from(element.attributes)) {
       const name = attribute.name.toLowerCase();
       const value = attribute.value.trim().toLowerCase();
@@ -130,26 +132,21 @@ function sanitize(html: string) {
       element.textContent.trim() === "" &&
       element.children.length === 0
     ) {
-      const placeholder = parsed.createElement("span");
+      const placeholder = parsed.ownerDocument.createElement("span");
       placeholder.className = "mori-placeholder";
       placeholder.textContent = `Interactive ${element.tagName.toLowerCase().replace("marimo-", "")} · open in marimo to use it`;
       element.replaceWith(placeholder);
     }
   }
 
-  return {
-    head: [...parsed.head.querySelectorAll("style")]
-      .map((style) => style.outerHTML)
-      .join(""),
-    body: parsed.body.innerHTML,
-  };
+  return template.innerHTML;
 }
 
 /** The frame's whole document: the policy first, then the sizer, then the output. */
 function frameDocument(html: string, nonce: string): string {
-  const { head, body } = sanitize(html);
+  const body = sanitize(html);
 
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy(nonce)}"><meta name="referrer" content="no-referrer"><style>${sheet}</style><script nonce="${nonce}">${sizer}</script>${head}</head><body>${body}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy(nonce)}"><meta name="referrer" content="no-referrer"><style>${sheet}</style><script nonce="${nonce}">${sizer}</script></head><body>${body}</body></html>`;
 }
 
 /** The tallest a frame grows, so content sized by the frame's own height settles. */

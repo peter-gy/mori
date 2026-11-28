@@ -18,7 +18,7 @@ import { AsyncResult } from "effect/reactivity";
 import "./variables.css";
 
 const VariablesViewMessage = UiSchema.TaggedEnum({
-  ClickedRow: { cell: Schema.String },
+  SelectedCell: { cell: Schema.String },
 });
 
 const VariablesViewDef = Html.component({
@@ -42,12 +42,8 @@ const shortRevision = (variable: Snapshot.Variable) =>
 export const VariablesView = VariablesViewDef.make({
   init: () => ({}),
   update: {
-    ClickedRow: ($, { cell }) =>
-      cell === ""
-        ? $.model
-        : $.emit(
-            View.Events.Selected({ cell: $.props.selected === cell ? null : cell }),
-          ),
+    SelectedCell: ($, { cell }) =>
+      $.emit(View.Events.Selected({ cell: $.props.selected === cell ? null : cell })),
   },
   view: (h) =>
     AsyncResult.match(h.queries.notebook, {
@@ -97,10 +93,6 @@ export const VariablesView = VariablesViewDef.make({
                             : undefined,
                         "data-status": cell?.status,
                       })
-                      .on(
-                        "click",
-                        VariablesViewMessage.ClickedRow({ cell: cell?.id ?? "" }),
-                      )
                       .children(
                         h.td
                           .class("vars-name")
@@ -115,15 +107,21 @@ export const VariablesView = VariablesViewDef.make({
                               .children(variable.preview ?? "–"),
                           ),
                         h.td.class("vars-type").children(variable.type ?? ""),
-                        h.td
-                          .class("vars-cell")
-                          .children(
-                            cell === undefined
-                              ? "–"
-                              : h.span
-                                  .class("vars-cell-label")
-                                  .children(Dot(h, cell.status), cell.label),
-                          ),
+                        h.td.class("vars-cell").children(
+                          cell === undefined
+                            ? "–"
+                            : h.button
+                                .class("vars-cell-label")
+                                .attrs({
+                                  type: "button",
+                                  "aria-pressed": String(cell.id === h.props.selected),
+                                })
+                                .on(
+                                  "click",
+                                  VariablesViewMessage.SelectedCell({ cell: cell.id }),
+                                )
+                                .children(Dot(h, cell.status), cell.label),
+                        ),
                         h.td
                           .class("vars-revision")
                           .children(
