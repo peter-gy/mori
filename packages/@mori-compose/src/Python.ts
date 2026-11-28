@@ -10,8 +10,10 @@
  * An export streams the value as JSON through `_mori_json`, the checker of the JSON
  * contract `@mori/core/Transfer` defines, into a fresh `.part` file of the child's
  * incoming directory with an exclusive, no-follow create. It hashes the bytes as it
- * writes them, stops at the transfer limit, and shows the receipt as
- * `application/json` media through `_mime_`. An import opens the installed blob
+ * writes them, stops at the transfer limit or at the end of the room the spool reserved
+ * in `room.json` for the attempt, whichever comes first, leaves what it did not write
+ * there for the next export, and shows the receipt as `application/json` media through
+ * `_mime_`. An import opens the installed blob
  * without following a link, requires a regular file the user owns whose bytes match
  * the digest, and decodes it. A table arrives as an Arrow IPC stream, which the import
  * reads with pyarrow and turns into a list of dicts under `records-v1`: dates and
@@ -126,20 +128,37 @@ class _Receipt:
         return ("application/json", _json.dumps(self._receipt))
 
 
+def _room(incoming):
+    try:
+        with _os.fdopen(_os.open(_os.path.join(incoming, "room.json"), _os.O_RDONLY | _os.O_NOFOLLOW), "rb") as held:
+            return _json.loads(held.read())
+    except (OSError, ValueError):
+        return {"bytes": 0, "budget": None}
+
+
 def _export(value, name, incoming, limit):
+    room = _room(incoming)
     file = _secrets.token_hex(16) + ".part"
     flags = _os.O_WRONLY | _os.O_CREAT | _os.O_EXCL | _os.O_NOFOLLOW
     digest = _hashlib.sha256()
     written = 0
     encoder = _json.JSONEncoder(allow_nan=False, separators=(",", ":"))
-    with _os.fdopen(_os.open(_os.path.join(incoming, file), flags, 0o600), "wb") as out:
-        for chunk in encoder.iterencode(_mori_json(value, name)):
-            data = chunk.encode()
-            written += len(data)
-            if written > limit:
-                raise ValueError(f"{name} is over the {limit}-byte transfer limit")
-            digest.update(data)
-            out.write(data)
+    try:
+        with _os.fdopen(_os.open(_os.path.join(incoming, file), flags, 0o600), "wb") as out:
+            for chunk in encoder.iterencode(_mori_json(value, name)):
+                data = chunk.encode()
+                if written + len(data) > limit:
+                    raise ValueError(f"{name} is over the {limit}-byte transfer limit")
+                if written + len(data) > room["bytes"]:
+                    raise ValueError(f"The spool's {room['budget']}-byte budget has room for {room['bytes']} more bytes, and {name} takes more")
+                digest.update(data)
+                out.write(data)
+                written += len(data)
+    finally:
+        # A partial file stays until the attempt settles, so its bytes stay out of the room.
+        if written > 0:
+            with _os.fdopen(_os.open(_os.path.join(incoming, "room.json"), _os.O_WRONLY | _os.O_TRUNC | _os.O_NOFOLLOW), "w") as held:
+                held.write(_json.dumps({**room, "bytes": room["bytes"] - written}))
     return _Receipt({"mori": "receipt", "version": 1, "name": name, "encoding": "json", "file": file, "bytes": written, "sha256": digest.hexdigest()})
 
 

@@ -10,9 +10,10 @@
  * reserves the bytes in the budget, writes them to a fresh temporary file with an
  * exclusive, no-follow create, and answers the receipt the cell shows. An engine out
  * of the composite's process writes its own temporary files into a directory of the
- * child's, which {@link Spool.files} gives it, and the budget counts their bytes once
- * the coordinator adopts them. The coordinator
- * then {@link Spool.adopt adopts} the receipt once: it opens the file without
+ * child's, which {@link Spool.files} gives it. Staging an attempt of such a child
+ * reserves room in the budget for the values its exports write and records the room
+ * in `room.json` there, and each export stops writing where the room ends. The
+ * coordinator then {@link Spool.adopt adopts} the receipt once: it opens the file without
  * following links, checks its owner, size, and SHA-256 against the receipt, decodes
  * it under the JSON contract, and installs it by digest. A bridge reads a blob through
  * `load`, which admits only handles staged for that notebook's attempt and checks the
@@ -23,8 +24,8 @@
  * A blob lives while something pins it: the revision its capture was filed under, or
  * an attempt that staged it. Releasing its last pin removes it, so the spool holds only
  * the values that retained executions and running attempts can still read. The budget
- * counts every resident byte, installed blobs and temporary files, and a capture that
- * would pass it fails, naming the budget.
+ * counts every resident byte, installed blobs, temporary files, and the room reserved
+ * for exports still to write, and a capture that would pass it fails, naming the budget.
  *
  * Captures, loads, adoptions, stagings, releases, and settlements take turns, so no
  * blob is removed while an adoption verifies it, and an adoption pins the blob for its
@@ -99,14 +100,23 @@ export interface Spool {
   ) => Effect.Effect<Blob, Transfer.TransferError>;
   /** The blob a digest names, while the spool holds it. */
   readonly blob: (digest: string) => Blob | undefined;
-  /** Lets `notebookId` load these blobs, pinning them for it until {@link Spool.settle}. */
+  /**
+   * Lets `notebookId` load these blobs, pinning them for it until {@link Spool.settle}.
+   *
+   * For a child out of the composite's process, it also reserves room for the values
+   * `exports` export cells write, each up to the transfer limit, or what the budget has
+   * left when that is less. The room is written to `room.json` in the child's incoming
+   * directory, as `{"bytes": room, "budget": budget}`, and adopting a capture moves its
+   * bytes out of the room.
+   */
   readonly stage: (
     notebookId: string,
     digests: Iterable<string>,
+    exports?: number,
   ) => Effect.Effect<void>;
   /**
-   * Ends an attempt of `notebookId`: unstages its blobs and removes the temporary files
-   * its exports wrote that were not adopted.
+   * Ends an attempt of `notebookId`: unstages its blobs, removes the temporary files its
+   * exports wrote that were not adopted, and frees the room left of its reservation.
    */
   readonly settle: (notebookId: string) => Effect.Effect<void>;
   /** Releases every pin `owner` holds, removing each blob it leaves unpinned. */
@@ -223,6 +233,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const external = new Map<string, string>();
   /** Files a removal could not delete, by path, with the bytes they still take. */
   const leftovers = new Map<string, number>();
+  /** The room reserved for the exports of each child out of the process, by notebook. */
+  const reservations = new Map<string, number>();
 
   /** Deletes a file, or keeps it charged as a leftover when the deletion fails. */
   const remove = (path: string, bytes: number) =>
@@ -282,6 +294,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     }
 
     for (const bytes of leftovers.values()) {
+      total += bytes;
+    }
+
+    for (const bytes of reservations.values()) {
       total += bytes;
     }
 
@@ -517,14 +533,18 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           );
         }
 
-        // A file an engine out of the process wrote joins the budget as it is adopted.
         const source =
           own === undefined
             ? NodePath.join(incoming, receipt.file)
             : NodePath.join(own, receipt.file);
+        const room = reservations.get(notebookId) ?? 0;
 
-        if (own !== undefined) {
-          yield* reserve(receipt.bytes);
+        // The export's room was reserved before it wrote, so a file larger than the room
+        // is one it wrote past its bound.
+        if (own !== undefined && receipt.bytes > room) {
+          return yield* refused(
+            `The capture of ${name} took ${receipt.bytes} bytes, more than the ${room} the spool's ${budget}-byte budget reserved for it`,
+          );
         }
         const data = yield* Effect.tryPromise({
           try: () => readOwned(source, receipt.bytes),
@@ -564,9 +584,17 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             ),
           ));
 
+        // The bytes leave the room as they leave with the source or become the blob's.
+        const spent = () => {
+          if (own !== undefined) {
+            reservations.set(notebookId, room - receipt.bytes);
+          }
+        };
+
         if (sound) {
           temporary.delete(receipt.file);
-          yield* remove(source, own === undefined ? receipt.bytes : 0);
+          spent();
+          yield* remove(source, receipt.bytes);
         } else {
           yield* Effect.tryPromise({
             try: async () => {
@@ -580,6 +608,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
               refused(`Could not install ${name}'s capture: ${describe(cause)}`),
           });
           temporary.delete(receipt.file);
+          spent();
           leftovers.delete(pathOf(digest, receipt.encoding));
         }
 
@@ -650,9 +679,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     },
     adopt,
     blob: blobOf,
-    stage: (notebookId, digests) =>
+    stage: (notebookId, digests, exports = 0) =>
       serial(
-        Effect.suspend(() => {
+        Effect.gen(function* () {
           const owner = `stage:${notebookId}`;
           const set = new Set(digests);
 
@@ -662,7 +691,32 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             blobs.get(digest)?.pins.add(owner);
           }
 
-          return unpin(owner, set);
+          yield* unpin(owner, set);
+
+          const own = external.get(notebookId);
+
+          reservations.delete(notebookId);
+
+          if (own === undefined || exports === 0) {
+            return;
+          }
+
+          const room = Math.max(0, Math.min(exports * limit, budget - resident()));
+          // An export that finds no room file has no room, so a failed write reserves none.
+          const written = yield* Effect.promise(() =>
+            NodeFs.writeFile(
+              NodePath.join(own, "room.json"),
+              JSON.stringify({ bytes: room, budget }),
+              { mode: 0o600 },
+            ).then(
+              () => true,
+              () => false,
+            ),
+          );
+
+          if (written) {
+            reservations.set(notebookId, room);
+          }
         }),
       ),
     settle: (notebookId) =>
@@ -687,10 +741,21 @@ export const make = Effect.fnUntraced(function* (options: Options) {
               NodeFs.readdir(own).catch(() => [] as Array<string>),
             );
 
+            // A file that stays on disk keeps its bytes in the budget.
             for (const file of left) {
-              yield* remove(NodePath.join(own, file), 0);
+              const path = NodePath.join(own, file);
+              const bytes = yield* Effect.promise(() =>
+                NodeFs.lstat(path).then(
+                  (stat) => stat.size,
+                  () => 0,
+                ),
+              );
+
+              yield* remove(path, bytes);
             }
           }
+
+          reservations.delete(notebookId);
         }),
       ),
     release: (owner, keep) => serial(unpin(owner, keep)),

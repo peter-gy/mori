@@ -1,3 +1,4 @@
+import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
@@ -240,6 +241,62 @@ describe("the spool", () => {
             spool.engine.capture({ notebookId: "n1", name: "c", json: "1234567" }),
           )).message,
         ).toContain("10-byte budget");
+      }),
+  );
+
+  it.effect(
+    "reserves room for the exports of a child out of the process before they write",
+    () =>
+      Effect.gen(function* () {
+        const { spool } = yield* setup({ budget: 10, limit: 4 });
+        const own = yield* spool.files.incoming("py");
+        /** Writes `json` as an export of the child would, answering its receipt. */
+        const written = (name: string, json: string) =>
+          Effect.promise(async () => {
+            const file = NodeCrypto.randomBytes(16).toString("hex") + ".part";
+
+            await NodeFs.writeFile(NodePath.join(own, file), json);
+
+            return {
+              mimetype: "application/json" as const,
+              data: JSON.stringify({
+                mori: "receipt",
+                version: 1,
+                name,
+                encoding: "json",
+                file,
+                bytes: Buffer.byteLength(json),
+                sha256: NodeCrypto.createHash("sha256").update(json).digest("hex"),
+              }),
+            };
+          });
+
+        yield* spool.stage("py", [], 2);
+        expect(
+          JSON.parse(
+            yield* Effect.promise(() =>
+              NodeFs.readFile(NodePath.join(own, "room.json"), "utf8"),
+            ),
+          ),
+        ).toEqual({ bytes: 8, budget: 10 });
+        expect(spool.resident()).toBe(8);
+        expect(
+          (yield* Effect.flip(
+            spool.engine.capture({ notebookId: "n1", name: "c", json: "123" }),
+          )).message,
+        ).toContain("10-byte budget");
+
+        yield* spool.adopt("py", "a", yield* written("a", "1234"), "revision:a");
+        expect(spool.resident()).toBe(8);
+        expect(
+          (yield* Effect.flip(
+            spool.adopt("py", "b", yield* written("b", '"abc"'), "revision:b"),
+          )).message,
+        ).toContain("more than the 4 the spool's 10-byte budget reserved");
+
+        yield* spool.settle("py");
+        expect(spool.resident()).toBe(4);
+        expect(yield* Effect.promise(() => NodeFs.readdir(own))).toEqual([]);
       }),
   );
 

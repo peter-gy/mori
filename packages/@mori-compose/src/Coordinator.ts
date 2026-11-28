@@ -1782,10 +1782,13 @@ export const make =
               // that stages nothing and exports nothing never waits for another's.
               const transfers = staged.size > 0 || exported.length > 0;
 
-              if (staged.size > 0) {
+              // A child out of the process writes its exports' files itself, so their
+              // room in the spool's budget is reserved before it runs them.
+              if (transfers) {
                 yield* options.spool.stage(
                   child.id,
                   [...staged.values()].map((held) => held.digest),
+                  exported.length,
                 );
               }
 

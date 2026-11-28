@@ -1,7 +1,13 @@
+import * as NodeChild from "node:child_process";
+import * as NodeFs from "node:fs/promises";
+import * as NodeOs from "node:os";
+import * as NodePath from "node:path";
 import { describe, expect, it } from "@effect/vitest";
 import { read } from "@mori/core/testing/ValueContract";
+import { Effect } from "effect";
 import { Engines, Marimo } from "../src/index.ts";
 import * as Python from "../src/Python.ts";
+import * as Spool from "../src/Spool.ts";
 import { data, document, follow, freshness, latest, open, until } from "./host.ts";
 
 /**
@@ -344,6 +350,83 @@ live("a composite notebook with a Python engine", () => {
       await s.close();
     }
   }, 120_000);
+});
+
+/**
+ * Runs a generated form as marimo runs a cell, with `setup` before it, and answers what
+ * its last expression shows or the error it raised.
+ */
+async function evaluate(setup: string, form: string) {
+  const script = [
+    "import ast, sys",
+    "tree = ast.parse(sys.stdin.read())",
+    "last = tree.body.pop()",
+    "scope = {}",
+    "try:",
+    "    exec(compile(tree, 'cell', 'exec'), scope)",
+    "    print(eval(compile(ast.Expression(last.value), 'cell', 'eval'), scope)._mime_()[1])",
+    "except Exception as error:",
+    "    print(error)",
+  ].join("\n");
+  const child = NodeChild.spawn("uv", [
+    "run",
+    "--project",
+    checkout ?? "",
+    "python",
+    "-c",
+    script,
+  ]);
+  const output: Array<Buffer> = [];
+
+  child.stdout.on("data", (chunk: Buffer) => output.push(chunk));
+  child.stdin.end(`${setup}\n${form}`);
+  await new Promise((resolve) => {
+    child.on("close", resolve);
+  });
+
+  return Buffer.concat(output).toString("utf8").trim();
+}
+
+live("the Python export form", () => {
+  it.effect(
+    "stops at the room the spool reserved, and leaves what it did not write to the next export",
+    () =>
+      Effect.gen(function* () {
+        const directory = yield* Effect.promise(() =>
+          NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-python-spool-")),
+        );
+        const spool = yield* Spool.make({ directory, budget: 20, limit: 16 });
+        const incoming = yield* spool.files.incoming("py");
+        const forms = Python.bound({ incoming, path: spool.files.path, limit: 16 });
+
+        yield* spool.stage("py", [], 2);
+
+        const shown = yield* Effect.promise(() =>
+          evaluate('x = "aaaaaaaaaa"', forms.export("x")),
+        );
+        const blob = yield* spool.adopt(
+          "py",
+          "x",
+          { mimetype: "application/json", data: shown },
+          "revision:x",
+        );
+
+        expect(blob.bytes).toBe(12);
+        expect(spool.resident()).toBe(20);
+        expect(
+          yield* Effect.promise(() =>
+            evaluate('y = "bbbbbbbbbbbb"', forms.export("y")),
+          ),
+        ).toBe(
+          "The spool's 20-byte budget has room for 8 more bytes, and y takes more",
+        );
+
+        yield* spool.settle("py");
+        expect(spool.resident()).toBe(12);
+        yield* Effect.promise(() => NodeFs.rm(directory, { recursive: true }));
+      }),
+    120_000,
+  );
 });
 
 /**
