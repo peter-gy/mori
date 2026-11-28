@@ -26,6 +26,8 @@ export interface Driver {
   execute: (sql: string, signal: AbortSignal) => Promise<Render.Result>;
   /** Creates or replaces a session view over the supplied query. */
   bind: (name: string, sql: string, signal: AbortSignal) => Promise<void>;
+  /** Materializes the rows of a staged relation in the execution connection. */
+  materialize?: (name: string, sql: string, signal: AbortSignal) => Promise<void>;
   /** Drops a session binding while preserving physical catalog relations. */
   discard: (name: string) => Promise<void>;
   interrupt: () => void;

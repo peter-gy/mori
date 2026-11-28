@@ -257,7 +257,8 @@ export const makeRuntime = Effect.fnUntraced(function* (
       const rel = yield* spool
         .loadTable({ notebookId: ctx.notebookId, handle: parsed.handle })
         .pipe(Effect.mapError((error) => fail(error.message)));
-      yield* attempt(() => driver.bind(parsed.name, rel.sql, signal)).pipe(
+      const bind = driver.materialize ?? driver.bind;
+      yield* attempt(() => bind(parsed.name, rel.sql, signal)).pipe(
         Effect.mapError((error) => fail(error.message)),
       );
       return {

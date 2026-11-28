@@ -187,6 +187,12 @@ export const open = Effect.fnUntraced(function* (path: string, readWrite = false
   yield* Effect.addFinalizer(() => Effect.sync(() => execution.closeSync()));
   const meta = yield* attempt(() => inspect(analysis));
 
+  const tables = new Set<string>();
+  const discard = async (name: string) => {
+    const kind = tables.has(name) ? "TABLE" : "VIEW";
+    await execution.run("DROP " + kind + " IF EXISTS temp.main." + quote(name));
+    tables.delete(name);
+  };
   const driver: Driver = {
     catalog: { engine: "duckdb", path, ...meta },
     async readTable(name) {
@@ -265,6 +271,9 @@ export const open = Effect.fnUntraced(function* (path: string, readWrite = false
     async bind(name, sql, signal) {
       signal.throwIfAborted();
 
+      if (tables.has(name)) {
+        await discard(name);
+      }
       const query = /^(?:DESCRIBE|SUMMARIZE|SHOW)\b/i.test(sql)
         ? "SELECT * FROM (" + sql + ")"
         : sql;
@@ -273,14 +282,21 @@ export const open = Effect.fnUntraced(function* (path: string, readWrite = false
         "CREATE OR REPLACE TEMP VIEW " + quote(name) + " AS " + query,
       );
     },
-    async discard(name) {
-      await execution.run("DROP VIEW IF EXISTS temp.main." + quote(name));
+    async materialize(name, sql, signal) {
+      signal.throwIfAborted();
+      if (!tables.has(name)) {
+        await discard(name);
+      }
+      await execution.run("CREATE OR REPLACE TEMP TABLE " + quote(name) + " AS " + sql);
+      tables.add(name);
     },
+    discard,
     interrupt: () => execution.interrupt(),
     async reset() {
       const next = await instance.connect();
       execution.closeSync();
       execution = next;
+      tables.clear();
     },
     async validate(sql) {
       try {
