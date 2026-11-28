@@ -1986,8 +1986,8 @@ empty root, each host skips one more test, `host has no notebooks`.
 Measured on slice 2 with its follow-ups on 2026-11-28 with `scripts/conformance.py`, which
 runs the suite with `--slow` against the root `mori examples` writes for each host: the
 composite host passes 113 and skips the same 7, so `test_run_cells` passes with owned Python.
-The SQL host passes 113 and skips 7. The JavaScript host passes 116 and fails the 4 tests
-whose scratch code is Python.
+The SQL host passes 113 and skips 7. CI runs the JavaScript profile with equivalent
+JavaScript scratch programs for the four queue and interrupt cases. All 120 tests pass.
 
 The cross-engine stale-etag check that `test_run_cells` makes after its success assertion
 is covered by mori's own acceptance test, so the known Python failure hides nothing. The

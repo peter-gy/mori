@@ -102,7 +102,17 @@ bun run test
 bun run test:coverage  # coverage/index.html
 ```
 
-To run marimo's live conformance suite against a running host, pass its discovery record:
+Set `MARIMO_CHECKOUT` to the pinned marimo checkout and run a live conformance profile against a disposable host.
+
+```sh
+python3 scripts/conformance.py sql
+python3 scripts/conformance.py compose
+python3 scripts/conformance.py js
+```
+
+Compose runs the suite’s Python cells with its Python engine. SQL and Compose skip the cases that require the optional scratch operation, `runtime.execute`. The JavaScript profile supplies JavaScript scratch programs for the upstream queue and interrupt assertions.
+
+To check a running host directly, pass its discovery record to marimo’s suite.
 
 ```sh
 cd ~/src/marimo
@@ -111,8 +121,6 @@ uv run --locked --project protocols/host/conformance pytest \
   protocols/host/conformance protocols/host/experimental \
   --record ~/.local/state/marimo/hosts-v1/<id>.json --slow
 ```
-
-The SQL host leaves `runtime.execute` unadvertised, so the suite skips its scratch tests. The JavaScript host advertises it, and the suite's scratch snippets that only Python can run, `pass` and `time.sleep`, fail there. The composite host leaves `runtime.execute` unadvertised too, and `test_run_cells` fails there because its `x = 1` cell has no marker, which makes it a Python cell that only a composite host with a Python engine can run.
 
 ## License
 

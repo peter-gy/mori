@@ -110,6 +110,12 @@ jobs:
       - name: Run DuckDB host conformance
         run: python3 scripts/conformance.py sql
 
+      - name: Run Python-enabled Compose host conformance
+        run: python3 scripts/conformance.py compose
+
+      - name: Run JavaScript host conformance
+        run: python3 scripts/conformance.py js
+
       - name: Coverage summary
         if: ${{ !cancelled() && hashFiles('coverage/coverage-summary.json') != '' }}
         run: |

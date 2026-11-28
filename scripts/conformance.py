@@ -34,10 +34,16 @@ def main():
             else:
                 raise RuntimeError("Timed out waiting for the discovery record")
             suite = protocol / "conformance"
+            profile = []
+            if engine == "js":
+                profile = ["-p", "js_workloads", "--require-operation", "runtime.execute"]
+                env["PYTHONPATH"] = os.pathsep.join(filter(None, (
+                    str(Path(__file__).resolve().parent), env.get("PYTHONPATH"),
+                )))
             return subprocess.run([
                 "uv", "run", "--locked", "--project", str(suite), "pytest",
                 "-c", str(suite / "pyproject.toml"), str(suite), str(protocol / "experimental"),
-                "--record", str(record), "--slow",
+                "--record", str(record), "--slow", *profile,
             ], env=env, timeout=300).returncode
         finally:
             host.terminate()
