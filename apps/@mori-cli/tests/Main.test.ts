@@ -848,6 +848,43 @@ describe("mori demo", () => {
     120_000,
   );
 
+  it("reopens edited examples and identifies links that need the missing pricing notebook", async () => {
+    const workspace = await temporary("mori-edited-demo-");
+    const examples = await spawn(["examples", workspace]);
+    expect(await examples.exited).toBe(0);
+    const js = NodePath.join(workspace, "js");
+    await NodeFs.rename(
+      NodePath.join(js, "pricing.js"),
+      NodePath.join(js, "custom.js"),
+    );
+    const run = await launch(
+      ["demo", workspace, "--port", "0", "--no-discovery", "--web", await webBuild()],
+      /Ctrl-C to stop/,
+    );
+    expect(run.output()).toMatch(/Missing .*pricing\.js.*revenue\.mori.*outlook\.mori/);
+    const record = (
+      await Array.fromAsync(discoverHosts({ stateDir: run.stateDir }))
+    ).find((host) => host.name === "mori-js");
+    if (!record) {
+      throw new Error("Missing JavaScript host record");
+    }
+    const host = new Session.HostSession(
+      Session.connect({ url: record.url, token: record.token }),
+    );
+    try {
+      const notebook = await notebookAt(host, "custom.js");
+      try {
+        expect((await runCell(notebook, "growth")).state).toMatchObject({
+          outcome: { kind: "succeeded" },
+        });
+      } finally {
+        notebook.close();
+      }
+    } finally {
+      host.close();
+    }
+  }, 60_000);
+
   it("names the missing uv executable when starting a Python demo", async () => {
     const bin = await temporary("mori-demo-bin-");
     const { stdout } = await NodeUtil.promisify(NodeChild.execFile)("bun", [

@@ -497,55 +497,64 @@ async function demo(values: Values, target: string | undefined) {
         port: 0,
         name: "mori-js",
       });
-      const sqlGrant: ComposeHost.Grant = {
-        name: "mori-sql",
-        engine: "sql",
-        url: sql.api,
-        token: sql.token,
-        operations: ["mori.value.read"],
-        paths: [
-          NodeFs.realpathSync(NodePath.join(paths.sql, "ecommerce_analytics.duckdb")),
-        ],
-      };
-      const jsGrant: ComposeHost.Grant = {
-        name: "mori-js",
-        engine: "js",
-        url: js.api,
-        token: js.token,
-        operations: ["mori.value.read"],
-        paths: [NodeFs.realpathSync(NodePath.join(paths.js, "pricing.js"))],
-      };
       const marimo = python === undefined ? undefined : yield* Fiber.join(python);
-      // outlook.mori samples the queue simulation through scratch runs on marimo.
-      const pythonGrant: ComposeHost.Grant | undefined =
-        marimo === undefined
-          ? undefined
-          : {
-              name: "marimo",
-              engine: "python",
-              url: marimo.url,
-              token: marimo.token,
-              operations: ["runtime.execute"],
-              paths: [NodeFs.realpathSync(NodePath.join(paths.python, "queueing.py"))],
-            };
+      const sources: Array<{
+        grant: ComposeHost.Grant;
+        file: string;
+        cells: ReadonlyArray<string> | "all";
+      }> = [];
+      const missing: Array<string> = [];
+      const source = (
+        engine: ComposeHost.Grant["engine"],
+        connection: Pick<ComposeHost.Grant, "name" | "url" | "token">,
+        path: string,
+        cells: ReadonlyArray<string> | "all",
+        neededBy: string,
+      ) => {
+        if (!NodeFs.lstatSync(path, { throwIfNoEntry: false })?.isFile()) {
+          missing.push(`  Missing ${path}. Required by ${neededBy}.`);
+          return;
+        }
+        const grant: ComposeHost.Grant = {
+          ...connection,
+          engine,
+          operations: [engine === "python" ? "runtime.execute" : "mori.value.read"],
+          paths: [path],
+        };
+        sources.push({ grant, file: NodePath.basename(path), cells });
+      };
+      source(
+        "sql",
+        { name: "mori-sql", url: sql.api, token: sql.token },
+        NodePath.join(paths.sql, "ecommerce_analytics.duckdb"),
+        ["rel-analytics.customer_ltv_segments"],
+        "revenue.mori and its consumer outlook.mori",
+      );
+      source(
+        "js",
+        { name: "mori-js", url: js.api, token: js.token },
+        NodePath.join(paths.js, "pricing.js"),
+        ["growth", "churn", "months"],
+        "revenue.mori and its consumer outlook.mori",
+      );
+      if (marimo !== undefined) {
+        source(
+          "python",
+          { name: "marimo", url: marimo.url, token: marimo.token },
+          NodePath.join(paths.python, "queueing.py"),
+          "all",
+          "outlook.mori",
+        );
+      }
       yield* Effect.promise(() =>
-        Promise.all([
-          Sources.seed(sqlGrant, "ecommerce_analytics.duckdb", [
-            "rel-analytics.customer_ltv_segments",
-          ]),
-          Sources.seed(jsGrant, "pricing.js", ["growth", "churn", "months"]),
-          ...(pythonGrant === undefined
-            ? []
-            : [Sources.seed(pythonGrant, "queueing.py", "all")]),
-        ]),
+        Promise.all(
+          sources.map(({ grant, file, cells }) => Sources.seed(grant, file, cells)),
+        ),
       );
       const compose = yield* serveHost({
         host: ComposeHost.layer({
           root: paths.compose,
-          grants:
-            pythonGrant === undefined
-              ? [sqlGrant, jsGrant]
-              : [sqlGrant, jsGrant, pythonGrant],
+          grants: sources.map(({ grant }) => grant),
           engines: composeEngines(checkout),
         }),
         port: 0,
@@ -604,6 +613,7 @@ async function demo(values: Values, target: string | undefined) {
         [
           `${paint("bold", "mori")} demo`,
           "",
+          ...missing,
           ...hosts.map((host) => `  ${host.engine.padEnd(8)}${host.url}`),
           checkout === undefined
             ? paint(

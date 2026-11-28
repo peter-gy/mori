@@ -10,7 +10,7 @@ bun run --cwd apps/@mori-web build
 bun apps/@mori-cli/src/main.ts demo --port 0 --print-launch-link
 ```
 
-Open the launch link to browse the SQL, JavaScript, and composite examples. The build writes `apps/@mori-web/dist/index.html` and its assets. `mori demo` serves those files and writes example notebooks under `./mori-examples`. Pass a directory to choose where the notebooks go. Set `MARIMO_CHECKOUT` or pass `--marimo <checkout>` to serve marimo's Python host and give the composite host a Python engine. [Setup requirements](../../README.md#getting-started)
+Open the launch link to browse the SQL, JavaScript, and composite examples. The build writes `apps/@mori-web/dist/index.html` and its assets. `mori demo` serves those files and writes example notebooks under `./mori-examples`. Pass a directory to choose where the notebooks go. Each launch preserves populated example directories and executes seed cells in the existing source notebooks. Startup lists any missing source and the linked examples that need it. Set `MARIMO_CHECKOUT` or pass `--marimo <checkout>` to serve marimo's Python host and give the composite host a Python engine. [Setup requirements](../../README.md#getting-started)
 
 ## Commands
 

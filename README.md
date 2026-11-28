@@ -12,7 +12,7 @@ bun run --cwd apps/@mori-web build
 bun apps/@mori-cli/src/main.ts demo --port 0 --print-launch-link
 ```
 
-`mori demo` writes examples to `./mori-examples`. Open the launch link, choose **pricing.js** on the JavaScript host, and select **Run stale**. The notebook shows a subscription forecast. Press **+** beside a parameter to recalculate its chart and summary.
+`mori demo` writes examples to `./mori-examples`. Each launch runs seed cells in the existing ecommerce and pricing notebooks and runs `queueing.py` when Python is enabled. Open the launch link, choose **pricing.js** on the JavaScript host, and select **Run stale**. The notebook shows a subscription forecast. Press **+** beside a parameter to recalculate its chart and summary.
 
 ## Workspaces
 
