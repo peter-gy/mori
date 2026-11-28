@@ -1,6 +1,15 @@
 /**
  * Resolves granted source paths, shares a stream for each attached notebook, and takes
- * samples of the values a link reads with `mori.value.read`.
+ * samples of the values a link reads.
+ *
+ * A source on a mori host is read with `mori.value.read`. A stock marimo notebook has no
+ * value endpoint, so a grant that includes `runtime.execute` lets the **sampler** submit
+ * a generated export as a scratch run on it, which the source's clients see in its run
+ * queue. marimo starts runs one at a time and publishes a run's bindings before the run
+ * completes, so the revision the source stream shows when the scratch execution starts
+ * is the revision its code reads. The sampler requires the same revision when the run
+ * completes and discards the sample otherwise. The export writes into the composite's
+ * spool, so the source must share its filesystem.
  *
  * A composite host's own composite notebooks are always sources of each other, since
  * every client of the host already reads both.
@@ -17,17 +26,22 @@ import type * as Protocol from "@mori/core/Protocol";
 import type { VariableOutput } from "@mori/protocol/Schemas";
 import * as Value from "@mori/core/Value";
 import { Effect } from "effect";
+import * as Python from "./Python.ts";
 import type * as Spool from "./Spool.ts";
 
 /** Explicit authority to sample named notebooks on one source host. Paths are absolute. */
 export interface Grant {
   readonly name: string;
-  /** A native SQL or JavaScript host, or a composite host. */
-  readonly engine: "sql" | "js" | "compose";
+  /** A native SQL or JavaScript host, a composite host, or stock marimo (`python`). */
+  readonly engine: "sql" | "js" | "compose" | "python";
   readonly url: URL | string;
   readonly token: string;
   readonly paths: ReadonlyArray<string>;
-  readonly operations: ReadonlyArray<"mori.value.read">;
+  /**
+   * `mori.value.read` reads values a mori host holds. `runtime.execute` lets the
+   * sampler run export code as scratch runs on a stock marimo source.
+   */
+  readonly operations: ReadonlyArray<"mori.value.read" | "runtime.execute">;
 }
 
 /** The host's own notebooks, reached in process, which every composite may link. */
@@ -54,6 +68,8 @@ export interface Binding {
   };
   /** The absolute path the link resolved, which names the source in ancestry. */
   readonly path: string;
+  /** How samples are taken: through the value endpoint, or by the scratch sampler. */
+  readonly read: "value" | "sampler";
   readonly session: Session.NotebookSession;
   readonly admitted: () => boolean;
   readonly close: () => void;
@@ -66,10 +82,17 @@ type Resolution =
 type Ancestor =
   Protocol.Composite["links"][string]["names"][string]["ancestry"][number];
 
-/** Whether a grant may read a notebook that offers `operations`. */
-const readable = (grant: Grant, operations: ReadonlyArray<string>) =>
-  grant.operations.includes("mori.value.read") &&
-  operations.includes("mori.value.read");
+/** The way a grant may read a notebook that offers `operations`, if any. */
+const readOf = (
+  grant: Grant,
+  operations: ReadonlyArray<string>,
+): Binding["read"] | undefined =>
+  grant.operations.includes("mori.value.read") && operations.includes("mori.value.read")
+    ? "value"
+    : grant.operations.includes("runtime.execute") &&
+        operations.includes("runtime.execute")
+      ? "sampler"
+      : undefined;
 
 /** Keeps source discovery separate from the paths and operations a grant admits. */
 export class Sources {
@@ -131,7 +154,7 @@ export class Sources {
     wake: () => void,
     signal: AbortSignal,
   ): Promise<Resolution> {
-    const qualifier = /^(sql|js|compose):/.exec(locator);
+    const qualifier = /^(sql|js|compose|python):/.exec(locator);
     const path = Path.resolve(this.root, locator.slice(qualifier?.[0].length ?? 0));
     const permits = (source: Source) =>
       this.#sources.includes(source) &&
@@ -141,6 +164,7 @@ export class Sources {
       source: Source;
       host: Session.HostSession;
       notebook: Binding["notebook"];
+      read: Binding["read"];
     }> = [];
     for (const source of this.#sources.filter(permits)) {
       const host = this.#catalog(source);
@@ -157,15 +181,12 @@ export class Sources {
       }
       for (const nb of host.state.notebooks.values()) {
         const root = host.state.projects.get(nb.project_id)?.root;
-        if (
-          root &&
-          nb.path &&
-          Path.resolve(root, nb.path) === path &&
-          readable(source, nb.operations)
-        ) {
+        const read = readOf(source, nb.operations);
+        if (root && nb.path && Path.resolve(root, nb.path) === path && read) {
           matches.push({
             source,
             host,
+            read,
             notebook: {
               id: Schemas.NotebookId.make(nb.id),
               name: nb.name,
@@ -185,7 +206,7 @@ export class Sources {
         message: "Multiple granted notebooks serve " + path,
       };
     }
-    const { source, host, notebook } = match;
+    const { source, host, notebook, read } = match;
     const watchers =
       this.#notebooks.get(source) ??
       new Map<string, { session: Session.NotebookSession; users: number }>();
@@ -222,6 +243,7 @@ export class Sources {
           grant: source,
           notebook,
           path,
+          read,
           session: watcher.session,
           close,
           admitted: () => {
@@ -235,7 +257,7 @@ export class Sources {
               !!root &&
               !!entry?.path &&
               Path.resolve(root, entry.path) === path &&
-              readable(source, entry.operations)
+              readOf(source, entry.operations) === read
             );
           },
         },
@@ -355,15 +377,28 @@ export interface Sample {
   readonly source_revision: Protocol.Revision;
   readonly generation: string;
   readonly variable: VariableOutput;
-  /** How long the read took. */
+  /** How long the read or the scratch run took. */
   readonly ms: number;
+}
+
+/** Takes a sample of `name` the way `binding` reads its source, and installs it for `owner`. */
+export function take(
+  binding: Binding,
+  name: string,
+  local: string,
+  spool: Spool.Spool,
+  owner: string,
+): Effect.Effect<Sample, Error> {
+  return binding.read === "sampler"
+    ? scratch(binding, name, local, spool, owner)
+    : read(binding, name, local, spool, owner);
 }
 
 const failed = (cause: unknown) =>
   cause instanceof Error ? cause : new Error(String(cause));
 
-/** Reads a revision of `name`, verifies the source's response, and installs it for `owner`. */
-export function take(
+/** Reads a revision and verifies the source's immutable response before installing it. */
+function read(
   binding: Binding,
   name: string,
   local: string,
@@ -489,4 +524,131 @@ async function fetchValue(binding: Binding, name: string, signal: AbortSignal) {
     signal.removeEventListener("abort", cancel);
     await reader.cancel();
   }
+}
+
+const same = (
+  a: { readonly execution_id: string; readonly update: number } | undefined,
+  b: { readonly execution_id: string; readonly update: number } | undefined,
+) =>
+  a !== undefined &&
+  b !== undefined &&
+  a.execution_id === b.execution_id &&
+  a.update === b.update;
+
+/**
+ * Samples `name` on a stock marimo source by running generated export code there as a
+ * scratch run, and adopts the receipt it shows.
+ */
+function scratch(
+  binding: Binding,
+  name: string,
+  local: string,
+  spool: Spool.Spool,
+  owner: string,
+): Effect.Effect<Sample, Error> {
+  const notebookId = "sampler-" + crypto.randomUUID();
+  const session = binding.session;
+
+  return Effect.gen(function* () {
+    const began = Date.now();
+    const generation = session.state.runtime?.id;
+    if (!generation || variable(binding, name) === undefined) {
+      return yield* Effect.fail(
+        new Error("The source does not currently bind " + name),
+      );
+    }
+    if (!Python.forms.accepts(name)) {
+      return yield* Effect.fail(new Error(`${name} is not a Python name`));
+    }
+    const incoming = yield* spool.files.incoming(notebookId);
+    yield* spool.stage(notebookId, [], 1);
+    const code = Python.bound({
+      incoming,
+      path: spool.files.path,
+      limit: spool.engine.limit,
+    }).export(name);
+    // The revision the stream shows when each scratch execution starts, by run. The
+    // stream can deliver the start before the submission answers with the run.
+    const starts = new Map<string, VariableOutput | undefined>();
+    const watch = () => {
+      for (const execution of session.state.executions.values()) {
+        if (
+          execution.cell_id === null &&
+          execution.run_id !== null &&
+          execution.state.status !== "queued" &&
+          !starts.has(execution.run_id)
+        ) {
+          starts.set(execution.run_id, variable(binding, name));
+        }
+      }
+    };
+    const unwatch = session.subscribe(watch);
+    const result = yield* Effect.tryPromise({
+      try: async () => {
+        watch();
+        const submitted = await session.client.execute({ code });
+        if (!submitted.ok) {
+          throw new Error(
+            "The source refused the sampler's scratch run: " + submitted.problem.title,
+          );
+        }
+        const run = await session.settled(submitted.data.id);
+        const execution = [...session.state.executions.values()].find(
+          (candidate) => candidate.run_id === run.id && candidate.cell_id === null,
+        );
+        const at = starts.get(run.id);
+        const now = variable(binding, name);
+        if (
+          execution?.state.status !== "completed" ||
+          execution.state.outcome.kind !== "succeeded"
+        ) {
+          const outcome =
+            execution?.state.status === "completed"
+              ? execution.state.outcome
+              : undefined;
+          throw new Error(
+            outcome?.kind === "failed"
+              ? "The sampler's scratch run failed: " + outcome.error.message
+              : "The sampler's scratch run did not succeed",
+          );
+        }
+        if (
+          session.state.runtime?.id !== generation ||
+          at === undefined ||
+          !same(at.revision, now?.revision)
+        ) {
+          throw new Error("Source revision changed during sampling");
+        }
+        const output = [...session.state.outputs.values()].find(
+          (item) => item.execution_id === execution.id,
+        );
+        if (output?.media === undefined || output.media === null) {
+          throw new Error("The sampler's scratch run showed no receipt");
+        }
+        return {
+          media: output.media,
+          variable: at,
+          captured_at: Schemas.Timestamp.make(
+            execution.state.started_at ?? new Date().toISOString(),
+          ),
+        };
+      },
+      catch: failed,
+    }).pipe(Effect.ensuring(Effect.sync(unwatch)));
+    const blob = yield* spool
+      .adopt(notebookId, local, result.media, owner)
+      .pipe(Effect.mapError((error) => new Error(error.message)));
+    return {
+      blob,
+      capture: "sample" as const,
+      captured_at: result.captured_at,
+      source_revision: Schemas.Revision.make({
+        execution_id: Schemas.ExecutionId.make(result.variable.revision.execution_id),
+        update: result.variable.revision.update,
+      }),
+      generation,
+      variable: result.variable,
+      ms: Date.now() - began,
+    };
+  }).pipe(Effect.ensuring(spool.settle(notebookId)));
 }
