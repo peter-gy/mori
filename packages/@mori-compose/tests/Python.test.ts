@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Engines } from "../src/index.ts";
+import { Engines, Marimo } from "../src/index.ts";
+import * as Python from "../src/Python.ts";
 import { data, document, follow, freshness, latest, open, until } from "./host.ts";
 
 /**
@@ -196,4 +197,186 @@ live("a composite notebook with a Python engine", () => {
       await s.close();
     }
   }, 120_000);
+});
+
+/**
+ * A Python engine whose requests a test can break: the next run's answer lost after
+ * marimo received the run, or held past the engine's bound, and a `reset` written into
+ * every open stream.
+ */
+function breakable() {
+  let fault: "lose" | "hold" | null = null;
+  const resets = new Set<() => void>();
+  const ports = new Set<string>();
+
+  const fetcher: typeof globalThis.fetch = async (input, init) => {
+    const url = new URL(
+      typeof input === "object" && "url" in input ? input.url : input,
+    );
+    const running =
+      init?.method === "POST" &&
+      url.pathname.endsWith("/runtime/runs") &&
+      fault !== null;
+
+    ports.add(url.port);
+
+    if (running && fault === "lose") {
+      fault = null;
+      await fetch(input, init);
+
+      throw new Error("The connection reset before the answer arrived");
+    }
+
+    if (running && fault === "hold") {
+      fault = null;
+      void fetch(input, init);
+
+      return Promise.withResolvers<Response>().promise;
+    }
+
+    const response = await fetch(input, init);
+
+    if (!url.pathname.endsWith("/events") || response.body === null) {
+      return response;
+    }
+
+    const reader = response.body.getReader();
+    let opened: ReadableStreamDefaultController<Uint8Array> | null = null;
+    const reset = () => {
+      try {
+        opened?.enqueue(new TextEncoder().encode("event: reset\ndata: {}\n\n"));
+      } catch {
+        // The stream closed meanwhile, so there is nothing left to reset.
+      }
+    };
+    const body = new ReadableStream<Uint8Array>({
+      start: (controller) => {
+        opened = controller;
+        resets.add(reset);
+      },
+      pull: async (controller) => {
+        const chunk = await reader.read();
+
+        if (chunk.done) {
+          resets.delete(reset);
+          controller.close();
+        } else {
+          controller.enqueue(chunk.value);
+        }
+      },
+      cancel: async () => {
+        resets.delete(reset);
+        await reader.cancel();
+      },
+    });
+
+    return new Response(body, { status: response.status, headers: response.headers });
+  };
+
+  const engine: Engines.Engine = {
+    kind: "python",
+    forms: Python.forms,
+    launch: (context) =>
+      Marimo.engine({
+        ...context,
+        checkout: checkout ?? "",
+        fetch: fetcher,
+        bound: "3 seconds",
+      }),
+  };
+
+  return {
+    engine,
+    /** Breaks the next run request. */
+    arm: (next: "lose" | "hold") => {
+      fault = next;
+    },
+    /** Writes a `reset` into every stream the engine has open. */
+    reset: () => {
+      for (const reset of resets) {
+        reset();
+      }
+    },
+    /** The ports of every process the engine sent requests to. */
+    ports: () => new Set(ports),
+  };
+}
+
+/** Whether nothing listens on a loopback port any more. */
+const closed = (port: string) =>
+  fetch(`http://127.0.0.1:${port}/`).then(
+    () => false,
+    () => true,
+  );
+
+live("the private marimo's process generations", () => {
+  for (const [fault, cause] of [
+    ["lose", "lost the answer to runtime.run"],
+    ["hold", "lost the answer to runtime.run: outlasted"],
+    ["reset", "its stream reset"],
+  ] as const) {
+    it(`retires the process when ${fault === "reset" ? "a stream resets" : fault === "lose" ? "a run's answer is lost" : "a run outlasts its bound"}, and the next runtime runs on a fresh one`, async () => {
+      const python = breakable();
+      const s = await open(
+        { "chain.mori": chain },
+        { engines: [Engines.sql(), python.engine, Engines.js()] },
+      );
+
+      try {
+        const notebook = await s.notebook("chain.mori");
+        const stream = follow(notebook.client);
+
+        await until(() => stream.state.ready);
+        await notebook.start();
+        expect((await notebook.run("threshold")).state).toMatchObject({
+          outcome: { kind: "succeeded" },
+        });
+
+        const before = python.ports();
+
+        if (fault === "reset") {
+          python.reset();
+        } else {
+          python.arm(fault);
+
+          const edited = await notebook.replace("threshold", "%%sql\nthreshold = 301");
+
+          await until(
+            () =>
+              stream.state.cells.get("threshold")?.etag ===
+              edited.cells["threshold"]?.etag,
+          );
+          expect((await notebook.run("threshold")).state).toMatchObject({
+            outcome: { kind: "failed" },
+          });
+        }
+
+        await until(() => stream.state.runtime?.state.status === "ended", 30_000);
+        expect(stream.state.runtime?.state).toMatchObject({
+          outcome: { kind: "failed", message: expect.stringContaining(cause) },
+        });
+        expect(stream.state.runtime?.state).toMatchObject({
+          outcome: { message: expect.stringContaining("python") },
+        });
+
+        for (const port of before) {
+          await until(() => closed(port), 30_000);
+        }
+
+        await notebook.start();
+        await until(() => stream.state.runtime?.state.status === "ready", 30_000);
+        expect((await notebook.run("threshold")).state).toMatchObject({
+          outcome: { kind: "succeeded" },
+        });
+        await until(() => freshness(stream.state).get("label") === "current", 30_000);
+
+        const fresh = [...python.ports()].filter((port) => !before.has(port));
+
+        expect(fresh).toHaveLength(1);
+        stream.close();
+      } finally {
+        await s.close();
+      }
+    }, 120_000);
+  }
 });
