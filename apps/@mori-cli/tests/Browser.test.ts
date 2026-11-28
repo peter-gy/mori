@@ -346,14 +346,21 @@ it("keeps the Add host form open when the token is refused", async () => {
     await page.goto(open);
     await page.getByRole("button", { name: "Add host" }).click();
     const dialog = page.getByRole("dialog", { name: "Add a host" });
-    await dialog.getByLabel("API URL").fill(upstream.api);
+    const url = dialog.getByLabel("API URL");
+    // The dialog moves focus to its first field in a frame after it shows, even from
+    // a field focused meanwhile, and a busy machine delays that frame past the first
+    // fill. Typing waits for the move so no value lands in another field.
+    await expect
+      .poll(() => url.evaluate((input) => input === document.activeElement))
+      .toBe(true);
+    await url.fill(upstream.api);
     await dialog.getByLabel("Name").fill("Verified host");
     await dialog.getByLabel("Token").fill("incorrect-test-token");
     await dialog.getByRole("button", { name: "Add host" }).click();
     await expect
       .poll(() => dialog.getByRole("alert").textContent())
       .toContain("The host refused the token");
-    expect(await dialog.getByLabel("API URL").inputValue()).toBe(upstream.api);
+    expect(await url.inputValue()).toBe(upstream.api);
     expect(await dialog.getByLabel("Name").inputValue()).toBe("Verified host");
 
     await dialog.getByLabel("Token").fill(upstream.token);
