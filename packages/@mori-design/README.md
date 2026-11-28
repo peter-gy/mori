@@ -39,7 +39,7 @@ The logos keep their own colors, so they sit on a light surface. The Python, Jav
 
 The marimo mark comes from [marimo](https://github.com/marimo-team/marimo), which releases it under the Apache License 2.0 kept in [`logos/LICENSE-marimo`](src/logos/LICENSE-marimo). It redraws the ring and the "m" of marimo's `MarimoIcon` (`frontend/src/components/icons/marimo-icons.tsx`) in a 24 unit box with rounded coordinates, without the ring's smallest brush specks, and with a slightly heavier ring stroke so it stays legible at 14 pixels.
 
-The names and marks belong to their projects and identify what runs each engine.
+The names and marks belong to their projects and identify what runs each engine. The web build ships the marks’ and fonts’ license texts in `THIRD-PARTY-NOTICES.txt`.
 
 ## Result states
 

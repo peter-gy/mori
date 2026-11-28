@@ -148,6 +148,23 @@ afterAll(async () => {
   await NodeFs.rm(directory, { recursive: true, force: true });
 });
 
+it("serves the marks' and fonts' notices with the built app", async () => {
+  const response = await fetch(new URL("/THIRD-PARTY-NOTICES.txt", open));
+  expect(response.status).toBe(200);
+  const notices = await response.text();
+  for (const notice of [
+    "Copyright (c) 2015 konpa",
+    "redrawn from marimo's MarimoIcon",
+    "Copyright 2026 Marimo. All rights reserved.",
+    "Apache License",
+    "Copyright 2016 The Inter Project Authors",
+    "Copyright 2020 The JetBrains Mono Project Authors",
+    "SIL OPEN FONT LICENSE",
+  ]) {
+    expect(notices).toContain(notice);
+  }
+});
+
 it("launches, edits and runs a cell from the keyboard, and isolates HTML output", async () => {
   const page = await browser.newPage();
   const errors: Array<string> = [];
