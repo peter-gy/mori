@@ -122,10 +122,15 @@ Command flags
   serve   --port <n>  --token-file <path>  --print-token  --cors-origin <origin> (repeatable)  --no-discovery
           sql only: --read-write  --cell-format <mo-sql|raw>
           compose only: --on-cell-change <autorun|lazy>  --python <marimo checkout>
+          --grant <host:project-relative-path> (repeatable)
   web     --port <n>  --key-file <path>  --print-launch-link  --public-origin <origin> (repeatable)
           --no-discovery  --web <dir> (a built web app, default apps/@mori-web/dist)
   demo    the web flags, and --marimo <checkout> to add marimo's Python host and
           run the composite host's Python cells (defaults to $MARIMO_CHECKOUT)
+
+  --no-discovery on serve suppresses host records. On web and demo it stops
+  the gateway from scanning for hosts. Demo hosts still publish records.
+  Credential files must be owned by you, with no group or other permissions.
 `;
 
 const options = {
@@ -266,16 +271,38 @@ async function credential(values: Values, flag: "token-file" | "key-file") {
     return undefined;
   }
 
-  const value = await NodeFiles.readFile(path, "utf8").catch(() => {
-    throw new UsageError(`Could not read the credential file for --${flag}.`);
-  });
-  const secret = value.trim();
+  try {
+    const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = NodeFs.constants;
+    const file = await NodeFiles.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
 
-  if (secret === "" || /[\r\n]/.test(secret)) {
-    throw new UsageError(`--${flag} requires a file containing one nonempty line.`);
+    try {
+      const stat = await file.stat();
+      if (
+        !stat.isFile() ||
+        stat.uid !== process.getuid?.() ||
+        (stat.mode & 0o077) !== 0
+      ) {
+        throw new UsageError(
+          `--${flag} requires a regular file you own with no group or other permissions. Use chmod 600.`,
+        );
+      }
+
+      const secret = (await file.readFile("utf8")).trim();
+      if (secret === "" || /[\r\n]/.test(secret)) {
+        throw new UsageError(`--${flag} requires a file containing one nonempty line.`);
+      }
+      return secret;
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    if (error instanceof UsageError) {
+      throw error;
+    }
+    throw new UsageError(
+      `Could not open the credential file for --${flag}. Use a private regular file.`,
+    );
   }
-
-  return secret;
 }
 
 async function examples(target: string | undefined) {

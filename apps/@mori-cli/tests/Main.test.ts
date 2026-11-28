@@ -6,7 +6,8 @@ import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import * as NodeUrl from "node:url";
 import * as Session from "@mori/clients/Session";
-import { writeExamples } from "@mori/compose";
+import { Format, writeExamples } from "@mori/compose";
+import { Schemas } from "@mori/protocol/Schemas";
 import { discoverHosts } from "@mori/protocol/Discovery";
 import { Effect, Schema } from "effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
@@ -84,8 +85,12 @@ async function spawn(args: ReadonlyArray<string>, env: NodeJS.ProcessEnv = {}) {
 }
 
 /** Starts `mori` and waits until its output matches `ready`. */
-async function launch(args: ReadonlyArray<string>, ready: RegExp) {
-  const run = await spawn(args);
+async function launch(
+  args: ReadonlyArray<string>,
+  ready: RegExp,
+  env?: NodeJS.ProcessEnv,
+) {
+  const run = await spawn(args, env);
   const match = await new Promise<RegExpExecArray>((resolve, reject) => {
     const check = () => {
       const found = ready.exec(run.output());
@@ -123,7 +128,137 @@ async function webBuild() {
   return web;
 }
 
+async function runCell(notebook: Session.NotebookSession, id: string) {
+  await Effect.runPromise(Session.readyRuntime(notebook));
+  const submitted = await notebook.client.run({ cells: [{ id }] });
+  if (!submitted.ok) {
+    throw new Error(submitted.problem.title);
+  }
+  return notebook.settled(submitted.data.id);
+}
+
+async function notebookAt(host: Session.HostSession, path: string) {
+  const state = await host.ready;
+  const record = [...state.notebooks.values()].find((item) => item.path === path);
+  if (record === undefined) {
+    throw new Error(`Missing ${path} in the catalog`);
+  }
+  return host.notebook(record.id);
+}
+
 describe("mori serve", () => {
+  it("grants a single catalog path on a local source host", async () => {
+    const workspace = await temporary("mori-grants-");
+    const sources = NodePath.join(workspace, "sources");
+    const notebooks = NodePath.join(workspace, "notebooks");
+    await NodeFs.mkdir(sources);
+    await NodeFs.mkdir(notebooks);
+    for (const name of ["pricing", "private"]) {
+      await NodeFs.writeFile(
+        NodePath.join(sources, name + ".js"),
+        "// @cell rate\nconst rate = 1;\n",
+      );
+      const id = Schemas.CellId.make("link");
+      await NodeFs.writeFile(
+        NodePath.join(notebooks, name + ".mori"),
+        Format.encode({
+          cells: [{ id, code: `%%link js:../sources/${name}.js\nrate = rate` }],
+        }),
+      );
+    }
+    const ready = /api +(http:\S+).*\n[\s\S]*Ctrl-C to stop/;
+    const source = await launch(["serve", "js", sources, "--port", "0"], ready);
+    const env = { XDG_STATE_HOME: source.cwd };
+    const missing = await spawn(
+      ["serve", "compose", notebooks, "--port", "0", "--grant", "mori-js:missing.js"],
+      env,
+    );
+    expect(await missing.exited).toBe(1);
+    expect(missing.stderr()).toContain(
+      "Expected one notebook permitting value reads at mori-js:missing.js",
+    );
+
+    const sourceRecord = (
+      await Array.fromAsync(discoverHosts({ stateDir: source.stateDir }))
+    )[0];
+    const js = new Session.HostSession(
+      Session.connect({
+        url: sourceRecord.url,
+        token: sourceRecord.token,
+      }),
+    );
+    try {
+      for (const path of ["pricing.js", "private.js"]) {
+        const notebook = await notebookAt(js, path);
+        try {
+          expect((await runCell(notebook, "rate")).state).toMatchObject({
+            outcome: { kind: "succeeded" },
+          });
+        } finally {
+          notebook.close();
+        }
+      }
+    } finally {
+      js.close();
+    }
+
+    const token = "test-compose-token";
+    const composite = await launch(
+      [
+        "serve",
+        "compose",
+        notebooks,
+        "--port",
+        "0",
+        "--grant",
+        "mori-js:pricing.js",
+        "--no-discovery",
+        "--token-file",
+        await credential("token", token),
+      ],
+      ready,
+      env,
+    );
+    const host = new Session.HostSession(
+      Session.connect({ url: composite.match[1], token }),
+    );
+    try {
+      const pricing = await notebookAt(host, "pricing.mori");
+      const privateNotebook = await notebookAt(host, "private.mori");
+      try {
+        expect((await runCell(pricing, "link")).state).toMatchObject({
+          outcome: { kind: "succeeded" },
+        });
+        expect((await runCell(privateNotebook, "link")).state).toMatchObject({
+          outcome: { kind: "failed" },
+        });
+        expect(privateNotebook.state.composite?.links.link?.status).toBe("unresolved");
+      } finally {
+        pricing.close();
+        privateNotebook.close();
+      }
+    } finally {
+      host.close();
+    }
+  }, 30_000);
+
+  it("requires an owner-private regular file for a bearer token", async () => {
+    const examples = await temporary("mori-js-");
+    const path = await credential("token", "test-host-token");
+    await NodeFs.chmod(path, 0o640);
+    const run = await spawn([
+      "serve",
+      "js",
+      examples,
+      "--port",
+      "0",
+      "--token-file",
+      path,
+    ]);
+    expect(await run.exited).toBe(1);
+    expect(run.stderr()).toContain("--token-file requires a regular file you own");
+  });
+
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     it(`removes its discovery record and exits cleanly on ${signal}`, async () => {
       const examples = await temporary("mori-js-");
@@ -475,6 +610,23 @@ describe("mori watch", () => {
 });
 
 describe("mori web", () => {
+  it("requires a regular file for a launch key", async () => {
+    const path = await credential("key", "test-launch-key");
+    const link = path + "-link";
+    await NodeFs.symlink(path, link);
+    const run = await spawn([
+      "web",
+      "--port",
+      "0",
+      "--key-file",
+      link,
+      "--web",
+      await webBuild(),
+    ]);
+    expect(await run.exited).toBe(1);
+    expect(run.stderr()).toContain("Could not open the credential file for --key-file");
+  });
+
   it("keeps the launch key out of ordinary startup output", async () => {
     const key = "test-launch-key";
     const keyFile = await credential("key", key);
@@ -516,8 +668,16 @@ const processes = async () => {
 };
 
 describe("mori demo", () => {
+  it("describes gateway scanning and demo record publication in help", async () => {
+    const run = await spawn(["demo", "--help"]);
+    expect(await run.exited).toBe(0);
+    expect(run.output()).toContain(
+      "the gateway from scanning for hosts. Demo hosts still publish records.",
+    );
+  });
+
   it.skipIf(!process.env.MARIMO_CHECKOUT)(
-    "reaps both marimo process groups after the demo parent dies",
+    "starts private Python on notebook use and reaps both marimo process groups when the demo dies",
     async () => {
       const run = await spawn([
         "demo",

@@ -7,24 +7,37 @@ import type { ComposeHost } from "@mori/compose";
 import { discoverHosts } from "@mori/protocol/Discovery";
 import { UsageError } from "./Connect.ts";
 
-/** Grants value reads on the path-backed notebooks a named local host currently serves. */
+/** Grants value reads on individual catalog paths served by named local hosts. */
 export async function granted(
-  names: ReadonlyArray<string>,
+  selections: ReadonlyArray<string>,
 ): Promise<ReadonlyArray<ComposeHost.Grant>> {
-  if (!names.length) {
+  const requested = new Map<string, Set<string>>();
+  for (const selection of selections) {
+    const separator = selection.indexOf(":");
+    const name = selection.slice(0, separator);
+    const path = selection.slice(separator + 1);
+    if (separator <= 0 || path === "" || Path.isAbsolute(path)) {
+      throw new UsageError("--grant requires host:project-relative-path");
+    }
+    const paths = requested.get(name) ?? new Set();
+    paths.add(path);
+    requested.set(name, paths);
+  }
+  if (requested.size === 0) {
     return [];
   }
+
   const records = await Array.fromAsync(discoverHosts());
   const grants: Array<ComposeHost.Grant> = [];
-  for (const name of new Set(names)) {
+  for (const [name, selected] of requested) {
+    const engine = name === "mori-js" ? "js" : name === "mori-sql" ? "sql" : undefined;
+    if (!engine) {
+      throw new UsageError("Source grants require a native SQL or JavaScript host");
+    }
     const matches = records.filter((record) => record.name === name);
     const [record] = matches;
     if (!record || matches.length !== 1) {
       throw new UsageError("Expected one live discovery record named " + name);
-    }
-    const engine = name === "mori-js" ? "js" : name === "mori-sql" ? "sql" : undefined;
-    if (!engine) {
-      throw new UsageError("Source grants require a native SQL or JavaScript host");
     }
     const host = new Session.HostSession(
       Session.connect({ url: record.url, token: record.token }),
@@ -35,11 +48,21 @@ export async function granted(
           s.phase === "live" &&
           [...s.projects.values()].every((p) => p.status !== "indexing"),
       );
-      const paths = [...state.notebooks.values()].flatMap((nb) => {
-        const root = state.projects.get(nb.project_id)?.root;
-        return nb.path && root && nb.operations.includes("mori.value.read")
-          ? [Path.resolve(root, nb.path)]
-          : [];
+      const paths = [...selected].map((path) => {
+        const eligible = [...state.notebooks.values()].flatMap((notebook) => {
+          const root = state.projects.get(notebook.project_id)?.root;
+          return notebook.path === path &&
+            root &&
+            notebook.operations.includes("mori.value.read")
+            ? [Path.resolve(root, path)]
+            : [];
+        });
+        if (eligible.length !== 1) {
+          throw new UsageError(
+            `Expected one notebook permitting value reads at ${name}:${path}`,
+          );
+        }
+        return eligible[0];
       });
       grants.push({
         name,

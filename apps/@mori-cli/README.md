@@ -36,9 +36,9 @@ On a composite notebook, served by `mori serve compose` or holding cells with en
 mori query <notebook> $'%%js\ntier.toUpperCase()'
 ```
 
-`mori serve` takes `--port`, `--cors-origin`, and `--no-discovery`. It publishes a discovery record named `mori-<engine>`, such as `mori-compose`. Client commands read credentials from those records. For a direct connection, pass `--url` and `--token-file <path>`. A bare origin means the API at `/api/marimo/v1`.
+`mori serve` takes `--port` and `--cors-origin`. It publishes a discovery record named `mori-<engine>`, such as `mori-compose`. Pass `--no-discovery` to suppress that record. On `mori web` and `mori demo`, the flag disables the gateway’s scan for local hosts. The demo’s managed hosts still publish their records and appear in the launcher. Client commands read credentials from those records. For a direct connection, pass `--url` and `--token-file <path>`. A bare origin means the API at `/api/marimo/v1`.
 
-`mori serve` accepts `--token-file <path>` to use a chosen bearer token. `mori web` and `mori demo` accept `--key-file <path>` to use a chosen launch key. Each file contains one nonempty line. The server generates a credential when you omit the flag. Startup prints addresses. Pass `--print-token` on `serve` or `--print-launch-link` on `web` and `demo` when you need the credential in the terminal.
+`mori serve` accepts `--token-file <path>` to use a chosen bearer token. `mori web` and `mori demo` accept `--key-file <path>` to use a chosen launch key. Store one nonempty line in a regular file owned by your user. Use mode `0600` to keep it private. The server generates a credential when you omit the flag. Startup prints addresses. Pass `--print-token` on `serve` or `--print-launch-link` on `web` and `demo` when you need the credential in the terminal.
 
 ## Serving the web app on another origin
 
@@ -48,6 +48,6 @@ Configure a reverse proxy to point at the gateway's loopback address and pass th
 
 `serveHost` in [Serve.ts](src/Serve.ts) serves any layer that provides `Host.Service`, and `engines` in [main.ts](src/main.ts) names the engines `mori serve` can run. [Web.ts](src/Web.ts) runs the web app with managed hosts.
 
-`mori serve compose ./notebooks --grant mori-js` permits value reads on the path-backed notebooks listed by that JavaScript host when the command starts. Repeat `--grant` to include a SQL host. Each host name must resolve to one live discovery record.
+`mori serve compose ./notebooks --grant mori-js:pricing.js` permits value reads from `pricing.js` on the local JavaScript host. Use the exact project-relative path shown in the host catalog. Repeat `--grant` for each additional notebook, including notebooks on `mori-sql`. Each host name must resolve to one live discovery record, and each path must identify one notebook that offers value reads.
 
 `mori demo` starts the ecommerce and pricing source notebooks and grants the composite access to those two paths. Open `revenue.mori` to run the forecast: DuckDB splits the linked customers by a threshold, a Python cell turns the high segment into a plan, and JavaScript cells project it. The Python cell needs the marimo checkout. Running a changed `growth` cell in `pricing.js` updates the linked assumption and schedules the forecast cells that use it.
