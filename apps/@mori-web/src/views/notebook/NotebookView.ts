@@ -899,13 +899,14 @@ const CellView = NotebookViewDef.fragment(
         cell.detail !== null &&
         h.p.class("nb-reason").children(Icon(h, "freshness", 13), cell.detail),
       cell.diagnostics.length > 0 &&
-        h.ul
-          .class("nb-diagnostics")
-          .children(
-            cell.diagnostics.map((text, index) =>
-              h.li.key(String(index)).children(text),
-            ),
+        h.ul.class("nb-diagnostics").children(
+          cell.diagnostics.map((diagnostic, index) =>
+            h.li
+              .key(String(index))
+              .attr("title", diagnostic.source + " / " + diagnostic.kind)
+              .children(diagnostic.message),
           ),
+        ),
     );
   },
 );

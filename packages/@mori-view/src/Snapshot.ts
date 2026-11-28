@@ -19,6 +19,7 @@
  *
  * @module
  */
+import { Schemas } from "@mori/protocol/Schemas";
 import * as Freshness from "@mori/clients/Freshness";
 import * as Graph from "@mori/clients/Graph";
 import * as Session from "@mori/clients/Session";
@@ -109,6 +110,8 @@ export const Cell = Schema.Struct({
   name: Schema.String,
   /** The source, or null when the host withholds it. */
   code: Schema.NullOr(Schema.String),
+  /** Source passed to the engine, after the composite marker. */
+  body: Schema.NullOr(Schema.String),
   /**
    * The first-line marker kind, or `python` for unmarked composite code.
    * Null when the source is withheld or the engine is implicit in a single-engine host.
@@ -125,7 +128,7 @@ export const Cell = Schema.Struct({
   /** How many dependency layers lie between this cell and a root. */
   layer: Schema.Number,
   cyclic: Schema.Boolean,
-  diagnostics: Schema.Array(Schema.String),
+  diagnostics: Schema.Array(Schema.toEncoded(Schemas.CellDiagnostic)),
   status: Status,
   /** Set while the result is outdated. */
   reason: Schema.NullOr(Reason),
@@ -692,6 +695,7 @@ export function projector() {
     );
     const latest = latestOf(state.executions);
     const composite =
+      state.composite !== null ||
       /\.mori$/i.test(state.notebook?.path ?? state.notebook?.name ?? "") ||
       [...markers.values()].some((marker) => marker !== null);
     const engines = enginesOf(state.cells, markers, composite);
@@ -722,6 +726,7 @@ export function projector() {
         index,
         name: cell.name,
         code: cell.code,
+        body: cell.code === null ? null : bodyOf(cell.code),
         engine: engines.get(cell.id) ?? null,
         config: {
           column: cell.config.column,
@@ -737,7 +742,7 @@ export function projector() {
         children: node?.children ?? [],
         layer: node?.layer ?? 0,
         cyclic: node?.cyclic ?? false,
-        diagnostics: (node?.diagnostics ?? []).map((diagnostic) => diagnostic.message),
+        diagnostics: node?.diagnostics ?? [],
         status: statusOf(fresh),
         reason: fresh?.status === "outdated" ? fresh.reason : null,
         detail:
@@ -926,13 +931,36 @@ function reach(
 export function featured(
   snapshot: Snapshot,
 ): { readonly cell: Cell; readonly parameter: Parameter } | undefined {
+  if (!snapshot.operations.includes("notebook.edit")) {
+    return undefined;
+  }
   const all = snapshot.cells.flatMap((cell) =>
     cell.code === null ? [] : cell.parameters.map((parameter) => ({ cell, parameter })),
   );
   const rank = ({ parameter }: { readonly parameter: Parameter }) =>
     parameter.integer ? 2 : Math.abs(parameter.value) < 1 ? 0 : 1;
 
-  return [...all].sort((a, b) => rank(a) - rank(b))[0];
+  const cells = new Map(snapshot.cells.map((cell) => [cell.id, cell]));
+  const reach = (cell: Cell) => {
+    const seen = new Set([cell.id]);
+    const pending = [...cell.children];
+    for (const id of pending) {
+      if (seen.has(id)) {
+        continue;
+      }
+      seen.add(id);
+      for (const child of cells.get(id)?.children ?? []) {
+        pending.push(child);
+      }
+    }
+    return seen.size - 1;
+  };
+  const reaches = new Map(all.map(({ cell }) => [cell.id, reach(cell)]));
+  return [...all].sort(
+    (a, b) =>
+      (reaches.get(b.cell.id) ?? 0) - (reaches.get(a.cell.id) ?? 0) ||
+      rank(a) - rank(b),
+  )[0];
 }
 
 /**

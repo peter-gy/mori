@@ -23,6 +23,7 @@ const cell = (
   index,
   name: "_",
   code,
+  body: code.replace(/^%%[^\n]*(?:\n|$)/, ""),
   engine: /^%%(\S+)/.exec(code)?.[1] ?? null,
   config: { column: null, disabled: false, hideCode: false, expandOutput: false },
   etag: `etag-${code}`,

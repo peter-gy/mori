@@ -7,6 +7,7 @@
  *
  * @module
  */
+import { Logo, cellLogo } from "@mori/design";
 import { UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import * as Notebook from "@mori/view/Notebook";
@@ -141,6 +142,7 @@ const Strip = FlowViewDef.fragment(
           ),
         h.ol.class("flow-list").children(
           snapshot.cells.map((cell) => {
+            const logo = cell.engine === null ? undefined : cellLogo(cell.engine);
             const row = h.li
               .key(cell.id)
               .class("flow-row")
@@ -161,7 +163,9 @@ const Strip = FlowViewDef.fragment(
                 })
                 .on("click", FlowViewMessage.ClickedRow({ cell: cell.id }))
                 .children(
-                  h.span.class("flow-row-label md-mono").children(cell.label),
+                  h.span
+                    .class("flow-row-label md-mono")
+                    .children(logo && Logo(h, logo, 14), cell.label),
                   h.span.class("flow-row-state").children(statusText(cell)),
                 ),
             );
