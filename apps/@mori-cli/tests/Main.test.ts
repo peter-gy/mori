@@ -776,6 +776,78 @@ describe("mori demo", () => {
     85_000,
   );
 
+  it.skipIf(!process.env.MARIMO_CHECKOUT)(
+    "runs the seeded Revenue and Outlook chain through a demo directory alias",
+    async () => {
+      const workspace = await temporary("mori-demo-alias-");
+      const alias = NodePath.join(workspace, "alias");
+      const root = NodePath.join(workspace, "real");
+      await NodeFs.mkdir(root);
+      await NodeFs.symlink(root, alias, "dir");
+      const run = await launch(
+        [
+          "demo",
+          NodePath.join(alias, "examples"),
+          "--port",
+          "0",
+          "--no-discovery",
+          "--marimo",
+          process.env.MARIMO_CHECKOUT ?? "",
+          "--web",
+          await webBuild(),
+        ],
+        /Ctrl-C to stop/,
+      );
+      const record = (
+        await Array.fromAsync(discoverHosts({ stateDir: run.stateDir }))
+      ).find((host) => host.name === "mori-compose");
+      if (!record) {
+        throw new Error("Missing composite host record");
+      }
+      const host = new Session.HostSession(
+        Session.connect({ url: record.url, token: record.token }),
+      );
+      try {
+        for (const path of ["revenue.mori", "outlook.mori"]) {
+          const notebook = await notebookAt(host, path);
+          try {
+            await Effect.runPromise(
+              Session.readyRuntime(notebook, { timeout: 30_000 }),
+            );
+            const cells = Session.cells(notebook.state).map(({ id, etag }) => ({
+              id,
+              etag,
+            }));
+            const submitted = await notebook.client.run({ cells });
+            if (!submitted.ok) {
+              throw new Error(submitted.problem.title);
+            }
+            expect(
+              (await notebook.settled(submitted.data.id, 60_000)).state,
+            ).toMatchObject({
+              outcome: { kind: "succeeded" },
+            });
+            if (path === "outlook.mori") {
+              const html = [...notebook.state.outputs.values()].find(
+                (o) =>
+                  o.media?.mimetype === "text/html" &&
+                  o.media.data.includes("p95 checkout wait"),
+              )?.media?.data;
+              expect(html).toContain("<strong>713</strong> high-value customers");
+              expect(html).toContain("<strong>$24919</strong> of monthly revenue");
+              expect(html).toContain("<strong>34.1 min</strong>");
+            }
+          } finally {
+            notebook.close();
+          }
+        }
+      } finally {
+        host.close();
+      }
+    },
+    120_000,
+  );
+
   it("names the missing uv executable when starting a Python demo", async () => {
     const bin = await temporary("mori-demo-bin-");
     const { stdout } = await NodeUtil.promisify(NodeChild.execFile)("bun", [

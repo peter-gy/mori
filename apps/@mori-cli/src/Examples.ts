@@ -45,7 +45,8 @@ const isEmpty = async (directory: string) => {
 
 /** Writes the examples under `root` and returns where each engine's files are. */
 export async function write(root: string): Promise<Layout> {
-  const paths = layout(NodePath.resolve(root));
+  await NodeFs.mkdir(root, { recursive: true });
+  const paths = layout(await NodeFs.realpath(root));
 
   if (await isEmpty(paths.sql)) {
     await createEcommerceDuckDb(NodePath.join(paths.sql, "ecommerce_analytics.duckdb"));
