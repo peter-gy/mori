@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import { read } from "@mori/core/testing/ValueContract";
 import { Engines, Marimo } from "../src/index.ts";
 import * as Python from "../src/Python.ts";
 import { data, document, follow, freshness, latest, open, until } from "./host.ts";
@@ -114,7 +115,12 @@ live("a composite notebook with a Python engine", () => {
 
   it("runs a cell without a marker as Python", async () => {
     const s = await open(
-      { "bare.mori": document({ x: "x = 20 + 1", y: "%%js\nconst y = x * 2;" }) },
+      {
+        "bare.mori": document({
+          x: "x = 20 + 1\nplain = 2",
+          y: "%%js\nconst y = x * 2;",
+        }),
+      },
       { engines: engines() },
     );
 
@@ -131,6 +137,21 @@ live("a composite notebook with a Python engine", () => {
       expect(latest(stream.state, "y").variables.map((item) => item.preview)).toEqual([
         "42",
       ]);
+      const values = latest(stream.state, "x").variables;
+      const exported = values.find((variable) => variable.name === "x");
+      const plain = values.find((variable) => variable.name === "plain");
+      if (!exported || !plain) {
+        throw new Error("Missing Python bindings");
+      }
+      expect(
+        await (await read(s.client.url.href, "compose", notebook.id, exported)).json(),
+      ).toBe(21);
+      const refused = await read(s.client.url.href, "compose", notebook.id, plain);
+      expect(refused.status).toBe(406);
+      expect(await refused.json()).toMatchObject({
+        encodings: [],
+        detail: expect.stringContaining("run the producer"),
+      });
       stream.close();
     } finally {
       await s.close();

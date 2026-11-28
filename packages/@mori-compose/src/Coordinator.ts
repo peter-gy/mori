@@ -1960,7 +1960,13 @@ export const make =
                         },
                         accept,
                       )
-                    : Effect.succeed(null),
+                    : kind === "python"
+                      ? Effect.fail(
+                          new Child.ChildError({
+                            message: `Python binding ${name} has no held export. Read it in a JavaScript or SQL cell and run the producer to capture its revision.`,
+                          }),
+                        )
+                      : Effect.succeed(null),
                 );
                 return yield* sample.pipe(
                   Effect.mapError(

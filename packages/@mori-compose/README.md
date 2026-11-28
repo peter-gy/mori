@@ -46,7 +46,7 @@ An export captures a value in its producer's run. The composite makes a fresh co
 
 DuckDB and JavaScript run in the composite host's process, and Python runs in a `marimo edit` process the host starts when a notebook first needs it, with a host record no client discovers. Each engine keeps private notebooks of its own that no client sees, and a runtime starts the engines its notebook's cells name before it reports `ready`. The host submits each request to marimo once, so a lost answer, a request that takes longer than 30 seconds, or a stream that breaks ends the marimo process: the runtime ends `failed`, naming the Python engine, and the next runtime starts a fresh process. Composite notebooks offer every notebook operation except `runtime.execute`, so scratch code answers `501`.
 
-Use `mori.value.read` with the name and revision reported by the notebook. A cross-engine export or committed link returns its held snapshot. For a binding still in an embedded engine, the composite translates the public revision and asks that engine for a live sample. Check `Mori-Capture` for the capture mode.
+Use `mori.value.read` with the name and revision reported by the notebook. A cross-engine export or committed link returns its held snapshot. DuckDB and JavaScript also serve live samples. Python serves a binding once a cell in another engine reads it and its producer runs. For example, add a `%%js` cell containing `const offer = plan.tier;` and rerun the Python cell that defines `plan` to capture its new revision. Check `Mori-Capture` for the capture mode.
 
 ## Linked notebooks
 
