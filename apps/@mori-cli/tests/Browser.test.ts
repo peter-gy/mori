@@ -62,6 +62,10 @@ beforeAll(async () => {
     NodePath.join(notebooks, "variables.js"),
     "// @cell rate\nconst rate = 2;\n",
   );
+  await NodeFs.writeFile(
+    NodePath.join(notebooks, "large-output.js"),
+    '// @cell output\n"abc🌱".repeat(7000) + "end of output";\n',
+  );
   await execFile(
     NodePath.join(root, "node_modules/.bin/vp"),
     ["build", "--outDir", web, "--emptyOutDir"],
@@ -355,6 +359,35 @@ it("keeps the Add host form open when the token is refused", async () => {
     await dialog.getByLabel("Token").fill(upstream.token);
     await dialog.getByRole("button", { name: "Add host" }).click();
     await page.getByRole("heading", { name: "Verified host" }).waitFor();
+  } finally {
+    await page.close();
+  }
+}, 120_000);
+
+it("downloads the full UTF-8 text behind a bounded preview after reload", async () => {
+  const page = await browser.newPage();
+
+  try {
+    await page.goto(open);
+    await page.getByRole("link", { name: /^large-output\.js/ }).click();
+    await page.getByRole("button", { name: /^Run stale/ }).click();
+    const downloadButton = page.getByRole("button", { name: "Download full text" });
+    await downloadButton.waitFor();
+    await page.reload();
+    await downloadButton.waitFor();
+
+    const preview = await page.locator("pre.media-text").textContent();
+    expect(Buffer.byteLength(preview ?? "", "utf8")).toBeLessThanOrEqual(16 * 1024);
+    expect(preview?.startsWith("abc🌱")).toBe(true);
+    expect(preview).not.toContain("end of output");
+    expect(preview).not.toContain("�");
+
+    const downloading = page.waitForEvent("download");
+    await downloadButton.click();
+    const download = await downloading;
+    expect(await NodeFs.readFile(await download.path(), "utf8")).toBe(
+      "abc🌱".repeat(7000) + "end of output",
+    );
   } finally {
     await page.close();
   }

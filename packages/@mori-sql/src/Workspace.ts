@@ -44,6 +44,7 @@ const operations = [
   "runtime.interrupt",
   "runtime.cancel",
   "mori.value.read",
+  "mori.output.read",
 ] as const;
 
 const supported = /\.(sqlite3?|db|duckdb)$/i;

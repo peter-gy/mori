@@ -8,6 +8,7 @@
  */
 import { Host, Notebook, Schemas } from "@marimo-team/host-protocol/experimental";
 import type { Composite as CompositeSchema } from "@mori/protocol/Composite";
+import type { OutputPreview } from "@mori/protocol/Output";
 import { events } from "@mori/protocol";
 import type { Schema } from "effect";
 
@@ -82,6 +83,9 @@ export type Revision = Of<typeof Schemas.Revision>;
 export type Media = Of<typeof Schemas.Media>;
 
 export type Output = Of<typeof Schemas.Output>;
+
+/** A reference to the full text of a retained output. */
+export type Preview = typeof OutputPreview.Type;
 
 export type Console = Of<typeof Schemas.Console>;
 

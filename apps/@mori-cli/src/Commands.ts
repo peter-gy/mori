@@ -558,7 +558,21 @@ export async function query(
     }
 
     const results = Session.results(state, execution.id);
-    print(media(results.output?.media));
+    const preview =
+      results.output === null ? undefined : state.outputPreviews.get(results.output.id);
+    if (preview === undefined) {
+      print(media(results.output?.media));
+    } else {
+      const text = await Effect.runPromise(
+        session.client.readOutput(preview.id, preview.revision).pipe(Effect.result),
+      );
+      if (text._tag === "Failure") {
+        throw new Connect.UsageError(
+          "Could not read the full query output. Run the query again.",
+        );
+      }
+      print(media({ mimetype: "text/plain", data: text.success }));
+    }
 
     for (const entry of results.console) {
       print(

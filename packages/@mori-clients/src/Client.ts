@@ -321,6 +321,13 @@ export class Client {
         this.#reply(api.emit({ ...call(options), payload }), options),
       execute: ({ code, ...options }: Mutation & { code: string }) =>
         this.#reply(api.execute({ ...call(options), payload: { code } }), options),
+      readOutput: (id: string, revision: string) =>
+        this.#send(
+          api.readOutput({
+            params: { ...params, outputId: Schemas.ItemId.make(id) },
+            query: { revision: Schemas.ItemId.make(revision) },
+          }),
+        ),
       readValue: (
         name: string,
         revision: typeof Schemas.Revision.Encoded,

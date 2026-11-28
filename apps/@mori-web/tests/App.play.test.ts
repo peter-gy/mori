@@ -150,6 +150,7 @@ const host = (
       }),
     ),
     Notebook.Cancel.toLayer(() => Effect.void),
+    Notebook.DownloadOutput.toLayer(() => Effect.void),
     NoopHtmlHost,
   ).pipe(Layer.provideMerge(TestHost.layer()));
 

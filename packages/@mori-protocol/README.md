@@ -18,3 +18,10 @@ number. A successful response carries `application/json` or
 `application/vnd.apache.arrow.stream` and a SHA-256 digest in `Mori-Digest`.
 A 412 response carries the current binding or null. A 406 response lists the
 encodings available for the requested value.
+
+When a mori host caps a plain-text output at 16 KiB, the notebook stream sends an
+`output` record followed by `mori.output.preview`. The preview identifies the output,
+its revision, and the full size in UTF-8 bytes. Read the exact retained text with
+`GET /notebooks/<notebook_id>/outputs/<output_id>/text?revision=<revision>` under the
+API base path. The response is a JSON string. A replaced or expired output returns
+`404`.

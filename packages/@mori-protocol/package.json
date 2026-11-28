@@ -5,6 +5,7 @@
   "exports": {
     ".": "./src/Contract.ts",
     "./Client": "./src/Client.ts",
+    "./Output": "./src/features/output.ts",
     "./Values": "./src/features/values.ts",
     "./Composite": "./src/features/composite.ts",
     "./Schemas": "./src/Schemas.ts",

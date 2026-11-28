@@ -38,6 +38,7 @@ import type {
 } from "./Client.ts";
 import { Effect, Schema } from "effect";
 import { Schemas } from "@mori/protocol/Schemas";
+import type { OutputPreview } from "@mori/protocol/Output";
 import type { Composite } from "@mori/protocol/Composite";
 import type {
   AnalysisOutput,
@@ -440,6 +441,8 @@ export interface NotebookState {
   readonly executions: ReadonlyMap<string, ExecutionOutput>;
   /** Outputs by item id. */
   readonly outputs: ReadonlyMap<string, OutputOutput>;
+  /** Revisions of the full text retained for output previews, by output id. */
+  readonly outputPreviews: ReadonlyMap<string, typeof OutputPreview.Type>;
   /** Console entries by item id. */
   readonly consoles: ReadonlyMap<string, ConsoleOutput>;
   readonly variables: ReadonlyMap<string, VariableOutput>;
@@ -487,6 +490,7 @@ const emptyNotebook: NotebookReduced = {
   runs: new Map(),
   executions: new Map(),
   outputs: new Map(),
+  outputPreviews: new Map(),
   consoles: new Map(),
   variables: new Map(),
   inputs: new Map(),
@@ -556,9 +560,22 @@ function reduceNotebook(
         ),
       };
     case "output":
-      return { ...s, outputs: put(s.outputs, e.data.output) };
+      return {
+        ...s,
+        outputs: put(s.outputs, e.data.output),
+        outputPreviews: drop(s.outputPreviews, e.data.output.id),
+      };
+    case "mori.output.preview":
+      return {
+        ...s,
+        outputPreviews: put(s.outputPreviews, e.data["mori.output.preview"]),
+      };
     case "output.removed":
-      return { ...s, outputs: drop(s.outputs, e.data.id) };
+      return {
+        ...s,
+        outputs: drop(s.outputs, e.data.id),
+        outputPreviews: drop(s.outputPreviews, e.data.id),
+      };
     case "console":
       return { ...s, consoles: put(s.consoles, e.data.console) };
     case "console.removed":

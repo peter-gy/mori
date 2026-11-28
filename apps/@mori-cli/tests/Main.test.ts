@@ -7,7 +7,7 @@ import * as NodeUrl from "node:url";
 import * as Session from "@mori/clients/Session";
 import { writeExamples } from "@mori/compose";
 import { discoverHosts } from "@mori/protocol/Discovery";
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 const main = NodeUrl.fileURLToPath(new URL("../src/main.ts", import.meta.url));
@@ -352,6 +352,43 @@ describe("mori query", () => {
       }
     } finally {
       catalog.close();
+    }
+  }, 60_000);
+
+  it("prints the whole query result and retires its preview after a rerun", async () => {
+    const { url, tokenFile, token, notebook } = await jsHost();
+    const args = ["--url", url, "--token-file", tokenFile];
+    const data = "🌱".repeat(6000) + "end of output";
+    const query = await spawn([
+      "query",
+      notebook,
+      '"🌱".repeat(6000) + "end of output"',
+      ...args,
+    ]);
+    expect(await query.exited, query.stderr()).toBe(0);
+    expect(query.output()).toContain(data);
+
+    const session = new Session.NotebookSession(
+      Session.connect({ url, token }).notebook(notebook),
+    );
+
+    try {
+      const state = await session.ready;
+      const preview = [...state.outputPreviews.values()][0];
+      if (preview === undefined) {
+        throw new Error("Expected a bounded output preview in the notebook stream");
+      }
+
+      expect(preview.bytes).toBe(Buffer.byteLength(data, "utf8"));
+      const short = await spawn(["query", notebook, '"short output"', ...args]);
+      expect(await short.exited).toBe(0);
+      expect(short.output()).toContain("short output");
+      const old = await Effect.runPromise(
+        session.client.readOutput(preview.id, preview.revision).pipe(Effect.result),
+      );
+      expect(old).toMatchObject({ _tag: "Failure", failure: { status: 404 } });
+    } finally {
+      session.close();
     }
   }, 60_000);
 

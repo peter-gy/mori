@@ -127,6 +127,7 @@ export function state(options: {
     runs: new Map(),
     executions: new Map((options.executions ?? []).map((item) => [item.id, item])),
     outputs: new Map(),
+    outputPreviews: new Map(),
     consoles: new Map((options.consoles ?? []).map((item) => [item.id, item])),
     variables: new Map((options.variables ?? []).map((item) => [item.id, item])),
     inputs: new Map((options.inputs ?? []).map((item) => [item.id, item])),

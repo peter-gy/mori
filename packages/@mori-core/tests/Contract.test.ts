@@ -65,13 +65,15 @@ const operations = Object.entries(spec.paths).flatMap(([path, item]) =>
 );
 
 describe("protocol drift", () => {
-  it("offers every mutation the protocol defines, and no others", () => {
+  it("offers the stock host protocol mutations", () => {
     const mutations = operations
       .filter((operation) => operation.method !== "GET")
       .map((operation) => operation.id)
       .sort();
 
-    expect(mutations).toEqual([...Host.operations].sort());
+    expect(mutations).toEqual(
+      Host.operations.filter((name) => !name.startsWith("mori.")).toSorted(),
+    );
   });
 
   it("routes every operation in the OpenAPI document", async () => {

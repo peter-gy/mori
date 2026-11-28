@@ -19,6 +19,7 @@
  *
  * @module
  */
+import { OutputPreview } from "@mori/protocol/Output";
 import { Schemas } from "@mori/protocol/Schemas";
 import * as Freshness from "@mori/clients/Freshness";
 import * as Graph from "@mori/clients/Graph";
@@ -44,7 +45,11 @@ export const Reason = Schema.Literals(["replaced", "updated", "edited"]);
 export type Reason = typeof Reason.Type;
 
 /** Rendered data with its media type, such as `text/html` or `image/png` in base64. */
-export const Media = Schema.Struct({ mimetype: Schema.String, data: Schema.String });
+export const Media = Schema.Struct({
+  mimetype: Schema.String,
+  data: Schema.String,
+  preview: Schema.optional(OutputPreview),
+});
 export type Media = typeof Media.Type;
 
 /** One entry an execution wrote to its console, in `seq` order. */
@@ -720,6 +725,8 @@ export function projector() {
         execution?.state.status === "completed" ? execution.state : undefined;
       const outcome = completed?.outcome;
       const defs = node?.defs ?? [];
+      const output =
+        execution === undefined ? undefined : outputs.get(execution.id)?.[0];
 
       return {
         id: cell.id,
@@ -753,9 +760,9 @@ export function projector() {
               : null,
         execution: execution?.id ?? null,
         output:
-          execution === undefined
+          output?.media === undefined || output.media === null
             ? null
-            : (outputs.get(execution.id)?.[0]?.media ?? null),
+            : { ...output.media, preview: state.outputPreviews.get(output.id) },
         console:
           execution === undefined
             ? []

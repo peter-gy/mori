@@ -29,7 +29,7 @@
  *
  * @module
  */
-import { Command, Mount, UiSchema } from "@effect/ui";
+import { Command, Component, Mount, UiSchema } from "@effect/ui";
 import { Menu, ToastProvider } from "@effect/ui-kit";
 import { Html } from "@effect/ui/html";
 import {
@@ -110,6 +110,7 @@ export const NotebookViewMessage = UiSchema.TaggedEnum({
   ChangedNotebook,
   SucceededRun: { run: Schema.String },
   SucceededSave: { etag: Schema.String },
+  ClickedDownloadOutput: { id: Schema.String, revision: Schema.String },
   FailedEdit: { cell: Schema.String, error: Notebook.OperationFailed },
   FailedEditNudge: { cell: Schema.String, error: Notebook.OperationFailed },
   FailedSave: { etag: Schema.String, error: Notebook.OperationFailed },
@@ -446,6 +447,12 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
       $.evolve({ near: (near) => new Set([...near, ...cells]) }),
     SucceededRun: () => $.model,
     SucceededSave: () => $.model,
+    ClickedDownloadOutput: ({ id, revision }) =>
+      $.run(
+        Notebook.DownloadOutput.make({ target, id, revision }).pipe(
+          Command.match({ onSuccess: () => Component.noop, onFailure: failed }),
+        ),
+      ),
     FailedEdit: ({ cell, error }) =>
       $.evolve({
         drafts: (drafts) => {
@@ -813,6 +820,17 @@ const CellView = NotebookViewDef.fragment(
                 h.pre.children(cell.error.message),
               ),
           cell.output !== null && MediaView(h, cell.output),
+          cell.output?.preview !== undefined &&
+            Button(h, { variant: "secondary", size: "sm" })
+              .disabled(h.isRunning(Notebook.DownloadOutput))
+              .on(
+                "click",
+                NotebookViewMessage.ClickedDownloadOutput({
+                  id: cell.output.preview.id,
+                  revision: cell.output.preview.revision,
+                }),
+              )
+              .children("Download full text"),
           io.length > 0 &&
             h.div
               .class("console")

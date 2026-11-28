@@ -431,6 +431,10 @@ const notebookGroup = (options: Options) =>
       const host = yield* Host.Service;
 
       return handlers.handleAll({
+        readOutput: ({ params, query }) =>
+          Effect.flatMap(host.notebook(params.notebookId), (notebook) =>
+            notebook.readOutput(params.outputId, query.revision),
+          ),
         readValue: ({ params, query, headers }) =>
           Effect.gen(function* () {
             const notebook = yield* host.notebook(params.notebookId);

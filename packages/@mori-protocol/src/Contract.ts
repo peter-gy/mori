@@ -11,9 +11,10 @@ import { objects } from "@marimo-team/host-protocol/Objects";
 import { Schema } from "effect";
 import { HttpApi } from "effect/http-api";
 import composite from "./features/composite.ts";
+import output from "./features/output.ts";
 import values from "./features/values.ts";
 
-const extensions = [...features, values, composite] as const;
+const extensions = [...features, values, composite, output] as const;
 const contract = makeHostContract(extensions);
 
 /** The stream event schemas, including mori's experimental objects. */

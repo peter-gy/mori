@@ -23,9 +23,15 @@ export type Change =
     }
   | {
       readonly _tag: "Item";
-      readonly kind: "output" | "console" | "variable" | "input";
+      readonly kind:
+        | "output"
+        | "console"
+        | "variable"
+        | "input"
+        | "mori.output.preview";
       readonly item:
         | Protocol.Output
+        | Protocol.Preview
         | Protocol.Console
         | Protocol.Variable
         | Protocol.Input;
@@ -60,6 +66,7 @@ interface Result {
   /** The names the execution's source reads, captured when it was planned. */
   refs: ReadonlyArray<string> | undefined;
   output: Protocol.Output | null;
+  fullOutput: { readonly preview: Protocol.Preview; readonly text: string } | null;
   readonly consoles: Map<string, Protocol.Console>;
   readonly variables: Map<string, Protocol.Variable>;
   readonly inputs: Map<string, Protocol.Input>;
@@ -129,6 +136,11 @@ const internalFailure = (message: string): Protocol.ExecutionOutcome => ({
   },
 });
 
+const previewBytes = 16 * 1024;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+const suffix = "\n…";
+
 /** The bookkeeping for one notebook's runs and results. */
 export class Executions {
   readonly #runs = new Map<string, TrackedRun>();
@@ -142,6 +154,17 @@ export class Executions {
 
   run(runId: string): Protocol.Run | undefined {
     return this.#runs.get(runId)?.run;
+  }
+
+  /** The original text for a preview revision, while its execution retains it. */
+  outputText(id: string, revision: string): string | undefined {
+    for (const { fullOutput } of this.#results.values()) {
+      if (fullOutput?.preview.id === id && fullOutput.preview.revision === revision) {
+        return fullOutput.text;
+      }
+    }
+
+    return undefined;
   }
 
   /** The request behind a run that is still in progress, for snapshots. */
@@ -197,15 +220,7 @@ export class Executions {
       const runId = result.execution.run_id;
       const requestId = this.#request(runId);
 
-      if (result.output) {
-        changes.push({
-          _tag: "Item",
-          kind: "output",
-          item: result.output,
-          runId,
-          requestId,
-        });
-      }
+      changes.push(...this.#outputItems(result));
 
       for (const item of result.consoles.values()) {
         changes.push({ _tag: "Item", kind: "console", item, runId, requestId });
@@ -309,6 +324,7 @@ export class Executions {
         execution,
         refs: entry.cellId === null ? [] : sources(entry.codeFingerprint),
         output: null,
+        fullOutput: null,
         consoles: new Map(),
         variables: new Map(),
         inputs: new Map(),
@@ -405,19 +421,56 @@ export class Executions {
     return changes;
   }
 
-  display(executionId: string, media: Protocol.Media | null): Array<Change> {
+  display(
+    executionId: string,
+    media: Protocol.Media | null,
+    preview: boolean,
+  ): Array<Change> {
     const result = this.#results.get(executionId);
 
     if (!result || result.execution.state.status === "queued") {
       return [];
     }
-    result.output = {
-      id: result.output?.id ?? Ids.item(),
-      execution_id: result.execution.id,
-      media,
-    };
+    const id = result.output?.id ?? Ids.item();
+    let shown = media;
+    result.fullOutput = null;
 
-    return [this.#item("output", result, result.output)];
+    if (preview && media?.mimetype === "text/plain") {
+      const bytes = Buffer.byteLength(media.data, "utf8");
+
+      if (bytes > previewBytes) {
+        const buffer = new Uint8Array(previewBytes - Buffer.byteLength(suffix, "utf8"));
+        const { written } = encoder.encodeInto(media.data, buffer);
+        shown = {
+          mimetype: media.mimetype,
+          data: decoder.decode(buffer.subarray(0, written)) + suffix,
+        };
+        result.fullOutput = {
+          preview: { id, revision: Ids.item(), bytes },
+          text: media.data,
+        };
+      }
+    }
+
+    result.output = { id, execution_id: result.execution.id, media: shown };
+
+    return this.#outputItems(result);
+  }
+
+  #outputItems(result: Result): Array<Change> {
+    if (result.output === null) {
+      return [];
+    }
+
+    const changes = [this.#item("output", result, result.output)];
+
+    if (result.fullOutput !== null) {
+      changes.push(
+        this.#item("mori.output.preview", result, result.fullOutput.preview),
+      );
+    }
+
+    return changes;
   }
 
   appendConsole(
@@ -802,9 +855,9 @@ export class Executions {
   }
 
   #item(
-    kind: "output" | "console" | "variable" | "input",
+    kind: Extract<Change, { _tag: "Item" }>["kind"],
     result: Result,
-    item: Protocol.Output | Protocol.Console | Protocol.Variable | Protocol.Input,
+    item: Extract<Change, { _tag: "Item" }>["item"],
   ): Extract<Change, { _tag: "Item" }> {
     const runId = result.execution.run_id;
 

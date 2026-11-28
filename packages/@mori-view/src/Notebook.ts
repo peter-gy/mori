@@ -671,9 +671,62 @@ export class Cancel extends Command.Service<Cancel>()("@mori/view/Notebook/Cance
   );
 }
 
+/** Downloads the full text of one retained output preview. */
+export class DownloadOutput extends Command.Service<DownloadOutput>()(
+  "@mori/view/Notebook/DownloadOutput",
+  {
+    args: { target: Target, id: Schema.String, revision: Schema.String },
+    success: Schema.Void,
+    error: OperationFailed,
+  },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const gateway = yield* Gateway.Service;
+
+      return ({ target, id, revision }) =>
+        gateway
+          .client(target.host)
+          .notebook(target.notebook)
+          .readOutput(id, revision)
+          .pipe(
+            Effect.mapError((error) =>
+              Schema.is(Protocol.Schemas.Problem)(error)
+                ? failure("mori.output.read", error, error.status)
+                : new OperationFailed({
+                    operation: "mori.output.read",
+                    status: 0,
+                    title: "Could not download the output",
+                    cell: null,
+                    detail: null,
+                    current: null,
+                    decisions: [],
+                  }),
+            ),
+            Effect.tap((text) =>
+              Effect.sync(() => {
+                const url = URL.createObjectURL(
+                  new Blob([text], { type: "text/plain;charset=utf-8" }),
+                );
+                try {
+                  const link = document.createElement("a");
+                  link.href = url;
+                  link.download = "cell-output.txt";
+                  link.click();
+                } finally {
+                  setTimeout(() => URL.revokeObjectURL(url), 0);
+                }
+              }),
+            ),
+            Effect.asVoid,
+          );
+    }),
+  );
+}
+
 /** The notebook's live state and every command, over the gateway. */
 export const layer: Layer.Layer<
-  Live | Edit | Save | Run | Reply | Control | Cancel,
+  Live | Edit | Save | Run | Reply | Control | Cancel | DownloadOutput,
   never,
   Gateway.Service
 > = Layer.mergeAll(
@@ -684,4 +737,5 @@ export const layer: Layer.Layer<
   Reply.layer,
   Control.layer,
   Cancel.layer,
+  DownloadOutput.layer,
 );

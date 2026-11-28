@@ -57,6 +57,11 @@ export interface AttachmentInput {
 
 /** The commands and state of one notebook. */
 export interface Interface {
+  /** Reads the full text identified by an output preview. */
+  readonly readOutput: (
+    id: string,
+    revision: string,
+  ) => Effect.Effect<string, Problems.NotFoundProblem>;
   /** Reads bytes while the name holds the requested revision. */
   readonly readValue: (
     name: string,
@@ -213,6 +218,8 @@ export interface Options {
   readonly backend: Backend.Make;
   readonly log: StreamLog.Log;
   readonly lock: Semaphore.Semaphore;
+  /** Caps inline text when the notebook offers full output reads. */
+  readonly previewOutputs?: boolean | undefined;
   /**
    * How long completed scratch results and runs without executions stay visible.
    *
@@ -425,7 +432,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   // ---- publication ----------------------------------------------------
 
   const publish = (
-    kind: RecordKind | "custom" | "mori.composite",
+    kind: RecordKind | "custom" | "mori.composite" | "mori.output.preview",
     body: Protocol.Json,
     requestId: string | null,
     runId: string | null = null,
@@ -935,7 +942,13 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           ),
         );
       case "OutputDisplayed":
-        return yield* apply(executions.display(event.executionId, event.media));
+        return yield* apply(
+          executions.display(
+            event.executionId,
+            event.media,
+            options.previewOutputs === true,
+          ),
+        );
       case "ConsoleAppended":
         return yield* apply(
           executions.appendConsole(event.executionId, event.content, event.id),
@@ -1267,6 +1280,18 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   );
 
   const handle: Handle = {
+    readOutput: (id, revision) =>
+      Effect.suspend(() => {
+        const text = executions.outputText(id, revision);
+
+        return text === undefined
+          ? Effect.fail(
+              new Problems.NotFoundProblem({
+                detail: "The output is no longer retained.",
+              }),
+            )
+          : Effect.succeed(text);
+      }),
     readValue,
     id: notebookId,
     document: Ref.get(document),

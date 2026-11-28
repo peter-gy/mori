@@ -58,6 +58,7 @@ export const operations = [
   "runtime.interrupt",
   "runtime.cancel",
   "input.reply",
+  "mori.output.read",
 ] as const;
 
 /** A failure a host operation answers with. */
@@ -477,6 +478,9 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
               log,
               lock,
               retention: options.retention,
+              previewOutputs:
+                offered.includes("mori.output.read") &&
+                record.operations.includes("mori.output.read"),
             }).pipe(Scope.provide(notebookScope)),
           ).pipe(Effect.onError(() => Scope.close(notebookScope, Exit.void)));
 
