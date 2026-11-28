@@ -28,18 +28,29 @@ const codes = {
 
 /** Wraps text in an ANSI style when color is on. */
 export function paint(style: keyof typeof codes, text: string): string {
-  return color ? `\u001b[${codes[style]}m${text}\u001b[0m` : text;
+  const safe = terminalText(text);
+
+  return color ? `\u001b[${codes[style]}m${safe}\u001b[0m` : safe;
 }
 
-const visible = NodeUtil.stripVTControlCharacters;
+/** Removes terminal controls while preserving line breaks and tabs. */
+export const terminalText = (text: string) =>
+  NodeUtil.stripVTControlCharacters(text)
+    .replaceAll("\r\n", "\n")
+    .replaceAll(/\p{Cc}/gu, (char) => (char === "\n" || char === "\t" ? char : ""));
+
+/** Keeps untrusted text on one terminal line. */
+export const terminalLabel = (text: string) =>
+  terminalText(text).replaceAll(/[\n\t]/g, " ");
 
 /** Lays rows out in columns under a dim header. */
 export function table(
   header: ReadonlyArray<string>,
   rows: ReadonlyArray<ReadonlyArray<string>>,
 ): string {
+  const cells = rows.map((row) => row.map(terminalLabel));
   const widths = header.map((title, column) =>
-    Math.max(title.length, ...rows.map((row) => visible(row[column] ?? "").length)),
+    Math.max(title.length, ...cells.map((row) => (row[column] ?? "").length)),
   );
 
   const line = (cells: ReadonlyArray<string>) =>
@@ -47,12 +58,12 @@ export function table(
       .map((cell, column) =>
         column === cells.length - 1
           ? cell
-          : cell + " ".repeat((widths[column] ?? 0) - visible(cell).length),
+          : cell + " ".repeat((widths[column] ?? 0) - cell.length),
       )
       .join("  ")
       .trimEnd();
 
-  return [paint("dim", line(header)), ...rows.map(line)].join("\n");
+  return [paint("dim", line(header)), ...cells.map(line)].join("\n");
 }
 
 /** A Media value as terminal text: HTML loses its tags and JSON is indented. */
@@ -66,12 +77,12 @@ export function media(value: MediaOutput | null | undefined): string {
     try {
       return JSON.stringify(JSON.parse(data), null, 2);
     } catch {
-      return data;
+      return terminalText(data);
     }
   }
 
   if (mimetype === "text/html") {
-    return data
+    return terminalText(data)
       .replaceAll(/<(br|\/p|\/div|\/tr|\/h\d|\/li)\s*\/?>/gi, "\n")
       .replaceAll(/<\/t[dh]>/gi, "\t")
       .replaceAll(/<[^>]+>/g, "")
@@ -83,7 +94,7 @@ export function media(value: MediaOutput | null | undefined): string {
   }
 
   if (mimetype.startsWith("text/")) {
-    return data;
+    return terminalText(data);
   }
 
   return paint("dim", `(${mimetype}, ${data.length} bytes)`);
@@ -91,7 +102,7 @@ export function media(value: MediaOutput | null | undefined): string {
 
 /** Shortens text to one line of at most `width` characters. */
 export function clip(text: string, width = 72): string {
-  const line = text.replaceAll(/\s+/g, " ").trim();
+  const line = terminalText(text).replaceAll(/\s+/g, " ").trim();
 
   return line.length > width ? `${line.slice(0, width - 1)}…` : line;
 }

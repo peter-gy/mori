@@ -17,7 +17,7 @@ import * as SqlDisplay from "@mori/clients/SqlDisplay";
 import { Effect } from "effect";
 import * as Connect from "./Connect.ts";
 import * as Signals from "./Signals.ts";
-import { clip, color, media, paint, table } from "./Terminal.ts";
+import { clip, color, media, paint, table, terminalLabel } from "./Terminal.ts";
 
 const print = (text = "") => process.stdout.write(`${text}\n`);
 
@@ -56,7 +56,7 @@ export async function hosts(flags: Connect.Flags): Promise<void> {
         target.url,
         "?",
         "?",
-        paint("red", state.status),
+        state.status,
         "?",
       ]);
       continue;
@@ -71,7 +71,7 @@ export async function hosts(flags: Connect.Flags): Promise<void> {
       target.url,
       String(state.projects.size),
       String(state.notebooks.size),
-      statuses.length === 0 ? paint("dim", "none") : statuses.join(", "),
+      statuses.length === 0 ? "none" : statuses.join(", "),
       String(state.attachments.size),
     ]);
 
@@ -83,7 +83,7 @@ export async function hosts(flags: Connect.Flags): Promise<void> {
         runtimeStatus(runtimes.get(notebook.id)),
         (attached.get(notebook.id) ?? [])
           .map((attachment) => attachment.name ?? attachment.kind)
-          .join(", ") || paint("dim", "nobody"),
+          .join(", ") || "nobody",
         target.url,
       ]);
     }
@@ -123,7 +123,7 @@ export async function inspect(flags: Connect.Flags, workspace?: string): Promise
     const cells = Session.cells(state);
     const freshness = Freshness.compute(state);
     print(
-      `${paint("bold", state.notebook?.name ?? id)} ${paint("dim", `· ${id} · ${cells.length} cells · runtime ${runtimeStatus(state.runtime)} · ${state.attachments.size} attached`)}`,
+      `${paint("bold", terminalLabel(state.notebook?.name ?? id))} ${paint("dim", `· ${terminalLabel(id)} · ${cells.length} cells · runtime ${runtimeStatus(state.runtime)} · ${state.attachments.size} attached`)}`,
     );
 
     if (Session.analysis(state) === null) {
@@ -183,25 +183,27 @@ function line(
   event: NotebookStreamEvent,
 ): string | undefined {
   const name = (cellId: string | null) =>
-    cellId === null ? "scratch" : AsciiGraph.label(state.cells.get(cellId), cellId);
+    cellId === null
+      ? "scratch"
+      : terminalLabel(AsciiGraph.label(state.cells.get(cellId), cellId));
 
   switch (event.event) {
     case "attachment": {
       const { kind, name: who } = event.data.attachment;
 
-      return `${paint("green", "+")} ${kind} ${who ?? ""} attached`.trimEnd();
+      return `${paint("green", "+")} ${terminalLabel(kind)} ${terminalLabel(who ?? "")} attached`.trimEnd();
     }
 
     case "attachment.removed": {
       const gone = before.attachments.get(event.data.id);
 
-      return `${paint("red", "−")} ${gone ? `${gone.kind} ${gone.name ?? ""}`.trimEnd() : event.data.id} detached`;
+      return `${paint("red", "−")} ${terminalLabel(gone ? `${gone.kind} ${gone.name ?? ""}`.trimEnd() : event.data.id)} detached`;
     }
 
     case "cell":
       return `${paint("magenta", "✎")} ${name(event.data.cell.id)} edited (v${event.data.cell.version})`;
     case "cell.removed":
-      return `${paint("magenta", "✎")} ${event.data.id} deleted`;
+      return `${paint("magenta", "✎")} ${terminalLabel(event.data.id)} deleted`;
     case "runtime":
       return `${paint("blue", "◆")} runtime ${event.data.runtime.state.status}`;
     case "run": {
@@ -210,7 +212,7 @@ function line(
       const outcome =
         run.state.status === "completed" ? ` ${run.state.outcome.kind}` : "";
 
-      return `${paint("blue", "▸")} run ${run.id} ${run.state.status}${outcome}`;
+      return `${paint("blue", "▸")} run ${terminalLabel(run.id)} ${run.state.status}${outcome}`;
     }
 
     case "execution": {
@@ -244,11 +246,11 @@ function line(
         if (report._tag === "Some") {
           const { stale, outdated, run } = report.value;
 
-          return `${paint("yellow", "★")} ${report.value.auditor}: ${stale.length} stale, ${outdated.length} outdated${run ? `, ran ${run.cells.length} (${run.outcome})` : ""}`;
+          return `${paint("yellow", "★")} ${terminalLabel(report.value.auditor)}: ${stale.length} stale, ${outdated.length} outdated${run ? `, ran ${run.cells.length} (${terminalLabel(run.outcome)})` : ""}`;
         }
       }
 
-      return `${paint("yellow", "★")} ${custom.type} ${clip(JSON.stringify(custom.data), 60)}`;
+      return `${paint("yellow", "★")} ${terminalLabel(custom.type)} ${clip(JSON.stringify(custom.data), 60)}`;
     }
 
     default:
@@ -280,7 +282,7 @@ export async function watch(flags: Connect.Flags, workspace?: string): Promise<v
 
     if (event?.event === "ready" && before.phase !== "live") {
       print(
-        `${paint("bold", state.notebook?.name ?? id)} ${paint("dim", `· ${state.cells.size} cells · runtime ${runtimeStatus(state.runtime)} · ${state.attachments.size} attached · Ctrl-C to stop`)}`,
+        `${paint("bold", terminalLabel(state.notebook?.name ?? id))} ${paint("dim", `· ${state.cells.size} cells · runtime ${runtimeStatus(state.runtime)} · ${state.attachments.size} attached · Ctrl-C to stop`)}`,
       );
     } else if (event !== null) {
       const text = line(state, before, event);
@@ -302,7 +304,7 @@ export async function watch(flags: Connect.Flags, workspace?: string): Promise<v
 
       if (previous !== undefined && previous !== label && event?.event !== "ready") {
         print(
-          `  ${paint("cyan", "≈")} ${AsciiGraph.label(state.cells.get(cellId), cellId)}: ${previous} → ${label}`,
+          `  ${paint("cyan", "≈")} ${terminalLabel(AsciiGraph.label(state.cells.get(cellId), cellId))}: ${previous} → ${label}`,
         );
       }
     }
@@ -312,15 +314,31 @@ export async function watch(flags: Connect.Flags, workspace?: string): Promise<v
   });
 
   const done = new AbortController();
-  await Promise.race([
-    Signals.shutdown(done.signal),
-    session.waitFor((state) => state.status === "closed", 2 ** 31 - 1),
-  ]).catch((error: unknown) =>
-    print(paint("red", `The stream stopped: ${String(error)}`)),
-  );
-  done.abort();
-  stop();
-  session.close();
+  try {
+    const stopped = await Promise.race([
+      Signals.shutdown(done.signal).then(() => false),
+      session
+        .waitFor((state) => state.status === "closed", 2 ** 31 - 1)
+        .then(() => true),
+    ]);
+
+    if (stopped) {
+      const reason = session.error;
+      throw new Error(
+        reason instanceof Error
+          ? reason.message
+          : String(reason ?? "The host closed the stream."),
+      );
+    }
+  } catch (error) {
+    throw new Connect.UsageError(
+      `The stream stopped: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  } finally {
+    done.abort();
+    stop();
+    session.close();
+  }
 }
 
 /** Options of `mori query`. */
@@ -504,7 +522,7 @@ export async function query(
         );
 
         print(
-          `${paint(status === "failed" ? "red" : status === "succeeded" ? "green" : "blue", glyph)} ${who} ${status}`,
+          `${paint(status === "failed" ? "red" : status === "succeeded" ? "green" : "blue", glyph)} ${terminalLabel(who)} ${status}`,
         );
       }
     });
@@ -567,13 +585,13 @@ export async function query(
 
       for (const [name, revision] of dependsOn) {
         if (revision === null) {
-          print(`  ${name} ${paint("dim", "unbound")}`);
+          print(`  ${terminalLabel(name)} ${paint("dim", "unbound")}`);
           continue;
         }
 
         const binder = state.executions.get(revision.execution_id)?.cell_id ?? null;
         print(
-          `  ${name} ${paint("dim", `← ${binder === null ? revision.execution_id : AsciiGraph.label(state.cells.get(binder), binder)} @ ${revision.execution_id} update ${revision.update}`)}`,
+          `  ${terminalLabel(name)} ${paint("dim", `← ${binder === null ? revision.execution_id : AsciiGraph.label(state.cells.get(binder), binder)} @ ${revision.execution_id} update ${revision.update}`)}`,
         );
       }
     }
@@ -624,7 +642,7 @@ export async function audit(flags: AuditFlags, workspace?: string): Promise<void
   );
   print();
   print(
-    `roots ${report.roots.join(", ") || "none"} · leaves ${report.leaves.join(", ") || "none"}`,
+    `roots ${report.roots.map(terminalLabel).join(", ") || "none"} · leaves ${report.leaves.map(terminalLabel).join(", ") || "none"}`,
   );
 
   if (report.cycles.length > 0) {
@@ -638,7 +656,7 @@ export async function audit(flags: AuditFlags, workspace?: string): Promise<void
 
   for (const diagnostic of report.diagnostics) {
     print(
-      `${paint(diagnostic.severity === "error" ? "red" : "yellow", "!")} ${diagnostic.cell_id} ${diagnostic.source}/${diagnostic.kind}: ${diagnostic.message}`,
+      `${paint(diagnostic.severity === "error" ? "red" : "yellow", "!")} ${terminalLabel(`${diagnostic.cell_id} ${diagnostic.source}/${diagnostic.kind}: ${diagnostic.message}`)}`,
     );
   }
 
@@ -650,12 +668,12 @@ export async function audit(flags: AuditFlags, workspace?: string): Promise<void
             ? "Nothing was stale."
             : `${report.stale.length} stale cells were left as they are.`,
         )
-      : `Ran ${report.run.cells.join(", ")} in ${report.run.run_id}: ${report.run.outcome}.`,
+      : `Ran ${report.run.cells.map(terminalLabel).join(", ")} in ${terminalLabel(report.run.run_id)}: ${terminalLabel(report.run.outcome)}.`,
   );
 
   if (report.summary !== null) {
     print(
-      `Wrote ${report.summary.cell_id} in ${report.summary.attempts} attempt${report.summary.attempts === 1 ? "" : "s"}.`,
+      `Wrote ${terminalLabel(report.summary.cell_id)} in ${report.summary.attempts} attempt${report.summary.attempts === 1 ? "" : "s"}.`,
     );
   }
 }

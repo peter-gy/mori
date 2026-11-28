@@ -1,14 +1,18 @@
 import * as NodeChild from "node:child_process";
 import * as NodeFs from "node:fs/promises";
+import * as NodeHttp from "node:http";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUrl from "node:url";
+import * as Session from "@mori/clients/Session";
+import { writeExamples } from "@mori/compose";
 import { discoverHosts } from "@mori/protocol/Discovery";
 import { Schema } from "effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 const main = NodeUrl.fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const running = new Set<NodeChild.ChildProcess>();
+const directories = new Set<string>();
 const decodeSession = Schema.decodeUnknownSync(Schema.Struct({ token: Schema.String }));
 
 afterEach(async () => {
@@ -22,32 +26,48 @@ afterEach(async () => {
             return;
           }
 
-          child.once("exit", () => resolve());
-          child.kill("SIGKILL");
+          const timeout = setTimeout(() => child.kill("SIGKILL"), 5000);
+          child.once("exit", () => {
+            clearTimeout(timeout);
+            resolve();
+          });
+          child.kill("SIGTERM");
         }),
     ),
   );
   running.clear();
+  await Promise.all(
+    [...directories].map((path) => NodeFs.rm(path, { recursive: true, force: true })),
+  );
+  directories.clear();
 });
 
-const temporary = (prefix: string) =>
-  NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), prefix));
+const temporary = async (prefix: string) => {
+  const path = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), prefix));
+  directories.add(path);
+
+  return path;
+};
 
 /** Starts `mori` with its own state directory. The child stops after the test. */
-async function spawn(args: ReadonlyArray<string>) {
+async function spawn(args: ReadonlyArray<string>, env: NodeJS.ProcessEnv = {}) {
   const cwd = await temporary("mori-cli-");
   const child = NodeChild.spawn("bun", [main, ...args], {
     cwd,
-    env: { ...process.env, XDG_STATE_HOME: cwd, MARIMO_CHECKOUT: "" },
+    env: { ...process.env, XDG_STATE_HOME: cwd, MARIMO_CHECKOUT: "", ...env },
     stdio: ["ignore", "pipe", "pipe"],
   });
   running.add(child);
   let output = "";
-  const read = (chunk: Buffer) => {
-    output += chunk.toString();
+  const read = (chunk: string) => {
+    output += chunk;
   };
-  child.stdout.on("data", read);
-  child.stderr.on("data", read);
+  child.stdout.setEncoding("utf8").on("data", read);
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    stderr += chunk;
+    read(chunk);
+  });
   const exited = new Promise<number | null>((resolve) => {
     child.on("exit", resolve);
   });
@@ -58,6 +78,7 @@ async function spawn(args: ReadonlyArray<string>) {
     cwd,
     stateDir: NodePath.join(cwd, "marimo"),
     output: () => output,
+    stderr: () => stderr,
   };
 }
 
@@ -126,39 +147,308 @@ describe("mori serve", () => {
   }
 });
 
+async function credential(name: string, value: string) {
+  const path = NodePath.join(await temporary("mori-credentials-"), name);
+  await NodeFs.writeFile(path, value + "\n", { mode: 0o600 });
+
+  return path;
+}
+
+async function jsHost() {
+  const examples = await temporary("mori-js-");
+  await NodeFs.writeFile(
+    NodePath.join(examples, "a.js"),
+    "// @cell seed\nconst seed = 1;\n",
+  );
+  const token = "test-host-token";
+  const tokenFile = await credential("token", token);
+  const host = await launch(
+    [
+      "serve",
+      "js",
+      examples,
+      "--port",
+      "0",
+      "--token-file",
+      tokenFile,
+      "--no-discovery",
+    ],
+    /api +(http:\S+).*\n[\s\S]*Ctrl-C to stop/,
+  );
+  const url = host.match[1] ?? "";
+  const session = new Session.HostSession(Session.connect({ url, token }));
+
+  try {
+    const notebook = [...(await session.ready).notebooks.keys()][0];
+
+    if (notebook === undefined) {
+      throw new Error("Expected a notebook in the JavaScript catalog");
+    }
+
+    return { host, url, token, tokenFile, notebook };
+  } finally {
+    session.close();
+  }
+}
+
+describe("mori usage", () => {
+  it.each([
+    { args: ["inspect", "--no-run"], reason: "mori inspect does not accept --no-run" },
+    {
+      args: ["query", "n", "SELECT 1", "--start"],
+      reason: "mori query does not accept --start",
+    },
+    {
+      args: ["serve", "js", ".", "--read-write"],
+      reason: "--read-write applies to mori serve sql",
+    },
+    {
+      args: ["serve", "sql", ".", "--on-cell-change", "lazy"],
+      reason: "--on-cell-change applies to mori serve compose",
+    },
+    { args: ["demo", "a", "b"], reason: "Wrong number of arguments for mori demo" },
+    {
+      args: ["hosts", "--url", "invalid"],
+      reason: "--url takes a host's http or https URL",
+    },
+  ])("rejects $args", async ({ args, reason }) => {
+    const run = await spawn(args);
+    expect(await run.exited).toBe(1);
+    expect(run.stderr()).toContain(reason);
+  });
+
+  it("prints the host token on explicit request", async () => {
+    const notebooks = await temporary("mori-js-");
+    const tokenFile = await credential("token", "requested-test-token");
+    const run = await launch(
+      [
+        "serve",
+        "js",
+        notebooks,
+        "--port",
+        "0",
+        "--token-file",
+        tokenFile,
+        "--print-token",
+        "--no-discovery",
+      ],
+      /token +requested-test-token/,
+    );
+
+    expect(run.stderr()).toBe("");
+  });
+
+  it("tells a direct caller when the token was refused", async () => {
+    const { host, url, notebook, token, tokenFile } = await jsHost();
+    expect(host.output()).not.toContain(token);
+    const denied = await spawn(["inspect", notebook, "--url", url]);
+    expect(await denied.exited).toBe(1);
+    expect(denied.stderr()).toContain("refused the token");
+    const authorized = await spawn([
+      "inspect",
+      notebook,
+      "--url",
+      url,
+      "--token-file",
+      tokenFile,
+    ]);
+    expect(await authorized.exited).toBe(0);
+    expect(authorized.output()).toContain("a.js");
+  });
+});
+
 describe("mori query", () => {
   it("exits with an error when the query cell fails", async () => {
-    const examples = await temporary("mori-js-");
-    await NodeFs.writeFile(
-      NodePath.join(examples, "a.js"),
-      "// @cell seed\nconst seed = 1;\n",
-    );
-    const host = await launch(
-      ["serve", "js", examples, "--port", "0", "--token", "t", "--no-discovery"],
-      /api +(http:\S+)/,
-    );
-    const url = host.match[1] ?? "";
-    const catalog = await fetch(`${url}/events?kinds=notebook`, {
-      headers: { authorization: "Bearer t" },
-    });
-    const first = await catalog.body?.getReader().read();
-    const notebook = /"id":"([^"]+)"/.exec(new TextDecoder().decode(first?.value))?.[1];
-
+    const { url, tokenFile, notebook } = await jsHost();
     const query = await spawn([
       "query",
-      notebook ?? "",
+      notebook,
       'throw new Error("broken")',
       "--url",
       url,
-      "--token",
-      "t",
+      "--token-file",
+      tokenFile,
     ]);
     expect(await query.exited).toBe(1);
     expect(query.output()).toContain("broken");
   }, 60_000);
+
+  it("refuses --no-start before editing a notebook without a runtime", async () => {
+    const { url, tokenFile, token, notebook } = await jsHost();
+    const query = await spawn([
+      "query",
+      notebook,
+      "2 + 3",
+      "--no-start",
+      "--url",
+      url,
+      "--token-file",
+      tokenFile,
+    ]);
+    expect(await query.exited).toBe(1);
+    expect(query.stderr()).toContain("The workspace has no running runtime");
+
+    const session = new Session.NotebookSession(
+      Session.connect({ url, token }).notebook(notebook),
+    );
+    try {
+      expect([...(await session.ready).cells.keys()]).toEqual(["seed"]);
+    } finally {
+      session.close();
+    }
+  });
+
+  it("writes bare SQL under the SQL marker in a composite notebook", async () => {
+    const examples = await temporary("mori-compose-");
+    await writeExamples(examples);
+    const token = "compose-test-token";
+    const tokenFile = await credential("compose-token", token);
+    const host = await launch(
+      [
+        "serve",
+        "compose",
+        examples,
+        "--port",
+        "0",
+        "--token-file",
+        tokenFile,
+        "--no-discovery",
+      ],
+      /api +(http:\S+)/,
+    );
+    const url = host.match[1] ?? "";
+    const catalog = new Session.HostSession(Session.connect({ url, token }));
+    try {
+      const notebook = [...(await catalog.ready).notebooks.values()].find(
+        (entry) => entry.path === "tier.mori",
+      )?.id;
+
+      if (notebook === undefined) {
+        throw new Error("Expected a notebook in the composite catalog");
+      }
+
+      const query = await spawn([
+        "query",
+        notebook,
+        "SELECT 42 AS answer",
+        "--url",
+        url,
+        "--token-file",
+        tokenFile,
+      ]);
+      expect(await query.exited, query.output()).toBe(0);
+      expect(query.output()).toContain("42");
+
+      const session = new Session.NotebookSession(
+        Session.connect({ url, token }).notebook(notebook),
+      );
+
+      try {
+        expect((await session.ready).cells.get("mori_query")?.code).toBe(
+          "%%sql\nSELECT 42 AS answer",
+        );
+      } finally {
+        session.close();
+      }
+    } finally {
+      catalog.close();
+    }
+  }, 60_000);
+
+  it("preserves output lines while removing terminal control characters", async () => {
+    const { url, tokenFile, notebook } = await jsHost();
+    const query = await spawn([
+      "query",
+      notebook,
+      String.raw`console.log("first\u0007\nsecond"); "third\u0000\nfourth"`,
+      "--url",
+      url,
+      "--token-file",
+      tokenFile,
+    ]);
+    expect(await query.exited).toBe(0);
+    expect(query.output()).toContain("first\nsecond");
+    expect(query.output()).toContain("third\nfourth");
+  }, 60_000);
+});
+
+describe("mori watch", () => {
+  it("exits successfully on operator shutdown", async () => {
+    const { url, tokenFile, notebook } = await jsHost();
+    const run = await launch(
+      ["watch", notebook, "--url", url, "--token-file", tokenFile],
+      /Ctrl-C to stop/,
+    );
+    run.child.kill("SIGTERM");
+    expect(await run.exited).toBe(0);
+    expect(run.stderr()).toBe("");
+  });
+
+  it("reports a terminal notebook stream refusal on stderr", async () => {
+    const { url, tokenFile, notebook } = await jsHost();
+    const proxy = NodeHttp.createServer((request, response) => {
+      if (request.url?.startsWith("/api/marimo/v1/events")) {
+        const catalog = NodeHttp.get(
+          new URL(request.url, url),
+          { headers: { ...request.headers, host: new URL(url).host } },
+          (source) => {
+            response.writeHead(source.statusCode ?? 502, source.headers);
+            source.pipe(response);
+            response.on("close", () => source.destroy());
+          },
+        );
+        catalog.on("error", () => response.destroy());
+
+        return;
+      }
+
+      response.writeHead(403).end();
+    });
+
+    try {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      proxy.listen(0, "127.0.0.1", resolve);
+      await promise;
+      const address = proxy.address();
+
+      if (address === null || typeof address === "string") {
+        throw new Error("Expected a loopback port for the test proxy");
+      }
+
+      const run = await spawn([
+        "watch",
+        notebook,
+        "--url",
+        `http://127.0.0.1:${address.port}`,
+        "--token-file",
+        tokenFile,
+      ]);
+      expect(await run.exited).toBe(1);
+      expect(run.stderr()).toContain(
+        "The stream stopped: Event stream returned HTTP 403",
+      );
+    } finally {
+      proxy.closeAllConnections();
+      await new Promise<void>((resolve) => {
+        proxy.close(() => resolve());
+      });
+    }
+  });
 });
 
 describe("mori web", () => {
+  it("keeps the launch key out of ordinary startup output", async () => {
+    const key = "test-launch-key";
+    const keyFile = await credential("key", key);
+    const web = await webBuild();
+    const run = await launch(
+      ["web", "--port", "0", "--key-file", keyFile, "--web", web, "--no-discovery"],
+      /web +(http:\/\/127\.0\.0\.1:\d+).*\n[\s\S]*Ctrl-C to stop/,
+    );
+    expect(run.output()).not.toContain(key);
+    expect(run.output()).toContain("--print-launch-link");
+  });
+
   it("refuses to start without a built web app", async () => {
     const empty = await temporary("mori-web-");
     const run = await spawn(["web", "--port", "0", "--web", empty]);
@@ -168,16 +458,35 @@ describe("mori web", () => {
 });
 
 describe("mori demo", () => {
+  it("reports an older Node.js before writing examples", async () => {
+    const bin = await temporary("mori-node-bin-");
+    await NodeFs.writeFile(NodePath.join(bin, "node"), "#!/bin/sh\necho v24.15.0\n", {
+      mode: 0o700,
+    });
+    const web = await webBuild();
+    const run = await spawn(["demo", "--port", "0", "--web", web], {
+      PATH: [bin, process.env.PATH ?? ""].join(NodePath.delimiter),
+    });
+    expect(await run.exited).toBe(1);
+    expect(run.stderr()).toContain("SQLite requires Node.js 24.16+");
+    expect(run.stderr()).toContain("Found v24.15.0");
+    await expect(
+      NodeFs.stat(NodePath.join(run.cwd, "mori-examples")),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("serves the example hosts in the web app and stops them on SIGTERM", async () => {
     const web = await webBuild();
+    const key = await credential("key", "demo-key");
     const run = await launch(
       [
         "demo",
         "examples",
         "--port",
         "0",
-        "--key",
-        "demo-key",
+        "--key-file",
+        key,
+        "--print-launch-link",
         "--no-discovery",
         "--web",
         web,

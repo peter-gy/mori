@@ -6,6 +6,7 @@
  * @module
  */
 import * as NodeFs from "node:fs";
+import * as NodeFiles from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import { ComposeHost, Engines } from "@mori/compose";
@@ -24,7 +25,7 @@ import * as Marimo from "./Marimo.ts";
 import { serveHost } from "./Serve.ts";
 import * as Signals from "./Signals.ts";
 import * as Web from "./Web.ts";
-import { paint } from "./Terminal.ts";
+import { paint, terminalText } from "./Terminal.ts";
 
 /** Options parsed from `mori serve` flags that an engine may read. */
 export interface BuildOptions {
@@ -103,15 +104,15 @@ Usage
 
 Connection flags
   --url <url>        a host's API URL or origin, instead of local discovery
-  --token <token>    the host's bearer token
+  --token-file <path>  read the host's bearer token from a file
 
 Command flags
   query   --cell <id>  --no-start
   audit   --no-run  --start  --no-patch
-  serve   --port <n>  --token <t>  --cors-origin <origin> (repeatable)  --no-discovery
+  serve   --port <n>  --token-file <path>  --print-token  --cors-origin <origin> (repeatable)  --no-discovery
           sql only: --read-write  --cell-format <mo-sql|raw>
           compose only: --on-cell-change <autorun|lazy>
-  web     --port <n>  --key <launch-key>  --public-origin <origin> (repeatable)
+  web     --port <n>  --key-file <path>  --print-launch-link  --public-origin <origin> (repeatable)
           --no-discovery  --web <dir> (a built web app, default apps/@mori-web/dist)
   demo    the web flags, and --marimo <checkout> to add marimo's Python host
           (defaults to $MARIMO_CHECKOUT)
@@ -120,7 +121,8 @@ Command flags
 const options = {
   grant: { type: "string", multiple: true },
   url: { type: "string" },
-  token: { type: "string" },
+  "token-file": { type: "string" },
+  "print-token": { type: "boolean" },
   cell: { type: "string" },
   start: { type: "boolean" },
   "no-start": { type: "boolean" },
@@ -132,7 +134,8 @@ const options = {
   "on-cell-change": { type: "string" },
   "cors-origin": { type: "string", multiple: true },
   "no-discovery": { type: "boolean" },
-  key: { type: "string" },
+  "key-file": { type: "string" },
+  "print-launch-link": { type: "boolean" },
   "public-origin": { type: "string", multiple: true },
   marimo: { type: "string" },
   web: { type: "string" },
@@ -157,6 +160,111 @@ const parse = (argv: ReadonlyArray<string>) => {
 };
 
 type Values = ReturnType<typeof parse>["values"];
+
+const connectionFlags = ["url", "token-file"];
+const webFlags = [
+  "port",
+  "key-file",
+  "print-launch-link",
+  "public-origin",
+  "no-discovery",
+  "web",
+];
+const commands = new Map<
+  string,
+  { flags: ReadonlyArray<string>; min: number; max: number }
+>([
+  ["help", { flags: [], min: 0, max: 0 }],
+  ["hosts", { flags: connectionFlags, min: 0, max: 0 }],
+  ["inspect", { flags: connectionFlags, min: 0, max: 1 }],
+  ["watch", { flags: connectionFlags, min: 0, max: 1 }],
+  ["query", { flags: [...connectionFlags, "cell", "no-start"], min: 2, max: Infinity }],
+  [
+    "audit",
+    { flags: [...connectionFlags, "no-run", "start", "no-patch"], min: 0, max: 1 },
+  ],
+  ["examples", { flags: [], min: 0, max: 1 }],
+  [
+    "serve",
+    {
+      flags: [
+        "port",
+        "token-file",
+        "print-token",
+        "cors-origin",
+        "no-discovery",
+        "read-write",
+        "cell-format",
+        "on-cell-change",
+        "grant",
+      ],
+      min: 2,
+      max: 2,
+    },
+  ],
+  ["web", { flags: webFlags, min: 0, max: 0 }],
+  ["demo", { flags: [...webFlags, "marimo"], min: 0, max: 1 }],
+]);
+
+function validate(command: string, args: ReadonlyArray<string>, values: Values) {
+  const spec = commands.get(command);
+
+  if (spec === undefined) {
+    throw new UsageError(`Unknown command ${command}. Run \`mori help\`.`);
+  }
+
+  for (const flag of Object.keys(values)) {
+    if (flag !== "help" && !spec.flags.includes(flag)) {
+      throw new UsageError(`mori ${command} does not accept --${flag}.`);
+    }
+  }
+
+  if (command === "serve") {
+    for (const [flag, engine] of [
+      ["read-write", "sql"],
+      ["cell-format", "sql"],
+      ["on-cell-change", "compose"],
+      ["grant", "compose"],
+    ] as const) {
+      if (values[flag] !== undefined && args[0] !== engine) {
+        throw new UsageError(`--${flag} applies to mori serve ${engine}.`);
+      }
+    }
+  }
+
+  if (
+    spec.flags.includes("url") &&
+    values["token-file"] !== undefined &&
+    values.url === undefined
+  ) {
+    throw new UsageError("--token-file requires --url on client commands.");
+  }
+
+  if (args.length < spec.min || args.length > spec.max) {
+    throw new UsageError(
+      `Wrong number of arguments for mori ${command}. Run \`mori help\`.`,
+    );
+  }
+}
+
+async function credential(values: Values, flag: "token-file" | "key-file") {
+  const path = values[flag];
+
+  if (path === undefined) {
+    return undefined;
+  }
+
+  const value = await NodeFiles.readFile(path, "utf8").catch(() => {
+    throw new UsageError(`Could not read the credential file for --${flag}.`);
+  });
+  const secret = value.trim();
+
+  if (secret === "" || /[\r\n]/.test(secret)) {
+    throw new UsageError(`--${flag} requires a file containing one nonempty line.`);
+  }
+
+  return secret;
+}
 
 async function examples(target: string | undefined) {
   const paths = await Examples.write(target ?? "mori-examples");
@@ -248,6 +356,7 @@ async function serve(
 
   const grants = await Sources.granted(values.grant ?? []);
   const port = portOf(values, 2718);
+  const token = await credential(values, "token-file");
   await untilSignal(
     "serve",
     Effect.gen(function* () {
@@ -259,7 +368,7 @@ async function serve(
           grants,
         }),
         port,
-        token: values.token,
+        token,
         origins: values["cors-origin"],
         discovery: values["no-discovery"] !== true,
         name: `mori-${name}`,
@@ -269,7 +378,7 @@ async function serve(
           `${paint("bold", "mori")} serving the ${name} host`,
           "",
           `  api    ${served.api}`,
-          `  token  ${served.token}`,
+          ...(values["print-token"] === true ? [`  token  ${served.token}`] : []),
           served.record === null
             ? "  record not published"
             : `  record ${served.record}`,
@@ -287,13 +396,14 @@ async function serve(
 async function web(values: Values) {
   const port = portOf(values, 2780);
   const web = webBuild(values);
+  const launchKey = await credential(values, "key-file");
   await untilSignal(
     "web",
     Effect.gen(function* () {
       const served = yield* Web.serve({
         port,
         web,
-        launchKey: values.key,
+        launchKey,
         publicOrigins: values["public-origin"],
         discover: values["no-discovery"] !== true,
       });
@@ -302,7 +412,7 @@ async function web(values: Values) {
         [
           `${paint("bold", "mori")} web`,
           "",
-          Web.describe(served),
+          Web.describe(served, values["print-launch-link"] === true),
           "",
           paint("dim", "Ctrl-C to stop"),
           "",
@@ -317,6 +427,7 @@ async function web(values: Values) {
 async function demo(values: Values, target: string | undefined) {
   const port = portOf(values, 2780);
   const web = webBuild(values);
+  const launchKey = await credential(values, "key-file");
   try {
     checkSqliteNode();
   } catch (error) {
@@ -413,7 +524,7 @@ async function demo(values: Values, target: string | undefined) {
       const served = yield* Web.serve({
         port,
         web,
-        launchKey: values.key,
+        launchKey,
         publicOrigins: values["public-origin"],
         hosts,
         discover: values["no-discovery"] !== true,
@@ -430,7 +541,7 @@ async function demo(values: Values, target: string | undefined) {
               )
             : "",
           "",
-          Web.describe(served),
+          Web.describe(served, values["print-launch-link"] === true),
           "",
           paint("dim", "Ctrl-C to stop"),
           "",
@@ -445,13 +556,26 @@ async function demo(values: Values, target: string | undefined) {
 async function main(argv: ReadonlyArray<string>) {
   const { values, positionals } = parse(argv);
   const [command, ...rest] = positionals;
-  const flags = { url: values.url, token: values.token };
 
-  if (values.help || command === undefined || command === "help") {
+  if (values.help) {
     process.stdout.write(usage);
 
     return;
   }
+
+  validate(command ?? "help", rest, values);
+
+  if (command === undefined || command === "help") {
+    process.stdout.write(usage);
+
+    return;
+  }
+
+  const flags = {
+    url: values.url,
+    token:
+      values.url === undefined ? undefined : await credential(values, "token-file"),
+  };
 
   switch (command) {
     case "hosts":
@@ -504,7 +628,7 @@ if (import.meta.main) {
   } catch (error) {
     const usageError = error instanceof UsageError;
     process.stderr.write(
-      `${paint("red", "mori:")} ${usageError ? error.message : Cause.pretty(Cause.die(error))}\n`,
+      `${paint("red", "mori:")} ${terminalText(usageError ? error.message : Cause.pretty(Cause.die(error)))}\n`,
     );
     process.exit(1);
   }

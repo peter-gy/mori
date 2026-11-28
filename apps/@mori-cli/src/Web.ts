@@ -42,8 +42,17 @@ export const serve = (options: Options) =>
     clientName: "mori-web",
   });
 
-/** Lines that tell a person how to open the web app. */
-export const describe = (served: Gateway.Served) =>
-  [`  web    ${served.open}`, ...served.links.map((link) => `         ${link}`)].join(
-    "\n",
+/** Shows gateway addresses, including launch credentials when requested. */
+export const describe = (served: Gateway.Served, printLaunchLink: boolean) => {
+  const addresses = [served.open, ...served.links].map((link) =>
+    printLaunchLink ? link : new URL(link).origin,
   );
+
+  return [
+    `  web    ${addresses[0]}`,
+    ...addresses.slice(1).map((address) => `         ${address}`),
+    ...(printLaunchLink
+      ? []
+      : ["  Pass --print-launch-link to print the browser launch link."]),
+  ].join("\n");
+};

@@ -204,7 +204,7 @@ describe("direct connections", () => {
     const flags = { url: served.api, token: "wrong" };
 
     await expect(Commands.inspect(flags, "n1")).rejects.toThrow(
-      `${served.api} refused the token. Pass the host's token with --token.`,
+      `${served.api} refused the token. Pass the host's token with --token-file.`,
     );
     await expect(Commands.hosts(flags)).rejects.toThrow("refused the token");
   });

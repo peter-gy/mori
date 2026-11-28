@@ -26,6 +26,7 @@
  *
  * @module
  */
+import * as NodeUtil from "node:util";
 import type { CellOutput, VariableOutput } from "@mori/protocol/Schemas";
 import * as Freshness from "./Freshness.ts";
 import * as Graph from "./Graph.ts";
@@ -50,6 +51,11 @@ const ansi = {
   bold: "\u001b[1m",
   reset: "\u001b[0m",
 } as const;
+
+const terminalLabel = (text: string) =>
+  NodeUtil.stripVTControlCharacters(text).replaceAll(/\p{Cc}/gu, (char) =>
+    char === "\n" || char === "\r" || char === "\t" ? " " : "",
+  );
 
 /** The display name of a cell: its name, or its id when it is anonymous. */
 export function label(cell: Pick<CellOutput, "id" | "name"> | undefined, id: string) {
@@ -86,7 +92,10 @@ export function draw(
     options.color ? `${ansi[style]}${text}${ansi.reset}` : text;
 
   const names = new Map(
-    graph.nodes.map((node) => [node.id, label(cells.get(node.id), node.id)]),
+    graph.nodes.map((node) => [
+      node.id,
+      terminalLabel(label(cells.get(node.id), node.id)),
+    ]),
   );
   const engines = new Map(
     graph.nodes.flatMap((node) => {
@@ -133,11 +142,13 @@ export function draw(
         node.defs.length > 0
           ? `defs ${node.defs
               .map((name) =>
-                previews.has(name) ? `${name} = ${previews.get(name)}` : name,
+                terminalLabel(
+                  previews.has(name) ? `${name} = ${previews.get(name)}` : name,
+                ),
               )
               .join(", ")}`
           : "",
-        node.refs.length > 0 ? `refs ${node.refs.join(", ")}` : "",
+        node.refs.length > 0 ? `refs ${node.refs.map(terminalLabel).join(", ")}` : "",
       ].filter((fact) => fact !== "");
 
       const engine =
@@ -149,7 +160,7 @@ export function draw(
 
       if (state.status === "outdated") {
         lines.push(
-          `${indent}${paint(tone, Freshness.describe(state))}: ${state.detail}`,
+          `${indent}${paint(tone, Freshness.describe(state))}: ${terminalLabel(state.detail)}`,
         );
       } else if (tone === "failed" || tone === "running" || tone === "queued") {
         lines.push(`${indent}${paint(tone, Freshness.describe(state))}`);
@@ -157,7 +168,7 @@ export function draw(
 
       for (const diagnostic of node.diagnostics) {
         lines.push(
-          `      ${paint(diagnostic.severity === "error" ? "failed" : "updated", "!")} ${diagnostic.severity} ${diagnostic.source}/${diagnostic.kind}: ${diagnostic.message}`,
+          `      ${paint(diagnostic.severity === "error" ? "failed" : "updated", "!")} ${diagnostic.severity} ${terminalLabel(`${diagnostic.source}/${diagnostic.kind}: ${diagnostic.message}`)}`,
         );
       }
 
@@ -165,7 +176,8 @@ export function draw(
 
       for (const [index, edge] of wires.entries()) {
         const branch = index === wires.length - 1 ? "└─" : "├─";
-        const carried = edge.names.length > 0 ? ` ${edge.names.join(", ")} ` : " ";
+        const carried =
+          edge.names.length > 0 ? ` ${edge.names.map(terminalLabel).join(", ")} ` : " ";
         const arrow = edge.cyclic ? "─▷" : "─▶";
         lines.push(
           `      ${paint("dim", branch)}${carried}${paint("dim", arrow)} ${names.get(edge.to)}${edge.cyclic ? paint("failed", " (cycle)") : ""}`,

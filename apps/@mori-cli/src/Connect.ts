@@ -1,7 +1,7 @@
 /**
  * Finds the host a command talks to, from flags or local discovery.
  *
- * `--url` and `--token` name a host directly. A bare origin such as
+ * `--url` and `--token-file` name a host directly. A bare origin such as
  * `http://127.0.0.1:2718` means the API at `/api/marimo/v1`. Without them, the command
  * scans the discovery records of running hosts, and a workspace id picks the host
  * whose catalog holds that notebook.
@@ -84,7 +84,7 @@ export function failure(target: Target, error: unknown) {
     return error.status === 401 || error.status === 403
       ? {
           status: "unauthorized",
-          message: `${target.url} refused the token. Pass the host's token with --token.`,
+          message: `${target.url} refused the token. Pass the host's token with --token-file.`,
         }
       : {
           status: "refused",
@@ -126,7 +126,7 @@ export async function resolve(
 
   if (candidates.length === 0) {
     throw new UsageError(
-      "No running hosts found. Start one with `mori serve`, or pass --url and --token.",
+      "No running hosts found. Start one with `mori serve`, or pass --url and --token-file.",
     );
   }
 
