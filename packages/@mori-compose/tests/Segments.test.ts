@@ -10,7 +10,7 @@ const watch = (url: string | URL, notebookId: string) =>
 const segmentsOf = (state: Session.NotebookState, runId: string) =>
   [...state.segments.values()].filter((segment) => segment.run_id === runId);
 
-it("publishes each engine segment of a run with its child run and transfers", async () => {
+it("publishes each engine segment of a run with its executions and transfers", async () => {
   const compose = await open({
     "tier.mori": document({
       note: "%%md\nTiers follow the threshold.",
@@ -46,7 +46,6 @@ it("publishes each engine segment of a run with its child run and transfers", as
 
       expect(markdown).toMatchObject({
         engine: "md",
-        child_run_id: null,
         execution_ids: [byCell.get("note")?.id],
         inputs: [],
       });
@@ -55,7 +54,6 @@ it("publishes each engine segment of a run with its child run and transfers", as
         execution_ids: [byCell.get("threshold")?.id],
         inputs: [],
       });
-      expect(sql?.child_run_id).toEqual(expect.any(String));
       expect(js).toMatchObject({
         engine: "js",
         execution_ids: [byCell.get("tier")?.id],
@@ -70,7 +68,6 @@ it("publishes each engine segment of a run with its child run and transfers", as
           },
         ],
       });
-      expect(js?.child_run_id).not.toBe(sql?.child_run_id);
       expect(Date.parse(js?.started_at ?? "")).toBeGreaterThanOrEqual(
         Date.parse(sql?.completed_at ?? ""),
       );
@@ -148,7 +145,6 @@ it("completes the segments a cancelled run never reached", async () => {
       );
 
       expect(unreached.length).toBeGreaterThan(0);
-      expect(unreached.every((segment) => segment.child_run_id === null)).toBe(true);
     } finally {
       session.close();
     }

@@ -182,7 +182,6 @@ export function tier(
         segments: executions.map((execution, index) => ({
           id: `s-${execution.engine ?? index}`,
           engine: execution.engine ?? "",
-          childRun: execution.status === "queued" ? null : `child-${index}`,
           executions: [execution.id],
           status: execution.status,
           startedAt: execution.startedAt,

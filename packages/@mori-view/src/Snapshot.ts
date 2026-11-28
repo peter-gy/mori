@@ -223,8 +223,6 @@ export const Segment = Schema.Struct({
   id: Schema.String,
   /** `sql`, `js`, `python`, `link`, `md`, or another kind the host names. */
   engine: Schema.String,
-  /** The private child run that evaluated the segment, or null for none. */
-  childRun: Schema.NullOr(Schema.String),
   /** The public executions the segment evaluated, in plan order. */
   executions: Schema.Array(Schema.String),
   status: Progress,
@@ -575,7 +573,6 @@ function segmentOf(segment: SegmentOutput): Segment {
   return {
     id: segment.id,
     engine: segment.engine,
-    childRun: segment.child_run_id,
     executions: segment.execution_ids,
     status: segment.state,
     startedAt: millis(segment.started_at),

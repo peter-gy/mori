@@ -38,7 +38,6 @@ const segment = (
     id,
     run_id: "r1",
     engine,
-    child_run_id: `child-${id}`,
     execution_ids: executions,
     state: "completed",
     started_at: "2026-11-27T12:00:01.000Z",
@@ -150,7 +149,7 @@ describe("Composite notebooks", () => {
       ["s2", "js", ["e-js"]],
       ["s3", "python", ["e-py"]],
     ]);
-    expect(Composite.segmentOf(snapshot, js.id)?.childRun).toBe("child-s2");
+    expect(Composite.segmentOf(snapshot, js.id)?.id).toBe("s2");
 
     const transfer = {
       name: "threshold",

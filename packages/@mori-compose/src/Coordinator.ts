@@ -173,7 +173,6 @@ type Transfer = Protocol.Segment["inputs"][number];
 interface Segment {
   readonly id: string;
   readonly engine: string;
-  childRun: string | null;
   readonly executions: Array<Protocol.ExecutionId>;
   state: Protocol.Segment["state"];
   startedAt: Protocol.Timestamp | null;
@@ -621,7 +620,6 @@ export const make =
               id: segment.id,
               run_id: run.id,
               engine: segment.engine,
-              child_run_id: segment.childRun,
               execution_ids: [...segment.executions],
               state: segment.state,
               started_at: segment.startedAt,
@@ -1942,7 +1940,6 @@ export const make =
 
               attempts.add(attempt);
               run.attempt = attempt;
-              record.childRun = attempt.childRun;
 
               for (const [name, held] of staged) {
                 const blob = options.spool.blob(held.digest);
@@ -2045,7 +2042,6 @@ export const make =
             run.segments = made.steps.map((step): Segment => ({
               id: Ids.make("seg"),
               engine: step.engine,
-              childRun: null,
               executions: step.cells.flatMap(
                 (cell) => run.executions.get(cell)?.id ?? [],
               ),

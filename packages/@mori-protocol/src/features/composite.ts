@@ -102,8 +102,6 @@ export const Segment = Schema.Struct({
   run_id: RunId,
   /** `sql`, `js`, `python`, `link`, or `md`. */
   engine: Schema.String,
-  /** The child run that evaluated the segment, or null when none was admitted. */
-  child_run_id: Schema.NullOr(Schema.String),
   /** The public executions the segment evaluated, in plan order. */
   execution_ids: Schema.Array(ExecutionId),
   state: Schema.Literals(["queued", "running", "completed"]),
