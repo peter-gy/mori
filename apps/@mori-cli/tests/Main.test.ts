@@ -232,7 +232,7 @@ describe("mori serve", () => {
         expect((await runCell(privateNotebook, "link")).state).toMatchObject({
           outcome: { kind: "failed" },
         });
-        expect(privateNotebook.state.composite?.links.link?.status).toBe("unresolved");
+        expect(privateNotebook.state.links?.links.link?.status).toBe("unresolved");
       } finally {
         pricing.close();
         privateNotebook.close();

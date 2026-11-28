@@ -23,7 +23,7 @@ import * as Grammar from "./Grammar.ts";
 import * as Sources from "./Sources.ts";
 import type * as Spool from "./Spool.ts";
 
-type State = Protocol.Composite["links"][string];
+type State = Protocol.Links["links"][string];
 type Name = State["names"][string];
 type Sample = Name["samples"][number];
 interface Link {
@@ -621,4 +621,4 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     },
   };
 });
-type StateMap = Protocol.Composite["links"];
+type StateMap = Protocol.Links["links"];

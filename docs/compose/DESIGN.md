@@ -723,7 +723,7 @@ Freshness crosses three boundaries, each by its own rule.
   entries, and stable freshness covers them exactly as far as revisions describe values.
 - **From a source into the composite**, a new sample arrives as an update. A source result
   that is outdated in its own notebook while still holding its value keeps the link's
-  sample, so stable freshness calls the composite's dependents current. `mori.composite`
+  sample, so stable freshness calls the composite's dependents current. `mori.links`
   reports the source's own freshness per linked name, and mori clients show it beside the
   stable status.
 - **From the composite to its sources**, nothing flows. A source's clients see the composite
@@ -968,7 +968,7 @@ cell in it, and those cells fail without running.
 Links can only form a cycle when a composite links another composite. Three mechanisms keep
 composite sources safe.
 
-- **Ancestry.** Each linked name in `mori.composite` publishes its `ancestry`, the cells its
+- **Ancestry.** Each linked name in `mori.links` publishes its `ancestry`, the cells its
   held sample derives from, each named by its notebook's absolute path, and its `depth`, the
   number of links it crossed. The reader computes both at commit from the source's analysis:
   the definer of the source name and its ancestors, plus the ancestry and depth the source
@@ -983,7 +983,7 @@ composite sources safe.
   not catch.
 
 Ancestry is cell-level, so two notebooks that import independent values from each other stay
-legal. Two composites that link each other publish `mori.composite` only when it changes,
+legal. Two composites that link each other publish `mori.links` only when it changes,
 since each wakes on the other's records.
 
 ### 3.9 Consistency
@@ -1005,7 +1005,7 @@ The composite does not guarantee:
   runs after such a cell captures the mutated value. Every engine leaves this mutation outside
   its own freshness, and the composite inherits that boundary.
 - A consistent cut across sources, or delivery of every intermediate source revision.
-- That a source result is current. `mori.composite` reports it.
+- That a source result is current. `mori.links` reports it.
 - Atomicity across engines. A run that fails in its third segment keeps the results of the
   first two.
 
@@ -1388,7 +1388,7 @@ Later slices add two features of mori's own.
 | Feature     | Adds                                                                                        | Offered by                               | From    |
 | ----------- | ------------------------------------------------------------------------------------------- | ---------------------------------------- | ------- |
 | `values`    | the notebook endpoint `mori.value.read`, the problems `stale-revision` and `not-acceptable` | `@mori/sql`, `@mori/js`, `@mori/compose` | slice 3 |
-| `composite` | the notebook objects `mori.composite` and `mori.segment`                                    | `@mori/compose`                          | slice 5 |
+| `composite` | the objects `mori.composite`, `mori.links`, and `mori.segment`                              | `@mori/compose`                          | slice 5 |
 
 mori names its additions inside its own namespace, extending the rule the spec gives for
 custom event types: operations `mori.<object>.<action>`, object kinds `mori.<object>`,
@@ -1508,22 +1508,36 @@ the encoding the backend chose, as its `events` route answers with `text/event-s
 
 ### 5.3 The `composite` feature
 
-`mori.composite` is one record per composite notebook, replaced in full and present in
-snapshots after `analysis`. Its state is bounded by the document: one entry per engine and per
-link cell.
+`mori.composite` is one record per composite notebook on the catalog and notebook streams,
+replaced in full and present in snapshots while it describes the current document. Its state
+is bounded by the document: one entry per engine. A launcher reads it from the catalog
+stream.
 
 ```ts
 export const Composite = Schema.Struct({
   notebook_id: NotebookId,
-  /** The document revision the link entries describe. */
+  /** The document revision whose engine markers the entries describe. */
   document_etag: Etag,
   engines: Schema.Record(Schema.String, EngineState),
-  links: Schema.Record(Schema.String, Link),
 }).annotate({ identifier: "MoriComposite" });
 ```
 
 `EngineState` carries `status` (`idle`, `starting`, `ready`, `unavailable`, `ended`), `version`,
-and `message`. `Link` carries the locator, the grant's host record name, the resolved notebook
+and `message`.
+
+`mori.links` is one record per composite notebook on its notebook stream alone, since its
+samples, resolved paths, and ancestry describe sources that only the notebook's readers may
+see. Its state is bounded by the document and the retained samples: one entry per link cell.
+
+```ts
+export const Links = Schema.Struct({
+  notebook_id: NotebookId,
+  document_etag: Etag,
+  links: Schema.Record(Schema.String, Link),
+}).annotate({ identifier: "MoriLinks" });
+```
+
+`Link` carries the locator, the grant's host record name, the resolved notebook
 (`id`, `name`, `path`) or null, a status (`resolving`, `resolved`, `unresolved`, `ambiguous`,
 `replaced`, `disconnected`, `cyclic`) with a `message` that says why it is not resolved, and per
 local name its source name, state from [3.5](#35-links-as-inputs), source freshness
@@ -1692,7 +1706,7 @@ slice 3 with `@mori/clients/Client`.
 | the contract from `@mori/protocol`, with routing and kind validation derived from object definitions                                                                                                                    | 3     |
 | operation guards for every route that names an operation, whatever its method                                                                                                                                           | 3     |
 | `Backend.value`, `Host.Interface.value`, and the `readValue` route                                                                                                                                                      | 3     |
-| `Event.Record` for `mori.composite`, and `Event.Segment` for run-scoped `mori.segment` records                                                                                                                          | 5     |
+| `Event.Composite` for `mori.composite`, `Event.Links` for `mori.links`, and `Event.Segment` for run-scoped `mori.segment` records                                                                                       | 5     |
 
 ### 6.4 `@mori/sql` and `@mori/js`
 
@@ -1798,7 +1812,7 @@ call site, test, doc, and example it lists in the same pass.
 | `Event.Scheduled`                                                                                                           | `Context.schedule`                                                                                                                                                                                       | `@mori-core/src/{Backend,Notebook}.ts`, `@mori-core/tests/Notebook.test.ts`                                                                                                                                                                                                                                                                                                                                                                                   | 3     |
 | every mori client on `@marimo-team/client`                                                                                  | `@mori/clients/Client`                                                                                                                                                                                   | `@mori-clients/src`: `AsciiGraph.ts`, `AuditorAgent.ts`, `Freshness.ts`, `Graph.ts`, `Session.ts`, `SqlDisplay.ts`. `@mori-view/src`: `Gateway.ts`, `Notebook.ts`, `Host.ts`, `Snapshot.ts`. `@mori-cli/src`: `Commands.ts`, `Connect.ts`, `Terminal.ts`. `@mori-compose/src/Marimo.ts`. Tests: `@mori-clients/tests/*`, `@mori-view/tests/*`, `@mori-cli/tests/{Main,Serve}.test.ts`                                                                         | 3     |
 | `Snapshot.Cell` without a body, `featured` ranked by literal shape, diagnostics as strings                                  | `body`, structured diagnostics, `featured` gated by edit permission and ranked by reach, engine badges in the Graph and Flow views                                                                       | `@mori-view/src/Snapshot.ts`, `@mori-web/src/views/*`, `@mori-web/src/components/Status.ts`, `@mori-view/tests/Snapshot.test.ts`                                                                                                                                                                                                                                                                                                                              | 3     |
-| `Backend` without feature records, `Snapshot` without composite state, the gateway's passthrough of JSON, problem, and SSE  | `Event.Record`, `Snapshot.Cell.link` and segments, Arrow passthrough                                                                                                                                     | `@mori-core/src/{Backend,Notebook}.ts`, `@mori-view/src/Snapshot.ts`, `@mori-web/src/views/{notebook,graph,runs,variables}`, `@mori-web/src/pages/h/n/WorkspacePage.ts`, `@mori-gateway/src/Gateway.ts`, `@mori-gateway/README.md`, tests                                                                                                                                                                                                                     | 5     |
+| `Backend` without feature records, `Snapshot` without composite state, the gateway's passthrough of JSON, problem, and SSE  | `Event.Composite`, `Event.Links`, `Snapshot.Cell.link` and segments, Arrow passthrough                                                                                                                   | `@mori-core/src/{Backend,Notebook}.ts`, `@mori-view/src/Snapshot.ts`, `@mori-web/src/views/{notebook,graph,runs,variables}`, `@mori-web/src/pages/h/n/WorkspacePage.ts`, `@mori-gateway/src/Gateway.ts`, `@mori-gateway/README.md`, tests                                                                                                                                                                                                                     | 5     |
 | docs describing two mori hosts                                                                                              | docs for the composite host and, from slice 3, the mori features                                                                                                                                         | `README.md`, `AGENTS.md` (Host protocol section), the README of every package in this table                                                                                                                                                                                                                                                                                                                                                                   | each  |
 
 `@marimo-team/client` remains a dependency for `discoverHosts` from `@marimo-team/client/node`
@@ -2261,7 +2275,7 @@ sites.
 | 2. Owned Python                  | the private marimo as process generations that any ambiguity retires, with the session adapter and stdin probe, Python export and bridge cells, `Backend.prepare`, the input mapping, carried-forward revisions, runtime-scoped reports                                                                                                                                                                                                                                                                 | the same chain through three engines, `input()` in a Python cell, `test_run_cells` passing                               |
 | 3. Links                         | grants, locators, link states, sampled reads of mori hosts, `@mori/protocol` with `values`, operation guards for every route, `Context.schedule`, and the client move                                                                                                                                                                                                                                                                                                                                   | a source rerun publishes one update, and an update queues behind client runs                                             |
 | 4. Tables                        | Arrow capture and streaming, `records-v1`, budgets for converted output, `revenue.mori`                                                                                                                                                                                                                                                                                                                                                                                                                 | the demo's first two acts                                                                                                |
-| 5. Composite state in clients    | the `composite` feature with `mori.composite` and `mori.segment`, `Event.Record`, engine lanes, link states, previews through the gateway                                                                                                                                                                                                                                                                                                                                                               | the demo with its Runs lanes after a reconnect                                                                           |
+| 5. Composite state in clients    | the `composite` feature with `mori.composite`, `mori.links`, and `mori.segment`, `Event.Composite` and `Event.Links`, engine lanes, link states, previews through the gateway                                                                                                                                                                                                                                                                                                                           | the demo with its Runs lanes after a reconnect                                                                           |
 | 6. Composite and stock sources   | composite-to-composite links with ancestry and a propagation bound, the stock marimo sampler, push-down into source forks                                                                                                                                                                                                                                                                                                                                                                               | the third act, and a non-convergent pair stopped by its bound                                                            |
 
 **One client stack throughout.** Slices 1 and 2 add no mori-defined operation, object, or
@@ -2285,14 +2299,14 @@ makes it current again, as any stock client can verify.
 As of 2026-11-28, slices 1 through 6 have shipped with every breaking change they
 introduce, except the two parts the table names as open.
 
-| Slice                            | State   | What runs                                                                                                                                                                                                                                                                                                                                                       |
-| -------------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1. One scalar across two engines | shipped | `@mori/compose` with the `sql` and `js` engines, export and bridge cells, the spool, coordinator-owned analyses, both projections, FIFO runs in run-owned scopes, cancel, interrupt, and stop under one lock, `DocumentFile`, signature discovery, `mori serve compose`, and the demo                                                                           |
-| 2. Owned Python                  | shipped | the private marimo as process generations that any ambiguity retires, the session adapter, Python export and bridge cells with their room in the spool, `Backend.prepare`, the input mapping, carried-forward revisions, and runtime-scoped reports. The composite passes `test_run_cells`                                                                      |
-| 3. Links                         | shipped | grants for mori SQL and JavaScript hosts, link cells that sample through `mori.value.read`, `@mori/protocol` with `values`, operation guards, `Context.schedule`, and mori's clients on `@mori/protocol`. `@marimo-team/client` stays only in tests, as the stock client that judges the composite                                                              |
-| 4. Tables                        | shipped | Arrow capture and streaming, `records-v1`, bounded conversion, and `revenue.mori` in `examples/compose`                                                                                                                                                                                                                                                         |
-| 5. Composite state in clients    | shipped | `mori.composite` with engine states and link provenance through `Event.Record`, `mori.segment` through `Event.Segment`, the Runs view's segment lanes with their transfers, transfers on the Graph view's handoffs and in the Lineage view, the linked-source view, and Arrow passthrough in the gateway. A full value on request in the Variables view is open |
-| 6. Composite and stock sources   | shipped | composite-to-composite links, on one host without a grant and across hosts under `compose` grants, with published ancestry, a check at every commit, `linkDepth`, and freshness through the chain, the stock marimo sampler under `runtime.execute` grants, and `outlook.mori`. Push-down into source forks is open                                             |
+| Slice                            | State   | What runs                                                                                                                                                                                                                                                                                                                                                                                               |
+| -------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 1. One scalar across two engines | shipped | `@mori/compose` with the `sql` and `js` engines, export and bridge cells, the spool, coordinator-owned analyses, both projections, FIFO runs in run-owned scopes, cancel, interrupt, and stop under one lock, `DocumentFile`, signature discovery, `mori serve compose`, and the demo                                                                                                                   |
+| 2. Owned Python                  | shipped | the private marimo as process generations that any ambiguity retires, the session adapter, Python export and bridge cells with their room in the spool, `Backend.prepare`, the input mapping, carried-forward revisions, and runtime-scoped reports. The composite passes `test_run_cells`                                                                                                              |
+| 3. Links                         | shipped | grants for mori SQL and JavaScript hosts, link cells that sample through `mori.value.read`, `@mori/protocol` with `values`, operation guards, `Context.schedule`, and mori's clients on `@mori/protocol`. `@marimo-team/client` stays only in tests, as the stock client that judges the composite                                                                                                      |
+| 4. Tables                        | shipped | Arrow capture and streaming, `records-v1`, bounded conversion, and `revenue.mori` in `examples/compose`                                                                                                                                                                                                                                                                                                 |
+| 5. Composite state in clients    | shipped | `mori.composite` with engine states through `Event.Composite`, `mori.links` with link provenance through `Event.Links`, `mori.segment` through `Event.Segment`, the Runs view's segment lanes with their transfers, transfers on the Graph view's handoffs and in the Lineage view, the linked-source view, and Arrow passthrough in the gateway. A full value on request in the Variables view is open |
+| 6. Composite and stock sources   | shipped | composite-to-composite links, on one host without a grant and across hosts under `compose` grants, with published ancestry, a check at every commit, `linkDepth`, and freshness through the chain, the stock marimo sampler under `runtime.execute` grants, and `outlook.mori`. Push-down into source forks is open                                                                                     |
 
 These boundaries stay open. Each has a stated consequence, and none blocks a shipped slice.
 

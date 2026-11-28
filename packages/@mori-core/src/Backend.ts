@@ -73,8 +73,10 @@ export interface PlannedExecution {
  * notebook has replaced is ignored. Reports about unknown executions are ignored too.
  */
 export type Event = Data.TaggedEnum<{
-  /** Replaces the engine and link status for a document revision. */
-  Record: { readonly composite: Protocol.Composite };
+  /** Replaces the engine status for a document revision. */
+  Composite: { readonly composite: Protocol.Composite };
+  /** Replaces the link status and samples for a document revision. */
+  Links: { readonly links: Protocol.Links };
   /**
    * Adds or replaces one segment of a run, which the notebook publishes on the run's
    * stream and removes when it releases the run. A segment of a run the notebook no

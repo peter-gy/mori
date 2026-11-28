@@ -54,13 +54,13 @@ it("samples a granted binding and queues its reader when the source changes", as
         });
         const before = await session.waitFor(
           (s) =>
-            s.composite?.links.link?.names.rate?.state === "held" &&
+            s.links?.links.link?.names.rate?.state === "held" &&
             [...s.variables.values()].some(
               (v) => v.name === "total" && v.preview === "4",
             ),
         );
         const sourceRevision =
-          before.composite?.links.link?.names.rate?.samples[0]?.source_revision;
+          before.links?.links.link?.names.rate?.samples[0]?.source_revision;
         expect(sourceRevision?.update).toBe(0);
         const submitted = await session.client.run({ cells: [{ id: "slow" }] });
         if (!submitted.ok) {
@@ -75,7 +75,7 @@ it("samples a granted binding and queues its reader when the source changes", as
         );
         const rerun = sourceNotebook.run("growth");
         const waiting = await session.waitFor(
-          (s) => s.composite?.links.link?.names.rate?.state === "pending",
+          (s) => s.links?.links.link?.names.rate?.state === "pending",
         );
         expect(
           [...waiting.variables.values()].find((v) => v.name === "rate")?.revision
@@ -102,14 +102,14 @@ it("samples a granted binding and queues its reader when the source changes", as
         await sourceNotebook.replace("growth", "const replacement = 3;");
         await sourceNotebook.run("growth");
         const missing = await session.waitFor(
-          (s) => s.composite?.links.link?.names.rate?.state === "unbound",
+          (s) => s.links?.links.link?.names.rate?.state === "unbound",
         );
         expect(
           [...missing.variables.values()].some((variable) => variable.name === "rate"),
         ).toBe(false);
         await sourceNotebook.client.stop();
         await session.waitFor(
-          (s) => s.composite?.links.link?.names.rate?.state === "ended",
+          (s) => s.links?.links.link?.names.rate?.state === "ended",
         );
       } finally {
         session.close();
@@ -184,14 +184,12 @@ it("requires an edited link to accept a different source document after reopenin
         expect((await nb.run("link")).state).toMatchObject({
           outcome: { kind: "failed" },
         });
-        await session.waitFor((s) => s.composite?.links.link?.status === "replaced");
+        await session.waitFor((s) => s.links?.links.link?.status === "replaced");
         await nb.replace("link", code + " # confirmed");
         expect((await nb.run("link")).state).toMatchObject({
           outcome: { kind: "succeeded" },
         });
-        await session.waitFor(
-          (s) => s.composite?.links.link?.names.rate?.state === "held",
-        );
+        await session.waitFor((s) => s.links?.links.link?.names.rate?.state === "held");
       } finally {
         session.close();
       }

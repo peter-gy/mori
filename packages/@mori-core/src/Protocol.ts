@@ -9,6 +9,7 @@
 import { Host, Notebook, Schemas } from "@marimo-team/host-protocol/experimental";
 import type {
   Composite as CompositeSchema,
+  Links as LinksSchema,
   Segment as SegmentSchema,
 } from "@mori/protocol/Composite";
 import type { OutputPreview } from "@mori/protocol/Output";
@@ -42,8 +43,11 @@ export type EventName = Event["event"];
 /** The kinds `kinds` accepts, such as `cell`, `analysis`, or `custom`. */
 export type ObjectKind = typeof events.ObjectKind.Type;
 
-/** The engine and link state of a composite notebook. */
+/** The engines of a composite notebook. */
 export type Composite = typeof CompositeSchema.Type;
+
+/** The link cells of a composite notebook and the samples they hold. */
+export type Links = typeof LinksSchema.Type;
 
 /** One engine segment of a composite run. */
 export type Segment = typeof SegmentSchema.Type;

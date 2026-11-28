@@ -11,14 +11,14 @@ const watch = (url: string | URL, notebookId: string) =>
   );
 
 type Name = NonNullable<
-  Session.NotebookState["composite"]
+  Session.NotebookState["links"]
 >["links"][string]["names"][string];
 
 const linked = (
   state: Session.NotebookState,
   cell: string,
   name: string,
-): Name | undefined => state.composite?.links[cell]?.names[name];
+): Name | undefined => state.links?.links[cell]?.names[name];
 
 /** Waits for `predicate`, naming `what` and the link state when it times out. */
 const until = async (
@@ -31,7 +31,7 @@ const until = async (
   } catch {
     throw new Error(
       `Timed out waiting for ${what}: ${JSON.stringify({
-        links: session.state.composite?.links,
+        links: session.state.links?.links,
         variables: [...session.state.variables.values()].map(
           (variable) => `${variable.name}=${variable.preview}`,
         ),
@@ -186,9 +186,9 @@ it("keeps independent values flowing both ways and refuses a value that feeds ba
       const cyclic = await until(
         leftStream,
         "wait 9",
-        (s) => s.composite?.links.link?.status === "cyclic",
+        (s) => s.links?.links.link?.status === "cyclic",
       );
-      expect(cyclic.composite?.links.link?.message).toMatch(
+      expect(cyclic.links?.links.link?.message).toMatch(
         /^seed derives from cell grown of this notebook, which reads the link/,
       );
       // The refused sample published nothing, so left keeps its previous value.
@@ -250,9 +250,9 @@ it("refuses a sample that crossed more links than the host allows", async () => 
       const refused = await until(
         stream,
         "wait 11",
-        (s) => s.composite?.links.link?.status === "cyclic",
+        (s) => s.links?.links.link?.status === "cyclic",
       );
-      expect(refused.composite?.links.link?.message).toBe(
+      expect(refused.links?.links.link?.message).toBe(
         "value crossed 2 links, more than this host's limit of 1, so a chain of composites may be feeding back into itself",
       );
     } finally {

@@ -18,6 +18,13 @@ const Engine = Schema.Struct({
   message: Schema.NullOr(Schema.String),
 });
 
+/** The engines one revision of a composite document uses. */
+export const Composite = Schema.Struct({
+  notebook_id: NotebookId,
+  document_etag: Etag,
+  engines: Schema.Record(Schema.String, Engine),
+}).annotate({ identifier: "MoriComposite" });
+
 const Sample = Schema.Struct({
   local_revision: Revision,
   source_revision: Revision,
@@ -68,13 +75,12 @@ const Link = Schema.Struct({
   ),
 });
 
-/** The engines and links used by one revision of a composite document. */
-export const Composite = Schema.Struct({
+/** The link cells of one revision of a composite document, and the samples they hold. */
+export const Links = Schema.Struct({
   notebook_id: NotebookId,
   document_etag: Etag,
-  engines: Schema.Record(Schema.String, Engine),
   links: Schema.Record(Schema.String, Link),
-}).annotate({ identifier: "MoriComposite" });
+}).annotate({ identifier: "MoriLinks" });
 
 /** A value a segment's engine read from another engine or a link. */
 export const Transfer = Schema.Struct({
@@ -116,6 +122,12 @@ export default defineFeature({
       kind: "mori.composite",
       schema: Composite,
       streams: ["catalog", "notebook"],
+      removable: false,
+    },
+    {
+      kind: "mori.links",
+      schema: Links,
+      streams: ["notebook"],
       removable: false,
     },
     {

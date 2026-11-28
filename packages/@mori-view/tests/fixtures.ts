@@ -101,6 +101,7 @@ export function state(options: {
   return {
     phase: "live",
     composite: null,
+    links: null,
     status: "connected",
     notebook: {
       id: "n1",

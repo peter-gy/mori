@@ -79,8 +79,7 @@ type Resolution =
   | { status: "resolved"; binding: Binding }
   | { status: "unresolved" | "ambiguous" | "disconnected"; message: string };
 
-type Ancestor =
-  Protocol.Composite["links"][string]["names"][string]["ancestry"][number];
+type Ancestor = Protocol.Links["links"][string]["names"][string]["ancestry"][number];
 
 /** The way a grant may read a notebook that offers `operations`, if any. */
 const readOf = (
@@ -346,7 +345,7 @@ export function provenance(binding: Binding, cell: string | undefined): Provenan
   let depth = 1;
   let outdated = false;
   for (const id of closure) {
-    for (const name of Object.values(state.composite?.links[id]?.names ?? {})) {
+    for (const name of Object.values(state.links?.links[id]?.names ?? {})) {
       depth = Math.max(depth, name.depth + 1);
       outdated ||= name.freshness === "outdated";
       for (const ancestor of name.ancestry) {

@@ -350,6 +350,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const answering = new Map<string, Protocol.Run>();
   let runtimeRequest: string | null = null;
   let composite: Protocol.Composite | null = null;
+  let links: Protocol.Links | null = null;
   /** The segments the backend reported for each run it still holds, by run id. */
   const segments = new Map<string, Map<string, Protocol.Segment>>();
   let analysis: Protocol.Analysis | null = null;
@@ -481,6 +482,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       | RecordKind
       | "custom"
       | "mori.composite"
+      | "mori.links"
       | "mori.segment"
       | "mori.output.preview",
     body: Protocol.Json,
@@ -942,10 +944,16 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     }
 
     switch (event._tag) {
-      case "Record":
+      case "Composite":
         if (event.composite.document_etag === Ref.getUnsafe(document).etag) {
           composite = event.composite;
           publish("mori.composite", composite, null);
+        }
+        return;
+      case "Links":
+        if (event.links.document_etag === Ref.getUnsafe(document).etag) {
+          links = event.links;
+          publish("mori.links", links, null);
         }
         return;
       case "Segment": {
@@ -2129,6 +2137,12 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
       if (scope === "catalog") {
         return entries;
+      }
+
+      if (links !== null && links.document_etag === Ref.getUnsafe(document).etag) {
+        entries.push(
+          StreamLog.snapshot("mori.links", { "mori.links": links }, routing),
+        );
       }
 
       for (const change of executions.records()) {

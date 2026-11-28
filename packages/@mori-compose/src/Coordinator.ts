@@ -371,8 +371,8 @@ export const make =
       let statusDocument = ctx.document;
       const engineStates = new Map<string, Protocol.Composite["engines"][string]>();
       let graph: Analysis.Result | undefined;
-      /** The record last published, which a link source's followers wake on. */
-      let published: string | null = null;
+      /** The records last published, which a link source's followers wake on. */
+      let published = { composite: "", links: "" };
       const publishState: Effect.Effect<void> = Effect.suspend(() => {
         const engines = new Set(
           statusDocument.cells
@@ -395,19 +395,30 @@ export const make =
               },
             ]),
           ),
+        };
+        const linked: Protocol.Links = {
+          notebook_id: ctx.notebookId,
+          document_etag: statusDocument.etag,
           links: links.state(statusDocument),
         };
-        const text = JSON.stringify(composite);
+        const next = {
+          composite: JSON.stringify(composite),
+          links: JSON.stringify(linked),
+        };
+        const previous = published;
 
         // Composites that link each other follow each other's records, so publishing
         // an unchanged one would wake the other side to publish its own, and so on.
-        if (text === published) {
-          return Effect.void;
-        }
+        published = next;
 
-        published = text;
-
-        return report(Backend.Event.Record({ composite }));
+        return Effect.andThen(
+          next.composite === previous.composite
+            ? Effect.void
+            : report(Backend.Event.Composite({ composite })),
+          next.links === previous.links
+            ? Effect.void
+            : report(Backend.Event.Links({ links: linked })),
+        );
       });
       const links = yield* Links.make({
         sources: new Sources.Sources(

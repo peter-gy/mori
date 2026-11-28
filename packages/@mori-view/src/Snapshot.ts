@@ -19,7 +19,7 @@
  *
  * @module
  */
-import { Composite } from "@mori/protocol/Composite";
+import { Links } from "@mori/protocol/Composite";
 import { OutputPreview } from "@mori/protocol/Output";
 import { Schemas } from "@mori/protocol/Schemas";
 import * as Freshness from "@mori/clients/Freshness";
@@ -300,7 +300,7 @@ export const Snapshot = Schema.Struct({
   /** Whether the notebook uses the composite cell grammar. */
   composite: Schema.Boolean,
   /** Source notebooks and sampled revisions, keyed by link cell id. */
-  links: Schema.toEncoded(Composite.fields.links),
+  links: Schema.toEncoded(Links.fields.links),
   cells: Schema.Array(Cell),
   edges: Schema.Array(Edge),
   /** The 50 most recent runs, newest first. */
@@ -934,9 +934,7 @@ export function projector() {
             },
       composite,
       links:
-        state.composite?.document_etag === document?.etag
-          ? (state.composite?.links ?? {})
-          : {},
+        state.links?.document_etag === document?.etag ? (state.links?.links ?? {}) : {},
       cells,
       edges,
       runs,
