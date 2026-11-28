@@ -366,6 +366,8 @@ export const make =
       let statusDocument = ctx.document;
       const engineStates = new Map<string, Protocol.Composite["engines"][string]>();
       let graph: Analysis.Result | undefined;
+      /** The record last published, which a link source's followers wake on. */
+      let published: string | null = null;
       const publishState: Effect.Effect<void> = Effect.suspend(() => {
         const engines = new Set(
           statusDocument.cells
@@ -373,27 +375,34 @@ export const make =
             .map((cell) => Grammar.parse(cell.code).kind)
             .filter((kind) => kind === "python" || kind === "js" || kind === "sql"),
         );
-        return report(
-          Backend.Event.Record({
-            composite: {
-              notebook_id: ctx.notebookId,
-              document_etag: statusDocument.etag,
-              engines: Object.fromEntries(
-                [...engines].map((kind) => [
-                  kind,
-                  engineStates.get(kind) ?? {
-                    status: options.engines.some(({ engine }) => engine.kind === kind)
-                      ? "idle"
-                      : "unavailable",
-                    version: null,
-                    message: null,
-                  },
-                ]),
-              ),
-              links: links.state(statusDocument),
-            },
-          }),
-        );
+        const composite: Protocol.Composite = {
+          notebook_id: ctx.notebookId,
+          document_etag: statusDocument.etag,
+          engines: Object.fromEntries(
+            [...engines].map((kind) => [
+              kind,
+              engineStates.get(kind) ?? {
+                status: options.engines.some(({ engine }) => engine.kind === kind)
+                  ? "idle"
+                  : "unavailable",
+                version: null,
+                message: null,
+              },
+            ]),
+          ),
+          links: links.state(statusDocument),
+        };
+        const text = JSON.stringify(composite);
+
+        // Composites that link each other follow each other's records, so publishing
+        // an unchanged one would wake the other side to publish its own, and so on.
+        if (text === published) {
+          return Effect.void;
+        }
+
+        published = text;
+
+        return report(Backend.Event.Record({ composite }));
       });
       const links = yield* Links.make({
         sources: new Sources.Sources(options.root ?? ".", options.grants ?? []),
