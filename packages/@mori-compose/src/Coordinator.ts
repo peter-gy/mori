@@ -2011,6 +2011,12 @@ export const make =
         // A preparation starts the child runtime of each engine the document needs,
         // after the shutdowns of earlier runtimes ended theirs. Children a runtime never
         // adopts stop with the preparation's scope, as when a stop cancels it.
+        //
+        // It asks for no decisions and forwards none, since no child can ask for one
+        // where the coordinator calls it. The SQL and JavaScript backends prepare
+        // nothing, and marimo's `runtime.start` at the vendored revision starts a
+        // session without reading `decisions`. Every decision those hosts ask for is a
+        // save's, and the coordinator never saves a child.
         prepare: () =>
           Effect.gen(function* () {
             const children: Array<Prepared["children"][number]> = [];
