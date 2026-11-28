@@ -143,6 +143,9 @@
       },
     },
   },
+  "patchedDependencies": {
+    "@effect/ui-kit@https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@22128c65": "patches/@effect%2Fui-kit@https%3A%2F%2Fpkg.pr.new%2FEffect-TS%2Fui%2F@effect%2Fui-kit@22128c65.patch",
+  },
   "overrides": {
     "effect": "4.1.7",
     "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001",

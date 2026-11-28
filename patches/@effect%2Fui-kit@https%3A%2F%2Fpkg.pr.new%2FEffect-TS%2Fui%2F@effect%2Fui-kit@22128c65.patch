@@ -1,0 +1,26 @@
+diff --git a/dist/Dialog.js b/dist/Dialog.js
+index d7df1eb118f8e7d1936eb955fc079536a2f91864..478c848dad02339d7ee59341a7c7423eb2a34211 100644
+--- a/dist/Dialog.js
++++ b/dist/Dialog.js
+@@ -267,6 +267,8 @@ const TrackDialog = /*#__PURE__*/Mount.makeStream("TrackDialog", {
+       if (isHTMLElement(from) && from !== document.body && from.isConnected) handOff(from);else focused.blur();
+       return;
+     }
++    const focused = focusedNow();
++    if (focused !== root && root.contains(focused)) return;
+     const marked = Array.from(node.querySelectorAll("[autofocus]")).find(element => !inNested(node, element));
+     const visible = current.openMethod === "keyboard";
+     if (marked === undefined && current.openMethod !== "touch" && tabbables(node, root).some(element => takes(element, visible))) return;
+diff --git a/src/Dialog.ts b/src/Dialog.ts
+index e9e74833535b0ac4043749ceca797a295e288256..99482d7b53cadf0fc1179552c0f81717a4caa632 100644
+--- a/src/Dialog.ts
++++ b/src/Dialog.ts
+@@ -680,6 +680,8 @@ const TrackDialog = Mount.makeStream(
+           else (focused as HTMLElement).blur()
+           return
+         }
++        const focused = focusedNow()
++        if (focused !== root && root.contains(focused)) return
+         const marked = Array.from(
+           node.querySelectorAll<HTMLElement>("[autofocus]")
+         ).find((element) => !inNested(node, element))

@@ -387,20 +387,46 @@ it("selects the cell that bound a variable with the keyboard", async () => {
   }
 }, 120_000);
 
+async function openAddHost(page: Playwright.Page) {
+  await page.getByRole("button", { name: "Add host" }).click();
+  const dialog = page.getByRole("dialog", { name: "Add a host" });
+  await dialog.locator(".md-dialog[data-open]:not([data-starting-style])").waitFor();
+  return dialog;
+}
+
+it("keeps focus in the host field selected while the dialog opens", async () => {
+  const page = await browser.newPage();
+
+  try {
+    await page.goto(open);
+    await page.evaluate(() => {
+      const observer = new MutationObserver(() => {
+        const field = document.querySelector<HTMLInputElement>(
+          'dialog:popover-open input[name="name"]',
+        );
+        if (field) {
+          observer.disconnect();
+          field.focus();
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    });
+    const dialog = await openAddHost(page);
+    await page.keyboard.insertText("Selected host");
+    expect(await dialog.getByLabel("Name").inputValue()).toBe("Selected host");
+  } finally {
+    await page.close();
+  }
+}, 120_000);
+
 it("keeps the Add host form open when the token is refused", async () => {
   const page = await browser.newPage();
 
   try {
     await page.goto(open);
-    await page.getByRole("button", { name: "Add host" }).click();
-    const dialog = page.getByRole("dialog", { name: "Add a host" });
+    const dialog = await openAddHost(page);
     const url = dialog.getByLabel("API URL");
-    // The dialog moves focus to its first field in a frame after it shows, even from
-    // a field focused meanwhile, and a busy machine delays that frame past the first
-    // fill. Typing waits for the move so no value lands in another field.
-    await expect
-      .poll(() => url.evaluate((input) => input === document.activeElement))
-      .toBe(true);
+    expect(await url.evaluate((field) => field === document.activeElement)).toBe(true);
     await url.fill(upstream.api);
     await dialog.getByLabel("Name").fill("Verified host");
     await dialog.getByLabel("Token").fill("incorrect-test-token");
