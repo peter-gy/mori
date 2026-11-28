@@ -350,6 +350,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const answering = new Map<string, Protocol.Run>();
   let runtimeRequest: string | null = null;
   let composite: Protocol.Composite | null = null;
+  /** The segments the backend reported for each run it still holds, by run id. */
+  const segments = new Map<string, Map<string, Protocol.Segment>>();
   let analysis: Protocol.Analysis | null = null;
   let runner: Runner | null = null;
   let closed = false;
@@ -475,7 +477,12 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   // ---- publication ----------------------------------------------------
 
   const publish = (
-    kind: RecordKind | "custom" | "mori.composite" | "mori.output.preview",
+    kind:
+      | RecordKind
+      | "custom"
+      | "mori.composite"
+      | "mori.segment"
+      | "mori.output.preview",
     body: Protocol.Json,
     requestId: string | null,
     runId: string | null = null,
@@ -488,7 +495,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     });
 
   const remove = (
-    kind: Exclude<RecordKind, "document" | "analysis" | "input">,
+    kind: Exclude<RecordKind, "document" | "analysis" | "input"> | "mori.segment",
     id: string,
     requestId: string | null,
     runId: string | null = null,
@@ -585,6 +592,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             remove(change.kind, change.id, change.requestId, change.runId);
             break;
           case "Released":
+            for (const id of segments.get(change.runId)?.keys() ?? []) {
+              remove("mori.segment", id, null, change.runId);
+            }
+            segments.delete(change.runId);
             pending.delete(change.runId);
             landed(change.runId);
             settleRun(change.runId, undefined);
@@ -937,6 +948,20 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           publish("mori.composite", composite, null);
         }
         return;
+      case "Segment": {
+        const runId = event.segment.run_id;
+
+        if (executions.run(runId) === undefined) {
+          return;
+        }
+
+        const held = segments.get(runId) ?? new Map<string, Protocol.Segment>();
+
+        segments.set(runId, held.set(event.segment.id, event.segment));
+        publish("mori.segment", event.segment, null, runId);
+
+        return;
+      }
       case "Starting":
       case "Running":
       case "Stopped":
@@ -2134,6 +2159,18 @@ export const make = Effect.fnUntraced(function* (options: Options) {
                 executions.snapshotRequest(change.runId),
               ),
               { notebookId, runId: change.runId },
+            ),
+          );
+        }
+      }
+
+      for (const [runId, held] of segments) {
+        for (const segment of held.values()) {
+          entries.push(
+            StreamLog.snapshot(
+              "mori.segment",
+              { "mori.segment": segment },
+              { notebookId, runId },
             ),
           );
         }

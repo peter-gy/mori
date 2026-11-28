@@ -75,6 +75,12 @@ export interface PlannedExecution {
 export type Event = Data.TaggedEnum<{
   /** Replaces the engine and link status for a document revision. */
   Record: { readonly composite: Protocol.Composite };
+  /**
+   * Adds or replaces one segment of a run, which the notebook publishes on the run's
+   * stream and removes when it releases the run. A segment of a run the notebook no
+   * longer holds is dropped.
+   */
+  Segment: { readonly segment: Protocol.Segment };
   /** The runtime is still launching, with an optional status line. */
   Starting: {
     readonly runtimeId: Protocol.RuntimeId;

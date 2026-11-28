@@ -85,6 +85,8 @@ A notebook is any file under the root whose first line is `# mori-compose notebo
 
 The host keeps its captured values and its engines' files in a directory of its own under `$XDG_STATE_HOME/mori/compose`, or the `state` option, and removes it when it closes. A host that starts removes the directories of earlier hosts whose process has exited.
 
-A catalog or notebook stream carries the `mori.composite` object. Its
-`document_etag` identifies the document whose markers select the engines.
-Each engine reports its status and its runtime version when available.
+## Composite state
+
+A catalog or notebook stream carries the `mori.composite` object. Its `document_etag` identifies the document whose markers select the engines. Each engine reports its status and its runtime version when available, and each link cell reports its source, its status, and the samples of every name it binds.
+
+A notebook stream also carries one `mori.segment` object per step of each run's plan, published `queued` when the run plans and replaced as the step runs and completes. A segment names its engine (`sql`, `js`, `python`, `link`, or `md`), the public executions it evaluated, and for an engine step the private child run that evaluated them. Its `inputs` list each value the step read from another engine, with the composite revision, digest, encoding, and size of the bytes, and how long the export and the bridge took. A segment travels with its run, so a stream filtered by `run_id` carries it, a snapshot rebuilds it, and `mori.segment.removed` follows when the host releases the run.

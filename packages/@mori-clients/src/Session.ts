@@ -39,7 +39,7 @@ import type {
 import { Effect, Schema } from "effect";
 import { Schemas } from "@mori/protocol/Schemas";
 import type { OutputPreview } from "@mori/protocol/Output";
-import type { Composite } from "@mori/protocol/Composite";
+import type { Composite, Segment } from "@mori/protocol/Composite";
 import type {
   AnalysisOutput,
   AttachmentOutput,
@@ -443,6 +443,8 @@ export interface NotebookState {
   readonly outputs: ReadonlyMap<string, OutputOutput>;
   /** Revisions of the full text retained for output previews, by output id. */
   readonly outputPreviews: ReadonlyMap<string, typeof OutputPreview.Type>;
+  /** The engine segments of a composite notebook's runs, by segment id. */
+  readonly segments: ReadonlyMap<string, typeof Segment.Type>;
   /** Console entries by item id. */
   readonly consoles: ReadonlyMap<string, ConsoleOutput>;
   readonly variables: ReadonlyMap<string, VariableOutput>;
@@ -491,6 +493,7 @@ const emptyNotebook: NotebookReduced = {
   executions: new Map(),
   outputs: new Map(),
   outputPreviews: new Map(),
+  segments: new Map(),
   consoles: new Map(),
   variables: new Map(),
   inputs: new Map(),
@@ -516,6 +519,10 @@ function reduceNotebook(
       return { ...s, analysis: e.data.analysis };
     case "mori.composite":
       return { ...s, composite: e.data["mori.composite"] };
+    case "mori.segment":
+      return { ...s, segments: put(s.segments, e.data["mori.segment"]) };
+    case "mori.segment.removed":
+      return { ...s, segments: drop(s.segments, e.data.id) };
     case "runtime":
       return { ...s, runtime: e.data.runtime };
     case "runtime.removed":

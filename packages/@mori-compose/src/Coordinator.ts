@@ -97,6 +97,8 @@ interface Export {
   read: { readonly revision: Protocol.Revision | null } | null;
   /** Whether its receipt went to the spool, which takes each receipt once. */
   adopted: boolean;
+  /** How long the export took in the child, once it completed. */
+  ms: number | null;
 }
 
 /** What one child execution stands for. */
@@ -159,12 +161,28 @@ const emptyMirror = (): Mirror => ({
   inputs: new Map(),
 });
 
+type Transfer = Protocol.Segment["inputs"][number];
+
+/** One step of a run's plan, as its `mori.segment` record publishes it. */
+interface Segment {
+  readonly id: string;
+  readonly engine: string;
+  childRun: string | null;
+  readonly executions: Array<Protocol.ExecutionId>;
+  state: Protocol.Segment["state"];
+  startedAt: Protocol.Timestamp | null;
+  completedAt: Protocol.Timestamp | null;
+  /** What each private bridge cell of the segment's child run loads. */
+  readonly inputs: Map<string, Transfer>;
+}
+
 /** One child run a composite run admitted, until it ends. */
 interface Attempt {
   readonly kind: string;
   readonly child: Child.Child;
   readonly mirror: Mirror;
   readonly run: RunState;
+  readonly segment: Segment;
   /** The child run, as the child answered the admission. */
   readonly childRun: string;
   /** The planned public execution of each private cell, until a child execution takes it. */
@@ -210,6 +228,8 @@ interface RunState {
   /** Whether the run's end was reported. */
   done: boolean;
   attempt: Attempt | null;
+  /** The run's plan steps, published once the plan is made. */
+  segments: ReadonlyArray<Segment>;
 }
 
 /** The composite runtime: the child runtimes it started and the records it mirrors. */
@@ -227,6 +247,12 @@ interface Runtime {
 
 const captureKey = (name: string, revision: Protocol.Revision) =>
   `${name}\u0000${revision.execution_id}\u0000${revision.update}`;
+
+const now = () => Protocol.Schemas.Timestamp.make(new Date().toISOString());
+
+/** The milliseconds between two child timestamps, or null when either is missing. */
+const span = (from: string | null, to: string | null) =>
+  from === null || to === null ? null : Math.max(0, Date.parse(to) - Date.parse(from));
 
 const failure = (
   kind: string,
@@ -312,7 +338,12 @@ export const make =
       const predecessors = new Map<string, string>();
       const captures = new Map<
         string,
-        { readonly digest: string; readonly exec: string }
+        {
+          readonly digest: string;
+          readonly exec: string;
+          /** How long the export or link read that took the capture lasted. */
+          readonly ms: number | null;
+        }
       >();
       const mirrored = new Map<string, Mirrored>();
       const attempts = new Set<Attempt>();
@@ -374,7 +405,11 @@ export const make =
         publish: publishState,
         revisions,
         capture: (name, rev, digest) =>
-          captures.set(captureKey(name, rev), { digest, exec: rev.execution_id }),
+          captures.set(captureKey(name, rev), {
+            digest,
+            exec: rev.execution_id,
+            ms: null,
+          }),
         referenced: (name, revision) =>
           [...mirrored.values()].some((execution) => {
             const read = execution.reads?.[name];
@@ -544,6 +579,42 @@ export const make =
           );
         });
 
+      /** Publishes a segment's record as it stands now. */
+      const publishSegment = (run: RunState, segment: Segment) =>
+        report(
+          Backend.Event.Segment({
+            segment: {
+              id: segment.id,
+              run_id: run.id,
+              engine: segment.engine,
+              child_run_id: segment.childRun,
+              execution_ids: [...segment.executions],
+              state: segment.state,
+              started_at: segment.startedAt,
+              completed_at: segment.completedAt,
+              inputs: [...segment.inputs.values()],
+            },
+          }),
+        );
+
+      /** Moves a segment to `state`, stamping the time it began or ended. */
+      const move = (run: RunState, segment: Segment, state: "running" | "completed") =>
+        Effect.suspend(() => {
+          if (segment.state === "completed" || segment.state === state) {
+            return Effect.void;
+          }
+
+          segment.state = state;
+
+          if (state === "running") {
+            segment.startedAt = now();
+          } else {
+            segment.completedAt = now();
+          }
+
+          return publishSegment(run, segment);
+        });
+
       // ---- translation ---------------------------------------------------
 
       const infoOf = (run: RunState, cell: string) => run.analysis?.info.get(cell);
@@ -689,7 +760,15 @@ export const make =
 
           run.done = true;
 
-          return report(Backend.Event.RunDone({ runId: run.id, outcome, message }));
+          return Effect.forEach(
+            run.segments,
+            (segment) => move(run, segment, "completed"),
+            { discard: true },
+          ).pipe(
+            Effect.andThen(
+              report(Backend.Event.RunDone({ runId: run.id, outcome, message })),
+            ),
+          );
         });
 
       /**
@@ -836,6 +915,8 @@ export const make =
 
           if (admitted !== undefined) {
             attempt.executions.add(admitted);
+            attempt.segment.executions.push(admitted.id);
+            yield* publishSegment(attempt.run, attempt.segment);
           }
 
           return admitted;
@@ -904,6 +985,7 @@ export const make =
               media: null,
               read: null,
               adopted: false,
+              ms: null,
             };
           }
 
@@ -963,6 +1045,7 @@ export const make =
           captures.set(captureKey(entry.name, revision), {
             digest: adopted.success.digest,
             exec: revision.execution_id,
+            ms: entry.ms,
           });
           run.transfers.delete(entry.name);
         });
@@ -1062,6 +1145,22 @@ export const make =
           }
 
           if (entry.kind === "bridge") {
+            const bridge = execution.cell_id;
+            const input =
+              bridge === null ? undefined : entry.attempt.segment.inputs.get(bridge);
+
+            if (
+              bridge !== null &&
+              input !== undefined &&
+              state.outcome.kind === "succeeded"
+            ) {
+              entry.attempt.segment.inputs.set(bridge, {
+                ...input,
+                materialize_ms: span(state.started_at, state.completed_at),
+              });
+              yield* publishSegment(entry.attempt.run, entry.attempt.segment);
+            }
+
             if (state.outcome.kind === "failed" && execution.cell_id !== null) {
               entry.attempt.failures.set(
                 execution.cell_id,
@@ -1093,6 +1192,7 @@ export const make =
           }
 
           entry.read = { revision: state.depends_on[entry.name] ?? null };
+          entry.ms = span(state.started_at, state.completed_at);
           yield* capture(mirror, entry);
         });
 
@@ -1582,7 +1682,11 @@ export const make =
       });
 
       /** Runs one engine segment of a composite run as one child run. */
-      const segment = Effect.fnUntraced(function* (run: RunState, step: Plan.Step) {
+      const segment = Effect.fnUntraced(function* (
+        run: RunState,
+        step: Plan.Step,
+        record: Segment,
+      ) {
         const kind = step.engine;
         const projection = projections.get(kind);
 
@@ -1787,6 +1891,7 @@ export const make =
                 child,
                 mirror: records,
                 run,
+                segment: record,
                 childRun: answer.success.id,
                 planned: new Map(
                   runnable.map((exec) => [projection.cell(exec.cell), exec]),
@@ -1803,6 +1908,26 @@ export const make =
 
               attempts.add(attempt);
               run.attempt = attempt;
+              record.childRun = attempt.childRun;
+
+              for (const [name, held] of staged) {
+                const blob = options.spool.blob(held.digest);
+
+                if (blob !== undefined) {
+                  record.inputs.set(projection.bridge(name), {
+                    name,
+                    revision: held.revision,
+                    digest: held.digest,
+                    encoding: blob.handle.endsWith(".arrow") ? "arrow" : "json",
+                    bytes: blob.bytes,
+                    capture_ms:
+                      captures.get(captureKey(name, held.revision))?.ms ?? null,
+                    materialize_ms: null,
+                  });
+                }
+              }
+
+              yield* publishSegment(run, record);
 
               return { _tag: "Admitted", attempt } as const;
             }),
@@ -1883,14 +2008,35 @@ export const make =
 
             yield* planned(run, made.cells);
 
+            run.segments = made.steps.map((step): Segment => ({
+              id: Ids.make("seg"),
+              engine: step.engine,
+              childRun: null,
+              executions: step.cells.flatMap(
+                (cell) => run.executions.get(cell)?.id ?? [],
+              ),
+              state: "queued",
+              startedAt: null,
+              completedAt: null,
+              inputs: new Map(),
+            }));
+
+            for (const record of run.segments) {
+              yield* publishSegment(run, record);
+            }
+
             return made;
           }),
         );
 
-        for (const step of plan.steps) {
-          if (run.fenced) {
+        for (const [index, step] of plan.steps.entries()) {
+          const record = run.segments[index];
+
+          if (run.fenced || record === undefined) {
             break;
           }
+
+          yield* move(run, record, "running");
 
           if (step.engine === "md") {
             for (const exec of yield* locked(gate(run, step.cells))) {
@@ -1933,8 +2079,10 @@ export const make =
           } else if (step.engine === "blocked") {
             yield* locked(gate(run, step.cells));
           } else {
-            yield* segment(run, step);
+            yield* segment(run, step, record);
           }
+
+          yield* move(run, record, "completed");
         }
 
         yield* finish(
@@ -2201,6 +2349,7 @@ export const make =
               failed: false,
               done: false,
               attempt: null,
+              segments: [],
             };
 
             runs.set(runId, run);

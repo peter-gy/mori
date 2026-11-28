@@ -7,7 +7,10 @@
  * @module
  */
 import { Host, Notebook, Schemas } from "@marimo-team/host-protocol/experimental";
-import type { Composite as CompositeSchema } from "@mori/protocol/Composite";
+import type {
+  Composite as CompositeSchema,
+  Segment as SegmentSchema,
+} from "@mori/protocol/Composite";
 import type { OutputPreview } from "@mori/protocol/Output";
 import { events } from "@mori/protocol";
 import type { Schema } from "effect";
@@ -41,6 +44,9 @@ export type ObjectKind = typeof events.ObjectKind.Type;
 
 /** The engine and link state of a composite notebook. */
 export type Composite = typeof CompositeSchema.Type;
+
+/** One engine segment of a composite run. */
+export type Segment = typeof SegmentSchema.Type;
 
 export type HostObject = Of<typeof Schemas.Host>;
 
