@@ -637,7 +637,8 @@ after its fence.
 ### 3.3 Ids and translation
 
 Public execution and item ids are minted by `@mori/core` as for any backend. The
-coordinator's maps translate child records:
+coordinator's mirror, with maps for each child in one composite runtime, translates
+child records:
 
 | Child record                                                                                               | Composite record                                                                                                                                  |
 | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1669,7 +1670,9 @@ const app = Http.toWebHandler(host, { token });
 | Module           | Owns                                                                                                                                                                                |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ComposeHost.ts` | `layer(options)`: the project for `root`, signature discovery, document files and their saves, notebook registration, the instance directory, engine hosts within the layer's scope |
-| `Coordinator.ts` | the `Backend`: the runtime lifecycle and, from slice 2, `prepare`, run-owned orchestration, fences, admission and revocation under one lock, shutdown, mirroring and translation    |
+| `Coordinator.ts` | the `Backend`: the runtime lifecycle and, from slice 2, `prepare`, run-owned orchestration, the public record, fences, admission and revocation under one lock, shutdown            |
+| `Mirror.ts`      | one composite runtime's translation of its children's executions, revisions, outputs, inputs, and bindings into public ones                                                         |
+| `Run.ts`         | a composite run as the coordinator works on it: public executions, segments, and admitted attempts                                                                                  |
 | `Plan.ts`        | plans for `autorun` and `lazy` over the merged graph, currency, the capture and fresh-bridge rules, segments, skips across engines                                                  |
 | `Projection.ts`  | one engine's analysis and execution projections: private ids, generations with bridge and export cells, atomic writes against the document the child holds                          |
 | `Child.ts`       | one embedded child notebook: direct calls on its host, its records in log order through the host's follower within a byte budget, and waits for its analyses                        |
