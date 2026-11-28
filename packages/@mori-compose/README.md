@@ -77,7 +77,28 @@ const host = ComposeHost.layer({
 
 Here `source` is the JavaScript listener and `pricingPath` is the absolute notebook path in its catalog. Readers of the composite can read imported values. Links sharing a granted source notebook share a stream attachment.
 
-The link publishes a sample when its source revision changes. While a source cell reruns, the link keeps the previous sample. An unbound name leaves the local namespace. A disconnected source or an ended runtime leaves the sample available with its status. Under autorun, a changed sample queues the cells that read it behind previously accepted runs. The composite saves its expected source host and document revision in `app_config["mori.links"]`. Edit a link marked `replaced` to confirm its new binding.
+The link publishes a sample when its source revision changes. While a source cell reruns, the link keeps the previous sample. An unbound name leaves the local namespace. A disconnected source or an ended runtime leaves the sample available with its status. Under autorun, a changed sample queues the cells that read it behind previously accepted runs. The composite saves its expected source host and a digest of the source's cells and code in `app_config["mori.links"]`. When the host starts again and finds different code at the path, the link reports `replaced`. Edit the link to confirm its new binding.
+
+### Composite and stock marimo sources
+
+A link can read another composite notebook. Composite notebooks on one host link each other without a grant, and a grant with `engine: "compose"` admits the notebooks of another composite host. `outlook.mori` in `examples/compose` links `revenue.mori` this way:
+
+```text
+%%link ./revenue.mori
+customers = customers
+margin = margin
+```
+
+Each linked name in `mori.composite` carries its `ancestry`, the source cells its sample derives from across every composite it passed through, and its `depth`, the number of links it crossed. A sample whose ancestry includes the link cell or a cell that reads it would feed the notebook its own output, so the link refuses it: the link cell fails with `link-cycle`, the link reports `cyclic` with a `message` naming the cell, and the previous sample stays. Two composites may still import independent values from each other. A sample deeper than `linkDepth`, 8 by default, is refused the same way. A composite source's value reports `outdated` freshness when a linked value it derives from is outdated in its own source, so staleness travels down a chain of composites.
+
+A stock marimo notebook has no value endpoint. A grant with `engine: "python"` and `operations: ["runtime.execute"]` lets a `python:` link sample one:
+
+```text
+%%link python:../python/queueing.py
+checkout = summary
+```
+
+The composite runs a generated export as a scratch run on the source, which the source's clients see in its runs, and reads the result from its spool, so the source must run on the same machine as the same user. It keeps the sample only when the source still holds the revision its stream showed when the scratch run started, and records the sample with that revision, its digest, and the time the scratch run started. The grant lets the composite run code inside that notebook, so give it only for notebooks you own.
 
 ## Notebook files
 

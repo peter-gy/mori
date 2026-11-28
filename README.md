@@ -46,7 +46,7 @@ To run the three-engine examples, install [uv](https://docs.astral.sh/uv/) and s
 bun apps/@mori-cli/src/main.ts demo --port 0 --print-launch-link --marimo ".cache/marimo/$(bun -p 'require("./package.json").marimo.revision')"
 ```
 
-Open **tier.mori** and run **threshold**. DuckDB supplies the threshold, Python builds the plan, and JavaScript displays its tier and discount. Run **greeting** separately to answer the Python prompt. **revenue.mori** also needs the running SQL and JavaScript source notebooks described in the [composite guide](packages/@mori-compose/README.md#linked-notebooks).
+Open **tier.mori** and run **threshold**. DuckDB supplies the threshold, Python builds the plan, and JavaScript displays its tier and discount. Run **greeting** separately to answer the Python prompt. **revenue.mori** also needs the running SQL and JavaScript source notebooks described in the [composite guide](packages/@mori-compose/README.md#linked-notebooks). After **revenue.mori** has run, **outlook.mori** links its forecast and samples the checkout queue from **queueing.py** on marimo's host.
 
 Run hosts on their own with `mori serve sql <path>`, `mori serve js <dir>`, or `mori serve compose <dir>`, and open every host on the machine, including `marimo edit` sessions, with `mori web --print-launch-link`. The [CLI README](apps/@mori-cli/README.md) lists every command.
 
