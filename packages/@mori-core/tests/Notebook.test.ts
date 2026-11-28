@@ -256,6 +256,41 @@ group("runtime lifecycle", () => {
   );
 });
 
+group("input replies", () => {
+  it.live("publishes an input answered before what its answer led to", () =>
+    Effect.gen(function* () {
+      const { host } = yield* setup({
+        cells: [cell("a", "ask name?")],
+        mock: { replyDelay: 50 },
+      });
+      const stream = yield* startReady(host);
+
+      yield* host.run({
+        key: "run",
+        notebookId: n1,
+        body: { cells: [{ id: cellId("a") }] },
+      });
+
+      const asked = yield* stream.until((entry) => describe(entry) === "input:pending");
+      const input = body<Protocol.Input>(asked.at(-1)!);
+      const answer = yield* host.reply({
+        key: "reply",
+        notebookId: n1,
+        body: { inputId: input.id, value: "Ada" },
+      });
+      const events = yield* stream.until(
+        (entry) => describe(entry) === "run:completed:succeeded",
+      );
+
+      expect(answer.status).toBe("answered");
+      expect(names(events).filter((name) => /^(input|execution):/.test(name))).toEqual([
+        "input:answered",
+        "execution:completed:succeeded",
+      ]);
+    }).pipe(Effect.scoped),
+  );
+});
+
 group("runs", () => {
   it.live(
     "publishes a run's records in order and binds variables before completing",

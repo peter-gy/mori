@@ -1064,13 +1064,27 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   // ---- background work ------------------------------------------------
 
   /**
-   * Applies every report the backend has made, in order. Runs under the lock.
+   * Whether an input's answer is on its way to the backend. The backend's reports wait
+   * in the inbox meanwhile, so the input is answered before anything the answer led to,
+   * such as its execution's completion, which would otherwise cancel it first.
+   */
+  let delivering = false;
+
+  /**
+   * Applies every report the backend has made, in order, unless an answer is being
+   * delivered. Runs under the lock.
    *
    * The applier and a command that must answer with what the backend reported both
    * take reports from the one inbox, so no report is applied twice or out of order.
    */
   const absorb = Effect.gen(function* () {
-    for (let event = inbox.shift(); event !== undefined; event = inbox.shift()) {
+    while (!delivering) {
+      const event = inbox.shift();
+
+      if (event === undefined) {
+        return;
+      }
+
       yield* observe(event);
     }
   });
@@ -1286,15 +1300,27 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       return Scope.close(preparation.scope, Exit.void);
     });
 
-  /** Publishes an input `answered`, once the backend arranged its delivery. */
+  /**
+   * Publishes an input `answered`, once the backend arranged its delivery, then applies
+   * the reports the backend made since the delivery began.
+   */
   const publishAnswer = (input: Protocol.Input, requestId: string | null) =>
     locked(
-      Effect.suspend(() =>
-        executions.input(input.id)?.status === "pending"
-          ? apply(executions.answer(input, requestId ?? ""))
-          : Effect.void,
-      ),
+      Effect.gen(function* () {
+        if (executions.input(input.id)?.status === "pending") {
+          yield* apply(executions.answer(input, requestId ?? ""));
+        }
+
+        yield* delivered;
+      }),
     );
+
+  /** Ends a delivery, applying the reports it held. Runs under the lock. */
+  const delivered = Effect.suspend(() => {
+    delivering = false;
+
+    return absorb;
+  });
 
   /**
    * Ends the run of an input whose answer never reached the backend, as the protocol
@@ -1953,9 +1979,14 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           }),
           // The backend arranges delivery first and the input is answered once it
           // has, so the reply is accepted. A delivery whose outcome is unknown is
-          // accepted too, and ends the input's run.
+          // accepted too, and ends the input's run. The backend's reports wait until
+          // the delivery ends, so `answered` comes before what the answer led to.
           (input) =>
-            engine.replyInput(input.id, value).pipe(
+            Effect.suspend(() => {
+              delivering = true;
+
+              return engine.replyInput(input.id, value);
+            }).pipe(
               Effect.matchEffect({
                 onSuccess: () => Effect.as(publishAnswer(input, requestId), null),
                 onFailure: (error) =>
@@ -1964,8 +1995,11 @@ export const make = Effect.fnUntraced(function* (options: Options) {
                         Effect.andThen(undelivered(input, error)),
                         Effect.as(null),
                       )
-                    : Effect.succeed(error),
+                    : Effect.as(locked(delivered), error),
               }),
+              Effect.ensuring(
+                Effect.suspend(() => (delivering ? locked(delivered) : Effect.void)),
+              ),
             ),
         ),
       ).pipe(

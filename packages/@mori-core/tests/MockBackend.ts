@@ -23,6 +23,8 @@ export interface Options {
   readonly stopDelay?: number;
   /** Report `Exited` instead of `Running` when a runtime starts. */
   readonly failStart?: string;
+  /** How long a reply takes to return once it delivered the answer, in milliseconds. */
+  readonly replyDelay?: number;
   /** How long analysis takes, in milliseconds. */
   readonly analysisDelay?: number;
   /** Leave scratch execution out, as an engine without it would. */
@@ -364,7 +366,7 @@ export function make(options: Options = {}) {
             if (reply) {
               Deferred.doneUnsafe(reply, Exit.succeed(value));
             }
-          }),
+          }).pipe(Effect.andThen(Effect.sleep(options.replyDelay ?? 0))),
         forget: (runId) => Effect.sync(() => calls.push(`forget ${runId}`)),
         analyze: (document: Document.State) =>
           Effect.gen(function* () {

@@ -337,6 +337,7 @@ live("a composite notebook with a Python engine", () => {
       expect((await notebook.finish(run)).state).toMatchObject({
         outcome: { kind: "succeeded" },
       });
+      expect(stream.state.inputs.get(asked.id)?.status).toBe("answered");
       await until(() => latest(stream.state, "greeting").outcome !== undefined, 30_000);
       expect(
         latest(stream.state, "greeting").variables.map((item) => item.preview),
