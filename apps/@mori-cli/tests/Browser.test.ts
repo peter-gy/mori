@@ -392,3 +392,39 @@ it("downloads the full UTF-8 text behind a bounded preview after reload", async 
     await page.close();
   }
 }, 120_000);
+
+it("proxies Vite's API to the gateway named by the development environment", async () => {
+  const origin = new URL(open).origin;
+  const dev = NodeChild.spawn(
+    NodePath.join(root, "node_modules/.bin/vp"),
+    ["dev", "--host", "127.0.0.1", "--port", "0", "--strictPort"],
+    {
+      cwd: NodePath.join(root, "apps/@mori-web"),
+      env: { ...process.env, MORI_GATEWAY_URL: origin, NO_COLOR: "1" },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  const exited = new Promise<void>((resolve) => {
+    dev.once("close", () => resolve());
+  });
+  let output = "";
+  const read = (chunk: Buffer) => {
+    output += chunk.toString();
+  };
+  dev.stdout.on("data", read);
+  dev.stderr.on("data", read);
+
+  try {
+    const listening = /Local:\s+(http:\/\/127\.0\.0\.1:\d+)/;
+    await expect.poll(() => output, { timeout: 10_000 }).toMatch(listening);
+    expect(output).toContain(`mori dev proxies /api to ${origin}`);
+    const address = listening.exec(output)?.[1];
+    const response = await fetch(`${address}/api/hosts`);
+
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ code: "session-required" });
+  } finally {
+    dev.kill("SIGTERM");
+    await exited;
+  }
+}, 30_000);

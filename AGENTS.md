@@ -13,15 +13,17 @@ installs workspace dependencies.
 
 ## Local marimo checkout
 
-To build the vendored packages from a local checkout:
+Run setup with `MARIMO_CHECKOUT` to build the vendored packages from a local checkout.
 
 ```sh
 MARIMO_CHECKOUT=../marimo bun setup
 ```
 
-Rerun setup when switching sources. The override does not change the GitHub pin.
-Update the pin with the checkout's `git rev-parse HEAD` when mori adopts a newer
-protocol. Configure the source in [marimo.ts](scripts/marimo.ts).
+Setup installs the upstream workspace dependencies it needs and regenerates the host
+protocol and client build outputs in that checkout. Use a dedicated checkout for
+parallel builds. Setup warns if its revision differs from the GitHub pin in
+[package.json](package.json). Update the pin with the checkout's `git rev-parse HEAD`
+when mori adopts a newer protocol. Configure the source in [marimo.ts](scripts/marimo.ts).
 
 ## Host protocol
 

@@ -55,6 +55,11 @@ if (!Marimo.local) {
   }
 }
 const revision = git("rev-parse", "HEAD");
+if (Marimo.local && revision !== Marimo.revision) {
+  process.stderr.write(
+    `MARIMO_CHECKOUT uses ${revision}. The workspace pins ${Marimo.revision}.\n`,
+  );
+}
 process.stdout.write(
   `Preparing marimo from ${Marimo.local ? Marimo.checkout : `${Marimo.repository}@${revision}`}\n`,
 );

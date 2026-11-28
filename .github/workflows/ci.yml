@@ -48,7 +48,8 @@ jobs:
         if: steps.marimo.outputs.cache-hit != 'true'
         run: bun setup --checks
 
-      - name: Install dependencies
+      - name: Install dependencies from cached vendor packages
+        if: steps.marimo.outputs.cache-hit == 'true'
         run: bun install --frozen-lockfile
 
       - name: Check
@@ -91,7 +92,8 @@ jobs:
         if: steps.marimo.outputs.cache-hit != 'true'
         run: bun setup --checks
 
-      - name: Install dependencies
+      - name: Install dependencies from cached vendor packages
+        if: steps.marimo.outputs.cache-hit == 'true'
         run: bun install --frozen-lockfile
 
       - name: Install Chromium for browser tests

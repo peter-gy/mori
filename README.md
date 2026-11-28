@@ -9,10 +9,10 @@ mori builds custom hosts and custom clients on the marimo [host protocol](https:
 ```sh
 bun setup
 bun run --cwd apps/@mori-web build
-MARIMO_CHECKOUT=~/src/marimo bun apps/@mori-cli/src/main.ts demo
+bun apps/@mori-cli/src/main.ts demo --port 0 --print-launch-link
 ```
 
-`mori demo` writes example databases and notebooks to `./mori-examples`, serves a SQL host, a JavaScript host, a composite host, and marimo's own Python host, and prints a launch link for the web app. Open a notebook, then press **+** on the parameter the workspace suggests: its dependents turn outdated in every pane, run, and settle. Switch a pane's view, or switch the host from the header and keep the same panes. In the composite host's `tier.mori`, a JavaScript cell reads a threshold that DuckDB holds, and editing the threshold outdates the JavaScript result until the threshold runs again. Without `MARIMO_CHECKOUT` the demo serves the SQL, JavaScript, and composite hosts.
+`mori demo` writes example databases and notebooks to `./mori-examples`, serves SQL, JavaScript, and composite hosts, and prints a launch link for the web app. Open a notebook, then press **+** on the parameter the workspace suggests: its dependents turn outdated in every pane, run, and settle. Switch a pane's view, or switch the host from the header and keep the same panes. In the composite host's `tier.mori`, a JavaScript cell reads a threshold that DuckDB holds, and editing the threshold outdates the JavaScript result until the threshold runs again. Set `MARIMO_CHECKOUT` to add marimo's Python host.
 
 ## Workspaces
 
@@ -32,21 +32,21 @@ MARIMO_CHECKOUT=~/src/marimo bun apps/@mori-cli/src/main.ts demo
 
 ## Getting started
 
-Requires Bun and Git, and [uv](https://docs.astral.sh/uv/) for marimo's Python host.
+Use [Bun](https://bun.sh/) to run the workspace and Git to fetch the marimo source. The SQLite worker requires [Node.js 24.16 or later on the 24.x line, or Node.js 26 or newer](https://nodejs.org/download/release/v24.16.0/docs/api/sqlite.html#databaseserializedbname) on `PATH`. Install [uv](https://docs.astral.sh/uv/), the Python package manager, to include marimo's Python host.
 
 ```sh
 bun setup
 ```
 
-Setup fetches the marimo revision in the `marimo` field of [package.json](package.json), builds marimo's host protocol and client packages with marimo's pinned pnpm, and vendors them into [vendor](vendor/). Point it at a local marimo checkout to work offline. The same checkout runs the demo's Python host:
+Setup fetches the marimo revision in the `marimo` field of [package.json](package.json), builds marimo's host protocol and client packages with marimo's pinned pnpm, and vendors them into [vendor](vendor/). Set `MARIMO_CHECKOUT` to build from an existing marimo checkout. Setup runs pnpm there and refreshes its built packages. Use a dedicated checkout for parallel work. Offline setup requires cached downloads for the pinned pnpm release and both workspaces' dependencies. The demo also reads `MARIMO_CHECKOUT` to start the Python host.
 
 ```sh
 MARIMO_CHECKOUT=~/src/marimo bun setup
 bun run --cwd apps/@mori-web build
-MARIMO_CHECKOUT=~/src/marimo bun apps/@mori-cli/src/main.ts demo
+MARIMO_CHECKOUT=~/src/marimo bun apps/@mori-cli/src/main.ts demo --port 0 --print-launch-link
 ```
 
-Run hosts on their own with `mori serve sql <path>`, `mori serve js <dir>`, or `mori serve compose <dir>`, and open every host on the machine, including `marimo edit` sessions, with `mori web`. The [CLI README](apps/@mori-cli/README.md) lists every command.
+Run hosts on their own with `mori serve sql <path>`, `mori serve js <dir>`, or `mori serve compose <dir>`, and open every host on the machine, including `marimo edit` sessions, with `mori web --print-launch-link`. The [CLI README](apps/@mori-cli/README.md) lists every command.
 
 ## Add a host or a view
 
