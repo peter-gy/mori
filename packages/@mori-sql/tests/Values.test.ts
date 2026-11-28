@@ -20,9 +20,13 @@ it.each(["duckdb", "sqlite"] as const)(
       if (!rows || !price) {
         throw new Error("Missing SQL bindings");
       }
-      expect(
-        await (await read(host.url, "local-sql", host.handle.id, price)).json(),
-      ).toBe(42);
+      const scalar = await read(host.url, "local-sql", host.handle.id, price);
+      expect(scalar.headers.get("mori-capture")).toBe("sample");
+      expect(scalar.headers.get("mori-captured-at")).toMatch(/^\d{4}-.*Z$/);
+      expect(scalar.headers.get("mori-digest")).toBe(
+        "73475cb40a568e8da8a045ced110137e159f890ac4da883b6b17dc651b3a8049",
+      );
+      expect(await scalar.json()).toBe(42);
       const arrow = await table(
         await read(host.url, "local-sql", host.handle.id, rows),
       );

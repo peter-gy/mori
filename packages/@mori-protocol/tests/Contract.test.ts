@@ -21,6 +21,34 @@ describe("mori's host contract", () => {
     expect(Object.keys(operation?.responses["200"].content ?? {})).toEqual(
       expect.arrayContaining(Object.values(mediaTypes)),
     );
+    const success = operation?.responses["200"];
+    expect(success?.content?.[mediaTypes.arrow]?.schema).toMatchObject({
+      format: "binary",
+    });
+    expect(success?.content?.[mediaTypes.json]?.schema).toEqual({
+      $ref: "#/components/schemas/MoriJsonValue",
+    });
+    expect(document.components.schemas.MoriJsonValue).toMatchObject({
+      anyOf: expect.arrayContaining([
+        { type: "null" },
+        { type: "boolean" },
+        { type: "number" },
+        { type: "string" },
+        expect.objectContaining({ type: "array" }),
+        expect.objectContaining({ type: "object" }),
+      ]),
+    });
+    expect(success?.headers).toMatchObject({
+      "mori-capture": { required: true, schema: { enum: ["sample", "snapshot"] } },
+      "mori-digest": {
+        required: true,
+        schema: {
+          description: "SHA-256 of the response bytes in lowercase hexadecimal.",
+        },
+      },
+      "mori-captured-at": { required: true, schema: { format: "date-time" } },
+    });
+    expect(operation?.description).toContain("nonnegative integer update");
     expect(operation?.responses).toHaveProperty("412");
   });
 });
