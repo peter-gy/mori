@@ -11,11 +11,7 @@ import { TrackNear } from "../src/components/Approach.ts";
 import { RenderFrame } from "../src/components/Media.ts";
 import { failure, notice } from "../src/components/Notice.ts";
 import { Reveal } from "../src/components/Reveal.ts";
-import {
-  NotebookView,
-  NotebookViewMessage,
-  WaitBeforeRun,
-} from "../src/views/notebook/NotebookView.ts";
+import { NotebookView } from "../src/views/notebook/NotebookView.ts";
 import { LineageView } from "../src/views/lineage/LineageView.ts";
 import { forecast, tier } from "./notebooks.ts";
 
@@ -229,51 +225,41 @@ describe("NotebookView", () => {
       }),
   );
 
-  it.effect(
-    "nudges a parameter once, pauses while its dependents show outdated, then runs it",
-    () =>
-      Effect.gen(function* () {
-        const s = yield* HtmlScene.make(NotebookView, props);
-        const increase = HtmlLocator.role("button", { name: "Increase growth" });
+  it.effect("runs the accepted parameter revision as soon as its edit succeeds", () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(NotebookView, props);
+      const increase = HtmlLocator.role("button", { name: "Increase growth" });
 
-        s.loaded("notebook", forecast(["current", "current", "current"]))
-          .click(increase)
-          .expectExact(Notebook.Edit)
-          .expect(increase)
-          .toBeDisabled();
-        assert.deepStrictEqual(s.pending[0]?.command.args, {
-          target,
-          changes: [
-            {
-              kind: "replace_cell",
-              base_etag: "etag-growth = 0.08",
-              cell: {
-                id: "growth",
-                code: "growth = 0.088",
-                name: "_",
-                config: settings,
-              },
+      s.loaded("notebook", forecast(["current", "current", "current"]))
+        .click(increase)
+        .expectExact(Notebook.Edit)
+        .expect(increase)
+        .toBeDisabled();
+      assert.deepStrictEqual(s.pending[0]?.command.args, {
+        target,
+        changes: [
+          {
+            kind: "replace_cell",
+            base_etag: "etag-growth = 0.08",
+            cell: {
+              id: "growth",
+              code: "growth = 0.088",
+              name: "_",
+              config: settings,
             },
-          ],
-        });
+          },
+        ],
+      });
 
-        s.resolve(Notebook.Edit, accepted("etag-2"))
-          .expectExact(WaitBeforeRun, Notebook.Save)
-          .resolve(Notebook.Save, "doc-2")
-          .resolve(
-            WaitBeforeRun,
-            NotebookViewMessage.CompletedWaitBeforeRun({
-              cell: "growth",
-              etag: "etag-2",
-            }),
-          )
-          .expectExact(Notebook.Run);
-        assert.deepStrictEqual(s.pending[0]?.command.args, {
-          target,
-          cells: [{ id: "growth", etag: "etag-2" }],
-        });
-        s.resolve(Notebook.Run, "r2");
-      }),
+      s.resolve(Notebook.Edit, accepted("etag-2"))
+        .expectExact(Notebook.Run, Notebook.Save)
+        .resolve(Notebook.Save, "doc-2");
+      assert.deepStrictEqual(s.pending[0]?.command.args, {
+        target,
+        cells: [{ id: "growth", etag: "etag-2" }],
+      });
+      s.resolve(Notebook.Run, "r2");
+    }),
   );
 
   it.effect("runs a cell it has no draft for as it was read", () =>

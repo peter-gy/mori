@@ -18,8 +18,7 @@
  * and saves exactly that document on hosts that offer `notebook.save`. The draft
  * stays on screen until the stream reports a newer etag, so a run never flickers back
  * to old code, and a second press while the edit is in flight does nothing. Parameter
- * cells, which only bind numeric literals, get nudge controls that edit the literal,
- * pause, and run it.
+ * cells have controls that edit a numeric literal and run the accepted revision.
  *
  * A cell waiting at Python's `input()` shows its prompt where the console reached it,
  * with a field to answer when the notebook permits `input.reply`.
@@ -50,7 +49,7 @@ import * as Composite from "@mori/view/Composite";
 import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
 import * as View from "@mori/view/View";
-import { Effect, Schema } from "effect";
+import { Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import {
   AfterglowFields,
@@ -86,7 +85,7 @@ type Draft = typeof Draft.Type;
 /** Drafts by cell id. A `Map`, so an id such as `constructor` is just a key. */
 type Drafts = ReadonlyMap<string, Draft>;
 
-export const NotebookViewMessage = UiSchema.TaggedEnum({
+const NotebookViewMessage = UiSchema.TaggedEnum({
   ClickedCell: { cell: Schema.String },
   SelectedProducer: { cell: Schema.String },
   UpdatedDraft: { cell: Schema.String, code: Schema.String },
@@ -104,10 +103,8 @@ export const NotebookViewMessage = UiSchema.TaggedEnum({
     direction: Schema.Literals([1, -1]),
   },
   SucceededEdit: { cell: Schema.String, accepted: Notebook.Accepted },
-  SucceededEditNudge: { cell: Schema.String, accepted: Notebook.Accepted },
   SucceededDelete: { accepted: Notebook.Accepted },
   SucceededCreate: { cell: Schema.String, accepted: Notebook.Accepted },
-  CompletedWaitBeforeRun: { cell: Schema.String, etag: Schema.String },
   ChangedNotebook,
   SucceededRun: { run: Schema.String },
   SucceededSave: { etag: Schema.String },
@@ -148,20 +145,6 @@ const NotebookViewDef = Html.component({
     },
   },
 });
-
-/**
- * Waits a moment between a nudge's edit and its run, so the dependents' outdated
- * state shows before the run replaces it.
- */
-export const WaitBeforeRun = Command.make(
-  "WaitBeforeRun",
-  { args: { cell: Schema.String, etag: Schema.String } },
-  ({ cell, etag }) =>
-    Effect.as(
-      Effect.sleep("650 millis"),
-      NotebookViewMessage.CompletedWaitBeforeRun({ cell, etag }),
-    ),
-);
 
 const snapshotOf = (
   result: AsyncResult.AsyncResult<Snapshot.Snapshot, Notebook.Disconnected>,
@@ -383,7 +366,7 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
         Notebook.Edit.make({ target, changes: [Notebook.replace(found, code)] }).pipe(
           Command.match({
             onSuccess: (accepted) =>
-              NotebookViewMessage.SucceededEditNudge({ cell, accepted }),
+              NotebookViewMessage.SucceededEdit({ cell, accepted }),
             onFailure: (error) => NotebookViewMessage.FailedEditNudge({ cell, error }),
           }),
         ),
@@ -410,32 +393,6 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
         ? step.run(...saving(accepted))
         : step.run(runCell(cell, etag), ...saving(accepted));
     },
-    SucceededEditNudge: ({ cell, accepted }) => {
-      const etag = Notebook.acceptedEtag(accepted, cell);
-      const step = $.evolve({
-        drafts: (drafts) => {
-          const draft = drafts.get(cell);
-
-          return draft === undefined || etag === undefined
-            ? withoutDraft(drafts, cell)
-            : withDraft(drafts, cell, { ...draft, accepted: etag });
-        },
-      });
-
-      return etag === undefined
-        ? step.run(...saving(accepted))
-        : step.run(WaitBeforeRun.make({ cell, etag }), ...saving(accepted));
-    },
-    CompletedWaitBeforeRun: ({ cell, etag }) =>
-      $.evolve({
-        drafts: (drafts) => {
-          const draft = drafts.get(cell);
-
-          return draft === undefined
-            ? drafts
-            : withDraft(drafts, cell, { ...draft, sending: false });
-        },
-      }).run(runCell(cell, etag)),
     SucceededDelete: ({ accepted }) => $.run(...saving(accepted)),
     SucceededCreate: ({ cell, accepted }) =>
       $.emit(View.Events.Selected({ cell })).run(...saving(accepted)),

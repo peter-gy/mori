@@ -50,7 +50,7 @@ const views = [notebook, graph, flow, lineage, runs, variables, freshness] as co
 const Web = App.make<View.Requirements<(typeof views)[number]>>(views);
 ```
 
-Engines run cells in milliseconds, so a nudge waits 650 milliseconds between its edit and its run to let the outdated state show. The Notebook, Graph, and Flow views mark a cell with a short seafoam glow when it gets a new result, staggered by dependency layer. The Variables view flashes a row whose revision changed. The Runs view draws each run's executions as a timeline, and the Freshness view groups stale cells by reason as their state changes.
+Each parameter button submits a run with the cell revision the host accepted. The Notebook, Graph, and Flow views mark a cell with a short seafoam glow when it gets a new result, staggered by dependency layer. The Variables view flashes a row whose revision changed. The Runs view draws each run's executions as a timeline, and the Freshness view groups stale cells by reason as their state changes.
 
 A cell whose first line names its engine, as the cells of a composite notebook do with `%%sql` and `%%js`, shows that engine's logo beside its name in the Notebook view, and its parameter nudges edit the literal below the marker.
 

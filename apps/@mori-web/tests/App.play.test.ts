@@ -9,7 +9,6 @@ import type * as Snapshot from "@mori/view/Snapshot";
 import type * as View from "@mori/view/View";
 import { assert, it } from "@effect/vitest";
 import { Effect, Layer, Stream } from "effect";
-import { TestClock } from "effect/testing";
 import * as App from "../src/App.ts";
 import { AppRoute } from "../src/routes.ts";
 import { flow, freshness, graph, lineage, runs } from "../src/views/registry.ts";
@@ -245,7 +244,7 @@ it.layer(composite.layer, { buildPerTest: true })("Composite workspace", (it) =>
 const nudged = host("/h/py/n/n1?panes=graph,flow");
 
 it.layer(nudged.layer, { buildPerTest: true })("App nudges", (it) => {
-  it.effect("a parameter from the hint, then runs it after a pause", () =>
+  it.effect("runs the accepted parameter revision from the hint", () =>
     Effect.gen(function* () {
       const play = yield* HtmlPlay.make(Web, props);
 
@@ -253,15 +252,8 @@ it.layer(nudged.layer, { buildPerTest: true })("App nudges", (it) => {
       yield* play
         .expect(HtmlLocator.role("button", { name: "Increase growth" }))
         .toBeDisabled();
-      assert.deepStrictEqual(nudged.sent, ["edit growth = 0.088", "save doc-2"]);
-
-      yield* TestClock.adjust("650 millis");
-      yield* play.expect(region("Graph view")).toExist();
-      assert.deepStrictEqual(nudged.sent, [
-        "edit growth = 0.088",
-        "save doc-2",
-        "run growth@etag-2",
-      ]);
+      assert.equal(nudged.sent[0], "edit growth = 0.088");
+      assert.sameMembers(nudged.sent.slice(1), ["run growth@etag-2", "save doc-2"]);
     }),
   );
 });

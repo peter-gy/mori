@@ -30,7 +30,7 @@ import * as Host from "@mori/view/Host";
 import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
 import type * as View from "@mori/view/View";
-import { Effect, Schema } from "effect";
+import { Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { failure, notice } from "../../../components/Notice.ts";
 import * as Pane from "../../../components/Pane.ts";
@@ -87,7 +87,6 @@ const WorkspacePageMessage = UiSchema.TaggedEnum({
   ClickedDismissHint: {},
   ClickedSave: {},
   SucceededEditNudge: { cell: Schema.String, accepted: Notebook.Accepted },
-  CompletedWaitBeforeRun: { cell: Schema.String, etag: Schema.String },
   SucceededRun: { run: Schema.String },
   SucceededSave: { etag: Schema.String },
   SucceededControl: { action: Schema.String },
@@ -106,20 +105,6 @@ const Nudge = Schema.Struct({
   /** Set once its run is sent. */
   sent: Schema.Boolean,
 });
-
-/**
- * Waits a moment between a nudge's edit and its run, so the dependents' outdated
- * state shows before the run replaces it, even on an engine that runs in milliseconds.
- */
-const WaitBeforeRun = Command.make(
-  "WaitBeforeRun",
-  { args: { cell: Schema.String, etag: Schema.String } },
-  ({ cell, etag }) =>
-    Effect.as(
-      Effect.sleep("650 millis"),
-      WorkspacePageMessage.CompletedWaitBeforeRun({ cell, etag }),
-    ),
-);
 
 const snapshotOf = (
   result: AsyncResult.AsyncResult<Snapshot.Snapshot, Notebook.Disconnected>,
@@ -778,12 +763,11 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
           ? [save($.props.route, accepted.document)]
           : [];
 
-        return etag === undefined
-          ? $.evolve({ nudge: null }).run(...saving)
-          : $.run(WaitBeforeRun.make({ cell, etag }), ...saving);
-      },
-      CompletedWaitBeforeRun: ($, { cell, etag }) =>
-        $.evolve({
+        if (etag === undefined) {
+          return $.evolve({ nudge: null }).run(...saving);
+        }
+
+        return $.evolve({
           nudge: (nudge) => (nudge === null ? null : { ...nudge, sent: true }),
         }).run(
           Notebook.Run.make({
@@ -795,7 +779,9 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
               onFailure: failed,
             }),
           ),
-        ),
+          ...saving,
+        );
+      },
       SucceededRun: ($) => $.model,
       SucceededSave: ($) => $.model,
       SucceededControl: ($) => $.model,
