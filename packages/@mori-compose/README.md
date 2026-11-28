@@ -15,6 +15,8 @@ const app = Http.toWebHandler(
 
 Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes. `writeExamples` creates the directory when it is missing and writes `tier.mori`, where a JavaScript cell reads a threshold that a DuckDB cell holds.
 
+Serve roots whose parent directories and contents you and trusted local processes control.
+
 ## Cells and engines
 
 Each cell names its engine on its first line, and the rest of the cell is that engine's own code:

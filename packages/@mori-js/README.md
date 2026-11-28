@@ -10,7 +10,7 @@ await writeExamples("notebooks");
 const app = Http.toWebHandler(JsHost.layer({ root: "notebooks" }), { token: "secret" });
 ```
 
-Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes. The catalog has one project for the root, with a notebook for each file the host finds there. `writeExamples` writes `pricing.js`, `epidemic.js`, and `pipeline.js`, which forecast subscription revenue, simulate an outbreak, and clean and aggregate an order dataset.
+Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes. The catalog has one project for the root, with a notebook for each file the host finds there. `writeExamples` creates the directory if needed and writes `pricing.js`, `epidemic.js`, and `pipeline.js`, which forecast subscription revenue, simulate an outbreak, and clean and aggregate an order dataset.
 
 ## Notebook files
 
@@ -32,7 +32,7 @@ chart.line(
 
 The host lists every file under the root whose first line is a cell or app marker, whatever its extension, and skips hidden and `node_modules` directories. A cell's id is its name, so reopening an unchanged file gives the same ids. `notebook.create` writes a new file at the requested path and refuses one that exists. Renaming a notebook changes its name, and moving it renames the file without replacing another. Saving writes the document back in the same form, so a file the host wrote reads back to the same cells. A code line that looks like a marker, such as one inside a template literal, is saved with a backslash before its `@` and reads back without it, and a notebook without cells is saved as its `// @app` line. When the file changed or was deleted since the host read or wrote it, a save asks the client to reload it or overwrite it. The `Format` module reads and writes these files on its own.
 
-The host changes notebook files one request at a time. Each save, move, and delete resolves the file's path again, refuses a path whose directory now leads outside the root, and refuses to write or move through a symbolic link.
+Serve roots whose parent directories and contents you and trusted local processes control. The host changes notebook files one request at a time. Each save, move, and delete resolves the file's path again, refuses a path whose directory now leads outside the root, and refuses to write or move through a symbolic link.
 
 ## Cells and the graph
 

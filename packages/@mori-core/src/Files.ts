@@ -1,12 +1,13 @@
 /**
  * The file operations of a host's store, kept inside its project root.
  *
- * Every operation resolves its path when it runs, so a directory that was replaced by a
- * link to somewhere else since the store listed it is refused. Files are opened without
- * following a symbolic link, and an opened file must still be the one its path names
- * inside the root before the store reads or writes it through the handle. A file
- * another program replaced as it opened, as an editor's atomic save does, is opened
- * again.
+ * Each operation resolves and checks the path inside the project root. Reads and
+ * writes through a handle verify that it still names the regular file opened with
+ * symlink following disabled. The open retries when an editor replaces the file.
+ *
+ * Serve roots that you and trusted local processes control. Path checks and filesystem
+ * mutations are separate operations, so write access to parent directories grants
+ * control over name resolution while an operation runs.
  *
  * A store records the {@link Identity} of each file it creates, reads, or replaces,
  * from the handle it used, in its {@link Ledger}, so a later deletion acts only on that
@@ -134,13 +135,14 @@ async function openVerified(root: string, path: string, flags: number) {
  * The text of the notebook file at `path` and its identity, read through one handle,
  * or null when it is gone.
  *
- * With `accept`, it also answers null, reading no further, when the file's first 64
- * bytes as text fail `accept`, so a scan can pass over files of another kind.
+ * With `accept`, it also answers null, reading no further, when the first `headBytes` bytes
+ * (64 by default) as text fail `accept`, so a scan can pass over files of another kind.
  */
 export async function read(
   root: string,
   path: string,
   accept?: (head: string) => boolean,
+  headBytes = 64,
 ): Promise<{ readonly text: string; readonly file: Identity } | null> {
   const handle = await openVerified(root, path, O_RDONLY).catch(absent);
 
@@ -150,7 +152,7 @@ export async function read(
 
   try {
     if (accept !== undefined) {
-      const head = Buffer.alloc(64);
+      const head = Buffer.alloc(headBytes);
       const { bytesRead } = await handle.read(head, 0, head.length, 0);
 
       if (!accept(head.subarray(0, bytesRead).toString("utf8"))) {
@@ -242,6 +244,29 @@ export async function replace(
   text: string,
 ): Promise<Identity> {
   return replaceAt(await target(root, path), text);
+}
+
+/** Saves against the store's last observed text, returning a conflict or the accepted revision. */
+export async function save(
+  root: string,
+  path: string,
+  text: string,
+  expected: string | undefined,
+  decision: string | undefined,
+) {
+  const onDisk = await read(root, path);
+
+  if (expected !== undefined && (onDisk?.text ?? null) !== expected) {
+    if (decision === "reload" && onDisk !== null) {
+      return { kind: "reloaded", ...onDisk } as const;
+    }
+
+    if (decision !== "overwrite") {
+      return { kind: "conflict", gone: onDisk === null } as const;
+    }
+  }
+
+  return { kind: "saved", file: await replace(root, path, text), text } as const;
 }
 
 /**

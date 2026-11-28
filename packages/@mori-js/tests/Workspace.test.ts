@@ -2,10 +2,33 @@ import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
 import { Effect, Schema, Stream } from "effect";
 import * as Protocol from "@mori/core/Protocol";
-import { Format, JsHost } from "../src/index.ts";
+import { Format, JsHost, writeExamples } from "../src/index.ts";
 import { attach, data, notebookFile, open } from "./host.ts";
+
+const disk = vi.hoisted(() => ({ skippedDirectoryUnreadable: false }));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeFs>();
+
+  return {
+    ...actual,
+    readdir: (...args: Parameters<typeof actual.readdir>) => {
+      const [path, options] = args;
+
+      if (
+        disk.skippedDirectoryUnreadable &&
+        (options?.recursive === true || /(?:node_modules|\.cache)$/.test(String(path)))
+      ) {
+        return Promise.reject(new Error("No access to ignored directories"));
+      }
+
+      return actual.readdir(...args);
+    },
+  };
+});
 
 const byText = (a: string, b: string) => a.localeCompare(b);
 
@@ -373,5 +396,51 @@ it("keeps a notebook at its path when a move cannot remove the old name", async 
   } finally {
     await NodeFs.chmod(locked, 0o755);
     await s.close();
+  }
+});
+
+it("writes examples into a new directory and preserves existing notebooks", async () => {
+  const root = await NodeFs.mkdtemp(
+    NodePath.join(NodeOs.tmpdir(), "mori-js-examples-"),
+  );
+  const notebooks = NodePath.join(root, "notebooks");
+
+  try {
+    const files = await writeExamples(notebooks);
+    expect(files.map((path) => NodePath.basename(path)).toSorted()).toEqual([
+      "epidemic.js",
+      "pipeline.js",
+      "pricing.js",
+    ]);
+    const pricing = NodePath.join(notebooks, "pricing.js");
+    await NodeFs.writeFile(pricing, "user edits");
+    await expect(writeExamples(notebooks)).rejects.toMatchObject({ code: "EEXIST" });
+    expect(await NodeFs.readFile(pricing, "utf8")).toBe("user edits");
+  } finally {
+    await NodeFs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it("indexes visible notebooks when a skipped directory cannot be read", async () => {
+  const root = await NodeFs.mkdtemp(
+    NodePath.join(NodeOs.tmpdir(), "mori-js-discovery-"),
+  );
+  const code = notebookFile({ a: "const a = 1;" });
+  disk.skippedDirectoryUnreadable = true;
+
+  try {
+    for (const directory of ["nested", "node_modules", ".cache"]) {
+      await NodeFs.mkdir(NodePath.join(root, directory));
+      await NodeFs.writeFile(NodePath.join(root, directory, "model"), code);
+    }
+    await NodeFs.writeFile(NodePath.join(root, "not-a-notebook.js"), "const b = 2;");
+    await NodeFs.symlink(NodePath.join("nested", "model"), NodePath.join(root, "link"));
+
+    expect(await reopen(root)).toEqual({
+      [NodePath.join("nested", "model")]: ["const a = 1;"],
+    });
+  } finally {
+    disk.skippedDirectoryUnreadable = false;
+    await NodeFs.rm(root, { recursive: true, force: true });
   }
 });

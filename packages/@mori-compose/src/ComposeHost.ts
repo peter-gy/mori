@@ -297,37 +297,29 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           cells: [...document.cells.values()].map(Document.cellInput),
           appConfig: document.appConfig,
         });
-        const onDisk = yield* Effect.tryPromise({
-          try: () => Files.read(root, path),
+        const result = yield* Effect.tryPromise({
+          try: () => Files.save(root, path, text, known.get(path), decisions["file"]),
           catch: backendError,
         });
-        const baseline = known.get(path);
 
-        if (baseline !== undefined && (onDisk?.text ?? null) !== baseline) {
-          if (decisions["file"] === "reload" && onDisk !== null) {
-            const contents = yield* Effect.try({
-              try: () => Format.decode(onDisk.text),
-              catch: backendError,
-            });
-
-            known.set(path, onDisk.text);
-            ledger.refresh(path, onDisk.file);
-
-            return { cells: contents.cells, appConfig: contents.appConfig };
-          }
-
-          if (decisions["file"] !== "overwrite") {
-            return yield* changed(path, onDisk === null);
-          }
+        if (result.kind === "conflict") {
+          return yield* changed(path, result.gone);
         }
 
-        const file = yield* Effect.tryPromise({
-          try: () => Files.replace(root, path, text),
-          catch: backendError,
-        });
+        if (result.kind === "reloaded") {
+          const contents = yield* Effect.try({
+            try: () => Format.decode(result.text),
+            catch: backendError,
+          });
 
-        ledger.refresh(path, file);
-        known.set(path, text);
+          known.set(path, result.text);
+          ledger.refresh(path, result.file);
+
+          return { cells: contents.cells, appConfig: contents.appConfig };
+        }
+
+        ledger.refresh(path, result.file);
+        known.set(path, result.text);
       }).pipe(changes.withPermits(1));
 
   const backend: Backend.Make = (ctx) =>

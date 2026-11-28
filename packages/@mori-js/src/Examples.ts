@@ -327,11 +327,12 @@ const examples = {
 };
 
 /**
- * Writes the example notebooks into `directory` and returns their paths.
+ * Writes the example notebooks into `directory`, creating it if needed, and returns their paths.
  *
  * Fails without writing over a file that already exists.
  */
 export async function writeExamples(directory: string): Promise<ReadonlyArray<string>> {
+  await NodeFs.mkdir(directory, { recursive: true });
   const written: Array<string> = [];
 
   for (const [file, cells] of Object.entries(examples)) {

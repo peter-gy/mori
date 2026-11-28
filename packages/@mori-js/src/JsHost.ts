@@ -92,43 +92,40 @@ const changed = (path: string, gone: boolean) =>
     ],
   });
 
-/** Whether a file starts like a notebook: with a cell or app marker on its first line. */
-async function isNotebook(path: string) {
-  const file = await NodeFs.open(path, "r");
+/** Whether the first line starts a JavaScript notebook. */
+function isNotebook(head: string) {
+  const first = head.split(/\r?\n/, 1)[0] ?? "";
 
-  try {
-    const head = Buffer.alloc(512);
-    const { bytesRead } = await file.read(head, 0, head.length, 0);
-    const first = head.subarray(0, bytesRead).toString("utf8").split(/\r?\n/)[0] ?? "";
-
-    return Format.isMarker(first) || first.startsWith("// @app ");
-  } finally {
-    await file.close();
-  }
+  return Format.isMarker(first) || first.startsWith("// @app ");
 }
 
-/** Every file under `root` that starts like a notebook, skipping hidden and `node_modules` directories. */
-async function discover(root: string): Promise<Array<string>> {
-  const found: Array<string> = [];
-  const entries = await NodeFs.readdir(root, { withFileTypes: true, recursive: true });
+/** Visible files under the project root, in path order. */
+async function discover(root: string) {
+  const files: Array<string> = [];
 
-  for (const entry of entries) {
-    const path = NodePath.join(entry.parentPath, entry.name);
-    const parts = NodePath.relative(root, path).split(NodePath.sep);
+  const visit = async (directory: string) => {
+    const entries = await NodeFs.readdir(NodePath.join(root, directory), {
+      withFileTypes: true,
+    });
 
-    if (
-      !entry.isFile() ||
-      parts.some((part) => part.startsWith(".") || part === "node_modules")
-    ) {
-      continue;
+    for (const entry of entries) {
+      if (entry.name.startsWith(".") || entry.name === "node_modules") {
+        continue;
+      }
+
+      const path = NodePath.join(directory, entry.name);
+
+      if (entry.isDirectory()) {
+        await visit(path);
+      } else if (entry.isFile()) {
+        files.push(path);
+      }
     }
+  };
 
-    if (await isNotebook(path)) {
-      found.push(path);
-    }
-  }
+  await visit("");
 
-  return found.sort((a, b) => a.localeCompare(b));
+  return files.sort((a, b) => a.localeCompare(b));
 }
 
 /** Builds a host whose project serves the notebooks under `options.root`. */
@@ -165,37 +162,29 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           cells: [...document.cells.values()].map(Document.cellInput),
           appConfig: document.appConfig,
         });
-        const onDisk = yield* Effect.tryPromise({
-          try: () => Files.read(root, path),
+        const result = yield* Effect.tryPromise({
+          try: () => Files.save(root, path, text, known.get(path), decisions["file"]),
           catch: backendError,
         });
-        const baseline = known.get(path);
 
-        if (baseline !== undefined && (onDisk?.text ?? null) !== baseline) {
-          if (decisions["file"] === "reload" && onDisk !== null) {
-            const contents = yield* Effect.try({
-              try: () => Format.parse(onDisk.text),
-              catch: backendError,
-            });
-
-            known.set(path, onDisk.text);
-            ledger.refresh(path, onDisk.file);
-
-            return { cells: contents.cells, appConfig: contents.appConfig };
-          }
-
-          if (decisions["file"] !== "overwrite") {
-            return yield* changed(path, onDisk === null);
-          }
+        if (result.kind === "conflict") {
+          return yield* changed(path, result.gone);
         }
 
-        const file = yield* Effect.tryPromise({
-          try: () => Files.replace(root, path, text),
-          catch: backendError,
-        });
+        if (result.kind === "reloaded") {
+          const contents = yield* Effect.try({
+            try: () => Format.parse(result.text),
+            catch: backendError,
+          });
 
-        ledger.refresh(path, file);
-        known.set(path, text);
+          known.set(path, result.text);
+          ledger.refresh(path, result.file);
+
+          return { cells: contents.cells, appConfig: contents.appConfig };
+        }
+
+        ledger.refresh(path, result.file);
+        known.set(path, result.text);
       }).pipe(changes.withPermits(1));
 
   const backend: Backend.Make = (ctx) =>
@@ -205,26 +194,25 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       spool: options.spool,
     })(ctx);
 
-  const register = Effect.fnUntraced(function* (full: string) {
-    const relative = NodePath.relative(root, full);
+  const register = Effect.fnUntraced(function* (relative: string) {
     const found = yield* Effect.tryPromise({
-      try: () => Files.read(root, relative),
+      try: () => Files.read(root, relative, isNotebook, 512),
       catch: internal,
     });
 
     if (found === null) {
-      return yield* internal(relative + ": the file is gone");
+      return;
     }
     const { text, file } = found;
     const contents = yield* Effect.try({
       try: () => Format.parse(text),
-      catch: (cause) => internal(NodePath.relative(root, full) + ": " + String(cause)),
+      catch: (cause) => internal(relative + ": " + String(cause)),
     });
     yield* host
       .registerNotebook({
         projectId,
-        name: NodePath.basename(full),
-        path: NodePath.relative(root, full),
+        name: NodePath.basename(relative),
+        path: relative,
         saved: true,
         cells: contents.cells,
         appConfig: contents.appConfig,
@@ -234,7 +222,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       .pipe(
         Effect.mapError((cause) =>
           internal(
-            NodePath.relative(root, full) +
+            relative +
               ": " +
               (Predicate.isTagged(cause, "BackendError")
                 ? cause.message
