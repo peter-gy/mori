@@ -1,0 +1,17 @@
+{
+  "name": "@mori/web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev",
+    "build": "vp build",
+    "preview": "vp preview"
+  },
+  "dependencies": {
+    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@22128c65",
+    "@effect/ui-kit": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@22128c65",
+    "@mori/design": "workspace:*",
+    "@mori/view": "workspace:*",
+    "effect": "4.1.7"
+  }
+}

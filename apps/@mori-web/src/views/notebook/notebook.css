@@ -1,0 +1,538 @@
+/* The notebook reads as one document: cells sit on the page in a single column,
+   separated by whitespace. Each cell's gutter, left of the column, holds a thin bar
+   in its state's color and, on hover or focus, its run button and menu. A caption in
+   the gap above the cell names it. Both float beside the cell, so nothing shifts as a
+   run moves through the notebook. */
+
+.nb {
+  --nb-gutter: 56px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 34px;
+  max-width: calc(720px + var(--nb-gutter) + 32px);
+  margin: 0 auto;
+  padding: 36px 32px 96px var(--nb-gutter);
+}
+
+.nb-cell {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  scroll-margin: 56px 0 32px;
+}
+
+/* State gutter */
+
+.nb-state {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: -17px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--tone-current-quiet);
+  transition:
+    background-color var(--duration) var(--ease),
+    opacity var(--duration) var(--ease);
+}
+
+.nb-cell:hover .nb-state {
+  background-color: rgba(17, 26, 74, 0.26);
+}
+
+.nb-cell[data-selected] .nb-state {
+  left: -18px;
+  width: 3px;
+  background: var(--tone-current);
+}
+
+.nb-cell[data-status="outdated"] .nb-state {
+  background: var(--tone-outdated);
+}
+
+.nb-cell[data-status="failed"] .nb-state {
+  background: var(--tone-failed);
+}
+
+.nb-cell[data-status="queued"] .nb-state {
+  background: repeating-linear-gradient(
+    180deg,
+    var(--tone-running) 0 4px,
+    transparent 4px 8px
+  );
+  opacity: 0.7;
+}
+
+/* A running cell's bar carries a band of light down its length. */
+.nb-cell[data-status="running"] .nb-state {
+  background:
+    linear-gradient(
+        180deg,
+        transparent 0%,
+        var(--tone-running) 35%,
+        var(--tone-running) 65%,
+        transparent 100%
+      )
+      0 0 / 100% 200% no-repeat,
+    rgba(54, 163, 124, 0.28);
+  animation: nb-flow 1.1s linear infinite;
+}
+
+.nb-cell[data-status="unexecuted"] .nb-state {
+  background: repeating-linear-gradient(
+    180deg,
+    var(--tone-unexecuted) 0 3px,
+    transparent 3px 7px
+  );
+  opacity: 0.75;
+}
+
+@keyframes nb-flow {
+  from {
+    background-position: 0 -100%;
+  }
+  to {
+    background-position: 0 200%;
+  }
+}
+
+/* A fresh result: the gutter glows seafoam for a moment, a wave read top to bottom. */
+.nb-glow {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -18px;
+  width: 4px;
+  border-radius: 2px;
+  background: var(--tone-running);
+  box-shadow: 0 0 0 4px rgba(68, 180, 139, 0.16);
+  opacity: 0;
+  pointer-events: none;
+  animation: nb-glow 1.3s var(--ease) both;
+}
+
+@keyframes nb-glow {
+  0% {
+    opacity: 0;
+  }
+  18% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/* Gutter tools: run and the cell's menu */
+
+.nb-tools {
+  position: absolute;
+  top: -2px;
+  left: calc(4px - var(--nb-gutter));
+  display: grid;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity var(--duration-fast) var(--ease);
+}
+
+.nb-tools .md-icon-button {
+  width: 26px;
+  height: 26px;
+  color: var(--ink-muted);
+}
+
+.nb-tools .md-icon-button:hover:not(:disabled) {
+  color: var(--ink);
+}
+
+.nb-cell:is(:hover, :focus-within, [data-selected], [data-menu]) .nb-tools {
+  opacity: 1;
+}
+
+.nb-menu-popup {
+  min-width: 180px;
+}
+
+/* The caption sits above the cell so changes in state leave its output in place. */
+
+.nb-caption {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 5px);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  max-width: 100%;
+  height: 20px;
+  color: var(--ink-muted);
+  font-size: 11.5px;
+  line-height: 1;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast) var(--ease);
+}
+
+.nb-cell:is(
+    :hover,
+    :focus-within,
+    [data-selected],
+    [data-dirty],
+    [data-menu],
+    [data-status="failed"]
+  )
+  .nb-caption {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.nb-label {
+  min-width: 0;
+  max-width: 260px;
+  height: 20px;
+  padding: 0 4px;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--ink-body);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.nb-label:hover {
+  background: var(--hover-wash);
+  color: var(--ink);
+}
+
+.nb-label[aria-pressed="true"] {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.nb-engine {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  color: var(--ink-muted);
+  font-size: 10px;
+}
+
+.nb-cell[data-engine]:not([data-engine="md"]) .nb-caption {
+  right: auto;
+  left: 0;
+  justify-content: flex-start;
+  gap: 7px;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.nb-cell[data-engine]:not(:hover, :focus-within, [data-selected]) .nb-keys {
+  visibility: hidden;
+}
+
+.nb-status {
+  color: var(--ink-muted);
+}
+
+.nb-status[data-tone="outdated"] {
+  color: var(--signal-ink);
+}
+
+.nb-status:is([data-tone="running"], [data-tone="queued"]) {
+  color: var(--data);
+}
+
+.nb-status[data-tone="failed"] {
+  color: var(--tone-failed);
+}
+
+.nb-flag {
+  color: var(--ink-muted);
+  font-style: italic;
+}
+
+.nb-flag[data-tone="outdated"] {
+  color: var(--signal-ink);
+}
+
+.nb-time {
+  font-size: 11px;
+}
+
+/* The run shortcut shows while the cell's code has focus. */
+.nb-keys {
+  display: none;
+  align-items: center;
+  gap: 5px;
+}
+
+.nb-cell:has(.md-code-input:focus) .nb-keys {
+  display: inline-flex;
+}
+
+/* Output, read first */
+
+.nb-output {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  overflow-x: auto;
+  transition: opacity var(--duration) var(--ease);
+}
+
+.nb-cell[data-status="outdated"] .nb-output {
+  opacity: 0.42;
+}
+
+.nb-cell:is([data-status="running"], [data-status="queued"]) .nb-output {
+  opacity: 0.7;
+}
+
+.nb-error {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--tone-failed-wash);
+  color: var(--tone-failed);
+  font-size: var(--text-caption);
+}
+
+.nb-error strong {
+  font-weight: 600;
+}
+
+.nb-error pre {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+/* Parameters */
+
+.nb-params {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 24px;
+}
+
+.nb-param {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: 100%;
+}
+
+.nb-param-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Code */
+
+.nb-code[data-draft] {
+  background: var(--code-surface-draft);
+}
+
+.nb-code[data-draft]:focus-within {
+  box-shadow: inset 0 0 0 1px rgba(236, 101, 43, 0.28);
+}
+
+.nb-withheld {
+  margin: 0;
+}
+
+.nb-reason {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  color: var(--signal-ink);
+  font-size: var(--text-caption);
+}
+
+.nb-reason .md-icon {
+  margin-top: 2px;
+}
+
+.nb-diagnostics {
+  margin: 0;
+  padding-left: 16px;
+  color: var(--tone-failed);
+  font-size: var(--text-caption);
+}
+
+.nb-add {
+  display: flex;
+  margin-top: -8px;
+}
+
+.nb-add .md-button {
+  margin-left: -9px;
+  color: var(--ink-muted);
+}
+
+/* Media */
+
+.media {
+  max-width: 100%;
+}
+
+.media-image {
+  display: block;
+  height: auto;
+}
+
+/* The frame starts one line tall and takes the height its document reports. */
+.media-html {
+  display: block;
+  width: 100%;
+  height: 20px;
+  border: 0;
+  background: transparent;
+}
+
+.media-text,
+.media-json {
+  margin: 0;
+  color: var(--code-ink);
+  font-size: 12.5px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.media-json {
+  color: var(--data);
+}
+
+.console {
+  display: grid;
+  gap: 2px;
+}
+
+.console-line {
+  margin: 0;
+  color: var(--ink-body);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+
+.console-line[data-stream="stderr"] {
+  color: var(--signal-ink);
+}
+
+.nb-input {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0;
+}
+
+.nb-input-prompt {
+  color: var(--ink-body);
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+.nb-input-field {
+  flex: 1 1 160px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  color: var(--code-ink);
+  font-size: 12px;
+}
+
+.nb-input-field:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* Touch has no hover, and a narrow pane no gutter to spare: the tools sit beside the
+   caption, above the cell, and stay in view. */
+@media (hover: none), (max-width: 600px) {
+  .nb-tools {
+    top: auto;
+    right: -4px;
+    bottom: calc(100% + 1px);
+    left: auto;
+    display: flex;
+    opacity: 0.55;
+  }
+
+  .nb-cell:is(:focus-within, [data-selected], [data-menu]) .nb-tools {
+    opacity: 1;
+  }
+
+  .nb-caption {
+    right: 62px;
+  }
+}
+
+@media (max-width: 600px) {
+  .nb {
+    --nb-gutter: 28px;
+    row-gap: 40px;
+    padding: 40px 16px 72px var(--nb-gutter);
+  }
+
+  .nb-state {
+    left: -14px;
+  }
+
+  .nb-cell[data-selected] .nb-state,
+  .nb-glow {
+    left: -15px;
+  }
+}
+
+.nb-handoffs {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nb-handoff {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 5px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--surface-sunken);
+  color: var(--ink-muted);
+  text-align: left;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.nb-handoff :is(.md-icon, .md-mono) {
+  color: var(--engine-sql);
+}
+
+.nb-handoff:hover,
+.nb-handoff:focus-visible {
+  background: var(--hover-wash);
+  color: var(--ink);
+}

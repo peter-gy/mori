@@ -1,0 +1,200 @@
+/* Runs read as a log: one entry per run, hairlines between, the newest first. */
+
+.runs {
+  display: grid;
+  padding: 4px 20px 40px;
+}
+
+.runs-empty {
+  padding-top: 56px;
+}
+
+.run {
+  display: grid;
+  gap: 10px;
+  padding: 16px 0 18px;
+  border-bottom: 1px solid var(--hairline-faint);
+  animation: md-enter var(--duration) var(--ease);
+}
+
+.run:last-child {
+  border-bottom: 0;
+}
+
+.run:not([data-latest]) {
+  opacity: 0.78;
+}
+
+.run-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.run-origin {
+  display: inline-flex;
+  gap: 6px;
+  min-width: 0;
+  color: var(--ink);
+  font-size: var(--text-ui);
+  font-weight: 500;
+}
+
+.run-kind {
+  color: var(--ink-muted);
+  font-weight: 400;
+}
+
+.run-origin .md-mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.run-spacer {
+  flex: 1;
+}
+
+.run-meta {
+  font-size: 11px;
+}
+
+.run-time {
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+.run-message {
+  margin: 0;
+  color: var(--tone-failed);
+  font-size: var(--text-caption);
+}
+
+.run-empty {
+  margin: 0;
+}
+
+.run-lanes {
+  display: grid;
+  gap: 1px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lane-button {
+  display: grid;
+  grid-template-columns: minmax(80px, 30%) minmax(0, 1fr) 64px;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: 22px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.lane-button:hover:not(:disabled) {
+  background: var(--hover-wash);
+}
+
+.lane[data-selected] .lane-button {
+  background: var(--selected-wash);
+}
+
+.lane-label {
+  overflow: hidden;
+  color: var(--ink-body);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lane-track {
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--surface-sunken);
+}
+
+.lane-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 3px;
+  border-radius: 3px;
+  background: var(--tone-current);
+  transition:
+    left var(--duration) var(--ease),
+    width var(--duration-fast) linear,
+    background-color var(--duration) var(--ease);
+}
+
+.lane[data-tone="running"] .lane-bar {
+  background: var(--tone-running);
+  animation: md-pulse 1.1s var(--ease) infinite;
+}
+
+.lane[data-tone="queued"] .lane-bar {
+  width: 6px !important;
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--tone-running);
+}
+
+.lane[data-tone="failed"] .lane-bar {
+  background: var(--tone-failed);
+}
+
+.lane[data-tone="unexecuted"] .lane-bar {
+  background: var(--hairline-strong);
+}
+
+.lane-time {
+  font-size: 10.5px;
+  text-align: right;
+}
+
+.run-groups {
+  display: grid;
+  gap: 9px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.run-group {
+  min-width: 0;
+  border-top: 1px solid var(--hairline-faint);
+}
+
+.run-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 6px 5px;
+  font-size: var(--text-caption);
+}
+
+.run-group-engine {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.run-group-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-inline-start: auto;
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+.run-group-status .md-dot {
+  width: 5px;
+  height: 5px;
+}

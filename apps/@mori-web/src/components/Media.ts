@@ -1,0 +1,289 @@
+/**
+ * Renders what a cell produced without letting the host's markup act on this page.
+ *
+ * HTML, and the HTML marimo sends for `mo.md` under `text/markdown`, renders in an
+ * iframe whose `sandbox` leaves out `allow-same-origin`, so its document has an
+ * opaque origin. It can't read this page, its session token in `sessionStorage`, or
+ * call the gateway as this tab, which refuses the `null` origin such a frame sends.
+ * SVG and other images render as `<img>`, which never runs script, Markdown text
+ * through `@effect/ui`'s parser, which keeps raw HTML as text, JSON indented, and
+ * other text as it came.
+ *
+ * @module
+ */
+import { Component, Mount } from "@effect/ui";
+import type { Html } from "@effect/ui/html";
+import { Markdown, MarkdownParser } from "@effect/ui/html";
+import type * as Snapshot from "@mori/view/Snapshot";
+import { Effect, Option, Schema, Stream } from "effect";
+
+const blocked =
+  "script, iframe, object, embed, frame, frameset, base, meta, link, noscript, template";
+const urlAttributes = new Set([
+  "href",
+  "src",
+  "action",
+  "formaction",
+  "xlink:href",
+  "srcdoc",
+  "poster",
+]);
+
+// The frame can't see the page's styles, so this mirrors `md-prose` from
+// `@mori/design` for prose, and draws tables as a ledger of hairlines.
+const sheet = `
+html { display: flow-root; color: #3b3e47; font: 15px/1.65 "Inter Variable", Inter, system-ui, sans-serif; font-feature-settings: "cv11"; -webkit-font-smoothing: antialiased; }
+body { margin: 0; overflow-x: auto; }
+* { max-width: 100%; }
+body > :first-child, body > :first-child > :first-child { margin-top: 0; }
+body > :last-child, body > :last-child > :last-child { margin-bottom: 0; }
+h1, h2, h3, h4 { color: #111a4a; font-weight: 600; letter-spacing: -0.015em; line-height: 1.2; margin: 1.3em 0 0.4em; text-wrap: balance; }
+h1 { font-size: 26px; letter-spacing: -0.022em; } h2 { font-size: 20px; } h3 { font-size: 16px; } h4 { font-size: 15px; }
+p, ul, ol { margin: 0.6em 0; max-width: 640px; text-wrap: pretty; }
+ul, ol { padding-left: 1.3em; }
+strong { color: #111a4a; font-weight: 600; }
+code, pre, kbd { font-family: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace; font-feature-settings: normal; }
+code { padding: 0.1em 0.3em; border-radius: 4px; background: #f7f8fa; color: #167e6c; font-size: 0.86em; }
+pre { margin: 0.6em 0; padding: 10px 14px; border-radius: 6px; background: #f7f8fa; font-size: 13px; line-height: 20px; overflow-x: auto; }
+pre code { padding: 0; background: none; color: #353a46; font-size: inherit; }
+table { border-collapse: collapse; font-variant-numeric: tabular-nums; margin: 2px 0; font-size: 12.5px; line-height: 1.4; }
+th, td { padding: 6px 16px 6px 0; border-bottom: 1px solid #eef0f3; text-align: left; white-space: nowrap; }
+th:last-child, td:last-child { padding-right: 0; }
+thead th { border-bottom-color: #d8dae0; color: #6f737d; font-size: 11.5px; font-weight: 500; }
+td { color: #023247; font-family: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace; font-size: 12px; font-feature-settings: normal; }
+tr:last-child td { border-bottom: 0; }
+a { color: #111a4a; text-decoration-color: #d8dae0; text-underline-offset: 3px; }
+img, svg { height: auto; }
+.mori-placeholder { display: inline-flex; gap: 6px; align-items: center; padding: 6px 10px; border-radius: 6px; background: #f7f8fa; color: #6f737d; font-size: 12px; box-shadow: inset 0 0 0 1px #e9eaee; }
+`;
+
+/**
+ * The frame's policy. Only the script carrying this frame's nonce runs, so the host's
+ * scripts, event handler attributes, and `javascript:` URLs don't, and nothing loads
+ * from the network.
+ */
+const policy = (nonce: string) =>
+  [
+    "default-src 'none'",
+    `script-src 'nonce-${nonce}'`,
+    "style-src 'unsafe-inline'",
+    "img-src data: blob:",
+    "media-src data: blob:",
+    "font-src data:",
+    "base-uri 'none'",
+    "form-action 'none'",
+  ].join("; ");
+
+/**
+ * Reports the document's height to the page whenever it changes.
+ *
+ * A frame with an opaque origin can't be measured from outside, so the frame measures
+ * itself. The sandbox allows scripts only for this one, which the policy pins by
+ * nonce. It captures the root and the parent before the host's markup is parsed, so
+ * markup that shadows `document` or `window` properties by name can't redirect it.
+ */
+const sizer = `(() => {
+  const root = document.documentElement;
+  const target = parent;
+  let last = -1;
+  new ResizeObserver(() => {
+    const height = Math.ceil(root.getBoundingClientRect().height);
+    if (height !== last) {
+      last = height;
+      target.postMessage({ height }, "*");
+    }
+  }).observe(root);
+})();`;
+
+/** The HTML with active content removed, as a head and a body for the frame. */
+function sanitize(html: string) {
+  const parsed = new DOMParser().parseFromString(html, "text/html");
+
+  for (const element of parsed.querySelectorAll(blocked)) {
+    element.remove();
+  }
+
+  for (const element of parsed.body.querySelectorAll("*")) {
+    for (const attribute of Array.from(element.attributes)) {
+      const name = attribute.name.toLowerCase();
+      const value = attribute.value.trim().toLowerCase();
+
+      if (
+        name.startsWith("on") ||
+        (urlAttributes.has(name) &&
+          (value.startsWith("javascript:") || value.startsWith("data:text/html")))
+      ) {
+        element.removeAttribute(attribute.name);
+      }
+    }
+
+    // A link opens in a tab of its own rather than replacing the output.
+    if (element.tagName.toLowerCase() === "a" && element.hasAttribute("href")) {
+      element.setAttribute("target", "_blank");
+      element.setAttribute("rel", "noopener noreferrer");
+    }
+
+    if (
+      element.tagName.toLowerCase().startsWith("marimo-") &&
+      element.textContent.trim() === "" &&
+      element.children.length === 0
+    ) {
+      const placeholder = parsed.createElement("span");
+      placeholder.className = "mori-placeholder";
+      placeholder.textContent = `Interactive ${element.tagName.toLowerCase().replace("marimo-", "")} · open in marimo to use it`;
+      element.replaceWith(placeholder);
+    }
+  }
+
+  return {
+    head: [...parsed.head.querySelectorAll("style")]
+      .map((style) => style.outerHTML)
+      .join(""),
+    body: parsed.body.innerHTML,
+  };
+}
+
+/** The frame's whole document: the policy first, then the sizer, then the output. */
+function frameDocument(html: string, nonce: string): string {
+  const { head, body } = sanitize(html);
+
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy(nonce)}"><meta name="referrer" content="no-referrer"><style>${sheet}</style><script nonce="${nonce}">${sizer}</script>${head}</head><body>${body}</body></html>`;
+}
+
+/** The tallest a frame grows, so content sized by the frame's own height settles. */
+const maxHeight = 4000;
+
+const FrameSize = Schema.Struct({ height: Schema.Finite });
+const decodeFrameSize = Schema.decodeUnknownOption(FrameSize);
+
+/** Sizes `node` to the height its own frame reports, ignoring every other window. */
+const resizeFrom = (node: HTMLIFrameElement) => (event: MessageEvent) => {
+  if (event.source !== node.contentWindow) {
+    return;
+  }
+  const size = decodeFrameSize(event.data);
+
+  if (Option.isSome(size)) {
+    const height = Math.min(Math.max(Math.ceil(size.value.height), 0), maxHeight);
+    node.style.height = `${height}px`;
+  }
+};
+
+const randomNonce = () =>
+  Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+
+/**
+ * Loads sanitized HTML into a sandboxed frame, again whenever it changes, and sizes
+ * the frame to the height its sizer reports.
+ *
+ * The listener takes messages from this frame's window alone and clamps the height,
+ * so a frame can't resize another output or grow without bound.
+ */
+export const RenderFrame = Mount.make(
+  "RenderFrame",
+  { args: { html: Schema.String } },
+  (node: HTMLIFrameElement, _args, changes) =>
+    Effect.gen(function* () {
+      const nonce = randomNonce();
+
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const listen = resizeFrom(node);
+          globalThis.addEventListener("message", listen);
+
+          return listen;
+        }),
+        (listen) =>
+          Effect.sync(() => globalThis.removeEventListener("message", listen)),
+      );
+
+      yield* Stream.runForEach(changes, ({ html }) =>
+        Effect.sync(() => {
+          node.srcdoc = frameDocument(html, nonce);
+        }),
+      );
+
+      return Component.noop;
+    }),
+);
+
+const isBase64 = (data: string) => /^[A-Za-z0-9+/=\s]+$/.test(data.slice(0, 200));
+
+const pretty = (data: string) => {
+  try {
+    return JSON.stringify(JSON.parse(data), null, 2);
+  } catch {
+    return data;
+  }
+};
+
+/** A cell's output or console media. */
+export const MediaView = <M>(h: Html.H<M>, media: Snapshot.Media) => {
+  const { data, mimetype } = media;
+
+  // marimo sends `mo.md` already rendered, as HTML under `text/markdown`.
+  if (
+    mimetype === "text/html" ||
+    (mimetype === "text/markdown" && data.trimStart().startsWith("<"))
+  ) {
+    // `allow-popups-to-escape-sandbox` lets a link the user clicks open as an ordinary
+    // tab. The frame's own document keeps its opaque origin and its policy.
+    return h.iframe
+      .class("media media-html")
+      .attrs({
+        sandbox: "allow-scripts allow-popups allow-popups-to-escape-sandbox",
+        title: "Cell output",
+        referrerpolicy: "no-referrer",
+      })
+      .onMount(RenderFrame({ html: data }));
+  }
+
+  if (mimetype === "image/svg+xml") {
+    const source =
+      isBase64(data) && !data.trimStart().startsWith("<")
+        ? `data:image/svg+xml;base64,${data.replaceAll(/\s/g, "")}`
+        : `data:image/svg+xml;charset=utf-8,${encodeURIComponent(data)}`;
+
+    return h.img.class("media media-image").attrs({ src: source, alt: "SVG output" });
+  }
+
+  if (mimetype.startsWith("image/")) {
+    return h.img
+      .class("media media-image")
+      .attrs({ src: `data:${mimetype};base64,${data}`, alt: "Image output" });
+  }
+
+  if (mimetype === "text/markdown") {
+    try {
+      return Markdown.view(h, MarkdownParser.parseMarkdown(data)).class(
+        "media media-markdown md-prose",
+      );
+    } catch {
+      return h.pre.class("media media-text").children(data);
+    }
+  }
+
+  if (mimetype === "application/json" || mimetype.endsWith("+json")) {
+    return h.pre.class("media media-json").children(pretty(data));
+  }
+
+  if (mimetype.startsWith("text/")) {
+    return h.pre.class("media media-text").children(data);
+  }
+
+  return h.p
+    .class("media media-other md-caption")
+    .children(`${mimetype} output, ${data.length} bytes`);
+};
+
+/** One entry an execution wrote: a line of stdout or stderr, or media. */
+export const ConsoleEntryView = <M>(h: Html.H<M>, entry: Snapshot.ConsoleEntry) =>
+  entry.media === null
+    ? h.pre
+        .key(entry.id)
+        .class("console-line")
+        .attr("data-stream", entry.stream)
+        .children(entry.text)
+    : h.div.key(entry.id).class("console-media").children(MediaView(h, entry.media));

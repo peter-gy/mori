@@ -1,0 +1,20 @@
+{
+  "name": "@mori/js",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@mori/core": "workspace:*",
+    "acorn": "8.19.0",
+    "acorn-walk": "8.3.5",
+    "effect": "4.1.7",
+    "eslint-scope": "9.1.2",
+    "marked": "18.3.0"
+  },
+  "devDependencies": {
+    "@marimo-team/client": "file:../../vendor/client",
+    "@types/estree": "1.0.11"
+  }
+}

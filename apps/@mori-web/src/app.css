@@ -1,0 +1,1095 @@
+/* The web app shell: launcher, workspace header, panes. Views style themselves.
+
+   Chrome stays quiet: controls are text and icons on the page until a pointer or
+   focus reaches them, and hairlines, not boxes, separate the header, the panes and
+   the lists. */
+
+.app {
+  min-height: 100vh;
+}
+
+.view-empty {
+  margin: 0;
+  padding: 48px 24px;
+  color: var(--ink-muted);
+  font-size: var(--text-ui);
+  text-align: center;
+}
+
+.view-empty p {
+  margin: 0 0 4px;
+}
+
+.page-failure {
+  padding: 48px 24px;
+  color: var(--ink-muted);
+  text-align: center;
+}
+
+/* Session gate */
+
+.gate {
+  display: grid;
+  place-items: center;
+  min-height: 100vh;
+  padding: 24px 16px;
+}
+
+.gate-card {
+  display: grid;
+  gap: 16px;
+  width: min(460px, 100%);
+  padding: 32px;
+}
+
+.gate-body {
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+}
+
+.gate-body p {
+  margin: 0;
+}
+
+.gate-card > .md-button {
+  justify-self: start;
+}
+
+.gate-command {
+  width: 100%;
+  margin: 0;
+  padding: 10px 12px;
+  overflow-x: auto;
+  border-radius: var(--radius-sm);
+  background: var(--code-surface);
+  color: var(--code-ink);
+  font-size: var(--text-caption);
+}
+
+/* Top bars */
+
+.app-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  height: 56px;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--hairline-faint);
+  background: var(--surface);
+}
+
+.app-home {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  border-radius: var(--radius-sm);
+  color: inherit;
+  text-decoration: none;
+}
+
+.app-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Launcher */
+
+.launcher {
+  min-height: 100vh;
+}
+
+.launcher-main {
+  max-width: var(--page-max-width);
+  margin: 0 auto;
+  padding: 72px 32px 112px;
+}
+
+.launcher-intro .md-display {
+  max-width: 780px;
+  font-size: 44px;
+}
+
+.launcher-lead {
+  max-width: 600px;
+  margin: 18px 0 40px;
+  color: var(--ink-body);
+  font-size: 16.5px;
+  line-height: 1.6;
+  text-wrap: pretty;
+}
+
+/* A ledger of the two axes: engines, the host protocol that joins them, and views. */
+.axes {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px 24px;
+  max-width: 780px;
+  margin: 0;
+  padding: 20px 0 0;
+  border-top: 1px solid var(--hairline);
+}
+
+.axis {
+  display: contents;
+}
+
+.axis dt {
+  margin: 0;
+}
+
+.axis-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  margin: 0;
+}
+
+.axis-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  color: var(--ink);
+  font-size: var(--text-ui);
+  font-weight: 500;
+}
+
+.axis-chip > .md-icon {
+  color: var(--ink-muted);
+}
+
+.axis-join {
+  display: flex;
+  grid-column: 2;
+  align-items: center;
+  gap: 10px;
+  max-width: 320px;
+  color: var(--ink-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.axis-join::before,
+.axis-join::after {
+  flex: 1;
+  min-width: 16px;
+  height: 1px;
+  background: var(--hairline);
+  content: "";
+}
+
+.engine-columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 56px 32px;
+  margin-top: 72px;
+}
+
+.engine-column {
+  display: grid;
+  align-content: start;
+  gap: 16px;
+}
+
+.engine-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-height: 62px;
+}
+
+.engine-head > .md-engine {
+  margin-top: 3px;
+}
+
+.engine-head p {
+  margin: 4px 0 0;
+}
+
+.engine-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--text-body-lg);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.engine-count {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.engine-empty {
+  display: grid;
+  gap: 10px;
+  padding: 16px 0 0;
+  border-top: 1px dashed var(--hairline-strong);
+}
+
+.engine-empty p {
+  margin: 0;
+}
+
+.engine-command {
+  display: block;
+  padding: 8px 10px;
+  overflow-x: auto;
+  border-radius: var(--radius-sm);
+  background: var(--code-surface);
+  color: var(--code-ink);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.host-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  animation: md-enter var(--duration) var(--ease);
+}
+
+.host-card[data-failed] {
+  opacity: 0.66;
+}
+
+.host-card[data-failed] .host-card-head {
+  padding-bottom: 6px;
+}
+
+.host-card[data-failed] .host-empty {
+  padding: 0 16px 14px;
+  border-top: 0;
+}
+
+.host-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 14px 10px 16px;
+}
+
+.host-card-title {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.host-card-name {
+  margin: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: var(--text-body);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.host-card-url {
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+.host-card-head .md-tag {
+  background: none;
+  color: var(--ink-muted);
+  font-weight: 400;
+}
+
+.host-card-description {
+  margin: -4px 16px 12px;
+}
+
+.host-empty {
+  margin: 0;
+  padding: 12px 16px 16px;
+  border-top: 1px solid var(--hairline-faint);
+}
+
+.notebook-rows {
+  margin: 0;
+  padding: 4px;
+  border-top: 1px solid var(--hairline-faint);
+  list-style: none;
+}
+
+.notebook-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  text-decoration: none;
+  transition: background-color var(--duration-fast) var(--ease);
+}
+
+.notebook-row:hover {
+  background: var(--hover-wash);
+}
+
+.notebook-row-text {
+  display: grid;
+  min-width: 0;
+}
+
+.notebook-row-name {
+  overflow: hidden;
+  font-size: var(--text-body);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notebook-row-name .md-logo,
+.notebook-option-name .md-logo {
+  display: inline-block;
+  margin-right: 6px;
+  vertical-align: -2px;
+}
+
+.notebook-row-meta {
+  display: flex;
+  gap: 8px;
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: var(--text-caption);
+  white-space: nowrap;
+}
+
+.notebook-row-meta .md-mono {
+  overflow: hidden;
+  font-size: 11px;
+  text-overflow: ellipsis;
+}
+
+.notebook-row-go {
+  grid-column: 4;
+  color: var(--ink-faint);
+  transition:
+    color var(--duration-fast) var(--ease),
+    transform var(--duration-fast) var(--ease);
+}
+
+.notebook-row:hover .notebook-row-go {
+  color: var(--ink);
+  transform: translateX(2px);
+}
+
+.launcher-error {
+  margin-top: 48px;
+  color: var(--tone-failed);
+}
+
+.add-host-form {
+  display: grid;
+  gap: 14px;
+}
+
+.form-error {
+  margin: 0;
+  color: var(--tone-failed);
+  font-size: var(--text-caption);
+}
+
+.dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* Presence: one avatar per attached client */
+
+.presence {
+  display: flex;
+  align-items: center;
+  margin: 0;
+  padding: 0 0 0 6px;
+  list-style: none;
+}
+
+.presence-chip {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  margin-left: -6px;
+  border-radius: var(--radius-full);
+  background: var(--surface-sunken);
+  color: var(--ink-muted);
+  box-shadow: 0 0 0 2px var(--surface);
+  animation: md-enter var(--duration) var(--ease);
+}
+
+.presence-chip[data-kind="agent"] {
+  background: var(--tone-running-wash);
+  color: var(--data);
+}
+
+.presence-chip[data-kind="cli"] {
+  color: var(--code-ink);
+}
+
+/* The avatar names its client in its title, and to assistive technology here. */
+.presence-name {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.presence-chip[data-self] {
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow:
+    inset 0 0 0 1.5px var(--ink),
+    0 0 0 2px var(--surface);
+}
+
+.notebook-row .presence-chip {
+  width: 22px;
+  height: 22px;
+}
+
+/* Workspace */
+
+.workspace {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+}
+
+.ws-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 52px;
+  padding: 0 12px 0 14px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--surface);
+}
+
+.ws-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ws-crumbs .app-home {
+  padding: 5px 6px;
+}
+
+.ws-crumbs .app-home:hover {
+  background: var(--hover-wash);
+}
+
+.crumb {
+  min-width: 0;
+}
+
+.crumb-sep {
+  margin: 0 1px;
+  color: var(--hairline-strong);
+  font-size: 15px;
+  font-weight: 300;
+}
+
+.crumb-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 280px;
+  height: 32px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease);
+}
+
+.crumb-trigger:hover,
+.crumb-trigger[data-popup-open] {
+  background: var(--hover-wash);
+}
+
+.crumb-trigger > .md-icon {
+  color: var(--ink-faint);
+}
+
+/* The host reads as the path to the notebook, so it steps back. */
+.ws-crumbs .crumb:not(:last-of-type) .crumb-trigger {
+  color: var(--ink-body);
+  font-weight: 450;
+}
+
+.crumb-value {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Tiles hold one or two logos, so in a list they share the wider width and the
+   names beside them line up. */
+.md-option > .md-engine,
+.md-group-label > .md-engine {
+  min-width: 34px;
+}
+
+.notebook-popup {
+  min-width: 300px;
+}
+
+.notebook-option-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notebook-group + .notebook-group {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--hairline);
+}
+
+.ws-status {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 0 8px;
+  color: var(--ink-muted);
+  font-size: var(--text-caption);
+  white-space: nowrap;
+}
+
+.ws-status .md-dot {
+  width: 6px;
+  height: 6px;
+}
+
+.ws-status-outdated {
+  color: var(--signal-ink);
+}
+
+.ws-status-running,
+.ws-status-sending {
+  color: var(--data);
+}
+
+.ws-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ticker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 300px;
+  margin-right: 6px;
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: var(--text-caption);
+}
+
+.ticker-list {
+  display: flex;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  list-style: none;
+}
+
+.ticker-item {
+  display: inline-flex;
+  flex: none;
+  align-items: baseline;
+  gap: 6px;
+  animation: md-enter var(--duration) var(--ease);
+}
+
+.ticker-item .md-mono {
+  color: var(--data);
+  font-size: 11px;
+}
+
+.ticker-time {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.runtime-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 7px 0 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--text-ui);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease);
+}
+
+.runtime-trigger:hover,
+.runtime-trigger[data-popup-open] {
+  background: var(--hover-wash);
+}
+
+.runtime-trigger > .md-icon {
+  color: var(--ink-faint);
+}
+
+.runtime-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+/* A ready runtime shows the running color but holds still: only cells that are
+   executing pulse. */
+.runtime-badge .md-dot,
+.notebook-row .md-dot,
+.notebook-group .md-dot {
+  animation: none;
+}
+
+.save-state {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px;
+}
+
+.save-state-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--signal-ink);
+  font-size: var(--text-caption);
+  white-space: nowrap;
+}
+
+.save-state[data-saved] .save-state-text {
+  color: var(--ink-muted);
+}
+
+.runtime-popup {
+  min-width: 220px;
+}
+
+.runtime-message {
+  margin: 4px 10px 6px;
+}
+
+.run-stale {
+  margin-left: 2px;
+}
+
+.run-stale-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 17px;
+  margin-left: 1px;
+  padding: 0 5px;
+  border-radius: var(--radius-full);
+  background: rgba(255, 255, 255, 0.16);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.run-stale:not([data-stale]) .run-stale-count {
+  background: var(--surface-sunken);
+  color: var(--ink-muted);
+}
+
+/* Hint: one quiet line between the header and the panes */
+
+.hint {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  min-height: 46px;
+  padding: 6px 12px 6px 18px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--surface);
+  animation: md-enter var(--duration) var(--ease);
+}
+
+.hint-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  color: var(--data);
+}
+
+.hint-text {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--ink-body);
+  font-size: var(--text-ui);
+}
+
+.hint-name {
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  background: var(--code-surface);
+  color: var(--data);
+  font-size: 12px;
+}
+
+/* Nudges: a parameter's literal between buttons that step it */
+
+.hint-nudge,
+.nudge-group {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+}
+
+.nudge {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease),
+    color var(--duration-fast) var(--ease);
+}
+
+.nudge:hover:not(:disabled) {
+  background: var(--hover-wash);
+  color: var(--ink);
+}
+
+.nudge:active:not(:disabled) {
+  background: var(--press-wash);
+}
+
+.nudge:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.nudge-value {
+  min-width: 52px;
+  padding: 0 4px;
+  color: var(--data);
+  font-size: 12.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+/* Panes: one surface, a hairline between panes */
+
+.ws-panes {
+  display: grid;
+  flex: 1;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: column;
+  min-height: 0;
+  background: var(--surface);
+}
+
+.pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface);
+}
+
+.pane + .pane {
+  box-shadow: inset 1px 0 0 var(--hairline);
+}
+
+.pane-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  height: 42px;
+  padding: 0 8px 0 10px;
+  border-bottom: 1px solid var(--hairline-faint);
+}
+
+.pane-picker-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 28px;
+  padding: 0 5px 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--text-ui);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease);
+}
+
+.pane-picker-trigger:hover,
+.pane-picker-trigger[data-popup-open] {
+  background: var(--hover-wash);
+}
+
+.pane-picker-trigger > .md-icon {
+  color: var(--ink-muted);
+}
+
+.pane-picker-chevron {
+  display: inline-flex;
+  color: var(--ink-faint);
+}
+
+.pane-picker-popup {
+  min-width: 300px;
+}
+
+.pane-picker-popup .md-option > .md-icon {
+  align-self: flex-start;
+  margin-top: 2px;
+}
+
+.pane-description {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: var(--text-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pane-actions {
+  display: flex;
+  flex: none;
+  gap: 0;
+  margin-left: auto;
+  opacity: 0.6;
+  transition: opacity var(--duration-fast) var(--ease);
+}
+
+.pane-head:is(:hover, :focus-within) .pane-actions {
+  opacity: 1;
+}
+
+.pane-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.pane-missing {
+  padding: 32px 20px;
+  text-align: center;
+}
+
+.toast-mark {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-full);
+  background: var(--tone-running-wash);
+  color: var(--data);
+}
+
+.toast-mark[data-type="error"] {
+  background: var(--tone-failed-wash);
+  color: var(--tone-failed);
+}
+
+@media (max-width: 1180px) {
+  .pane-description {
+    display: none;
+  }
+}
+
+@media (max-width: 1080px) {
+  .ws-status-text {
+    display: none;
+  }
+}
+
+/* Below this width the crumbs and the controls no longer share a row. */
+@media (max-width: 860px) {
+  .ws-bar {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+    padding: 8px 10px;
+  }
+
+  .ws-crumbs {
+    width: 100%;
+  }
+
+  .crumb-trigger {
+    max-width: 40vw;
+  }
+
+  .ws-controls {
+    justify-content: flex-end;
+    width: 100%;
+  }
+
+  .ws-controls .save-state {
+    margin-right: auto;
+  }
+
+  .ws-controls .ticker {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) {
+  .app-bar {
+    padding: 0 16px;
+  }
+
+  .launcher-main {
+    padding: 40px 16px 64px;
+  }
+
+  .launcher-intro .md-display {
+    font-size: 31px;
+  }
+
+  .launcher-lead {
+    margin-bottom: 32px;
+    font-size: 15px;
+  }
+
+  .axes {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .axis-join {
+    display: none;
+  }
+
+  .engine-columns {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 40px;
+    margin-top: 48px;
+  }
+
+  .engine-head {
+    min-height: 0;
+  }
+
+  .workspace {
+    height: auto;
+    min-height: 100vh;
+    overflow: visible;
+  }
+
+  .hint {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: start;
+    gap: 8px 10px;
+    padding: 10px 10px 10px 14px;
+  }
+
+  .hint-mark {
+    padding-top: 3px;
+  }
+
+  .hint > .md-icon-button {
+    grid-row: 1;
+    grid-column: 3;
+  }
+
+  .hint-nudge {
+    grid-column: 2 / 4;
+    justify-self: start;
+  }
+
+  .ws-panes {
+    grid-auto-flow: row;
+  }
+
+  .pane + .pane {
+    box-shadow: inset 0 1px 0 var(--hairline);
+  }
+
+  .pane-body {
+    min-height: 320px;
+    max-height: 78vh;
+  }
+}
+
+@media (max-width: 480px) {
+  /* The mark alone links home, leaving the crumbs room for their names. */
+  .ws-crumbs .md-wordmark {
+    gap: 0;
+    font-size: 0;
+  }
+
+  .crumb-trigger {
+    max-width: 36vw;
+  }
+
+  .ws-status {
+    margin-left: 2px;
+  }
+}

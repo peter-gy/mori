@@ -1,0 +1,611 @@
+/**
+ * The client commands of `mori`: `hosts`, `inspect`, `watch`, `query`, and `audit`.
+ *
+ * Each command talks to its host only through the host protocol, so it works with a
+ * mori host, a stock marimo server, or any other host that discovery or `--url` names.
+ *
+ * @module
+ */
+import type { NotebookStreamEvent } from "@marimo-team/client";
+import type { Change } from "@marimo-team/client/protocol";
+import * as AsciiGraph from "@mori/clients/AsciiGraph";
+import * as AuditorAgent from "@mori/clients/AuditorAgent";
+import * as Freshness from "@mori/clients/Freshness";
+import * as Session from "@mori/clients/Session";
+import * as SqlDisplay from "@mori/clients/SqlDisplay";
+import { Effect } from "effect";
+import * as Connect from "./Connect.ts";
+import * as Signals from "./Signals.ts";
+import { clip, color, media, paint, table } from "./Terminal.ts";
+
+const print = (text = "") => process.stdout.write(`${text}\n`);
+
+const runtimeStatus = (
+  runtime: { readonly state: { readonly status: string } } | null | undefined,
+) => runtime?.state.status ?? "none";
+
+/** Lists the hosts running on this machine and the workspaces each one serves. */
+export async function hosts(flags: Connect.Flags): Promise<void> {
+  const found = await Connect.targets(flags);
+
+  if (found.length === 0) {
+    print("No running hosts found. Start one with `mori serve`.");
+
+    return;
+  }
+
+  const rows: Array<Array<string>> = [];
+  const workspaces: Array<Array<string>> = [];
+
+  for (const target of found) {
+    const state = await Connect.catalog(target).catch(() => undefined);
+
+    if (state === undefined) {
+      rows.push([
+        target.name,
+        String(target.pid ?? ""),
+        target.url,
+        "?",
+        "?",
+        paint("red", "unreachable"),
+        "?",
+      ]);
+      continue;
+    }
+
+    const runtimes = Session.runtimesByNotebook(state);
+    const attached = Session.attachmentsByNotebook(state);
+    const statuses = [...runtimes.values()].map((runtime) => runtime.state.status);
+    rows.push([
+      target.name,
+      String(target.pid ?? ""),
+      target.url,
+      String(state.projects.size),
+      String(state.notebooks.size),
+      statuses.length === 0 ? paint("dim", "none") : statuses.join(", "),
+      String(state.attachments.size),
+    ]);
+
+    for (const notebook of state.notebooks.values()) {
+      workspaces.push([
+        notebook.id,
+        notebook.name,
+        state.projects.get(notebook.project_id)?.name ?? notebook.project_id,
+        runtimeStatus(runtimes.get(notebook.id)),
+        (attached.get(notebook.id) ?? [])
+          .map((attachment) => attachment.name ?? attachment.kind)
+          .join(", ") || paint("dim", "nobody"),
+        target.url,
+      ]);
+    }
+  }
+
+  print(
+    table(
+      ["NAME", "PID", "URL", "PROJECTS", "WORKSPACES", "RUNTIMES", "ATTACHMENTS"],
+      rows,
+    ),
+  );
+
+  if (workspaces.length > 0) {
+    print();
+    print(
+      table(
+        ["WORKSPACE", "NAME", "PROJECT", "RUNTIME", "ATTACHED", "HOST"],
+        workspaces,
+      ),
+    );
+  }
+}
+
+/** Prints a workspace's graph, the freshness of its results, its variables, and diagnostics. */
+export async function inspect(flags: Connect.Flags, workspace?: string): Promise<void> {
+  const { target, workspace: id } = await Connect.resolve(flags, workspace);
+  const session = Connect.attach(target, id, "mori inspect");
+
+  try {
+    await session.ready;
+
+    // Analysis can trail the document it describes, so give it a moment to catch up.
+    const state = await session
+      .waitFor((current) => Session.analysis(current) !== null, 1500)
+      .catch(() => session.state);
+
+    const cells = Session.cells(state);
+    const freshness = Freshness.compute(state);
+    print(
+      `${paint("bold", state.notebook?.name ?? id)} ${paint("dim", `· ${id} · ${cells.length} cells · runtime ${runtimeStatus(state.runtime)} · ${state.attachments.size} attached`)}`,
+    );
+
+    if (Session.analysis(state) === null) {
+      print(
+        paint(
+          "yellow",
+          "The host has not analyzed this revision, so the graph shows no edges.",
+        ),
+      );
+    }
+
+    print();
+    print(AsciiGraph.render(state, { color }));
+    print(paint("dim", AsciiGraph.legend));
+    print();
+    const counts = new Map<string, number>();
+
+    for (const cell of freshness.values()) {
+      const name = Freshness.describe(cell);
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+
+    print(
+      `freshness ${[...counts].map(([name, count]) => `${count} ${name}`).join(" · ") || "none"}`,
+    );
+    const variables = [...state.variables.values()];
+
+    if (variables.length > 0) {
+      print();
+      print(
+        table(
+          ["VARIABLE", "TYPE", "PREVIEW", "BOUND BY", "REVISION"],
+          variables.map((variable) => {
+            const execution = state.executions.get(variable.execution_id);
+            const cellId = execution?.cell_id ?? null;
+
+            return [
+              variable.name,
+              variable.type ?? "",
+              clip(variable.preview ?? "", 40),
+              cellId === null ? "" : AsciiGraph.label(state.cells.get(cellId), cellId),
+              `${variable.revision.execution_id}@${variable.revision.update}`,
+            ];
+          }),
+        ),
+      );
+    }
+  } finally {
+    session.close();
+  }
+}
+
+/** Describes one notebook event as a line, or undefined for events not worth a line. */
+function line(
+  state: Session.NotebookState,
+  before: Session.NotebookState,
+  event: NotebookStreamEvent,
+): string | undefined {
+  const name = (cellId: string | null) =>
+    cellId === null ? "scratch" : AsciiGraph.label(state.cells.get(cellId), cellId);
+
+  switch (event.event) {
+    case "attachment": {
+      const { kind, name: who } = event.data.attachment;
+
+      return `${paint("green", "+")} ${kind} ${who ?? ""} attached`.trimEnd();
+    }
+
+    case "attachment.removed": {
+      const gone = before.attachments.get(event.data.id);
+
+      return `${paint("red", "−")} ${gone ? `${gone.kind} ${gone.name ?? ""}`.trimEnd() : event.data.id} detached`;
+    }
+
+    case "cell":
+      return `${paint("magenta", "✎")} ${name(event.data.cell.id)} edited (v${event.data.cell.version})`;
+    case "cell.removed":
+      return `${paint("magenta", "✎")} ${event.data.id} deleted`;
+    case "runtime":
+      return `${paint("blue", "◆")} runtime ${event.data.runtime.state.status}`;
+    case "run": {
+      const { run } = event.data;
+
+      const outcome =
+        run.state.status === "completed" ? ` ${run.state.outcome.kind}` : "";
+
+      return `${paint("blue", "▸")} run ${run.id} ${run.state.status}${outcome}`;
+    }
+
+    case "execution": {
+      const { execution } = event.data;
+
+      const outcome =
+        execution.state.status === "completed"
+          ? ` ${execution.state.outcome.kind}`
+          : "";
+
+      return `  ${paint("dim", "·")} ${name(execution.cell_id)} ${execution.state.status}${outcome}`;
+    }
+
+    case "output": {
+      const { output } = event.data;
+      const cellId = state.executions.get(output.execution_id)?.cell_id ?? null;
+
+      return `  ${paint("dim", "→")} ${name(cellId)}: ${clip(media(output.media), 60)}`;
+    }
+
+    case "console":
+      return event.data.console.content.kind === "text"
+        ? `  ${paint("dim", event.data.console.content.stream)} ${clip(event.data.console.content.text, 70)}`
+        : undefined;
+    case "custom": {
+      const { custom } = event.data;
+
+      if (custom.type === AuditorAgent.eventType) {
+        const report = AuditorAgent.decodeReport(custom.data);
+
+        if (report._tag === "Some") {
+          const { stale, outdated, run } = report.value;
+
+          return `${paint("yellow", "★")} ${report.value.auditor}: ${stale.length} stale, ${outdated.length} outdated${run ? `, ran ${run.cells.length} (${run.outcome})` : ""}`;
+        }
+      }
+
+      return `${paint("yellow", "★")} ${custom.type} ${clip(JSON.stringify(custom.data), 60)}`;
+    }
+
+    default:
+      return undefined;
+  }
+}
+
+/** Streams a workspace's events, or the catalog's without one, until Ctrl-C. */
+export async function watch(flags: Connect.Flags, workspace?: string): Promise<void> {
+  if (workspace === undefined && flags.url === undefined) {
+    const found = await Connect.discovered();
+
+    if (found.length === 0) {
+      throw new Connect.UsageError("No running hosts found.");
+    }
+  }
+
+  const { target, workspace: id } = await Connect.resolve(flags, workspace);
+  const session = Connect.attach(target, id, "mori watch");
+  let before = session.state;
+  let fresh = new Map<string, string>();
+
+  const stop = session.subscribe((state, event) => {
+    if (state.phase !== "live") {
+      before = state;
+
+      return;
+    }
+
+    if (event?.event === "ready" && before.phase !== "live") {
+      print(
+        `${paint("bold", state.notebook?.name ?? id)} ${paint("dim", `· ${state.cells.size} cells · runtime ${runtimeStatus(state.runtime)} · ${state.attachments.size} attached · Ctrl-C to stop`)}`,
+      );
+    } else if (event !== null) {
+      const text = line(state, before, event);
+
+      if (text !== undefined) {
+        print(text);
+      }
+    }
+
+    const now = new Map(
+      [...Freshness.compute(state)].map(([cellId, cell]) => [
+        cellId,
+        `${Freshness.glyph(cell)} ${Freshness.describe(cell)}`,
+      ]),
+    );
+
+    for (const [cellId, label] of now) {
+      const previous = fresh.get(cellId);
+
+      if (previous !== undefined && previous !== label && event?.event !== "ready") {
+        print(
+          `  ${paint("cyan", "≈")} ${AsciiGraph.label(state.cells.get(cellId), cellId)}: ${previous} → ${label}`,
+        );
+      }
+    }
+
+    fresh = now;
+    before = state;
+  });
+
+  const done = new AbortController();
+  await Promise.race([
+    Signals.shutdown(done.signal),
+    session.waitFor((state) => state.status === "closed", 2 ** 31 - 1),
+  ]).catch((error: unknown) =>
+    print(paint("red", `The stream stopped: ${String(error)}`)),
+  );
+  done.abort();
+  stop();
+  session.close();
+}
+
+/** Options of `mori query`. */
+export interface QueryFlags extends Connect.Flags {
+  /** The id of the query cell. Defaults to `mori_query`. */
+  readonly cell?: string | undefined;
+  /** Whether to start a runtime when the workspace has none. */
+  readonly start?: boolean | undefined;
+}
+
+/** Writes SQL or Python into a query cell, runs it, and prints its result and lineage. */
+export async function query(
+  flags: QueryFlags,
+  workspace: string,
+  text: string,
+): Promise<void> {
+  const { target } = await Connect.resolve(flags, workspace);
+  const session = Connect.attach(target, workspace, "mori query");
+  const cellId = flags.cell ?? "mori_query";
+
+  try {
+    let state = await session.ready;
+    // JavaScript hosts run the text as typed. Elsewhere SQL goes through `mo.sql`.
+    const code =
+      target.name !== "mori-js" && SqlDisplay.looksLikeSql(text)
+        ? SqlDisplay.sql(text)
+        : text;
+
+    const changes = (current: Session.NotebookState): Array<Change> => {
+      const existing = current.cells.get(cellId);
+
+      return existing === undefined
+        ? [{ kind: "create_cell", cell: { id: cellId, code } }]
+        : [
+            {
+              kind: "replace_cell",
+              base_etag: existing.etag,
+              cell: { id: cellId, code, name: existing.name, config: existing.config },
+            },
+          ];
+    };
+
+    let edited = await session.client.edit(changes(state));
+
+    if (
+      !edited.ok &&
+      edited.problem.type === "urn:marimo:problem:precondition-failed"
+    ) {
+      const { document } = edited.problem;
+      print(
+        paint(
+          "yellow",
+          `${cellId} changed while mori wrote it, rebasing on v${document.version}`,
+        ),
+      );
+      state = await session.waitFor(
+        (current) => (current.document?.version ?? 0) >= document.version,
+      );
+      edited = await session.client.edit(changes(state));
+    }
+
+    if (!edited.ok) {
+      throw new Connect.UsageError(
+        `The host refused the edit: ${edited.problem.title}`,
+      );
+    }
+    // The host may normalize or withhold the code it stores, so the cell version the
+    // edit returned says when the stream has caught up.
+    const written = edited.data.cells[cellId];
+
+    if (!written) {
+      throw new Connect.UsageError(`The host did not report ${cellId} after the edit`);
+    }
+    state = await session.waitFor(
+      (current) => (current.cells.get(cellId)?.version ?? 0) >= written.version,
+    );
+
+    if (state.runtime?.state.status !== "ready") {
+      if (state.runtime?.state.status !== "starting") {
+        if (!(flags.start ?? true) || !Session.permits(state, "runtime.start")) {
+          throw new Connect.UsageError(
+            "The workspace has no ready runtime. Pass --start to start one.",
+          );
+        }
+
+        const started = await session.client.start();
+
+        if (!started.ok) {
+          throw new Connect.UsageError(
+            `The runtime did not start: ${started.problem.title}`,
+          );
+        }
+      }
+
+      state = await session.waitFor(
+        (current) => current.runtime?.state.status === "ready",
+        60_000,
+      );
+    }
+
+    const run = await session.client.run({
+      cells: [{ id: cellId, etag: written.etag }],
+    });
+
+    if (!run.ok) {
+      throw new Connect.UsageError(`The host refused the run: ${run.problem.title}`);
+    }
+    const runId = run.data.id;
+    const seen = new Map<string, string>();
+
+    const stop = session.subscribe((current) => {
+      for (const execution of current.executions.values()) {
+        if (execution.run_id !== runId) {
+          continue;
+        }
+
+        const status =
+          execution.state.status === "completed"
+            ? execution.state.outcome.kind
+            : execution.state.status;
+
+        if (seen.get(execution.id) === status) {
+          continue;
+        }
+        seen.set(execution.id, status);
+
+        const glyph =
+          {
+            queued: "⧗",
+            running: "▶",
+            succeeded: "●",
+            failed: "✕",
+            cancelled: "■",
+            skipped: "↷",
+          }[status] ?? "·";
+
+        const who = AsciiGraph.label(
+          current.cells.get(execution.cell_id ?? ""),
+          execution.cell_id ?? "scratch",
+        );
+
+        print(
+          `${paint(status === "failed" ? "red" : status === "succeeded" ? "green" : "blue", glyph)} ${who} ${status}`,
+        );
+      }
+    });
+
+    const settled = await session.settled(runId, 120_000);
+    stop();
+    state = session.state;
+
+    const execution = [...state.executions.values()].find(
+      (candidate) => candidate.run_id === runId && candidate.cell_id === cellId,
+    );
+
+    print();
+
+    if (execution === undefined) {
+      throw new Connect.UsageError(
+        `The run ${settled.state.status} without running ${cellId}.`,
+      );
+    }
+
+    const failed =
+      execution.state.status === "completed" &&
+      (execution.state.outcome.kind === "failed" ||
+        execution.state.outcome.kind === "cancelled" ||
+        execution.state.outcome.kind === "skipped");
+
+    if (
+      execution.state.status === "completed" &&
+      execution.state.outcome.kind === "failed"
+    ) {
+      print(paint("red", execution.state.outcome.error.message));
+
+      if (execution.state.outcome.error.traceback) {
+        print(media(execution.state.outcome.error.traceback));
+      }
+    }
+
+    const results = Session.results(state, execution.id);
+    print(media(results.output?.media));
+
+    for (const entry of results.console) {
+      print(
+        entry.content.kind === "text"
+          ? paint(
+              entry.content.stream === "stderr" ? "red" : "dim",
+              entry.content.text.trimEnd(),
+            )
+          : media(entry.content.media),
+      );
+    }
+
+    if (execution.state.status === "completed") {
+      const dependsOn = Object.entries(execution.state.depends_on);
+      print();
+      print(paint("bold", "lineage"));
+
+      if (dependsOn.length === 0) {
+        print(paint("dim", "  reads no variables"));
+      }
+
+      for (const [name, revision] of dependsOn) {
+        if (revision === null) {
+          print(`  ${name} ${paint("dim", "unbound")}`);
+          continue;
+        }
+
+        const binder = state.executions.get(revision.execution_id)?.cell_id ?? null;
+        print(
+          `  ${name} ${paint("dim", `← ${binder === null ? revision.execution_id : AsciiGraph.label(state.cells.get(binder), binder)} @ ${revision.execution_id} update ${revision.update}`)}`,
+        );
+      }
+    }
+
+    if (failed) {
+      throw new Connect.UsageError(`The query cell ${cellId} did not succeed.`);
+    }
+  } finally {
+    session.close();
+  }
+}
+
+/** Options of `mori audit`. */
+export interface AuditFlags extends Connect.Flags {
+  readonly run?: boolean | undefined;
+  readonly start?: boolean | undefined;
+  readonly patch?: boolean | undefined;
+}
+
+/** Runs the auditor agent against a workspace and prints its report. */
+export async function audit(flags: AuditFlags, workspace?: string): Promise<void> {
+  const { target, workspace: id } = await Connect.resolve(flags, workspace);
+
+  const report = await Effect.runPromise(
+    AuditorAgent.auditAndPatch({
+      url: target.url,
+      token: target.token,
+      notebookId: id,
+      run: flags.run,
+      start: flags.start,
+      patch: flags.patch,
+    }),
+  );
+
+  print(
+    `${paint("bold", "mori audit")} ${paint("dim", `· ${id} · revision ${report.document_etag}`)}`,
+  );
+  print();
+  print(
+    table(
+      ["CELL", "FRESHNESS", "DETAIL"],
+      report.cells.map((cell) => [
+        cell.name,
+        cell.freshness,
+        clip(cell.detail ?? "", 60),
+      ]),
+    ),
+  );
+  print();
+  print(
+    `roots ${report.roots.join(", ") || "none"} · leaves ${report.leaves.join(", ") || "none"}`,
+  );
+
+  if (report.cycles.length > 0) {
+    print(
+      paint(
+        "red",
+        `cycles ${report.cycles.map((cycle) => cycle.join(" ⇄ ")).join("; ")}`,
+      ),
+    );
+  }
+
+  for (const diagnostic of report.diagnostics) {
+    print(
+      `${paint(diagnostic.severity === "error" ? "red" : "yellow", "!")} ${diagnostic.cell_id} ${diagnostic.source}/${diagnostic.kind}: ${diagnostic.message}`,
+    );
+  }
+
+  print(
+    report.run === null
+      ? paint(
+          "dim",
+          report.stale.length === 0
+            ? "Nothing was stale."
+            : `${report.stale.length} stale cells were left as they are.`,
+        )
+      : `Ran ${report.run.cells.join(", ")} in ${report.run.run_id}: ${report.run.outcome}.`,
+  );
+
+  if (report.summary !== null) {
+    print(
+      `Wrote ${report.summary.cell_id} in ${report.summary.attempts} attempt${report.summary.attempts === 1 ? "" : "s"}.`,
+    );
+  }
+}

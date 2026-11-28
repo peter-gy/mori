@@ -1,0 +1,154 @@
+import * as Transfer from "@mori/core/Transfer";
+import { Effect } from "effect";
+import { expect, it } from "vite-plus/test";
+import { parseSqlCell } from "../src/index.ts";
+import { data, setup, snapshot } from "./host.ts";
+
+/** A spool that records captures and holds one staged value. */
+function spool() {
+  const captured: Array<{ readonly name: string; readonly json: string }> = [];
+  const stand: Transfer.Spool = {
+    limit: 1024,
+    capture: ({ name, json }) =>
+      Effect.sync(() => {
+        captured.push({ name, json });
+
+        return {
+          mimetype: "application/json",
+          data: JSON.stringify({ receipt: name }),
+        };
+      }),
+    load: ({ handle }) =>
+      handle === "sha256-staged.json"
+        ? Effect.succeed("7.5")
+        : Effect.fail(
+            new Transfer.TransferError({ message: `${handle} is not staged` }),
+          ),
+  };
+
+  return { captured, stand };
+}
+
+it("parses import and export forms, and leaves other cells alone", () => {
+  expect(parseSqlCell('rate = mori.load("sha256-staged.json")')).toMatchObject({
+    kind: "import",
+    name: "rate",
+    handle: "sha256-staged.json",
+  });
+  expect(parseSqlCell("rate = mori.load(null)")).toMatchObject({
+    kind: "import",
+    handle: null,
+  });
+  expect(parseSqlCell("mori.export(threshold)")).toMatchObject({
+    kind: "export",
+    exported: "threshold",
+    name: null,
+  });
+  expect(parseSqlCell("SELECT mori.export(threshold)").kind).toBe("sql");
+});
+
+it("captures a parameter as JSON and binds an import as a typed parameter", async () => {
+  const { captured, stand } = spool();
+  const s = await setup("duckdb", { spool: stand });
+
+  try {
+    await s.add("threshold", "threshold = 500");
+    await s.add("exported", "mori.export(threshold)");
+    await s.add("rate", 'rate = mori.load("sha256-staged.json")');
+    await s.add("doubled", 'doubled = mo.sql(f"""SELECT {rate} * 2 AS v""")');
+
+    expect(await s.run("threshold", "exported")).toMatchObject({
+      outcome: { kind: "succeeded" },
+    });
+    expect(captured).toEqual([{ name: "threshold", json: "500" }]);
+    expect(await s.run("rate", "doubled")).toMatchObject({
+      outcome: { kind: "succeeded" },
+    });
+
+    const state = await snapshot(s.notebook);
+
+    expect(state.variables.find((item) => item.name === "rate")).toMatchObject({
+      type: "float",
+      preview: "7.5",
+    });
+    expect(state.analysis?.cells["doubled"]?.parents).toEqual(["rate"]);
+  } finally {
+    await s.close();
+  }
+}, 60_000);
+
+it("fails a form whose handle is not staged, and a relation export", async () => {
+  const { stand } = spool();
+  const s = await setup("duckdb", { spool: stand });
+
+  try {
+    await s.add("missing", 'missing = mori.load("sha256-other.json")');
+    await s.add("table", 'table = mo.sql(f"""SELECT 1 AS v""")');
+    await s.add("exported", "mori.export(table)");
+
+    expect(await s.run("missing")).toMatchObject({ outcome: { kind: "failed" } });
+    expect(await s.run("table", "exported")).toMatchObject({
+      outcome: { kind: "failed" },
+    });
+
+    const state = await snapshot(s.notebook);
+    const failure = (cell: string) =>
+      state.executions.find((item) => item.cell_id === cell)?.state;
+
+    expect(failure("missing")).toMatchObject({
+      outcome: { kind: "failed", error: { kind: "transfer" } },
+    });
+    expect(JSON.stringify(failure("exported"))).toContain(
+      "table is a relation, and only scalar parameters cross engines",
+    );
+  } finally {
+    await s.close();
+  }
+}, 60_000);
+
+it("refuses forms on a host without a spool", async () => {
+  const s = await setup("duckdb");
+
+  try {
+    await s.add("exported", "mori.export(threshold)");
+    expect(await s.run("exported")).toMatchObject({ outcome: { kind: "failed" } });
+
+    const state = await snapshot(s.notebook);
+
+    expect(
+      state.analysis?.cells["exported"]?.diagnostics.map((item) => item.kind),
+    ).toContain("spool-unavailable");
+  } finally {
+    await s.close();
+  }
+}, 60_000);
+
+it("runs only the requested cells and their stale parents when lazy", async () => {
+  const s = await setup("duckdb", { onCellChange: "lazy" });
+
+  try {
+    await s.add("a", "a = 1");
+    await s.add("b", 'b = mo.sql(f"""SELECT {a} AS v""")');
+    expect(await s.run("a")).toMatchObject({ outcome: { kind: "succeeded" } });
+
+    const first = await snapshot(s.notebook);
+
+    expect(first.executions.some((item) => item.cell_id === "b")).toBe(false);
+
+    data(
+      await s.notebook.edit([
+        { kind: "replace_cell", base_etag: "*", cell: { id: "a", code: "a = 2" } },
+      ]),
+    );
+    expect(await s.run("b")).toMatchObject({ outcome: { kind: "succeeded" } });
+
+    const second = await snapshot(s.notebook);
+    const a = second.executions.find((item) => item.cell_id === "a");
+
+    expect(a?.code_fingerprint).toBe(
+      second.cells.find((cell) => cell.id === "a")?.code_fingerprint,
+    );
+  } finally {
+    await s.close();
+  }
+}, 60_000);

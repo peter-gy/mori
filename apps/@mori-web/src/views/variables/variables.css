@@ -1,0 +1,128 @@
+/* Narrow panes drop the revision, then the type, so the value keeps its room. */
+.vars {
+  padding: 4px 0 40px;
+  overflow-x: auto;
+  container-type: inline-size;
+}
+
+.vars-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-caption);
+}
+
+.vars-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 10px 12px 8px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--surface);
+  color: var(--ink-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.vars-table th:first-child,
+.vars-row td:first-child {
+  padding-left: 20px;
+}
+
+.vars-table th:last-child,
+.vars-row td:last-child {
+  padding-right: 20px;
+}
+
+.vars-row {
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease);
+}
+
+.vars-row:hover {
+  background: var(--hover-wash);
+}
+
+.vars-row[data-selected] {
+  background: var(--selected-wash);
+}
+
+.vars-row td {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--hairline-faint);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.vars-name code {
+  color: var(--data);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+/* The value takes the room the other columns leave and truncates within it. */
+.vars-value {
+  width: 100%;
+  max-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vars-value code {
+  color: var(--code-ink);
+  font-size: 12px;
+}
+
+.vars-type {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.vars-cell-label {
+  display: inline-block;
+  max-width: 160px;
+  overflow: hidden;
+  color: var(--ink-body);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+}
+
+.vars-cell-label .md-dot {
+  width: 6px;
+  height: 6px;
+  margin-right: 7px;
+  vertical-align: 1px;
+}
+
+.vars-revision code {
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+.vars-flash {
+  padding: 1px 4px;
+  border-radius: var(--radius-xs);
+  animation: md-flash 1.4s var(--ease);
+}
+
+.vars-row[data-status="outdated"] .vars-value code {
+  color: var(--signal-ink);
+}
+
+@container (max-width: 560px) {
+  .vars-table th:nth-child(5),
+  .vars-revision {
+    display: none;
+  }
+}
+
+@container (max-width: 420px) {
+  .vars-table th:nth-child(3),
+  .vars-type {
+    display: none;
+  }
+}

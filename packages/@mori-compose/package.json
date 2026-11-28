@@ -1,0 +1,18 @@
+{
+  "name": "@mori/compose",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@mori/core": "workspace:*",
+    "@mori/js": "workspace:*",
+    "@mori/sql": "workspace:*",
+    "effect": "4.1.7",
+    "marked": "18.3.0"
+  },
+  "devDependencies": {
+    "@marimo-team/client": "file:../../vendor/client"
+  }
+}

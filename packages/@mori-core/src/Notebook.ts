@@ -1,0 +1,1744 @@
+/**
+ * One notebook: its document, its runtime, the runs against it, and their results.
+ *
+ * A notebook applies commands and backend reports under the host lock and publishes
+ * what changed on the host's {@link StreamLog.Log}, so every attached client sees the
+ * same sequence. Runs start one at a time in acceptance order. The document and
+ * retained results stay when the runtime stops.
+ *
+ * Hosts create notebooks through `Host.registerNotebook`, which also places them in the
+ * catalog.
+ *
+ * @module
+ */
+import {
+  Clock,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Queue,
+  Ref,
+  Scope,
+  Semaphore,
+} from "effect";
+import type * as Backend from "./Backend.ts";
+import * as Document from "./Document.ts";
+import * as Ids from "./Ids.ts";
+import * as Engine from "./internal/engine.ts";
+import { Executions } from "./internal/executions.ts";
+import type { Change } from "./internal/executions.ts";
+import { Problems, Schemas } from "./Protocol.ts";
+import type * as Protocol from "./Protocol.ts";
+import * as StreamLog from "./StreamLog.ts";
+
+/** A failure a notebook command answers with. */
+export type Problem =
+  | Protocol.Problems.InvalidRequestProblem
+  | Protocol.Problems.NotFoundProblem
+  | Protocol.Problems.ConflictProblem
+  | Protocol.Problems.NoRuntimeProblem
+  | Protocol.Problems.PreconditionFailedProblem
+  | Protocol.Problems.DecisionRequiredProblem
+  | Protocol.Problems.UnsupportedOperationProblem
+  | Protocol.Problems.InternalProblem;
+
+/** Who opened a notebook stream, as its `Marimo-Attachment-*` headers say. */
+export interface AttachmentInput {
+  readonly identity?: string | undefined;
+  /** Defaults to `client`. */
+  readonly kind?: string | undefined;
+  /** An empty name is null. */
+  readonly name?: string | undefined;
+}
+
+/** The commands and state of one notebook. */
+export interface Interface {
+  readonly id: Protocol.NotebookId;
+  /** The current revision of the document. */
+  readonly document: Effect.Effect<Document.State>;
+  /** The runtime, kept after it ends until another starts. */
+  readonly runtime: Effect.Effect<Protocol.Runtime | null>;
+  /** The latest analysis, which may describe an earlier revision. */
+  readonly analysis: Effect.Effect<Protocol.Analysis | null>;
+  /** A run the notebook still retains. */
+  readonly run: (runId: string) => Effect.Effect<Protocol.Run | undefined>;
+  /**
+   * Applies an edit as one unit and publishes its effects.
+   *
+   * The changed cells, a `cell.removed` for each deleted cell, and then the document
+   * arrive together. An edit that changes nothing publishes nothing.
+   */
+  readonly edit: (
+    changes: ReadonlyArray<Protocol.Change>,
+    requestId: string | null,
+  ) => Effect.Effect<Protocol.EditResponse, Problem>;
+  /**
+   * Writes the document to the store, or records it as saved without a store.
+   *
+   * `ifMatch` lists document etags the client accepts.
+   */
+  readonly save: (options: {
+    readonly ifMatch?: ReadonlyArray<string> | undefined;
+    readonly decisions?: Readonly<Record<string, string>> | undefined;
+    readonly requestId: string | null;
+  }) => Effect.Effect<Protocol.EditResponse, Problem>;
+  /**
+   * Starts a runtime unless one is live. `started` says whether this call started it.
+   *
+   * `decisions` reach the backend's `start` unchanged. A notebook being deleted
+   * refuses to start.
+   */
+  readonly start: (
+    requestId: string | null,
+    decisions?: Readonly<Record<string, string>>,
+  ) => Effect.Effect<
+    { readonly runtime: Protocol.Runtime; readonly started: boolean },
+    Problem
+  >;
+  /**
+   * Stops the live runtime, which ends once the backend reports it stopped, and answers
+   * with the runtime as the stream last published it when the backend's `stop` returned.
+   *
+   * Queued runs are cancelled at once, and none is handed to the backend afterwards.
+   */
+  readonly stop: (requestId: string | null) => Effect.Effect<Protocol.Runtime, Problem>;
+  /**
+   * Stops a ready runtime and answers with its replacement, `starting`.
+   *
+   * The replacement starts once the runtime has ended and the backend's `stop` has
+   * returned, so no backend command of one runtime overlaps one of the other. Queued
+   * runs are cancelled at once, as for {@link Interface.stop}.
+   */
+  readonly restart: (
+    requestId: string | null,
+  ) => Effect.Effect<Protocol.Runtime, Problem>;
+  /** Queues a run of the requested cells. A stale cell etag is a precondition failure. */
+  readonly runCells: (
+    cells: ReadonlyArray<{
+      readonly id: Protocol.CellId;
+      readonly etag?: string | undefined;
+    }>,
+    requestId: string | null,
+  ) => Effect.Effect<Protocol.Run, Problem>;
+  /** Queues scratch code on the runtime. */
+  readonly execute: (
+    code: string,
+    requestId: string | null,
+  ) => Effect.Effect<Protocol.Run, Problem>;
+  /** Ends queued runs and interrupts active work, keeping the runtime alive. */
+  readonly interrupt: (
+    requestId: string | null,
+  ) => Effect.Effect<Protocol.Runtime, Problem>;
+  /**
+   * Cancels one queued or running run, and answers with the run as the stream last
+   * published it once the cancellation took effect.
+   *
+   * A run still in the notebook's queue answers completed `cancelled`. A run the
+   * backend holds answers with every report the backend made before its cancellation
+   * returned applied, so a run that answers queued never starts, and one the notebook
+   * released meanwhile answers with its last state.
+   */
+  readonly cancel: (
+    runId: string,
+    requestId: string | null,
+  ) => Effect.Effect<Protocol.Run, Problem>;
+  /** Delivers the answer to a pending input and publishes it `answered`. */
+  readonly replyInput: (
+    inputId: string,
+    value: string,
+    requestId: string | null,
+  ) => Effect.Effect<Protocol.Input, Problem>;
+  /** Publishes a custom event on the notebook stream. */
+  readonly emit: (
+    custom: { readonly type: string; readonly data: Protocol.Json },
+    requestId: string | null,
+  ) => Effect.Effect<void, Problem>;
+  /** Waits for a run to complete, returning it completed, or undefined if it is gone. */
+  readonly awaitRun: (runId: string) => Effect.Effect<Protocol.Run | undefined>;
+  /** Waits until a runtime is ready, has ended, or was dropped before it started. */
+  readonly awaitRuntime: (runtimeId: string) => Effect.Effect<void>;
+  /** Waits until a runtime has ended or left the notebook. */
+  readonly awaitEnded: (runtimeId: string) => Effect.Effect<void>;
+}
+
+/**
+ * The parts of a notebook its host drives while holding the lock.
+ *
+ * Calling these without the lock breaks the ordering guarantees of the stream.
+ */
+export interface Handle extends Interface {
+  /** The notebook snapshot in protocol order, or its runtime and attachments for the catalog. */
+  readonly snapshot: (scope?: "catalog" | "notebook") => ReadonlyArray<StreamLog.Entry>;
+  /**
+   * Adds an attachment for the scope's lifetime. It takes the host lock itself to
+   * publish the attachment and to remove it, so it runs without the lock held.
+   */
+  readonly attach: (input: AttachmentInput) => Effect.Effect<void, never, Scope.Scope>;
+  /** Whether the runtime has not ended. */
+  readonly live: () => boolean;
+  /**
+   * Marks the notebook as being deleted, so it refuses to start a runtime.
+   *
+   * Fails with a conflict while a runtime is live or another deletion holds it.
+   */
+  readonly reserveDeletion: () => Effect.Effect<
+    void,
+    Protocol.Problems.ConflictProblem
+  >;
+  /** Lets the notebook start runtimes again after a deletion failed. */
+  readonly releaseDeletion: () => void;
+  /** Removes the notebook's state, children first, before the host removes the notebook. */
+  readonly dispose: (requestId: string | null) => Effect.Effect<void>;
+}
+
+/** How a notebook is created. */
+export interface Options {
+  readonly document: Document.State;
+  readonly backend: Backend.Make;
+  readonly log: StreamLog.Log;
+  readonly lock: Semaphore.Semaphore;
+  /**
+   * How long completed scratch results and runs without executions stay visible.
+   *
+   * Defaults to 60 seconds.
+   */
+  readonly retention?: Duration.Input | undefined;
+}
+
+type QueuedRun =
+  | {
+      readonly kind: "cells";
+      readonly runId: Protocol.RunId;
+      readonly document: Document.State;
+      readonly cellIds: ReadonlyArray<Protocol.CellId>;
+    }
+  | { readonly kind: "code"; readonly runId: Protocol.RunId; readonly code: string };
+
+interface Runner {
+  readonly runtimeId: string;
+  readonly scope: Scope.Closeable;
+  readonly queue: Queue.Queue<QueuedRun>;
+  /** Whether queued runs may still reach the backend. Stop and restart close it. */
+  open: boolean;
+}
+
+/** How many analyzed sources a notebook remembers the references of. */
+const rememberedSources = 512;
+
+type RecordKind =
+  | "cell"
+  | "document"
+  | "analysis"
+  | "runtime"
+  | "attachment"
+  | "run"
+  | "execution"
+  | "output"
+  | "console"
+  | "variable"
+  | "input";
+
+/** A command's decision, or the start of a published runtime the backend is owed first. */
+type Decided<A> =
+  | { readonly _tag: "Ran"; readonly value: A }
+  | { readonly _tag: "Owed"; readonly runtime: Protocol.Runtime };
+
+const message = (
+  kind: string,
+  body: Protocol.Json,
+  requestId: string | null,
+): StreamLog.Entry["data"] =>
+  requestId === null ? { [kind]: body } : { [kind]: body, request_id: requestId };
+
+/**
+ * Creates a notebook and its backend in the current scope.
+ *
+ * Closing the scope stops the notebook's fibers and releases the backend. The host
+ * calls {@link Handle.dispose} first to publish removals.
+ */
+export const make = Effect.fnUntraced(function* (options: Options) {
+  const { log, lock } = options;
+  const notebookId = options.document.notebookId;
+  const clock = yield* Clock.Clock;
+  const scope = yield* Scope.Scope;
+  const retention = Duration.toMillis(options.retention ?? "60 seconds");
+
+  const now = (): Protocol.Timestamp =>
+    Schemas.Timestamp.make(new Date(clock.currentTimeMillisUnsafe()).toISOString());
+
+  // Retention measures elapsed time, so wall-clock jumps neither expire nor keep results.
+  const elapsed = () => Number(clock.monotonicTimeNanosUnsafe() / 1_000_000n);
+
+  const document = yield* Ref.make(options.document);
+  let published = Document.record(options.document);
+  let runtime: Protocol.Runtime | null = null;
+  /** The runtime a restart reserved to replace the live one, with the restart's request. */
+  let replacement: {
+    readonly runtime: Protocol.Runtime;
+    readonly requestId: string | null;
+  } | null = null;
+  /**
+   * A replacement the notebook published `starting` whose backend `start` is still to
+   * go out. The next holder of control sends it before anything else, so no command
+   * reaches the backend ahead of it.
+   */
+  let launching: Protocol.Runtime | null = null;
+  /** The latest published state of each run a cancellation is answering for. */
+  const answering = new Map<string, Protocol.Run>();
+  let runtimeRequest: string | null = null;
+  let analysis: Protocol.Analysis | null = null;
+  let runner: Runner | null = null;
+  let closed = false;
+  let deleting = false;
+  /**
+   * Runs the backend is working on: the one the runner handed over, and any the
+   * runtime scheduled itself. The runner hands over the next run only once it is empty.
+   */
+  const inFlight = new Set<string>();
+  let idle: Deferred.Deferred<void> | null = null;
+  /** The names each analyzed source reads, by code fingerprint, newest last. */
+  const sources = new Map<string, ReadonlyArray<string>>();
+  const executions = new Executions();
+  const attachments = new Map<string, Protocol.Attachment>();
+  /** Runs accepted by the notebook that the backend has not received yet. */
+  const pending = new Set<string>();
+  const runWaiters = new Map<string, Deferred.Deferred<Protocol.Run | undefined>>();
+  const runtimeWaiters = new Map<string, Deferred.Deferred<void>>();
+  const endWaiters = new Map<string, Deferred.Deferred<void>>();
+  /**
+   * Orders the commands that hand work to the backend or take it back: dispatch,
+   * start, stop, restart, interrupt, cancel, and input replies. A command holds it
+   * across its backend call, which runs without the host lock, and takes the host lock
+   * only to change state, so a backend that waits delays this notebook alone and may
+   * call its host about other notebooks. It is never taken while the host lock is held.
+   */
+  const control = yield* Semaphore.make(1);
+  const controlled = <A, E>(effect: Effect.Effect<A, E>) =>
+    control.withPermits(1)(effect);
+  /**
+   * Runs `effect` under the host lock. Waiting for the lock can be interrupted, but a
+   * section that holds it runs to its end, so the stream never shows half a change.
+   */
+  const locked = <A, E>(effect: Effect.Effect<A, E>) =>
+    lock.withPermits(1)(Effect.uninterruptible(effect));
+  /** Reports the backend made that the notebook has not applied yet, oldest first. */
+  const inbox: Array<Backend.Event> = [];
+  const arrived = yield* Queue.sliding<void>(1);
+  const analyses = yield* Queue.sliding<string | null>(1);
+
+  // The engine holds the backend, and every call goes through it.
+  const engine = yield* Engine.make(options.backend, {
+    notebookId,
+    document: options.document,
+    report: (event) =>
+      Effect.sync(() => {
+        inbox.push(event);
+        Queue.offerUnsafe(arrived, undefined);
+      }),
+  });
+
+  /** Runs the notebook released that the backend has yet to forget, oldest first. */
+  const released: Array<Protocol.RunId> = [];
+  const forgetting = yield* Queue.sliding<void>(1);
+  // A run leaves the list only as its `forget` goes out, outside the host lock, so an
+  // interruption forgets no run twice and loses none.
+  const forget: Effect.Effect<void> = Effect.suspend(() => {
+    const runId = released.shift();
+
+    return runId === undefined
+      ? Effect.void
+      : Effect.andThen(
+          engine
+            .forget(runId)
+            .pipe(
+              Effect.catch((error) =>
+                Effect.logWarning("The engine could not forget a run", error.message),
+              ),
+            ),
+          forget,
+        );
+  });
+
+  yield* Queue.take(forgetting).pipe(
+    Effect.andThen(Effect.uninterruptible(forget)),
+    Effect.forever,
+    Effect.forkScoped,
+  );
+
+  // ---- publication ----------------------------------------------------
+
+  const publish = (
+    kind: RecordKind | "custom",
+    body: Protocol.Json,
+    requestId: string | null,
+    runId: string | null = null,
+  ) =>
+    log.append({
+      event: kind,
+      data: message(kind, body, requestId),
+      notebookId,
+      runId,
+    });
+
+  const remove = (
+    kind: Exclude<RecordKind, "document" | "analysis" | "input">,
+    id: string,
+    requestId: string | null,
+    runId: string | null = null,
+  ) =>
+    log.append({
+      event: `${kind}.removed`,
+      data: requestId === null ? { id } : { id, request_id: requestId },
+      notebookId,
+      runId,
+    });
+
+  const settleRun = (runId: string, run: Protocol.Run | undefined) => {
+    const waiter = runWaiters.get(runId);
+
+    if (!waiter) {
+      return;
+    }
+    runWaiters.delete(runId);
+    Deferred.doneUnsafe(waiter, Exit.succeed(run));
+  };
+
+  const settleRuntime = (runtimeId: string) => {
+    const waiter = runtimeWaiters.get(runtimeId);
+
+    if (!waiter) {
+      return;
+    }
+    runtimeWaiters.delete(runtimeId);
+    Deferred.doneUnsafe(waiter, Exit.void);
+  };
+
+  const settleEnded = (runtimeId: string) => {
+    const waiter = endWaiters.get(runtimeId);
+
+    if (!waiter) {
+      return;
+    }
+    endWaiters.delete(runtimeId);
+    Deferred.doneUnsafe(waiter, Exit.void);
+  };
+
+  /** Records that the backend is done with a run, waking the runner once it is idle. */
+  const landed = (runId: string) => {
+    if (!inFlight.delete(runId) || inFlight.size > 0 || idle === null) {
+      return;
+    }
+    const waiting = idle;
+    idle = null;
+    Deferred.doneUnsafe(waiting, Exit.void);
+  };
+
+  const whenIdle = Effect.suspend(() => {
+    if (inFlight.size === 0) {
+      return Effect.void;
+    }
+    idle ??= Deferred.makeUnsafe<void>();
+
+    return Deferred.await(idle);
+  });
+
+  /** The names a source reads, by its fingerprint, when an analysis described it. */
+  const refsOf = (fingerprint: string) => sources.get(fingerprint);
+
+  const apply = (changes: ReadonlyArray<Change>) =>
+    Effect.sync(() => {
+      for (const change of changes) {
+        switch (change._tag) {
+          case "Run":
+            publish("run", change.run, change.requestId, change.run.id);
+
+            if (answering.has(change.run.id)) {
+              answering.set(change.run.id, change.run);
+            }
+
+            if (change.run.state.status === "completed") {
+              pending.delete(change.run.id);
+              landed(change.run.id);
+              settleRun(change.run.id, change.run);
+            }
+
+            break;
+          case "Execution":
+            publish(
+              "execution",
+              change.execution,
+              change.requestId,
+              change.execution.run_id,
+            );
+            break;
+          case "Item":
+            publish(change.kind, change.item, change.requestId, change.runId);
+            break;
+          case "Removed":
+            remove(change.kind, change.id, change.requestId, change.runId);
+            break;
+          case "Released":
+            pending.delete(change.runId);
+            landed(change.runId);
+            settleRun(change.runId, undefined);
+            released.push(change.runId);
+            Queue.offerUnsafe(forgetting, undefined);
+            break;
+        }
+      }
+    });
+
+  const require = Effect.fnUntraced(function* () {
+    if (closed) {
+      return yield* new Problems.NotFoundProblem({
+        detail: `No notebook ${notebookId}`,
+      });
+    }
+  });
+
+  const requireLive = Effect.fnUntraced(function* () {
+    yield* require();
+
+    if (runtime === null || runtime.state.status === "ended") {
+      return yield* new Problems.NoRuntimeProblem({
+        detail: `Notebook ${notebookId} has no runtime; start one first`,
+      });
+    }
+
+    return runtime;
+  });
+
+  const requireReady = Effect.fnUntraced(function* () {
+    const live = yield* requireLive();
+
+    if (live.state.status !== "ready") {
+      return yield* new Problems.ConflictProblem({
+        detail: `The runtime is ${live.state.status}`,
+      });
+    }
+
+    return live;
+  });
+
+  // ---- document -------------------------------------------------------
+
+  const refresh = (requestId: string | null) => {
+    const record = Document.record(Ref.getUnsafe(document));
+
+    if (JSON.stringify(record) === JSON.stringify(published)) {
+      return;
+    }
+    published = record;
+    publish("document", record, requestId);
+  };
+
+  const publishChanged = Effect.fnUntraced(function* (
+    previous: Document.State,
+    applied: Document.Applied,
+    requestId: string | null,
+  ) {
+    yield* Ref.set(document, applied.state);
+    const state = applied.state;
+
+    for (const cell of applied.changed) {
+      publish("cell", Document.cellRecord(state, cell), requestId);
+    }
+
+    for (const id of applied.removed) {
+      yield* apply(executions.removeCell(id, now()));
+      remove("cell", id, requestId);
+    }
+
+    refresh(requestId);
+
+    if (state.etag !== previous.etag) {
+      yield* Queue.offer(analyses, requestId);
+    }
+  });
+
+  const response = (cells: Protocol.EditResponse["cells"]): Protocol.EditResponse => ({
+    document: Document.record(Ref.getUnsafe(document)),
+    cells,
+  });
+
+  const stale = (index: number, cell: Protocol.Cell | null, detail: string) =>
+    new Problems.PreconditionFailedProblem({
+      detail,
+      index,
+      cell,
+      document: Document.record(Ref.getUnsafe(document)),
+    });
+
+  // ---- runtime --------------------------------------------------------
+
+  const newRuntime = (): Protocol.Runtime => {
+    const created: Protocol.Runtime = {
+      id: Ids.runtime(),
+      notebook_id: notebookId,
+      marimo_version: null,
+      created_at: now(),
+      state: { status: "starting", message: null },
+    };
+
+    runtimeWaiters.set(created.id, Deferred.makeUnsafe<void>());
+
+    return created;
+  };
+
+  const setRuntime = (next: Protocol.Runtime) => {
+    runtime = next;
+    publish("runtime", next, runtimeRequest);
+
+    if (next.state.status === "ready" || next.state.status === "ended") {
+      runtimeRequest = null;
+      settleRuntime(next.id);
+    }
+
+    if (next.state.status === "ended") {
+      settleEnded(next.id);
+    }
+  };
+
+  const removeRuntime = (requestId: string | null) => {
+    if (runtime === null) {
+      return;
+    }
+    const removed = runtime;
+    runtime = null;
+    remove("runtime", removed.id, requestId);
+    settleRuntime(removed.id);
+    settleEnded(removed.id);
+  };
+
+  /**
+   * Reserves a queued run for the backend under the host lock. Answers `send` once the
+   * run is in flight, `drop` when it can no longer run, and `wait` while the backend is
+   * busy with another run, including one the runtime scheduled itself.
+   */
+  const reserve = (owner: Runner, next: QueuedRun): "send" | "drop" | "wait" => {
+    if (closed || runner !== owner || !owner.open) {
+      return "drop";
+    }
+    const run = executions.run(next.runId);
+
+    if (run === undefined || run.state.status === "completed") {
+      return "drop";
+    }
+
+    if (inFlight.size > 0) {
+      return "wait";
+    }
+    pending.delete(next.runId);
+    inFlight.add(next.runId);
+
+    return "send";
+  };
+
+  /** Hands a reserved run to the backend. */
+  const send = (next: QueuedRun) =>
+    next.kind === "cells"
+      ? engine.runCells({
+          runId: next.runId,
+          document: next.document,
+          cellIds: next.cellIds,
+        })
+      : (engine.execute?.({ runId: next.runId, code: next.code }) ?? Effect.void);
+
+  const openRunner = Effect.fnUntraced(function* (runtimeId: string) {
+    const runnerScope = yield* Scope.fork(scope);
+    const queue = yield* Queue.unbounded<QueuedRun>();
+    const owner: Runner = { runtimeId, scope: runnerScope, queue, open: true };
+    runner = owner;
+
+    const handOver = (next: QueuedRun): Effect.Effect<void> =>
+      whenIdle.pipe(
+        Effect.andThen(
+          controlled(
+            decide(
+              Effect.sync(() => reserve(owner, next)),
+              (decision) =>
+                decision === "send"
+                  ? send(next).pipe(
+                      Effect.catch((error) => faulted(owner.runtimeId, error)),
+                    )
+                  : Effect.void,
+            ),
+          ),
+        ),
+        Effect.flatMap(([decision]) =>
+          decision === "wait" ? handOver(next) : Effect.void,
+        ),
+      );
+
+    yield* Queue.take(queue).pipe(
+      Effect.flatMap(handOver),
+      Effect.forever,
+      Effect.forkIn(runnerScope),
+    );
+  });
+
+  /** Stops handing runs to the backend and cancels every run still queued. */
+  const closeDispatch = Effect.fnUntraced(function* () {
+    if (runner !== null) {
+      runner.open = false;
+    }
+    const at = now();
+
+    for (const runId of pending) {
+      yield* apply(executions.finish(runId, "cancelled", null, at, elapsed()));
+    }
+  });
+
+  const closeRunner = Effect.fnUntraced(function* () {
+    if (runner === null) {
+      return;
+    }
+    const closing = runner;
+    runner = null;
+    closing.open = false;
+    pending.clear();
+
+    for (const runId of inFlight) {
+      landed(runId);
+    }
+    // The runner may be in a backend call, which no one waits for under the host lock,
+    // so its scope closes in a fiber of its own.
+    yield* Scope.close(closing.scope, Exit.void).pipe(Effect.forkIn(scope));
+  });
+
+  const endRuntime = Effect.fnUntraced(function* (
+    current: Protocol.Runtime,
+    outcome:
+      | { readonly kind: "stopped" }
+      | { readonly kind: "failed"; readonly message: string | null },
+  ) {
+    const failure =
+      outcome.kind === "failed" ? (outcome.message ?? "The runtime exited") : null;
+
+    yield* apply(executions.interrupt(failure, now(), elapsed()));
+    // The runtime's namespace is gone, so later results never depend on its bindings.
+    executions.forgetBindings();
+    setRuntime({
+      ...current,
+      state: { status: "ended", ended_at: now(), outcome },
+    });
+    yield* closeRunner();
+  });
+
+  /** Publishes a runtime `starting` and opens its runner, ahead of the backend's `start`. */
+  const begin = Effect.fnUntraced(function* (next: Protocol.Runtime) {
+    setRuntime(next);
+    yield* openRunner(next.id);
+  });
+
+  /**
+   * Publishes the replacement a restart reserved once the runtime before it has ended.
+   * Its `start` goes to the backend under control, from a fiber of its own unless a
+   * command takes control first and sends it, so it waits for every call the old
+   * runtime's commands still have out.
+   */
+  const takeOver = Effect.fnUntraced(function* () {
+    if (
+      replacement === null ||
+      (runtime !== null && runtime.state.status !== "ended")
+    ) {
+      return;
+    }
+
+    const { runtime: next, requestId } = replacement;
+
+    replacement = null;
+    removeRuntime(requestId);
+    runtimeRequest = requestId;
+    yield* begin(next);
+    launching = next;
+    yield* controlled(decide(Effect.void, () => Effect.void)).pipe(
+      Effect.forkIn(scope),
+    );
+  });
+
+  const observeRuntime = Effect.fnUntraced(function* (
+    event: Extract<
+      Backend.Event,
+      { readonly _tag: "Starting" | "Running" | "Stopped" | "Exited" }
+    >,
+  ) {
+    if (runtime === null || event.runtimeId !== runtime.id) {
+      return;
+    }
+    const current = runtime;
+
+    switch (event._tag) {
+      case "Starting":
+        if (current.state.status === "starting") {
+          setRuntime({
+            ...current,
+            state: { status: "starting", message: event.message ?? null },
+          });
+        }
+
+        return;
+      case "Running":
+        if (current.state.status === "starting" || current.state.status === "ready") {
+          setRuntime({
+            ...current,
+            marimo_version: event.version ?? null,
+            state: { status: "ready" },
+          });
+        }
+
+        return;
+      case "Stopped":
+      case "Exited": {
+        if (current.state.status === "ended") {
+          return;
+        }
+        const failed = event._tag === "Exited" && current.state.status !== "stopping";
+        yield* endRuntime(
+          current,
+          failed
+            ? { kind: "failed", message: event.reason ?? null }
+            : { kind: "stopped" },
+        );
+
+        yield* takeOver();
+
+        return;
+      }
+    }
+  });
+
+  const observe = Effect.fnUntraced(function* (event: Backend.Event) {
+    if (closed) {
+      return;
+    }
+
+    switch (event._tag) {
+      case "Starting":
+      case "Running":
+      case "Stopped":
+      case "Exited":
+        return yield* observeRuntime(event);
+      case "Scheduled": {
+        if (
+          runtime === null ||
+          runtime.state.status === "ended" ||
+          runtime.id !== event.runtimeId
+        ) {
+          return;
+        }
+
+        const changes = executions.schedule({
+          id: event.runId,
+          notebook_id: notebookId,
+          runtime_id: runtime.id,
+          origin: event.origin,
+          created_at: now(),
+          state: { status: "queued" },
+        });
+
+        // The runtime is busy with its own run, so the runner waits for it to end.
+        if (changes.length > 0) {
+          inFlight.add(event.runId);
+        }
+
+        return yield* apply(changes);
+      }
+
+      case "Planned": {
+        const run = executions.run(event.runId);
+
+        if (run === undefined) {
+          return;
+        }
+
+        return yield* apply(
+          executions.plan(event.runId, event.executions, run.runtime_id, now(), refsOf),
+        );
+      }
+
+      case "Caused":
+        return yield* apply(executions.cause(event.executionId, event.causedById));
+      case "Started":
+        return yield* apply(executions.start(event.executionId, event.at ?? now()));
+      case "Completed":
+        return yield* apply(
+          executions.complete(
+            event.executionId,
+            event.outcome,
+            event.dependsOn,
+            event.at ?? now(),
+            refsOf,
+          ),
+        );
+      case "OutputDisplayed":
+        return yield* apply(executions.display(event.executionId, event.media));
+      case "ConsoleAppended":
+        return yield* apply(
+          executions.appendConsole(event.executionId, event.content, event.id),
+        );
+      case "ConsoleCleared":
+        return yield* apply(executions.clearConsole(event.executionId));
+      case "VariableBound":
+        return yield* apply(
+          executions.bind(
+            event.executionId,
+            event.name,
+            event.type ?? null,
+            event.preview ?? null,
+          ),
+        );
+      case "VariableUpdated":
+        return yield* apply(
+          executions.update(event.name, event.type, event.preview, event.exemptCell),
+        );
+      case "VariableUnbound":
+        return yield* apply(executions.unbind(event.name));
+      case "InputRequested":
+        return yield* apply(
+          executions.request(
+            event.executionId,
+            event.prompt,
+            event.password ?? false,
+            event.id,
+          ),
+        );
+      case "RunDone":
+        return yield* apply(
+          executions.finish(
+            event.runId,
+            event.outcome,
+            event.message ?? null,
+            now(),
+            elapsed(),
+          ),
+        );
+      case "DocumentChanged": {
+        const previous = yield* Ref.get(document);
+
+        const applied = Document.replace(previous, {
+          cells: event.cells,
+          appConfig: event.appConfig,
+          saved: event.saved,
+        });
+
+        return yield* publishChanged(previous, applied, null);
+      }
+    }
+  });
+
+  // ---- background work ------------------------------------------------
+
+  /**
+   * Applies every report the backend has made, in order. Runs under the lock.
+   *
+   * The applier and a command that must answer with what the backend reported both
+   * take reports from the one inbox, so no report is applied twice or out of order.
+   */
+  const absorb = Effect.gen(function* () {
+    for (let event = inbox.shift(); event !== undefined; event = inbox.shift()) {
+      yield* observe(event);
+    }
+  });
+
+  /**
+   * The runtime `answer` names as the stream last published it, once every report the
+   * backend made is applied, so a command's answer is never older than the stream.
+   */
+  const answered = (answer: Protocol.Runtime) =>
+    locked(
+      Effect.gen(function* () {
+        yield* absorb;
+
+        return runtime?.id === answer.id ? runtime : answer;
+      }),
+    );
+
+  /**
+   * Runs a command's `step` under the host lock, then its backend `call` without it.
+   *
+   * Waiting for the lock can be interrupted. Once the lock is held, the step, the lock's
+   * release, and the call run to their end, so the stream never shows a decision whose
+   * call never reached the backend. A start the backend is owed is claimed and sent the
+   * same way before the step, so no command reaches the backend ahead of it. Only the
+   * holder of control runs it.
+   */
+  const decide = <A, B, E>(
+    step: Effect.Effect<A, E>,
+    call: (decided: A) => Effect.Effect<B>,
+  ): Effect.Effect<readonly [A, B], E> =>
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        for (;;) {
+          const decided: Decided<A> = yield* Effect.scoped(
+            Effect.gen(function* () {
+              yield* restore(lock.takeScoped(1));
+              const owed = launching;
+
+              if (owed !== null) {
+                launching = null;
+
+                return { _tag: "Owed", runtime: owed } as const;
+              }
+
+              return { _tag: "Ran", value: yield* step } as const;
+            }),
+          );
+
+          if (decided._tag === "Ran") {
+            return [decided.value, yield* call(decided.value)] as const;
+          }
+
+          yield* engine
+            .start(decided.runtime.id)
+            .pipe(Effect.catch((error) => faulted(decided.runtime.id, error)));
+        }
+      }),
+    );
+
+  /**
+   * Ends the run of an input whose answer never reached the backend, as the protocol
+   * requires: the run fails naming the reply, which cancels the execution that asked,
+   * and the backend drops the run's work. The reply itself stays accepted.
+   */
+  const undelivered = (input: Protocol.Input, fault: Engine.Fault) =>
+    Effect.gen(function* () {
+      const run = yield* locked(
+        Effect.gen(function* () {
+          const runId = executions.runOf(input.execution_id);
+          const run = runId === undefined ? undefined : executions.run(runId);
+
+          if (run !== undefined) {
+            yield* apply(
+              executions.finish(
+                run.id,
+                "failed",
+                `The answer to input ${input.id} did not reach the runtime: ${fault.message}`,
+                now(),
+                elapsed(),
+              ),
+            );
+          }
+
+          return run;
+        }),
+      );
+
+      if (run !== undefined) {
+        yield* engine
+          .cancel(run.id)
+          .pipe(Effect.catch((error) => faulted(run.runtime_id, error)));
+      }
+    });
+
+  /**
+   * Ends `runtimeId` `failed` once a command of its backend faulted, since the engine's
+   * state is unknown after that. A replacement a restart reserved takes over as usual.
+   */
+  const faulted = (runtimeId: string, fault: Engine.Fault) =>
+    locked(
+      Effect.gen(function* () {
+        yield* absorb;
+
+        if (
+          runtime === null ||
+          runtime.id !== runtimeId ||
+          runtime.state.status === "ended"
+        ) {
+          return;
+        }
+
+        yield* endRuntime(runtime, {
+          kind: "failed",
+          message: `The engine's ${fault.operation} failed: ${fault.message}`,
+        });
+        yield* takeOver();
+      }),
+    );
+
+  yield* Queue.take(arrived).pipe(
+    Effect.andThen(locked(absorb)),
+    Effect.forever,
+    Effect.forkScoped,
+  );
+
+  // Teardown waits for the engine's calls in flight before the backend's resources go,
+  // after the analysis worker has stopped and before the notebook's other fibers do.
+  yield* Effect.addFinalizer(() => engine.retire);
+
+  if (engine.analyze) {
+    const analyze = engine.analyze;
+    yield* Effect.gen(function* () {
+      const requestId = yield* Queue.take(analyses);
+      const analyzed = yield* Ref.get(document);
+
+      const cells = yield* analyze(analyzed).pipe(
+        Effect.tapError((error) => Effect.logWarning("Analysis failed", error.message)),
+        Effect.option,
+      );
+
+      if (cells._tag === "None") {
+        return;
+      }
+      yield* locked(
+        Effect.sync(() => {
+          if (closed || Ref.getUnsafe(document).etag !== analyzed.etag) {
+            return;
+          }
+
+          for (const cell of analyzed.cells.values()) {
+            const refs = cells.value[cell.id]?.refs;
+
+            if (refs === undefined) {
+              continue;
+            }
+            sources.delete(cell.code_fingerprint);
+            sources.set(cell.code_fingerprint, refs);
+          }
+
+          for (const fingerprint of sources.keys()) {
+            if (sources.size <= rememberedSources) {
+              break;
+            }
+            sources.delete(fingerprint);
+          }
+
+          analysis = {
+            notebook_id: notebookId,
+            document_etag: analyzed.etag,
+            cells: cells.value,
+          };
+          publish("analysis", analysis, requestId);
+        }),
+      );
+    }).pipe(Effect.forever, Effect.forkScoped);
+    yield* Queue.offer(analyses, null);
+  }
+
+  yield* locked(
+    Effect.suspend(() =>
+      closed ? Effect.void : apply(executions.expire(elapsed(), retention)),
+    ),
+  ).pipe(
+    Effect.delay(Duration.millis(Math.max(10, Math.min(retention, 1000)))),
+    Effect.forever,
+    Effect.forkScoped,
+  );
+
+  // ---- commands -------------------------------------------------------
+
+  const accept = Effect.fnUntraced(function* (
+    live: Protocol.Runtime,
+    origin: Protocol.RunOrigin,
+    queued: (runId: Protocol.RunId) => QueuedRun,
+    requestId: string | null,
+  ) {
+    const run: Protocol.Run = {
+      id: Ids.run(),
+      notebook_id: notebookId,
+      runtime_id: live.id,
+      origin,
+      created_at: now(),
+      state: { status: "queued" },
+    };
+
+    runWaiters.set(run.id, Deferred.makeUnsafe());
+    pending.add(run.id);
+    yield* apply(executions.begin(run, requestId));
+
+    if (runner !== null) {
+      yield* Queue.offer(runner.queue, queued(run.id));
+    }
+
+    return run;
+  });
+
+  const handle: Handle = {
+    id: notebookId,
+    document: Ref.get(document),
+    runtime: Effect.sync(() => runtime),
+    analysis: Effect.sync(() => analysis),
+    run: (runId) => Effect.sync(() => executions.run(runId)),
+
+    edit: (changes, requestId) =>
+      locked(
+        Effect.gen(function* () {
+          yield* require();
+          const previous = yield* Ref.get(document);
+          const result = Document.apply(previous, changes);
+
+          if (result._tag === "Stale") {
+            return yield* stale(
+              result.index,
+              result.cell,
+              `Change ${result.index} names a state the document no longer has`,
+            );
+          }
+
+          if (result._tag === "Invalid") {
+            return yield* new Problems.InvalidRequestProblem({
+              detail: result.message,
+            });
+          }
+
+          yield* publishChanged(previous, result, requestId);
+
+          return response(result.cells);
+        }),
+      ),
+
+    save: ({ ifMatch, decisions = {}, requestId }) =>
+      Effect.gen(function* () {
+        const saving = yield* locked(
+          Effect.gen(function* () {
+            yield* require();
+            const current = yield* Ref.get(document);
+
+            if (ifMatch !== undefined && !ifMatch.includes(current.etag)) {
+              return yield* stale(
+                0,
+                null,
+                "The document has changed since it was read",
+              );
+            }
+
+            return current;
+          }),
+        );
+
+        const saved = engine.save
+          ? yield* engine
+              .save(saving, decisions)
+              .pipe(
+                Effect.catchTag("Fault", (fault) =>
+                  Effect.fail(new Problems.InternalProblem({ detail: fault.message })),
+                ),
+              )
+          : undefined;
+
+        return yield* locked(
+          Effect.gen(function* () {
+            yield* require();
+            const current = yield* Ref.get(document);
+
+            const rewritten =
+              saved?.cells !== undefined || saved?.appConfig !== undefined;
+
+            if (rewritten && current.etag === saving.etag) {
+              const applied = Document.replace(current, {
+                cells:
+                  saved.cells ?? [...current.cells.values()].map(Document.cellInput),
+                appConfig: saved.appConfig,
+                saved: true,
+              });
+
+              yield* publishChanged(current, applied, requestId);
+
+              return response(applied.cells);
+            }
+
+            // The document changed while the store wrote it. The store holds what the
+            // save wrote, so that revision's etag is the saved one, and the newer
+            // edits stay in the document.
+            const stored = rewritten
+              ? Document.replace(saving, {
+                  cells:
+                    saved.cells ?? [...saving.cells.values()].map(Document.cellInput),
+                  appConfig: saved.appConfig,
+                }).state.etag
+              : saving.etag;
+
+            yield* Ref.set(document, Document.markSaved(current, stored));
+            refresh(requestId);
+
+            return response({});
+          }),
+        );
+      }),
+
+    start: (requestId, decisions) =>
+      controlled(
+        decide(
+          Effect.gen(function* () {
+            yield* require();
+
+            if (runtime !== null && runtime.state.status !== "ended") {
+              return { runtime, started: false };
+            }
+
+            if (deleting) {
+              return yield* new Problems.ConflictProblem({
+                detail: `Notebook ${notebookId} is being deleted`,
+              });
+            }
+
+            removeRuntime(requestId);
+            const next = newRuntime();
+            runtimeRequest = requestId;
+            yield* begin(next);
+
+            return { runtime: next, started: true };
+          }),
+          ({ runtime: next, started }) =>
+            started
+              ? engine
+                  .start(next.id, decisions)
+                  .pipe(Effect.catch((error) => faulted(next.id, error)))
+              : Effect.void,
+        ),
+      ).pipe(Effect.map(([began]) => began)),
+
+    stop: (requestId) =>
+      controlled(
+        decide(
+          Effect.gen(function* () {
+            const live = yield* requireLive();
+            runtimeRequest = requestId;
+
+            if (replacement !== null) {
+              settleRuntime(replacement.runtime.id);
+              replacement = null;
+            }
+
+            if (live.state.status === "stopping") {
+              return { answer: live, stopping: false };
+            }
+            const answer: Protocol.Runtime = {
+              ...live,
+              state: { status: "stopping" },
+            };
+            setRuntime(answer);
+            yield* apply(executions.cancelInputs(undefined, requestId));
+            yield* closeDispatch();
+
+            return { answer, stopping: true };
+          }),
+          (stopped) =>
+            stopped.stopping
+              ? engine
+                  .stop(stopped.answer.id)
+                  .pipe(Effect.catch((error) => faulted(stopped.answer.id, error)))
+              : Effect.void,
+        ).pipe(
+          Effect.flatMap(([stopped]) =>
+            stopped.stopping
+              ? answered(stopped.answer)
+              : Effect.succeed(stopped.answer),
+          ),
+        ),
+      ),
+
+    restart: (requestId) =>
+      controlled(
+        decide(
+          Effect.gen(function* () {
+            const live = yield* requireLive();
+
+            if (live.state.status !== "ready") {
+              return yield* new Problems.ConflictProblem({
+                detail: `The runtime is ${live.state.status}; only a ready one restarts`,
+              });
+            }
+
+            runtimeRequest = requestId;
+            const next = newRuntime();
+            replacement = { runtime: next, requestId };
+            setRuntime({ ...live, state: { status: "stopping" } });
+            yield* apply(executions.cancelInputs(undefined, requestId));
+            yield* closeDispatch();
+
+            return { live, next };
+          }),
+          // The replacement takes over once the old runtime has ended, and the answer
+          // is the replacement as the restart reserved it, `starting`.
+          ({ live }) =>
+            engine.stop(live.id).pipe(Effect.catch((error) => faulted(live.id, error))),
+        ),
+      ).pipe(Effect.map(([{ next }]) => next)),
+
+    runCells: (cells, requestId) =>
+      locked(
+        Effect.gen(function* () {
+          const live = yield* requireReady();
+          const current = yield* Ref.get(document);
+          const cellIds: Array<Protocol.CellId> = [];
+
+          for (const [index, requested] of cells.entries()) {
+            const cell = current.cells.get(requested.id);
+
+            if (cell === undefined) {
+              return yield* stale(
+                index,
+                null,
+                `Cell ${requested.id} is not in the document`,
+              );
+            }
+
+            if (requested.etag !== undefined && requested.etag !== cell.etag) {
+              return yield* stale(
+                index,
+                Document.cellRecord(current, cell),
+                `Cell ${requested.id} has changed since it was read`,
+              );
+            }
+
+            cellIds.push(cell.id);
+          }
+
+          const [first, ...rest] = cellIds;
+
+          if (first === undefined) {
+            return yield* new Problems.InvalidRequestProblem({
+              detail: "A run names at least one cell",
+            });
+          }
+
+          return yield* accept(
+            live,
+            { kind: "cells", cell_ids: [first, ...rest] },
+            (runId) => ({ kind: "cells", runId, document: current, cellIds }),
+            requestId,
+          );
+        }),
+      ),
+
+    execute: (code, requestId) =>
+      locked(
+        Effect.gen(function* () {
+          if (!engine.execute) {
+            return yield* new Problems.UnsupportedOperationProblem({
+              detail: "This notebook's engine has no scratch execution",
+            });
+          }
+
+          const live = yield* requireReady();
+
+          return yield* accept(
+            live,
+            { kind: "code", code },
+            (runId) => ({ kind: "code", runId, code }),
+            requestId,
+          );
+        }),
+      ),
+
+    interrupt: (requestId) =>
+      controlled(
+        decide(
+          Effect.gen(function* () {
+            const live = yield* requireReady();
+            yield* apply(executions.cancelInputs(undefined, requestId));
+            const at = now();
+
+            for (const runId of pending) {
+              yield* apply(executions.finish(runId, "cancelled", null, at, elapsed()));
+            }
+
+            return live;
+          }),
+          // Runs accepted meanwhile wait for the control the interrupt holds, so it
+          // reaches only work handed over before it.
+          (live) =>
+            engine.interrupt.pipe(Effect.catch((error) => faulted(live.id, error))),
+        ).pipe(Effect.flatMap(([live]) => answered(live))),
+      ),
+
+    cancel: (runId, requestId) =>
+      controlled(
+        decide(
+          Effect.gen(function* () {
+            yield* require();
+            const run = executions.run(runId);
+
+            if (run === undefined) {
+              return yield* new Problems.NotFoundProblem({
+                detail: `Notebook ${notebookId} has no run ${runId}`,
+              });
+            }
+
+            if (run.state.status === "completed") {
+              return yield* new Problems.ConflictProblem({
+                detail: `Run ${runId} has already ended`,
+              });
+            }
+
+            answering.set(runId, run);
+            yield* apply(executions.cancelInputs(runId, requestId));
+
+            if (pending.has(runId)) {
+              yield* apply(
+                executions.finish(runId, "cancelled", null, now(), elapsed()),
+              );
+
+              return { run: answering.get(runId) ?? run, held: false };
+            }
+
+            return { run, held: true };
+          }),
+          (found) =>
+            found.held
+              ? engine
+                  .cancel(found.run.id)
+                  .pipe(Effect.catch((error) => faulted(found.run.runtime_id, error)))
+              : Effect.void,
+        ).pipe(
+          // The answer is the run as the stream last published it once the backend's
+          // reports are applied, so a run the backend started answers with its start
+          // even if the notebook released it meanwhile, and a run answered queued never
+          // starts.
+          Effect.flatMap(([found]) =>
+            found.held
+              ? locked(
+                  Effect.gen(function* () {
+                    yield* absorb;
+
+                    return answering.get(runId) ?? found.run;
+                  }),
+                )
+              : Effect.succeed(found.run),
+          ),
+          Effect.ensuring(Effect.sync(() => answering.delete(runId))),
+        ),
+      ),
+
+    replyInput: (inputId, value, requestId) =>
+      controlled(
+        decide(
+          Effect.gen(function* () {
+            yield* require();
+            const input = executions.input(inputId);
+
+            if (input === undefined) {
+              return yield* new Problems.NotFoundProblem({
+                detail: `No input ${inputId}`,
+              });
+            }
+
+            if (input.status !== "pending") {
+              return yield* new Problems.ConflictProblem({
+                detail: `Input ${inputId} is ${input.status}`,
+              });
+            }
+
+            // The input is answered before the backend has the value, so the stream
+            // shows the answer ahead of everything the reply sets off.
+            yield* apply(executions.answer(input, requestId ?? ""));
+
+            return { ...input, status: "answered" as const };
+          }),
+          // The reply is accepted once answered, so a delivery that fails ends the
+          // input's run instead of the reply.
+          (answered) =>
+            engine
+              .replyInput(answered.id, value)
+              .pipe(Effect.catch((error) => undelivered(answered, error))),
+        ),
+      ).pipe(Effect.map(([answered]) => answered)),
+
+    emit: (custom, requestId) =>
+      locked(
+        Effect.gen(function* () {
+          yield* require();
+          publish("custom", { type: custom.type, data: custom.data }, requestId);
+        }),
+      ),
+
+    awaitRun: (runId) =>
+      Effect.suspend(() => {
+        const waiter = runWaiters.get(runId);
+
+        if (waiter) {
+          return Deferred.await(waiter);
+        }
+
+        return Effect.sync(() => executions.run(runId));
+      }),
+
+    awaitRuntime: (runtimeId) =>
+      Effect.suspend(() => {
+        const waiter = runtimeWaiters.get(runtimeId);
+
+        return waiter ? Deferred.await(waiter) : Effect.void;
+      }),
+
+    awaitEnded: (runtimeId) =>
+      Effect.suspend(() => {
+        if (closed || runtime?.id !== runtimeId || runtime.state.status === "ended") {
+          return Effect.void;
+        }
+
+        let waiter = endWaiters.get(runtimeId);
+
+        if (!waiter) {
+          waiter = Deferred.makeUnsafe<void>();
+          endWaiters.set(runtimeId, waiter);
+        }
+
+        return Deferred.await(waiter);
+      }),
+
+    snapshot: (scope = "notebook") => {
+      const routing = { notebookId };
+      const entries: Array<StreamLog.Entry> = [];
+
+      if (scope === "notebook") {
+        const state = Ref.getUnsafe(document);
+        for (const cell of state.cells.values()) {
+          entries.push(
+            StreamLog.snapshot(
+              "cell",
+              { cell: Document.cellRecord(state, cell) },
+              routing,
+            ),
+          );
+        }
+
+        entries.push(
+          StreamLog.snapshot("document", { document: Document.record(state) }, routing),
+        );
+
+        if (analysis !== null) {
+          entries.push(StreamLog.snapshot("analysis", { analysis }, routing));
+        }
+      }
+      if (runtime !== null) {
+        entries.push(StreamLog.snapshot("runtime", { runtime }, routing));
+      }
+
+      for (const attachment of attachments.values()) {
+        entries.push(StreamLog.snapshot("attachment", { attachment }, routing));
+      }
+
+      if (scope === "catalog") {
+        return entries;
+      }
+
+      for (const change of executions.records()) {
+        if (change._tag === "Run") {
+          const requestId = executions.snapshotRequest(change.run.id);
+          entries.push(
+            StreamLog.snapshot("run", message("run", change.run, requestId), {
+              notebookId,
+              runId: change.run.id,
+            }),
+          );
+        } else if (change._tag === "Execution") {
+          const runId = change.execution.run_id;
+          entries.push(
+            StreamLog.snapshot(
+              "execution",
+              message("execution", change.execution, executions.snapshotRequest(runId)),
+              { notebookId, runId },
+            ),
+          );
+        } else if (change._tag === "Item") {
+          entries.push(
+            StreamLog.snapshot(
+              change.kind,
+              message(
+                change.kind,
+                change.item,
+                executions.snapshotRequest(change.runId),
+              ),
+              { notebookId, runId: change.runId },
+            ),
+          );
+        }
+      }
+
+      return entries;
+    },
+
+    attach: (input) =>
+      Effect.acquireRelease(
+        locked(
+          Effect.sync(() => {
+            const attachment: Protocol.Attachment = {
+              id: Ids.attachment(),
+              notebook_id: notebookId,
+              identity: input.identity ?? null,
+              kind: input.kind ?? "client",
+              name: input.name ? input.name : null,
+              created_at: now(),
+            };
+
+            attachments.set(attachment.id, attachment);
+            publish("attachment", attachment, null);
+
+            return attachment.id;
+          }),
+        ),
+        (id) =>
+          locked(
+            Effect.sync(() => {
+              if (attachments.delete(id)) {
+                remove("attachment", id, null);
+              }
+            }),
+          ),
+      ).pipe(Effect.asVoid),
+
+    live: () => runtime !== null && runtime.state.status !== "ended",
+
+    reserveDeletion: () =>
+      Effect.suspend(() => {
+        if (runtime !== null && runtime.state.status !== "ended") {
+          return Effect.fail(
+            new Problems.ConflictProblem({ detail: "The notebook has a runtime" }),
+          );
+        }
+
+        if (deleting) {
+          return Effect.fail(
+            new Problems.ConflictProblem({ detail: "The notebook is being deleted" }),
+          );
+        }
+
+        deleting = true;
+
+        return Effect.void;
+      }),
+
+    releaseDeletion: () => {
+      deleting = false;
+    },
+
+    dispose: (requestId) =>
+      Effect.gen(function* () {
+        if (closed) {
+          return;
+        }
+        yield* apply(executions.interrupt(null, now(), elapsed()));
+        yield* apply(executions.clear());
+
+        for (const id of attachments.keys()) {
+          remove("attachment", id, null);
+        }
+        attachments.clear();
+        removeRuntime(requestId);
+
+        if (replacement !== null) {
+          settleRuntime(replacement.runtime.id);
+        }
+        replacement = null;
+        launching = null;
+        closed = true;
+
+        for (const id of runtimeWaiters.keys()) {
+          settleRuntime(id);
+        }
+
+        for (const id of endWaiters.keys()) {
+          settleEnded(id);
+        }
+
+        for (const id of runWaiters.keys()) {
+          settleRun(id, undefined);
+        }
+        yield* closeRunner();
+      }),
+  };
+
+  return handle;
+});

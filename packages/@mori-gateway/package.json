@@ -1,0 +1,13 @@
+{
+  "name": "@mori/gateway",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./Gateway": "./src/Gateway.ts"
+  },
+  "dependencies": {
+    "@marimo-team/client": "file:../../vendor/client",
+    "effect": "4.1.7"
+  }
+}

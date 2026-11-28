@@ -1,0 +1,128 @@
+/**
+ * The messages between a runtime and its worker thread.
+ *
+ * Both sides decode what they receive, since structured clone carries no types.
+ *
+ * @module
+ */
+import { Schema } from "effect";
+
+/** Protocol media, as the worker renders it. */
+export const Media = Schema.Struct({ mimetype: Schema.String, data: Schema.String });
+
+/** Evaluates one compiled cell or scratch execution. */
+export const Run = Schema.Struct({
+  kind: Schema.Literal("run"),
+  executionId: Schema.String,
+  /** The run the execution belongs to, which a cancellation names. */
+  run: Schema.Number,
+  /** The interrupt count when the execution was sent, which later interrupts exceed. */
+  epoch: Schema.Number,
+  source: Schema.String,
+  /** The script name stack traces show, which identifies the cell. */
+  filename: Schema.String,
+  /** Names the worker provides itself, in parameter order after the handle. */
+  provide: Schema.Array(Schema.Literals(["console", "print"])),
+  /** Namespace names whose values follow, in parameter order. */
+  inputs: Schema.Array(Schema.String),
+  /** Names to bind to the returned values when the execution succeeds. */
+  outputs: Schema.Array(Schema.String),
+  /** Namespace names whose values to compare before and after, to report changes. */
+  track: Schema.Array(Schema.String),
+});
+
+/**
+ * Binds `name` to a fresh value decoded from JSON text, as an import cell does.
+ *
+ * The runtime resolved the text from its spool, so the worker never reads a value it
+ * was not handed.
+ */
+export const Load = Schema.Struct({
+  kind: Schema.Literal("load"),
+  executionId: Schema.String,
+  run: Schema.Number,
+  epoch: Schema.Number,
+  name: Schema.String,
+  text: Schema.String,
+});
+
+/**
+ * Serializes the value bound to `name` under the JSON contract, as an export cell does.
+ *
+ * The text arrives as the result's `json`, or the execution fails with the refusal. The
+ * writer stops once the text passes `limit` bytes.
+ */
+export const Export = Schema.Struct({
+  kind: Schema.Literal("export"),
+  executionId: Schema.String,
+  run: Schema.Number,
+  epoch: Schema.Number,
+  name: Schema.String,
+  limit: Schema.Number,
+});
+
+/** Removes names from the namespace. */
+const Forget = Schema.Struct({
+  kind: Schema.Literal("forget"),
+  names: Schema.Array(Schema.String),
+});
+
+/** Stops every execution started so far, including work they left running. */
+const Interrupt = Schema.Struct({ kind: Schema.Literal("interrupt") });
+
+/** Stops the executions of one run, including work they left running. */
+const Cancel = Schema.Struct({ kind: Schema.Literal("cancel"), run: Schema.Number });
+
+/** A message the worker receives. */
+export const Request = Schema.Union([Run, Load, Export, Forget, Interrupt, Cancel]);
+
+export type Request = typeof Request.Type;
+
+/** A namespace value as the runtime publishes it. */
+export const Variable = Schema.Struct({
+  name: Schema.String,
+  type: Schema.String,
+  preview: Schema.String,
+});
+
+/** An execution's result. */
+export const Result = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("succeeded"),
+    output: Schema.NullOr(Media),
+    variables: Schema.Array(Variable),
+    /** The JSON an export serialized. */
+    json: Schema.optionalKey(Schema.String),
+  }),
+  Schema.Struct({
+    status: Schema.Literal("failed"),
+    name: Schema.NullOr(Schema.String),
+    message: Schema.String,
+    traceback: Schema.String,
+    /** The cell's one-based line the error came from, when the stack names it. */
+    line: Schema.NullOr(Schema.Number),
+  }),
+  Schema.Struct({ status: Schema.Literal("cancelled") }),
+]);
+
+export type Result = typeof Result.Type;
+
+/** A message the worker sends. */
+export const Reply = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("ready") }),
+  Schema.Struct({
+    kind: Schema.Literal("console"),
+    executionId: Schema.String,
+    stream: Schema.Literals(["stdout", "stderr"]),
+    text: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("done"),
+    executionId: Schema.String,
+    result: Result,
+    /** Tracked values whose contents the execution changed. */
+    updated: Schema.Array(Variable),
+  }),
+]);
+
+export type Reply = typeof Reply.Type;

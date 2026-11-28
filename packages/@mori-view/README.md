@@ -1,0 +1,110 @@
+# @mori/view
+
+Live notebook models and the view contract for mori's custom clients, built on [`@effect/ui`](https://github.com/Effect-TS/ui).
+
+A view is an `@effect/ui` component that takes `View.Props`, reads the notebook from the `Notebook.Live` query, and emits `View.Events.Selected` when the user picks a cell. The app gives every pane the same props, so all views of a notebook follow one stream and highlight one selection.
+
+```ts
+import { UiSchema } from "@effect/ui";
+import { Html } from "@effect/ui/html";
+import { Schema } from "effect";
+import { AsyncResult } from "effect/reactivity";
+import * as Notebook from "@mori/view/Notebook";
+import * as View from "@mori/view/View";
+
+const OutlineMessage = UiSchema.TaggedEnum({ ClickedCell: { cell: Schema.String } });
+
+const Outline = Html.component({
+  name: "Outline",
+  props: View.Props,
+  model: Schema.Struct({}),
+  message: OutlineMessage,
+  events: View.Events,
+  queries: {
+    notebook: { query: Notebook.Live, args: ({ props }) => View.target(props) },
+  },
+}).make({
+  init: () => ({}),
+  update: {
+    ClickedCell: ($, { cell }) => $.emit(View.Events.Selected({ cell })),
+  },
+  view: (h) =>
+    AsyncResult.isSuccess(h.queries.notebook)
+      ? h.ol.children(
+          h.queries.notebook.value.cells.map((cell) =>
+            h.li
+              .key(cell.id)
+              .attr("data-status", cell.status)
+              .on("click", OutlineMessage.ClickedCell({ cell: cell.id }))
+              .children(cell.label),
+          ),
+        )
+      : h.p("Connecting…"),
+});
+
+export const outline = View.define({
+  id: "outline",
+  title: "Outline",
+  description: "Cell labels in document order.",
+  icon: "flow",
+  component: Outline,
+});
+```
+
+Register `outline` with the built-in views in the web app's [main.ts](../../apps/@mori-web/src/main.ts). Its id appears in workspace URLs, such as `?panes=outline,graph`, and `icon` names an icon from [`@mori/design`](../@mori-design/README.md).
+
+## The snapshot
+
+`Notebook.Live` is a stream query keyed by `{ host, notebook }`. It follows the notebook's event stream through [`@mori/clients`](../@mori-clients/README.md) and folds each state into a `Snapshot.Snapshot`: cells in document order with their dependency layer, parents and children, the freshness of their latest result (`current`, `outdated` with a `reason` and a `detail` sentence, `queued`, `running`, `failed`, or `unexecuted`), output media, console entries, and literal parameters. The snapshot also holds the 50 most recent runs with their executions, variables with revisions, attachments, the runtime, and the 30 most recent custom events. Timestamps are epoch milliseconds.
+
+Every component that watches the same notebook shares one stream, and the host lists the page as attached while it is open. The stream closes three seconds after the last watcher leaves. Helpers in [Snapshot.ts](src/Snapshot.ts) answer common view questions: `stale`, `upstream`, `downstream`, `results` and `ran` for which cells just got a new result, and `parameters`, `withParameter`, `step`, and `featured` for nudging a literal such as `growth = 0.08`. `results` and `ran` return a `Map` by cell id, and a view that keeps per-cell state keys it the same way, since a host may name a cell `constructor` or `__proto__`.
+
+A cell also carries its `config` (column, disabled, hidden code, expanded output) and the `inputs` its latest execution asked for, such as Python's `input()`, in the same `seq` order as its `console`. `document.saved` says whether the current document has reached storage, and `document.savedEtag` names the document that last did.
+
+`Notebook.ready(result)` returns the snapshot of a `Live` result once its stream has sent the whole snapshot and is connected, and undefined before that or while the query switches to another notebook. Cells arrive before their results, so a command chosen from the cells, such as running every stale one, waits for `ready`.
+
+## Commands
+
+The notebook's operations are `Command.Service`s whose results a component maps with `Command.match`:
+
+```ts
+import { Command } from "@effect/ui";
+import * as Notebook from "@mori/view/Notebook";
+
+// In an update:
+$.run(
+  Notebook.Run.make({ target, cells: [{ id: cell.id, etag: cell.etag }] }).pipe(
+    Command.match({
+      onSuccess: (run) => Message.SucceededRun({ run }),
+      onFailure: (error) => Message.FailedOperation({ error }),
+    }),
+  ),
+);
+```
+
+`Edit` applies a group of `Change`s atomically and succeeds with `Accepted`, the etags the host gave the document and each touched cell. `Notebook.replace(cell, code, base)` keeps the cell's name and settings and names `base` as the precondition, the etag `cell` carries by default, and `Notebook.remove(cell)` names the etag the view read. A cell another client changed first fails with an `OperationFailed` whose `status` is `412` and whose `current` is the cell's etag now. A draft passes the etag it started from as `base`, so a change made while it was typed fails instead of being overwritten.
+
+`Run` takes an optional etag for each cell and runs that cell only if it still has that revision. Pass the etag `Accepted` gave an edit to run exactly what the edit wrote. `Run` starts the runtime when the host reports `no-runtime`, then retries while the host answers `409` for a runtime that is still starting. `Save` writes the document to storage with `If-Match`, so a document that changed since the view read its etag fails with `412` and `current` set to the document's etag. `Reply` answers a pending input with a `Redacted` value. `Control` starts, stops, restarts, or interrupts the runtime, answering any start decision with the first option the host offers. `Cancel` ends one run.
+
+## Gateway and hosts
+
+The models reach hosts through a [`@mori/gateway`](../@mori-gateway/src/Gateway.ts), which serves the page and adds each host's token. Provide `Gateway.layerBrowser` in the entry module and `Notebook.layer`, `Host.Notebooks.layer`, and the `Gateway` queries in the component that owns their lifetime:
+
+```ts
+import { Component } from "@effect/ui";
+import { BrowserHost } from "@effect/ui/html";
+import { Layer } from "effect";
+import * as Gateway from "@mori/view/Gateway";
+import * as Host from "@mori/view/Host";
+import * as Notebook from "@mori/view/Notebook";
+
+const Root = RootNoDeps.pipe(
+  Component.provide(
+    Layer.mergeAll(Notebook.layer, Host.Notebooks.layer, Gateway.Hosts.layer),
+  ),
+);
+
+BrowserHost.mount(Root, props, element).pipe(Layer.provide(Gateway.layerBrowser));
+```
+
+`Gateway.authenticate` trades the key from a launch link for a session token, and every later request of the page, its notebook streams included, sends it as `Authorization: Bearer <token>`. `Gateway.layerBrowser` keeps the token in the tab's `sessionStorage`, or in memory when the browser blocks storage, so a reload keeps the session. `Gateway.Hosts` lists the hosts and refetches every four seconds to find new ones. `Host.Notebooks` reads one host's catalog by opening its event stream, taking the snapshot, and closing it, then refetches every five seconds. Browsers allow six connections to one origin over HTTP/1.1, and each open event stream holds one, so a page keeps a stream open only for the notebook it shows.

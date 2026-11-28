@@ -1,0 +1,21 @@
+{
+  "name": "@mori/cli",
+  "private": true,
+  "bin": {
+    "mori": "./src/main.ts"
+  },
+  "type": "module",
+  "exports": {
+    "./Serve": "./src/Serve.ts"
+  },
+  "dependencies": {
+    "@marimo-team/client": "file:../../vendor/client",
+    "@mori/clients": "workspace:*",
+    "@mori/compose": "workspace:*",
+    "@mori/core": "workspace:*",
+    "@mori/gateway": "workspace:*",
+    "@mori/js": "workspace:*",
+    "@mori/sql": "workspace:*",
+    "effect": "4.1.7"
+  }
+}

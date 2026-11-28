@@ -1,0 +1,178 @@
+# Development
+
+## Setup
+
+```sh
+bun setup
+```
+
+Requires Bun and Git. Setup fetches the GitHub revision in the `marimo` field in
+[package.json](package.json), builds marimo's host protocol and client packages with
+the pnpm version that checkout declares, copies them into [vendor](vendor/), and
+installs workspace dependencies.
+
+## Local marimo checkout
+
+To build the vendored packages from a local checkout:
+
+```sh
+MARIMO_CHECKOUT=../marimo bun setup
+```
+
+Rerun setup when switching sources. The override does not change the GitHub pin.
+Update the pin with the checkout's `git rev-parse HEAD` when mori adopts a newer
+protocol. Configure the source in [marimo.ts](scripts/marimo.ts).
+
+## Host protocol
+
+mori implements the marimo [host protocol](https://github.com/marimo-team/marimo/blob/main/protocols/host/spec.md).
+Read the spec and the endpoint descriptions in the vendored
+[host protocol package](vendor/host-protocol/) before changing observable behavior.
+marimo's reference host lives in `marimo/_core` and `marimo/_server/host` of the
+selected checkout, and its conformance suite in `protocols/host/conformance`. When
+the spec leaves a choice open, match the reference host so clients see the same
+behavior from both.
+
+## Effect
+
+Before writing Effect code, read the [installed Effect
+guide](packages/@mori-core/node_modules/effect/AGENTS.md) completely. Follow its
+relevant links and consult the package's [source](packages/@mori-core/node_modules/effect/src)
+for APIs. Use the installed version's guidance rather than examples from other versions.
+
+## Generated code
+
+Follow generated-file headers back to their sources, change the source, and
+regenerate the output. See [setup.ts](scripts/setup.ts) for how vendored marimo
+code is prepared.
+
+## Making a package
+
+Before creating a package, consider where the behavior belongs, what responsibility
+the package would own, and what complexity it would hide from callers. We want
+deep modules that do substantial work through small, coherent interfaces. Callers
+should be able to use a module without learning its internal structure or
+coordinating its implementation details. If the proposed interface exposes most
+of that complexity, rethink the design before extracting it.
+
+A custom host belongs in its own package that depends on
+[@mori/core](packages/@mori-core/README.md) and implements a backend. Keep protocol
+state, ordering, and HTTP behavior in the core so every host shares them.
+
+A custom view is an [Effect UI](https://github.com/Effect-TS/ui) component registered
+with `View.define` from [@mori/view](packages/@mori-view/README.md). Views read the
+live notebook models in `@mori/view` and style themselves with
+[@mori/design](packages/@mori-design/README.md), so they never talk to a host
+directly. Before writing a component, read the installed Effect UI guide at
+`apps/@mori-web/node_modules/@effect/ui/AGENTS.md` completely.
+
+## Lint
+
+`bun run check` lints with [@cloudflare/oxlint-config](https://github.com/cloudflare/oxlint-config)
+through `lint.extends` in [vite.config.ts](vite.config.ts), with type-aware rules and
+type checking. Fix findings in the code. Run `vp lint --fix <path>` with one path per
+call, then `vp fmt`.
+
+Start the README with one clear sentence explaining what the package does,
+followed by a small usage example with the imports and setup someone needs to
+try it. Add only the context needed to use the module correctly. The
+[core README](packages/@mori-core/README.md) shows this structure.
+
+Write connected prose in complete sentences that explain purpose and behavior.
+Avoid choppy fragments, repetitive phrasing, em dashes, and colon-led lists in
+explanatory prose. Keep implementation details and reference documentation in
+the source rather than cataloging exports in the README. Read nearby docstrings
+before editing, and document non-obvious behavior rather than the design
+conversation or what the code already says.
+
+Follow the [Deno and JSR documentation conventions](https://jsr.io/docs/writing-docs).
+Begin every public module with a JSDoc description and an `@module` tag. Document
+exported symbols and their public properties and methods where they are defined.
+Start each comment with a single-line sentence describing what the symbol means
+or does, then explain further in a separate paragraph when needed. Document
+defaults, missing values, and other behavior callers need to understand without
+repeating the TypeScript types. Use `@example` for examples and `{@link ...}` for
+related symbols.
+
+See [Notebook.ts](packages/@mori-core/src/Notebook.ts) for examples of module and
+function documentation.
+
+## Imports
+
+Prefer namespace imports for library functions: `NodeFs.readFile`,
+`NodeCrypto.createHash`, and `Vitest.test`. Keep Effect's module imports (`Effect`,
+`Stream`, `Layer`, etc.): they already provide namespaces. Direct type imports are
+fine.
+
+Use flat module exports, as in [Host.ts](packages/@mori-core/src/Host.ts).
+
+```ts
+export interface Interface {
+  readonly notebook: (id: string) => Effect.Effect<Notebook.Interface, NotFoundProblem>;
+}
+
+export class Service extends Context.Service<Service, Interface>()("@mori/core/Host") {}
+
+export const layer = (options: Options = {}) => Layer.effect(Service, make(options));
+```
+
+```ts
+import { Effect } from "effect";
+import * as Host from "@mori/core/Host";
+
+const program = Effect.gen(function* () {
+  const host = yield* Host.Service;
+  const notebook = yield* host.notebook("n1");
+});
+```
+
+## Type safety
+
+Prefer code the compiler can verify. When a typing limitation requires opting out
+of a check, follow Rust's `SAFETY` convention by explaining why the operation is
+valid and which assumptions the author and reviewer must verify. Keep the
+suppression local and use `@ts-expect-error` so the compiler reports when it is
+no longer needed.
+
+```ts
+// SAFETY: a receipt is stored under its fingerprint, which covers the
+// operation, so every request that reaches it shares the reply and error types.
+// @ts-expect-error The map erases the reply and error types.
+const shared: Deferred.Deferred<A, E> = remembered.reply;
+```
+
+## Tests
+
+Test through the boundary a consumer depends on: the host's operations and event
+streams, the HTTP API, or the files discovery writes. The
+[mock backend](packages/@mori-core/tests/MockBackend.ts) runs scripted cells, so a
+test can produce runs, inputs, failures, and crashes without an engine. Use
+`it.live` when a test waits on real time and `TestClock` when it controls time.
+
+## Commits and PRs
+
+Commits and pull requests help people understand what the code alone cannot
+convey, so clear, thoughtful writing is an essential part of the work.
+
+Walls of text and lists of edits leave the reader to work out what matters.
+Take the time to think clearly about what the person or agent reading your
+commit or PR needs to understand, then organize your explanation around those ideas.
+
+Use a short imperative title. Explain motivation, non-obvious tradeoffs, and
+new capabilities, with length proportional to what needs explaining. A title
+alone can suffice.
+
+Avoid section templates and routine testing reports.
+Discuss testing when the approach changes or a result matters to the reviewer.
+Interleave code snippets or pseudocode with prose when they make a new interface,
+its usage, or a behavior change easier to understand.
+
+## Checks
+
+```sh
+bun run check
+bun run knip
+bun run format
+bun run test
+bun run test:coverage
+```

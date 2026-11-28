@@ -1,0 +1,304 @@
+import { describe as group, expect, it } from "@effect/vitest";
+import { Effect, Fiber } from "effect";
+import * as Host from "../src/Host.ts";
+import * as Idempotency from "../src/Idempotency.ts";
+import type * as Protocol from "../src/Protocol.ts";
+import { cell, cellId, describe, setup, watch } from "./fixtures.ts";
+
+const n1 = "n1";
+
+const replace = (code: string): ReadonlyArray<Protocol.Change> => [
+  { kind: "replace_cell", base_etag: "*", cell: { id: cellId("a"), code } },
+];
+
+group("check order", () => {
+  it.live("answers 501 before 403, 400, and 409", () =>
+    Effect.gen(function* () {
+      const { host } = yield* setup({
+        host: {
+          operations: Host.operations.filter(
+            (operation) => operation !== "notebook.edit",
+          ),
+        },
+        operations: [],
+      });
+
+      const error = yield* host
+        .edit({ key: "", notebookId: n1, body: { changes: replace("x") } })
+        .pipe(Effect.flip);
+
+      expect(error._tag).toBe("UnsupportedOperationProblem");
+    }).pipe(Effect.scoped),
+  );
+
+  it.live(
+    "answers 403 before 400 when the notebook does not permit the operation",
+    () =>
+      Effect.gen(function* () {
+        const { host } = yield* setup({ operations: ["notebook.save"] });
+
+        const error = yield* host
+          .edit({ key: "", notebookId: n1, body: { changes: replace("x") } })
+          .pipe(Effect.flip);
+
+        expect(error._tag).toBe("ForbiddenProblem");
+      }).pipe(Effect.scoped),
+  );
+
+  it.live(
+    "answers 400 for an empty key, then 409 for a key reused with another request",
+    () =>
+      Effect.gen(function* () {
+        const { host } = yield* setup();
+
+        const empty = yield* host
+          .edit({ key: "", notebookId: n1, body: { changes: replace("x") } })
+          .pipe(Effect.flip);
+
+        expect(empty._tag).toBe("InvalidRequestProblem");
+        yield* host.edit({
+          key: "k",
+          notebookId: n1,
+          body: { changes: replace("let x = 5") },
+        });
+
+        const reused = yield* host
+          .edit({ key: "k", notebookId: n1, body: { changes: replace("let x = 6") } })
+          .pipe(Effect.flip);
+
+        expect(reused._tag).toBe("ConflictProblem");
+
+        const elsewhere = yield* host
+          .save({ key: "k", notebookId: n1, body: {} })
+          .pipe(Effect.flip);
+
+        expect(elsewhere._tag).toBe("ConflictProblem");
+      }).pipe(Effect.scoped),
+  );
+
+  it("accepts interrupt and cancel on hosts that run cells or code", () =>
+    Effect.gen(function* () {
+      const options = {
+        operations: () => ["runtime.execute"],
+        permits: () => undefined,
+      };
+
+      yield* Idempotency.check(options, {
+        operation: "runtime.cancel",
+        notebookId: null,
+      });
+
+      const refused = yield* Idempotency.check(
+        { ...options, operations: () => [] },
+        { operation: "runtime.interrupt", notebookId: null },
+      ).pipe(Effect.flip);
+
+      expect(refused._tag).toBe("UnsupportedOperationProblem");
+    }).pipe(Effect.runPromise));
+});
+
+group("receipts", () => {
+  it.live("answers a retry with the original reply without repeating the work", () =>
+    Effect.gen(function* () {
+      const { host, notebook } = yield* setup();
+
+      const call = {
+        key: "edit",
+        notebookId: n1,
+        body: { changes: replace("let x = 7") },
+      };
+
+      const first = yield* host.edit(call);
+      const retried = yield* host.edit(call);
+      expect(retried).toEqual(first);
+      expect((yield* notebook.document).version).toBe(2);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("never reserves a key for a failed request", () =>
+    Effect.gen(function* () {
+      const { host } = yield* setup();
+
+      const stale = yield* host
+        .edit({
+          key: "k",
+          notebookId: n1,
+          body: {
+            changes: [
+              {
+                kind: "replace_cell",
+                base_etag: "0000000000000000",
+                cell: cell("a", ""),
+              },
+            ],
+          },
+        })
+        .pipe(Effect.flip);
+
+      expect(stale._tag).toBe("PreconditionFailedProblem");
+
+      const accepted = yield* host.edit({
+        key: "k",
+        notebookId: n1,
+        body: { changes: replace("let x = 8") },
+      });
+
+      expect(accepted.document.version).toBe(2);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("answers a retried run with the run as it is now", () =>
+    Effect.gen(function* () {
+      const { host } = yield* setup();
+      const stream = yield* Effect.flatMap(host.events({ notebookId: n1 }), watch);
+      yield* stream.ready;
+      yield* host.start({ key: "start", notebookId: n1, body: {} });
+      yield* stream.until((entry) => describe(entry) === "runtime:ready");
+
+      const call = {
+        key: "run",
+        notebookId: n1,
+        body: { cells: [{ id: cellId("a") }] },
+      };
+
+      const accepted = yield* host.run(call);
+      expect(accepted.state.status).toBe("queued");
+      yield* stream.until((entry) => describe(entry) === "run:completed:succeeded");
+      const retried = yield* host.run(call);
+      expect(retried).toMatchObject({
+        id: accepted.id,
+        state: { status: "completed" },
+      });
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("starts a lifecycle receipt's window once its runtime is ready", () =>
+    Effect.gen(function* () {
+      const { host } = yield* setup({
+        host: { window: "100 millis" },
+        mock: { startDelay: 300 },
+      });
+
+      const other = yield* host.forkNotebook(n1);
+      const started = yield* host.start({ key: "s", notebookId: n1, body: {} });
+      yield* Effect.sleep(200);
+
+      const pending = yield* host
+        .start({ key: "s", notebookId: other.id, body: {} })
+        .pipe(Effect.flip);
+
+      expect(pending._tag).toBe("ConflictProblem");
+      expect(yield* host.start({ key: "s", notebookId: n1, body: {} })).toEqual(
+        started,
+      );
+      yield* Effect.sleep(300);
+      const reused = yield* host.start({ key: "s", notebookId: other.id, body: {} });
+      expect(reused.started).toBe(true);
+    }).pipe(Effect.scoped),
+  );
+});
+
+const request = (payload: unknown): Idempotency.Request => ({
+  operation: "notebook.edit",
+  notebookId: null,
+  key: "k",
+  payload,
+});
+
+group("disconnects", () => {
+  const store = Idempotency.make({
+    operations: () => ["notebook.edit"],
+    permits: () => undefined,
+    window: "1 minute",
+  });
+
+  it.live("answers a retry after the caller that claimed the key disconnected", () =>
+    Effect.gen(function* () {
+      const receipts = yield* store;
+      let runs = 0;
+
+      const work = Effect.sleep(50).pipe(
+        Effect.andThen(Effect.sync(() => ++runs)),
+        Effect.as("done"),
+      );
+
+      const first = yield* Effect.forkChild(receipts.execute(request(1), work));
+      yield* Effect.sleep(10);
+      yield* Fiber.interrupt(first);
+
+      const retried = yield* receipts
+        .execute(request(1), work)
+        .pipe(Effect.timeout("1 second"));
+
+      expect(retried).toBe("done");
+      expect(runs).toBe(1);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("frees the key when work fails after its caller disconnected", () =>
+    Effect.gen(function* () {
+      const receipts = yield* store;
+      const failing = Effect.sleep(30).pipe(Effect.andThen(Effect.fail("boom")));
+      const first = yield* Effect.forkChild(receipts.execute(request(1), failing));
+      yield* Effect.sleep(10);
+      yield* Fiber.interrupt(first);
+      yield* Effect.sleep(60);
+      const other = yield* receipts.execute(request(2), Effect.succeed("other"));
+      expect(other).toBe("other");
+    }).pipe(Effect.scoped),
+  );
+});
+
+group("lifecycle receipts", () => {
+  it.live("keeps a stop receipt until its runtime has ended", () =>
+    Effect.gen(function* () {
+      const { host } = yield* setup({
+        host: { window: "100 millis" },
+        mock: { stopDelay: 400 },
+      });
+
+      const other = yield* host.forkNotebook(n1);
+      const stream = yield* Effect.flatMap(host.events({ notebookId: n1 }), watch);
+      yield* stream.ready;
+      yield* host.start({ key: "start", notebookId: n1, body: {} });
+      yield* stream.until((entry) => describe(entry) === "runtime:ready");
+      yield* host.stop({ key: "k", notebookId: n1, body: {} });
+      yield* Effect.sleep(250);
+
+      const pending = yield* host
+        .start({ key: "k", notebookId: other.id, body: {} })
+        .pipe(Effect.flip);
+
+      expect(pending._tag).toBe("ConflictProblem");
+      yield* stream.until((entry) => describe(entry) === "runtime:ended:stopped");
+      yield* Effect.sleep(200);
+      const reused = yield* host.start({ key: "k", notebookId: other.id, body: {} });
+      expect(reused.started).toBe(true);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("hands start decisions to the backend and fingerprints them", () =>
+    Effect.gen(function* () {
+      const { host, instance } = yield* setup();
+      const decisions = { kernel: "reuse" };
+
+      const started = yield* host.start({
+        key: "s",
+        notebookId: n1,
+        body: { decisions },
+      });
+
+      expect(started.started).toBe(true);
+      expect(instance.decisions).toEqual([decisions]);
+
+      const changed = yield* host
+        .start({ key: "s", notebookId: n1, body: { decisions: { kernel: "fresh" } } })
+        .pipe(Effect.flip);
+
+      expect(changed._tag).toBe("ConflictProblem");
+      expect(
+        yield* host.start({ key: "s", notebookId: n1, body: { decisions } }),
+      ).toEqual(started);
+    }).pipe(Effect.scoped),
+  );
+});

@@ -1,0 +1,356 @@
+import { Cell, Execution, Variable } from "@marimo-team/client/protocol";
+import * as Backend from "@mori/core/Backend";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+import * as Freshness from "../src/Freshness.ts";
+import * as Session from "../src/Session.ts";
+import { notebookId, serve, token } from "./fixtures.ts";
+import type { Served } from "./fixtures.ts";
+
+let served: Served | undefined;
+let session: Session.NotebookSession | undefined;
+
+afterEach(async () => {
+  session?.close();
+  await served?.close();
+  served = session = undefined;
+});
+
+async function open(cells: ReadonlyArray<readonly [string, string]>) {
+  served = await serve(cells);
+  session = new Session.NotebookSession(
+    Session.connect({ url: served.url, token }).notebook(notebookId),
+  );
+  await session.ready;
+
+  return { served, session, notebook: session.client };
+}
+
+async function started(cells: ReadonlyArray<readonly [string, string]>) {
+  const opened = await open(cells);
+  expect((await opened.notebook.start()).ok).toBe(true);
+  await opened.session.waitFor((state) => state.runtime?.state.status === "ready");
+
+  return opened;
+}
+
+async function run(ids: ReadonlyArray<string>) {
+  const result = await session!.client.run({ cells: ids.map((id) => ({ id })) });
+
+  if (!result.ok) {
+    throw new Error(`The run was refused: ${result.problem.title}`);
+  }
+  await session!.settled(result.data.id);
+}
+
+const freshness = () => Freshness.compute(session!.state);
+
+describe("freshness over a live host", () => {
+  it("reports cells without an execution as unexecuted", async () => {
+    await open([
+      ["a", "let x = 1"],
+      ["b", "use x"],
+    ]);
+    expect([...freshness()]).toEqual([
+      ["a", { status: "unexecuted" }],
+      ["b", { status: "unexecuted" }],
+    ]);
+  });
+
+  it("reports fresh results as current and live while the runtime runs", async () => {
+    await started([
+      ["a", "let x = 1"],
+      ["b", "use x\nshow done"],
+    ]);
+    await run(["a", "b"]);
+    expect(freshness().get("a")).toMatchObject({ status: "current", live: true });
+    expect(freshness().get("b")).toMatchObject({
+      status: "current",
+      live: true,
+      outcome: "succeeded",
+    });
+
+    expect((await session!.client.stop()).ok).toBe(true);
+    await session!.waitFor((state) => state.runtime?.state.status === "ended");
+    expect(freshness().get("b")).toMatchObject({ status: "current", live: false });
+  });
+
+  it("marks an edited cell and everything that read from it as edited", async () => {
+    await started([
+      ["a", "let x = 1"],
+      ["b", "use x\nlet y = 2"],
+      ["c", "use y"],
+    ]);
+    await run(["a", "b", "c"]);
+
+    const edited = await session!.client.edit([
+      { kind: "replace_cell", base_etag: "*", cell: { id: "a", code: "let x = 10" } },
+    ]);
+
+    expect(edited.ok).toBe(true);
+    await session!.waitFor((state) => state.cells.get("a")?.code === "let x = 10");
+
+    const after = freshness();
+    expect(after.get("a")).toMatchObject({ status: "outdated", reason: "edited" });
+    expect(after.get("b")).toMatchObject({
+      status: "outdated",
+      reason: "edited",
+      detail: expect.stringContaining("x comes from cell a"),
+    });
+    // c reads y from b, which is outdated only because a was edited.
+    expect(after.get("c")).toMatchObject({
+      status: "outdated",
+      reason: "edited",
+      detail: expect.stringContaining("y comes from cell b"),
+    });
+  });
+
+  it("marks a reader as updated when a value advances without rebinding", async () => {
+    await started([
+      ["a", "let x = 1"],
+      ["b", "use x"],
+    ]);
+    await run(["a", "b"]);
+    await served!.report(Backend.Event.VariableUpdated({ name: "x", preview: "2" }));
+    await session!.waitFor((state) =>
+      [...state.variables.values()].some((v) => v.revision.update === 1),
+    );
+    expect(freshness().get("a")).toMatchObject({ status: "current" });
+    expect(freshness().get("b")).toMatchObject({
+      status: "outdated",
+      reason: "updated",
+      detail: "x was updated (revision 0 → 1)",
+    });
+  });
+
+  it("marks a reader as replaced when the binding cell runs again", async () => {
+    await started([
+      ["a", "let x = 1"],
+      ["b", "use x"],
+    ]);
+    await run(["a", "b"]);
+    const first = freshness().get("a");
+    await run(["a"]);
+    expect(freshness().get("a")).toMatchObject({ status: "current" });
+    expect(freshness().get("a")).not.toEqual(first);
+    expect(freshness().get("b")).toMatchObject({
+      status: "outdated",
+      reason: "replaced",
+      detail: "x was bound again by another execution",
+    });
+  });
+
+  it("follows an execution through queued and running", async () => {
+    await started([["slow", "sleep 300\nlet z = 1"]]);
+    const result = await session!.client.run({ cells: [{ id: "slow" }] });
+    expect(result.ok).toBe(true);
+    await session!.waitFor((state) => {
+      const status = Freshness.compute(state).get("slow")?.status;
+
+      return status === "queued" || status === "running";
+    });
+    await session!.waitFor(
+      (state) => Freshness.compute(state).get("slow")?.status === "running",
+    );
+    await session!.waitFor(
+      (state) => Freshness.compute(state).get("slow")?.status === "current",
+    );
+  });
+
+  it("reads a current failure as failed", async () => {
+    await started([["boom", "fail boom"]]);
+    await run(["boom"]);
+    const cell = freshness().get("boom")!;
+    expect(cell).toMatchObject({ status: "current", outcome: "failed" });
+    expect(Freshness.isFailed(cell)).toBe(true);
+    expect(Freshness.glyph(cell)).toBe("✕");
+  });
+});
+
+// ---- the rules on hand-built state -------------------------------------
+// The records go through the protocol's schemas, which brand their ids.
+
+const cell = (id: string, fingerprint: string) =>
+  Cell.parse({
+    id,
+    notebook_id: "n1",
+    code: "",
+    name: id,
+    config: { column: null, disabled: false, hide_code: false, expand_output: false },
+    etag: `e-${fingerprint}`,
+    code_fingerprint: fingerprint,
+    version: 1,
+  });
+
+const execution = (
+  id: string,
+  cellId: string,
+  fingerprint: string,
+  dependsOn: Record<string, { execution_id: string; update: number } | null>,
+) =>
+  Execution.parse({
+    id,
+    run_id: "r1",
+    runtime_id: "rt1",
+    caused_by_id: null,
+    cell_id: cellId,
+    code_fingerprint: fingerprint,
+    created_at: null,
+    state: {
+      status: "completed",
+      started_at: null,
+      completed_at: null,
+      outcome: { kind: "succeeded" },
+      depends_on: dependsOn,
+    },
+  });
+
+const variable = (
+  name: string,
+  executionId: string,
+  revision: { execution_id: string; update: number },
+) =>
+  Variable.parse({
+    id: `v-${name}`,
+    execution_id: executionId,
+    name,
+    revision,
+    type: null,
+    preview: null,
+  });
+
+const byId = <T extends { readonly id: string }>(...records: ReadonlyArray<T>) =>
+  new Map(records.map((record) => [record.id, record]));
+
+describe("freshness rules", () => {
+  it("prefers replaced over updated over edited when several apply", () => {
+    const result = Freshness.compute({
+      cells: byId(cell("a", "fa"), cell("b", "fb2")),
+      executions: byId(
+        execution("ea", "a", "fa", {}),
+        execution("eb", "b", "fb1", {
+          x: { execution_id: "ea", update: 0 },
+          gone: null,
+        }),
+      ),
+      variables: byId(
+        variable("x", "ea", { execution_id: "ea", update: 3 }),
+        variable("gone", "ea", { execution_id: "ea", update: 0 }),
+      ),
+    });
+
+    expect(result.get("b")).toMatchObject({
+      status: "outdated",
+      reason: "replaced",
+      detail: "gone is now bound",
+    });
+  });
+
+  it("matches a revision carried forward from an earlier execution", () => {
+    const result = Freshness.compute({
+      cells: byId(cell("a", "fa"), cell("b", "fb")),
+      executions: byId(
+        execution("ea2", "a", "fa", {}),
+        execution("eb", "b", "fb", { np: { execution_id: "ea1", update: 0 } }),
+      ),
+      variables: byId(variable("np", "ea2", { execution_id: "ea1", update: 0 })),
+    });
+
+    expect(result.get("b")).toMatchObject({ status: "current", live: false });
+  });
+
+  it("judges executions in a dependency cycle by their other dependencies", () => {
+    const result = Freshness.compute({
+      cells: byId(cell("a", "fa"), cell("b", "fb")),
+      executions: byId(
+        execution("ea", "a", "fa", { q: { execution_id: "eb", update: 0 } }),
+        execution("eb", "b", "fb", { p: { execution_id: "ea", update: 0 } }),
+      ),
+      variables: byId(
+        variable("p", "ea", { execution_id: "ea", update: 0 }),
+        variable("q", "eb", { execution_id: "eb", update: 0 }),
+      ),
+    });
+
+    expect(result.get("a")).toMatchObject({ status: "current" });
+    expect(result.get("b")).toMatchObject({ status: "current" });
+  });
+
+  it("spreads outdatedness around a cycle whichever cell is judged first", () => {
+    // a was edited and reads q from b, while b's x was updated and b reads p from a.
+    const records = {
+      cells: [cell("a", "fa2"), cell("b", "fb")],
+      executions: [
+        execution("ea", "a", "fa1", { q: { execution_id: "eb", update: 0 } }),
+        execution("eb", "b", "fb", {
+          p: { execution_id: "ea", update: 0 },
+          x: { execution_id: "ex", update: 0 },
+        }),
+      ],
+      variables: [
+        variable("p", "ea", { execution_id: "ea", update: 0 }),
+        variable("q", "eb", { execution_id: "eb", update: 0 }),
+        variable("x", "ex", { execution_id: "ex", update: 1 }),
+      ],
+    };
+
+    const verdicts = [false, true].map((reversed) => {
+      const order = <T>(list: ReadonlyArray<T>) =>
+        reversed ? [...list].reverse() : list;
+
+      const result = Freshness.compute({
+        cells: byId(...order(records.cells)),
+        executions: byId(...order(records.executions)),
+        variables: byId(...order(records.variables)),
+      });
+
+      return [result.get("a"), result.get("b")];
+    });
+
+    expect(verdicts[0]).toEqual(verdicts[1]);
+    expect(verdicts[0]).toMatchObject([
+      {
+        status: "outdated",
+        reason: "updated",
+        detail:
+          "q comes from cell b, which is outdated: x was updated (revision 0 → 1)",
+      },
+      {
+        status: "outdated",
+        reason: "updated",
+        detail: "x was updated (revision 0 → 1)",
+      },
+    ]);
+  });
+
+  it("marks a reader in a cycle with an edited cell as edited in either order", () => {
+    const records = {
+      cells: [cell("a", "fa2"), cell("b", "fb")],
+      executions: [
+        execution("ea", "a", "fa1", { q: { execution_id: "eb", update: 0 } }),
+        execution("eb", "b", "fb", { p: { execution_id: "ea", update: 0 } }),
+      ],
+      variables: [
+        variable("p", "ea", { execution_id: "ea", update: 0 }),
+        variable("q", "eb", { execution_id: "eb", update: 0 }),
+      ],
+    };
+
+    for (const reversed of [false, true]) {
+      const order = <T>(list: ReadonlyArray<T>) =>
+        reversed ? [...list].reverse() : list;
+
+      const result = Freshness.compute({
+        cells: byId(...order(records.cells)),
+        executions: byId(...order(records.executions)),
+        variables: byId(...order(records.variables)),
+      });
+
+      expect(result.get("a")).toMatchObject({ status: "outdated", reason: "edited" });
+      expect(result.get("b")).toMatchObject({
+        status: "outdated",
+        reason: "edited",
+        detail: "p comes from cell a, which is outdated: Cell a changed since it ran",
+      });
+    }
+  });
+});

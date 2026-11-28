@@ -1,0 +1,131 @@
+import { assert, describe, it } from "@effect/vitest";
+import { Effect, Layer } from "effect";
+import * as Gateway from "../src/Gateway.ts";
+
+interface Sent {
+  readonly method: string;
+  readonly path: string;
+  readonly authorization: string | null;
+}
+
+/** A gateway that issues the session `s1` for the launch key `launch`. */
+const gateway = () => {
+  const sent: Array<Sent> = [];
+
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const url = new URL(
+      typeof input === "string" ? input : "href" in input ? input.href : input.url,
+    );
+    const authorization = new Headers(init?.headers).get("authorization");
+    sent.push({ method: init?.method ?? "GET", path: url.pathname, authorization });
+
+    if (url.pathname === "/api/session" && init?.method === "POST") {
+      return authorization === "Bearer launch"
+        ? Response.json({ token: "s1" })
+        : Response.json({ code: "session-required" }, { status: 401 });
+    }
+
+    return authorization === "Bearer s1"
+      ? Response.json(url.pathname === "/api/hosts" ? [] : { authenticated: true })
+      : Response.json({ code: "session-required" }, { status: 401 });
+  };
+
+  return { sent, fetch };
+};
+
+/** A `sessionStorage` stand-in that outlives the gateway values made with it. */
+const storage = () => {
+  const items = new Map<string, string>();
+
+  return {
+    getItem: (key: string) => items.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      items.set(key, value);
+    },
+  };
+};
+
+const origin = "http://127.0.0.1:2780";
+
+describe("Gateway.authenticate", () => {
+  it.effect("sends the session token in a header on every later request", () => {
+    const { sent, fetch } = gateway();
+
+    return Effect.gen(function* () {
+      yield* Gateway.authenticate("launch");
+      const service = yield* Gateway.Service;
+      yield* service.request("/api/hosts");
+      // The stand-in answers no protocol body, so the run fails after it is sent.
+      yield* Effect.promise(() =>
+        service
+          .client("sql")
+          .notebook("n1")
+          .run({ cells: [{ id: "growth" }] })
+          .catch(() => undefined),
+      );
+
+      assert.deepStrictEqual(
+        sent.map(({ method, path, authorization }) => [method, path, authorization]),
+        [
+          ["POST", "/api/session", "Bearer launch"],
+          ["GET", "/api/session", "Bearer s1"],
+          ["GET", "/api/hosts", "Bearer s1"],
+          ["POST", "/api/hosts/sql/marimo/notebooks/n1/runtime/runs", "Bearer s1"],
+        ],
+      );
+    }).pipe(Effect.provide(Gateway.layer({ origin, identity: "tab", fetch })));
+  });
+
+  it.effect("keeps the tab's session across a reload", () => {
+    const { sent, fetch } = gateway();
+    const tab = storage();
+    const load = () => Gateway.layer({ origin, identity: "tab", fetch, storage: tab });
+
+    return Effect.gen(function* () {
+      yield* Gateway.authenticate("launch").pipe(Effect.provide(load()));
+      yield* Gateway.authenticate(null).pipe(Effect.provide(load()));
+
+      assert.deepStrictEqual(sent.at(-1), {
+        method: "GET",
+        path: "/api/session",
+        authorization: "Bearer s1",
+      });
+    });
+  });
+
+  it.effect("keeps the session in memory when storage is blocked", () => {
+    const { fetch } = gateway();
+    const blocked = {
+      getItem: () => {
+        throw new Error("SecurityError");
+      },
+      setItem: () => {
+        throw new Error("SecurityError");
+      },
+    };
+
+    return Effect.gen(function* () {
+      yield* Gateway.authenticate("launch");
+      const response = yield* (yield* Gateway.Service).request("/api/hosts");
+
+      assert.strictEqual(response.status, 200);
+    }).pipe(
+      Effect.provide(
+        Layer.succeed(
+          Gateway.Service,
+          Gateway.make({ origin, identity: "tab", fetch, storage: blocked }),
+        ),
+      ),
+    );
+  });
+
+  it.effect("asks for the launch link without a session", () => {
+    const { fetch } = gateway();
+
+    return Effect.gen(function* () {
+      const error = yield* Gateway.authenticate(null).pipe(Effect.flip);
+
+      assert.strictEqual(error._tag, "SessionRequired");
+    }).pipe(Effect.provide(Gateway.layer({ origin, identity: "tab", fetch })));
+  });
+});

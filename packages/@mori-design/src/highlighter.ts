@@ -1,0 +1,327 @@
+/**
+ * The Shiki highlighter behind `CodeTokens`, loaded on demand in a chunk of its own.
+ *
+ * It runs Shiki's core with the JavaScript regex engine, so it needs no WebAssembly,
+ * and loads each grammar from `@shikijs/langs` the first time code of its language
+ * mounts. Python loads SQL and Markdown too, because marimo cells hold SQL in
+ * `mo.sql(f"""...""")` and Markdown in `mo.md(r"""...""")`, and those bodies are
+ * colored in their own language.
+ *
+ * The theme names each token's kind as a `--code-*` custom property, such as
+ * `var(--code-keyword)`, and {@link tokenize} reports that kind, so `style.css` decides
+ * every color and weight.
+ *
+ * @module
+ */
+import type { LanguageInput, ThemeRegistration } from "shiki/core";
+import { createHighlighterCore } from "shiki/core";
+import { createJavaScriptRegexEngine } from "shiki/engine/javascript";
+import type { Language } from "./Code.ts";
+
+/** One run of code in one color. */
+export interface Token {
+  readonly content: string;
+  /** The token's kind, such as `keyword`, or undefined for plain code. */
+  readonly kind: string | undefined;
+}
+
+/** Code as lines of tokens. */
+export type Lines = ReadonlyArray<ReadonlyArray<Token>>;
+
+const kind = (name: string) => `var(--code-${name})`;
+
+/**
+ * mori's light theme. Keywords are navy, strings and numbers seafoam, and comments
+ * muted, starting from the scopes GitHub's light theme colors.
+ */
+const theme: ThemeRegistration = {
+  name: "mori",
+  type: "light",
+  fg: kind("plain"),
+  bg: "transparent",
+  settings: [
+    { settings: { foreground: kind("plain") } },
+    {
+      scope: ["comment", "punctuation.definition.comment", "string.comment"],
+      settings: { foreground: kind("comment") },
+    },
+    {
+      scope: [
+        "keyword",
+        "storage",
+        "storage.type",
+        "storage.modifier",
+        "keyword.operator.new",
+        "keyword.operator.expression",
+        "keyword.operator.logical.python",
+        "keyword.operator.word",
+        "variable.language",
+        "entity.name.tag",
+      ],
+      settings: { foreground: kind("keyword") },
+    },
+    {
+      scope: [
+        "keyword.operator",
+        "storage.type.function.arrow",
+        "punctuation",
+        "meta.brace",
+        "punctuation.definition.template-expression",
+        "punctuation.section.embedded",
+      ],
+      settings: { foreground: kind("punctuation") },
+    },
+    {
+      scope: [
+        "string",
+        "string.quoted",
+        "string.template",
+        "string.regexp",
+        "punctuation.definition.string",
+        "markup.inline.raw",
+        "markup.raw",
+        "markup.fenced_code",
+      ],
+      settings: { foreground: kind("string") },
+    },
+    {
+      scope: [
+        "constant.numeric",
+        "constant.language",
+        "constant.character",
+        "support.constant",
+        "constant.other",
+      ],
+      settings: { foreground: kind("number") },
+    },
+    {
+      scope: [
+        "entity.name.function",
+        "support.function",
+        "variable.function",
+        "meta.function-call.generic",
+        "markup.underline.link",
+        "string.other.link",
+      ],
+      settings: { foreground: kind("function") },
+    },
+    {
+      scope: [
+        "entity.name.type",
+        "entity.name.class",
+        "entity.other.inherited-class",
+        "support.type",
+        "support.class",
+        "storage.type.sql",
+        "meta.decorator",
+        "entity.name.function.decorator",
+      ],
+      settings: { foreground: kind("type") },
+    },
+    {
+      scope: [
+        "markup.heading",
+        "entity.name.section",
+        "punctuation.definition.heading",
+        "markup.bold",
+      ],
+      settings: { foreground: kind("heading") },
+    },
+    { scope: ["markup.quote", "markup.list"], settings: { foreground: kind("plain") } },
+  ],
+};
+
+const grammars: Record<Language, () => LanguageInput> = {
+  javascript: () => import("@shikijs/langs/javascript"),
+  markdown: () => import("@shikijs/langs/markdown"),
+  python: () => import("@shikijs/langs/python"),
+  sql: () => import("@shikijs/langs/sql"),
+};
+
+/** The grammars a language's code needs, embedded languages included. */
+const needs: Record<Language, ReadonlyArray<Language>> = {
+  javascript: ["javascript"],
+  markdown: ["markdown"],
+  python: ["python", "sql", "markdown"],
+  sql: ["sql"],
+};
+
+const highlighter = createHighlighterCore({
+  themes: [theme],
+  langs: [],
+  engine: createJavaScriptRegexEngine(),
+});
+
+const loading = new Map<Language, Promise<void>>();
+const loaded = new Set<Language>();
+let shiki: Awaited<typeof highlighter> | undefined;
+
+const grammar = (language: Language) => {
+  let pending = loading.get(language);
+
+  if (pending === undefined) {
+    pending = highlighter
+      .then(async (resolved) => {
+        await resolved.loadLanguage(grammars[language]());
+        shiki = resolved;
+        loaded.add(language);
+      })
+      .catch((error: unknown) => {
+        // A failed load is tried again by the next mount rather than remembered.
+        loading.delete(language);
+        throw error;
+      });
+    loading.set(language, pending);
+  }
+
+  return pending;
+};
+
+/** Loads Shiki and the grammars `language` needs. Loads each grammar once. */
+export const load = async (language: Language): Promise<void> => {
+  await Promise.all(needs[language].map(grammar));
+};
+
+/** Whether {@link tokenize} colors `language` now. */
+export const has = (language: Language): boolean =>
+  needs[language].every((name) => loaded.has(name));
+
+const kindOf = (color: string | undefined) => {
+  const match = color === undefined ? null : /^var\(--code-([a-z]+)\)$/.exec(color);
+
+  return match?.[1] === undefined || match[1] === "plain" ? undefined : match[1];
+};
+
+const plain = (code: string): Array<Array<Token>> =>
+  code
+    .split("\n")
+    .map((line) => (line === "" ? [] : [{ content: line, kind: undefined }]));
+
+const colored = (code: string, language: Language): Array<Array<Token>> => {
+  if (shiki === undefined || !loaded.has(language)) {
+    return plain(code);
+  }
+
+  return shiki
+    .codeToTokensBase(code, { lang: language, theme: "mori" })
+    .map((line) =>
+      line.map((token) => ({ content: token.content, kind: kindOf(token.color) })),
+    );
+};
+
+/** Appends `next` to `lines`, the first line of `next` continuing the last of `lines`. */
+const join = (lines: Array<Array<Token>>, next: Array<Array<Token>>) => {
+  const [first = [], ...rest] = next;
+  const last = lines.at(-1);
+
+  if (last === undefined) {
+    lines.push(first);
+  } else {
+    last.push(...first);
+  }
+  lines.push(...rest);
+
+  return lines;
+};
+
+/**
+ * A marimo body's lines below its first with their shared indent removed, so Markdown
+ * doesn't read an indented body as a code block, and the indent as tokens to restore.
+ */
+function dedent(body: string, language: Language): Array<Array<Token>> {
+  const [first = "", ...rest] = body.split("\n");
+  const indent = Math.min(
+    ...rest
+      .filter((line) => line.trim() !== "")
+      .map((line) => /^[ \t]*/.exec(line)?.[0].length ?? 0),
+  );
+  const cut = Number.isFinite(indent) ? indent : 0;
+  const head = colored(first, language);
+  const lines = colored(rest.map((line) => line.slice(cut)).join("\n"), language);
+
+  return rest.length === 0
+    ? head
+    : [
+        ...head,
+        ...lines.map((tokens, at) => {
+          const lead = (rest[at] ?? "").slice(0, cut);
+
+          return lead === "" ? tokens : [{ content: lead, kind: undefined }, ...tokens];
+        }),
+      ];
+}
+
+/** A marimo call whose triple-quoted string holds SQL or Markdown. */
+const marimoBody = /\bmo\.(sql|md)\(\s*([rRfF]{0,2})("""|''')/g;
+
+/** Python with the bodies of `mo.sql` and `mo.md` colored as SQL and Markdown. */
+function python(code: string): Array<Array<Token>> {
+  const lines: Array<Array<Token>> = [[]];
+  let from = 0;
+
+  for (const match of code.matchAll(marimoBody)) {
+    const quote = match[3] ?? '"""';
+    const open = match.index + match[0].length;
+    const close = code.indexOf(quote, open);
+
+    if (close === -1) {
+      break;
+    }
+    const prefix = match[2] ?? "";
+    join(
+      lines,
+      colored(code.slice(from, open - quote.length - prefix.length), "python"),
+    );
+    join(lines, [[{ content: prefix + quote, kind: "string" }]]);
+    join(
+      lines,
+      dedent(code.slice(open, close), match[1] === "sql" ? "sql" : "markdown"),
+    );
+    join(lines, [[{ content: quote, kind: "string" }]]);
+    from = close + quote.length;
+  }
+
+  return join(lines, colored(code.slice(from), "python"));
+}
+
+const tokensOf = (code: string, language: Language): Array<Array<Token>> =>
+  language === "python" ? python(code) : colored(code, language);
+
+const cache = new Map<string, Lines>();
+const cacheSize = 400;
+
+/**
+ * `code` as lines of tokens in `language`, or as plain lines before its grammars load.
+ *
+ * A first line that names an engine, such as `%%sql`, is a `marker` token, and the
+ * code after it is colored in `language`.
+ */
+export function tokenize(code: string, language: Language): Lines {
+  const key = `${language}\u0000${code}`;
+  const cached = cache.get(key);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  if (!has(language)) {
+    return plain(code);
+  }
+  const marker = code.startsWith("%%") ? (code.split("\n", 1)[0] ?? "") : "";
+  const lines =
+    marker === ""
+      ? tokensOf(code, language)
+      : [
+          [{ content: marker, kind: "marker" }],
+          ...(code.length > marker.length
+            ? tokensOf(code.slice(marker.length + 1), language)
+            : []),
+        ];
+
+  if (cache.size >= cacheSize) {
+    cache.delete(cache.keys().next().value ?? "");
+  }
+  cache.set(key, lines);
+
+  return lines;
+}

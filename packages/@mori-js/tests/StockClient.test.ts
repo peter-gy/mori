@@ -1,0 +1,78 @@
+import * as NodeFs from "node:fs/promises";
+import * as NodePath from "node:path";
+import { expect, it } from "@effect/vitest";
+import { Format, writeExamples } from "../src/index.ts";
+import { data, open, result } from "./host.ts";
+
+const byText = (a: string, b: string) => a.localeCompare(b);
+
+it("runs every example notebook through the stock client", async () => {
+  const s = await open(writeExamples);
+
+  try {
+    expect(s.notebooks.map((record) => record.path ?? "").toSorted(byText)).toEqual([
+      "epidemic.js",
+      "pipeline.js",
+      "pricing.js",
+    ]);
+
+    for (const record of s.notebooks) {
+      const notebook = await s.notebook(record.path ?? "");
+      const state = await notebook.state();
+      const ids = state.cells.map((cell) => cell.id);
+
+      expect(ids.length).toBeGreaterThanOrEqual(8);
+      await notebook.start();
+      expect((await notebook.run(...ids)).state).toMatchObject({
+        outcome: { kind: "succeeded" },
+      });
+      const ran = await notebook.state();
+
+      expect(ran.executions.map((item) => item.cell_id ?? "").toSorted(byText)).toEqual(
+        ids.toSorted(byText),
+      );
+      expect(ran.outputs.some((item) => item.media?.data.startsWith("<svg"))).toBe(
+        true,
+      );
+    }
+  } finally {
+    await s.close();
+  }
+});
+
+it("reruns a forecast when a parameter changes and saves the change", async () => {
+  const s = await open(writeExamples);
+
+  try {
+    const notebook = await s.notebook("pricing.js");
+
+    await notebook.start();
+    await notebook.run("growth");
+    const before = result(await notebook.state(), "summary").output?.data;
+
+    await notebook.replace("growth", "const growth = 0.12;");
+    await notebook.run("growth");
+    const after = result(await notebook.state(), "summary").output?.data;
+
+    expect(before).toContain("<strong>8.0%</strong>");
+    expect(after).toContain("<strong>12.0%</strong>");
+    data(await notebook.client.save());
+    const text = await NodeFs.readFile(NodePath.join(s.root, "pricing.js"), "utf8");
+
+    expect(Format.parse(text).cells.find((cell) => cell.id === "growth")?.code).toBe(
+      "const growth = 0.12;",
+    );
+  } finally {
+    await s.close();
+  }
+});
+
+it("writes examples without replacing existing files", async () => {
+  const s = await open(writeExamples);
+
+  try {
+    await expect(writeExamples(s.root)).rejects.toThrow();
+  } finally {
+    await s.close();
+  }
+});

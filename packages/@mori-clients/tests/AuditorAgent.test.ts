@@ -1,0 +1,268 @@
+import { Effect } from "effect";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+import * as AuditorAgent from "../src/AuditorAgent.ts";
+import * as Freshness from "../src/Freshness.ts";
+import * as Session from "../src/Session.ts";
+import * as SqlDisplay from "../src/SqlDisplay.ts";
+import { notebookId, serve, token } from "./fixtures.ts";
+import type { Served } from "./fixtures.ts";
+
+const cleanup: Array<() => void | Promise<void>> = [];
+
+/** The document order as plain strings, for comparing with literal ids. */
+const order = (state: Session.NotebookState): ReadonlyArray<string> =>
+  state.document?.order ?? [];
+
+afterEach(async () => {
+  for (const step of cleanup.splice(0).reverse()) {
+    await step();
+  }
+});
+
+/** A host with a person's browser attached and a runtime started. */
+async function collaborate(cells: ReadonlyArray<readonly [string, string]>) {
+  const served: Served = await serve(cells);
+  cleanup.push(() => served.close());
+
+  const human = new Session.NotebookSession(
+    Session.connect({
+      url: served.url,
+      token,
+      attachment: { kind: "browser", name: "Ada's browser" },
+    }).notebook(notebookId),
+  );
+
+  cleanup.push(() => human.close());
+  await human.ready;
+  expect((await human.client.start()).ok).toBe(true);
+  await human.waitFor((state) => state.runtime?.state.status === "ready");
+
+  return { served, human };
+}
+
+const options = (served: Served): AuditorAgent.Options => ({
+  url: served.url,
+  token,
+  notebookId,
+  timeout: 5000,
+});
+
+describe("auditAndPatch", () => {
+  it("runs stale cells, records their lineage, writes the summary, and tells everyone", async () => {
+    const { served, human } = await collaborate([
+      ["load", "let orders = 3"],
+      ["total", "use orders\nshow 9"],
+    ]);
+
+    const kinds = new Set<string>();
+    human.subscribe((state) => {
+      for (const attachment of state.attachments.values()) {
+        kinds.add(`${attachment.kind}:${attachment.name}`);
+      }
+    });
+
+    const heard = human.waitFor((state) =>
+      state.custom.some((event) => event.type === AuditorAgent.eventType),
+    );
+
+    const report = await Effect.runPromise(AuditorAgent.auditAndPatch(options(served)));
+
+    expect(kinds).toEqual(new Set(["browser:Ada's browser", "agent:mori-auditor"]));
+    expect(report.run).toMatchObject({
+      cells: ["load", "total"],
+      outcome: "succeeded",
+    });
+    expect(report.stale).toEqual([]);
+    expect(report.roots).toEqual(["load"]);
+    expect(report.leaves).toEqual(["total"]);
+    expect(report.cells.map((cell) => cell.freshness)).toEqual(["current", "current"]);
+
+    const state = await human.waitFor((current) => current.cells.has("mori_audit"));
+    const loaded = Freshness.latestExecutions(state.executions).get("load")!;
+    expect(report.lineage.total).toEqual({
+      orders: { execution_id: loaded.id, update: 0 },
+    });
+    expect(report.summary).toMatchObject({ cell_id: "mori_audit", attempts: 1 });
+    const summary = SqlDisplay.parse(state.cells.get("mori_audit")!.code!);
+    expect(summary).toMatchObject({ kind: "markdown" });
+    expect(summary.text).toContain("| `total` | current |");
+
+    const event = (await heard).custom.find(
+      (item) => item.type === AuditorAgent.eventType,
+    )!;
+
+    const decoded = AuditorAgent.decodeReport(event.data);
+    expect(decoded._tag).toBe("Some");
+    expect(decoded._tag === "Some" && decoded.value).toEqual(report);
+
+    // The auditor detaches once it is done.
+    const alone = await human.waitFor((current) => current.attachments.size === 1);
+    expect([...alone.attachments.values()][0]?.kind).toBe("browser");
+  });
+
+  it("reports outdated cells and diagnostics without running when told not to", async () => {
+    const { served, human } = await collaborate([
+      ["a", "let x = 1"],
+      ["b", "use x"],
+    ]);
+
+    const run = await human.client.run({ cells: [{ id: "a" }, { id: "b" }] });
+
+    if (!run.ok) {
+      throw new Error(run.problem.title);
+    }
+    await human.settled(run.data.id);
+    await human.client.edit([
+      { kind: "replace_cell", base_etag: "*", cell: { id: "a", code: "let x = 2" } },
+    ]);
+    await human.waitFor(
+      (state) =>
+        Session.analysis(state)?.cells.a !== undefined &&
+        state.cells.get("a")?.code === "let x = 2",
+    );
+
+    const report = await Effect.runPromise(
+      AuditorAgent.auditAndPatch({ ...options(served), run: false, emit: false }),
+    );
+
+    expect(report.run).toBeNull();
+    expect(report.stale).toEqual(["a", "b"]);
+    expect(report.outdated).toEqual([
+      { id: "a", reason: "edited", detail: "Cell a changed since it ran" },
+      {
+        id: "b",
+        reason: "edited",
+        detail: expect.stringContaining("x comes from cell a"),
+      },
+    ]);
+  });
+});
+
+describe("run order", () => {
+  it("runs stale cells parents first, whatever the document order", async () => {
+    const { served } = await collaborate([
+      ["total", "use orders\nshow 9"],
+      ["load", "let orders = 3"],
+    ]);
+
+    const report = await Effect.runPromise(
+      AuditorAgent.auditAndPatch({ ...options(served), emit: false }),
+    );
+
+    expect(report.run?.cells).toEqual(["load", "total"]);
+    expect(report.stale).toEqual([]);
+    expect(report.cells.map((cell) => cell.freshness)).toEqual(["current", "current"]);
+  });
+
+  it("runs readers a run left outdated in a further pass", async () => {
+    const { served, human } = await collaborate([
+      ["load", "let orders = 3"],
+      ["total", "use orders\nshow 9"],
+    ]);
+
+    // total ran while orders was unbound, so it is current and only load is stale.
+    const first = await human.client.run({ cells: [{ id: "total" }] });
+
+    if (!first.ok) {
+      throw new Error(first.problem.title);
+    }
+    await human.settled(first.data.id);
+
+    const before = await Effect.runPromise(
+      AuditorAgent.auditAndPatch({
+        ...options(served),
+        run: false,
+        patch: false,
+        emit: false,
+      }),
+    );
+
+    expect(before.stale).toEqual(["load"]);
+
+    // Running load binds orders, which outdates total, so a second pass runs it.
+    const report = await Effect.runPromise(
+      AuditorAgent.auditAndPatch({ ...options(served), emit: false }),
+    );
+
+    expect(report.run?.cells).toEqual(["load", "total"]);
+    expect(report.run?.outcome).toBe("succeeded");
+    expect(report.stale).toEqual([]);
+  });
+});
+
+describe("concurrent edits", () => {
+  it("rebases the new summary cell onto a cell a person added meanwhile", async () => {
+    const { served, human } = await collaborate([["a", "let x = 1"]]);
+
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const auditor = yield* AuditorAgent.make(options(served));
+        const findings = yield* auditor.inspect;
+
+        // The person adds a cell after the auditor read the document.
+        const added = yield* Effect.promise(() =>
+          human.client.edit([
+            { kind: "create_cell", cell: { id: "h", code: "use x" } },
+          ]),
+        );
+
+        expect(added.ok).toBe(true);
+
+        return yield* auditor.patch(findings, AuditorAgent.report(findings));
+      }).pipe(Effect.scoped),
+    );
+
+    expect(result.summary?.attempts).toBe(2);
+    expect(result.summary?.bases[0]).not.toBe(result.summary?.bases[1]);
+
+    const state = await human.waitFor((current) =>
+      order(current).includes("mori_audit"),
+    );
+
+    expect(state.document?.order).toEqual(["a", "h", "mori_audit"]);
+    expect(state.cells.get("h")?.code).toBe("use x");
+    // The summary describes the revision it was written on, with the person's cell.
+    expect(result.document_etag).toBe(result.summary?.bases[1]);
+    expect(result.cells.map((cell) => cell.id)).toEqual(["a", "h"]);
+    const summary = SqlDisplay.parse(state.cells.get("mori_audit")!.code!).text;
+    expect(summary).toContain(`Audited revision \`${result.summary?.bases[1]}\``);
+    expect(summary).toContain("| `h` | unexecuted |");
+  });
+
+  it("rebases onto a person's edit of the summary cell and keeps the order", async () => {
+    const { served, human } = await collaborate([["a", "let x = 1"]]);
+    await Effect.runPromise(
+      AuditorAgent.auditAndPatch({ ...options(served), run: false, emit: false }),
+    );
+    await human.waitFor((state) => order(state).includes("mori_audit"));
+
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const auditor = yield* AuditorAgent.make(options(served));
+        const findings = yield* auditor.inspect;
+
+        const edited = yield* Effect.promise(() =>
+          human.client.edit([
+            {
+              kind: "replace_cell",
+              base_etag: findings.state.cells.get("mori_audit")!.etag,
+              cell: { id: "mori_audit", code: SqlDisplay.markdown("Ada's notes") },
+            },
+          ]),
+        );
+
+        expect(edited.ok).toBe(true);
+
+        return yield* auditor.patch(findings, AuditorAgent.report(findings));
+      }).pipe(Effect.scoped),
+    );
+
+    expect(result.summary?.attempts).toBe(2);
+
+    const state = await human.waitFor((current) =>
+      (current.cells.get("mori_audit")?.code ?? "").includes("mori audit"),
+    );
+
+    expect(state.document?.order).toEqual(["a", "mori_audit"]);
+  });
+});

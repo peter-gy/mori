@@ -1,0 +1,392 @@
+/**
+ * Draws bar, line, and scatter charts as SVG from rows of plain objects.
+ *
+ * Every cell can call `chart.bar(rows, { x, y })`, `chart.line(rows, { x, y })`, and
+ * `chart.scatter(rows, { x, y })`. `y` may name several columns, which draws one bar
+ * group, line, or point series per column with a legend. The charts use a navy,
+ * seafoam, and orange palette on hairline gridlines, and scale to their container.
+ *
+ * @module
+ */
+import { Predicate, Schema } from "effect";
+import * as Render from "./render.ts";
+
+const palette = ["#111a4a", "#44b48b", "#ec652b", "#8a8fa8", "#2f6db5"];
+const hairline = "#e3e4e8";
+const ink = "#111a4a";
+const muted = "#6b7089";
+
+const Options = Schema.Struct({
+  x: Schema.String,
+  y: Schema.Union([Schema.String, Schema.NonEmptyArray(Schema.String)]),
+  title: Schema.optionalKey(Schema.String),
+  width: Schema.optionalKey(Schema.Number),
+  height: Schema.optionalKey(Schema.Number),
+  /** Labels for the series, by column name. */
+  labels: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+});
+
+type Options = typeof Options.Type;
+
+const Rows = Schema.Array(Schema.Record(Schema.String, Schema.Unknown));
+
+type Rows = typeof Rows.Type;
+
+function decode(kind: string, rows: unknown, options: unknown) {
+  const decodedRows = Schema.decodeUnknownOption(Rows)(rows);
+  const decodedOptions = Schema.decodeUnknownOption(Options)(options);
+
+  if (decodedRows._tag === "None" || decodedOptions._tag === "None") {
+    throw new TypeError(
+      "chart." + kind + "(rows, { x, y }) expects an array of objects and column names",
+    );
+  }
+
+  return { rows: decodedRows.value, options: decodedOptions.value };
+}
+
+/** Rounds a step to 1, 2, or 5 times a power of ten. */
+function niceStep(span: number, count: number): number {
+  const raw = span / Math.max(1, count);
+  const power = 10 ** Math.floor(Math.log10(raw));
+  const fraction = raw / power;
+  const nice = fraction <= 1 ? 1 : fraction <= 2 ? 2 : fraction <= 5 ? 5 : 10;
+
+  return nice * power;
+}
+
+/** Evenly spaced round values covering `[low, high]`. */
+function ticks(low: number, high: number, count = 5) {
+  if (low === high) {
+    const pad = Math.abs(low) || 1;
+
+    return ticks(low - pad, high + pad, count);
+  }
+
+  const step = niceStep(high - low, count);
+  const start = Math.floor(low / step) * step;
+  const end = Math.ceil(high / step) * step;
+  const values: Array<number> = [];
+
+  for (let value = start; value <= end + step / 2; value += step) {
+    values.push(Math.round(value / step) * step);
+  }
+
+  return values;
+}
+
+const compact = new Intl.NumberFormat("en-US", {
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
+
+const label = (value: number) =>
+  Math.abs(value) >= 10_000 ? compact.format(value) : Render.formatNumber(value);
+
+function numberOf(value: unknown): number | null {
+  if (Predicate.isNumber(value)) {
+    return Number.isFinite(value) ? value : null;
+  }
+
+  if (Predicate.isDate(value)) {
+    return value.getTime();
+  }
+
+  return null;
+}
+
+const textOf = (value: unknown) =>
+  Predicate.isString(value) || Predicate.isNumber(value) ? String(value) : "";
+
+interface Frame {
+  readonly width: number;
+  readonly height: number;
+  readonly left: number;
+  readonly right: number;
+  readonly top: number;
+  readonly bottom: number;
+}
+
+function frame(options: Options, series: number): Frame {
+  const width = options.width ?? 640;
+  const height = options.height ?? 300;
+  const top = (options.title === undefined ? 12 : 34) + (series > 1 ? 20 : 0);
+
+  return { width, height, left: 52, right: width - 16, top, bottom: height - 30 };
+}
+
+function svg(options: Options, area: Frame, body: string): Render.Html {
+  const title =
+    options.title === undefined
+      ? ""
+      : '<text x="' +
+        area.left +
+        '" y="18" font-size="13" font-weight="600" fill="' +
+        ink +
+        '">' +
+        Render.escape(options.title) +
+        "</text>";
+
+  return Render.html(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' +
+      area.width +
+      " " +
+      area.height +
+      '" width="' +
+      area.width +
+      '" height="' +
+      area.height +
+      '" role="img" aria-label="' +
+      Render.escape(options.title ?? "Chart") +
+      '" style="max-width:100%;height:auto;font-family:system-ui,-apple-system,sans-serif">' +
+      title +
+      body +
+      "</svg>",
+  );
+}
+
+function legend(options: Options, columns: ReadonlyArray<string>, area: Frame): string {
+  if (columns.length < 2) {
+    return "";
+  }
+
+  let x = area.left;
+  const y = area.top - 14;
+
+  return columns
+    .map((column, index) => {
+      const name = options.labels?.[column] ?? column;
+      const item =
+        '<rect x="' +
+        x +
+        '" y="' +
+        (y - 8) +
+        '" width="10" height="10" fill="' +
+        palette[index % palette.length] +
+        '"/><text x="' +
+        (x + 14) +
+        '" y="' +
+        y +
+        '" font-size="11" fill="' +
+        muted +
+        '">' +
+        Render.escape(name) +
+        "</text>";
+
+      x += 26 + name.length * 6.5;
+
+      return item;
+    })
+    .join("");
+}
+
+/** Horizontal gridlines and value labels for the y scale. */
+function yAxis(
+  values: ReadonlyArray<number>,
+  scale: (value: number) => number,
+  area: Frame,
+) {
+  return values
+    .map(
+      (value) =>
+        '<line x1="' +
+        area.left +
+        '" x2="' +
+        area.right +
+        '" y1="' +
+        scale(value) +
+        '" y2="' +
+        scale(value) +
+        '" stroke="' +
+        (value === 0 ? "#c9cbd3" : hairline) +
+        '" stroke-width="1"/><text x="' +
+        (area.left - 8) +
+        '" y="' +
+        (scale(value) + 4) +
+        '" font-size="11" text-anchor="end" fill="' +
+        muted +
+        '">' +
+        label(value) +
+        "</text>",
+    )
+    .join("");
+}
+
+function xLabel(text: string, at: number, area: Frame) {
+  return (
+    '<text x="' +
+    at +
+    '" y="' +
+    (area.bottom + 18) +
+    '" font-size="11" text-anchor="middle" fill="' +
+    muted +
+    '">' +
+    Render.escape(text) +
+    "</text>"
+  );
+}
+
+const columnsOf = (options: Options) =>
+  Predicate.isString(options.y) ? [options.y] : [...options.y];
+
+function linear(low: number, high: number, from: number, to: number) {
+  return (value: number) => from + ((value - low) / (high - low || 1)) * (to - from);
+}
+
+/** Bars per category, grouped when `y` names several columns. Bars start at zero. */
+export function bar(rows: unknown, options: unknown): Render.Html {
+  const decoded = decode("bar", rows, options);
+  const columns = columnsOf(decoded.options);
+  const area = frame(decoded.options, columns.length);
+  const values = decoded.rows.flatMap((row) =>
+    columns.flatMap((column) => numberOf(row[column]) ?? []),
+  );
+  const scaleTicks = ticks(Math.min(0, ...values), Math.max(0, ...values));
+  const y = linear(scaleTicks[0] ?? 0, scaleTicks.at(-1) ?? 1, area.bottom, area.top);
+  const band = (area.right - area.left) / Math.max(1, decoded.rows.length);
+  const gap = Math.min(12, band * 0.2);
+  const width = (band - gap) / columns.length;
+  const every = Math.ceil(
+    decoded.rows.length / Math.max(1, Math.floor((area.right - area.left) / 60)),
+  );
+  const bars = decoded.rows
+    .map((row, index) => {
+      const start = area.left + index * band + gap / 2;
+      const rects = columns
+        .map((column, series) => {
+          const value = numberOf(row[column]) ?? 0;
+          const top = Math.min(y(value), y(0));
+
+          return (
+            '<rect x="' +
+            (start + series * width) +
+            '" y="' +
+            top +
+            '" width="' +
+            Math.max(1, width - 1) +
+            '" height="' +
+            Math.abs(y(value) - y(0)) +
+            '" fill="' +
+            palette[series % palette.length] +
+            '"><title>' +
+            Render.escape(
+              textOf(row[decoded.options.x]) + ": " + Render.formatNumber(value),
+            ) +
+            "</title></rect>"
+          );
+        })
+        .join("");
+
+      return (
+        rects +
+        (index % every === 0
+          ? xLabel(textOf(row[decoded.options.x]), start + (band - gap) / 2, area)
+          : "")
+      );
+    })
+    .join("");
+
+  return svg(
+    decoded.options,
+    area,
+    yAxis(scaleTicks, y, area) + bars + legend(decoded.options, columns, area),
+  );
+}
+
+/** The x positions of rows: a linear scale when x is numeric, evenly spaced otherwise. */
+function xScale(rows: Rows, key: string, area: Frame) {
+  const numbers = rows.map((row) => numberOf(row[key]));
+  const numeric = numbers.every((value) => value !== null) && numbers.length > 0;
+
+  if (numeric) {
+    const present = numbers.flatMap((value) => value ?? []);
+    const scaleTicks = ticks(Math.min(...present), Math.max(...present), 6);
+    const low = Math.min(...present);
+    const high = Math.max(...present);
+    const scale = linear(low, high, area.left, area.right);
+    const labels = scaleTicks
+      .filter((value) => value >= low && value <= high)
+      .map((value) => xLabel(label(value), scale(value), area))
+      .join("");
+
+    return { at: (index: number) => scale(numbers[index] ?? low), labels };
+  }
+
+  const step = (area.right - area.left) / Math.max(1, rows.length - 1);
+  const every = Math.ceil(rows.length / 8);
+  const labels = rows
+    .map((row, index) =>
+      index % every === 0
+        ? xLabel(textOf(row[key]), area.left + index * step, area)
+        : "",
+    )
+    .join("");
+
+  return { at: (index: number) => area.left + index * step, labels };
+}
+
+function plot(kind: "line" | "scatter", rows: unknown, options: unknown): Render.Html {
+  const decoded = decode(kind, rows, options);
+  const columns = columnsOf(decoded.options);
+  const area = frame(decoded.options, columns.length);
+  const values = decoded.rows.flatMap((row) =>
+    columns.flatMap((column) => numberOf(row[column]) ?? []),
+  );
+  const scaleTicks = ticks(Math.min(...values), Math.max(...values));
+  const y = linear(scaleTicks[0] ?? 0, scaleTicks.at(-1) ?? 1, area.bottom, area.top);
+  const x = xScale(decoded.rows, decoded.options.x, area);
+  const marks = columns
+    .map((column, series) => {
+      const color = palette[series % palette.length] ?? ink;
+      const points = decoded.rows.flatMap((row, index) => {
+        const value = numberOf(row[column]);
+
+        return value === null ? [] : [{ x: x.at(index), y: y(value), value }];
+      });
+
+      if (kind === "line") {
+        return (
+          '<polyline fill="none" stroke="' +
+          color +
+          '" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="' +
+          points
+            .map((point) => point.x.toFixed(1) + "," + point.y.toFixed(1))
+            .join(" ") +
+          '"/>'
+        );
+      }
+
+      return points
+        .map(
+          (point) =>
+            '<circle cx="' +
+            point.x.toFixed(1) +
+            '" cy="' +
+            point.y.toFixed(1) +
+            '" r="3.5" fill="' +
+            color +
+            '" fill-opacity="0.75"><title>' +
+            Render.formatNumber(point.value) +
+            "</title></circle>",
+        )
+        .join("");
+    })
+    .join("");
+
+  return svg(
+    decoded.options,
+    area,
+    yAxis(scaleTicks, y, area) +
+      x.labels +
+      marks +
+      legend(decoded.options, columns, area),
+  );
+}
+
+/** One line per `y` column across the rows, in row order. */
+export const line = (rows: unknown, options: unknown): Render.Html =>
+  plot("line", rows, options);
+
+/** One point per row and `y` column. */
+export const scatter = (rows: unknown, options: unknown): Render.Html =>
+  plot("scatter", rows, options);

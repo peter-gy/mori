@@ -1,0 +1,520 @@
+import * as NodeFs from "node:fs/promises";
+import * as NodePath from "node:path";
+import * as NodeTimers from "node:timers/promises";
+import { describe, expect, it } from "@effect/vitest";
+import { Engines } from "../src/index.ts";
+import { controlled } from "./faults.ts";
+import { data, document, follow, freshness, latest, open, until } from "./host.ts";
+
+/** Opens `text` as `doc.mori`, starts its runtime, and follows its stream. */
+async function setup(text: string, engines?: ReadonlyArray<Engines.Engine>) {
+  const s = await open({ "doc.mori": text }, engines === undefined ? {} : { engines });
+  const notebook = await s.notebook("doc.mori");
+  const stream = follow(notebook.client);
+
+  await until(() => stream.state.ready);
+  await notebook.start();
+
+  return { s, notebook, stream };
+}
+
+const tier = document({
+  threshold: "%%sql\nthreshold = 500",
+  tier: '%%js\nconst tier = threshold > 400 ? "premium" : "standard";',
+});
+
+/**
+ * Runs `cells` and waits until the stream shows the run completed, so every record the
+ * run produced has arrived before it.
+ */
+async function ran(
+  { notebook, stream }: Awaited<ReturnType<typeof setup>>,
+  ...cells: Array<string>
+) {
+  const run = await notebook.run(...cells);
+
+  await until(() => stream.state.runs.get(run.id)?.state.status === "completed");
+
+  return run;
+}
+
+const diagnostics = (stream: ReturnType<typeof follow>, cell: string) =>
+  (stream.state.analysis?.cells[cell]?.diagnostics ?? []).map(
+    (item) => `${item.source}:${item.kind}`,
+  );
+
+describe("composite runs", () => {
+  it("executes a queued run behind an edit against the document it was accepted in", async () => {
+    const { s, notebook, stream } = await setup(
+      document({
+        hold: "%%js\nconst hold = await new Promise((resolve) => setTimeout(() => resolve(1), 1500));",
+        threshold: "%%sql\nthreshold = 500",
+        tier: '%%js\nconst tier = threshold > 400 ? "premium" : "standard";',
+      }),
+    );
+
+    try {
+      const etag = (cell: string) => stream.state.cells.get(cell)?.etag ?? "";
+      const busy = data(
+        await notebook.client.run({ cells: [{ id: "hold", etag: etag("hold") }] }),
+      );
+      const queued = data(
+        await notebook.client.run({
+          cells: [{ id: "threshold", etag: etag("threshold") }],
+        }),
+      );
+
+      await notebook.replace("threshold", "%%sql\nthreshold = 300");
+      await notebook.finish(busy.id);
+      expect((await notebook.finish(queued.id)).state).toMatchObject({
+        outcome: { kind: "succeeded" },
+      });
+      await until(() => latest(stream.state, "tier").outcome !== undefined);
+      // The run was accepted while threshold was 500, so its tier is premium.
+      expect(latest(stream.state, "tier").variables[0]?.preview).toBe("'premium'");
+    } finally {
+      stream.close();
+      await s.close();
+    }
+  }, 60_000);
+
+  it("keeps the notebook answering edits while a composite run works", async () => {
+    const { s, notebook, stream } = await setup(
+      document({
+        threshold: "%%sql\nthreshold = 500",
+        hold: "%%js\nconst hold = await new Promise((resolve) => setTimeout(() => resolve(threshold), 2000));",
+      }),
+    );
+
+    try {
+      const etag = stream.state.cells.get("threshold")?.etag ?? "";
+      const run = data(
+        await notebook.client.run({ cells: [{ id: "threshold", etag }] }),
+      );
+
+      await until(
+        () => latest(stream.state, "hold").execution?.state.status === "running",
+      );
+      const started = Date.now();
+
+      await notebook.replace("threshold", "%%sql\nthreshold = 600");
+      expect(Date.now() - started).toBeLessThan(1000);
+      expect(stream.state.runs.get(run.id)?.state.status).toBe("running");
+      await notebook.finish(run.id);
+    } finally {
+      stream.close();
+      await s.close();
+    }
+  }, 60_000);
+
+  it("runs a producer again to capture a value a newly added reader needs", async () => {
+    const { s, notebook, stream } = await setup(
+      document({ threshold: "%%sql\nthreshold = 500" }),
+    );
+
+    try {
+      await notebook.run("threshold");
+      const before = latest(stream.state, "threshold").execution?.id;
+
+      data(
+        await notebook.client.edit([
+          {
+            kind: "create_cell",
+            cell: {
+              id: "tier",
+              name: "tier",
+              code: '%%js\nconst tier = threshold > 400 ? "premium" : "standard";',
+            },
+          },
+        ]),
+      );
+      await until(() => stream.state.cells.has("tier"));
+      await until(() => stream.state.analysis?.cells["tier"]?.parents?.length === 1);
+      expect((await notebook.run("tier")).state).toMatchObject({
+        outcome: { kind: "succeeded" },
+      });
+
+      await until(() => latest(stream.state, "tier").dependsOn !== undefined);
+      const producer = latest(stream.state, "threshold").execution?.id;
+
+      expect(producer).not.toBe(before);
+      expect(latest(stream.state, "tier").dependsOn).toEqual({
+        threshold: { execution_id: producer, update: 0 },
+      });
+    } finally {
+      stream.close();
+      await s.close();
+    }
+  }, 60_000);
+
+  it("runs an independent segment after another segment fails", async () => {
+    const { s, notebook, stream } = await setup(
+      document({
+        broken: '%%sql\nbroken = mo.sql(f"""SELECT * FROM missing_table""")',
+        reader: "%%js\nconst reader = broken.length;",
+        free: "%%js\nconst free = 1;",
+      }),
+    );
+
+    try {
+      const etag = (cell: string) => stream.state.cells.get(cell)?.etag ?? "";
+      const run = data(
+        await notebook.client.run({
+          cells: [
+            { id: "broken", etag: etag("broken") },
+            { id: "free", etag: etag("free") },
+          ],
+        }),
+      );
+
+      await notebook.finish(run.id);
+      await until(() => stream.state.runs.get(run.id)?.state.status === "completed");
+      expect(latest(stream.state, "broken").outcome?.kind).toBe("failed");
+      expect(latest(stream.state, "reader").outcome).toMatchObject({
+        kind: "skipped",
+        reason: "upstream-failed",
+        related: [{ cell_id: "broken" }, { cell_id: "reader" }],
+      });
+      expect(latest(stream.state, "free").outcome).toEqual({ kind: "succeeded" });
+    } finally {
+      stream.close();
+      await s.close();
+    }
+  }, 60_000);
+
+  it("publishes only public ids in analyses, executions, and dependencies", async () => {
+    const { s, notebook, stream } = await setup(
+      document({
+        threshold: "%%sql\nthreshold = 500",
+        tier: '%%js\nconst tier = threshold > 400 ? "premium" : "standard";',
+      }),
+    );
+
+    try {
+      await notebook.run("threshold");
+      await until(() => latest(stream.state, "tier").outcome !== undefined);
+
+      const cells = new Set(stream.state.cells.keys());
+      const executions = new Set(stream.state.executions.keys());
+      const analysis = Object.entries(stream.state.analysis?.cells ?? {});
+
+      expect(analysis.every(([cell]) => cells.has(cell))).toBe(true);
+      expect(
+        analysis.every(([, item]) =>
+          (item.parents ?? []).every((parent) => cells.has(parent)),
+        ),
+      ).toBe(true);
+
+      for (const execution of stream.state.executions.values()) {
+        expect(cells.has(execution.cell_id ?? "")).toBe(true);
+
+        if (execution.state.status === "completed") {
+          for (const revision of Object.values(execution.state.depends_on)) {
+            expect(revision === null || executions.has(revision.execution_id)).toBe(
+              true,
+            );
+          }
+        }
+      }
+    } finally {
+      stream.close();
+      await s.close();
+    }
+  }, 60_000);
+
+  it("leaves a run that is cancelled before its first execution unstarted", async () => {
+    const js = controlled(Engines.js());
+    const { s, notebook, stream } = await setup(
+      document({
+        threshold: "%%sql\nthreshold = 500",
+        tier: '%%js\nconst tier = threshold > 400 ? "premium" : "standard";',
+      }),
+      [Engines.sql(), js.engine],
+    );
+
+    try {
+      // An edit makes the run wait for the analysis of its own revision, which the
+      // JavaScript engine is slow to answer.
+      js.inject({
+        operation: "edit",
+        kind: "hold",
+        until: NodeTimers.setTimeout(1500),
+      });
+      const edited = await notebook.replace("threshold", "%%sql\nthreshold = 300");
+      const run = data(
+        await notebook.client.run({
+          cells: [{ id: "threshold", etag: edited.cells["threshold"]?.etag ?? "" }],
+        }),
+      );
+
+      data(await notebook.client.cancel({ runId: run.id }));
+      const completed = await notebook.finish(run.id);
+
+      expect(completed.state).toMatchObject({
+        status: "completed",
+        started_at: null,
+        outcome: { kind: "cancelled" },
+      });
+    } finally {
+      stream.close();
+      await s.close();
+    }
+  }, 60_000);
+
+  it("reports cross-engine conflicts, cycles, and cells no engine runs", async () => {
+    const { s, notebook, stream } = await setup(
+      document({
+        sqlName: "%%sql\nshared = 1",
+        jsName: "%%js\nconst shared = 2;",
+        left: '%%sql\nleft = mo.sql(f"""SELECT {right} AS v""")',
+        right: "%%js\nconst right = left;",
+        python: "x = 1",
+        unknown: "%%rust\nlet x = 1;",
+        form: "%%js\nmori.export(shared);",
+      }),
+    );
+
+    try {
+      await until(() => stream.state.analysis !== null);
+      expect(diagnostics(stream, "sqlName")).toContain("mori:multiple-definitions");
+      expect(diagnostics(stream, "jsName")).toContain("mori:multiple-definitions");
+      expect(diagnostics(stream, "left")).toContain("mori:cycle-dependencies");
+      expect(diagnostics(stream, "right")).toContain("mori:cycle-dependencies");
+      expect(diagnostics(stream, "python")).toEqual(["mori:engine-unavailable"]);
+      expect(diagnostics(stream, "unknown")).toEqual(["mori:unknown-engine"]);
+      expect(diagnostics(stream, "form")).toEqual(["mori:private-form"]);
+      expect(stream.state.analysis?.cells["right"]?.parents).toEqual(["left"]);
+
+      // The conformance suite's `x = 1` cell runs this way on a host without Python.
+      const run = await notebook.run("python");
+
+      expect(run.state).toMatchObject({ outcome: { kind: "failed" } });
+      await until(() => latest(stream.state, "python").outcome !== undefined);
+      expect(latest(stream.state, "python").outcome).toMatchObject({
+        kind: "failed",
+        error: { source: "mori", kind: "engine-unavailable" },
+      });
+    } finally {
+      stream.close();
+      await s.close();
+    }
+  }, 60_000);
+  it("fails a reader whose staged value was damaged, and captures the value again on the next run", async () => {
+    const opened = await setup(tier);
+    const { s, stream } = opened;
+
+    try {
+      await ran(opened, "threshold");
+
+      const captured = latest(stream.state, "threshold").execution?.id;
+      const state = NodePath.join(s.root, ".state");
+      const blobs = (await NodeFs.readdir(state, { recursive: true })).filter(
+        (path) =>
+          path.includes(NodePath.join("spool", "sha256") + NodePath.sep) &&
+          path.endsWith(".json"),
+      );
+
+      expect(blobs).toHaveLength(1);
+      // The same length as `500`, so only the digest tells the bytes apart.
+      await NodeFs.writeFile(NodePath.join(state, blobs[0] ?? ""), "501");
+
+      expect((await ran(opened, "tier")).state).toMatchObject({
+        outcome: { kind: "failed" },
+      });
+      expect(latest(stream.state, "tier").outcome).toMatchObject({
+        kind: "failed",
+        error: {
+          source: "mori",
+          kind: "transfer",
+          message: expect.stringContaining("do not match its digest"),
+          related: [{ cell_id: "threshold" }],
+        },
+      });
+
+      expect((await ran(opened, "tier")).state).toMatchObject({
+        outcome: { kind: "succeeded" },
+      });
+
+      const producer = latest(stream.state, "threshold").execution?.id;
+
+      expect(producer).not.toBe(captured);
+      expect(latest(stream.state, "tier").dependsOn).toEqual({
+        threshold: { execution_id: producer, update: 0 },
+      });
+      expect(
+        latest(stream.state, "tier").variables.map((item) => item.preview),
+      ).toEqual(["'premium'"]);
+    } finally {
+      stream.close();
+      await s.close();
+    }
+  }, 60_000);
+
+  it("fails a SQL reader of a list with the engine's conversion message", async () => {
+    const opened = await setup(
+      document({
+        data: "%%js\nconst data = [1, 2];",
+        query: '%%sql\nrow = mo.sql(f"""SELECT {data} AS v""")',
+      }),
+    );
+    const { s, stream } = opened;
+
+    try {
+      expect((await ran(opened, "data", "query")).state).toMatchObject({
+        outcome: { kind: "failed" },
+      });
+      expect(latest(stream.state, "data").outcome).toEqual({ kind: "succeeded" });
+      expect(latest(stream.state, "query").outcome).toMatchObject({
+        kind: "failed",
+        error: {
+          source: "mori",
+          kind: "transfer",
+          message: "data is a list or an object, and SQL cells read scalars",
+          related: [{ cell_id: "data" }],
+        },
+      });
+    } finally {
+      stream.close();
+      await s.close();
+    }
+  }, 60_000);
+
+  it("fails the cells of a name two engines define without running them, and skips their readers", async () => {
+    const opened = await setup(
+      document({
+        a: "%%sql\nshared = 1",
+        b: "%%js\nconst shared = 2;",
+        reader: "%%js\nconst read = shared;",
+      }),
+    );
+    const { s, stream } = opened;
+
+    try {
+      await until(() => diagnostics(stream, "a").includes("mori:multiple-definitions"));
+      expect((await ran(opened, "a", "b", "reader")).state).toMatchObject({
+        outcome: { kind: "failed" },
+      });
+
+      for (const cell of ["a", "b"]) {
+        expect(latest(stream.state, cell).outcome).toMatchObject({
+          kind: "failed",
+          error: { source: "mori", kind: "multiple-definitions" },
+        });
+        expect(latest(stream.state, cell).execution?.state).toMatchObject({
+          started_at: null,
+        });
+      }
+
+      expect(latest(stream.state, "reader").outcome).toMatchObject({
+        kind: "skipped",
+        reason: "upstream-failed",
+      });
+      expect([...stream.state.variables.values()].map((item) => item.name)).toEqual([]);
+    } finally {
+      stream.close();
+      await s.close();
+    }
+  }, 60_000);
+
+  it("refuses to export an object with a symbol key instead of dropping its field", async () => {
+    const opened = await setup(
+      document({
+        plan: '%%js\nconst plan = { [Symbol("hidden")]: 1, keep: 3 };',
+        size: '%%sql\nsize = mo.sql(f"""SELECT {plan} AS v""")',
+      }),
+    );
+    const { s, stream } = opened;
+
+    try {
+      await ran(opened, "plan", "size");
+      expect(latest(stream.state, "size").outcome).toMatchObject({
+        kind: "failed",
+        error: {
+          kind: "transfer",
+          message: "$ has the symbol key Symbol(hidden), which JSON cannot hold",
+        },
+      });
+    } finally {
+      stream.close();
+      await s.close();
+    }
+  }, 60_000);
+
+  it("keeps a producer current when only its presentation changes", async () => {
+    const opened = await setup(tier);
+    const { s, notebook, stream } = opened;
+
+    try {
+      await ran(opened, "threshold");
+
+      const producer = latest(stream.state, "threshold").execution?.id;
+      const cell = stream.state.cells.get("threshold");
+      const edited = data(
+        await notebook.client.edit([
+          {
+            kind: "replace_cell",
+            base_etag: cell?.etag ?? "*",
+            cell: {
+              id: "threshold",
+              name: "threshold",
+              code: cell?.code ?? "",
+              config: { ...cell?.config, column: 2 },
+            },
+          },
+        ]),
+      );
+
+      await until(
+        () =>
+          stream.state.cells.get("threshold")?.etag === edited.cells["threshold"]?.etag,
+      );
+      expect((await ran(opened, "tier")).state).toMatchObject({
+        outcome: { kind: "succeeded" },
+      });
+      expect(latest(stream.state, "threshold").execution?.id).toBe(producer);
+      expect(latest(stream.state, "tier").dependsOn).toEqual({
+        threshold: { execution_id: producer, update: 0 },
+      });
+      expect(freshness(stream.state)).toEqual(
+        new Map([
+          ["threshold", "current"],
+          ["tier", "current"],
+        ]),
+      );
+    } finally {
+      stream.close();
+      await s.close();
+    }
+  }, 60_000);
+  it("refuses an oversized export after reading only the field that passed the limit", async () => {
+    const opened = await setup(
+      document({
+        wide: [
+          "%%js",
+          "globalThis.visits = 0;",
+          "const fields = Object.fromEntries(Array.from({ length: 64 }, (_, index) => [`k${index}`, index === 0 ? 'x'.repeat(17 * 1024 * 1024) : 'x']));",
+          "const wide = new Proxy(fields, { getOwnPropertyDescriptor(target, key) { globalThis.visits += 1; return Reflect.getOwnPropertyDescriptor(target, key); } });",
+        ].join("\n"),
+        size: '%%sql\nsize = mo.sql(f"""SELECT {wide} AS v""")',
+        visits: "%%js\nconst visits = globalThis.visits;",
+      }),
+    );
+    const { s, stream } = opened;
+
+    try {
+      await ran(opened, "wide", "size");
+      expect(latest(stream.state, "size").outcome).toMatchObject({
+        kind: "failed",
+        error: { kind: "transfer", message: expect.stringContaining("transfer limit") },
+      });
+
+      await ran(opened, "visits");
+      expect(
+        latest(stream.state, "visits").variables.map((item) => item.preview),
+      ).toEqual(["1"]);
+    } finally {
+      stream.close();
+      await s.close();
+    }
+  }, 60_000);
+});

@@ -1,0 +1,116 @@
+<h1 align="center">mori</h1>
+
+<p align="center">custom marimo hosts and the clients that read them</p>
+
+## About
+
+mori builds custom hosts and custom clients on the marimo [host protocol](https://github.com/marimo-team/marimo/blob/main/protocols/host/spec.md). A host decides how a computation graph is stored and evaluated: DuckDB and SQLite databases, JavaScript in a worker, Python in marimo itself, or one graph whose cells run in different engines. A client reads any host through the same catalog, document, analysis, runs, variables, and freshness, so one view renders every engine. The code is **experimental and not for production use**.
+
+```sh
+bun setup
+bun run --cwd apps/@mori-web build
+MARIMO_CHECKOUT=~/src/marimo bun apps/@mori-cli/src/main.ts demo
+```
+
+`mori demo` writes example databases and notebooks to `./mori-examples`, serves a SQL host, a JavaScript host, a composite host, and marimo's own Python host, and prints a launch link for the web app. Open a notebook, then press **+** on the parameter the workspace suggests: its dependents turn outdated in every pane, run, and settle. Switch a pane's view, or switch the host from the header and keep the same panes. In the composite host's `tier.mori`, a JavaScript cell reads a threshold that DuckDB holds, and editing the threshold outdates the JavaScript result until the threshold runs again. Without `MARIMO_CHECKOUT` the demo serves the SQL, JavaScript, and composite hosts.
+
+## Workspaces
+
+| Workspace                                | Role                                                                                                                                                                                                   |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [@mori/core](packages/@mori-core/)       | The protocol engine every host shares: documents, the event log, idempotency, notebooks, the catalog, HTTP, and discovery records. A host implements its [Backend](packages/@mori-core/src/Backend.ts) |
+| [@mori/sql](packages/@mori-sql/)         | Host for `.duckdb` and `.sqlite` files, with tables, views, and queries as cells and foreign keys and view reads as edges                                                                              |
+| [@mori/js](packages/@mori-js/)           | Host for JavaScript notebooks evaluated reactively in a worker thread, with SVG charts and interruptible loops                                                                                         |
+| [@mori/compose](packages/@mori-compose/) | Host for composite notebooks, whose `%%sql` and `%%js` cells run in private DuckDB and JavaScript notebooks and form one reactive graph                                                                |
+| [@mori/gateway](packages/@mori-gateway/) | One browser origin for every host on the machine, holding host tokens on the server                                                                                                                    |
+| [@mori/clients](packages/@mori-clients/) | Client sessions, freshness, the dependency graph, and the auditor agent, over `@marimo-team/client`                                                                                                    |
+| [@mori/view](packages/@mori-view/)       | The contract for a custom view and the live notebook models views read                                                                                                                                 |
+| [@mori/design](packages/@mori-design/)   | Design tokens and styled primitives for views built on [Effect UI](https://github.com/Effect-TS/ui)                                                                                                    |
+| [@mori/web](apps/@mori-web/)             | The browser app: a launcher of hosts and side-by-side panes, each showing one notebook through a different view                                                                                        |
+| [@mori/cli](apps/@mori-cli/)             | The `mori` command: `demo`, `web`, `serve`, `examples`, `hosts`, `inspect`, `watch`, `query`, `audit`                                                                                                  |
+
+## Getting started
+
+Requires Bun and Git, and [uv](https://docs.astral.sh/uv/) for marimo's Python host.
+
+```sh
+bun setup
+```
+
+Setup fetches the marimo revision in the `marimo` field of [package.json](package.json), builds marimo's host protocol and client packages with marimo's pinned pnpm, and vendors them into [vendor](vendor/). Point it at a local marimo checkout to work offline. The same checkout runs the demo's Python host:
+
+```sh
+MARIMO_CHECKOUT=~/src/marimo bun setup
+bun run --cwd apps/@mori-web build
+MARIMO_CHECKOUT=~/src/marimo bun apps/@mori-cli/src/main.ts demo
+```
+
+Run hosts on their own with `mori serve sql <path>`, `mori serve js <dir>`, or `mori serve compose <dir>`, and open every host on the machine, including `marimo edit` sessions, with `mori web`. The [CLI README](apps/@mori-cli/README.md) lists every command.
+
+## Add a host or a view
+
+A host is a package that depends on `@mori/core` and provides `Host.Service`, as `@mori/sql` and `@mori/js` do. Serve it with `serveHost` from [Serve.ts](apps/@mori-cli/src/Serve.ts) and it appears in the web app, in `mori hosts`, and in moku.
+
+A view is an Effect UI component registered with `View.define` from `@mori/view`. Its props are `View.Props`: the host's gateway id in `host`, the notebook's id in `notebook`, and the cell selected in every pane in `selected`. The view reads the notebook's state by declaring the `Notebook.Live` query for those props, and asks for a new selection by emitting `View.Events.Selected`:
+
+```ts
+import { Html } from "@effect/ui/html";
+import { Schema } from "effect";
+import { AsyncResult } from "effect/reactivity";
+import * as Notebook from "@mori/view/Notebook";
+import * as Snapshot from "@mori/view/Snapshot";
+import * as View from "@mori/view/View";
+
+const StaleCount = Html.component({
+  name: "StaleCount",
+  props: View.Props,
+  model: Schema.Struct({}),
+  message: Schema.Never,
+  events: View.Events,
+  queries: {
+    notebook: { query: Notebook.Live, args: ({ props }) => View.target(props) },
+  },
+}).make({
+  init: () => ({}),
+  update: ($) => $.model,
+  view: (h) =>
+    AsyncResult.isSuccess(h.queries.notebook)
+      ? h.p(`${Snapshot.stale(h.queries.notebook.value).length} cells need a run`)
+      : h.p("Connecting…"),
+});
+
+export const staleCount = View.define({
+  id: "stale-count",
+  title: "Stale count",
+  description: "How many cells need a run.",
+  icon: "freshness",
+  component: StaleCount,
+});
+```
+
+Add `staleCount` to the `views` list in the web app's [main.ts](apps/@mori-web/src/main.ts), and every pane's view picker offers it. The [@mori/view README](packages/@mori-view/README.md) describes the snapshot and the commands, and the [web app README](apps/@mori-web/README.md) shows the built-in views.
+
+## Checks, tests, and conformance
+
+```sh
+bun run check   # format, lint with @cloudflare/oxlint-config, and types
+bun run knip
+bun run test
+bun run test:coverage  # coverage/index.html
+```
+
+To run marimo's live conformance suite against a running host, pass its discovery record:
+
+```sh
+cd ~/src/marimo
+uv run --locked --project protocols/host/conformance pytest \
+  -c protocols/host/conformance/pyproject.toml \
+  protocols/host/conformance protocols/host/experimental \
+  --record ~/.local/state/marimo/hosts-v1/<id>.json --slow
+```
+
+The SQL host leaves `runtime.execute` unadvertised, so the suite skips its scratch tests. The JavaScript host advertises it, and the suite's scratch snippets that only Python can run, `pass` and `time.sleep`, fail there. The composite host leaves `runtime.execute` unadvertised too, and `test_run_cells` fails there because its `x = 1` cell has no marker, which makes it a Python cell that only a composite host with a Python engine can run.
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE).

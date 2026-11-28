@@ -1,0 +1,1108 @@
+/*
+ * mori design tokens and primitives: a deep navy ledger on white paper.
+ *
+ * Documents sit on white with hairlines and whitespace between their parts, and chrome
+ * stays quiet until a pointer or focus reaches it. Indigo Navy carries structure and
+ * primary actions, seafoam marks data, code and running work, and Signal Orange is
+ * kept for the few states that need attention, such as an outdated result. The view
+ * functions in index.ts and the code surface in Code.ts emit these classes.
+ */
+@import "@fontsource-variable/inter/index.css";
+@import "@fontsource-variable/jetbrains-mono/index.css";
+
+:root {
+  /* Palette */
+  --color-indigo-navy: #111a4a;
+  --color-midnight-ink: #011821;
+  --color-slate-ink: #3b3e47;
+  --color-steel: #7c7f88;
+  --color-fog: #a9acb6;
+  --color-mist: #cbcccf;
+  --color-silver-lining: #e3e4e8;
+  --color-cloud-canvas: #f6f6f8;
+  --color-pure-white: #ffffff;
+  --color-charcoal: #232730;
+  --color-obsidian: #12161e;
+  --color-signal-orange: #ec652b;
+  --color-peach-glow: #f2936b;
+  --color-seafoam-600: #44b48b;
+  --color-seafoam-700: #167e6c;
+  --color-seafoam-400: #94efb7;
+  --color-deep-sea: #023247;
+  --color-sky-cyan: #88deeb;
+  --color-cobalt-edge: #1e4199;
+  --color-ocean-depth: #0c6997;
+
+  /* Roles */
+  --canvas: var(--color-pure-white);
+  --surface: var(--color-pure-white);
+  --surface-sunken: #f7f8fa;
+  --ink: var(--color-indigo-navy);
+  --ink-body: var(--color-slate-ink);
+  /* Steel deepened to 4.7:1 on white, so muted text stays readable at 12px. */
+  --ink-muted: #6f737d;
+  /* For marks that decorate, never for text that must be read. */
+  --ink-faint: var(--color-fog);
+  --hairline: #e9eaee;
+  --hairline-strong: #d8dae0;
+  --hairline-faint: #f1f2f4;
+  --data: var(--color-seafoam-700);
+  --data-bright: var(--color-seafoam-600);
+  --data-soft: var(--color-seafoam-400);
+  --code-ink: var(--color-deep-sea);
+  --signal: var(--color-signal-orange);
+  --signal-ink: #b8461a;
+  --focus-ring: rgba(17, 26, 74, 0.34);
+  --hover-wash: rgba(17, 26, 74, 0.045);
+  --press-wash: rgba(17, 26, 74, 0.08);
+  --selected-wash: rgba(17, 26, 74, 0.055);
+
+  /* Result states, shared by every view: dots, tags, the notebook's gutter, graph
+     marks. Running is seafoam deepened to 3:1 on white, so a mark alone reads. */
+  --tone-current: var(--color-indigo-navy);
+  --tone-current-quiet: rgba(17, 26, 74, 0.13);
+  --tone-current-wash: #f1f2f6;
+  --tone-running: #36a37c;
+  --tone-running-wash: #ecf7f2;
+  --tone-queued: var(--color-seafoam-700);
+  --tone-queued-wash: #f3faf6;
+  --tone-outdated: var(--color-signal-orange);
+  --tone-outdated-wash: #fdf3ee;
+  --tone-failed: #c2391f;
+  --tone-failed-wash: #fcefec;
+  --tone-unexecuted: #9ea2ad;
+  --tone-unexecuted-wash: #f5f6f8;
+
+  /* Engines */
+  --engine-sql: var(--color-seafoam-700);
+  --engine-js: var(--color-ocean-depth);
+  --engine-python: var(--color-cobalt-edge);
+  --engine-other: var(--color-steel);
+
+  /* Code, as Shiki's mori theme colors it */
+  --code-surface: #f7f8fa;
+  --code-surface-focus: #f2f4f9;
+  --code-surface-draft: #fdf9f4;
+  --code-plain: #353a46;
+  --code-keyword: var(--color-indigo-navy);
+  --code-function: #26306a;
+  --code-type: #0f4c63;
+  --code-string: var(--color-seafoam-700);
+  --code-number: #0d6e5d;
+  --code-comment: #6b7080;
+  --code-punctuation: #5d6270;
+  --code-marker: var(--color-seafoam-700);
+  --code-heading: var(--color-indigo-navy);
+  --code-selection: rgba(68, 180, 139, 0.24);
+
+  /* Type */
+  --font-sans:
+    "Inter Variable", "Inter", ui-sans-serif, system-ui, -apple-system,
+    BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono:
+    "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo,
+    Monaco, Consolas, monospace;
+  --text-micro: 10px;
+  --text-caption: 12px;
+  --text-ui: 13px;
+  --text-body: 14px;
+  --text-body-lg: 16px;
+  --text-subheading: 20px;
+  --text-title: 28px;
+  --text-heading: 40px;
+  --text-display: 52px;
+  --text-code: 13px;
+  --leading-code: 20px;
+  /* The longest line of prose: about 75 characters of body text. */
+  --measure: 640px;
+
+  /* Space, 4px base */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+  --space-18: 72px;
+  --page-max-width: 1120px;
+
+  /* Shape */
+  --radius: 8px;
+  --radius-sm: 6px;
+  --radius-xs: 4px;
+  --radius-full: 9999px;
+
+  /* Elevation, kept for what floats: popups, toasts, dialogs */
+  --shadow-card: 0 0 0 1px rgba(17, 26, 74, 0.07), 0 1px 2px rgba(17, 26, 74, 0.04);
+  --shadow-button:
+    rgba(17, 26, 74, 0.12) 0px 1px 2px 0px,
+    rgba(255, 255, 255, 0.14) 0px 1px 0px 0px inset;
+  --shadow-control: inset 0 0 0 1px var(--hairline-strong);
+  --shadow-raised:
+    0 0 0 1px rgba(17, 26, 74, 0.06), 0 6px 16px -4px rgba(17, 26, 74, 0.1),
+    0 2px 4px rgba(17, 26, 74, 0.04);
+  --shadow-popup:
+    0 0 0 1px rgba(17, 26, 74, 0.08), 0 12px 32px -8px rgba(17, 26, 74, 0.18),
+    0 2px 6px rgba(17, 26, 74, 0.06);
+
+  /* Motion */
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --duration-fast: 120ms;
+  --duration: 220ms;
+  --duration-slow: 480ms;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--ink-body);
+  font-family: var(--font-sans);
+  font-size: var(--text-body);
+  line-height: 1.5;
+  font-feature-settings: "cv11";
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+code,
+kbd,
+pre,
+samp {
+  font-family: var(--font-mono);
+  font-feature-settings: normal;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+::selection {
+  background: rgba(148, 239, 183, 0.55);
+}
+
+/* Type */
+
+.md-display {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--text-heading);
+  font-weight: 600;
+  line-height: 1.08;
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+
+.md-title {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--text-title);
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: -0.015em;
+}
+
+.md-heading {
+  margin: 0;
+  color: var(--ink);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+
+.md-body {
+  color: var(--ink-body);
+  font-size: var(--text-body);
+}
+
+.md-caption {
+  color: var(--ink-muted);
+  font-size: var(--text-caption);
+  line-height: 1.5;
+}
+
+.md-label {
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.md-mono {
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  font-feature-settings: normal;
+  font-variant-ligatures: none;
+}
+
+.md-data {
+  color: var(--data);
+  font-family: var(--font-mono);
+  font-size: var(--text-caption);
+  font-feature-settings: normal;
+  font-variant-numeric: tabular-nums;
+  font-variant-ligatures: none;
+}
+
+/* Prose: rendered Markdown at a reading measure. */
+
+.md-prose {
+  max-width: var(--measure);
+  color: var(--ink-body);
+  font-size: 15px;
+  line-height: 1.65;
+  text-wrap: pretty;
+}
+
+.md-prose > :first-child {
+  margin-top: 0;
+}
+
+.md-prose > :last-child {
+  margin-bottom: 0;
+}
+
+.md-prose :is(h1, h2, h3, h4) {
+  margin: 1.4em 0 0.4em;
+  color: var(--ink);
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.015em;
+  text-wrap: balance;
+}
+
+.md-prose h1 {
+  font-size: 26px;
+  letter-spacing: -0.022em;
+}
+
+.md-prose h2 {
+  font-size: 20px;
+}
+
+.md-prose h3 {
+  font-size: 16px;
+}
+
+.md-prose h4 {
+  font-size: 15px;
+}
+
+.md-prose p,
+.md-prose ul,
+.md-prose ol,
+.md-prose blockquote {
+  margin: 0.6em 0;
+}
+
+.md-prose ul,
+.md-prose ol {
+  padding-left: 1.3em;
+}
+
+.md-prose li + li {
+  margin-top: 0.2em;
+}
+
+.md-prose a {
+  color: var(--ink);
+  text-decoration: underline;
+  text-decoration-color: var(--hairline-strong);
+  text-underline-offset: 3px;
+}
+
+.md-prose a:hover {
+  text-decoration-color: currentColor;
+}
+
+.md-prose code {
+  padding: 0.1em 0.3em;
+  border-radius: var(--radius-xs);
+  background: var(--code-surface);
+  color: var(--code-string);
+  font-size: 0.86em;
+}
+
+.md-prose pre {
+  padding: 10px 14px;
+  overflow-x: auto;
+  border-radius: var(--radius-sm);
+  background: var(--code-surface);
+  font-size: var(--text-code);
+  line-height: var(--leading-code);
+}
+
+.md-prose pre code {
+  padding: 0;
+  background: none;
+  color: var(--code-plain);
+  font-size: inherit;
+}
+
+.md-prose blockquote {
+  padding-left: 14px;
+  border-left: 2px solid var(--hairline);
+  color: var(--ink-muted);
+}
+
+.md-prose strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.md-prose hr {
+  height: 1px;
+  margin: 1.5em 0;
+  border: 0;
+  background: var(--hairline);
+}
+
+/* Code: Shiki's tokens stacked under a transparent editor.
+   Both layers share every metric below, so each glyph the textarea lays out sits on
+   the glyph the tokens draw. Change one only together with the other. */
+
+.md-code {
+  position: relative;
+  overflow-x: auto;
+  border-radius: var(--radius-sm);
+  background: var(--code-surface);
+  transition: background-color var(--duration-fast) var(--ease);
+}
+
+.md-code-stack {
+  display: grid;
+  width: max-content;
+  min-width: 100%;
+}
+
+.md-code-tokens,
+.md-code-input {
+  grid-area: 1 / 1;
+  min-width: 0;
+  margin: 0;
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 0;
+  font-family: var(--font-mono);
+  font-size: var(--text-code);
+  font-weight: 400;
+  font-style: normal;
+  font-feature-settings: normal;
+  font-variant-ligatures: none;
+  line-height: var(--leading-code);
+  letter-spacing: 0;
+  tab-size: 2;
+  white-space: pre;
+  word-spacing: 0;
+}
+
+.md-code-tokens {
+  color: var(--code-plain);
+  pointer-events: none;
+  user-select: none;
+}
+
+.md-code-input {
+  display: block;
+  justify-self: stretch;
+  align-self: stretch;
+  overflow: hidden;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--ink);
+  resize: none;
+  field-sizing: content;
+  outline: none;
+  -webkit-text-fill-color: transparent;
+}
+
+.md-code-input::selection {
+  background: var(--code-selection);
+}
+
+.md-code:focus-within {
+  background: var(--code-surface-focus);
+  box-shadow: inset 0 0 0 1px rgba(17, 26, 74, 0.16);
+}
+
+/* Token kinds from Shiki's mori theme. Weight never changes a glyph's advance in
+   JetBrains Mono, so bold keywords stay on the editor's grid. */
+.md-tok-keyword {
+  color: var(--code-keyword);
+  font-weight: 600;
+}
+
+.md-tok-function {
+  color: var(--code-function);
+}
+
+.md-tok-type {
+  color: var(--code-type);
+}
+
+.md-tok-string {
+  color: var(--code-string);
+}
+
+.md-tok-number {
+  color: var(--code-number);
+}
+
+.md-tok-comment {
+  color: var(--code-comment);
+}
+
+.md-tok-punctuation {
+  color: var(--code-punctuation);
+}
+
+.md-tok-heading {
+  color: var(--code-heading);
+  font-weight: 600;
+}
+
+/* The first line of a composite cell, such as `%%sql`, names its engine. */
+.md-tok-marker {
+  color: var(--code-marker);
+  font-weight: 500;
+}
+
+/* Buttons */
+
+.md-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--text-ui);
+  font-weight: 500;
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color var(--duration-fast) var(--ease),
+    color var(--duration-fast) var(--ease),
+    box-shadow var(--duration-fast) var(--ease);
+}
+
+.md-button[data-size="sm"] {
+  height: 26px;
+  padding: 0 9px;
+  gap: 5px;
+  font-size: var(--text-caption);
+}
+
+.md-button[data-variant="primary"] {
+  background: var(--ink);
+  color: var(--color-pure-white);
+  box-shadow: var(--shadow-button);
+}
+
+.md-button[data-variant="primary"]:hover:not(:disabled) {
+  background: #1b2560;
+}
+
+.md-button[data-variant="secondary"],
+.md-button[data-variant="control"] {
+  background: var(--surface);
+  box-shadow: var(--shadow-control);
+}
+
+.md-button[data-variant="secondary"]:hover:not(:disabled),
+.md-button[data-variant="control"]:hover:not(:disabled) {
+  background: var(--surface-sunken);
+}
+
+.md-button[data-variant="quiet"] {
+  color: var(--ink-body);
+}
+
+.md-button[data-variant="quiet"]:hover:not(:disabled) {
+  background: var(--hover-wash);
+  color: var(--ink);
+}
+
+.md-button[data-variant="accent"] {
+  background: var(--signal);
+  color: var(--color-pure-white);
+  box-shadow: rgba(236, 101, 43, 0.18) 0px 1px 2px 0px;
+}
+
+.md-button[data-variant="accent"]:hover:not(:disabled) {
+  background: #dd5a22;
+}
+
+.md-button:active:not(:disabled) {
+  box-shadow: none;
+}
+
+.md-button:disabled {
+  cursor: default;
+  opacity: 0.42;
+}
+
+.md-button .md-icon {
+  flex: none;
+}
+
+.md-icon-button {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-muted);
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease),
+    color var(--duration-fast) var(--ease);
+}
+
+.md-icon-button:hover:not(:disabled),
+.md-icon-button[data-popup-open] {
+  background: var(--hover-wash);
+  color: var(--ink);
+}
+
+.md-icon-button:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+
+/* A finger needs a larger target than a pointer. */
+@media (pointer: coarse) {
+  .md-icon-button {
+    width: 36px;
+    height: 36px;
+  }
+}
+
+.md-icon {
+  display: block;
+  flex: none;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.md-tip {
+  display: inline-flex;
+}
+
+/* Surfaces */
+
+.md-card {
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-card);
+}
+
+.md-raised {
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-raised);
+}
+
+/* Tags, dots and keys */
+
+.md-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: var(--radius-full);
+  background: var(--tone-unexecuted-wash);
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.md-tag[data-tone="current"] {
+  background: var(--tone-current-wash);
+  color: var(--tone-current);
+}
+
+.md-tag[data-tone="running"],
+.md-tag[data-tone="queued"] {
+  background: var(--tone-running-wash);
+  color: var(--data);
+}
+
+.md-tag[data-tone="outdated"] {
+  background: var(--tone-outdated-wash);
+  color: var(--signal-ink);
+}
+
+.md-tag[data-tone="failed"] {
+  background: var(--tone-failed-wash);
+  color: var(--tone-failed);
+}
+
+.md-dot {
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  background: var(--tone-unexecuted);
+}
+
+.md-dot[data-tone="current"] {
+  background: var(--tone-current);
+}
+
+.md-dot[data-tone="running"] {
+  background: var(--tone-running);
+  animation: md-pulse 1.2s var(--ease) infinite;
+}
+
+.md-dot[data-tone="queued"] {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--tone-running);
+}
+
+.md-dot[data-tone="outdated"] {
+  background: var(--tone-outdated);
+}
+
+.md-dot[data-tone="failed"] {
+  background: var(--tone-failed);
+}
+
+.md-dot[data-tone="unexecuted"] {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--tone-unexecuted);
+}
+
+.md-kbd {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1;
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+}
+
+/* Engines */
+
+.md-engine {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  color: var(--ink-muted);
+}
+
+.md-engine[data-size="sm"] {
+  gap: 2px;
+}
+
+.md-engine[data-engine="compose"][data-size="sm"] {
+  gap: 0;
+  margin-inline-end: 6px;
+  vertical-align: -2px;
+}
+
+.md-engine[data-engine="compose"][data-size="sm"] > .md-logo {
+  margin: 0;
+}
+
+.md-engine[data-engine="compose"][data-size="sm"] > .md-logo + .md-logo {
+  margin-inline-start: -3px;
+}
+
+.md-logo {
+  display: block;
+  flex: none;
+  user-select: none;
+}
+
+/* JavaScript's mark fills its whole square, so it draws a little inside its box to
+   sit at the same optical size as the round marks beside it. */
+.md-logo[data-logo="javascript"] {
+  padding: 1px;
+  border-radius: 3px;
+}
+
+/* Wordmark */
+
+.md-wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  text-decoration: none;
+}
+
+.md-wordmark svg {
+  display: block;
+}
+
+/* Form controls */
+
+.md-input {
+  width: 100%;
+  height: 34px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: var(--text-body);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  transition: box-shadow var(--duration-fast) var(--ease);
+}
+
+.md-input::placeholder {
+  color: var(--ink-faint);
+}
+
+.md-input:focus {
+  outline: none;
+  box-shadow:
+    inset 0 0 0 1px var(--ink),
+    0 0 0 3px rgba(17, 26, 74, 0.08);
+}
+
+.md-field {
+  display: grid;
+  gap: 6px;
+}
+
+.md-field-label {
+  color: var(--ink);
+  font-size: var(--text-caption);
+  font-weight: 500;
+}
+
+/* Popups: Select, Menu, Tooltip */
+
+.md-positioner {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  overflow: visible;
+  outline: none;
+}
+
+.md-backdrop {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.md-popup {
+  min-width: max(var(--anchor-width, 0px), 200px);
+  max-height: min(var(--available-height, 420px), 420px);
+  padding: 4px;
+  overflow: auto;
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-popup);
+  transform-origin: var(--transform-origin);
+  transition:
+    opacity var(--duration-fast) var(--ease),
+    transform var(--duration-fast) var(--ease);
+}
+
+/* The highlighted option shows where focus is, so the list itself draws no ring. */
+.md-popup:focus-visible {
+  outline: none;
+}
+
+.md-popup[data-starting-style],
+.md-popup[data-ending-style] {
+  opacity: 0;
+  transform: translateY(-2px) scale(0.985);
+}
+
+.md-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 34px;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  color: var(--ink-body);
+  font-size: var(--text-ui);
+  cursor: default;
+  outline: none;
+  user-select: none;
+}
+
+.md-option[data-highlighted] {
+  background: var(--hover-wash);
+  color: var(--ink);
+}
+
+.md-option[data-selected] {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.md-option[data-disabled] {
+  opacity: 0.45;
+}
+
+.md-option > .md-icon {
+  color: var(--ink-muted);
+}
+
+.md-option[data-tone="danger"][data-highlighted] {
+  background: var(--tone-failed-wash);
+  color: var(--tone-failed);
+}
+
+.md-option[data-tone="danger"][data-highlighted] > .md-icon {
+  color: var(--tone-failed);
+}
+
+.md-option-text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 1px;
+}
+
+.md-option-hint {
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: var(--text-caption);
+  font-weight: 400;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.md-option-check {
+  width: 16px;
+  color: var(--ink);
+}
+
+.md-group-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px 4px;
+}
+
+.md-separator {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--hairline);
+}
+
+.md-tooltip {
+  max-width: 280px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--color-obsidian);
+  color: var(--color-pure-white);
+  font-size: var(--text-caption);
+  line-height: 1.4;
+  box-shadow: 0 6px 16px -6px rgba(1, 24, 33, 0.35);
+  transition: opacity var(--duration-fast) var(--ease);
+}
+
+.md-tooltip[data-starting-style],
+.md-tooltip[data-ending-style] {
+  opacity: 0;
+}
+
+/* Toasts */
+
+.md-toasts {
+  inset: auto 16px 16px auto;
+  width: min(360px, calc(100vw - 32px));
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  border: 0;
+  background: none;
+}
+
+.md-toast {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: start;
+  gap: 10px;
+  padding: 12px 12px 12px 14px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-popup);
+  transform: translateY(calc(var(--toast-index) * -8px))
+    scale(calc(1 - var(--toast-index) * 0.04));
+  transform-origin: bottom center;
+  transition:
+    transform var(--duration) var(--ease),
+    opacity var(--duration) var(--ease);
+}
+
+.md-toasts[data-expanded] .md-toast {
+  transform: translateY(calc(var(--toast-offset-y) * -1 - var(--toast-index) * 8px));
+}
+
+.md-toast[data-starting-style],
+.md-toast[data-ending-style] {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+.md-toast-title {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--text-ui);
+  font-weight: 500;
+}
+
+.md-toast-description {
+  margin: 2px 0 0;
+  color: var(--ink-muted);
+  font-size: var(--text-caption);
+}
+
+/* Dialogs */
+
+.md-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(1, 24, 33, 0.24);
+  transition: opacity var(--duration) var(--ease);
+}
+
+.md-dialog-backdrop[data-starting-style],
+.md-dialog-backdrop[data-ending-style] {
+  opacity: 0;
+}
+
+.md-dialog-portal {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  overflow: visible;
+}
+
+.md-dialog {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  display: grid;
+  gap: var(--space-4);
+  width: min(440px, calc(100vw - 32px));
+  padding: var(--space-6);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-popup);
+  transform: translate(-50%, -50%);
+  transition:
+    opacity var(--duration) var(--ease),
+    transform var(--duration) var(--ease);
+}
+
+.md-dialog > p {
+  margin: -8px 0 0;
+}
+
+.md-dialog[data-starting-style],
+.md-dialog[data-ending-style] {
+  opacity: 0;
+  transform: translate(-50%, calc(-50% + 6px));
+}
+
+/* Motion */
+
+@keyframes md-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@keyframes md-flash {
+  from {
+    background-color: rgba(148, 239, 183, 0.55);
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+@keyframes md-enter {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}

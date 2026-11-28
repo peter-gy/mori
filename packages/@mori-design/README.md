@@ -1,0 +1,91 @@
+# @mori/design
+
+Tokens, type, and styled [`@effect/ui`](https://github.com/Effect-TS/ui) primitives for mori's clients, which read as documents on white paper: Indigo Navy for structure and primary actions, seafoam for data, code, and running work, and Signal Orange for the few states that need attention, such as an outdated result.
+
+```ts
+import "@mori/design/style.css";
+import { Button, Dot, Icon, Tag } from "@mori/design";
+
+// In a view:
+h.div(
+  Button(h, { variant: "primary" })
+    .on("click", Message.ClickedRunStale())
+    .children(Icon(h, "play", 14), "Run stale"),
+  Dot(h, "running"),
+  Tag(h, "outdated").children("edited"),
+);
+```
+
+Import `style.css` once in the app's entry module. It loads Inter and JetBrains Mono from the package's `@fontsource-variable` dependencies, so a page loads no fonts from the network. It defines the tokens as custom properties on `:root` and styles the `md-*` classes the view functions emit.
+
+## View functions
+
+Each function takes the caller's `h` and returns the element's builder, so attributes, handlers, and children chain as on any element.
+
+| Function                                                             | Draws                                                                                                                                                                                              |
+| -------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Button(h, { variant, size })`                                       | A `type="button"` button. `variant` is `primary`, `secondary`, `quiet`, `control`, or `accent`, and `quiet` when left out. Keep one `primary` per surface and `accent` for the rare urgent action. |
+| `IconButton(h, { label, icon })`                                     | A square icon button named by `label`.                                                                                                                                                             |
+| `TipButton(h, { key, props: { label, icon }, onEmit: { Pressed } })` | An icon button that shows `label` in an `@effect/ui-kit` `Tooltip`. A component, so it takes a key.                                                                                                |
+| `Icon(h, name, size)`                                                | An outlined icon in the current text color, 16 pixels by default. `isIconName` checks a name from data.                                                                                            |
+| `Tag(h, tone)` and `Dot(h, tone)`                                    | A rounded label and a 7 pixel dot in a result state's color. A running dot pulses.                                                                                                                 |
+| `EngineMark(h, engine, size)`                                        | The logos of an engine side by side: DuckDB and SQLite for `sql`, JavaScript for `js`, and Python and marimo for `python`. `engineOf` gives its label and logos.                                   |
+| `Logo(h, name, size)`                                                | One logo at `size` pixels in its own colors. `databaseLogo(path)` names DuckDB or SQLite for a database file by its extension.                                                                     |
+| `Card(h)`, `Label(h)`, `Kbd(h)`, `Wordmark(h)`                       | A white surface with a hairline edge, an uppercase group label, a key cap, and mori's wordmark.                                                                                                    |
+
+## Logos
+
+The logos keep their own colors, so they sit on a light surface. The Python, JavaScript, DuckDB, and SQLite marks are the "original" SVGs from [devicon](https://github.com/devicons/devicon), which releases them under the MIT license kept in [`logos/LICENSE-devicon`](src/logos/LICENSE-devicon).
+
+The marimo mark comes from [marimo](https://github.com/marimo-team/marimo), which releases it under the Apache License 2.0 kept in [`logos/LICENSE-marimo`](src/logos/LICENSE-marimo). It redraws the ring and the "m" of marimo's `MarimoIcon` (`frontend/src/components/icons/marimo-icons.tsx`) in a 24 unit box with rounded coordinates, without the ring's smallest brush specks, and with a slightly heavier ring stroke so it stays legible at 14 pixels.
+
+The names and marks belong to their projects and identify what runs each engine.
+
+## Result states
+
+Every view colors a cell's state with the same `Tone`, and `--tone-<state>` and `--tone-<state>-wash` hold the colors. A mark that stays on screen while a result is current, such as the notebook's gutter, uses `--tone-current-quiet`, so the states that need attention are the ones the eye finds.
+
+| Tone         | Color                   | Meaning                                                |
+| ------------ | ----------------------- | ------------------------------------------------------ |
+| `current`    | Indigo Navy `#111a4a`   | The result describes the notebook as it is.            |
+| `outdated`   | Signal Orange `#ec652b` | Code or a value upstream changed since the result ran. |
+| `queued`     | Seafoam outline         | A run will execute the cell.                           |
+| `running`    | Seafoam `#36a37c`       | The cell is executing.                                 |
+| `failed`     | Brick `#c2391f`         | The latest execution raised an error.                  |
+| `unexecuted` | Steel outline `#9ea2ad` | No execution produced a result.                        |
+
+Running seafoam is deepened from `#44b48b` to reach 3:1 against white, so a mark reads on its own.
+
+## Code
+
+`@mori/design/Code` draws code in mori's syntax colors with [Shiki](https://shiki.style), the TextMate-grammar highlighter. `CodeTokens` shows the code as plain text at once and colors it when Shiki's core, its [JavaScript regex engine](https://shiki.style/guide/regex-engines#javascript-regexp-engine), and the grammar of its language arrive. Each of those loads in a chunk of its own the first time code of that language mounts, so a page without code downloads none of them, and no WebAssembly is involved.
+
+```ts
+import { CodeTokens, editorSize, languageOf } from "@mori/design/Code";
+
+// In a view: highlighted code under a transparent textarea that edits it.
+const language = languageOf(cell.engine, snapshot.path, code);
+
+h.div.class("md-code").children(
+  h.div.class("md-code-stack").children(
+    CodeTokens(h, { key: cell.id, props: { code, language } }),
+    h.textarea
+      .class("md-code-input")
+      .attrs({ ...editorSize(code), wrap: "off", spellcheck: "false" })
+      .value(code)
+      .on("input", ({ value }) => Message.UpdatedDraft({ code: value })),
+  ),
+);
+```
+
+`md-code-tokens` and `md-code-input` share every metric, so the textarea's caret and selection land on the glyphs the tokens draw. Keep both layers on those classes. `editorSize` sizes the textarea to its code where `field-sizing` isn't supported, and the `md-code` surface scrolls both layers together.
+
+`languageOf` picks SQL, JavaScript, Python, or Markdown from a cell's `%%` marker, then from the notebook's file. Python colors the SQL in marimo's `mo.sql(f"""...""")` and the Markdown in `mo.md(r"""...""")` as SQL and Markdown. The theme names each token's kind, and the `--code-*` custom properties in `style.css` color them: navy keywords, seafoam strings and numbers, and muted comments.
+
+## Prose
+
+`md-prose` sets rendered Markdown at a reading measure of 640 pixels, with navy headings, quiet links, and code in seafoam.
+
+## Kit parts
+
+`@effect/ui-kit` components are headless, so draw their parts with these classes: `md-positioner` and `md-popup` for a `Select` or `Menu` popup, `md-option` for its items, `md-tooltip` for a `Tooltip` popup, `md-toasts` and `md-toast` for a `ToastProvider`, and `md-dialog-portal`, `md-dialog-backdrop`, and `md-dialog` for a `Dialog`. Popups animate through the kit's `data-starting-style` and `data-ending-style` attributes, and `prefers-reduced-motion` shortens every animation and transition to a millisecond.

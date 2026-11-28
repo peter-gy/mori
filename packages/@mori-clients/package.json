@@ -1,0 +1,21 @@
+{
+  "name": "@mori/clients",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./AsciiGraph": "./src/AsciiGraph.ts",
+    "./AuditorAgent": "./src/AuditorAgent.ts",
+    "./Freshness": "./src/Freshness.ts",
+    "./Graph": "./src/Graph.ts",
+    "./Session": "./src/Session.ts",
+    "./SqlDisplay": "./src/SqlDisplay.ts"
+  },
+  "dependencies": {
+    "@marimo-team/client": "file:../../vendor/client",
+    "effect": "4.1.7"
+  },
+  "devDependencies": {
+    "@mori/core": "workspace:*"
+  }
+}

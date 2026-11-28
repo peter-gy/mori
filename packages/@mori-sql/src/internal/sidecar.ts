@@ -1,0 +1,114 @@
+/** Persists notebook edits beside the source database. @module */
+import * as Fs from "node:fs/promises";
+import * as Document from "@mori/core/Document";
+import * as Files from "@mori/core/Files";
+import type * as Backend from "@mori/core/Backend";
+import * as Protocol from "@mori/core/Protocol";
+import { Effect, Predicate, Schema, Semaphore } from "effect";
+import { attempt } from "./session.ts";
+
+export const overlay = Schema.Struct({
+  version: Schema.Literal(1),
+  cells: Schema.Array(Protocol.Schemas.CellInput),
+  order: Schema.Array(Protocol.Schemas.CellId),
+  removed: Schema.Array(Protocol.Schemas.CellId),
+  appConfig: Schema.Record(Schema.String, Schema.Json),
+});
+
+export const open = Effect.fnUntraced(function* (
+  file: string,
+  seed: ReadonlyArray<Protocol.CellInput>,
+) {
+  const base = Document.make({
+    notebookId: Protocol.Schemas.NotebookId.make("seed"),
+    cells: seed,
+  });
+
+  const read = async () =>
+    Fs.readFile(file, "utf8").catch((error: unknown) => {
+      if (Predicate.hasProperty(error, "code") && error.code === "ENOENT") {
+        return null;
+      }
+      throw error;
+    });
+
+  function decode(raw: string | null) {
+    if (raw === null) {
+      return { cells: seed, appConfig: {} };
+    }
+    const saved = Schema.decodeUnknownSync(overlay)(JSON.parse(raw));
+    const cells = new Map(seed.map((c) => [c.id, c]));
+
+    for (const id of saved.removed) {
+      cells.delete(id);
+    }
+
+    for (const c of saved.cells) {
+      cells.set(c.id, c);
+    }
+    const ids = new Set([...saved.order, ...cells.keys()]);
+
+    return {
+      cells: [...ids].flatMap((id) => cells.get(id) ?? []),
+      appConfig: saved.appConfig,
+    };
+  }
+
+  let previous = yield* attempt(read);
+  const initial = yield* attempt(async () => decode(previous));
+  const lock = yield* Semaphore.make(1);
+
+  const save: NonNullable<Backend.Backend["save"]> = Effect.fnUntraced(function* (
+    document,
+    decisions,
+  ) {
+    const current = yield* attempt(read);
+
+    if (current !== previous) {
+      if (decisions.sidecar === "reload") {
+        const content = yield* attempt(async () => decode(current));
+        previous = current;
+
+        return content;
+      }
+
+      if (decisions.sidecar !== "overwrite") {
+        return yield* new Protocol.Problems.DecisionRequiredProblem({
+          detail: "The notebook sidecar changed on disk.",
+          decisions: [
+            {
+              id: "sidecar",
+              prompt: "Resolve the sidecar change",
+              options: [
+                { id: "reload", label: "Reload saved cells" },
+                { id: "overwrite", label: "Save this revision" },
+              ],
+            },
+          ],
+        });
+      }
+    }
+
+    const raw =
+      JSON.stringify(
+        {
+          version: 1,
+          cells: document.cells
+            .values()
+            .filter((c) => base.cells.get(c.id)?.etag !== c.etag)
+            .map(Document.cellInput)
+            .toArray(),
+          order: [...document.cells.keys()],
+          removed: [...base.cells.keys()].filter((id) => !document.cells.has(id)),
+          appConfig: document.appConfig,
+        },
+        null,
+        2,
+      ) + "\n";
+
+    yield* attempt(() => Files.replaceAt(file, raw));
+    previous = raw;
+  }, lock.withPermits(1));
+
+  return { ...initial, save };
+});

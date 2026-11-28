@@ -1,0 +1,57 @@
+# @mori/js
+
+Serve a directory of JavaScript notebooks to any marimo host client, with reactive execution in a worker thread per notebook. [Host protocol](../../vendor/host-protocol/README.md) · [Serving a notebook](../@mori-core/README.md)
+
+```ts
+import * as Http from "@mori/core/Http";
+import { JsHost, writeExamples } from "@mori/js";
+
+await writeExamples("notebooks");
+const app = Http.toWebHandler(JsHost.layer({ root: "notebooks" }), { token: "secret" });
+```
+
+Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes. The catalog has one project for the root, with a notebook for each file the host finds there. `writeExamples` writes `pricing.js`, `epidemic.js`, and `pipeline.js`, which forecast subscription revenue, simulate an outbreak, and clean and aggregate an order dataset.
+
+## Notebook files
+
+A notebook is a plain JavaScript file whose cells start at `// @cell` lines. A marker may name its cell and carry the cell's settings as JSON, and an optional `// @app` first line carries the notebook's app config.
+
+```js
+// @cell growth
+const growth = 0.08;
+
+// @cell forecast {"hide_code":true}
+const forecast = [1, 2, 3].map((year) => 100 * (1 + growth) ** year);
+
+// @cell
+chart.line(
+  forecast.map((value, year) => ({ year, value })),
+  { x: "year", y: "value" },
+);
+```
+
+The host lists every file under the root whose first line is a cell or app marker, whatever its extension, and skips hidden and `node_modules` directories. A cell's id is its name, so reopening an unchanged file gives the same ids. `notebook.create` writes a new file at the requested path and refuses one that exists. Renaming a notebook changes its name, and moving it renames the file without replacing another. Saving writes the document back in the same form, so a file the host wrote reads back to the same cells. A code line that looks like a marker, such as one inside a template literal, is saved with a backslash before its `@` and reads back without it, and a notebook without cells is saved as its `// @app` line. When the file changed or was deleted since the host read or wrote it, a save asks the client to reload it or overwrite it. The `Format` module reads and writes these files on its own.
+
+The host changes notebook files one request at a time. Each save, move, and delete resolves the file's path again, refuses a path whose directory now leads outside the root, and refuses to write or move through a symbolic link.
+
+## Cells and the graph
+
+A cell defines its top-level `const`, `let`, `var`, `function`, and `class` declarations, and names it assigns at the top level without declaring them. Names that start with `_` stay private to the cell. A cell refers to the free names it reads, except JavaScript globals and the helpers below that no cell defines, and the cells defining them are its parents in the published analysis. A result records every name it refers to, with `null` for a name no cell had bound, so it is outdated once that name is bound. Two cells that define the same name, cells that read from each other, a cell that assigns an undeclared name inside a function, and a cell that does not parse all get error diagnostics, and such a cell fails without running.
+
+Running a cell also runs every cell that reads from it, and first runs any ancestor whose result is not current, such as after a restart or an edit, or because it reads from a cell the same run evaluates. Pass `onCellChange: "lazy"` to run only the requested cells and those ancestors, which leaves the readers' results outdated. A run that ends early, such as when it is cancelled, leaves the cells it did not reach without a result, so the next run that needs them runs them. A cell whose parent failed is skipped as `upstream-failed`, and a disabled cell and the cells below it as `disabled`.
+
+## Values and outputs
+
+Each execution receives the values of the names it reads and binds the names it defines, with their type and a short preview. Top-level `await` works, and a final expression that is a promise shows its resolved value. The final expression shows as plain text for strings and other primitives, as an HTML table of the first 50 rows for an array of plain objects, and as JSON for other plain objects and arrays.
+
+Every cell can use `md`, `html`, and `svg` template tags, which render as HTML and nest inside each other. Each tag shows interpolated values as text, so only the template's own Markdown or markup renders, and values made by the tags and `chart` render as markup. `chart.bar`, `chart.line`, and `chart.scatter` take rows and `{ x, y, title }` and draw an SVG chart, where `y` may name several columns. `console` and `print` write to the console of the execution whose code calls them, so a function one cell defines logs to the cell that calls it, and work an execution leaves running, such as a timer, keeps writing to that execution. A thrown error fails the execution with its name, message, the line it came from, and a traceback of cell frames, and an error thrown later by background work appears on its execution's console.
+
+`runtime.execute` evaluates scratch code against the notebook's values. Its declarations and assignments stay local, so it binds nothing, and an assigned name starts from the notebook's value, so `a += 1` reads `a`. Scratch code shares the objects cells hold. When the contents of a value it reads by name differ afterwards, as after `list.push(1)`, the variable's revision advances and the results that read it become outdated. Changes cells make to the values they read, and changes made through closures or by background work, are not tracked.
+
+A composite host passes a `spool` option, through which two more cell forms move values between engines. A cell that is exactly `const plan = await mori.load("<handle>");` binds a fresh copy of a value another engine captured, and a cell that is exactly `mori.export(plan);` captures the value `plan` holds as JSON, refusing values that would not read back the same, such as a `Map` or an integer beyond ±(2⁵³ − 1). The forms are cell syntax rather than calls, so a cell that binds `mori` does not change them, and without a spool they fail with `spool-unavailable`. [Composite notebooks](../@mori-compose/README.md)
+
+Notebook code runs in the worker with the privileges of the user running the host, so serve only notebooks you trust.
+
+## Interrupting
+
+An interrupt stops the running execution and the work earlier executions left running, and keeps the namespace. Every loop iteration and function call in cell code checks for an interrupt, so even `while (true) {}` stops, and an execution that is awaiting is abandoned. Work that starts after the interrupt is unaffected. Cancelling a run stops that run's executions and the work they left running in the same way. Code those checks cannot reach, such as a loop built with `new Function`, keeps the worker busy. When the execution has not ended a second after the interrupt, the host replaces the worker, unbinds every variable, and reruns ancestors the next time a cell needs them. Stopping or restarting the runtime ends the worker and its namespace. Cells cannot ask for input, so `input.reply` always finds no prompt.

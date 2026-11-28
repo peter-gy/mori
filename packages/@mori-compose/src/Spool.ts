@@ -1,0 +1,483 @@
+/**
+ * The immutable blobs one composite host process moves between its engines.
+ *
+ * ```text
+ * <instance>/spool/incoming/3f9c….part     temporary files export cells write
+ * <instance>/spool/sha256/9f/9f3c….json    installed blobs, named by digest
+ * ```
+ *
+ * An export cell captures a value through {@link Spool.engine}, whose `capture`
+ * reserves the bytes in the budget, writes them to a fresh temporary file with an
+ * exclusive, no-follow create, and answers the receipt the cell shows. The coordinator
+ * then {@link Spool.adopt adopts} the receipt once: it opens the file without
+ * following links, checks its owner, size, and SHA-256 against the receipt, decodes
+ * it under the JSON contract, and installs it by digest. A bridge reads a blob through
+ * `load`, which admits only handles staged for that notebook's attempt and checks the
+ * bytes against the handle's digest. A blob that is missing or no longer matches its
+ * digest leaves the spool, so the next capture of the same bytes installs a sound
+ * copy.
+ *
+ * A blob lives while something pins it: the revision its capture was filed under, or
+ * an attempt that staged it. Releasing its last pin removes it, so the spool holds only
+ * the values that retained executions and running attempts can still read. The budget
+ * counts every resident byte, installed blobs and temporary files, and a capture that
+ * would pass it fails, naming the budget.
+ *
+ * Captures, loads, adoptions, stagings, releases, and settlements take turns, so no
+ * blob is removed while an adoption verifies it, and an adoption pins the blob for its
+ * owner before the next release can run. A turn runs to its end once it starts, so a
+ * capture's file is written and charged, an adoption's file installed and indexed, and
+ * a deletion finished, before any other turn begins. A file whose removal fails stays
+ * charged against the budget, and every later turn tries to remove it again first.
+ *
+ * @module
+ */
+import * as NodeCrypto from "node:crypto";
+import * as NodeFs from "node:fs/promises";
+import * as NodePath from "node:path";
+import type * as Protocol from "@mori/core/Protocol";
+import * as Transfer from "@mori/core/Transfer";
+import { Effect, Predicate, Result, Schema, Semaphore } from "effect";
+
+/** How large the spool may grow. */
+export interface Options {
+  /** The directory that holds `incoming/` and `sha256/`. */
+  readonly directory: string;
+  /** The most bytes all resident blobs and temporary files may take. Defaults to 2 GiB. */
+  readonly budget?: number | undefined;
+  /** The most bytes one value may take. Defaults to 16 MiB. */
+  readonly limit?: number | undefined;
+}
+
+/** A blob the spool holds, named by the SHA-256 digest of its bytes. */
+export interface Blob {
+  readonly digest: string;
+  readonly bytes: number;
+  /** How bridge cells name it, `sha256-<digest>.json`. */
+  readonly handle: string;
+}
+
+/** The spool of one composite host process. */
+export interface Spool {
+  /** What engine hosts receive as their `spool` option. */
+  readonly engine: Transfer.Spool;
+  /**
+   * Verifies the receipt an export cell of `notebookId` showed for `name`, installs
+   * its blob, and pins it for `owner`.
+   *
+   * A receipt names a temporary file the export wrote, which adoption consumes, so
+   * each receipt is adopted once. An installed copy of the same digest that no longer
+   * matches it is replaced.
+   */
+  readonly adopt: (
+    notebookId: string,
+    name: string,
+    media: Protocol.Media,
+    owner: string,
+  ) => Effect.Effect<Blob, Transfer.TransferError>;
+  /** The blob a digest names, while the spool holds it. */
+  readonly blob: (digest: string) => Blob | undefined;
+  /** Lets `notebookId` load these blobs, pinning them for it until {@link Spool.settle}. */
+  readonly stage: (
+    notebookId: string,
+    digests: Iterable<string>,
+  ) => Effect.Effect<void>;
+  /**
+   * Ends an attempt of `notebookId`: unstages its blobs and removes the temporary files
+   * its exports wrote that were not adopted.
+   */
+  readonly settle: (notebookId: string) => Effect.Effect<void>;
+  /** Releases every pin `owner` holds, removing each blob it leaves unpinned. */
+  readonly release: (owner: string) => Effect.Effect<void>;
+  /** Every resident byte, for tests and diagnostics. */
+  readonly resident: () => number;
+}
+
+/** The receipt an export cell shows, which names the bytes it wrote. */
+const Receipt = Schema.Struct({
+  mori: Schema.Literal("receipt"),
+  version: Schema.Literal(1),
+  name: Schema.String,
+  encoding: Schema.Literal("json"),
+  file: Schema.String.check(Schema.isPattern(/^[0-9a-f]{32}\.part$/)),
+  bytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  sha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+});
+
+const decodeReceipt = Schema.decodeUnknownResult(Schema.fromJsonString(Receipt));
+
+const handlePattern = /^sha256-([0-9a-f]{64})\.json$/;
+
+const refused = (message: string) => new Transfer.TransferError({ message });
+
+const describe = (cause: unknown) =>
+  Predicate.isError(cause) ? cause.message : String(cause);
+
+const { O_RDONLY, O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW } = NodeFs.constants;
+
+/** Reads a file without following a link, requiring a regular file this user owns. */
+async function readOwned(path: string, bytes: number): Promise<Buffer> {
+  const handle = await NodeFs.open(path, O_RDONLY | O_NOFOLLOW);
+
+  try {
+    const stat = await handle.stat();
+
+    if (!stat.isFile()) {
+      throw new Error("The file is not a regular file");
+    }
+
+    if (process.getuid !== undefined && stat.uid !== process.getuid()) {
+      throw new Error("The file belongs to another user");
+    }
+
+    if (stat.size !== bytes) {
+      throw new Error(`The file holds ${stat.size} bytes, not ${bytes}`);
+    }
+
+    return await handle.readFile();
+  } finally {
+    await handle.close();
+  }
+}
+
+const sha256 = (data: Buffer) =>
+  NodeCrypto.createHash("sha256").update(data).digest("hex");
+
+/** Opens the spool under `options.directory`, creating its directories. */
+export const make = Effect.fnUntraced(function* (options: Options) {
+  const budget = options.budget ?? 2 * 1024 ** 3;
+  const limit = options.limit ?? 16 * 1024 ** 2;
+  const incoming = NodePath.join(options.directory, "incoming");
+  const installed = NodePath.join(options.directory, "sha256");
+
+  yield* Effect.promise(async () => {
+    await NodeFs.mkdir(incoming, { recursive: true, mode: 0o700 });
+    await NodeFs.mkdir(installed, { recursive: true, mode: 0o700 });
+  });
+
+  /** Installed blobs, with the owners that pin them. */
+  const blobs = new Map<
+    string,
+    { readonly bytes: number; readonly pins: Set<string> }
+  >();
+  /** Temporary files not yet adopted, with the notebook whose export wrote them. */
+  const temporary = new Map<
+    string,
+    { readonly notebookId: string; readonly bytes: number }
+  >();
+  const staged = new Map<string, ReadonlySet<string>>();
+  /** Files a removal could not delete, by path, with the bytes they still take. */
+  const leftovers = new Map<string, number>();
+
+  /** Deletes a file, or keeps it charged as a leftover when the deletion fails. */
+  const remove = (path: string, bytes: number) =>
+    Effect.promise(() =>
+      NodeFs.rm(path, { force: true }).then(
+        () => {
+          leftovers.delete(path);
+        },
+        () => {
+          leftovers.set(path, bytes);
+        },
+      ),
+    );
+
+  const turns = yield* Semaphore.make(1);
+  /**
+   * Runs `effect` when no other spool operation is under way, after trying again to
+   * delete the leftovers of earlier turns, as they stand once the turn begins.
+   *
+   * A turn runs to its end once it holds the permit, so every file it creates, writes,
+   * renames, or deletes is done, and accounted for, before the next turn begins.
+   */
+  const serial = <A, E>(effect: Effect.Effect<A, E>) =>
+    turns.withPermits(1)(
+      Effect.uninterruptible(
+        Effect.andThen(
+          Effect.suspend(() =>
+            Effect.forEach([...leftovers], ([path, bytes]) => remove(path, bytes), {
+              discard: true,
+            }),
+          ),
+          effect,
+        ),
+      ),
+    );
+
+  const pathOf = (digest: string) =>
+    NodePath.join(installed, digest.slice(0, 2), digest + ".json");
+
+  const blobOf = (digest: string): Blob | undefined => {
+    const held = blobs.get(digest);
+
+    return held === undefined
+      ? undefined
+      : { digest, bytes: held.bytes, handle: `sha256-${digest}.json` };
+  };
+
+  const resident = () => {
+    let total = 0;
+
+    for (const { bytes } of blobs.values()) {
+      total += bytes;
+    }
+
+    for (const { bytes } of temporary.values()) {
+      total += bytes;
+    }
+
+    for (const bytes of leftovers.values()) {
+      total += bytes;
+    }
+
+    return total;
+  };
+
+  /** Removes a blob whose file is missing or damaged, pins and all. */
+  const drop = (digest: string) =>
+    Effect.suspend(() => {
+      const bytes = blobs.get(digest)?.bytes ?? 0;
+
+      blobs.delete(digest);
+
+      return remove(pathOf(digest), bytes);
+    });
+
+  /** Fails naming the budget unless `bytes` more fit. */
+  const reserve = (bytes: number) =>
+    resident() + bytes > budget
+      ? Effect.fail(
+          refused(
+            `The spool's ${budget}-byte budget has no room for ${bytes} more bytes`,
+          ),
+        )
+      : Effect.void;
+
+  /** Releases `owner`'s pins on every blob but those in `keep`, removing unpinned ones. */
+  const unpin = (owner: string, keep: ReadonlySet<string> = new Set()) =>
+    Effect.gen(function* () {
+      for (const [digest, held] of blobs) {
+        if (keep.has(digest) || !held.pins.delete(owner) || held.pins.size > 0) {
+          continue;
+        }
+
+        blobs.delete(digest);
+        yield* remove(pathOf(digest), held.bytes);
+      }
+    });
+
+  const capture: Transfer.Spool["capture"] = ({ notebookId, name, json }) =>
+    serial(
+      Effect.gen(function* () {
+        const data = Buffer.from(json, "utf8");
+
+        if (data.length > limit) {
+          return yield* refused(
+            `${name} is ${data.length} bytes, over the ${limit}-byte transfer limit`,
+          );
+        }
+
+        yield* reserve(data.length);
+        const file = NodeCrypto.randomBytes(16).toString("hex") + ".part";
+        temporary.set(file, { notebookId, bytes: data.length });
+
+        // A write that stops leaves a partial file, which goes with its reservation.
+        yield* Effect.tryPromise({
+          try: async () => {
+            const handle = await NodeFs.open(
+              NodePath.join(incoming, file),
+              O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW,
+              0o600,
+            );
+
+            try {
+              await handle.writeFile(data);
+            } finally {
+              await handle.close();
+            }
+          },
+          catch: (cause) => refused(`Could not capture ${name}: ${describe(cause)}`),
+        }).pipe(
+          Effect.tapError(() =>
+            Effect.suspend(() => {
+              temporary.delete(file);
+
+              return remove(NodePath.join(incoming, file), data.length);
+            }),
+          ),
+        );
+
+        return {
+          mimetype: "application/json",
+          data: JSON.stringify({
+            mori: "receipt",
+            version: 1,
+            name,
+            encoding: "json",
+            file,
+            bytes: data.length,
+            sha256: sha256(data),
+          }),
+        };
+      }),
+    );
+
+  const load: Transfer.Spool["load"] = ({ notebookId, handle }) =>
+    serial(
+      Effect.gen(function* () {
+        const digest = handlePattern.exec(handle)?.[1];
+
+        if (digest === undefined) {
+          return yield* refused(`${handle} is not a blob handle`);
+        }
+
+        if (staged.get(notebookId)?.has(digest) !== true) {
+          return yield* refused(`${handle} is not staged for this notebook`);
+        }
+
+        const held = blobs.get(digest);
+
+        if (held === undefined) {
+          return yield* refused(`The spool no longer holds ${handle}`);
+        }
+
+        const data = yield* Effect.tryPromise({
+          try: () => readOwned(pathOf(digest), held.bytes),
+          catch: (cause) => refused(`Could not read ${handle}: ${describe(cause)}`),
+        }).pipe(Effect.tapError(() => drop(digest)));
+
+        if (sha256(data) !== digest) {
+          yield* drop(digest);
+
+          return yield* refused(`The bytes of ${handle} do not match its digest`);
+        }
+
+        return data.toString("utf8");
+      }),
+    );
+
+  const adopt: Spool["adopt"] = (notebookId, name, media, owner) =>
+    serial(
+      Effect.gen(function* () {
+        if (media.mimetype !== "application/json") {
+          return yield* refused(`The export of ${name} showed no receipt`);
+        }
+
+        const decoded = decodeReceipt(media.data);
+
+        if (Result.isFailure(decoded)) {
+          return yield* refused(`The export of ${name} showed an invalid receipt`);
+        }
+
+        const receipt = decoded.success;
+
+        if (receipt.name !== name) {
+          return yield* refused(
+            `The export of ${name} showed a receipt for ${receipt.name}`,
+          );
+        }
+
+        if (temporary.get(receipt.file)?.notebookId !== notebookId) {
+          return yield* refused(
+            `The receipt for ${name} names a file this export did not write`,
+          );
+        }
+
+        const source = NodePath.join(incoming, receipt.file);
+        const data = yield* Effect.tryPromise({
+          try: () => readOwned(source, receipt.bytes),
+          catch: (cause) =>
+            refused(`The capture of ${name} is unreadable: ${describe(cause)}`),
+        });
+        const digest = sha256(data);
+
+        if (digest !== receipt.sha256) {
+          return yield* refused(
+            `The bytes captured for ${name} differ from its receipt`,
+          );
+        }
+
+        if (Result.isFailure(Transfer.decode(data.toString("utf8")))) {
+          return yield* refused(
+            `The bytes captured for ${name} are not transferable JSON`,
+          );
+        }
+
+        const installed = blobs.get(digest);
+        const sound =
+          installed !== undefined &&
+          (yield* Effect.promise(() =>
+            readOwned(pathOf(digest), installed.bytes).then(
+              (bytes) => sha256(bytes) === digest,
+              () => false,
+            ),
+          ));
+
+        if (sound) {
+          temporary.delete(receipt.file);
+          yield* remove(source, data.length);
+        } else {
+          yield* Effect.tryPromise({
+            try: async () => {
+              await NodeFs.mkdir(NodePath.dirname(pathOf(digest)), {
+                recursive: true,
+                mode: 0o700,
+              });
+              await NodeFs.rename(source, pathOf(digest));
+            },
+            catch: (cause) =>
+              refused(`Could not install ${name}'s capture: ${describe(cause)}`),
+          });
+          temporary.delete(receipt.file);
+          leftovers.delete(pathOf(digest));
+        }
+
+        if (installed === undefined) {
+          blobs.set(digest, { bytes: data.length, pins: new Set([owner]) });
+        } else {
+          installed.pins.add(owner);
+        }
+
+        return { digest, bytes: data.length, handle: `sha256-${digest}.json` };
+      }),
+    );
+
+  const spool: Spool = {
+    engine: { limit, capture, load },
+    adopt,
+    blob: blobOf,
+    stage: (notebookId, digests) =>
+      serial(
+        Effect.suspend(() => {
+          const owner = `stage:${notebookId}`;
+          const set = new Set(digests);
+
+          staged.set(notebookId, set);
+
+          for (const digest of set) {
+            blobs.get(digest)?.pins.add(owner);
+          }
+
+          return unpin(owner, set);
+        }),
+      ),
+    settle: (notebookId) =>
+      serial(
+        Effect.gen(function* () {
+          staged.delete(notebookId);
+          yield* unpin(`stage:${notebookId}`);
+
+          for (const [file, owner] of temporary) {
+            if (owner.notebookId === notebookId) {
+              temporary.delete(file);
+              yield* remove(NodePath.join(incoming, file), owner.bytes);
+            }
+          }
+        }),
+      ),
+    release: (owner) => serial(unpin(owner)),
+    resident,
+  };
+
+  return spool;
+});

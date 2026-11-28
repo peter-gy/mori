@@ -1,0 +1,138 @@
+/**
+ * Finds the host a command talks to, from flags or local discovery.
+ *
+ * `--url` and `--token` name a host directly. A bare origin such as
+ * `http://127.0.0.1:2718` means the API at `/api/marimo/v1`. Without them, the command
+ * scans the discovery records of running hosts, and a workspace id picks the host
+ * whose catalog holds that notebook.
+ *
+ * @module
+ */
+import { discoverHosts } from "@marimo-team/client/node";
+import * as Session from "@mori/clients/Session";
+
+/** A host to connect to. */
+export interface Target {
+  readonly url: string;
+  readonly token: string;
+  /** The program the discovery record names, or `direct` for `--url`. */
+  readonly name: string;
+  readonly pid: number | null;
+}
+
+/** The flags every client command accepts. */
+export interface Flags {
+  readonly url?: string | undefined;
+  readonly token?: string | undefined;
+}
+
+/** A command failed in a way the person can fix, so it prints without a stack. */
+export class UsageError extends Error {
+  override readonly name = "UsageError";
+}
+
+const apiPath = "/api/marimo/v1";
+
+/** Reads `--url` as an API base URL, completing a bare origin. */
+function apiUrl(url: string): string {
+  const parsed = new URL(url);
+
+  if (parsed.pathname === "/" || parsed.pathname === "") {
+    parsed.pathname = apiPath;
+  }
+
+  return parsed.toString().replace(/\/$/, "");
+}
+
+/** Every host this machine's discovery records name. */
+export async function discovered(): Promise<ReadonlyArray<Target>> {
+  const hosts: Array<Target> = [];
+
+  for await (const record of discoverHosts()) {
+    hosts.push({
+      url: record.url,
+      token: record.token,
+      name: record.name,
+      pid: record.process.pid,
+    });
+  }
+
+  return hosts;
+}
+
+/** The host `--url` names, or every discovered host without it. */
+export async function targets(flags: Flags): Promise<ReadonlyArray<Target>> {
+  return flags.url === undefined
+    ? discovered()
+    : [{ url: apiUrl(flags.url), token: flags.token ?? "", name: "direct", pid: null }];
+}
+
+/** Reads a host's catalog snapshot and closes the stream. */
+export async function catalog(
+  target: Target,
+  timeout = 3000,
+): Promise<Session.CatalogState> {
+  const session = new Session.HostSession(
+    Session.connect({ url: target.url, token: target.token }),
+  );
+
+  try {
+    return await session.waitFor((state) => state.phase === "live", timeout);
+  } finally {
+    session.close();
+  }
+}
+
+/**
+ * The host and workspace a command works with.
+ *
+ * Without a workspace id, the first notebook of the first host is chosen, which is
+ * what a person running one `mori serve` expects.
+ */
+export async function resolve(
+  flags: Flags,
+  workspace: string | undefined,
+): Promise<{ readonly target: Target; readonly workspace: string }> {
+  const candidates = await targets(flags);
+
+  if (candidates.length === 0) {
+    throw new UsageError(
+      "No running hosts found. Start one with `mori serve`, or pass --url and --token.",
+    );
+  }
+
+  for (const target of candidates) {
+    const state = await catalog(target).catch(() => undefined);
+
+    if (state === undefined) {
+      continue;
+    }
+
+    if (workspace === undefined) {
+      const first = [...state.notebooks.keys()][0];
+
+      if (first !== undefined) {
+        return { target, workspace: first };
+      }
+    } else if (state.notebooks.has(workspace)) {
+      return { target, workspace };
+    }
+  }
+
+  throw new UsageError(
+    workspace === undefined
+      ? "The hosts found serve no workspaces."
+      : `No host serves workspace ${workspace}. Run \`mori hosts\` to list them.`,
+  );
+}
+
+/** A notebook session announcing this command as a `cli` attachment. */
+export function attach(target: Target, workspace: string, name: string) {
+  return new Session.NotebookSession(
+    Session.connect({
+      url: target.url,
+      token: target.token,
+      attachment: { kind: "cli", name },
+    }).notebook(workspace),
+  );
+}

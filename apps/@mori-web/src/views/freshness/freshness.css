@@ -1,0 +1,182 @@
+/* Freshness reads as a short report: the counts, then each stale result with the
+   change that made it stale, grouped by reason and separated by hairlines. */
+
+.fresh {
+  display: grid;
+  gap: 28px;
+  padding: 20px 20px 40px;
+}
+
+.fresh-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px 24px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.fresh-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 32px;
+  margin: 0;
+}
+
+.fresh-stat {
+  display: grid;
+  gap: 4px;
+}
+
+.fresh-number {
+  margin: 0;
+  color: var(--ink);
+  font-size: var(--text-title);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+
+.fresh-stat[data-status="current"]:not([data-zero]) .fresh-number {
+  color: var(--data);
+}
+
+.fresh-stat[data-status="outdated"]:not([data-zero]) .fresh-number {
+  color: var(--signal-ink);
+}
+
+.fresh-stat[data-status="failed"]:not([data-zero]) .fresh-number {
+  color: var(--tone-failed);
+}
+
+.fresh-stat[data-zero] .fresh-number {
+  color: var(--hairline-strong);
+}
+
+.fresh-stat dt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-muted);
+  font-size: var(--text-caption);
+}
+
+.fresh-stat dt .md-dot {
+  width: 6px;
+  height: 6px;
+  animation: none;
+}
+
+.fresh-clear {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  color: var(--ink-muted);
+}
+
+.fresh-clear .md-icon {
+  color: var(--data);
+}
+
+.fresh-clear p {
+  margin: 0;
+}
+
+.fresh-groups {
+  display: grid;
+  gap: 28px;
+}
+
+.fresh-group {
+  display: grid;
+  gap: 4px;
+}
+
+.fresh-group-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 4px;
+}
+
+.fresh-group-count {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  letter-spacing: 0;
+}
+
+.fresh-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fresh-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 -8px;
+  padding-right: 4px;
+  border-radius: var(--radius-sm);
+  animation: md-enter var(--duration) var(--ease);
+  transition: background-color var(--duration-fast) var(--ease);
+}
+
+.fresh-row + .fresh-row {
+  box-shadow: 0 -1px 0 var(--hairline-faint);
+}
+
+.fresh-row:hover {
+  background: var(--hover-wash);
+}
+
+.fresh-row[data-selected] {
+  background: var(--selected-wash);
+}
+
+.fresh-row-main {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 10px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fresh-row-text {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+}
+
+.fresh-row-label {
+  overflow: hidden;
+  color: var(--ink);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fresh-row-detail {
+  color: var(--ink-muted);
+  font-size: var(--text-caption);
+}
+
+.fresh-via {
+  color: var(--ink-muted);
+}
+
+.fresh-via code {
+  color: var(--data);
+  font-size: 11.5px;
+}

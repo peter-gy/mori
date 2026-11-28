@@ -1,0 +1,20 @@
+{
+  "name": "@mori/view",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./Composite": "./src/Composite.ts",
+    "./Gateway": "./src/Gateway.ts",
+    "./Host": "./src/Host.ts",
+    "./Notebook": "./src/Notebook.ts",
+    "./Snapshot": "./src/Snapshot.ts",
+    "./View": "./src/View.ts"
+  },
+  "dependencies": {
+    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@22128c65",
+    "@marimo-team/client": "file:../../vendor/client",
+    "@mori/clients": "workspace:*",
+    "effect": "4.1.7"
+  }
+}

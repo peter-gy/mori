@@ -1,0 +1,61 @@
+/**
+ * How the views name a cell's result: its state in a word, why it is outdated, and
+ * how long it took.
+ *
+ * The views load lazily, so these stay out of the pages' first chunk.
+ *
+ * @module
+ */
+import type * as Snapshot from "@mori/view/Snapshot";
+
+/** A short word for a cell's state, the reason for an outdated one. */
+export function statusText(cell: Pick<Snapshot.Cell, "status" | "reason">): string {
+  switch (cell.status) {
+    case "outdated":
+      return cell.reason ?? "outdated";
+    case "unexecuted":
+      return "not run";
+    default:
+      return cell.status;
+  }
+}
+
+/** What the reason for an outdated result means, in a phrase. */
+export const reasonText: Record<Snapshot.Reason, string> = {
+  edited: "Its code changed since it ran",
+  updated: "A value it read was updated",
+  replaced: "A value it read was bound again",
+};
+
+/**
+ * An outdated cell's detail split into the change that started it and the cells it
+ * travelled through, nearest last.
+ *
+ * The freshness engine nests its sentences: "margin comes from cell margin, which is
+ * outdated: revenue comes from cell revenue, which is outdated: Cell growth changed
+ * since it ran". This reads `Cell growth changed since it ran` via `revenue`.
+ */
+export function explain(detail: string) {
+  const steps = detail.split(", which is outdated: ");
+  const cause = steps.at(-1) ?? detail;
+  const via = steps.slice(0, -1).flatMap((step) => {
+    const match = /comes from (?:cell )?(\S+)$/.exec(step);
+
+    return match?.[1] === undefined ? [] : [match[1]];
+  });
+
+  return { cause, via: via.toReversed() };
+}
+
+/** A duration in milliseconds as `840 ms`, `3.2 s`, or `2 min`. */
+export function duration(ms: number): string {
+  if (ms < 1000) {
+    return `${Math.max(0, Math.round(ms))} ms`;
+  }
+
+  if (ms < 60_000) {
+    return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s`;
+  }
+
+  return `${Math.round(ms / 60_000)} min`;
+}

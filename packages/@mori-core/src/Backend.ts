@@ -1,0 +1,350 @@
+/**
+ * The engine behind a notebook: what runs its cells and what it reports back.
+ *
+ * A host gives each notebook a {@link Backend} built by a {@link Make} function. The
+ * notebook owns the protocol state and calls the backend's commands. Commands return
+ * without waiting for the work they start, and the backend describes what happens
+ * through {@link Context.report}, so a backend can be a kernel process, a database
+ * connection, or an in-memory interpreter.
+ *
+ * @example
+ * ```ts
+ * import { Effect } from "effect";
+ * import * as Backend from "@mori/core/Backend";
+ * import * as Ids from "@mori/core/Ids";
+ *
+ * const make: Backend.Make = ({ report }) =>
+ *   Effect.succeed({
+ *     start: (runtimeId) => report(Backend.Event.Running({ runtimeId })),
+ *     stop: (runtimeId) => report(Backend.Event.Stopped({ runtimeId })),
+ *     runCells: ({ runId, document, cellIds }) =>
+ *       Effect.gen(function* () {
+ *         const planned = cellIds.map((cellId) => ({
+ *           id: Ids.execution(),
+ *           cellId,
+ *           codeFingerprint: document.cells.get(cellId)!.code_fingerprint,
+ *         }));
+ *         yield* report(Backend.Event.Planned({ runId, executions: planned }));
+ *         for (const { id } of planned) {
+ *           yield* report(Backend.Event.Started({ executionId: id }));
+ *           yield* report(
+ *             Backend.Event.Completed({ executionId: id, outcome: { kind: "succeeded" } }),
+ *           );
+ *         }
+ *         yield* report(Backend.Event.RunDone({ runId, outcome: "succeeded" }));
+ *       }),
+ *     cancel: () => Effect.void,
+ *     interrupt: Effect.void,
+ *     replyInput: () => Effect.void,
+ *     forget: () => Effect.void,
+ *   });
+ * ```
+ *
+ * @module
+ */
+import { Data, Schema } from "effect";
+import type { Effect, Scope } from "effect";
+import type * as Document from "./Document.ts";
+import type * as Protocol from "./Protocol.ts";
+
+/** A backend failure that is not the client's to resolve. */
+export class BackendError extends Schema.TaggedError<BackendError>()("BackendError", {
+  message: Schema.String,
+}) {}
+
+/** A cell execution the runtime scheduled, reported before any of the run's executions starts. */
+export interface PlannedExecution {
+  /** Minted by the backend, usually with `Ids.execution()`. */
+  readonly id: Protocol.ExecutionId;
+  /** The cell, or null for scratch code. */
+  readonly cellId: Protocol.CellId | null;
+  /** The fingerprint of the source submitted for this execution. */
+  readonly codeFingerprint: Protocol.CodeFingerprint;
+  /** The execution whose code was running when this one was scheduled. */
+  readonly causedById?: Protocol.ExecutionId | null | undefined;
+}
+
+/**
+ * What a backend reports about its runtimes, runs, and document.
+ *
+ * Runtime reports name the runtime they concern, so a report about a runtime the
+ * notebook has replaced is ignored. Reports about unknown executions are ignored too.
+ */
+export type Event = Data.TaggedEnum<{
+  /** The runtime is still launching, with an optional status line. */
+  Starting: {
+    readonly runtimeId: Protocol.RuntimeId;
+    readonly message?: string | null | undefined;
+  };
+  /** The runtime can execute code. */
+  Running: {
+    readonly runtimeId: Protocol.RuntimeId;
+    /** The engine version clients show as `marimo_version`. */
+    readonly version?: string | null | undefined;
+  };
+  /** The runtime stopped because the host asked it to. */
+  Stopped: { readonly runtimeId: Protocol.RuntimeId };
+  /** The runtime failed to start or exited on its own. */
+  Exited: {
+    readonly runtimeId: Protocol.RuntimeId;
+    readonly reason?: string | null | undefined;
+  };
+  /**
+   * The runtime started a run of its own, as when a value it watches changed. A run a
+   * runtime that is no longer live scheduled is dropped.
+   */
+  Scheduled: {
+    readonly runtimeId: Protocol.RuntimeId;
+    readonly runId: Protocol.RunId;
+    readonly origin:
+      | { readonly kind: "runtime" }
+      | { readonly kind: "code"; readonly code: string };
+  };
+  /**
+   * The run's executions, published `queued`.
+   *
+   * A cell's previous execution and its items are removed before its new one appears.
+   */
+  Planned: {
+    readonly runId: Protocol.RunId;
+    readonly executions: ReadonlyArray<PlannedExecution>;
+  };
+  /**
+   * An execution turned out to be scheduled while another execution of its run was
+   * running, as a backend that plans executions before its engine evaluates them
+   * learns.
+   *
+   * Sets the execution's `caused_by_id` while it has none and has not completed.
+   */
+  Caused: {
+    readonly executionId: Protocol.ExecutionId;
+    readonly causedById: Protocol.ExecutionId;
+  };
+  /**
+   * An execution began evaluating code.
+   *
+   * `at` is when it began, for a backend that reports it later, as one mirroring
+   * another host does. The notebook stamps the time it applies the report otherwise.
+   */
+  Started: {
+    readonly executionId: Protocol.ExecutionId;
+    readonly at?: Protocol.Timestamp | undefined;
+  };
+  /**
+   * An execution ended.
+   *
+   * `dependsOn` records the variable revisions its result is valid against. When it
+   * is omitted, the notebook records the current revision of each name the latest
+   * analysis says the cell reads.
+   */
+  Completed: {
+    readonly executionId: Protocol.ExecutionId;
+    readonly outcome: Protocol.ExecutionOutcome;
+    readonly dependsOn?: Readonly<Record<string, Protocol.Revision | null>> | undefined;
+    /** When it ended, as for {@link Event.Started}. */
+    readonly at?: Protocol.Timestamp | undefined;
+  };
+  /** Sets the execution's output, replacing the one it had. Null clears it. */
+  OutputDisplayed: {
+    readonly executionId: Protocol.ExecutionId;
+    readonly media: Protocol.Media | null;
+  };
+  /** Appends a console entry, or replaces the entry with the same `id`. */
+  ConsoleAppended: {
+    readonly executionId: Protocol.ExecutionId;
+    readonly content: Protocol.ConsoleContent;
+    readonly id?: Protocol.ItemId | undefined;
+  };
+  /** Removes the execution's console entries. */
+  ConsoleCleared: { readonly executionId: Protocol.ExecutionId };
+  /** A cell execution bound a name. Report it before the execution completes. */
+  VariableBound: {
+    readonly executionId: Protocol.ExecutionId;
+    readonly name: string;
+    readonly type?: string | null | undefined;
+    readonly preview?: string | null | undefined;
+  };
+  /**
+   * The value bound to `name` changed without binding it again.
+   *
+   * The revision's `update` advances, which outdates results that read the value.
+   * `exemptCell` names the cell whose own code made the update, whose result stays
+   * current when it held the previous revision. A backend reports it before it reports
+   * the end of the runtime whose namespace changed, since it names no runtime.
+   */
+  VariableUpdated: {
+    readonly name: string;
+    readonly type?: string | null | undefined;
+    readonly preview?: string | null | undefined;
+    readonly exemptCell?: Protocol.CellId | undefined;
+  };
+  /**
+   * The name left the namespace. A backend reports it before it reports the end of the
+   * runtime whose namespace changed, since it names no runtime.
+   */
+  VariableUnbound: { readonly name: string };
+  /** A running execution asked for a line of text. */
+  InputRequested: {
+    readonly executionId: Protocol.ExecutionId;
+    readonly prompt: string;
+    readonly password?: boolean | undefined;
+    readonly id?: Protocol.ItemId | undefined;
+  };
+  /**
+   * The run's cycle ended and will schedule nothing more.
+   *
+   * Unfinished executions complete `cancelled` first. `message` says why the cycle
+   * failed when no execution's error does.
+   */
+  RunDone: {
+    readonly runId: Protocol.RunId;
+    readonly outcome: "succeeded" | "failed" | "cancelled";
+    readonly message?: string | null | undefined;
+  };
+  /**
+   * The store changed outside the host, so the document takes this content.
+   *
+   * With `saved`, the content is also the revision the store holds.
+   */
+  DocumentChanged: {
+    readonly cells: ReadonlyArray<Protocol.CellInput>;
+    readonly appConfig?: Readonly<Record<string, Protocol.Json>> | undefined;
+    readonly saved?: boolean | undefined;
+  };
+}>;
+
+/** Constructors and matchers for {@link Event}. */
+export const Event = Data.taggedEnum<Event>();
+
+/** A run handed to the backend, one at a time in acceptance order. */
+export interface CellRun {
+  readonly runId: Protocol.RunId;
+  /** The document as it was when the run was accepted. */
+  readonly document: Document.State;
+  /** The requested cells. Execution settings decide which dependents run too. */
+  readonly cellIds: ReadonlyArray<Protocol.CellId>;
+}
+
+/** Scratch code handed to the backend, in the same queue as cell runs. */
+export interface CodeRun {
+  readonly runId: Protocol.RunId;
+  readonly code: string;
+}
+
+/** Content a save rewrote, such as formatted code, for the notebook to adopt. */
+export interface Saved {
+  readonly cells?: ReadonlyArray<Protocol.CellInput> | undefined;
+  readonly appConfig?: Readonly<Record<string, Protocol.Json>> | undefined;
+}
+
+/**
+ * The commands a notebook sends to its engine.
+ *
+ * The notebook sends `start`, `stop`, `interrupt`, `cancel`, `replyInput`, and each run
+ * it hands over one at a time, never two at once, and a restart's replacement starts
+ * only after every call of the old runtime returned. It makes no call while holding the
+ * host lock, so a backend that waits on its engine delays only its own notebook, and
+ * may call its host about other notebooks. It sends `forget` in release order from a
+ * fiber of its own, and `analyze` and `save` may come at any time.
+ *
+ * A command waits for the one before it. So a backend never waits, inside a command,
+ * for a command of its own notebook, whether it asks for it directly or through
+ * commands of other notebooks: the notebooks whose commands wait on each other's form
+ * no cycle. A composite's coordinator waits on its children's commands, and their
+ * backends wait on no notebook's. A report, or another call that only appends records,
+ * takes no notebook's control.
+ *
+ * Every command it decides reaches the backend once, though the client that asked for
+ * it goes away, and the backend answers each command once it has taken the work, since
+ * the notebook waits for it before the next command.
+ */
+export interface Backend {
+  /**
+   * Launches a runtime and reports `Starting`, then `Running` or `Exited`.
+   *
+   * `decisions` are the choices the client sent with `runtime.start`, keyed by the
+   * decision ids of an earlier `DecisionRequiredProblem`. They are undefined when the
+   * client sent none, and for the replacement a restart starts.
+   */
+  readonly start: (
+    runtimeId: Protocol.RuntimeId,
+    decisions?: Readonly<Record<string, string>>,
+  ) => Effect.Effect<void>;
+  /** Stops the runtime and reports `Stopped` once it has. */
+  readonly stop: (runtimeId: Protocol.RuntimeId) => Effect.Effect<void>;
+  /**
+   * Runs cells and reports their progress, ending with `RunDone`.
+   *
+   * The notebook hands over the next run only after this one is done.
+   */
+  readonly runCells: (run: CellRun) => Effect.Effect<void>;
+  /**
+   * Evaluates scratch code against the runtime's values, ending with `RunDone`.
+   *
+   * Omit it when the engine has no scratch execution, and leave `runtime.execute` out
+   * of the host's operations.
+   */
+  readonly execute?: ((run: CodeRun) => Effect.Effect<void>) | undefined;
+  /**
+   * Ends the run the backend is working on, whose executions complete `cancelled`.
+   *
+   * A run that already finished is left alone, so a successor is never interrupted.
+   * Once it returns, no execution of the run starts that the backend has not already
+   * reported `Started`, because the notebook answers the cancellation with those
+   * reports applied.
+   */
+  readonly cancel: (runId: Protocol.RunId) => Effect.Effect<void>;
+  /** Interrupts active work, including work outside a run. An idle runtime ignores it. */
+  readonly interrupt: Effect.Effect<void>;
+  /** Delivers `value` to the pending prompt `inputId` alone. */
+  readonly replyInput: (inputId: Protocol.ItemId, value: string) => Effect.Effect<void>;
+  /** Releases a run the notebook no longer retains. Later reports about it are dropped. */
+  readonly forget: (runId: Protocol.RunId) => Effect.Effect<void>;
+  /**
+   * Analyzes every cell of one revision, including cells that do not parse.
+   *
+   * Calls are serialized per notebook. The notebook publishes the result only while
+   * the analyzed revision is still current.
+   */
+  readonly analyze?:
+    | ((
+        document: Document.State,
+      ) => Effect.Effect<Readonly<Record<string, Protocol.CellAnalysis>>, BackendError>)
+    | undefined;
+  /**
+   * Writes a revision to the store.
+   *
+   * Fail with `DecisionRequiredProblem` when the store changed since it was last read,
+   * offering to overwrite or reload. Without `save`, saving records the revision as
+   * saved in memory.
+   */
+  readonly save?:
+    | ((
+        document: Document.State,
+        decisions: Readonly<Record<string, string>>,
+      ) => Effect.Effect<
+        Saved | void,
+        BackendError | Protocol.Problems.DecisionRequiredProblem
+      >)
+    | undefined;
+}
+
+/** What a backend receives when its notebook creates it. */
+export interface Context {
+  readonly notebookId: Protocol.NotebookId;
+  /** The document as the notebook starts with it. */
+  readonly document: Document.State;
+  /**
+   * Hands a report to the notebook, which applies reports in order.
+   *
+   * Reporting records the report at once and never waits for the notebook, so commands
+   * may report before returning, and a report made inside a synchronous step is
+   * ordered with that step.
+   */
+  readonly report: (event: Event) => Effect.Effect<void>;
+}
+
+/** Builds the backend for one notebook. The scope closes when the notebook goes away. */
+export type Make = (
+  context: Context,
+) => Effect.Effect<Backend, BackendError, Scope.Scope>;

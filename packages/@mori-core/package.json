@@ -1,0 +1,30 @@
+{
+  "name": "@mori/core",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./Backend": "./src/Backend.ts",
+    "./Discovery": "./src/Discovery.ts",
+    "./Document": "./src/Document.ts",
+    "./DocumentFile": "./src/DocumentFile.ts",
+    "./Files": "./src/Files.ts",
+    "./Host": "./src/Host.ts",
+    "./Http": "./src/Http.ts",
+    "./Idempotency": "./src/Idempotency.ts",
+    "./Ids": "./src/Ids.ts",
+    "./Notebook": "./src/Notebook.ts",
+    "./Protocol": "./src/Protocol.ts",
+    "./StreamLog": "./src/StreamLog.ts",
+    "./Transfer": "./src/Transfer.ts",
+    "./testing/MockBackend": "./tests/MockBackend.ts",
+    "./testing/EngineContract": "./tests/EngineContract.ts"
+  },
+  "dependencies": {
+    "@marimo-team/host-protocol": "file:../../vendor/host-protocol",
+    "effect": "4.1.7"
+  },
+  "devDependencies": {
+    "@marimo-team/client": "file:../../vendor/client"
+  }
+}

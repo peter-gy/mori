@@ -1,0 +1,126 @@
+/**
+ * The marimo host protocol that mori hosts serve, including its experimental features.
+ *
+ * {@link Api} is the protocol's HTTP API mounted under {@link basePath}, so a mori host
+ * answers at the same URLs as marimo itself.
+ *
+ * @module
+ */
+import { Host, Notebook, Schemas } from "@marimo-team/host-protocol/experimental";
+import type { Schema } from "effect";
+
+export { Host, Notebook, Schemas };
+
+export * as Problems from "@marimo-team/host-protocol/Problems";
+
+/** The path under which a host serves version 1 of the API. */
+export const basePath = "/api/marimo/v1";
+
+/** The host API, including the experimental analysis and emit features, under {@link basePath}. */
+export const Api = Host.Api.prefix(basePath);
+
+/** Any event the catalog stream carries. */
+export const CatalogEvent = Host.StreamEvent;
+
+/** A decoded catalog stream event. */
+export type CatalogEvent = Host.StreamEvent;
+
+/** Any event a notebook stream carries. */
+export const NotebookEvent = Notebook.StreamEvent;
+
+/** A decoded notebook stream event. */
+export type NotebookEvent = Notebook.StreamEvent;
+
+/** Any event either stream carries. */
+export type Event = CatalogEvent | NotebookEvent;
+
+/** The name of an event, such as `cell` or `cell.removed`. */
+export type EventName = Event["event"];
+
+/** The kinds `kinds` accepts, such as `cell`, `analysis`, or `custom`. */
+export type ObjectKind = typeof Schemas.ObjectKind.Type;
+
+export type HostObject = Of<typeof Schemas.Host>;
+
+export type Project = Of<typeof Schemas.Project>;
+
+export type NotebookRecord = Of<typeof Schemas.Notebook>;
+
+export type Document = Of<typeof Schemas.Document>;
+
+export type Cell = Of<typeof Schemas.Cell>;
+
+export type CellConfig = Of<typeof Schemas.CellConfig>;
+
+export type CellInput = Of<typeof Schemas.CellInput>;
+
+export type Change = Of<typeof Schemas.Change>;
+
+export type EditResponse = Of<typeof Schemas.EditResponse>;
+
+export type CellVersion = Of<typeof Schemas.CellVersion>;
+
+export type Runtime = Of<typeof Schemas.Runtime>;
+
+export type RuntimeState = Of<typeof Schemas.RuntimeState>;
+
+export type Attachment = Of<typeof Schemas.Attachment>;
+
+export type Run = Of<typeof Schemas.Run>;
+
+export type RunOrigin = Of<typeof Schemas.RunOrigin>;
+
+export type RunOutcome = Of<typeof Schemas.RunOutcome>;
+
+export type Execution = Of<typeof Schemas.Execution>;
+
+export type ExecutionOutcome = Of<typeof Schemas.ExecutionOutcome>;
+
+export type Revision = Of<typeof Schemas.Revision>;
+
+export type Media = Of<typeof Schemas.Media>;
+
+export type Output = Of<typeof Schemas.Output>;
+
+export type Console = Of<typeof Schemas.Console>;
+
+export type ConsoleContent = Of<typeof Schemas.ConsoleContent>;
+
+export type Variable = Of<typeof Schemas.Variable>;
+
+export type Input = Of<typeof Schemas.Input>;
+
+export type Analysis = Of<typeof Schemas.Analysis>;
+
+export type CellAnalysis = Of<typeof Schemas.CellAnalysis>;
+
+export type Decision = Of<typeof Schemas.Decision>;
+
+export type HostRecord = Of<typeof Schemas.HostRecord>;
+
+export type Json = Of<typeof Schemas.Custom>["data"];
+
+export type NotebookId = Of<typeof Schemas.NotebookId>;
+
+export type ProjectId = Of<typeof Schemas.ProjectId>;
+
+export type CellId = Of<typeof Schemas.CellId>;
+
+export type RunId = Of<typeof Schemas.RunId>;
+
+export type ExecutionId = Of<typeof Schemas.ExecutionId>;
+
+export type ItemId = Of<typeof Schemas.ItemId>;
+
+export type RuntimeId = Of<typeof Schemas.RuntimeId>;
+
+export type AttachmentId = Of<typeof Schemas.AttachmentId>;
+
+export type Etag = Of<typeof Schemas.Etag>;
+
+export type CodeFingerprint = Of<typeof Schemas.CodeFingerprint>;
+
+export type Timestamp = Of<typeof Schemas.Timestamp>;
+
+/** The decoded type of a protocol schema. */
+export type Of<S extends Schema.Top> = S["Type"];

@@ -1,0 +1,16 @@
+{
+  "name": "@mori/sql",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@duckdb/node-api": "1.5.6-r.1",
+    "@mori/core": "workspace:*",
+    "effect": "4.1.7"
+  },
+  "devDependencies": {
+    "@marimo-team/client": "file:../../vendor/client"
+  }
+}

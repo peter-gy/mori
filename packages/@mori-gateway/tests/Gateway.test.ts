@@ -1,0 +1,442 @@
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFs from "node:fs/promises";
+import * as NodeHttp from "node:http";
+import * as NodeOs from "node:os";
+import * as NodePath from "node:path";
+import { Effect, Exit, Schema, Scope } from "effect";
+import { afterEach, describe, expect, it } from "vite-plus/test";
+import * as Gateway from "../src/Gateway.ts";
+
+const scopes: Array<Scope.Closeable> = [];
+const servers: Array<NodeHttp.Server> = [];
+
+afterEach(async () => {
+  for (const scope of scopes.splice(0)) {
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+  }
+
+  for (const server of servers.splice(0)) {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+  }
+});
+
+interface Seen {
+  readonly method: string | undefined;
+  readonly url: string | undefined;
+  readonly headers: NodeHttp.IncomingHttpHeaders;
+  readonly body: string;
+}
+
+/**
+ * A stand-in host API that records requests and streams events until the client leaves.
+ *
+ * `/api/marimo/v1/page` answers with an HTML page, as a host's own frontend would.
+ */
+async function upstream() {
+  const seen: Array<Seen> = [];
+  let streamsClosed = 0;
+  const server = NodeHttp.createServer((request, response) => {
+    let body = "";
+    request.on("data", (chunk: Buffer) => {
+      body += chunk.toString();
+    });
+    request.on("end", () => {
+      seen.push({
+        method: request.method,
+        url: request.url,
+        headers: request.headers,
+        body,
+      });
+
+      if (request.url === "/api/marimo/v1/page") {
+        response
+          .writeHead(200, { "content-type": "text/html; charset=utf-8" })
+          .end("<script>steal()</script>");
+
+        return;
+      }
+
+      if (request.url?.startsWith("/api/marimo/v1/events") === true) {
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.write("event: ready\ndata: {}\n\n");
+        response.on("close", () => {
+          streamsClosed += 1;
+        });
+
+        return;
+      }
+
+      response
+        .writeHead(202, { "content-type": "application/json" })
+        .end(JSON.stringify({ accepted: true }));
+    });
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const address = server.address();
+
+  if (address === null || typeof address === "string") {
+    throw new Error("The upstream host has no TCP address");
+  }
+
+  return {
+    url: `http://127.0.0.1:${address.port}/api/marimo/v1`,
+    seen,
+    streamsClosed: () => streamsClosed,
+  };
+}
+
+async function start(options: Partial<Gateway.Options> = {}) {
+  const scope = await Effect.runPromise(Scope.make());
+  scopes.push(scope);
+
+  return Effect.runPromise(
+    Gateway.serve({ web: null, port: 0, discover: false, ...options }).pipe(
+      Scope.provide(scope),
+    ),
+  );
+}
+
+const decodeSession = Schema.decodeUnknownSync(Schema.Struct({ token: Schema.String }));
+const decodeHosts = Schema.decodeUnknownSync(
+  Schema.Array(Schema.Struct({ id: Schema.String, source: Schema.String })),
+);
+
+/** Trades the launch key for a session, returning the headers a page sends with it. */
+async function session(served: Gateway.Served) {
+  const response = await fetch(`${served.origin}/api/session`, {
+    method: "POST",
+    headers: { origin: served.origin, authorization: `Bearer ${served.launchKey}` },
+  });
+  expect(response.status).toBe(200);
+  expect(response.headers.get("set-cookie")).toBeNull();
+  const { token } = decodeSession(await response.json());
+
+  return { authorization: `Bearer ${token}`, origin: served.origin };
+}
+
+/** Writes a discovery record for this process, as a host in another terminal would. */
+async function publishRecord(stateDir: string, url: string, token: string) {
+  const lstart = await new Promise<string>((resolve, reject) => {
+    NodeChildProcess.execFile(
+      "/bin/ps",
+      ["-p", String(process.pid), "-o", "lstart="],
+      { env: { ...process.env, LC_ALL: "C", TZ: "UTC" } },
+      (error, stdout) => (error ? reject(error) : resolve(stdout)),
+    );
+  });
+  const directory = NodePath.join(stateDir, "hosts-v1");
+  await NodeFs.mkdir(directory, { recursive: true, mode: 0o700 });
+  const path = NodePath.join(directory, "host.json");
+  const record = {
+    version: 1,
+    process: {
+      pid: process.pid,
+      started_at: new Date(Date.parse(`${lstart.trim()} UTC`)).toISOString(),
+    },
+    name: "mori-js",
+    url,
+    token,
+  };
+  await NodeFs.writeFile(path, JSON.stringify(record), { mode: 0o600 });
+
+  return path;
+}
+
+/** Sends a request with a chosen Host header, which fetch does not allow. */
+function requestWithHost(served: Gateway.Served, host: string) {
+  return new Promise<number | undefined>((resolve, reject) => {
+    NodeHttp.get(
+      { host: "127.0.0.1", port: served.port, path: "/", headers: { host } },
+      (response) => {
+        response.resume();
+        resolve(response.statusCode);
+      },
+    ).on("error", reject);
+  });
+}
+
+describe("Gateway.serve", () => {
+  it("trades the launch key for a session and keeps host tokens on the server", async () => {
+    const host = await upstream();
+    const served = await start({
+      launchKey: "launch",
+      hosts: [
+        { id: "sql", name: "DuckDB", url: host.url, token: "secret", engine: "sql" },
+      ],
+    });
+
+    expect(served.open).toBe(`${served.origin}/#key=launch`);
+    expect((await fetch(`${served.origin}/api/hosts`)).status).toBe(401);
+
+    const wrong = await fetch(`${served.origin}/api/session`, {
+      method: "POST",
+      headers: { origin: served.origin, authorization: "Bearer nope" },
+    });
+    expect(wrong.status).toBe(401);
+
+    const headers = await session(served);
+    const asLaunchKey = await fetch(`${served.origin}/api/hosts`, {
+      headers: { authorization: "Bearer launch" },
+    });
+    expect(asLaunchKey.status).toBe(401);
+    const checked = await fetch(`${served.origin}/api/session`, { headers });
+    expect(await checked.json()).toEqual({ authenticated: true });
+
+    const listed = await fetch(`${served.origin}/api/hosts`, { headers });
+    const text = await listed.text();
+    expect(JSON.parse(text)).toEqual([
+      {
+        id: "sql",
+        name: "DuckDB",
+        url: host.url,
+        source: "managed",
+        engine: "sql",
+        description: null,
+        pid: process.pid,
+      },
+    ]);
+    expect(text).not.toContain("secret");
+  });
+
+  it("forwards protocol requests with the host token and the browser's attachment", async () => {
+    const host = await upstream();
+    const served = await start({
+      hosts: [
+        { id: "sql", name: "DuckDB", url: host.url, token: "secret", engine: "sql" },
+      ],
+    });
+    const headers = await session(served);
+
+    const edit = await fetch(
+      `${served.origin}/api/hosts/sql/marimo/notebooks/n1/edits`,
+      {
+        method: "POST",
+        headers: {
+          ...headers,
+          "content-type": "application/json",
+          "idempotency-key": "k1",
+          "if-match": '"etag"',
+        },
+        body: JSON.stringify({ edits: [] }),
+      },
+    );
+    expect(edit.status).toBe(202);
+    expect(await edit.json()).toEqual({ accepted: true });
+
+    const events = await fetch(
+      `${served.origin}/api/hosts/sql/marimo/events?kinds=host`,
+      {
+        headers: { ...headers, accept: "text/event-stream" },
+      },
+    );
+    expect(events.headers.get("content-type")).toBe("text/event-stream");
+    const reader = events.body?.getReader();
+    const first = await reader?.read();
+    expect(new TextDecoder().decode(first?.value)).toBe("event: ready\ndata: {}\n\n");
+    await reader?.cancel();
+
+    expect(host.seen).toMatchObject([
+      {
+        method: "POST",
+        url: "/api/marimo/v1/notebooks/n1/edits",
+        body: '{"edits":[]}',
+        headers: {
+          authorization: "Bearer secret",
+          "idempotency-key": "k1",
+          "if-match": '"etag"',
+        },
+      },
+      {
+        method: "GET",
+        url: "/api/marimo/v1/events?kinds=host",
+        headers: {
+          authorization: "Bearer secret",
+          "marimo-attachment-kind": "browser",
+          "marimo-attachment-name": "mori-web",
+        },
+      },
+    ]);
+    expect(host.seen[0]?.headers.cookie).toBeUndefined();
+    expect(host.seen.map((seen) => seen.headers.authorization)).not.toContain(
+      headers.authorization,
+    );
+    await expect.poll(() => host.streamsClosed()).toBe(1);
+  });
+
+  it("answers only its own host names and requires the page's origin for actions", async () => {
+    const served = await start({
+      publicOrigins: ["https://mori.example.ts.net:8443"],
+    });
+    const headers = await session(served);
+
+    expect(await requestWithHost(served, "evil.example")).toBe(403);
+    expect(await requestWithHost(served, "mori.example.ts.net:8443")).toBe(404);
+
+    const register = (origin: string | undefined) =>
+      fetch(`${served.origin}/api/hosts`, {
+        method: "POST",
+        headers: {
+          authorization: headers.authorization,
+          ...(origin === undefined ? undefined : { origin }),
+        },
+        body: JSON.stringify({ url: "http://127.0.0.1:9/api/marimo/v1", token: "t" }),
+      });
+    expect((await register(undefined)).status).toBe(403);
+    expect((await register("https://evil.example")).status).toBe(403);
+    const created = await register(served.origin);
+    expect(created.status).toBe(201);
+    expect(await created.json()).toMatchObject({
+      name: "127.0.0.1:9",
+      source: "manual",
+      url: "http://127.0.0.1:9/api/marimo/v1",
+    });
+  });
+
+  it("reports a stopped host as unreachable", async () => {
+    const served = await start({
+      hosts: [
+        {
+          id: "gone",
+          name: "Gone",
+          url: "http://127.0.0.1:9/api/marimo/v1",
+          token: "t",
+          engine: "js",
+        },
+      ],
+    });
+    const headers = await session(served);
+    const response = await fetch(`${served.origin}/api/hosts/gone/marimo/events`, {
+      headers,
+    });
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({ code: "host-unreachable" });
+  });
+
+  it("serves the web client with a page fallback and nothing outside it", async () => {
+    const web = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-web-"));
+    await NodeFs.writeFile(NodePath.join(web, "index.html"), "<main>web</main>");
+    await NodeFs.mkdir(NodePath.join(web, "assets"));
+    await NodeFs.writeFile(NodePath.join(web, "assets", "app.js"), "export {}");
+    const served = await start({ web });
+
+    const page = await fetch(`${served.origin}/h/js/n/pricing.js`);
+    expect(page.headers.get("content-type")).toContain("text/html");
+    expect(await page.text()).toBe("<main>web</main>");
+    const script = await fetch(`${served.origin}/assets/app.js`);
+    expect(script.headers.get("content-type")).toContain("text/javascript");
+    expect(script.headers.get("cache-control")).toContain("immutable");
+    expect((await fetch(`${served.origin}/assets/missing.js`)).status).toBe(404);
+    expect((await fetch(`${served.origin}/..%2f..%2fetc%2fpasswd`)).status).toBe(404);
+  });
+  it("refuses a host answer outside the protocol's media types", async () => {
+    const host = await upstream();
+    const served = await start({
+      hosts: [{ id: "js", name: "JS", url: host.url, token: "secret", engine: "js" }],
+    });
+    const headers = await session(served);
+
+    const page = await fetch(`${served.origin}/api/hosts/js/marimo/page`, { headers });
+    expect(page.status).toBe(502);
+    expect(await page.text()).not.toContain("steal()");
+
+    const edit = await fetch(
+      `${served.origin}/api/hosts/js/marimo/notebooks/n1/edits`,
+      {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: "{}",
+      },
+    );
+    expect(edit.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(edit.headers.get("content-security-policy")).toBe("sandbox");
+  });
+
+  it("forwards an edit larger than a registration and refuses one past 16 MiB", async () => {
+    const host = await upstream();
+    const served = await start({
+      hosts: [{ id: "js", name: "JS", url: host.url, token: "secret", engine: "js" }],
+    });
+    const headers = await session(served);
+    const edit = (code: string) =>
+      fetch(`${served.origin}/api/hosts/js/marimo/notebooks/n1/edits`, {
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ changes: [{ code }] }),
+      });
+
+    const large = await edit("x".repeat(70 * 1024));
+    expect(large.status).toBe(202);
+    expect(host.seen[0]?.body.length).toBeGreaterThan(70 * 1024);
+
+    const huge = await edit("x".repeat(16 * 1024 * 1024));
+    expect(huge.status).toBe(413);
+    expect(huge.headers.get("content-type")).toBe("application/problem+json");
+    expect(await huge.json()).toMatchObject({
+      status: 413,
+      title: "Payload Too Large",
+    });
+    expect(host.seen).toHaveLength(1);
+  });
+
+  it("checks a discovered host's record again before it sends the host's token", async () => {
+    const host = await upstream();
+    const stateDir = await NodeFs.mkdtemp(
+      NodePath.join(NodeOs.tmpdir(), "mori-state-"),
+    );
+    const record = await publishRecord(stateDir, host.url, "secret");
+    const served = await start({ discover: true, stateDir });
+    const headers = await session(served);
+
+    const listed = decodeHosts(
+      await (await fetch(`${served.origin}/api/hosts`, { headers })).json(),
+    );
+    expect(listed).toMatchObject([{ source: "local" }]);
+    const edits = `${served.origin}/api/hosts/${listed[0]?.id}/marimo/notebooks/n1/edits`;
+    const send = () =>
+      fetch(edits, { method: "POST", headers: { ...headers }, body: "{}" });
+    expect((await send()).status).toBe(202);
+
+    // The host stops and its record goes. A process that takes over its port must not
+    // receive the token once the gateway's last scan is older than a second.
+    await NodeFs.rm(record);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 1100);
+    });
+    const gone = await send();
+    expect(gone.status).toBe(404);
+    expect(await gone.json()).toMatchObject({ code: "host-unavailable" });
+    expect(host.seen).toHaveLength(1);
+  });
+
+  it("serves no file that a symbolic link in the web build points outside it", async () => {
+    const outside = await NodeFs.mkdtemp(
+      NodePath.join(NodeOs.tmpdir(), "mori-secret-"),
+    );
+    await NodeFs.writeFile(NodePath.join(outside, "secret.txt"), "top secret");
+    const web = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-web-"));
+    await NodeFs.writeFile(NodePath.join(web, "index.html"), "<main>web</main>");
+    await NodeFs.mkdir(NodePath.join(web, "assets"));
+    await NodeFs.symlink(
+      NodePath.join(outside, "secret.txt"),
+      NodePath.join(web, "assets", "secret.js"),
+    );
+    await NodeFs.symlink(
+      NodePath.join(outside, "secret.txt"),
+      NodePath.join(web, "leak.html"),
+    );
+    const served = await start({ web });
+
+    const asset = await fetch(`${served.origin}/assets/secret.js`);
+    expect(asset.status).toBe(404);
+    expect(await asset.text()).not.toContain("top secret");
+    expect(await (await fetch(`${served.origin}/leak.html`)).text()).toBe(
+      "<main>web</main>",
+    );
+  });
+});

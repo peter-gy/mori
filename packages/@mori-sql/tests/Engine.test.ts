@@ -1,0 +1,414 @@
+import * as Fs from "node:fs/promises";
+import * as Path from "node:path";
+import * as Os from "node:os";
+import { DatabaseSync } from "node:sqlite";
+import * as Backend from "@mori/core/Backend";
+import * as Document from "@mori/core/Document";
+import * as Protocol from "@mori/core/Protocol";
+import { Effect, Exit, Fiber, Scope } from "effect";
+import { expect, it } from "@effect/vitest";
+import * as DuckDb from "../src/DuckDbBackend.ts";
+import * as Sqlite from "../src/SqliteBackend.ts";
+import { makeRuntime, seed } from "../src/internal/runtime.ts";
+import type { Driver } from "../src/internal/session.ts";
+
+const signal = new AbortController().signal;
+
+it("retains a lower-bound count for large DuckDB queries and an exact count at the preview limit", async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const db = yield* DuckDb.open(":memory:");
+
+        const large = yield* Effect.promise(() =>
+          db.execute("SELECT i FROM range(10000000) t(i)", signal),
+        );
+
+        expect(large.rows).toHaveLength(100);
+        expect(large.rows.at(-1)).toEqual(["99"]);
+        expect(large.truncated).toBe(true);
+
+        const exact = yield* Effect.promise(() =>
+          db.execute("SELECT * FROM range(100)", signal),
+        );
+
+        expect(exact.count).toBe(100);
+        expect(exact.truncated).toBeFalsy();
+      }),
+    ),
+  );
+});
+
+it.each(["sqlite", "duckdb"] as const)(
+  "%s bounds string and blob previews",
+  async (engine) => {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const db = yield* (engine === "duckdb" ? DuckDb.open : Sqlite.open)(
+            ":memory:",
+          );
+
+          const sql =
+            engine === "duckdb"
+              ? "SELECT repeat('x',10000), from_hex(repeat('ff',10000))"
+              : "SELECT printf('%.*c',10000,'x'), zeroblob(10000)";
+
+          const result = yield* Effect.promise(() => db.execute(sql, signal));
+          expect(result.rows[0]).toEqual([
+            "x".repeat(256) + "…",
+            "0x" + (engine === "duckdb" ? "ff" : "00").repeat(64) + "…",
+          ]);
+        }),
+      ),
+    );
+  },
+);
+
+it("restores SQLite execution after a failed worker open", async () => {
+  const dir = await Fs.mkdtemp(Path.join(Os.tmpdir(), "mori-sql-worker-"));
+  const path = Path.join(dir, "scores.db");
+
+  try {
+    const db = new DatabaseSync(path);
+    db.exec("CREATE TABLE scores(n); INSERT INTO scores VALUES(7)");
+    db.close();
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const driver = yield* Sqlite.open(path);
+          yield* Effect.promise(async () => {
+            await Fs.rename(path, path + ".bak");
+            await expect(
+              driver.execute("SELECT n FROM scores", signal),
+            ).rejects.toThrow();
+            await Fs.rename(path + ".bak", path);
+            expect((await driver.execute("SELECT n FROM scores", signal)).rows).toEqual(
+              [["7"]],
+            );
+          });
+        }),
+      ),
+    );
+  } finally {
+    await Fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("permits SQLite schema changes after a temporary view loses its source", async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const db = yield* Sqlite.open(":memory:");
+        yield* Effect.promise(async () => {
+          await db.execute("CREATE TABLE src(n)", signal);
+          await db.execute("CREATE TABLE other(n)", signal);
+          await db.bind("preview", "SELECT n FROM src", signal);
+          await db.execute("DROP TABLE src", signal);
+          await db.execute("ALTER TABLE other RENAME TO renamed", signal);
+          await db.execute("INSERT INTO renamed VALUES (4)", signal);
+          expect(
+            (
+              await db.execute(
+                "WITH x AS (SELECT n FROM renamed) SELECT n FROM x",
+                signal,
+              )
+            ).rows,
+          ).toEqual([["4"]]);
+        });
+      }),
+    ),
+  );
+});
+
+it("closes a runtime whose driver never settles the interrupted query", async () => {
+  const started = Promise.withResolvers<void>();
+
+  const driver: Driver = {
+    catalog: { engine: "duckdb", version: "test", path: ":memory:", relations: [] },
+    execute: () => {
+      started.resolve();
+
+      return new Promise(() => {});
+    },
+    bind: async () => {},
+    discard: async () => {},
+    interrupt: () => {},
+    reset: async () => {},
+    validate: async () => undefined,
+    copy: async () => {},
+  };
+
+  const doc = Document.make({
+    notebookId: Protocol.Schemas.NotebookId.make("db"),
+    cells: [{ id: Protocol.Schemas.CellId.make("a"), code: "SELECT 1" }],
+  });
+
+  const ctx: Backend.Context = {
+    notebookId: doc.notebookId,
+    document: doc,
+    report: () => Effect.void,
+  };
+
+  const scope = Scope.makeUnsafe();
+
+  try {
+    const { backend } = await Effect.runPromise(
+      makeRuntime(driver, ctx, new Map(), {}, undefined).pipe(Scope.provide(scope)),
+    );
+
+    await Effect.runPromise(
+      backend.runCells({
+        runId: Protocol.Schemas.RunId.make("r"),
+        document: doc,
+        cellIds: [Protocol.Schemas.CellId.make("a")],
+      }),
+    );
+    await started.promise;
+  } finally {
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+  }
+});
+
+it("invalidates a large SQLite table after an update beyond the sample budget", async () => {
+  const dir = await Fs.mkdtemp(Path.join(Os.tmpdir(), "mori-sql-watch-"));
+  const path = Path.join(dir, "large.db");
+  const writer = new DatabaseSync(path);
+
+  try {
+    writer.exec(
+      "CREATE TABLE readings(n); WITH RECURSIVE nums(i) AS (VALUES (1) UNION ALL SELECT i+1 FROM nums WHERE i<10000) INSERT INTO readings SELECT i FROM nums",
+    );
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const driver = yield* Sqlite.open(path);
+          yield* Effect.promise(async () => {
+            expect(await driver.changes!()).toEqual([]);
+            await driver.observe!("readings");
+            writer.exec("UPDATE readings SET n=-1 WHERE rowid=10000");
+            expect(await driver.changes!()).toEqual(["readings"]);
+            expect(await driver.changes!()).toEqual([]);
+          });
+        }),
+      ),
+    );
+  } finally {
+    writer.close();
+    await Fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+it.live("starts nothing of a run cancelled as soon as the notebook hands it over", () =>
+  Effect.gen(function* () {
+    const reports: Array<Backend.Event> = [];
+    const driver = yield* DuckDb.open(":memory:");
+    const doc = Document.make({
+      notebookId: Protocol.Schemas.NotebookId.make("db"),
+      cells: [{ id: Protocol.Schemas.CellId.make("a"), code: "SELECT 1" }],
+    });
+    const { backend } = yield* makeRuntime(
+      driver,
+      {
+        notebookId: doc.notebookId,
+        document: doc,
+        report: (event) =>
+          Effect.sync(() => {
+            reports.push(event);
+          }),
+      },
+      new Map(),
+      {},
+      undefined,
+    );
+    const runId = Protocol.Schemas.RunId.make("r");
+
+    yield* backend.runCells({
+      runId,
+      document: doc,
+      cellIds: [Protocol.Schemas.CellId.make("a")],
+    });
+    yield* backend.cancel(runId);
+
+    for (let attempt = 0; attempt < 400; attempt++) {
+      if (reports.some((event) => event._tag === "RunDone")) {
+        break;
+      }
+
+      yield* Effect.sleep(10);
+    }
+
+    expect(reports.some((event) => Backend.Event.$is("Started")(event))).toBe(false);
+    expect(reports.find((event) => event._tag === "RunDone")).toMatchObject({
+      outcome: "cancelled",
+    });
+  }).pipe(Effect.scoped),
+);
+
+it.live("skips nothing of a run cancelled as soon as the notebook hands it over", () =>
+  Effect.gen(function* () {
+    const reports: Array<Backend.Event> = [];
+    const driver = yield* DuckDb.open(":memory:");
+    const doc = Document.make({
+      notebookId: Protocol.Schemas.NotebookId.make("db"),
+      cells: [
+        {
+          id: Protocol.Schemas.CellId.make("off"),
+          code: "SELECT 1",
+          config: {
+            column: null,
+            disabled: true,
+            hide_code: false,
+            expand_output: false,
+          },
+        },
+        { id: Protocol.Schemas.CellId.make("a"), code: "SELECT 2" },
+      ],
+    });
+    const { backend } = yield* makeRuntime(
+      driver,
+      {
+        notebookId: doc.notebookId,
+        document: doc,
+        report: (event) =>
+          Effect.sync(() => {
+            reports.push(event);
+          }),
+      },
+      new Map(),
+      {},
+      undefined,
+    );
+    const runId = Protocol.Schemas.RunId.make("r");
+
+    yield* backend.runCells({
+      runId,
+      document: doc,
+      cellIds: [Protocol.Schemas.CellId.make("off"), Protocol.Schemas.CellId.make("a")],
+    });
+    yield* backend.cancel(runId);
+
+    for (let attempt = 0; attempt < 400; attempt++) {
+      if (reports.some((event) => event._tag === "RunDone")) {
+        break;
+      }
+
+      yield* Effect.sleep(10);
+    }
+
+    // The run's remaining executions end cancelled with it, the disabled one included.
+    expect(reports.some((event) => Backend.Event.$is("Completed")(event))).toBe(false);
+    expect(reports.find((event) => event._tag === "RunDone")).toMatchObject({
+      outcome: "cancelled",
+    });
+  }).pipe(Effect.scoped),
+);
+
+it.live(
+  "reports nothing from a change sample that finishes after its runtime stopped",
+  () =>
+    Effect.gen(function* () {
+      const directory = yield* Effect.acquireRelease(
+        Effect.promise(() => Fs.mkdtemp(Path.join(Os.tmpdir(), "mori-sql-sample-"))),
+        (path) => Effect.promise(() => Fs.rm(path, { recursive: true, force: true })),
+      );
+      const path = Path.join(directory, "papers.db");
+      const write = (sql: string) => {
+        const writer = new DatabaseSync(path);
+
+        try {
+          writer.exec(sql);
+        } finally {
+          writer.close();
+        }
+      };
+
+      write(
+        "CREATE TABLE papers(id INTEGER PRIMARY KEY, title TEXT); INSERT INTO papers VALUES (1, 'first')",
+      );
+
+      const driver = yield* Sqlite.open(path);
+      const changes = driver.changes;
+
+      if (changes === undefined) {
+        return yield* Effect.die(new Error("The SQLite driver reports no changes"));
+      }
+
+      // The next change check waits for the gate before it reads.
+      let held: Promise<void> | null = null;
+      const gate = Promise.withResolvers<void>();
+      const gated: Driver = {
+        ...driver,
+        changes: async () => {
+          const waiting = held;
+
+          held = null;
+          await waiting;
+
+          return changes();
+        },
+      };
+      const { cells, relations } = seed(driver.catalog);
+      const document = Document.make({
+        notebookId: Protocol.Schemas.NotebookId.make("db"),
+        cells,
+      });
+      const reports: Array<Backend.Event> = [];
+      const runtime = yield* makeRuntime(
+        gated,
+        {
+          notebookId: document.notebookId,
+          document,
+          report: (event) =>
+            Effect.sync(() => {
+              reports.push(event);
+            }),
+        },
+        relations,
+        { pollIntervalMs: 0 },
+        undefined,
+      );
+      const reported = (tag: Backend.Event["_tag"]) =>
+        Effect.gen(function* () {
+          for (let attempt = 0; attempt < 400; attempt++) {
+            if (reports.some((event) => event._tag === tag)) {
+              return;
+            }
+            yield* Effect.sleep(10);
+          }
+          expect.fail(`The engine reported no ${tag}`);
+        });
+      const runtimeId = Protocol.Schemas.RuntimeId.make("rt");
+
+      yield* runtime.backend.start(runtimeId);
+      yield* runtime.backend.runCells({
+        runId: Protocol.Schemas.RunId.make("r"),
+        document,
+        cellIds: cells.map((cell) => cell.id),
+      });
+      yield* reported("RunDone");
+      // A sample taken while the runtime lives reports the write.
+      write("UPDATE papers SET title = 'second' WHERE id = 1");
+      yield* runtime.checkExternalChanges();
+      expect(reports.some((event) => event._tag === "VariableUpdated")).toBe(true);
+
+      write("UPDATE papers SET title = 'third' WHERE id = 1");
+      held = gate.promise;
+
+      const sampling = yield* Effect.forkChild(
+        Effect.ignore(runtime.checkExternalChanges()),
+      );
+
+      yield* Effect.sleep(20);
+      yield* runtime.backend.stop(runtimeId);
+      yield* reported("Stopped");
+      gate.resolve();
+      yield* Fiber.join(sampling);
+
+      const end = reports.findIndex((event) => event._tag === "Stopped");
+
+      expect(
+        reports.slice(end + 1).filter((event) => event._tag === "VariableUpdated"),
+      ).toEqual([]);
+    }).pipe(Effect.scoped),
+);

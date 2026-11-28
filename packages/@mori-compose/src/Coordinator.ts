@@ -1,0 +1,1749 @@
+/**
+ * The backend of a composite notebook, which runs its cells on other hosts.
+ *
+ * Each engine evaluates the composite's cells of its kind in private child notebooks,
+ * and the coordinator mirrors what the children report as the composite's own runs,
+ * executions, and variables, under public ids it mints. A composite run plans against
+ * the document it was accepted in, then runs one engine segment at a time in a scope
+ * the run owns, so the notebook lock is free while it works. Between segments a value
+ * crosses as immutable bytes: an export cell captures it in the producer's child run,
+ * and a bridge cell materializes a fresh copy in the consumer's.
+ *
+ * The engine hosts run in the composite's process and the coordinator calls them
+ * directly, so every call answers with its result or the problem it was refused with.
+ * Each child run is an attempt, admitted in one step under the coordinator's lock:
+ * the step checks the run's fence, stages the attempt's blobs, and asks the child to
+ * admit the run, which answers with the child run or refuses it. Cancelling, interrupting, and stopping take the same lock, set the
+ * fences, and cancel each admitted child run by its id, so a fenced run is never
+ * admitted and an interrupt never reaches a successor. Before they answer they apply
+ * every record the children delivered, so a run whose child started before the
+ * cancellation already shows it. An attempt ends when its child run completes, when
+ * its child runtime has ended, or when its child notebook was deleted. Its run waits
+ * for that before it goes on, runs reach the coordinator one at a time, and a runtime
+ * starts no child runtime before the previous one's shutdown ended its attempts, so
+ * an engine never holds two attempts.
+ *
+ * The coordinator follows every child through its host's log, in log order, and
+ * translates child records through maps that belong to one child and one composite
+ * runtime, since child ids are unique only within their child. A child runtime that
+ * ends or is replaced without the coordinator asking ends the composite runtime. A stop
+ * ends the composite runtime once every child runtime it started has ended.
+ *
+ * @module
+ */
+import * as Backend from "@mori/core/Backend";
+import type * as Document from "@mori/core/Document";
+import * as Ids from "@mori/core/Ids";
+import * as Protocol from "@mori/core/Protocol";
+import { Deferred, Effect, Exit, Result, Scope, Semaphore } from "effect";
+import { marked } from "marked";
+import * as Analysis from "./Analysis.ts";
+import * as Child from "./Child.ts";
+import type * as Engines from "./Engines.ts";
+import * as Grammar from "./Grammar.ts";
+import * as Plan from "./Plan.ts";
+import * as Projection from "./Projection.ts";
+import type * as Spool from "./Spool.ts";
+
+/** What a composite notebook's backend runs on. */
+export interface Options {
+  readonly engines: ReadonlyArray<{
+    readonly engine: Engines.Engine;
+    readonly connection: Engines.Connection;
+  }>;
+  readonly spool: Spool.Spool;
+  /** Whether running a cell runs the cells that read from it, across engines. */
+  readonly onCellChange: "autorun" | "lazy";
+  readonly save?: Backend.Backend["save"];
+}
+
+type Outcome = Protocol.ExecutionOutcome;
+
+type Related = Protocol.CellAnalysis["diagnostics"][number]["related"];
+
+/** A public execution the coordinator reports, and what it already published for it. */
+interface Mirrored {
+  readonly id: Protocol.ExecutionId;
+  readonly cell: string;
+  readonly run: RunState;
+  readonly fingerprint: string;
+  /** The public execution whose code was running when it was scheduled, once known. */
+  cause: Protocol.ExecutionId | null;
+  started: boolean;
+  completed: boolean;
+  output: string | null;
+  /** What each public console item last showed. */
+  readonly consoles: Map<string, string>;
+}
+
+/** A blob staged for a bridge: its digest and the composite revision it holds. */
+interface Staged {
+  readonly revision: Protocol.Revision;
+  readonly digest: string;
+}
+
+/** A child execution of an export cell, and the capture it produced. */
+interface Export {
+  readonly kind: "export";
+  readonly attempt: Attempt;
+  readonly name: string;
+  media: Protocol.Media | null;
+  /** The child revision the export read, once it succeeded. */
+  read: { readonly revision: Protocol.Revision | null } | null;
+  /** Whether its receipt went to the spool, which takes each receipt once. */
+  adopted: boolean;
+}
+
+/** What one child execution stands for. */
+type Private =
+  | {
+      readonly kind: "cell";
+      readonly attempt: Attempt;
+      readonly exec: Mirrored;
+      /** The public item id of each child console item. */
+      readonly consoles: Map<string, Protocol.ItemId>;
+    }
+  | {
+      readonly kind: "bridge";
+      readonly attempt: Attempt;
+      readonly staged: Staged | null;
+    }
+  | Export;
+
+/**
+ * The child records the coordinator translates for one child in one composite
+ * runtime.
+ *
+ * Child ids are unique only within their child, so each child has its own maps. An
+ * entry leaves when the child retires its record, when core forgets the public run,
+ * or with the composite runtime.
+ */
+interface Mirror {
+  /** What each child execution stands for, by child execution id. */
+  readonly executions: Map<string, Private>;
+  /** The public binding each child variable item stands for, by child item id. */
+  readonly variables: Map<
+    string,
+    { readonly name: string; readonly exec: Mirrored; readonly execution: string }
+  >;
+}
+
+/** One child run a composite run admitted, until it ends. */
+interface Attempt {
+  readonly kind: string;
+  readonly child: Child.Child;
+  readonly mirror: Mirror;
+  readonly run: RunState;
+  /** The child run, as the child answered the admission. */
+  readonly childRun: string;
+  /** The planned public execution of each private cell, until a child execution takes it. */
+  readonly planned: Map<string, Mirrored>;
+  /** Every public execution of the segment, planned or admitted. */
+  readonly executions: Set<Mirrored>;
+  /** The blob each private bridge cell materializes. */
+  readonly bridges: ReadonlyMap<string, Staged>;
+  /** Why each private bridge cell that failed could not materialize its value. */
+  readonly failures: Map<string, string>;
+  /**
+   * Whether the attempt staged blobs or runs export cells, which is when it needs the
+   * shared spool and the spool settles it at its end.
+   */
+  readonly transfers: boolean;
+  /** Done once the attempt has ended. */
+  readonly done: Deferred.Deferred<void>;
+}
+
+/** A composite run while the coordinator works on it. */
+interface RunState {
+  readonly id: Protocol.RunId;
+  readonly document: Document.State;
+  /** The cells the run was accepted for. */
+  readonly requested: ReadonlyArray<string>;
+  fenced: boolean;
+  readonly fence: Deferred.Deferred<void>;
+  analysis: Analysis.Result | null;
+  /** The latest public execution of each cell in this run. */
+  readonly executions: Map<string, Mirrored>;
+  /** Why a cell did not succeed in this run, so its readers skip. */
+  readonly causes: Map<string, { readonly reason: string; readonly cause: string }>;
+  /** Why a name has no capture in this run. */
+  readonly transfers: Map<string, string>;
+  /** Whether an execution of the run failed. */
+  failed: boolean;
+  attempt: Attempt | null;
+}
+
+/** The composite runtime: the child runtimes it started and the records it mirrors. */
+interface Runtime {
+  readonly id: Protocol.RuntimeId;
+  readonly scope: Scope.Closeable;
+  /** The child runtime it started on each engine. */
+  readonly children: Map<string, string>;
+  /** The engines whose child runtime it is starting, each done once that start settles. */
+  readonly starting: Map<string, Deferred.Deferred<void>>;
+  readonly mirrors: ReadonlyMap<string, Mirror>;
+  stopping: boolean;
+  ended: boolean;
+}
+
+const captureKey = (name: string, revision: Protocol.Revision) =>
+  `${name}\u0000${revision.execution_id}\u0000${revision.update}`;
+
+const failure = (
+  kind: string,
+  message: string,
+  related: Related = [],
+  source = "mori",
+): Outcome => ({
+  kind: "failed",
+  error: {
+    kind,
+    message,
+    source,
+    severity: "error",
+    range: null,
+    name: null,
+    traceback: null,
+    related,
+  },
+});
+
+/** The composite revision a child revision stands for, or null when none does. */
+function revisionOf(
+  mirror: Mirror,
+  revision: Protocol.Revision | null,
+): Protocol.Revision | null {
+  if (revision === null) {
+    return null;
+  }
+
+  const owner = mirror.executions.get(revision.execution_id);
+
+  return owner?.kind === "bridge"
+    ? (owner.staged?.revision ?? null)
+    : owner?.kind === "cell"
+      ? { execution_id: owner.exec.id, update: revision.update }
+      : null;
+}
+
+/** A child execution's `depends_on`, in composite revisions. */
+function dependsOf(
+  mirror: Mirror,
+  dependsOn: Readonly<Record<string, Protocol.Revision | null>>,
+) {
+  return Object.fromEntries(
+    Object.entries(dependsOn).map(([name, revision]) => [
+      name,
+      revisionOf(mirror, revision),
+    ]),
+  );
+}
+
+/** Forgets a child execution the child retired, with its translations. */
+function retired(mirror: Mirror, id: string) {
+  mirror.executions.delete(id);
+
+  for (const [item, bound] of mirror.variables) {
+    if (bound.execution === id) {
+      mirror.variables.delete(item);
+    }
+  }
+}
+
+/** Builds the backend of one composite notebook. */
+export const make =
+  (options: Options): Backend.Make =>
+  (ctx) =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.Scope;
+      const lock = yield* Semaphore.make(1);
+      const locked = <A, E>(effect: Effect.Effect<A, E>) => lock.withPermits(1)(effect);
+      const report = ctx.report;
+
+      const results = new Map<string, Plan.Result>();
+      const revisions = new Map<string, Protocol.Revision>();
+      const latest = new Map<string, string>();
+      const captures = new Map<
+        string,
+        { readonly digest: string; readonly exec: string }
+      >();
+      const mirrored = new Map<string, Mirrored>();
+      const attempts = new Set<Attempt>();
+      const runs = new Map<string, RunState>();
+      /** Shutdowns under way, which end child runtimes a later runtime must not reuse. */
+      const shutdowns = new Set<Deferred.Deferred<void>>();
+      let runtime: Runtime | null = null;
+
+      const projections = new Map<string, Projection.Projection>();
+
+      /** The records of the live composite runtime for one engine's child. */
+      const mirrorOf = (kind: string) =>
+        runtime === null || runtime.ended ? undefined : runtime.mirrors.get(kind);
+
+      // ---- the public record ---------------------------------------------
+
+      /** Retires a cell's previous public execution, as core does when it plans the next. */
+      const retire = (cell: string) => {
+        const previous = latest.get(cell);
+
+        if (previous !== undefined) {
+          for (const [name, revision] of revisions) {
+            if (revision.execution_id === previous) {
+              revisions.delete(name);
+            }
+          }
+        }
+
+        results.delete(cell);
+      };
+
+      /** Publishes queued executions of `cells` in `run`, caused by `causedById` when given. */
+      const planned = (
+        run: RunState,
+        cells: ReadonlyArray<string>,
+        causedById: Protocol.ExecutionId | null = null,
+      ) =>
+        Effect.gen(function* () {
+          const executions = cells.flatMap((cell) => {
+            const source = run.document.cells.get(cell);
+
+            if (source === undefined) {
+              return [];
+            }
+
+            const exec: Mirrored = {
+              id: Ids.execution(),
+              cell,
+              run,
+              fingerprint: source.code_fingerprint,
+              cause: causedById,
+              started: false,
+              completed: false,
+              output: null,
+              consoles: new Map(),
+            };
+
+            retire(cell);
+            latest.set(cell, exec.id);
+            mirrored.set(exec.id, exec);
+            run.executions.set(cell, exec);
+
+            return [
+              {
+                id: exec.id,
+                cellId: source.id,
+                codeFingerprint: source.code_fingerprint,
+                causedById,
+              },
+            ];
+          });
+
+          if (executions.length > 0) {
+            yield* report(Backend.Event.Planned({ runId: run.id, executions }));
+          }
+
+          return cells.flatMap((cell) => run.executions.get(cell) ?? []);
+        });
+
+      /** Starts a public execution once, at `at` when a child reported when it began. */
+      const started = (exec: Mirrored, at: Protocol.Timestamp | null = null) =>
+        Effect.suspend(() => {
+          if (exec.started || exec.completed) {
+            return Effect.void;
+          }
+
+          exec.started = true;
+
+          return report(
+            Backend.Event.Started({ executionId: exec.id, at: at ?? undefined }),
+          );
+        });
+
+      /** Completes a public execution once, recording why its readers would skip. */
+      const completed = (
+        exec: Mirrored,
+        outcome: Outcome,
+        dependsOn: Readonly<Record<string, Protocol.Revision | null>> = {},
+        at: Protocol.Timestamp | null = null,
+      ) =>
+        Effect.suspend(() => {
+          if (exec.completed) {
+            return Effect.void;
+          }
+
+          exec.completed = true;
+
+          if (outcome.kind === "succeeded" && runtime !== null) {
+            exec.run.causes.delete(exec.cell);
+            results.set(exec.cell, {
+              execution: exec.id,
+              fingerprint: exec.fingerprint,
+              succeeded: true,
+              dependsOn,
+              runtimeId: runtime.id,
+            });
+          } else if (outcome.kind === "skipped") {
+            const first = outcome.related[0]?.cell_id;
+
+            exec.run.causes.set(exec.cell, {
+              reason: outcome.reason,
+              cause: first === undefined ? exec.cell : first,
+            });
+          } else if (outcome.kind !== "succeeded") {
+            exec.run.failed ||= outcome.kind === "failed";
+            exec.run.causes.set(exec.cell, {
+              reason:
+                outcome.kind === "failed" ? "upstream-failed" : "upstream-stopped",
+              cause: exec.cell,
+            });
+          }
+
+          return report(
+            Backend.Event.Completed({
+              executionId: exec.id,
+              outcome,
+              dependsOn,
+              at: at ?? undefined,
+            }),
+          );
+        });
+
+      // ---- translation ---------------------------------------------------
+
+      const infoOf = (run: RunState, cell: string) => run.analysis?.info.get(cell);
+
+      /** The public cell a private cell stands for, with a bridge standing for its definer. */
+      const publicCell = (run: RunState, kind: string, privateId: string) => {
+        const owner = projections.get(kind)?.owner(privateId);
+
+        return owner?.kind === "cell"
+          ? owner.id
+          : owner?.kind === "bridge"
+            ? run.analysis?.definers.get(owner.name)
+            : undefined;
+      };
+
+      const related = (run: RunState, kind: string, entries: Related) =>
+        entries.flatMap((entry) => {
+          const id = publicCell(run, kind, entry.cell_id);
+          const parsed = id === undefined ? undefined : infoOf(run, id)?.parsed;
+
+          return id === undefined || parsed === undefined
+            ? []
+            : [
+                {
+                  ...entry,
+                  cell_id: Protocol.Schemas.CellId.make(id),
+                  range: Grammar.shift(entry.range, parsed),
+                },
+              ];
+        });
+
+      /**
+       * The public outcome of a child cell execution.
+       *
+       * An engine skips the readers of a bridge that failed, and the composite reports
+       * the failed transfer on each of them instead, with the engine's own message.
+       */
+      const outcomeOf = (
+        exec: Mirrored,
+        attempt: Attempt,
+        outcome: Outcome,
+      ): Outcome => {
+        const run = exec.run;
+        const kind = attempt.kind;
+        const parsed = infoOf(run, exec.cell)?.parsed;
+
+        switch (outcome.kind) {
+          case "failed":
+            return {
+              kind: "failed",
+              error: {
+                ...outcome.error,
+                range:
+                  parsed === undefined
+                    ? outcome.error.range
+                    : Grammar.shift(outcome.error.range, parsed),
+                related: related(run, kind, outcome.error.related),
+              },
+            };
+          case "skipped": {
+            const cause = outcome.related[0]?.cell_id;
+            const transfer =
+              cause === undefined ? undefined : attempt.failures.get(cause);
+
+            if (cause !== undefined && transfer !== undefined) {
+              const definer = publicCell(run, kind, cause);
+              const owner = projections.get(kind)?.owner(cause);
+
+              return failure(
+                "transfer",
+                transfer,
+                definer === undefined || owner?.kind !== "bridge"
+                  ? []
+                  : [
+                      {
+                        cell_id: Protocol.Schemas.CellId.make(definer),
+                        range: null,
+                        message: `Defines ${owner.name}`,
+                      },
+                    ],
+              );
+            }
+
+            return { ...outcome, related: related(run, kind, outcome.related) };
+          }
+          default:
+            return outcome;
+        }
+      };
+
+      // ---- attempts ------------------------------------------------------
+
+      /** Ends an attempt, which lets its run go on and unstages its blobs. */
+      const end = (attempt: Attempt) =>
+        Effect.suspend(() => {
+          if (!attempts.delete(attempt)) {
+            return Effect.void;
+          }
+
+          Deferred.doneUnsafe(attempt.done, Exit.void);
+
+          return attempt.transfers
+            ? options.spool.settle(attempt.child.id)
+            : Effect.void;
+        });
+
+      const attemptOf = (kind: string, childRun: string) => {
+        for (const attempt of attempts) {
+          if (attempt.kind === kind && attempt.childRun === childRun) {
+            return attempt;
+          }
+        }
+
+        return undefined;
+      };
+
+      /** Applies every record the execution children delivered. Runs under the lock. */
+      const drain = Effect.suspend(() =>
+        Effect.forEach(
+          [...projections.values()],
+          (projection) => projection.running()?.drain ?? Effect.void,
+          { discard: true },
+        ),
+      );
+
+      const fence = (run: RunState) => {
+        if (!run.fenced) {
+          run.fenced = true;
+          Deferred.doneUnsafe(run.fence, Exit.void);
+        }
+      };
+
+      /**
+       * Cancels the child run of each attempt `revoked` selects, by its id, and applies
+       * what the children delivered meanwhile. Runs under the lock, after the fences.
+       *
+       * Each cancellation has taken effect when it returns, so a child run the
+       * cancellation found queued never starts, and each start a child made before then
+       * is published before the command that revoked it answers.
+       */
+      const revoke = (revoked: (attempt: Attempt) => boolean) =>
+        Effect.gen(function* () {
+          for (const attempt of attempts) {
+            if (revoked(attempt)) {
+              yield* attempt.child.cancel(attempt.childRun);
+            }
+          }
+
+          yield* drain;
+        });
+
+      // ---- the composite runtime -----------------------------------------
+
+      /** Ends the composite runtime because a child it relies on is gone or changed. */
+      const fault = (reason: string) =>
+        Effect.gen(function* () {
+          const current = runtime;
+
+          if (current === null || current.ended || current.stopping) {
+            return;
+          }
+
+          current.ended = true;
+
+          for (const run of runs.values()) {
+            fence(run);
+          }
+
+          yield* report(Backend.Event.Exited({ runtimeId: current.id, reason }));
+          yield* shutdown(current).pipe(Effect.forkIn(scope));
+        });
+
+      /**
+       * Ends every child runtime a composite runtime started and every attempt on them,
+       * then closes its scope.
+       *
+       * A stop answers once the child runtime has ended. A child whose stop is refused
+       * is deleted instead, which ends its runs as surely, and the next run opens a
+       * fresh one. The shutdown counts as under way from the call, before its effect
+       * runs, so a later runtime that waits for shutdowns never misses it.
+       */
+      const shutdown = (current: Runtime) => {
+        const settled = Deferred.makeUnsafe<void>();
+
+        shutdowns.add(settled);
+
+        return Effect.gen(function* () {
+          // A child runtime still starting is among the children once its start settles.
+          yield* Effect.forEach([...current.starting.values()], Deferred.await, {
+            discard: true,
+          });
+          yield* Effect.forEach(
+            [...current.children.keys()],
+            (kind) =>
+              Effect.gen(function* () {
+                const projection = projections.get(kind);
+                const child = projection?.running();
+
+                if (projection === undefined || child === undefined) {
+                  return;
+                }
+
+                const stopped = yield* child.stop.pipe(Effect.result);
+
+                if (Result.isFailure(stopped)) {
+                  yield* projection.retire(child);
+                }
+              }),
+            { concurrency: "unbounded", discard: true },
+          );
+          yield* locked(
+            Effect.gen(function* () {
+              yield* drain;
+
+              // Every child runtime the composite started has ended, so no attempt goes on.
+              for (const attempt of attempts) {
+                yield* end(attempt);
+              }
+
+              revisions.clear();
+            }),
+          );
+          yield* Scope.close(current.scope, Exit.void);
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              shutdowns.delete(settled);
+              Deferred.doneUnsafe(settled, Exit.void);
+            }),
+          ),
+        );
+      };
+
+      // ---- mirroring -----------------------------------------------------
+
+      /** Maps a child execution of an attempt to its public execution, admitting extras. */
+      const claim = (
+        attempt: Attempt,
+        execution: Protocol.Execution,
+        privateId: string,
+        cell: string,
+      ) =>
+        Effect.gen(function* () {
+          const reserved = attempt.planned.get(privateId);
+
+          if (reserved !== undefined) {
+            attempt.planned.delete(privateId);
+
+            return reserved;
+          }
+
+          // The child evaluated a cell the plan left out, or one cell twice, so the
+          // evaluation gets a public execution of its own in the same run.
+          const [admitted] = yield* planned(
+            attempt.run,
+            [cell],
+            causeOf(attempt.mirror, attempt.run, execution),
+          );
+
+          if (admitted !== undefined) {
+            attempt.executions.add(admitted);
+          }
+
+          return admitted;
+        });
+
+      /**
+       * The public execution a child execution's cause stands for, when it is a cell's
+       * execution in the same composite run, the only kind of cause the protocol names.
+       */
+      const causeOf = (
+        mirror: Mirror,
+        run: RunState,
+        execution: Protocol.Execution,
+      ) => {
+        const caused =
+          execution.caused_by_id === null
+            ? undefined
+            : mirror.executions.get(execution.caused_by_id);
+
+        return caused?.kind === "cell" && caused.exec.run === run
+          ? caused.exec.id
+          : null;
+      };
+
+      /** What a child execution stands for, mapping it on first sight. */
+      const entryOf = (kind: string, mirror: Mirror, execution: Protocol.Execution) =>
+        Effect.gen(function* () {
+          const known = mirror.executions.get(execution.id);
+
+          if (known !== undefined) {
+            return known;
+          }
+
+          const attempt =
+            execution.run_id === null ? undefined : attemptOf(kind, execution.run_id);
+          const privateId = execution.cell_id;
+          const owner =
+            privateId === null ? undefined : projections.get(kind)?.owner(privateId);
+
+          if (attempt === undefined || privateId === null || owner === undefined) {
+            return undefined;
+          }
+
+          let entry: Private;
+
+          if (owner.kind === "cell") {
+            const exec = yield* claim(attempt, execution, privateId, owner.id);
+
+            if (exec === undefined) {
+              return undefined;
+            }
+
+            entry = { kind: "cell", attempt, exec, consoles: new Map() };
+          } else if (owner.kind === "bridge") {
+            entry = {
+              kind: "bridge",
+              attempt,
+              staged: attempt.bridges.get(privateId) ?? null,
+            };
+          } else {
+            entry = {
+              kind: "export",
+              attempt,
+              name: owner.name,
+              media: null,
+              read: null,
+              adopted: false,
+            };
+          }
+
+          mirror.executions.set(execution.id, entry);
+
+          return entry;
+        });
+
+      /** Forgets every capture of a blob the spool no longer holds, so its producer runs again. */
+      const invalidate = (digest: string) => {
+        for (const [key, held] of captures) {
+          if (held.digest === digest) {
+            captures.delete(key);
+          }
+        }
+      };
+
+      /**
+       * Files the capture of an export once it succeeded and showed its receipt, in
+       * whichever order the two arrive.
+       */
+      const capture = (mirror: Mirror, entry: Export) =>
+        Effect.gen(function* () {
+          if (entry.read === null || entry.media === null || entry.adopted) {
+            return;
+          }
+
+          entry.adopted = true;
+
+          const run = entry.attempt.run;
+          const revision = revisionOf(mirror, entry.read.revision);
+
+          if (revision === null) {
+            run.transfers.set(
+              entry.name,
+              `The export of ${entry.name} read no revision`,
+            );
+
+            return;
+          }
+
+          const adopted = yield* options.spool
+            .adopt(
+              entry.attempt.child.id,
+              entry.name,
+              entry.media,
+              `revision:${revision.execution_id}`,
+            )
+            .pipe(Effect.result);
+
+          if (Result.isFailure(adopted)) {
+            run.transfers.set(entry.name, adopted.failure.message);
+
+            return;
+          }
+
+          captures.set(captureKey(entry.name, revision), {
+            digest: adopted.success.digest,
+            exec: revision.execution_id,
+          });
+          run.transfers.delete(entry.name);
+        });
+
+      /** Publishes what a child execution's record says. */
+      const progress = (kind: string, mirror: Mirror, execution: Protocol.Execution) =>
+        Effect.gen(function* () {
+          const entry = yield* entryOf(kind, mirror, execution);
+          const state = execution.state;
+
+          if (entry === undefined) {
+            return;
+          }
+
+          if (entry.kind === "cell") {
+            const exec = entry.exec;
+            const cause = causeOf(mirror, exec.run, execution);
+
+            // A child can name the cause on any frame, so the first one that does sets it,
+            // before the execution completes and its cause can no longer change.
+            if (exec.cause === null && cause !== null && !exec.completed) {
+              exec.cause = cause;
+              yield* report(
+                Backend.Event.Caused({ executionId: exec.id, causedById: cause }),
+              );
+            }
+
+            // The child's own times go through, so an execution published late, as
+            // after a held answer, keeps the duration the child measured.
+            if (state.status === "running") {
+              yield* started(exec, state.started_at);
+            } else if (state.status === "completed") {
+              if (state.started_at !== null) {
+                yield* started(exec, state.started_at);
+              }
+
+              yield* completed(
+                exec,
+                outcomeOf(exec, entry.attempt, state.outcome),
+                dependsOf(mirror, state.depends_on),
+                state.completed_at,
+              );
+            }
+
+            return;
+          }
+
+          if (state.status !== "completed") {
+            return;
+          }
+
+          if (entry.kind === "bridge") {
+            if (state.outcome.kind === "failed" && execution.cell_id !== null) {
+              entry.attempt.failures.set(
+                execution.cell_id,
+                state.outcome.error.message,
+              );
+
+              // A blob that is missing or damaged left the spool, so its revision has
+              // no capture and the next reader's plan runs the producer again.
+              if (
+                entry.staged !== null &&
+                options.spool.blob(entry.staged.digest) === undefined
+              ) {
+                invalidate(entry.staged.digest);
+              }
+            }
+
+            return;
+          }
+
+          if (state.outcome.kind !== "succeeded") {
+            entry.attempt.run.transfers.set(
+              entry.name,
+              state.outcome.kind === "failed"
+                ? state.outcome.error.message
+                : `The export of ${entry.name} was ${state.outcome.kind}`,
+            );
+
+            return;
+          }
+
+          entry.read = { revision: state.depends_on[entry.name] ?? null };
+          yield* capture(mirror, entry);
+        });
+
+      /** Mirrors an output, console entry, or variable of a child execution. */
+      const item = (
+        mirror: Mirror,
+        record: Extract<Child.Record, { _tag: "Output" | "Console" | "Variable" }>,
+      ) =>
+        Effect.gen(function* () {
+          switch (record._tag) {
+            case "Output": {
+              const entry = mirror.executions.get(record.output.execution_id);
+
+              if (entry?.kind === "export") {
+                entry.media = record.output.media;
+
+                return yield* capture(mirror, entry);
+              }
+
+              if (entry?.kind !== "cell") {
+                return;
+              }
+
+              const shown = JSON.stringify(record.output.media);
+
+              if (entry.exec.output !== shown) {
+                entry.exec.output = shown;
+                yield* report(
+                  Backend.Event.OutputDisplayed({
+                    executionId: entry.exec.id,
+                    media: record.output.media,
+                  }),
+                );
+              }
+
+              return;
+            }
+            case "Console": {
+              const entry = mirror.executions.get(record.console.execution_id);
+
+              if (entry?.kind !== "cell") {
+                return;
+              }
+
+              const id = entry.consoles.get(record.console.id) ?? Ids.item();
+              const shown = JSON.stringify(record.console.content);
+
+              entry.consoles.set(record.console.id, id);
+
+              if (entry.exec.consoles.get(id) !== shown) {
+                entry.exec.consoles.set(id, shown);
+                yield* report(
+                  Backend.Event.ConsoleAppended({
+                    executionId: entry.exec.id,
+                    content: record.console.content,
+                    id,
+                  }),
+                );
+              }
+
+              return;
+            }
+            case "Variable": {
+              const variable = record.variable;
+              const entry = mirror.executions.get(variable.execution_id);
+
+              if (entry?.kind !== "cell") {
+                return;
+              }
+
+              mirror.variables.set(variable.id, {
+                name: variable.name,
+                exec: entry.exec,
+                execution: variable.execution_id,
+              });
+
+              return yield* advance(entry.exec, variable);
+            }
+          }
+        });
+
+      /**
+       * Brings a public binding to the execution and revision a child record names: a
+       * record of another execution binds the name anew, and each later update advances
+       * it to the child's revision.
+       */
+      const advance = (exec: Mirrored, variable: Protocol.Variable) =>
+        Effect.gen(function* () {
+          const details = {
+            name: variable.name,
+            type: variable.type,
+            preview: variable.preview,
+          };
+          let current = revisions.get(variable.name);
+
+          if (current?.execution_id !== exec.id) {
+            current = { execution_id: exec.id, update: 0 };
+            revisions.set(variable.name, current);
+            yield* report(
+              Backend.Event.VariableBound({ executionId: exec.id, ...details }),
+            );
+          }
+
+          while (current.update < variable.revision.update) {
+            current = { ...current, update: current.update + 1 };
+            revisions.set(variable.name, current);
+            yield* report(Backend.Event.VariableUpdated(details));
+          }
+        });
+
+      /** Unbinds the public name a child variable item held, when it still holds it. */
+      const unbind = (mirror: Mirror, id: string) =>
+        Effect.gen(function* () {
+          const bound = mirror.variables.get(id);
+
+          mirror.variables.delete(id);
+
+          if (
+            bound !== undefined &&
+            revisions.get(bound.name)?.execution_id === bound.exec.id
+          ) {
+            revisions.delete(bound.name);
+            yield* report(Backend.Event.VariableUnbound({ name: bound.name }));
+          }
+        });
+
+      /** Ends the composite runtime when the child runtime it started ended or was replaced. */
+      const correlate = (kind: string, child: Protocol.Runtime) =>
+        Effect.gen(function* () {
+          const current = runtime;
+          const held = current?.children.get(kind);
+
+          if (
+            current === null ||
+            held === undefined ||
+            current.starting.has(kind) ||
+            current.stopping ||
+            current.ended
+          ) {
+            return;
+          }
+
+          if (child.id === held && child.state.status === "ended") {
+            return yield* fault(`The ${kind} engine's runtime ended`);
+          }
+
+          if (child.id !== held && child.state.status !== "ended") {
+            return yield* fault(`The ${kind} engine's runtime was replaced`);
+          }
+        });
+
+      /** Mirrors one record of an execution child's log, in log order. */
+      const mirror = (kind: string, record: Child.Record) =>
+        Effect.gen(function* () {
+          if (record._tag === "Invalid") {
+            return yield* fault(
+              `The ${kind} engine broke the protocol: ${record.message}`,
+            );
+          }
+
+          // The child dropped records the coordinator never saw, so the runtime's account
+          // of it is gone, and the next run opens a fresh child.
+          if (record._tag === "Overflowed") {
+            return yield* fault(
+              `The ${kind} engine's records overflowed: ${record.message}`,
+            );
+          }
+
+          if (record._tag === "Runtime") {
+            return yield* correlate(kind, record.runtime);
+          }
+
+          const records = mirrorOf(kind);
+
+          if (records === undefined) {
+            return;
+          }
+
+          switch (record._tag) {
+            case "Run": {
+              const attempt = attemptOf(kind, record.run.id);
+
+              // A child publishes a run's completion after its executions and items.
+              if (attempt !== undefined && record.run.state.status === "completed") {
+                yield* end(attempt);
+              }
+
+              return;
+            }
+            case "Execution":
+              return yield* progress(kind, records, record.execution);
+            case "ExecutionRemoved":
+              return retired(records, record.id);
+            case "Output":
+            case "Console":
+            case "Variable":
+              return yield* item(records, record);
+            case "VariableRemoved":
+              return yield* unbind(records, record.id);
+          }
+        });
+
+      for (const { engine, connection } of options.engines) {
+        projections.set(
+          engine.kind,
+          yield* Projection.make({
+            engine,
+            connection,
+            observe: (record) => mirror(engine.kind, record),
+            locked,
+          }),
+        );
+      }
+
+      const analyzer = yield* Analysis.make(projections);
+
+      // ---- orchestration -------------------------------------------------
+
+      /** Waits for `effect`, or for the run's fence, whichever comes first. */
+      const unlessFenced = <A, E, R>(run: RunState, effect: Effect.Effect<A, E, R>) =>
+        Effect.raceFirst(effect, Effect.as(Deferred.await(run.fence), undefined));
+
+      const markdown = (run: RunState, exec: Mirrored) =>
+        Effect.gen(function* () {
+          const body = infoOf(run, exec.cell)?.parsed.body ?? "";
+          const html = marked.parse(body, { async: false });
+
+          yield* started(exec);
+          yield* report(
+            Backend.Event.OutputDisplayed({
+              executionId: exec.id,
+              media: {
+                mimetype: "text/html",
+                data: `<div class="markdown">${html}</div>`,
+              },
+            }),
+          );
+          yield* completed(exec, { kind: "succeeded" });
+        });
+
+      /**
+       * Completes cells a step cannot run: disabled, kept from running by an error in
+       * the run's analysis, or below a cell that did not succeed.
+       */
+      const gate = (run: RunState, cells: ReadonlyArray<string>) =>
+        Effect.gen(function* () {
+          const runnable: Array<Mirrored> = [];
+
+          for (const cell of cells) {
+            const exec = run.executions.get(cell);
+            const source = run.document.cells.get(cell);
+
+            if (exec === undefined || source === undefined || exec.completed) {
+              continue;
+            }
+
+            if (source.config.disabled) {
+              yield* completed(exec, {
+                kind: "skipped",
+                reason: "disabled",
+                message: "This cell is disabled.",
+                related: [],
+              });
+              continue;
+            }
+
+            const blocking = Analysis.blocking(run.analysis?.cells[cell]);
+
+            if (blocking !== undefined) {
+              yield* completed(exec, {
+                kind: "failed",
+                error: { ...blocking, name: null, traceback: null },
+              });
+              continue;
+            }
+
+            const parents = run.analysis?.cells[cell]?.parents ?? [];
+            const disabled = parents.find(
+              (parent) => run.document.cells.get(parent)?.config.disabled === true,
+            );
+            const upstream = parents.flatMap((parent) => run.causes.get(parent) ?? []);
+            const cause =
+              disabled === undefined
+                ? upstream[0]
+                : { reason: "disabled", cause: disabled };
+
+            if (cause !== undefined) {
+              yield* completed(exec, {
+                kind: "skipped",
+                reason: cause.reason,
+                message:
+                  cause.reason === "disabled"
+                    ? "A cell this one reads from is disabled."
+                    : "A cell this one reads from did not complete.",
+                related: [
+                  {
+                    cell_id: Protocol.Schemas.CellId.make(cause.cause),
+                    range: null,
+                    message: "Did not complete",
+                  },
+                  { cell_id: source.id, range: null, message: "Reads from it" },
+                ],
+              });
+              continue;
+            }
+
+            runnable.push(exec);
+          }
+
+          return runnable;
+        });
+
+      /** The foreign names a cell reads, with the cells that define them. */
+      const foreignReads = (run: RunState, cell: string) => {
+        const engine = infoOf(run, cell)?.engine;
+
+        return (run.analysis?.cells[cell]?.refs ?? []).filter((name) => {
+          const definer = run.analysis?.definers.get(name);
+
+          return definer !== undefined && infoOf(run, definer)?.engine !== engine;
+        });
+      };
+
+      /** Starts a child runtime for `kind` in the composite runtime, unless one is live. */
+      const ensureRuntime = Effect.fnUntraced(function* (kind: string) {
+        const current = runtime;
+        const projection = projections.get(kind);
+        const ended = new Child.ChildError({ message: "The runtime ended" });
+
+        if (
+          current === null ||
+          current.ended ||
+          current.stopping ||
+          projection === undefined
+        ) {
+          return yield* ended;
+        }
+
+        // The child runtimes of an earlier composite runtime end before this one starts
+        // any, so it never adopts one of them.
+        yield* Effect.forEach([...shutdowns], Deferred.await, { discard: true });
+
+        const child = yield* projection.execution;
+        const live = yield* child.live;
+        const held = current.children.get(kind);
+
+        if (held !== undefined && live?.id === held) {
+          return child;
+        }
+
+        // Checking the runtime and registering the start are one synchronous step, so a
+        // shutdown either waits for this start or the start sees the runtime stopping
+        // and never begins.
+        const settled = yield* Effect.sync(() => {
+          if (current.ended || current.stopping) {
+            return null;
+          }
+
+          const registered = Deferred.makeUnsafe<void>();
+
+          current.starting.set(kind, registered);
+
+          return registered;
+        });
+
+        if (settled === null) {
+          return yield* ended;
+        }
+
+        // A start runs to its end, so a shutdown that waits for it finds the runtime it
+        // started among the children it stops.
+        yield* child.start.pipe(
+          Effect.tap((begun) =>
+            Effect.sync(() => current.children.set(kind, begun.id)),
+          ),
+          Effect.ensuring(
+            Effect.sync(() => {
+              current.starting.delete(kind);
+              Deferred.doneUnsafe(settled, Exit.void);
+            }),
+          ),
+          Effect.uninterruptible,
+        );
+
+        if (current.ended || current.stopping) {
+          return yield* ended;
+        }
+
+        return child;
+      });
+
+      /** Runs one engine segment of a composite run as one child run. */
+      const segment = Effect.fnUntraced(function* (run: RunState, step: Plan.Step) {
+        const kind = step.engine;
+        const projection = projections.get(kind);
+
+        if (projection === undefined) {
+          return;
+        }
+
+        const forms = projection.engine.forms;
+        const staged = new Map<string, Staged>();
+
+        const runnable = yield* locked(
+          Effect.gen(function* () {
+            const ready: Array<Mirrored> = [];
+
+            // Cells come in plan order, so a cell that fails here makes its readers
+            // later in the step skip.
+            for (const cell of step.cells) {
+              const [exec] = yield* gate(run, [cell]);
+
+              if (exec === undefined) {
+                continue;
+              }
+
+              const missing = foreignReads(run, cell).find((name) => {
+                const revision = revisions.get(name);
+                const held =
+                  revision === undefined
+                    ? undefined
+                    : captures.get(captureKey(name, revision));
+
+                if (revision !== undefined && held !== undefined) {
+                  staged.set(name, { revision, digest: held.digest });
+                }
+
+                return held === undefined;
+              });
+
+              if (missing === undefined) {
+                ready.push(exec);
+              } else {
+                yield* completed(
+                  exec,
+                  failure(
+                    "transfer",
+                    run.transfers.get(missing) ??
+                      `No capture of ${missing} reached ${kind}`,
+                  ),
+                );
+              }
+            }
+
+            return ready;
+          }),
+        );
+
+        if (runnable.length === 0 || run.fenced) {
+          return;
+        }
+
+        // A fenced run's unfinished executions end cancelled with the run instead.
+        const failAll = (message: string) =>
+          locked(
+            Effect.forEach(
+              runnable,
+              (exec) =>
+                run.fenced ? Effect.void : completed(exec, failure("engine", message)),
+              { discard: true },
+            ),
+          );
+
+        const opened = yield* ensureRuntime(kind).pipe(Effect.result);
+
+        if (Result.isFailure(opened)) {
+          return yield* failAll(opened.failure.message);
+        }
+
+        const child = opened.success;
+        const analysis = run.analysis;
+        const cells = [...run.document.cells.values()].filter(
+          (cell) => analysis?.info.get(cell.id)?.engine === kind,
+        );
+        const requested = new Set(runnable.map((exec) => exec.cell));
+        const needed = new Set(
+          runnable.flatMap((exec) => foreignReads(run, exec.cell)),
+        );
+        const read = new Set(cells.flatMap((cell) => foreignReads(run, cell.id)));
+        const exported = [
+          ...new Set(
+            runnable.flatMap((exec) =>
+              (analysis?.cells[exec.cell]?.defs ?? []).filter((name) =>
+                [...run.document.cells.keys()].some(
+                  (other) =>
+                    infoOf(run, other)?.engine !== kind &&
+                    (analysis?.cells[other]?.refs ?? []).includes(name) &&
+                    analysis?.definers.get(name) === exec.cell,
+                ),
+              ),
+            ),
+          ),
+        ];
+        const config = {
+          column: null,
+          disabled: false,
+          hide_code: false,
+          expand_output: false,
+        };
+        const bridged = [...read].filter((name) => forms.accepts(name)).sort();
+
+        if (run.fenced) {
+          return;
+        }
+
+        const before = yield* child.document;
+        const bridges = bridged.map((name): Projection.Entry => {
+          const held = staged.get(name);
+          const code = needed.has(name)
+            ? forms.load(name, held === undefined ? null : `sha256-${held.digest}.json`)
+            : (projection.bridgeCode(before, name) ?? forms.load(name, null));
+
+          return { id: projection.bridge(name), code, name: "_", config };
+        });
+        const entries: Array<Projection.Entry> = [
+          ...bridges,
+          ...cells.map((cell) => ({
+            id: projection.cell(cell.id),
+            code: analysis?.info.get(cell.id)?.parsed.body ?? "",
+            name: cell.name,
+            config: cell.config,
+          })),
+          ...exported.map((name) => ({
+            id: projection.export(name),
+            code: forms.export(name),
+            name: "_",
+            config,
+          })),
+        ];
+
+        const written = yield* projection.write(child, entries).pipe(Effect.result);
+
+        if (Result.isFailure(written)) {
+          return yield* failAll(written.failure.message);
+        }
+
+        const etags = written.success.etags;
+        const request = [
+          ...bridged.flatMap((name) =>
+            needed.has(name) ? [projection.bridge(name)] : [],
+          ),
+          ...cells.flatMap((cell) =>
+            requested.has(cell.id) ? [projection.cell(cell.id)] : [],
+          ),
+          ...exported.map(projection.export),
+        ].flatMap((id) => {
+          const etag = etags.get(id);
+
+          return etag === undefined ? [] : [{ id, etag }];
+        });
+
+        // One admission step: the fence, the staged blobs, and the child's answer
+        // change together, under the lock that cancellation takes.
+        const admitted = yield* locked(
+          Effect.uninterruptible(
+            Effect.gen(function* () {
+              const records = mirrorOf(kind);
+
+              if (run.fenced || records === undefined) {
+                return { _tag: "Fenced" } as const;
+              }
+
+              // The shared spool serves only segments that move values, so a segment
+              // that stages nothing and exports nothing never waits for another's.
+              const transfers = staged.size > 0 || exported.length > 0;
+
+              if (staged.size > 0) {
+                yield* options.spool.stage(
+                  child.id,
+                  [...staged.values()].map((held) => held.digest),
+                );
+              }
+
+              const answer = yield* child.run(request).pipe(Effect.result);
+
+              if (Result.isFailure(answer)) {
+                if (transfers) {
+                  yield* options.spool.settle(child.id);
+                }
+
+                return { _tag: "Refused", message: answer.failure.message } as const;
+              }
+
+              const attempt: Attempt = {
+                kind,
+                child,
+                mirror: records,
+                run,
+                childRun: answer.success.id,
+                planned: new Map(
+                  runnable.map((exec) => [projection.cell(exec.cell), exec]),
+                ),
+                executions: new Set(runnable),
+                bridges: new Map(
+                  [...staged].map(([name, held]) => [projection.bridge(name), held]),
+                ),
+                failures: new Map(),
+                transfers,
+                done: Deferred.makeUnsafe<void>(),
+              };
+
+              attempts.add(attempt);
+              run.attempt = attempt;
+
+              return { _tag: "Admitted", attempt } as const;
+            }),
+          ),
+        );
+
+        if (admitted._tag === "Fenced") {
+          return;
+        }
+
+        if (admitted._tag === "Refused") {
+          return yield* failAll(admitted.message);
+        }
+
+        // The run goes on once its attempt ended, so an engine never holds two.
+        yield* Deferred.await(admitted.attempt.done);
+
+        yield* locked(
+          Effect.forEach(
+            runnable.filter((exec) => !exec.completed),
+            (exec) =>
+              run.fenced
+                ? Effect.void
+                : completed(
+                    exec,
+                    failure(
+                      "indeterminate",
+                      `The ${kind} engine did not run this cell`,
+                    ),
+                  ),
+            { discard: true },
+          ),
+        );
+      });
+
+      const orchestrate = Effect.fnUntraced(function* (run: RunState) {
+        const analysis = yield* unlessFenced(run, analyzer.hold(run.document)).pipe(
+          Effect.result,
+        );
+
+        if (Result.isFailure(analysis)) {
+          return yield* report(
+            Backend.Event.RunDone({
+              runId: run.id,
+              outcome: "failed",
+              message: analysis.failure.message,
+            }),
+          );
+        }
+
+        if (analysis.success === undefined || run.fenced) {
+          return yield* report(
+            Backend.Event.RunDone({ runId: run.id, outcome: "cancelled" }),
+          );
+        }
+
+        const result = analysis.success;
+
+        run.analysis = result;
+
+        const plan = yield* locked(
+          Effect.gen(function* () {
+            const current = runtime;
+            const made = Plan.make({
+              document: run.document,
+              analysis: result,
+              requested: run.requested,
+              mode: options.onCellChange,
+              state: {
+                results,
+                revisions,
+                runtimeId: current?.id ?? "",
+                captured: (name, revision) => captures.has(captureKey(name, revision)),
+              },
+            });
+
+            yield* planned(run, made.cells);
+
+            return made;
+          }),
+        );
+
+        for (const step of plan.steps) {
+          if (run.fenced) {
+            break;
+          }
+
+          if (step.engine === "md") {
+            for (const exec of yield* locked(gate(run, step.cells))) {
+              // The fence and a Markdown cell's start share the lock, so a cancelled run
+              // starts nothing.
+              yield* locked(
+                Effect.suspend(() => (run.fenced ? Effect.void : markdown(run, exec))),
+              );
+            }
+          } else if (step.engine === "blocked") {
+            yield* locked(gate(run, step.cells));
+          } else {
+            yield* segment(run, step);
+          }
+        }
+
+        yield* report(
+          Backend.Event.RunDone({
+            runId: run.id,
+            outcome: run.fenced ? "cancelled" : run.failed ? "failed" : "succeeded",
+          }),
+        );
+      });
+
+      const backend: Backend.Backend = {
+        start: (runtimeId) =>
+          Effect.gen(function* () {
+            runtime = {
+              id: runtimeId,
+              scope: yield* Scope.fork(scope),
+              children: new Map(),
+              starting: new Map(),
+              mirrors: new Map(
+                options.engines.map(({ engine }) => [
+                  engine.kind,
+                  { executions: new Map(), variables: new Map() },
+                ]),
+              ),
+              stopping: false,
+              ended: false,
+            };
+            revisions.clear();
+            yield* report(Backend.Event.Running({ runtimeId, version: null }));
+          }),
+        stop: (runtimeId) =>
+          Effect.gen(function* () {
+            const current = runtime;
+
+            if (current === null || current.id !== runtimeId || current.ended) {
+              return yield* report(Backend.Event.Stopped({ runtimeId }));
+            }
+
+            // Stopping fences the runs and cancels their child runs in the step that
+            // admission takes, so no work the stop found unstarted ever starts.
+            yield* locked(
+              Effect.gen(function* () {
+                current.stopping = true;
+
+                for (const run of runs.values()) {
+                  fence(run);
+                }
+
+                yield* revoke(() => true);
+              }),
+            );
+            yield* Effect.gen(function* () {
+              yield* shutdown(current);
+              current.ended = true;
+              yield* report(Backend.Event.Stopped({ runtimeId }));
+            }).pipe(Effect.forkIn(scope));
+          }),
+        runCells: ({ runId, document, cellIds }) =>
+          Effect.gen(function* () {
+            const current = runtime;
+
+            if (current === null || current.ended) {
+              return yield* report(
+                Backend.Event.RunDone({
+                  runId,
+                  outcome: "failed",
+                  message: "The runtime ended",
+                }),
+              );
+            }
+
+            const run: RunState = {
+              id: runId,
+              document,
+              requested: cellIds,
+              fenced: false,
+              fence: Deferred.makeUnsafe<void>(),
+              analysis: null,
+              executions: new Map(),
+              causes: new Map(),
+              transfers: new Map(),
+              failed: false,
+              attempt: null,
+            };
+
+            runs.set(runId, run);
+            yield* orchestrate(run).pipe(Effect.scoped, Effect.forkIn(current.scope));
+          }),
+        cancel: (runId) =>
+          locked(
+            Effect.gen(function* () {
+              const run = runs.get(runId);
+
+              if (run === undefined || run.fenced) {
+                return;
+              }
+
+              fence(run);
+              yield* revoke((attempt) => attempt.run === run);
+            }),
+          ),
+        // Each admitted child run is cancelled by its id, so an interrupt never reaches
+        // a run admitted after it.
+        interrupt: locked(
+          Effect.gen(function* () {
+            for (const run of runs.values()) {
+              fence(run);
+            }
+
+            yield* revoke(() => true);
+          }),
+        ),
+        replyInput: () => Effect.void,
+        forget: (runId) =>
+          locked(
+            Effect.gen(function* () {
+              runs.delete(runId);
+
+              for (const [id, exec] of mirrored) {
+                if (exec.run.id !== runId) {
+                  continue;
+                }
+
+                mirrored.delete(id);
+                yield* options.spool.release(`revision:${id}`);
+
+                for (const [key, held] of captures) {
+                  if (held.exec === id) {
+                    captures.delete(key);
+                  }
+                }
+              }
+
+              for (const records of runtime?.mirrors.values() ?? []) {
+                for (const [id, entry] of records.executions) {
+                  if (entry.attempt.run.id === runId) {
+                    retired(records, id);
+                  }
+                }
+              }
+            }),
+          ),
+        analyze: (document) =>
+          analyzer.latest(document).pipe(
+            Effect.tap(() =>
+              locked(
+                Effect.sync(() => {
+                  for (const cell of latest.keys()) {
+                    if (!document.cells.has(cell)) {
+                      retire(cell);
+                      latest.delete(cell);
+                    }
+                  }
+                }),
+              ),
+            ),
+            Effect.map((result) => result.cells),
+            Effect.mapError(
+              (error) => new Backend.BackendError({ message: error.message }),
+            ),
+          ),
+        save: options.save,
+      };
+
+      return backend;
+    });

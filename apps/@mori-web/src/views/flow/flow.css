@@ -1,0 +1,163 @@
+.flow {
+  padding: 16px 16px 40px 8px;
+}
+
+.flow-rows {
+  position: relative;
+}
+
+.flow-arcs {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+}
+
+.flow-arc {
+  fill: none;
+  stroke: #d3d6dc;
+  stroke-width: 1;
+  transition:
+    stroke var(--duration) var(--ease),
+    opacity var(--duration) var(--ease);
+}
+
+.flow-arc[data-relation="upstream"] {
+  stroke: var(--ink);
+  stroke-width: 1.5;
+}
+
+.flow-arc[data-relation="downstream"] {
+  stroke: var(--tone-running);
+  stroke-width: 1.5;
+}
+
+.flow-arc[data-relation="dim"] {
+  opacity: 0.2;
+}
+
+.flow-node {
+  fill: var(--tone-current);
+  stroke: var(--surface);
+  stroke-width: 2;
+  transition:
+    fill var(--duration) var(--ease),
+    r var(--duration) var(--ease);
+}
+
+.flow-node[data-status="outdated"] {
+  fill: var(--tone-outdated);
+}
+
+.flow-node[data-status="running"] {
+  fill: var(--tone-running);
+  animation: md-pulse 1.1s var(--ease) infinite;
+}
+
+.flow-node[data-status="queued"] {
+  fill: var(--surface);
+  stroke: var(--tone-running);
+  stroke-width: 1.5;
+}
+
+.flow-node[data-status="failed"] {
+  fill: var(--tone-failed);
+}
+
+.flow-node[data-status="unexecuted"] {
+  fill: var(--surface);
+  stroke: var(--tone-unexecuted);
+  stroke-width: 1.5;
+}
+
+.flow-node[data-relation="dim"] {
+  opacity: 0.3;
+}
+
+.flow-list {
+  margin: 0 0 0 64px;
+  padding: 0;
+  list-style: none;
+}
+
+.flow-row {
+  height: 30px;
+}
+
+.flow-row-button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 100%;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease),
+    opacity var(--duration) var(--ease);
+}
+
+.flow-row-button:hover {
+  background: var(--hover-wash);
+}
+
+.flow-row[data-relation="selected"] .flow-row-button {
+  background: var(--selected-wash);
+}
+
+.flow-row[data-relation="selected"] .flow-row-label {
+  font-weight: 600;
+}
+
+.flow-row[data-relation="dim"] .flow-row-button {
+  opacity: 0.4;
+}
+
+.flow-row-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flow-row-state {
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+.flow-row[data-status="outdated"] .flow-row-state {
+  color: var(--signal-ink);
+}
+
+.flow-row[data-status="running"] .flow-row-state,
+.flow-row[data-status="queued"] .flow-row-state {
+  color: var(--data);
+}
+
+.flow-row[data-status="failed"] .flow-row-state {
+  color: var(--tone-failed);
+}
+
+.flow-glow {
+  fill: var(--data-soft);
+  opacity: 0;
+  animation: flow-glow 1.2s var(--ease) both;
+}
+
+@keyframes flow-glow {
+  0% {
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+  }
+}

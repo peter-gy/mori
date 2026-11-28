@@ -1,0 +1,119 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Check
+    runs-on: "${{ vars.CI_RUNNER_SMALL || 'ubuntu-latest' }}"
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: package.json
+
+      - name: Cache Bun downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Cache prepared marimo dependencies
+        id: marimo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            vendor/client
+            vendor/host-protocol
+          key: marimo-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package.json', 'bun.lock', 'apps/*/package.json', 'packages/*/package.json', 'scripts/setup.ts', 'scripts/marimo.ts') }}
+
+      - name: Prepare marimo dependencies
+        if: steps.marimo.outputs.cache-hit != 'true'
+        run: bun setup --checks
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Check
+        run: bun run check
+
+      - name: Knip
+        run: bun run knip
+
+  test:
+    name: Test
+    runs-on: "${{ vars.CI_RUNNER_SMALL || 'ubuntu-latest' }}"
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: package.json
+
+      - name: Cache Bun downloads
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Cache prepared marimo dependencies
+        id: marimo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            vendor/client
+            vendor/host-protocol
+          key: marimo-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package.json', 'bun.lock', 'apps/*/package.json', 'packages/*/package.json', 'scripts/setup.ts', 'scripts/marimo.ts') }}
+
+      - name: Prepare marimo dependencies
+        if: steps.marimo.outputs.cache-hit != 'true'
+        run: bun setup --checks
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Test with coverage
+        run: bun run test:coverage
+
+      - name: Coverage summary
+        if: ${{ !cancelled() && hashFiles('coverage/coverage-summary.json') != '' }}
+        run: |
+          node --input-type=module <<'JS'
+          import * as NodeFs from "node:fs";
+          const { total } = JSON.parse(NodeFs.readFileSync("coverage/coverage-summary.json", "utf8"));
+          const rows = ["lines", "statements", "functions", "branches"].map(
+            (name) => `| ${name} | ${total[name].pct}% | ${total[name].covered}/${total[name].total} |`,
+          );
+          NodeFs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+            ["## Coverage", "", "| Metric | Coverage | Covered |", "| --- | ---: | ---: |", ...rows, ""].join("\n"));
+          JS
+
+      - name: Upload coverage report
+        if: ${{ !cancelled() && hashFiles('coverage/coverage-summary.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: coverage
+          path: coverage/
+          retention-days: 14

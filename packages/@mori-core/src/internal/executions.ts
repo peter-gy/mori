@@ -1,0 +1,989 @@
+/**
+ * Runs, executions, and their items for one notebook.
+ *
+ * Every transition returns the records to publish in order. The notebook publishes
+ * them under the host lock, so this module only keeps the bookkeeping straight: a
+ * cell's previous execution leaves before its next one appears, items leave before
+ * their execution, and a run leaves once nothing refers to it.
+ */
+import * as Ids from "../Ids.ts";
+import type * as Protocol from "../Protocol.ts";
+
+/** A record to publish, or a removal, routed to its run. */
+export type Change =
+  | {
+      readonly _tag: "Run";
+      readonly run: Protocol.Run;
+      readonly requestId: string | null;
+    }
+  | {
+      readonly _tag: "Execution";
+      readonly execution: Protocol.Execution;
+      readonly requestId: string | null;
+    }
+  | {
+      readonly _tag: "Item";
+      readonly kind: "output" | "console" | "variable" | "input";
+      readonly item:
+        | Protocol.Output
+        | Protocol.Console
+        | Protocol.Variable
+        | Protocol.Input;
+      readonly runId: Protocol.RunId | null;
+      /** The run's request, or the request that answered or cancelled an input. */
+      readonly requestId: string | null;
+    }
+  | {
+      readonly _tag: "Removed";
+      readonly kind: "run" | "execution" | "output" | "console" | "variable";
+      readonly id: string;
+      readonly runId: Protocol.RunId | null;
+      readonly requestId: string | null;
+    }
+  | { readonly _tag: "Released"; readonly runId: Protocol.RunId };
+
+interface TrackedRun {
+  run: Protocol.Run;
+  readonly requestId: string | null;
+  readonly executions: Set<string>;
+  hadExecutions: boolean;
+  completedAt: number | null;
+  /** The worst ending of any member, including members since removed. */
+  worst: "failed" | "cancelled" | null;
+}
+
+/** The names a source reads, by its code fingerprint, when an analysis described it. */
+export type Sources = (fingerprint: string) => ReadonlyArray<string> | undefined;
+
+interface Result {
+  execution: Protocol.Execution;
+  /** The names the execution's source reads, captured when it was planned. */
+  refs: ReadonlyArray<string> | undefined;
+  output: Protocol.Output | null;
+  readonly consoles: Map<string, Protocol.Console>;
+  readonly variables: Map<string, Protocol.Variable>;
+  readonly inputs: Map<string, Protocol.Input>;
+  seq: number;
+}
+
+type Ending = "succeeded" | "failed" | "cancelled";
+
+const completedRun = (
+  run: Protocol.Run,
+  ending: Ending,
+  now: Protocol.Timestamp,
+  message: string | null,
+): Protocol.Run => ({
+  ...run,
+  state: {
+    status: "completed",
+    started_at: run.state.status === "queued" ? null : run.state.started_at,
+    completed_at: now,
+    outcome:
+      ending === "failed"
+        ? { kind: "failed", message }
+        : ending === "succeeded"
+          ? { kind: "succeeded" }
+          : { kind: "cancelled" },
+  },
+});
+
+const completedExecution = (
+  execution: Protocol.Execution,
+  outcome: Protocol.ExecutionOutcome,
+  now: Protocol.Timestamp,
+  dependsOn: Readonly<Record<string, Protocol.Revision | null>>,
+): Protocol.Execution => ({
+  ...execution,
+  state: {
+    status: "completed",
+    started_at:
+      execution.state.status === "running" ? execution.state.started_at : null,
+    completed_at: now,
+    outcome,
+    depends_on: record(Object.entries(dependsOn)),
+  },
+});
+
+/**
+ * Builds a protocol dictionary whose every key is an own property.
+ *
+ * Variable names come from user code, so a name like `__proto__` must stay a key
+ * rather than change the record's prototype.
+ */
+const record = <A>(entries: Iterable<readonly [string, A]>): Record<string, A> =>
+  Object.fromEntries(entries);
+
+/** An error outcome for an execution the host ended because its runtime failed. */
+const internalFailure = (message: string): Protocol.ExecutionOutcome => ({
+  kind: "failed",
+  error: {
+    kind: "internal",
+    message,
+    source: null,
+    severity: "error",
+    range: null,
+    name: null,
+    traceback: null,
+    related: [],
+  },
+});
+
+/** The bookkeeping for one notebook's runs and results. */
+export class Executions {
+  readonly #runs = new Map<string, TrackedRun>();
+  readonly #results = new Map<string, Result>();
+  /** Each cell's latest execution. */
+  readonly #cells = new Map<string, string>();
+  /** Each bound name and the variable item that binds it. */
+  readonly #names = new Map<string, { executionId: string; itemId: string }>();
+
+  // ---- reads ----------------------------------------------------------
+
+  run(runId: string): Protocol.Run | undefined {
+    return this.#runs.get(runId)?.run;
+  }
+
+  /** The request behind a run that is still in progress, for snapshots. */
+  snapshotRequest(runId: string | null): string | null {
+    const tracked = runId === null ? undefined : this.#runs.get(runId);
+
+    return tracked && tracked.run.state.status !== "completed"
+      ? tracked.requestId
+      : null;
+  }
+
+  /** The revision each name holds now, or null for an unbound name. */
+  revisions(names: Iterable<string>): Record<string, Protocol.Revision | null> {
+    const revisions: Array<readonly [string, Protocol.Revision | null]> = [];
+
+    for (const name of names) {
+      const bound = this.#names.get(name);
+
+      const item =
+        bound && this.#results.get(bound.executionId)?.variables.get(bound.itemId);
+
+      revisions.push([name, item ? { ...item.revision } : null]);
+    }
+
+    return record(revisions);
+  }
+
+  /**
+   * Forgets which execution binds each name, as when the runtime that held them ends.
+   *
+   * Retained results keep their variables, but later results never depend on them.
+   */
+  forgetBindings(): void {
+    this.#names.clear();
+  }
+
+  /** Every record in dependency order: runs, executions, then their items. */
+  records(): Array<Change> {
+    const changes: Array<Change> = [];
+
+    for (const { run, requestId } of this.#runs.values()) {
+      changes.push({ _tag: "Run", run, requestId });
+    }
+
+    for (const result of this.#results.values()) {
+      changes.push(this.#execution(result));
+    }
+
+    for (const result of this.#results.values()) {
+      const runId = result.execution.run_id;
+      const requestId = this.#request(runId);
+
+      if (result.output) {
+        changes.push({
+          _tag: "Item",
+          kind: "output",
+          item: result.output,
+          runId,
+          requestId,
+        });
+      }
+
+      for (const item of result.consoles.values()) {
+        changes.push({ _tag: "Item", kind: "console", item, runId, requestId });
+      }
+
+      for (const item of result.variables.values()) {
+        changes.push({ _tag: "Item", kind: "variable", item, runId, requestId });
+      }
+
+      for (const item of result.inputs.values()) {
+        changes.push({ _tag: "Item", kind: "input", item, runId, requestId });
+      }
+    }
+
+    return changes;
+  }
+
+  /** The run an execution belongs to, or undefined once the execution is removed. */
+  runOf(executionId: string): Protocol.RunId | undefined {
+    return this.#results.get(executionId)?.execution.run_id ?? undefined;
+  }
+
+  /** The input `inputId` in any status, or undefined once its execution is removed. */
+  input(inputId: string): Protocol.Input | undefined {
+    for (const result of this.#results.values()) {
+      const item = result.inputs.get(inputId);
+
+      if (item) {
+        return item;
+      }
+    }
+
+    return undefined;
+  }
+
+  // ---- transitions ----------------------------------------------------
+
+  /** Tracks a run the notebook accepted. */
+  begin(run: Protocol.Run, requestId: string | null): Array<Change> {
+    this.#runs.set(run.id, {
+      run,
+      requestId,
+      executions: new Set(),
+      hadExecutions: false,
+      completedAt: null,
+      worst: null,
+    });
+
+    return [{ _tag: "Run", run, requestId }];
+  }
+
+  /** Tracks a run the runtime started on its own. */
+  schedule(run: Protocol.Run): Array<Change> {
+    return this.#runs.has(run.id) ? [] : this.begin(run, null);
+  }
+
+  plan(
+    runId: string,
+    planned: ReadonlyArray<{
+      readonly id: Protocol.ExecutionId;
+      readonly cellId: Protocol.CellId | null;
+      readonly codeFingerprint: Protocol.CodeFingerprint;
+      readonly causedById?: Protocol.ExecutionId | null | undefined;
+    }>,
+    runtimeId: Protocol.RuntimeId,
+    now: Protocol.Timestamp,
+    sources: Sources = () => undefined,
+  ): Array<Change> {
+    const tracked = this.#runs.get(runId);
+
+    if (!tracked || tracked.run.state.status === "completed") {
+      return [];
+    }
+    const changes: Array<Change> = [];
+
+    for (const entry of planned) {
+      if (this.#results.has(entry.id)) {
+        continue;
+      }
+
+      if (entry.cellId !== null) {
+        const previous = this.#cells.get(entry.cellId);
+
+        if (previous !== undefined) {
+          changes.push(...this.#retire(previous, now));
+        }
+      }
+
+      const execution: Protocol.Execution = {
+        id: entry.id,
+        run_id: tracked.run.id,
+        runtime_id: runtimeId,
+        caused_by_id: entry.causedById ?? null,
+        cell_id: entry.cellId,
+        code_fingerprint: entry.codeFingerprint,
+        created_at: now,
+        state: { status: "queued" },
+      };
+
+      this.#results.set(execution.id, {
+        execution,
+        refs: entry.cellId === null ? [] : sources(entry.codeFingerprint),
+        output: null,
+        consoles: new Map(),
+        variables: new Map(),
+        inputs: new Map(),
+        seq: 0,
+      });
+
+      if (execution.cell_id !== null) {
+        this.#cells.set(execution.cell_id, execution.id);
+      }
+      tracked.executions.add(execution.id);
+      tracked.hadExecutions = true;
+      changes.push({ _tag: "Execution", execution, requestId: tracked.requestId });
+    }
+
+    return changes;
+  }
+
+  /**
+   * Records the execution of the same run whose code was running when `executionId`
+   * was scheduled, for an unfinished execution that names none.
+   */
+  cause(executionId: string, causedById: Protocol.ExecutionId): Array<Change> {
+    const result = this.#results.get(executionId);
+    const cause = this.#results.get(causedById);
+
+    if (
+      !result ||
+      !cause ||
+      result.execution.caused_by_id !== null ||
+      result.execution.state.status === "completed" ||
+      cause.execution.run_id !== result.execution.run_id
+    ) {
+      return [];
+    }
+
+    result.execution = { ...result.execution, caused_by_id: causedById };
+
+    return [this.#execution(result)];
+  }
+
+  start(executionId: string, now: Protocol.Timestamp): Array<Change> {
+    const result = this.#results.get(executionId);
+
+    if (!result || result.execution.state.status !== "queued") {
+      return [];
+    }
+    const changes: Array<Change> = [];
+    const tracked = this.#tracked(result);
+
+    if (tracked && tracked.run.state.status === "queued") {
+      tracked.run = { ...tracked.run, state: { status: "running", started_at: now } };
+      changes.push({ _tag: "Run", run: tracked.run, requestId: tracked.requestId });
+    }
+
+    result.execution = {
+      ...result.execution,
+      state: { status: "running", started_at: now },
+    };
+    changes.push(this.#execution(result));
+
+    return changes;
+  }
+
+  /**
+   * Completes an execution.
+   *
+   * Without `dependsOn`, the result depends on the current revision of each name its
+   * own source reads, as the analysis of that source reported, so an analysis of a
+   * later edit never stamps another source's references on it.
+   */
+  complete(
+    executionId: string,
+    outcome: Protocol.ExecutionOutcome,
+    dependsOn: Readonly<Record<string, Protocol.Revision | null>> | undefined,
+    now: Protocol.Timestamp,
+    sources: Sources = () => undefined,
+  ): Array<Change> {
+    const result = this.#results.get(executionId);
+
+    if (!result || result.execution.state.status === "completed") {
+      return [];
+    }
+    const changes = this.#cancelInputs(result, undefined);
+    const refs = result.refs ?? sources(result.execution.code_fingerprint) ?? [];
+    result.execution = completedExecution(
+      result.execution,
+      outcome,
+      now,
+      dependsOn ?? this.revisions(refs),
+    );
+    this.#mark(result, outcome.kind);
+    changes.push(this.#execution(result));
+
+    return changes;
+  }
+
+  display(executionId: string, media: Protocol.Media | null): Array<Change> {
+    const result = this.#results.get(executionId);
+
+    if (!result || result.execution.state.status === "queued") {
+      return [];
+    }
+    result.output = {
+      id: result.output?.id ?? Ids.item(),
+      execution_id: result.execution.id,
+      media,
+    };
+
+    return [this.#item("output", result, result.output)];
+  }
+
+  appendConsole(
+    executionId: string,
+    content: Protocol.ConsoleContent,
+    id: Protocol.ItemId | undefined,
+  ): Array<Change> {
+    const result = this.#results.get(executionId);
+
+    if (!result || result.execution.state.status === "queued") {
+      return [];
+    }
+    const previous = id === undefined ? undefined : result.consoles.get(id);
+
+    const item: Protocol.Console = {
+      id: id ?? Ids.item(),
+      execution_id: result.execution.id,
+      seq: previous?.seq ?? result.seq++,
+      content,
+    };
+
+    result.consoles.set(item.id, item);
+
+    return [this.#item("console", result, item)];
+  }
+
+  clearConsole(executionId: string): Array<Change> {
+    const result = this.#results.get(executionId);
+
+    if (!result) {
+      return [];
+    }
+    const runId = result.execution.run_id;
+    const requestId = this.#request(runId);
+
+    const changes: Array<Change> = [...result.consoles.keys()].map((id) => ({
+      _tag: "Removed",
+      kind: "console",
+      id,
+      runId,
+      requestId,
+    }));
+
+    result.consoles.clear();
+
+    return changes;
+  }
+
+  bind(
+    executionId: string,
+    name: string,
+    type: string | null,
+    preview: string | null,
+  ): Array<Change> {
+    const result = this.#results.get(executionId);
+
+    if (!result || result.execution.cell_id === null) {
+      return [];
+    }
+    const existing = [...result.variables.values()].find((item) => item.name === name);
+
+    const item: Protocol.Variable = {
+      id: existing?.id ?? Ids.item(),
+      execution_id: result.execution.id,
+      name,
+      revision: { execution_id: result.execution.id, update: 0 },
+      type,
+      preview,
+    };
+
+    result.variables.set(item.id, item);
+    this.#names.set(name, { executionId, itemId: item.id });
+
+    return [this.#item("variable", result, item)];
+  }
+
+  update(
+    name: string,
+    type: string | null | undefined,
+    preview: string | null | undefined,
+    exemptCell: Protocol.CellId | undefined,
+  ): Array<Change> {
+    const bound = this.#names.get(name);
+    const result = bound && this.#results.get(bound.executionId);
+    const previous = bound && result?.variables.get(bound.itemId);
+
+    if (!result || !previous) {
+      return [];
+    }
+
+    const item: Protocol.Variable = {
+      ...previous,
+      revision: { ...previous.revision, update: previous.revision.update + 1 },
+      type: type === undefined ? previous.type : type,
+      preview: preview === undefined ? previous.preview : preview,
+    };
+
+    result.variables.set(item.id, item);
+    const changes: Array<Change> = [this.#item("variable", result, item)];
+
+    if (exemptCell !== undefined) {
+      changes.push(...this.#keepCurrent(exemptCell, previous.revision, item));
+    }
+
+    return changes;
+  }
+
+  unbind(name: string): Array<Change> {
+    const bound = this.#names.get(name);
+    const result = bound && this.#results.get(bound.executionId);
+
+    if (!bound || !result) {
+      return [];
+    }
+    this.#names.delete(name);
+    result.variables.delete(bound.itemId);
+    const runId = result.execution.run_id;
+
+    return [
+      {
+        _tag: "Removed",
+        kind: "variable",
+        id: bound.itemId,
+        runId,
+        requestId: this.#request(runId),
+      },
+    ];
+  }
+
+  request(
+    executionId: string,
+    prompt: string,
+    password: boolean,
+    id: Protocol.ItemId | undefined,
+  ): Array<Change> {
+    const result = this.#results.get(executionId);
+
+    if (!result || result.execution.state.status !== "running") {
+      return [];
+    }
+    const inputId = id ?? Ids.item();
+
+    if (this.input(inputId)) {
+      return [];
+    }
+
+    const item: Protocol.Input = {
+      id: inputId,
+      execution_id: result.execution.id,
+      seq: result.seq++,
+      prompt,
+      password,
+      status: "pending",
+    };
+
+    result.inputs.set(item.id, item);
+
+    return [this.#item("input", result, item)];
+  }
+
+  /** Marks a pending input answered under the reply's request. */
+  answer(input: Protocol.Input, requestId: string): Array<Change> {
+    const result = this.#results.get(input.execution_id);
+
+    if (!result) {
+      return [];
+    }
+    const answered: Protocol.Input = { ...input, status: "answered" };
+    result.inputs.set(answered.id, answered);
+
+    return [{ ...this.#item("input", result, answered), requestId }];
+  }
+
+  /** Cancels pending inputs, of one run or of every run. */
+  cancelInputs(runId: string | undefined, requestId?: string | null): Array<Change> {
+    const changes: Array<Change> = [];
+
+    for (const result of this.#results.values()) {
+      if (runId === undefined || result.execution.run_id === runId) {
+        changes.push(...this.#cancelInputs(result, requestId));
+      }
+    }
+
+    return changes;
+  }
+
+  /**
+   * Completes a run, first cancelling any execution that has not completed.
+   *
+   * A run that cancelled or failed an execution cannot succeed.
+   */
+  finish(
+    runId: string,
+    ending: Ending,
+    message: string | null,
+    now: Protocol.Timestamp,
+    clock: number,
+  ): Array<Change> {
+    const tracked = this.#runs.get(runId);
+
+    if (!tracked || tracked.run.state.status === "completed") {
+      return [];
+    }
+    const changes: Array<Change> = [];
+
+    for (const id of tracked.executions) {
+      const result = this.#results.get(id);
+
+      if (!result) {
+        continue;
+      }
+
+      if (result.execution.state.status !== "completed") {
+        changes.push(...this.#cancelInputs(result, undefined));
+        result.execution = completedExecution(
+          result.execution,
+          { kind: "cancelled" },
+          now,
+          {},
+        );
+        tracked.worst ??= "cancelled";
+        changes.push(this.#execution(result));
+      }
+    }
+
+    const outcome = ending === "succeeded" ? (tracked.worst ?? ending) : ending;
+    tracked.run = completedRun(tracked.run, outcome, now, message);
+    tracked.completedAt = clock;
+    changes.push(
+      { _tag: "Run", run: tracked.run, requestId: tracked.requestId },
+      ...this.#settle(tracked),
+    );
+
+    return changes;
+  }
+
+  /**
+   * Completes every unfinished execution and run, as when the runtime ends.
+   *
+   * With `failure`, the running execution fails with it, queued executions are
+   * cancelled, and runs fail with the same message. Otherwise everything is cancelled.
+   */
+  interrupt(
+    failure: string | null,
+    now: Protocol.Timestamp,
+    clock: number,
+  ): Array<Change> {
+    const changes: Array<Change> = [];
+
+    for (const result of this.#results.values()) {
+      const status = result.execution.state.status;
+
+      if (status === "completed") {
+        continue;
+      }
+      changes.push(...this.#cancelInputs(result, undefined));
+
+      const outcome: Protocol.ExecutionOutcome =
+        failure !== null && status === "running"
+          ? internalFailure(failure)
+          : { kind: "cancelled" };
+
+      result.execution = completedExecution(result.execution, outcome, now, {});
+      changes.push(this.#execution(result));
+    }
+
+    for (const tracked of this.#runs.values()) {
+      if (tracked.run.state.status === "completed") {
+        continue;
+      }
+      tracked.run = completedRun(
+        tracked.run,
+        failure === null ? "cancelled" : "failed",
+        now,
+        failure,
+      );
+      tracked.completedAt = clock;
+      changes.push(
+        { _tag: "Run", run: tracked.run, requestId: tracked.requestId },
+        ...this.#settle(tracked),
+      );
+    }
+
+    return changes;
+  }
+
+  /** Removes a deleted cell's completed result. A running one stays until its run ends. */
+  removeCell(cellId: string, now: Protocol.Timestamp): Array<Change> {
+    const executionId = this.#cells.get(cellId);
+
+    if (executionId === undefined) {
+      return [];
+    }
+    const result = this.#results.get(executionId);
+
+    if (result?.execution.state.status === "completed") {
+      return this.#retire(executionId, now);
+    }
+
+    this.#cells.delete(cellId);
+
+    return [];
+  }
+
+  /**
+   * Removes scratch results and empty runs whose retention has ended.
+   *
+   * `clock` and `retention` are milliseconds.
+   */
+  expire(clock: number, retention: number): Array<Change> {
+    const changes: Array<Change> = [];
+
+    for (const tracked of this.#runs.values()) {
+      if (tracked.completedAt === null || clock < tracked.completedAt + retention) {
+        continue;
+      }
+
+      for (const id of tracked.executions) {
+        const result = this.#results.get(id);
+
+        if (result && result.execution.cell_id === null) {
+          changes.push(...this.#remove(id));
+        }
+      }
+
+      if (tracked.executions.size === 0) {
+        changes.push(...this.#release(tracked));
+      }
+    }
+
+    return changes;
+  }
+
+  /** Removes every result and run, items first. */
+  clear(): Array<Change> {
+    const changes: Array<Change> = [];
+
+    for (const id of this.#results.keys()) {
+      changes.push(...this.#remove(id));
+    }
+
+    for (const tracked of this.#runs.values()) {
+      changes.push(...this.#release(tracked));
+    }
+
+    return changes;
+  }
+
+  // ---- internals ------------------------------------------------------
+
+  #tracked(result: Result): TrackedRun | undefined {
+    const runId = result.execution.run_id;
+
+    return runId === null ? undefined : this.#runs.get(runId);
+  }
+
+  /** Records a member's ending on its run, so the run cannot succeed after it. */
+  #mark(result: Result, ending: Protocol.ExecutionOutcome["kind"]): void {
+    const tracked = this.#tracked(result);
+
+    if (!tracked) {
+      return;
+    }
+
+    if (ending === "failed") {
+      tracked.worst = "failed";
+    } else if (ending === "cancelled") {
+      tracked.worst ??= "cancelled";
+    }
+  }
+
+  #request(runId: string | null): string | null {
+    return runId === null ? null : (this.#runs.get(runId)?.requestId ?? null);
+  }
+
+  #execution(result: Result): Change {
+    return {
+      _tag: "Execution",
+      execution: result.execution,
+      requestId: this.#request(result.execution.run_id),
+    };
+  }
+
+  #item(
+    kind: "output" | "console" | "variable" | "input",
+    result: Result,
+    item: Protocol.Output | Protocol.Console | Protocol.Variable | Protocol.Input,
+  ): Extract<Change, { _tag: "Item" }> {
+    const runId = result.execution.run_id;
+
+    return { _tag: "Item", kind, item, runId, requestId: this.#request(runId) };
+  }
+
+  #cancelInputs(result: Result, requestId: string | null | undefined): Array<Change> {
+    const changes: Array<Change> = [];
+
+    for (const item of result.inputs.values()) {
+      if (item.status !== "pending") {
+        continue;
+      }
+      const cancelled: Protocol.Input = { ...item, status: "cancelled" };
+      result.inputs.set(item.id, cancelled);
+      changes.push({
+        ...this.#item("input", result, cancelled),
+        requestId: requestId ?? this.#request(result.execution.run_id),
+      });
+    }
+
+    return changes;
+  }
+
+  /** Advances a completed result past an update its own cell's code made. */
+  #keepCurrent(
+    cellId: Protocol.CellId,
+    previous: Protocol.Revision,
+    updated: Protocol.Variable,
+  ): Array<Change> {
+    const executionId = this.#cells.get(cellId);
+
+    const result =
+      executionId === undefined ? undefined : this.#results.get(executionId);
+
+    const state = result?.execution.state;
+
+    const recorded =
+      state?.status === "completed" ? state.depends_on[updated.name] : null;
+
+    if (
+      !result ||
+      state?.status !== "completed" ||
+      !recorded ||
+      recorded.execution_id !== previous.execution_id ||
+      recorded.update !== previous.update
+    ) {
+      return [];
+    }
+
+    result.execution = {
+      ...result.execution,
+      state: {
+        ...state,
+        depends_on: record([
+          ...Object.entries(state.depends_on),
+          [updated.name, { ...updated.revision }],
+        ]),
+      },
+    };
+
+    return [this.#execution(result)];
+  }
+
+  /** Replaces a cell's latest execution, which must have completed. */
+  #retire(executionId: string, now: Protocol.Timestamp): Array<Change> {
+    const result = this.#results.get(executionId);
+
+    if (!result) {
+      return [];
+    }
+    const changes: Array<Change> = [];
+
+    if (result.execution.state.status !== "completed") {
+      changes.push(...this.#cancelInputs(result, undefined));
+      result.execution = completedExecution(
+        result.execution,
+        { kind: "cancelled" },
+        now,
+        {},
+      );
+      this.#mark(result, "cancelled");
+      changes.push(this.#execution(result));
+    }
+
+    const tracked = this.#tracked(result);
+    changes.push(...this.#remove(executionId));
+
+    if (tracked) {
+      changes.push(...this.#close(tracked));
+    }
+
+    return changes;
+  }
+
+  /** After a run completes, removes its executions that no cell retains. */
+  #settle(tracked: TrackedRun): Array<Change> {
+    const changes: Array<Change> = [];
+
+    for (const id of tracked.executions) {
+      const execution = this.#results.get(id)?.execution;
+
+      if (
+        execution !== undefined &&
+        execution.cell_id !== null &&
+        this.#cells.get(execution.cell_id) !== id
+      ) {
+        changes.push(...this.#remove(id));
+      }
+    }
+
+    changes.push(...this.#close(tracked));
+
+    return changes;
+  }
+
+  /** Removes a completed run that had executions once none remain. */
+  #close(tracked: TrackedRun): Array<Change> {
+    if (
+      tracked.run.state.status !== "completed" ||
+      tracked.executions.size > 0 ||
+      !tracked.hadExecutions
+    ) {
+      return [];
+    }
+
+    return this.#release(tracked);
+  }
+
+  #release(tracked: TrackedRun): Array<Change> {
+    this.#runs.delete(tracked.run.id);
+    const runId = tracked.run.id;
+
+    return [
+      { _tag: "Removed", kind: "run", id: runId, runId, requestId: tracked.requestId },
+      { _tag: "Released", runId },
+    ];
+  }
+
+  /** Removes an execution and its items, items first. Inputs leave with it. */
+  #remove(executionId: string): Array<Change> {
+    const result = this.#results.get(executionId);
+
+    if (!result) {
+      return [];
+    }
+    const runId = result.execution.run_id;
+    const requestId = this.#request(runId);
+
+    const removed = (
+      kind: "execution" | "output" | "console" | "variable",
+      id: string,
+    ) => ({ _tag: "Removed", kind, id, runId, requestId }) as const;
+
+    const changes: Array<Change> = [];
+
+    if (result.output) {
+      changes.push(removed("output", result.output.id));
+    }
+
+    for (const id of result.consoles.keys()) {
+      changes.push(removed("console", id));
+    }
+
+    for (const [id, item] of result.variables) {
+      changes.push(removed("variable", id));
+      const bound = this.#names.get(item.name);
+
+      if (bound?.itemId === id) {
+        this.#names.delete(item.name);
+      }
+    }
+
+    changes.push(removed("execution", executionId));
+    this.#results.delete(executionId);
+    const cellId = result.execution.cell_id;
+
+    if (cellId !== null && this.#cells.get(cellId) === executionId) {
+      this.#cells.delete(cellId);
+    }
+    this.#tracked(result)?.executions.delete(executionId);
+
+    return changes;
+  }
+}

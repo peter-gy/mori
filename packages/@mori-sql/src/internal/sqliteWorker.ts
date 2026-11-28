@@ -1,0 +1,263 @@
+/** SQLite's synchronous stepping runs in a disposable Node process. @module */
+import { DatabaseSync, constants } from "node:sqlite";
+import { isUint8Array } from "node:util/types";
+import * as Crypto from "node:crypto";
+import { PREVIEW_LIMIT, previewValue } from "../Render.ts";
+import type { Result } from "../Render.ts";
+import { quote } from "./lexer.ts";
+
+export type Request =
+  | {
+      op: "open";
+      path: string;
+      readWrite: boolean;
+      views: Array<string>;
+      image?: string;
+    }
+  | { op: "execute"; sql: string; snapshot: boolean }
+  | { op: "bind"; name: string; sql: string }
+  | { op: "discard"; name: string }
+  | { op: "hash"; names: Array<string> };
+
+export interface Reply {
+  error?: string;
+  result?: Result;
+  hashes?: Record<string, string>;
+  views?: Array<string>;
+  image?: string;
+}
+
+let db: DatabaseSync;
+
+const view = (name: string, sql: string) =>
+  db.exec("CREATE TEMP VIEW " + quote(name) + " AS " + sql);
+
+function committedViews(): Reply {
+  if (db.isTransaction) {
+    return {};
+  }
+
+  const definitions = db
+    .prepare("SELECT sql FROM sqlite_temp_schema WHERE type='view' ORDER BY name")
+    .all();
+
+  return {
+    views: definitions.map((d) =>
+      String(d.sql).replace(/^CREATE VIEW /i, "CREATE TEMP VIEW "),
+    ),
+  };
+}
+
+function handle(request: Request): Reply {
+  switch (request.op) {
+    case "open":
+      db = new DatabaseSync(request.path, {
+        readOnly: request.path !== ":memory:" && !request.readWrite,
+      });
+
+      if (request.image) {
+        db.deserialize(Buffer.from(request.image, "base64"));
+      }
+      db.setAuthorizer((action) =>
+        action === constants.SQLITE_ATTACH || action === constants.SQLITE_DETACH
+          ? constants.SQLITE_DENY
+          : constants.SQLITE_OK,
+      );
+
+      for (const sql of request.views) {
+        db.exec(sql);
+      }
+
+      return {};
+    case "discard":
+      db.exec("DROP VIEW IF EXISTS temp." + quote(request.name));
+
+      return committedViews();
+    case "bind":
+      db.exec("SAVEPOINT mori_binding");
+
+      try {
+        db.exec("DROP VIEW IF EXISTS temp." + quote(request.name));
+        view(request.name, request.sql);
+        db.exec("RELEASE mori_binding");
+      } catch (error) {
+        db.exec("ROLLBACK TO mori_binding; RELEASE mori_binding");
+        throw error;
+      }
+
+      return committedViews();
+    case "execute": {
+      if (/^ALTER\s+TABLE\b/i.test(request.sql)) {
+        const views = db
+          .prepare("SELECT name FROM sqlite_temp_schema WHERE type='view'")
+          .all();
+
+        for (const { name } of views) {
+          const qualified = "temp." + quote(String(name));
+
+          try {
+            db.prepare("SELECT * FROM " + qualified + " LIMIT 0");
+          } catch (error) {
+            if (
+              !(error instanceof Error && /no such (table|column)/i.test(error.message))
+            ) {
+              throw error;
+            }
+            db.exec("DROP VIEW " + qualified);
+          }
+        }
+      }
+
+      const stmt = db.prepare(request.sql);
+      stmt.setReadBigInts(true);
+      stmt.setReturnArrays(true);
+      const columns = stmt.columns().map((c) => ({ name: c.name, type: c.type ?? "" }));
+      let count = 0;
+      const rows: Array<Array<unknown>> = [];
+
+      for (const row of stmt.iterate()) {
+        if (rows.length < PREVIEW_LIMIT) {
+          const values = Object.values(row);
+          rows.push(values.map((v) => (v === null ? null : previewValue(v))));
+
+          for (const [i, v] of values.entries()) {
+            if (!columns[i].type && v !== null) {
+              columns[i].type =
+                typeof v === "bigint"
+                  ? "INTEGER"
+                  : typeof v === "number"
+                    ? "REAL"
+                    : typeof v === "string"
+                      ? "TEXT"
+                      : "BLOB";
+            }
+          }
+        }
+
+        count++;
+      }
+
+      const reply: Reply = { result: { columns, rows, count } };
+      if (request.snapshot) {
+        Object.assign(reply, committedViews());
+        if (db.location() === null && !db.isTransaction) {
+          reply.image = Buffer.from(db.serialize()).toString("base64");
+        }
+      }
+      return reply;
+    }
+
+    case "hash": {
+      const rowBudget = 4096;
+      const hashes: Record<string, string> = {};
+      Object.setPrototypeOf(hashes, null);
+      db.exec("BEGIN");
+
+      try {
+        const definition = db.prepare(
+          "SELECT sql FROM main.sqlite_schema WHERE type='table' AND name=?",
+        );
+
+        const table = db.prepare(
+          "SELECT wr FROM pragma_table_list WHERE schema='main' AND name=?",
+        );
+
+        const fields = db.prepare("SELECT name FROM pragma_table_xinfo(?)");
+
+        for (const name of request.names) {
+          const schema = definition.get(name);
+
+          if (!schema) {
+            continue;
+          }
+
+          if (
+            db
+              .prepare(
+                "SELECT 1 FROM main." + quote(name) + " LIMIT 1 OFFSET " + rowBudget,
+              )
+              .get()
+          ) {
+            hashes[name] = "over-budget";
+            continue;
+          }
+
+          const columns = new Set(
+            fields.all(name).map((c) => String(c.name).toLowerCase()),
+          );
+
+          const rowid = table.get(name)?.wr
+            ? undefined
+            : ["rowid", "_rowid_", "oid"].find((n) => !columns.has(n));
+
+          const sql =
+            "SELECT " +
+            (rowid ? rowid + "," : "") +
+            "* FROM main." +
+            quote(name) +
+            " NOT INDEXED";
+
+          const stmt = db.prepare(sql);
+          stmt.setReadBigInts(true);
+          stmt.setReturnArrays(true);
+          const digest = Crypto.createHash("sha256").update(String(schema.sql) + "\n");
+          let bytes = 0;
+
+          for (const row of stmt.iterate()) {
+            for (const value of Object.values(row)) {
+              bytes +=
+                typeof value === "string"
+                  ? Buffer.byteLength(value)
+                  : isUint8Array(value)
+                    ? value.byteLength
+                    : 8;
+            }
+
+            if (
+              bytes > 4 * 1024 * 1024 ||
+              Object.values(row).some(
+                (v) => (typeof v === "string" || isUint8Array(v)) && v.length > 65_536,
+              )
+            ) {
+              hashes[name] = "over-budget";
+              break;
+            }
+
+            digest.update(
+              JSON.stringify(row, (_key, v: unknown) =>
+                typeof v === "bigint"
+                  ? ["integer", String(v)]
+                  : isUint8Array(v)
+                    ? ["blob", Buffer.from(v).toString("base64")]
+                    : v,
+              ) + "\n",
+            );
+          }
+
+          hashes[name] ??= digest.digest("hex");
+        }
+
+        return { hashes };
+      } finally {
+        db.exec("ROLLBACK");
+      }
+    }
+  }
+}
+
+process.on("message", (request: Request) => {
+  try {
+    process.send?.(handle(request));
+  } catch (error) {
+    process.send?.(
+      { error: error instanceof Error ? error.message : String(error) },
+      () => {
+        if (request.op === "open") {
+          process.disconnect();
+        }
+      },
+    );
+  }
+});
+
+process.on("disconnect", () => process.exit());
