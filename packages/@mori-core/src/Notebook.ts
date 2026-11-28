@@ -201,6 +201,8 @@ export interface Handle extends Interface {
    * publish the attachment and to remove it, so it runs without the lock held.
    */
   readonly attach: (input: AttachmentInput) => Effect.Effect<void, never, Scope.Scope>;
+  /** Lets a backend begin work deferred until a client uses the notebook. */
+  readonly markUsed: Effect.Effect<void>;
   /** Whether the runtime has not ended. */
   readonly live: () => boolean;
   /**
@@ -387,11 +389,14 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const inbox: Array<Backend.Event> = [];
   const arrived = yield* Queue.sliding<void>(1);
   const analyses = yield* Queue.sliding<string | null>(1);
+  const used = Deferred.makeUnsafe<void>();
+  const markUsed = Deferred.succeed(used, undefined).pipe(Effect.asVoid);
 
   // The engine holds the backend, and every call goes through it.
   const engine = yield* Engine.make(options.backend, {
     notebookId,
     document: options.document,
+    awaitUse: Deferred.await(used),
     currentDocument: () => Ref.getUnsafe(document),
     updateConfig: (change) =>
       locked(
@@ -1671,6 +1676,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           }),
         );
         const live = yield* admissible;
+        yield* markUsed;
 
         if (live !== null) {
           return { runtime: live, started: false };
@@ -2163,8 +2169,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
               }
             }),
           ),
-      ).pipe(Effect.asVoid),
+      ).pipe(Effect.andThen(markUsed)),
 
+    markUsed,
     live: () => runtime !== null && runtime.state.status !== "ended",
 
     reserveDeletion: () =>

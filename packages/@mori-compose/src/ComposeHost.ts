@@ -325,7 +325,19 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
   const backend: Backend.Make = (ctx) =>
     Coordinator.make({
-      engines,
+      // The coordinator publishes engine markers before asking the private Python
+      // host to analyze them, so browsing the catalog needs no Python process.
+      engines: engines.map(({ engine, connection }) =>
+        engine.kind === "python" && "open" in connection
+          ? {
+              engine,
+              connection: {
+                open: (options) =>
+                  Effect.andThen(ctx.awaitUse ?? Effect.void, connection.open(options)),
+              },
+            }
+          : { engine, connection },
+      ),
       grants: options.grants,
       root,
       spool,

@@ -692,13 +692,57 @@ describe("mori demo", () => {
       await expect
         .poll(() => run.output().includes("Ctrl-C to stop"), { timeout: 60_000 })
         .toBe(true);
+      const groupsOf = (rows: Awaited<ReturnType<typeof processes>>) => {
+        const supervisors = new Set(
+          rows.filter((row) => row.parent === run.child.pid).map((row) => row.pid),
+        );
+        return rows
+          .filter((row) => supervisors.has(row.parent) && row.pid === row.group)
+          .map((row) => row.group);
+      };
+      const catalogRecord = (
+        await Array.fromAsync(discoverHosts({ stateDir: run.stateDir }))
+      ).find((record) => record.name === "mori-compose");
+      if (!catalogRecord) {
+        throw new Error("Missing composite host record");
+      }
+      const host = new Session.HostSession(
+        Session.connect({
+          url: catalogRecord.url,
+          token: catalogRecord.token,
+        }),
+      );
+      try {
+        const catalog = await host.waitFor(
+          (s) =>
+            s.phase === "live" &&
+            [...s.notebooks.values()].some(
+              (nb) =>
+                nb.path === "tier.mori" &&
+                s.composites.get(nb.id)?.engines["python"] !== undefined,
+            ),
+        );
+        expect(groupsOf(await processes())).toHaveLength(1);
+        const tier = [...catalog.notebooks.values()].find(
+          (nb) => nb.path === "tier.mori",
+        );
+        if (tier === undefined) {
+          throw new Error("Missing tier notebook");
+        }
+        const notebook = host.notebook(tier.id);
+        try {
+          await notebook.waitFor((s) => s.analysis !== null, 30_000);
+        } finally {
+          notebook.close();
+        }
+      } finally {
+        host.close();
+      }
       const before = await processes();
       const supervisors = new Set(
         before.filter((row) => row.parent === run.child.pid).map((row) => row.pid),
       );
-      const groups = before
-        .filter((row) => supervisors.has(row.parent) && row.pid === row.group)
-        .map((row) => row.group);
+      const groups = groupsOf(before);
       expect(groups).toHaveLength(2);
       expect(
         groups.every((group) =>

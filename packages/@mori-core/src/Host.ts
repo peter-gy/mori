@@ -761,7 +761,11 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         options.requestId ?? null,
         options.store ?? false,
       ),
-    notebook: (id) => Effect.map(entry(id), (found) => found.handle),
+    notebook: (id) =>
+      entry(id).pipe(
+        Effect.tap(({ handle }) => handle.markUsed),
+        Effect.map(({ handle }) => handle),
+      ),
     record: (id) => notebooks.get(id)?.record,
     events,
     follow: (notebookId, deliver) =>
@@ -773,7 +777,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         // first event the follower sees.
         yield* locked(
           Effect.gen(function* () {
-            yield* entry(notebookId);
+            const { handle } = yield* entry(notebookId);
             yield* Scope.provide(
               log.follow((appended) => {
                 if (StreamLog.matches(appended, filter)) {
@@ -782,6 +786,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
               }),
               scope,
             );
+            yield* handle.markUsed;
           }),
         );
       }),

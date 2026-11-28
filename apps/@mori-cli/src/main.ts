@@ -480,6 +480,13 @@ async function demo(values: Values, target: string | undefined) {
   await untilSignal(
     "demo",
     Effect.gen(function* () {
+      const python =
+        checkout === undefined
+          ? undefined
+          : yield* Marimo.serve({
+              checkout: NodePath.resolve(checkout),
+              notebooks: paths.python,
+            }).pipe(Effect.forkScoped);
       const sql = yield* serveHost({
         host: SqlHost.layer({ directory: paths.sql }),
         port: 0,
@@ -555,11 +562,8 @@ async function demo(values: Values, target: string | undefined) {
         },
       ];
 
-      if (checkout !== undefined) {
-        const marimo = yield* Marimo.serve({
-          checkout: NodePath.resolve(checkout),
-          notebooks: paths.python,
-        });
+      if (python !== undefined) {
+        const marimo = yield* Fiber.join(python);
 
         hosts.push({
           id: "python",

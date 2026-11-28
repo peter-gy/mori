@@ -414,6 +414,8 @@ export interface Context {
   readonly notebookId: Protocol.NotebookId;
   /** The document as the notebook starts with it. */
   readonly document: Document.State;
+  /** When supplied by a notebook, waits for its first subscriber or backend operation. */
+  readonly awaitUse?: Effect.Effect<void>;
   /**
    * Hands a report to the notebook, which applies reports in order.
    *
