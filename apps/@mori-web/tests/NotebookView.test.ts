@@ -80,11 +80,14 @@ describe("NotebookView", () => {
               host: "finance",
               notebook: { id: "n-source", name: "pricing", path: "pricing.js" },
               status: "disconnected",
+              message: "The source is not connected",
               names: {
                 threshold: {
                   source: "rate",
                   state: "held",
                   freshness: "unknown",
+                  ancestry: [{ path: "/work/pricing.js", cell: "rate" }],
+                  depth: 1,
                   samples: [sample(3, "source-a"), sample(4, "source-b")],
                 },
               },
@@ -97,6 +100,8 @@ describe("NotebookView", () => {
           .expect(Locator.text("pricing.js"))
           .toExist()
           .expect(Locator.text("source-b"))
+          .toExist()
+          .expect(Locator.text("The source is not connected"))
           .toExist();
         const lineage = yield* HtmlScene.make(LineageView, {
           ...props,

@@ -1,11 +1,24 @@
-/** Tracks granted notebook bindings and commits samples to the composite spool.
+/**
+ * Tracks granted notebook bindings and commits samples to the composite spool.
+ *
+ * Every commit records where the sample comes from: the source cells it derives from,
+ * across every composite it passed through, and how many links it crossed. A sample
+ * whose ancestry includes this notebook's link cell or a cell that reads it would feed
+ * the notebook its own output, so the commit refuses it with `link-cycle` and the link
+ * keeps its previous sample. Ancestry is cell-level, so two composites that import
+ * independent values from each other stay legal. A sample that crossed more links than
+ * the host's bound is refused the same way, which stops a chain of distinct updates
+ * that ancestry published too late to catch.
+ *
  * @module
  */
 import * as Backend from "@mori/core/Backend";
 import type * as Document from "@mori/core/Document";
 import type * as Protocol from "@mori/core/Protocol";
 import * as Freshness from "@mori/clients/Freshness";
-import { Effect, Queue, Semaphore, Schema, Result } from "effect";
+import * as Crypto from "node:crypto";
+import * as Session from "@mori/clients/Session";
+import { Data, Effect, Queue, Semaphore, Schema, Result } from "effect";
 import * as Grammar from "./Grammar.ts";
 import * as Sources from "./Sources.ts";
 import type * as Spool from "./Spool.ts";
@@ -23,9 +36,19 @@ interface Link {
   generation?: string | undefined;
   queued?: boolean;
   status: State["status"];
+  message: string | null;
   readonly names: Map<string, Name>;
   readonly sourceCells: Map<string, string>;
+  /** Names whose variable left while its execution stayed, awaiting confirmation. */
+  readonly unbinding: Set<string>;
 }
+
+/** Why a link did not bind its names, with `link-cycle` for a sample that fed back. */
+export class LinkError extends Data.TaggedError("LinkError")<{
+  readonly kind: "link" | "link-cycle";
+  readonly message: string;
+}> {}
+
 export interface Options {
   readonly sources: Sources.Sources;
   readonly spool: Spool.Spool;
@@ -34,44 +57,90 @@ export interface Options {
   readonly runtime: () => Protocol.RuntimeId | undefined;
   readonly publish: Effect.Effect<void>;
   readonly revisions: Map<string, Protocol.Revision>;
-  readonly capture: (name: string, revision: Protocol.Revision, digest: string) => void;
+  readonly capture: (
+    name: string,
+    revision: Protocol.Revision,
+    digest: string,
+    ms: number,
+  ) => void;
   readonly referenced: (name: string, revision: Protocol.Revision) => boolean;
   readonly discard: (name: string, revision: Protocol.Revision) => void;
   readonly readers: (cell: string, name: string) => ReadonlyArray<Protocol.CellId>;
+  /** The link cell and every cell that reads it, directly or through other cells. */
+  readonly downstream: (cell: string) => ReadonlySet<string>;
+  /** This notebook's absolute path, which names its cells in ancestry, or null. */
+  readonly path: () => string | null;
+  /** The most links a sample may have crossed. */
+  readonly depth: number;
   readonly autorun: boolean;
 }
-const problem = (cause: unknown) =>
-  new Backend.BackendError({
+const problem = (cause: unknown, kind: LinkError["kind"] = "link") =>
+  new LinkError({
+    kind,
     message: cause instanceof Error ? cause.message : String(cause),
   });
 const blank = (source: string): Name => ({
   source,
   state: "disconnected",
   freshness: "unknown",
+  ancestry: [],
+  depth: 0,
   samples: [],
 });
 
 const Expected = Schema.Struct({
   fingerprint: Schema.String,
   host: Schema.String,
-  document_etag: Schema.String,
+  /** The digest of the source's cells and their code, from {@link codeOf}. */
+  code: Schema.String,
 });
 const expected = Schema.decodeUnknownResult(Expected);
 function expectations(document: Document.State) {
   const saved = document.appConfig["mori.links"];
   return Schema.is(Schema.Record(Schema.String, Schema.Json))(saved) ? saved : {};
 }
-function replaced(document: Document.State, link: Link, binding: Sources.Binding) {
-  const saved = expected(expectations(document)[link.cell.id]);
-  return (
-    Result.isSuccess(saved) &&
-    saved.success.fingerprint === link.cell.code_fingerprint &&
-    (saved.success.host !== binding.grant.name ||
-      saved.success.document_etag !== binding.session.state.document?.etag)
-  );
+/**
+ * What a source computes: its cells in order with their code fingerprints.
+ *
+ * Settings and `app_config` stay out, so a composite source that records its own link
+ * expectations still computes what it did.
+ */
+function codeOf(binding: Sources.Binding) {
+  return Crypto.createHash("sha256")
+    .update(
+      JSON.stringify(
+        Session.cells(binding.session.state).map((cell) => [
+          cell.id,
+          cell.code_fingerprint,
+        ]),
+      ),
+    )
+    .digest("hex");
 }
+/** The source notebook a binding names within one source host session. */
+const identity = (binding: Sources.Binding) =>
+  JSON.stringify([binding.grant.name, binding.notebook.id]);
 export const make = Effect.fnUntraced(function* (options: Options) {
   const links = new Map<string, Link>();
+  /** The source notebook each link cell last committed a sample of in this session. */
+  const committed = new Map<string, string>();
+  /**
+   * Whether a binding names a notebook other than the one the saved expectation
+   * describes. A notebook the link committed from in this session is the same notebook
+   * whatever it computes now, since notebook ids last as long as their host's session.
+   */
+  const replaced = (document: Document.State, link: Link, binding: Sources.Binding) => {
+    if (committed.get(link.cell.id) === identity(binding)) {
+      return false;
+    }
+    const saved = expected(expectations(document)[link.cell.id]);
+    return (
+      Result.isSuccess(saved) &&
+      saved.success.fingerprint === link.cell.code_fingerprint &&
+      (saved.success.host !== binding.grant.name ||
+        saved.success.code !== codeOf(binding))
+    );
+  };
   const wake = yield* Queue.sliding<void>(1);
   const changed = () => {
     Queue.offerUnsafe(wake, undefined);
@@ -111,6 +180,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         {
           locator: parsed.argument ?? "",
           status: link?.status ?? "unresolved",
+          message: link?.message ?? null,
           host: binding?.grant.name ?? null,
           notebook: binding?.notebook ?? null,
           names: link
@@ -129,36 +199,41 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     return Object.fromEntries(output);
   };
 
-  const transfer = Effect.fnUntraced(function* (
+  const transfer = (
     link: Link,
     local: string,
     source: string,
     binding: Sources.Binding,
-  ) {
-    const sampled = yield* Effect.tryPromise({
-      try: (signal) => Sources.sample(binding, source, signal),
-      catch: problem,
-    });
-    const target = { notebookId: "link-" + crypto.randomUUID(), name: local };
-    const spool = options.spool;
-    const take =
-      sampled.encoding === "arrow"
-        ? spool.engine.captureTable?.({ ...target, chunks: sampled.chunks })
-        : spool.engine.capture({
-            ...target,
-            json: Buffer.concat(sampled.chunks).toString("utf8"),
-          });
-    if (!take) {
-      return yield* problem("The spool cannot import this encoding");
-    }
-    const owner = "revision:" + link.execution;
-    const blob = yield* take.pipe(
-      Effect.flatMap((media) => spool.adopt(target.notebookId, local, media, owner)),
-      Effect.ensuring(spool.settle(target.notebookId)),
-      Effect.mapError((error) => problem(error.message)),
+  ) =>
+    Sources.take(
+      binding,
+      source,
+      local,
+      options.spool,
+      "revision:" + link.execution,
+    ).pipe(
+      Effect.map((sampled) => ({ sampled, local })),
+      Effect.mapError((error) => problem(error)),
     );
-    return { sampled, blob, local };
-  });
+
+  /** Why a sample of `local` with `provenance` would feed this notebook its own output. */
+  const refusal = (link: Link, local: string, provenance: Sources.Provenance) => {
+    const path = options.path();
+    const downstream = options.downstream(link.cell.id);
+    const fed =
+      path === null
+        ? undefined
+        : provenance.ancestry.find(
+            (ancestor) => ancestor.path === path && downstream.has(ancestor.cell),
+          );
+    if (fed !== undefined) {
+      return `${local} derives from ${fed.cell === link.cell.id ? "this link" : `cell ${fed.cell}`} of this notebook, which reads the link, so the link would feed the notebook its own output`;
+    }
+    if (provenance.depth > options.depth) {
+      return `${local} crossed ${provenance.depth} links, more than this host's limit of ${options.depth}, so a chain of composites may be feeding back into itself`;
+    }
+    return undefined;
+  };
 
   const commit = Effect.fnUntraced(function* (
     link: Link,
@@ -169,7 +244,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     if (!binding || !current(link)) {
       return yield* problem("The link changed during its read");
     }
-    for (const { sampled } of values) {
+    const checked = [];
+    for (const value of values) {
+      const { sampled, local } = value;
       const v = Sources.variable(binding, sampled.variable.name);
       if (
         binding.session.state.runtime?.id !== sampled.generation ||
@@ -178,9 +255,22 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       ) {
         return yield* problem("The source revision moved before commit");
       }
+      const sourceCell = binding.session.state.executions.get(
+        sampled.variable.execution_id,
+      )?.cell_id;
+      const provenance = Sources.provenance(binding, sourceCell ?? undefined);
+      const refused = refusal(link, local, provenance);
+      if (refused !== undefined) {
+        link.status = "cyclic";
+        link.message = refused;
+        yield* options.publish;
+        return yield* problem(refused, "link-cycle");
+      }
+      checked.push({ ...value, sourceCell, provenance });
     }
     const readers = new Set<Protocol.CellId>();
-    for (const { local, sampled, blob } of values) {
+    for (const { local, sampled, sourceCell, provenance } of checked) {
+      const blob = sampled.blob;
       const name = link.names.get(local) ?? blank(sampled.variable.name);
       const previous = name.samples.at(-1);
       const bound = options.revisions.get(local);
@@ -190,7 +280,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         execution_id: link.execution,
         update: updated ? bound.update + (same ? 0 : 1) : 0,
       };
-      options.capture(local, localRevision, blob.digest);
+      options.capture(local, localRevision, blob.digest, sampled.ms);
       options.revisions.set(local, localRevision);
       const sample: Sample = {
         local_revision: localRevision,
@@ -199,19 +289,15 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         captured_at: sampled.captured_at,
         capture: sampled.capture,
       };
-      const sourceCell = binding.session.state.executions.get(
-        sampled.variable.execution_id,
-      )?.cell_id;
       if (sourceCell) {
         link.sourceCells.set(local, sourceCell);
       }
-      const fresh = sourceCell
-        ? Freshness.compute(binding.session.state).get(sourceCell)?.status
-        : undefined;
       link.names.set(local, {
         source: name.source,
         state: "held",
-        freshness: fresh === "current" || fresh === "outdated" ? fresh : "unknown",
+        freshness: provenance.freshness,
+        ancestry: provenance.ancestry,
+        depth: provenance.depth,
         samples: [
           ...name.samples.filter((old) => {
             if (old.local_revision.update === localRevision.update) {
@@ -251,9 +337,11 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     );
     yield* options.spool.release("revision:" + link.execution, retained);
     link.status = "resolved";
+    link.message = null;
     link.generation = binding.session.state.runtime?.id;
-    const etag = binding.session.state.document?.etag;
-    if (etag && options.context.updateConfig) {
+    committed.set(link.cell.id, identity(binding));
+    const code = codeOf(binding);
+    if (options.context.updateConfig) {
       yield* options.context.updateConfig((document) => {
         if (
           document.cells.get(link.cell.id)?.code_fingerprint !==
@@ -266,7 +354,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         if (
           Result.isSuccess(previous) &&
           previous.success.host === binding.grant.name &&
-          previous.success.document_etag === etag &&
+          previous.success.code === code &&
           previous.success.fingerprint === link.cell.code_fingerprint
         ) {
           return undefined;
@@ -279,7 +367,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             [link.cell.id]: {
               fingerprint: link.cell.code_fingerprint,
               host: binding.grant.name,
-              document_etag: etag,
+              code,
             },
           },
         };
@@ -316,19 +404,22 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       execution,
       active,
       status: "resolving",
+      message: null,
       names: new Map(
         [...definition.names].map(([local, source]) => [local, blank(source)]),
       ),
       sourceCells: new Map(),
+      unbinding: new Set(),
     };
     links.set(cell.id, link);
     yield* options.publish;
     const resolved = yield* Effect.tryPromise({
       try: (signal) => options.sources.resolve(definition.locator, changed, signal),
-      catch: problem,
+      catch: (cause) => problem(cause),
     });
     link.status = resolved.status;
     if (resolved.status !== "resolved") {
+      link.message = resolved.message;
       yield* options.publish;
       return yield* problem(resolved.message);
     }
@@ -339,10 +430,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     }
     if (replaced(options.document(), link, resolved.binding)) {
       link.status = "replaced";
+      link.message =
+        "The source document changed. Edit the link to confirm the binding.";
       yield* options.publish;
-      return yield* problem(
-        "The source document changed. Edit the link to confirm the binding.",
-      );
+      return yield* problem(link.message);
     }
     const values = yield* Effect.forEach([...definition.names], ([local, source]) =>
       transfer(link, local, source, resolved.binding),
@@ -368,7 +459,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         Effect.tryPromise({
           try: (signal) =>
             options.sources.resolve(link.definition.locator, changed, signal),
-          catch: problem,
+          catch: (cause) => problem(cause),
         }),
       );
       if (Result.isSuccess(result) && result.success.status === "resolved") {
@@ -378,6 +469,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         link.binding = replacement;
         if (replaced(options.document(), link, replacement)) {
           link.status = "replaced";
+          link.message =
+            "The source document changed. Edit the link to confirm the binding.";
           yield* options.publish;
           return;
         }
@@ -397,10 +490,19 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       replaced(options.document(), link, binding)
     ) {
       link.status = "replaced";
+      link.message =
+        "The source document changed. Edit the link to confirm the binding.";
       yield* options.publish;
       return;
     }
-    link.status = connected ? "resolved" : "disconnected";
+    // A refused sample keeps the link cyclic until a later sample commits.
+    if (!connected) {
+      link.status = "disconnected";
+      link.message = "The source is not connected";
+    } else if (link.status !== "cyclic") {
+      link.status = "resolved";
+      link.message = null;
+    }
     for (const [local, name] of link.names) {
       const held = name.samples.at(-1);
       if (!held) {
@@ -428,11 +530,22 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           state.cells.has(cell) &&
           !replaced &&
           producer?.state.status !== "completed";
+        // A source removes a retired execution's variables before the execution, so a
+        // refresh between the two would read a rerun as an unbind. The verdict stands
+        // once a later refresh, after the change's remaining records, still reaches it.
+        const removed = !pending && replaced !== undefined;
+        const confirmed = removed && link.unbinding.has(local);
+        if (removed && !confirmed && connected) {
+          link.unbinding.add(local);
+          setTimeout(changed, 25);
+        } else {
+          link.unbinding.delete(local);
+        }
         const status = !connected
           ? "disconnected"
           : !state.runtime || state.runtime.state.status === "ended"
             ? "ended"
-            : pending
+            : pending || (removed && !confirmed)
               ? "pending"
               : "unbound";
         if (
@@ -468,7 +581,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             ),
           ),
         );
-        if (result._tag === "Failure") {
+        if (Result.isFailure(result) && result.failure.kind !== "link-cycle") {
           link.names.set(local, {
             ...name,
             state: "disconnected",
@@ -477,11 +590,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         }
       } else {
         const cell = link.sourceCells.get(local);
-        const fresh = cell ? Freshness.compute(state).get(cell)?.status : undefined;
         link.names.set(local, {
           ...name,
           state: "held",
-          freshness: fresh === "current" || fresh === "outdated" ? fresh : "unknown",
+          freshness: Sources.provenance(binding, cell).freshness,
         });
       }
     }

@@ -41,10 +41,12 @@ import * as Discovery from "@mori/core/Discovery";
 import * as Document from "@mori/core/Document";
 import * as Files from "@mori/core/Files";
 import * as Host from "@mori/core/Host";
+import * as Http from "@mori/core/Http";
 import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
 import { Effect, Layer, Predicate, Schema, Semaphore } from "effect";
 import type { Grant } from "./Sources.ts";
+import type * as Sources from "./Sources.ts";
 import * as Coordinator from "./Coordinator.ts";
 import type * as Engines from "./Engines.ts";
 import * as Format from "./Format.ts";
@@ -54,8 +56,16 @@ import * as Spool from "./Spool.ts";
 export type { Grant } from "./Sources.ts";
 
 export interface Options {
-  /** Source notebooks that may publish linked values into this host. */
+  /**
+   * Source notebooks on other hosts that may publish linked values into this host. The
+   * host's own composite notebooks may always link each other.
+   */
   readonly grants?: ReadonlyArray<Grant> | undefined;
+  /**
+   * The most links a linked value may have crossed, counting each composite it passed
+   * through. A sample past the bound fails its link with `link-cycle`. Defaults to 8.
+   */
+  readonly linkDepth?: number | undefined;
   /** The directory of composite documents, which must exist. */
   readonly root: string;
   /** The engines cells can name. */
@@ -274,6 +284,30 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     catch: internal,
   });
   const projectId = Protocol.Schemas.ProjectId.make("compose");
+  // Composite notebooks link each other through the host's own API, served in process
+  // to a token only the host holds, as any granted source is.
+  const token = Ids.make("own");
+  const api = yield* Effect.acquireRelease(
+    Effect.sync(() => Http.toWebHandler(Layer.succeed(Host.Service, host), { token })),
+    (handler) => Effect.promise(() => handler.dispose()),
+  );
+  const own: Sources.Own = {
+    name: "mori-compose",
+    url: "http://127.0.0.1/api/marimo/v1",
+    token,
+    root,
+    fetch: (input, init) => {
+      const request = new Request(input, init);
+      const headers = new Headers(request.headers);
+
+      headers.set("host", "127.0.0.1");
+
+      return api.handler(new Request(request, { headers }), {
+        remoteAddress: "127.0.0.1",
+        localPort: 80,
+      });
+    },
+  };
   /** The text each document file last had when the host read or wrote it, by path. */
   const known = new Map<string, string>();
   /** Where moved notebooks are now, before the catalog publishes the move. */
@@ -339,6 +373,13 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           : { engine, connection },
       ),
       grants: options.grants,
+      own,
+      path: () => {
+        const path = location(ctx.notebookId);
+
+        return path === null ? null : NodePath.resolve(root, path);
+      },
+      linkDepth: options.linkDepth,
       root,
       spool,
       onCellChange: options.onCellChange ?? "autorun",

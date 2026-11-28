@@ -51,6 +51,12 @@ import type * as Spool from "./Spool.ts";
 export interface Options {
   readonly root?: string;
   readonly grants?: ReadonlyArray<Sources.Grant> | undefined;
+  /** The host's own composite notebooks, which every composite on it may link. */
+  readonly own?: Sources.Own | undefined;
+  /** The notebook's absolute path while it has one, which names its cells in ancestry. */
+  readonly path?: (() => string | null) | undefined;
+  /** The most links a linked value may have crossed. Defaults to 8. */
+  readonly linkDepth?: number | undefined;
   readonly engines: ReadonlyArray<{
     readonly engine: Engines.Engine;
     readonly connection: Engines.Connection;
@@ -405,7 +411,11 @@ export const make =
         return report(Backend.Event.Record({ composite }));
       });
       const links = yield* Links.make({
-        sources: new Sources.Sources(options.root ?? ".", options.grants ?? []),
+        sources: new Sources.Sources(
+          options.root ?? ".",
+          options.grants ?? [],
+          options.own,
+        ),
         spool: options.spool,
         context: ctx,
         document: () => ctx.currentDocument?.() ?? statusDocument,
@@ -413,11 +423,11 @@ export const make =
           runtime && !runtime.stopping && !runtime.ended ? runtime.id : undefined,
         publish: publishState,
         revisions,
-        capture: (name, rev, digest) =>
+        capture: (name, rev, digest, ms) =>
           captures.set(captureKey(name, rev), {
             digest,
             exec: rev.execution_id,
-            ms: null,
+            ms,
           }),
         referenced: (name, revision) =>
           [...mirrored.values()].some((execution) => {
@@ -447,6 +457,21 @@ export const make =
             )
             .map((c) => c.id)
             .toArray(),
+        downstream: (cell) => {
+          const reached = new Set([cell]);
+
+          for (const id of reached) {
+            for (const other of statusDocument.cells.keys()) {
+              if (graph?.cells[other]?.parents?.some((parent) => parent === id)) {
+                reached.add(other);
+              }
+            }
+          }
+
+          return reached;
+        },
+        path: options.path ?? (() => null),
+        depth: options.linkDepth ?? 8,
         autorun: options.onCellChange === "autorun",
       });
       const mirrorOf = (kind: string) =>
@@ -2081,7 +2106,7 @@ export const make =
                 run.fenced
                   ? { kind: "cancelled" }
                   : Result.isFailure(result)
-                    ? failure("link", result.failure.message)
+                    ? failure(result.failure.kind, result.failure.message)
                     : { kind: "succeeded" },
               );
             }

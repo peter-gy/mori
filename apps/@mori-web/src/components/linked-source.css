@@ -6,3 +6,6 @@
 .linked-source p {
   margin: 0.25rem 0;
 }
+.linked-source .linked-source-message {
+  color: var(--tone-failed);
+}

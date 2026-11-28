@@ -18,6 +18,8 @@ export function LinkedSource<M>(
         " · ",
         [link.host, link.status].filter(Boolean).join(" · "),
       ),
+      link.message !== null &&
+        h.p.class("linked-source-message").children(link.message),
       Object.entries(link.names)
         .filter(([local]) => !read || local === read.name)
         .map(([local, binding]) => {
@@ -36,6 +38,7 @@ export function LinkedSource<M>(
               binding.state,
               " · ",
               binding.freshness,
+              binding.depth > 1 && ` · ${binding.depth} links from its source`,
               sample &&
                 h.p.children(
                   "Sampled ",

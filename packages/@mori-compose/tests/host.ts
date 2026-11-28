@@ -310,7 +310,7 @@ interface Driver {
 
 /** Options for {@link open}. */
 export interface OpenOptions extends Partial<
-  Pick<ComposeHost.Options, "engines" | "onCellChange" | "grants">
+  Pick<ComposeHost.Options, "engines" | "onCellChange" | "grants" | "linkDepth">
 > {
   readonly state?: string;
   /** Serves this directory, which outlives the host, instead of a fresh one. */
@@ -355,6 +355,7 @@ export async function open(
         onCellChange: options.onCellChange,
         state,
         grants: options.grants,
+        linkDepth: options.linkDepth,
       }).pipe(Scope.provide(scope)),
     );
     const app = Http.toWebHandler(Layer.succeed(Host.Service, host), {

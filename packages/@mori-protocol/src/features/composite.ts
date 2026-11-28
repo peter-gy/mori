@@ -26,6 +26,12 @@ const Sample = Schema.Struct({
   captured_at: Timestamp,
 });
 
+/** A cell a linked value derives from, named by its notebook's absolute path. */
+export const Ancestor = Schema.Struct({
+  path: Schema.String,
+  cell: Schema.String,
+}).annotate({ identifier: "MoriAncestor" });
+
 const Link = Schema.Struct({
   locator: Schema.String,
   host: Schema.NullOr(Schema.String),
@@ -39,13 +45,24 @@ const Link = Schema.Struct({
     "ambiguous",
     "replaced",
     "disconnected",
+    "cyclic",
   ]),
+  /** Why the link is not resolved, or null when it is. */
+  message: Schema.NullOr(Schema.String),
   names: Schema.Record(
     Schema.String,
     Schema.Struct({
       source: Schema.String,
       state: Schema.Literals(["held", "pending", "unbound", "disconnected", "ended"]),
+      /**
+       * Whether the sampled value is current in its source. A composite source's value
+       * is outdated when a linked value it derives from is outdated in its own source.
+       */
       freshness: Schema.Literals(["current", "outdated", "unbound", "unknown"]),
+      /** The source cells the held sample derives from, across every composite hop. */
+      ancestry: Schema.Array(Ancestor),
+      /** How many links the held sample crossed, one for a terminal source. */
+      depth: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
       samples: Schema.Array(Sample),
     }),
   ),
