@@ -5,6 +5,11 @@
  * how long each cell took read side by side. Bars of running executions grow while
  * the run is active.
  *
+ * A host keeps one result per cell, so a later execution of a cell removes its lane
+ * from earlier runs. Each run counts the results it still holds, and a completed run
+ * that lost the result of a cell it was asked to run says how many later runs
+ * replaced.
+ *
  * @module
  */
 import { Command, Subscription, UiSchema } from "@effect/ui";
@@ -202,6 +207,8 @@ const RunCard = RunsViewDef.fragment(
           ? "runtime"
           : "scratch code";
     const active = run.status !== "completed";
+    const kept = new Set(executions.map((execution) => execution.cell));
+    const replaced = active ? 0 : run.cells.filter((cell) => !kept.has(cell)).length;
 
     return h.article
       .key(run.id)
@@ -224,7 +231,9 @@ const RunCard = RunsViewDef.fragment(
           h.span.class("run-spacer"),
           h.span
             .class("run-meta md-data")
-            .children(`${executions.length} exec · ${duration(span)}`),
+            .children(
+              `${executions.length} ${executions.length === 1 ? "result" : "results"} · ${duration(span)}`,
+            ),
           h.time.class("run-time md-mono").children(clock(run.createdAt)),
           active &&
             snapshot.operations.includes("runtime.cancel") &&
@@ -233,58 +242,66 @@ const RunCard = RunsViewDef.fragment(
               .children(Icon(h, "stop", 12), "Cancel"),
         ),
         run.message !== null && h.p.class("run-message").children(run.message),
-        executions.length === 0
-          ? h.p
-              .class("run-empty md-caption")
-              .children(
-                active
-                  ? "Waiting for the runtime to plan this run…"
-                  : "This run had no executions.",
-              )
-          : !snapshot.composite
-            ? h.ol
-                .class("run-lanes")
+        replaced > 0 &&
+          h.p
+            .class("run-replaced md-caption")
+            .children(
+              `Later runs replaced the results of ${replaced} ${replaced === 1 ? "cell" : "cells"} this run was asked to run. Each cell keeps only its latest result.`,
+            ),
+        executions.length === 0 && replaced > 0
+          ? null
+          : executions.length === 0
+            ? h.p
+                .class("run-empty md-caption")
                 .children(
-                  executions.map((execution) =>
-                    Lane(h, execution, labels, start, span, now),
-                  ),
+                  active
+                    ? "Waiting for the runtime to plan this run…"
+                    : "This run had no executions.",
                 )
-            : h.ol
-                .class("run-groups")
-                .attr("aria-label", "Executions grouped by engine")
-                .children(
-                  Composite.engineGroups(executions).map(
-                    ({ engine, executions: group }) => {
-                      const label =
-                        engine === null ? "Unknown engine" : cellEngineLabel(engine);
-                      const logo = engine === null ? undefined : cellLogo(engine);
-                      const tone = groupTone(group);
+            : !snapshot.composite
+              ? h.ol
+                  .class("run-lanes")
+                  .children(
+                    executions.map((execution) =>
+                      Lane(h, execution, labels, start, span, now),
+                    ),
+                  )
+              : h.ol
+                  .class("run-groups")
+                  .attr("aria-label", "Executions grouped by engine")
+                  .children(
+                    Composite.engineGroups(executions).map(
+                      ({ engine, executions: group }) => {
+                        const label =
+                          engine === null ? "Unknown engine" : cellEngineLabel(engine);
+                        const logo = engine === null ? undefined : cellLogo(engine);
+                        const tone = groupTone(group);
 
-                      return h.li
-                        .key(group[0]?.id ?? label)
-                        .class("run-group")
-                        .children(
-                          h.div
-                            .class("run-group-head")
-                            .children(
-                              logo !== undefined && Logo(h, logo, 13),
-                              h.span.class("run-group-engine").children(label),
-                              h.span
-                                .class("run-group-status")
-                                .children(Dot(h, tone), groupText[tone]),
-                            ),
-                          h.ol
-                            .class("run-lanes")
-                            .attr("aria-label", label)
-                            .children(
-                              group.map((execution) =>
-                                Lane(h, execution, labels, start, span, now),
+                        return h.li
+                          .key(group[0]?.id ?? label)
+                          .class("run-group")
+                          .children(
+                            h.div
+                              .class("run-group-head")
+                              .children(
+                                logo !== undefined && Logo(h, logo, 13),
+                                h.span.class("run-group-engine").children(label),
+                                h.span
+                                  .class("run-group-status")
+                                  .children(Dot(h, tone), groupText[tone]),
                               ),
-                            ),
-                        );
-                    },
+                            h.ol
+                              .class("run-lanes")
+                              .attr("aria-label", label)
+                              .children(
+                                group.map((execution) =>
+                                  Lane(h, execution, labels, start, span, now),
+                                ),
+                              ),
+                          );
+                      },
+                    ),
                   ),
-                ),
       );
   },
 );
