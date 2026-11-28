@@ -38,16 +38,24 @@ export async function hosts(flags: Connect.Flags): Promise<void> {
   const workspaces: Array<Array<string>> = [];
 
   for (const target of found) {
-    const state = await Connect.catalog(target).catch(() => undefined);
+    const state = await Connect.catalog(target).catch((error: unknown) => {
+      const failed = Connect.failure(target, error);
 
-    if (state === undefined) {
+      if (flags.url !== undefined) {
+        throw new Connect.UsageError(failed.message);
+      }
+
+      return failed;
+    });
+
+    if (!("notebooks" in state)) {
       rows.push([
         target.name,
         String(target.pid ?? ""),
         target.url,
         "?",
         "?",
-        paint("red", "unreachable"),
+        paint("red", state.status),
         "?",
       ]);
       continue;

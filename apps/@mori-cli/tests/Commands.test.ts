@@ -97,6 +97,33 @@ describe("query", () => {
   });
 });
 
+describe("direct connections", () => {
+  it("reports a refused token instead of an unknown workspace", async () => {
+    const served = await serve([]);
+    const flags = { url: served.api, token: "wrong" };
+
+    await expect(Commands.inspect(flags, "n1")).rejects.toThrow(
+      `${served.api} refused the token. Pass the host's token with --token.`,
+    );
+    await expect(Commands.hosts(flags)).rejects.toThrow("refused the token");
+  });
+
+  it("names the host when it serves no such workspace", async () => {
+    const served = await serve([]);
+
+    await expect(
+      Commands.inspect({ url: served.api, token: served.token }, "missing"),
+    ).rejects.toThrow(`${served.api} serves no workspace missing.`);
+  });
+
+  it("reports a malformed --url as a usage error", async () => {
+    await expect(Commands.inspect({ url: "not a url" }, "n1")).rejects.toMatchObject({
+      name: "UsageError",
+      message: "--url takes a host's http or https URL, not not a url.",
+    });
+  });
+});
+
 describe("inspect", () => {
   it("prints the engine each cell of a composite notebook names", async () => {
     const root = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-inspect-"));

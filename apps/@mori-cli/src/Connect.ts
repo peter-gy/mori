@@ -35,7 +35,14 @@ const apiPath = "/api/marimo/v1";
 
 /** Reads `--url` as an API base URL, completing a bare origin. */
 function apiUrl(url: string): string {
-  const parsed = new URL(url);
+  const parsed = URL.parse(url);
+
+  if (
+    parsed === null ||
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:")
+  ) {
+    throw new UsageError(`--url takes a host's http or https URL, not ${url}.`);
+  }
 
   if (parsed.pathname === "/" || parsed.pathname === "") {
     parsed.pathname = apiPath;
@@ -67,6 +74,25 @@ export async function targets(flags: Flags): Promise<ReadonlyArray<Target>> {
     : [{ url: apiUrl(flags.url), token: flags.token ?? "", name: "direct", pid: null }];
 }
 
+/** Why a host's catalog could not be read: a short status and what to fix. */
+export function failure(target: Target, error: unknown) {
+  const reason = error instanceof Error ? error.message : String(error);
+
+  if (error instanceof Error && error.name === "StreamStopped") {
+    return /\((401|403)\)/.test(reason)
+      ? {
+          status: "unauthorized",
+          message: `${target.url} refused the token. Pass the host's token with --token.`,
+        }
+      : {
+          status: "refused",
+          message: `${target.url} refused the catalog stream: ${reason}. Check that --url names the host's API.`,
+        };
+  }
+
+  return { status: "unreachable", message: `Could not reach ${target.url}: ${reason}` };
+}
+
 /** Reads a host's catalog snapshot and closes the stream. */
 export async function catalog(
   target: Target,
@@ -87,7 +113,8 @@ export async function catalog(
  * The host and workspace a command works with.
  *
  * Without a workspace id, the first notebook of the first host is chosen, which is
- * what a person running one `mori serve` expects.
+ * what a person running one `mori serve` expects. A host `--url` names fails with the
+ * reason its catalog could not be read, such as a refused token.
  */
 export async function resolve(
   flags: Flags,
@@ -102,7 +129,13 @@ export async function resolve(
   }
 
   for (const target of candidates) {
-    const state = await catalog(target).catch(() => undefined);
+    const state = await catalog(target).catch((error: unknown) => {
+      if (flags.url !== undefined) {
+        throw new UsageError(failure(target, error).message);
+      }
+
+      return undefined;
+    });
 
     if (state === undefined) {
       continue;
@@ -119,10 +152,13 @@ export async function resolve(
     }
   }
 
+  const hosts =
+    flags.url === undefined ? "The hosts found serve" : `${flags.url} serves`;
+
   throw new UsageError(
     workspace === undefined
-      ? "The hosts found serve no workspaces."
-      : `No host serves workspace ${workspace}. Run \`mori hosts\` to list them.`,
+      ? `${hosts} no workspaces.`
+      : `${hosts} no workspace ${workspace}. Run \`mori hosts\` to list them.`,
   );
 }
 
