@@ -3,11 +3,11 @@
  */
 import { HttpClient, HttpClientRequest } from "effect/http";
 import { HttpApiClient } from "effect/http-api";
-import { HostApi } from "./Contract.ts";
+import { ClientApi } from "./Contract.ts";
 
 /** Derives all operations, including both event streams, from the mounted contract. */
 export const make = (baseUrl: URL | string, token?: string) =>
-  HttpApiClient.make(HostApi, {
+  HttpApiClient.make(ClientApi, {
     baseUrl,
     transformClient: (client) =>
       HttpClient.mapRequest(client, (request) => {
