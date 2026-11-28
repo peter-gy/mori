@@ -4,10 +4,10 @@ Open a DuckDB or SQLite database as a reactive notebook in any marimo host clien
 
 ```ts
 import * as Http from "@mori/core/Http";
-import { sqlHostLayer } from "@mori/sql";
+import { SqlHost } from "@mori/sql";
 
 export function serveDatabase(path: string, token: string) {
-  return Http.toWebHandler(sqlHostLayer({ files: [path] }), { token });
+  return Http.toWebHandler(SqlHost.layer({ files: [path] }), { token });
 }
 ```
 
@@ -17,7 +17,7 @@ A SQL cell can bind a result for another cell to read. For example, running `tot
 
 Set `onCellChange: "lazy"` to run only the requested cells and the stale cells they read from, leaving the readers' results outdated. A composite host passes a `spool`, through which two cell forms exchange scalars and relations. `rate = mori.load("<handle>")` binds a staged JSON scalar as a parameter or an Arrow table as a relation. `mori.export(threshold)` captures the binding with its native encoding. Without a spool, those forms fail with `spool-unavailable`. [Composite notebooks](../@mori-compose/README.md)
 
-Files open read-only by default. Saving writes notebook edits to `<database>.mori.json`. Set `readWrite: true` to let SQL change the database itself. For an isolated writable copy, use `forkDatabase(notebookId)` on the workspace returned by `createSqlHost`. Deleting a catalog notebook unregisters it.
+Files open read-only by default. Saving writes notebook edits to `<database>.mori.json`. Set `readWrite: true` to let SQL change the database itself. For an isolated writable copy, use `forkDatabase(notebookId)` on the workspace returned by `SqlHost.make`. Deleting a catalog notebook unregisters it.
 
 SQLite runs queries in a Node.js child process so cancellation can interrupt synchronous queries. Use Node.js 24.16 or a newer release with `node:sqlite` database serialization for in-memory SQLite notebooks. The host checks SQLite's data version every second and compares table contents after a commit. Set `pollIntervalMs: 0` to drive checks explicitly with `checkExternalChanges()`. [Node.js SQLite API](https://nodejs.org/api/sqlite.html)
 

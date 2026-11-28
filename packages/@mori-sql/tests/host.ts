@@ -8,11 +8,10 @@ import { Host, Http, Protocol } from "@mori/core";
 import { Effect, Exit, Layer, Scope, Schema } from "effect";
 import { expect } from "vite-plus/test";
 import {
-  createSqlHost,
+  SqlHost,
   createEcommerceDuckDb,
   createResearchGraphSqlite,
 } from "../src/index.ts";
-import type { Options } from "../src/index.ts";
 
 export function data<A, E>(reply: Result<A, E>) {
   if (!reply.ok) {
@@ -86,7 +85,10 @@ export async function snapshot(nb: NotebookClient) {
   throw new Error("Notebook stream closed before ready");
 }
 
-export async function setup(engine: "duckdb" | "sqlite", options: Options = {}) {
+export async function setup(
+  engine: "duckdb" | "sqlite",
+  options: SqlHost.Options = {},
+) {
   const dir = await Fs.mkdtemp(Path.join(Os.tmpdir(), "mori-sql-test-"));
 
   const path = Path.join(
@@ -103,7 +105,7 @@ export async function setup(engine: "duckdb" | "sqlite", options: Options = {}) 
     );
 
     const sql = await Effect.runPromise(
-      createSqlHost({ directory: dir, pollIntervalMs: 0, ...options }).pipe(
+      SqlHost.make({ directory: dir, pollIntervalMs: 0, ...options }).pipe(
         Scope.provide(scope),
       ),
     );

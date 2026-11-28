@@ -12,7 +12,7 @@ import { ComposeHost, Engines } from "@mori/compose";
 import type * as Host from "@mori/core/Host";
 import type * as Gateway from "@mori/gateway/Gateway";
 import { JsHost } from "@mori/js";
-import { sqlHostLayer } from "@mori/sql";
+import { checkSqliteNode, SqlHost } from "@mori/sql";
 import type { CellFormat } from "@mori/sql";
 import { Cause, Effect, Exit, Fiber } from "effect";
 import type { Layer, Scope } from "effect";
@@ -56,7 +56,7 @@ export const engines = new Map<string, Engine>([
     {
       description: "DuckDB and SQLite databases as reactive computation graphs",
       build: (path, options) =>
-        sqlHostLayer({
+        SqlHost.layer({
           ...sqlTarget(NodePath.resolve(path)),
           readWrite: options.readWrite,
           cellFormat: options.cellFormat,
@@ -317,6 +317,12 @@ async function web(values: Values) {
 async function demo(values: Values, target: string | undefined) {
   const port = portOf(values, 2780);
   const web = webBuild(values);
+  try {
+    checkSqliteNode();
+  } catch (error) {
+    throw new UsageError(error instanceof Error ? error.message : String(error));
+  }
+
   const paths = await Examples.write(target ?? "mori-examples");
   const fromEnv = process.env.MARIMO_CHECKOUT;
   const checkout = values.marimo ?? (fromEnv === "" ? undefined : fromEnv);
@@ -324,7 +330,7 @@ async function demo(values: Values, target: string | undefined) {
     "demo",
     Effect.gen(function* () {
       const sql = yield* serveHost({
-        host: sqlHostLayer({ directory: paths.sql }),
+        host: SqlHost.layer({ directory: paths.sql }),
         port: 0,
         name: "mori-sql",
       });

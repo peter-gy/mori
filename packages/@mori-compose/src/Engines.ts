@@ -23,7 +23,7 @@ import * as Host from "@mori/core/Host";
 import * as Protocol from "@mori/core/Protocol";
 import type * as Transfer from "@mori/core/Transfer";
 import { Analysis, JsHost } from "@mori/js";
-import { parseSqlCell, sqlHostLayer } from "@mori/sql";
+import { parseSqlCell, SqlHost } from "@mori/sql";
 import { Context, Effect, Layer } from "effect";
 import type { Scope } from "effect";
 
@@ -84,7 +84,7 @@ export const sql = (): Engine => ({
   kind: "sql",
   launch: ({ spool }) =>
     Effect.map(
-      build(sqlHostLayer({ scratchEngine: "duckdb", onCellChange: "lazy", spool })),
+      build(SqlHost.layer({ scratchEngine: "duckdb", onCellChange: "lazy", spool })),
       (host) => ({ host, create: (name) => ({ project_id: project("sql"), name }) }),
     ),
   forms: {

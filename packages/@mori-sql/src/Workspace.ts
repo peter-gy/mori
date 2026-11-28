@@ -30,7 +30,7 @@ export interface Options extends RuntimeOptions {
 }
 
 /** Operations available through the core HTTP service. */
-export const operations = [
+const operations = [
   "notebook.create",
   "notebook.delete",
   "notebook.update",
@@ -85,7 +85,7 @@ async function fileKind(path: string) {
 }
 
 /** Builds a SQL catalog and owns its notebooks until the enclosing scope closes. */
-export const createSqlHost = Effect.fnUntraced(function* (options: Options = {}) {
+export const make = Effect.fnUntraced(function* (options: Options = {}) {
   const owner = yield* Scope.Scope;
   const host = yield* Host.make({ operations });
   const projectId = Protocol.Schemas.ProjectId.make("sql");
@@ -420,13 +420,13 @@ export const createSqlHost = Effect.fnUntraced(function* (options: Options = {})
 });
 
 /** Scoped SQL workspace service, including database forking and manual freshness checks. */
-export class SqlHost extends Context.Service<
-  SqlHost,
-  Effect.Success<ReturnType<typeof createSqlHost>>
+export class Service extends Context.Service<
+  Service,
+  Effect.Success<ReturnType<typeof make>>
 >()("@mori/sql/SqlHost") {}
 
 /** Provides a core host suitable for Http.toWebHandler. */
-export const sqlHostLayer = (options: Options = {}) =>
-  Layer.effect(Host.Service, SqlHost.pipe(Effect.map((sql) => sql.host))).pipe(
-    Layer.provideMerge(Layer.effect(SqlHost, createSqlHost(options))),
+export const layer = (options: Options = {}) =>
+  Layer.effect(Host.Service, Service.pipe(Effect.map((sql) => sql.host))).pipe(
+    Layer.provideMerge(Layer.effect(Service, make(options))),
   );

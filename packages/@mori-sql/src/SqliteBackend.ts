@@ -9,6 +9,33 @@ import type { Driver } from "./internal/session.ts";
 import { analyzeCell } from "./SqlAnalysis.ts";
 import { tokenize } from "./internal/lexer.ts";
 
+const node = process.versions.bun ? "node" : process.execPath;
+
+/** Checks that the SQLite worker's Node.js supports database serialization. */
+export function checkSqliteNode(): void {
+  const required = "SQLite requires Node.js 24.16+ on the 24.x line or Node.js 26+.";
+  let version: string;
+
+  try {
+    version = process.versions.bun
+      ? Child.execFileSync(node, ["--version"], {
+          encoding: "utf8",
+          timeout: 3000,
+        }).trim()
+      : `v${process.versions.node}`;
+  } catch {
+    throw new Error(`${required} Make node available on PATH.`);
+  }
+
+  const match = /^v(\d+)\.(\d+)\.\d+$/.exec(version);
+  const major = Number(match?.[1]);
+  const minor = Number(match?.[2]);
+
+  if (!(major >= 26 || (major === 24 && minor >= 16))) {
+    throw new Error(`${required}${match === null ? "" : ` Found ${version}.`}`);
+  }
+}
+
 function inspect(db: DatabaseSync): Array<CatalogRelation> {
   return db
     .prepare(
@@ -98,7 +125,7 @@ class Worker {
         new URL("./internal/sqliteWorker.ts", import.meta.url),
         [],
         {
-          execPath: process.versions.bun ? "node" : process.execPath,
+          execPath: node,
           execArgv: [],
           serialization: "json",
           stdio: ["ignore", "ignore", "inherit", "ipc"],
@@ -172,6 +199,7 @@ export const open = Effect.fnUntraced(function* (
   path: string,
   readWrite: boolean = false,
 ) {
+  yield* Effect.try({ try: checkSqliteNode, catch: backendError });
   const memory = path === ":memory:";
 
   const db = yield* Effect.acquireRelease(

@@ -5,18 +5,17 @@ import { expect, it } from "@effect/vitest";
 import { Effect, Schema, Stream } from "effect";
 import { Protocol } from "@mori/core";
 import {
-  createSqlHost,
+  SqlHost,
   createEcommerceDuckDb,
   createResearchGraphSqlite,
 } from "../src/index.ts";
-import type { Options } from "../src/index.ts";
 import { data, setup } from "./host.ts";
 
-const catalog = (options: Options) =>
+const catalog = (options: SqlHost.Options) =>
   Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const { host } = yield* createSqlHost(options);
+        const { host } = yield* SqlHost.make(options);
         const events = yield* host.events({ kinds: "project,notebook" });
         const notebooks: Array<Protocol.NotebookRecord> = [];
         let project: Protocol.Project | undefined;
@@ -76,7 +75,7 @@ it("creates a rooted notebook exclusively, saves its cells, reopens it, and dele
     await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
-          const other = yield* createSqlHost({ directory: root });
+          const other = yield* SqlHost.make({ directory: root });
           const events = yield* other.host.events({ kinds: "notebook" });
 
           const entry = yield* events.pipe(
