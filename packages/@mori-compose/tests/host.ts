@@ -20,8 +20,11 @@ export function data<A, E>(reply: Result<A, E>): A {
 }
 
 /** Waits until `check` holds, polling for up to ten seconds. */
-export const until = async (check: () => boolean | Promise<boolean>): Promise<void> => {
-  for (let attempt = 0; attempt < 400; attempt++) {
+export const until = async (
+  check: () => boolean | Promise<boolean>,
+  within = 10_000,
+): Promise<void> => {
+  for (let attempt = 0; attempt < within / 25; attempt++) {
     if (await check()) {
       return;
     }
@@ -49,6 +52,7 @@ export interface State {
   readonly executions: Map<string, Protocol.Execution>;
   readonly variables: Map<string, Protocol.Variable>;
   readonly outputs: Map<string, Protocol.Output>;
+  readonly inputs: Map<string, Protocol.Input>;
   readonly runs: Map<string, Protocol.Run>;
   analysis: Protocol.Analysis | null;
   runtime: Protocol.Runtime | null;
@@ -64,6 +68,7 @@ const decode = {
     Schema.Struct({ variable: Protocol.Schemas.Variable }),
   ),
   output: Schema.decodeUnknownSync(Schema.Struct({ output: Protocol.Schemas.Output })),
+  input: Schema.decodeUnknownSync(Schema.Struct({ input: Protocol.Schemas.Input })),
   run: Schema.decodeUnknownSync(Schema.Struct({ run: Protocol.Schemas.Run })),
   analysis: Schema.decodeUnknownSync(
     Schema.Struct({ analysis: Protocol.Schemas.Analysis }),
@@ -81,6 +86,7 @@ export function follow(notebook: NotebookClient) {
     executions: new Map(),
     variables: new Map(),
     outputs: new Map(),
+    inputs: new Map(),
     runs: new Map(),
     analysis: null,
     runtime: null,
@@ -97,6 +103,7 @@ export function follow(notebook: NotebookClient) {
         state.executions.clear();
         state.variables.clear();
         state.outputs.clear();
+        state.inputs.clear();
         state.runs.clear();
         state.analysis = null;
         state.runtime = null;
@@ -132,6 +139,11 @@ export function follow(notebook: NotebookClient) {
       case "output": {
         const { output } = decode.output(body);
         state.outputs.set(output.id, output);
+        break;
+      }
+      case "input": {
+        const { input } = decode.input(body);
+        state.inputs.set(input.id, input);
         break;
       }
       case "run": {

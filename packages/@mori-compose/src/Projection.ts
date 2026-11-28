@@ -17,7 +17,6 @@
  *
  * @module
  */
-import type * as Document from "@mori/core/Document";
 import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
 import { Effect, Exit, Scope, Semaphore } from "effect";
@@ -66,7 +65,7 @@ export interface Projection {
   readonly export: (name: string) => string;
   readonly owner: (privateId: string) => Owner | undefined;
   /** The code a child's document holds for the bridge of `name`. */
-  readonly bridgeCode: (document: Document.State, name: string) => string | undefined;
+  readonly bridgeCode: (document: Child.Contents, name: string) => string | undefined;
   /** Replaces a child's document with `entries`, in order. */
   readonly write: (
     child: Child.Child,
@@ -110,13 +109,13 @@ function ownerOf(id: string): Owner | undefined {
   }
 }
 
-const same = (a: Entry, b: Entry) =>
+const same = (a: Child.Cell, b: Entry) =>
   a.code === b.code &&
   a.name === b.name &&
   JSON.stringify(a.config) === JSON.stringify(b.config);
 
 /** The changes that turn the document `known` into `entries`. */
-function changesOf(known: Document.State, entries: ReadonlyArray<Entry>) {
+function changesOf(known: Child.Contents, entries: ReadonlyArray<Entry>) {
   const wanted = new Set(entries.map((entry) => entry.id));
   const changes: Array<Protocol.Change> = [];
 
@@ -214,8 +213,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
               }
 
               const own = yield* Scope.fork(scope);
-              const child = yield* Child.open({
-                connection: options.connection,
+              const child = yield* Child.open(options.connection, {
                 name: Ids.make(`compose-${kind}`),
                 observe,
                 locked,

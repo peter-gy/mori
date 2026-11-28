@@ -8,7 +8,10 @@
  *
  * An export cell captures a value through {@link Spool.engine}, whose `capture`
  * reserves the bytes in the budget, writes them to a fresh temporary file with an
- * exclusive, no-follow create, and answers the receipt the cell shows. The coordinator
+ * exclusive, no-follow create, and answers the receipt the cell shows. An engine out
+ * of the composite's process writes its own temporary files into a directory of the
+ * child's, which {@link Spool.files} gives it, and the budget counts their bytes once
+ * the coordinator adopts them. The coordinator
  * then {@link Spool.adopt adopts} the receipt once: it opens the file without
  * following links, checks its owner, size, and SHA-256 against the receipt, decodes
  * it under the JSON contract, and installs it by digest. A bridge reads a blob through
@@ -59,10 +62,23 @@ export interface Blob {
   readonly handle: string;
 }
 
+/** Where an engine out of the composite's process reads and writes blobs. */
+export interface Files {
+  /**
+   * The directory `notebookId`'s export cells write their temporary files into,
+   * created on first use. The child's attempt settles by removing what is left there.
+   */
+  readonly incoming: (notebookId: string) => Effect.Effect<string>;
+  /** The file of the installed blob a digest names. */
+  readonly path: (digest: string) => string;
+}
+
 /** The spool of one composite host process. */
 export interface Spool {
   /** What engine hosts receive as their `spool` option. */
   readonly engine: Transfer.Spool;
+  /** What an engine out of the composite's process uses. */
+  readonly files: Files;
   /**
    * Verifies the receipt an export cell of `notebookId` showed for `name`, installs
    * its blob, and pins it for `owner`.
@@ -202,6 +218,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     }
   >();
   const staged = new Map<string, ReadonlySet<string>>();
+  /** The directory each child of an engine out of the process writes its captures into. */
+  const external = new Map<string, string>();
   /** Files a removal could not delete, by path, with the bytes they still take. */
   const leftovers = new Map<string, number>();
 
@@ -485,18 +503,28 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           );
         }
 
+        const own = external.get(notebookId);
         const sourceFile = temporary.get(receipt.file);
         if (
-          sourceFile?.notebookId !== notebookId ||
-          sourceFile.encoding !== receipt.encoding ||
-          sourceFile.bytes !== receipt.bytes
+          own === undefined &&
+          (sourceFile?.notebookId !== notebookId ||
+            sourceFile.encoding !== receipt.encoding ||
+            sourceFile.bytes !== receipt.bytes)
         ) {
           return yield* refused(
             `The receipt for ${name} names a file this export did not write`,
           );
         }
 
-        const source = NodePath.join(incoming, receipt.file);
+        // A file an engine out of the process wrote joins the budget as it is adopted.
+        const source =
+          own === undefined
+            ? NodePath.join(incoming, receipt.file)
+            : NodePath.join(own, receipt.file);
+
+        if (own !== undefined) {
+          yield* reserve(receipt.bytes);
+        }
         const data = yield* Effect.tryPromise({
           try: () => readOwned(source, receipt.bytes),
           catch: (cause) =>
@@ -537,7 +565,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
         if (sound) {
           temporary.delete(receipt.file);
-          yield* remove(source, receipt.bytes);
+          yield* remove(source, own === undefined ? receipt.bytes : 0);
         } else {
           yield* Effect.tryPromise({
             try: async () => {
@@ -558,7 +586,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           blobs.set(digest, {
             bytes: receipt.bytes,
             encoding: receipt.encoding,
-            capturedAt: sourceFile.capturedAt,
+            capturedAt: sourceFile?.capturedAt ?? new Date().toISOString(),
             pins: new Set([owner]),
           });
         } else {
@@ -584,6 +612,33 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       loadTable,
     },
     read: (digest) => serial(read(digest)),
+    files: {
+      incoming: (notebookId) =>
+        serial(
+          Effect.suspend(() => {
+            const known = external.get(notebookId);
+
+            if (known !== undefined) {
+              return Effect.succeed(known);
+            }
+
+            const directory = NodePath.join(
+              incoming,
+              `x-${Buffer.from(notebookId, "utf8").toString("hex")}`,
+            );
+
+            external.set(notebookId, directory);
+
+            return Effect.as(
+              Effect.promise(() =>
+                NodeFs.mkdir(directory, { recursive: true, mode: 0o700 }),
+              ),
+              directory,
+            );
+          }),
+        ),
+      path: pathOf,
+    },
     adopt,
     blob: blobOf,
     stage: (notebookId, digests) =>
@@ -611,6 +666,20 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             if (owner.notebookId === notebookId) {
               temporary.delete(file);
               yield* remove(NodePath.join(incoming, file), owner.bytes);
+            }
+          }
+
+          // What an engine out of the process left in its directory was never adopted,
+          // such as a partial file of an export that stopped mid-write.
+          const own = external.get(notebookId);
+
+          if (own !== undefined) {
+            const left = yield* Effect.promise(() =>
+              NodeFs.readdir(own).catch(() => [] as Array<string>),
+            );
+
+            for (const file of left) {
+              yield* remove(NodePath.join(own, file), 0);
             }
           }
         }),

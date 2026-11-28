@@ -4,6 +4,7 @@ import * as MockBackend from "@mori/core/testing/MockBackend";
 import { describe, expect, it } from "@effect/vitest";
 import { Deferred, Effect, Option, Semaphore } from "effect";
 import * as Child from "../src/Child.ts";
+import * as Engines from "../src/Engines.ts";
 
 const projectId = Protocol.Schemas.ProjectId.make("children");
 
@@ -30,15 +31,21 @@ const opened = Effect.fnUntraced(function* () {
 
   const lock = yield* Semaphore.make(1);
   const overflowed = yield* Deferred.make<string>();
-  const child = yield* Child.open({
-    connection: { host, create: (name) => ({ project_id: projectId, name }) },
-    name: "child",
-    observe: (record) =>
-      record._tag === "Overflowed"
-        ? Effect.asVoid(Deferred.succeed(overflowed, record.message))
-        : Effect.void,
-    locked: (effect) => lock.withPermits(1)(effect),
-  });
+  const child = yield* Child.open(
+    {
+      host,
+      create: (name) => ({ project_id: projectId, name }),
+      forms: Engines.sql().forms,
+    },
+    {
+      name: "child",
+      observe: (record) =>
+        record._tag === "Lost"
+          ? Effect.asVoid(Deferred.succeed(overflowed, record.message))
+          : Effect.void,
+      locked: (effect) => lock.withPermits(1)(effect),
+    },
+  );
   const emit = (data: string) =>
     host.emit({ key: null, notebookId: child.id, body: { type: "line", data } });
 

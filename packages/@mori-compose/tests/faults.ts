@@ -201,6 +201,10 @@ export function controlled(base: Engines.Engine): Controlled {
     ...base,
     launch: (context) =>
       Effect.map(base.launch(context), (connection) => {
+        if (!("host" in connection)) {
+          return connection;
+        }
+
         raw = connection.host;
 
         return { ...connection, host: wrap(connection.host) };

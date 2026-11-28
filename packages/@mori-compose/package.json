@@ -9,6 +9,7 @@
     "@mori/clients": "workspace:*",
     "@mori/core": "workspace:*",
     "@mori/js": "workspace:*",
+    "@mori/protocol": "workspace:*",
     "@mori/sql": "workspace:*",
     "effect": "4.1.7",
     "marked": "18.3.0"

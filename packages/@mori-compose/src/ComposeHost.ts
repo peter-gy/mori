@@ -263,6 +263,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       engine.launch({
         directory: NodePath.join(directory, "engines", engine.kind),
         spool: spool.engine,
+        files: spool.files,
       }),
       (connection) => ({ engine, connection }),
     ),

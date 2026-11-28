@@ -110,6 +110,26 @@ async function setup(text: string) {
 
 type Setup = Awaited<ReturnType<typeof setup>>;
 
+/**
+ * Adds cells after the runtime started, so a run opens and starts their engine's
+ * child itself, and waits until the composite analyzed them.
+ */
+async function added(s: Setup, cells: Readonly<Record<string, string>>) {
+  const edited = data(
+    await s.notebook.client.edit(
+      Object.entries(cells).map(([id, code]) => ({
+        kind: "create_cell" as const,
+        cell: { id, code, name: id },
+      })),
+    ),
+  );
+
+  await until(() => s.stream.state.analysis?.document_etag === edited.document.etag);
+}
+
+/** A document with only a Markdown note, which starts no engine's child. */
+const note = document({ note: "%%md\nA note" });
+
 /** Submits a run of `cell` without waiting for it, answering its id. */
 async function submit({ notebook, stream }: Setup, cell: string) {
   const etag = stream.state.cells.get(cell)?.etag ?? "";
@@ -517,11 +537,15 @@ describe("direct child control", () => {
       await until(() => s.stream.state.runtime?.state.status === "ended");
 
       const ending = await Effect.runPromise(handle.runtime);
-      const restarted = await s.notebook.start();
-      const run = await submit(s, "hold");
+      // The new runtime's preparation waits for the shutdown before it starts a child.
+      const starting = s.notebook.start();
 
       await NodeTimers.setTimeout(300);
       release.open();
+
+      const restarted = await starting;
+      const run = await submit(s, "hold");
+
       expect(await completion(s, run)).toMatchObject({
         outcome: { kind: "succeeded" },
       });
@@ -614,9 +638,11 @@ describe("direct child control", () => {
     }
   }, 60_000);
   it("starts no child runtime a run was opening when the stop arrived", async () => {
-    const s = await setup(document({ sq: "%%sql\nsq = 1", j: "%%js\nconst j = 2;" }));
+    const s = await setup(note);
 
     try {
+      await added(s, { sq: "%%sql\nsq = 1", j: "%%js\nconst j = 2;" });
+
       const opening = latch();
       const stopping = latch();
 
@@ -661,9 +687,13 @@ describe("direct child control", () => {
   }, 60_000);
 
   it("removes a child notebook whose opening a stop interrupted, file and all", async () => {
-    const s = await setup(held("hold", 7, 100));
+    const s = await setup(note);
 
     try {
+      await added(s, {
+        hold: "%%js\nconst hold = await new Promise((resolve) => setTimeout(() => resolve(7), 100));",
+      });
+
       const answered = latch();
 
       const before = created(s.js).length;
@@ -809,7 +839,7 @@ describe("direct child control", () => {
       expect(s.stream.state.runtime?.state).toMatchObject({
         outcome: {
           kind: "failed",
-          message: expect.stringContaining("records overflowed"),
+          message: expect.stringContaining("lost its records"),
         },
       });
       expect((await completion(s, run))?.status).toBe("completed");

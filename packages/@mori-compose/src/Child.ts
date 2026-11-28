@@ -1,22 +1,24 @@
 /**
- * One child notebook a coordinator owns on an engine host in its own process.
+ * One child notebook a coordinator owns on an engine host.
  *
- * {@link open} creates the notebook, follows it through the host's log, and deletes it
- * when the scope closes. Every request is a direct call on the host's service, made
- * once, so it answers with its result or with the problem the host refused it with.
- * The host hands over each record of the child as it appends it, the child keeps them
- * in log order, and {@link Child.drain} applies them under the owner's lock, so the
- * owner sees every change in order and can apply what a call caused before it acts on
- * the call's answer. A child begins empty and without a runtime, so following it from
- * its creation misses nothing the owner acts on.
+ * {@link open} creates the notebook, follows its records, and deletes it when the scope
+ * closes. An engine host in the composite's process is called directly, so every
+ * request answers with its result or with the problem the host refused it with, and
+ * the host hands over each record as it appends it. A remote engine, such as the
+ * private marimo, opens its children itself through {@link Inbox}, and answers an
+ * ambiguity by losing the child.
+ *
+ * The child keeps the records its owner has not applied in log order, and
+ * {@link Child.drain} applies them under the owner's lock, so the owner sees every
+ * change in order and can apply what a call caused before it acts on the call's
+ * answer. A child begins empty and without a runtime, so following it from its
+ * creation misses nothing the owner acts on.
  *
  * @module
  */
 import type { Capture } from "@mori/core/Value";
-import type * as Document from "@mori/core/Document";
 import type * as Host from "@mori/core/Host";
 import * as Protocol from "@mori/core/Protocol";
-import type * as StreamLog from "@mori/core/StreamLog";
 import { Deferred, Effect, Exit, Queue, Schema } from "effect";
 import type * as Engines from "./Engines.ts";
 
@@ -33,12 +35,38 @@ export type Record =
   | { readonly _tag: "ExecutionRemoved"; readonly id: string }
   | { readonly _tag: "Output"; readonly output: Protocol.Output }
   | { readonly _tag: "Console"; readonly console: Protocol.Console }
+  | { readonly _tag: "Input"; readonly input: Protocol.Input }
   | { readonly _tag: "Variable"; readonly variable: Protocol.Variable }
   | { readonly _tag: "VariableRemoved"; readonly id: string }
+  /** The child applied every record it held, so nothing more follows for now. */
+  | { readonly _tag: "Idle" }
   /** A record that does not decode, which breaks the protocol. */
   | { readonly _tag: "Invalid"; readonly message: string }
-  /** The child held more records for its owner than its budget, and dropped them. */
-  | { readonly _tag: "Overflowed"; readonly message: string };
+  /**
+   * The owner's account of the child is gone, as when the child held more records than
+   * its budget or its engine's process was retired. The child delivers nothing more.
+   */
+  | { readonly _tag: "Lost"; readonly message: string };
+
+/** A cell of a child's document, as the owner wrote it. */
+export interface Cell {
+  readonly id: string;
+  readonly code: string;
+  readonly name: string;
+  readonly config: Protocol.CellConfig;
+  readonly etag: string;
+}
+
+/** A child's document, which its owner alone writes. */
+export interface Contents {
+  /** Cells in document order, by id. */
+  readonly cells: ReadonlyMap<string, Cell>;
+  readonly etag: string;
+  readonly orderEtag: string;
+}
+
+/** The problems a child answers a refused input reply with. */
+type Refusal = Protocol.Problems.ConflictProblem | Protocol.Problems.NotFoundProblem;
 
 /** A child notebook and the calls the owner makes on it. */
 export interface Child {
@@ -47,8 +75,10 @@ export interface Child {
     revision: Protocol.Revision,
   ) => Effect.Effect<Capture | null, ChildError>;
   readonly id: string;
-  /** The child's document as its host holds it now. */
-  readonly document: Effect.Effect<Document.State>;
+  /** How the coordinator writes import and export cells this child runs. */
+  readonly forms: Pick<Engines.Forms, "load" | "export">;
+  /** The child's document as its owner last wrote it. */
+  readonly document: Effect.Effect<Contents>;
   /** Applies changes to the child's document as one edit. */
   readonly edit: (
     changes: ReadonlyArray<Protocol.Change>,
@@ -75,17 +105,24 @@ export interface Child {
    * already ended or is gone is left alone.
    */
   readonly cancel: (runId: string) => Effect.Effect<void>;
+  /**
+   * Delivers the answer to a pending input of the child's runtime. A refusal is the
+   * problem the child answered with, and a `ChildError` leaves the delivery unknown.
+   */
+  readonly reply: (
+    inputId: string,
+    value: string,
+  ) => Effect.Effect<void, ChildError | Refusal>;
   /** The child's analysis of the document `etag`, once its host has published it. */
   readonly analysis: (etag: string) => Effect.Effect<Protocol.Analysis, ChildError>;
   /** Hands the owner every record the child delivered and it has not seen, in log order. */
   readonly drain: Effect.Effect<void>;
-  /** Whether the child outgrew its record budget, after which it delivers nothing. */
+  /** Whether the owner's account of the child is gone, after which it delivers nothing. */
   readonly lost: () => boolean;
 }
 
-/** How to open a child notebook. */
+/** How the owner receives a child's records. */
 export interface Options {
-  readonly connection: Engines.Connection;
   /** The child's name on its host, unique within the composite host process. */
   readonly name: string;
   /** Receives each record in log order, under `locked`. */
@@ -106,6 +143,7 @@ const decoders = {
   console: Schema.decodeUnknownSync(
     Schema.Struct({ console: Protocol.Schemas.Console }),
   ),
+  input: Schema.decodeUnknownSync(Schema.Struct({ input: Protocol.Schemas.Input })),
   variable: Schema.decodeUnknownSync(
     Schema.Struct({ variable: Protocol.Schemas.Variable }),
   ),
@@ -115,13 +153,19 @@ const decoders = {
   removed: Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String })),
 };
 
+/** One entry of a child's log, as its host appends or sends it. */
+export interface Entry {
+  readonly event: string;
+  readonly data: unknown;
+}
+
 type Decoded =
   | Record
   | { readonly _tag: "Analysis"; readonly analysis: Protocol.Analysis };
 
 /** The record an entry carries, or undefined for a kind the owner ignores. */
-function decode(entry: StreamLog.Entry): Decoded | undefined {
-  const data: unknown = entry.data;
+function decode(entry: Entry): Decoded | undefined {
+  const data = entry.data;
 
   switch (entry.event) {
     case "runtime":
@@ -136,6 +180,8 @@ function decode(entry: StreamLog.Entry): Decoded | undefined {
       return { _tag: "Output", output: decoders.output(data).output };
     case "console":
       return { _tag: "Console", console: decoders.console(data).console };
+    case "input":
+      return { _tag: "Input", input: decoders.input(data).input };
     case "variable":
       return { _tag: "Variable", variable: decoders.variable(data).variable };
     case "variable.removed":
@@ -148,7 +194,7 @@ function decode(entry: StreamLog.Entry): Decoded | undefined {
 }
 
 /** The record an entry carries, with a record that does not decode as invalid. */
-function decodeSafely(entry: StreamLog.Entry): Decoded | undefined {
+export function decodeSafely(entry: Entry): Decoded | undefined {
   try {
     return decode(entry);
   } catch (error) {
@@ -158,6 +204,177 @@ function decodeSafely(entry: StreamLog.Entry): Decoded | undefined {
     };
   }
 }
+
+/**
+ * How much of a child's log the child holds for its owner. Each entry counts the bytes
+ * of its UTF-8 JSON and {@link overhead} bytes more, from when the host appends it
+ * until the owner has applied it, so many small entries are bounded as well as a few
+ * large ones, and one entry larger than the budget is never held.
+ */
+const budget = 16 * 1024 ** 2;
+const overhead = 256;
+
+/** How long the child waits for its host to analyze a document it was given. */
+const analysisTime = "30 seconds";
+
+/** The records a child holds for its owner, and the analyses its owner waits for. */
+interface Inbox {
+  /** Holds an entry the host delivered, in order. It never waits. */
+  readonly deliver: (entry: Entry) => void;
+  /** Drops what the child holds and tells the owner its account of the child is gone. */
+  readonly lose: (message: string) => void;
+  readonly drain: Effect.Effect<void>;
+  readonly analysis: (etag: string) => Effect.Effect<Protocol.Analysis, ChildError>;
+  readonly lost: () => boolean;
+}
+
+/**
+ * Holds a child's records for its owner within the budget, and applies them under the
+ * owner's lock from a fiber in the current scope.
+ */
+export const inbox = Effect.fnUntraced(function* (options: Options) {
+  /** Entries the host appended that the owner has not applied, oldest first, with their size. */
+  const delivered: Array<{ readonly entry: Entry; readonly size: number }> = [];
+  /** What the delivered entries count against the budget, the one being applied included. */
+  let held = 0;
+  /** Why the child holds nothing more, once its owner's account of it is gone. */
+  let gone: string | null = null;
+  let reported = false;
+  const arrived = yield* Queue.sliding<void>(1);
+  let analysis: Protocol.Analysis | null = null;
+  const waiters = new Set<{
+    readonly etag: string;
+    readonly done: Deferred.Deferred<Protocol.Analysis, ChildError>;
+  }>();
+
+  const lose = (message: string) => {
+    if (gone !== null) {
+      return;
+    }
+
+    gone = message;
+    delivered.length = 0;
+    held = 0;
+    Queue.offerUnsafe(arrived, undefined);
+  };
+
+  // Past the budget the child stops holding entries and only wakes the drain, which
+  // reports the loss.
+  const deliver = (entry: Entry) => {
+    if (gone !== null) {
+      return;
+    }
+
+    const size = Buffer.byteLength(JSON.stringify(entry.data), "utf8") + overhead;
+
+    if (held + size > budget) {
+      return lose(
+        `${options.name} held more than ${budget} bytes of records its owner had not seen`,
+      );
+    }
+
+    delivered.push({ entry, size });
+    held += size;
+    Queue.offerUnsafe(arrived, undefined);
+  };
+
+  // An entry stays charged while the owner applies it, and a loss meanwhile drops it
+  // with the rest.
+  const drain = Effect.gen(function* () {
+    let applied = false;
+
+    for (
+      let item = delivered.at(0);
+      item !== undefined && gone === null;
+      item = delivered.at(0)
+    ) {
+      applied = true;
+      const decoded = decodeSafely(item.entry);
+
+      if (decoded?._tag === "Analysis") {
+        const published = decoded.analysis;
+
+        analysis = published;
+
+        for (const waiter of waiters) {
+          if (waiter.etag === published.document_etag) {
+            Deferred.doneUnsafe(waiter.done, Exit.succeed(published));
+            waiters.delete(waiter);
+          }
+        }
+      } else if (decoded !== undefined) {
+        yield* options.observe(decoded);
+      }
+
+      if (gone === null) {
+        delivered.shift();
+        held -= item.size;
+      }
+    }
+
+    if (applied && gone === null) {
+      yield* options.observe({ _tag: "Idle" });
+    }
+
+    if (gone !== null && !reported) {
+      reported = true;
+
+      const lost = new ChildError({ message: gone });
+
+      for (const waiter of waiters) {
+        Deferred.doneUnsafe(waiter.done, Exit.fail(lost));
+        waiters.delete(waiter);
+      }
+
+      yield* options.observe({ _tag: "Lost", message: gone });
+    }
+  });
+
+  yield* Queue.take(arrived).pipe(
+    Effect.andThen(options.locked(drain)),
+    Effect.forever,
+    Effect.forkScoped,
+  );
+
+  const self: Inbox = {
+    deliver,
+    lose,
+    drain,
+    analysis: (etag) =>
+      Effect.suspend(() => {
+        if (analysis?.document_etag === etag) {
+          return Effect.succeed(analysis);
+        }
+
+        if (gone !== null) {
+          return Effect.fail(new ChildError({ message: gone }));
+        }
+
+        const waiter = {
+          etag,
+          done: Deferred.makeUnsafe<Protocol.Analysis, ChildError>(),
+        };
+
+        waiters.add(waiter);
+
+        return Deferred.await(waiter.done).pipe(
+          Effect.timeoutOrElse({
+            duration: analysisTime,
+            orElse: () =>
+              Effect.fail(
+                new ChildError({
+                  message: `${options.name} did not analyze its cells in ${analysisTime}`,
+                }),
+              ),
+          }),
+          Effect.ensuring(Effect.sync(() => waiters.delete(waiter))),
+        );
+      }),
+    lost: () => gone !== null,
+  };
+
+  return self;
+});
 
 /**
  * Stops a child's runtime, then removes the child with what its store holds.
@@ -180,122 +397,26 @@ const refused = (problem: {
   readonly detail?: string | undefined;
 }) => new ChildError({ message: problem.detail ?? problem._tag });
 
-/**
- * How much of a child's log the child holds for its owner. Each entry counts the bytes
- * of its UTF-8 JSON and {@link overhead} bytes more, from when the host appends it
- * until the owner has applied it, so many small entries are bounded as well as a few
- * large ones, and one entry larger than the budget is never held.
- */
-const budget = 16 * 1024 ** 2;
-const overhead = 256;
-
-/** How long the child waits for its host to analyze a document it was given. */
-const analysisTime = "30 seconds";
-
-/** Creates a child notebook, follows its log, and deletes it when the scope closes. */
-export const open = Effect.fnUntraced(function* (options: Options) {
-  const host = options.connection.host;
+/** Creates a child notebook on an engine host in the composite's process. */
+const embedded = Effect.fnUntraced(function* (
+  connection: Engines.Embedded,
+  options: Options,
+) {
+  const host = connection.host;
   // Creating the notebook and registering its removal are one acquisition, which
   // interruption cannot split, so every notebook the host created leaves with the scope.
   const record = yield* Effect.acquireRelease(
     host
-      .create({ key: null, body: options.connection.create(options.name) })
+      .create({ key: null, body: connection.create(options.name) })
       .pipe(Effect.mapError(refused)),
     (created) => remove(host, created.id),
   );
   const notebookId = record.id;
   const handle = yield* host.notebook(notebookId).pipe(Effect.mapError(refused));
+  const records = yield* inbox(options);
 
-  /** Entries the host appended that the owner has not applied, oldest first, with their size. */
-  const delivered: Array<{ readonly entry: StreamLog.Entry; readonly size: number }> =
-    [];
-  /** What the delivered entries count against the budget, the one being applied included. */
-  let held = 0;
-  /** Set once the entries outgrew the budget, after which the child holds none. */
-  let overflowed = false;
-  let reported = false;
-  const arrived = yield* Queue.sliding<void>(1);
-  let analysis: Protocol.Analysis | null = null;
-  const waiters = new Set<{
-    readonly etag: string;
-    readonly done: Deferred.Deferred<Protocol.Analysis, ChildError>;
-  }>();
-
-  // The follower runs inside the host's append, so it never waits: past the budget it
-  // stops holding entries and only wakes the drain, which reports the loss.
-  yield* host
-    .follow(notebookId, (entry) => {
-      if (overflowed) {
-        return;
-      }
-
-      const size = Buffer.byteLength(JSON.stringify(entry.data), "utf8") + overhead;
-
-      if (held + size > budget) {
-        overflowed = true;
-        delivered.length = 0;
-        held = 0;
-      } else {
-        delivered.push({ entry, size });
-        held += size;
-      }
-
-      Queue.offerUnsafe(arrived, undefined);
-    })
-    .pipe(Effect.mapError(refused));
-
-  // An entry stays charged while the owner applies it, and an overflow meanwhile drops
-  // it with the rest.
-  const drain = Effect.gen(function* () {
-    for (
-      let item = delivered.at(0);
-      item !== undefined && !overflowed;
-      item = delivered.at(0)
-    ) {
-      const decoded = decodeSafely(item.entry);
-
-      if (decoded?._tag === "Analysis") {
-        const published = decoded.analysis;
-
-        analysis = published;
-
-        for (const waiter of waiters) {
-          if (waiter.etag === published.document_etag) {
-            Deferred.doneUnsafe(waiter.done, Exit.succeed(published));
-            waiters.delete(waiter);
-          }
-        }
-      } else if (decoded !== undefined) {
-        yield* options.observe(decoded);
-      }
-
-      if (!overflowed) {
-        delivered.shift();
-        held -= item.size;
-      }
-    }
-
-    if (overflowed && !reported) {
-      reported = true;
-
-      const lost = new ChildError({
-        message: `${options.name} held more than ${budget} bytes of records its owner had not seen`,
-      });
-
-      for (const waiter of waiters) {
-        Deferred.doneUnsafe(waiter.done, Exit.fail(lost));
-        waiters.delete(waiter);
-      }
-
-      yield* options.observe({ _tag: "Overflowed", message: lost.message });
-    }
-  });
-
-  yield* Queue.take(arrived).pipe(
-    Effect.andThen(options.locked(drain)),
-    Effect.forever,
-    Effect.forkScoped,
-  );
+  // The follower runs inside the host's append, so it never waits.
+  yield* host.follow(notebookId, records.deliver).pipe(Effect.mapError(refused));
 
   const live = Effect.map(handle.runtime, (runtime) =>
     runtime !== null && runtime.state.status !== "ended" ? runtime : null,
@@ -303,6 +424,7 @@ export const open = Effect.fnUntraced(function* (options: Options) {
 
   const child: Child = {
     id: notebookId,
+    forms: connection.forms,
     document: handle.document,
     readValue: (name, revision) =>
       handle.readValue(name, revision).pipe(Effect.mapError(refused)),
@@ -347,44 +469,26 @@ export const open = Effect.fnUntraced(function* (options: Options) {
         .pipe(Effect.mapError(refused)),
     cancel: (runId) =>
       host.cancel({ key: null, notebookId, body: { runId } }).pipe(Effect.ignore),
-    analysis: (etag) =>
-      Effect.suspend(() => {
-        if (analysis?.document_etag === etag) {
-          return Effect.succeed(analysis);
-        }
-
-        if (overflowed) {
-          return Effect.fail(
-            new ChildError({ message: `${options.name} lost records of its analysis` }),
-          );
-        }
-
-        const waiter = {
-          etag,
-          done: Deferred.makeUnsafe<Protocol.Analysis, ChildError>(),
-        };
-
-        waiters.add(waiter);
-
-        return Deferred.await(waiter.done).pipe(
-          Effect.timeoutOrElse({
-            duration: analysisTime,
-            orElse: () =>
-              Effect.fail(
-                new ChildError({
-                  message: `${options.name} did not analyze its cells in ${analysisTime}`,
-                }),
-              ),
-          }),
-          Effect.ensuring(Effect.sync(() => waiters.delete(waiter))),
-        );
-      }),
-    drain,
-    lost: () => overflowed,
+    reply: (inputId, value) =>
+      host.reply({ key: null, notebookId, body: { inputId, value } }).pipe(
+        Effect.asVoid,
+        Effect.catch((error): Effect.Effect<never, ChildError | Refusal> =>
+          error._tag === "ConflictProblem" || error._tag === "NotFoundProblem"
+            ? Effect.fail(error)
+            : Effect.fail(refused(error)),
+        ),
+      ),
+    analysis: records.analysis,
+    drain: records.drain,
+    lost: records.lost,
   };
 
   return child;
 });
+
+/** Creates a child notebook on an engine, follows its records, and deletes it when the scope closes. */
+export const open = (connection: Engines.Connection, options: Options) =>
+  "open" in connection ? connection.open(options) : embedded(connection, options);
 
 /** A cell a run names, with the etag its host checks. */
 const cellRef = (cell: { readonly id: string; readonly etag: string }) => ({

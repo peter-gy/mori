@@ -126,12 +126,53 @@ type Private =
 interface Mirror {
   /** What each child execution stands for, by child execution id. */
   readonly executions: Map<string, Private>;
+  /**
+   * The public execution each child cell execution stands for, kept after the child
+   * retires the execution, since a value carried forward keeps its revision.
+   */
+  readonly origins: Map<string, Protocol.ExecutionId>;
   /** The public binding each child variable item stands for, by child item id. */
   readonly variables: Map<
     string,
     { readonly name: string; readonly exec: Mirrored; readonly execution: string }
   >;
+  /** The public input each child input stands for, by child input id. */
+  readonly inputs: Map<string, Protocol.ItemId>;
+  /**
+   * Child variable updates held until the next record shows whether the child
+   * republished the completion of the cell whose own code made them.
+   */
+  readonly updates: Array<Update>;
 }
+
+/** A child variable update the coordinator has not published yet. */
+interface Update {
+  readonly name: string;
+  readonly type: string | null;
+  readonly preview: string | null;
+  /** The child revision the update reached. */
+  readonly revision: Protocol.Revision;
+}
+
+/** What a composite runtime's preparation started: one child runtime per engine. */
+interface Prepared {
+  readonly children: ReadonlyArray<{
+    readonly kind: string;
+    readonly child: Child.Child;
+    readonly runtime: Protocol.Runtime;
+  }>;
+  /** Marks the children adopted, so the preparation's scope leaves them running. */
+  readonly adopt: () => void;
+}
+
+/** A mirror with nothing in it, for a child of a new composite runtime. */
+const emptyMirror = (): Mirror => ({
+  executions: new Map(),
+  origins: new Map(),
+  variables: new Map(),
+  inputs: new Map(),
+  updates: [],
+});
 
 /** One child run a composite run admitted, until it ends. */
 interface Attempt {
@@ -223,12 +264,15 @@ function revisionOf(
   }
 
   const owner = mirror.executions.get(revision.execution_id);
+  const origin = mirror.origins.get(revision.execution_id);
 
   return owner?.kind === "bridge"
     ? (owner.staged?.revision ?? null)
     : owner?.kind === "cell"
       ? { execution_id: owner.exec.id, update: revision.update }
-      : null;
+      : origin !== undefined
+        ? { execution_id: origin, update: revision.update }
+        : null;
 }
 
 /** A child execution's `depends_on`, in composite revisions. */
@@ -278,6 +322,11 @@ export const make =
       /** Shutdowns under way, which end child runtimes a later runtime must not reuse. */
       const shutdowns = new Set<Deferred.Deferred<void>>();
       let runtime: Runtime | null = null;
+      /** Where each public input goes: the child and the child input it mirrors. */
+      const inputs = new Map<
+        string,
+        { readonly child: Child.Child; readonly input: string }
+      >();
 
       const projections = new Map<string, Projection.Projection>();
 
@@ -804,6 +853,7 @@ export const make =
             }
 
             entry = { kind: "cell", attempt, exec, consoles: new Map() };
+            mirror.origins.set(execution.id, exec.id);
           } else if (owner.kind === "bridge") {
             entry = {
               kind: "bridge",
@@ -966,7 +1016,10 @@ export const make =
       /** Mirrors an output, console entry, or variable of a child execution. */
       const item = (
         mirror: Mirror,
-        record: Extract<Child.Record, { _tag: "Output" | "Console" | "Variable" }>,
+        record: Extract<
+          Child.Record,
+          { _tag: "Output" | "Console" | "Input" | "Variable" }
+        >,
       ) =>
         Effect.gen(function* () {
           switch (record._tag) {
@@ -1022,6 +1075,34 @@ export const make =
 
               return;
             }
+            case "Input": {
+              const input = record.input;
+              const entry = mirror.executions.get(input.execution_id);
+
+              // Core cancels a public input when its execution completes, and answers
+              // one when its reply reaches the child, so only a new prompt goes out.
+              if (
+                entry?.kind !== "cell" ||
+                input.status !== "pending" ||
+                mirror.inputs.has(input.id)
+              ) {
+                return;
+              }
+
+              const id = Ids.item();
+
+              mirror.inputs.set(input.id, id);
+              inputs.set(id, { child: entry.attempt.child, input: input.id });
+
+              return yield* report(
+                Backend.Event.InputRequested({
+                  executionId: entry.exec.id,
+                  prompt: input.prompt,
+                  password: input.password,
+                  id,
+                }),
+              );
+            }
             case "Variable": {
               const variable = record.variable;
               const entry = mirror.executions.get(variable.execution_id);
@@ -1036,39 +1117,109 @@ export const make =
                 execution: variable.execution_id,
               });
 
-              return yield* advance(entry.exec, variable);
+              return yield* advance(mirror, entry.exec, variable);
             }
           }
         });
 
+      /** The public execution that binds each name in the composite runtime. */
+      const binders = new Map<string, Protocol.ExecutionId>();
+
       /**
        * Brings a public binding to the execution and revision a child record names: a
-       * record of another execution binds the name anew, and each later update advances
-       * it to the child's revision.
+       * record of another execution binds the name anew, at the revision it carried
+       * forward when it kept an earlier execution's value, and each later update of the
+       * binding advances it to the child's revision. Updates wait in the mirror until
+       * the next record of the child.
        */
-      const advance = (exec: Mirrored, variable: Protocol.Variable) =>
+      const advance = (mirror: Mirror, exec: Mirrored, variable: Protocol.Variable) =>
         Effect.gen(function* () {
           const details = {
             name: variable.name,
             type: variable.type,
             preview: variable.preview,
           };
-          let current = revisions.get(variable.name);
+          const carried =
+            variable.revision.execution_id === variable.execution_id
+              ? undefined
+              : (revisionOf(mirror, variable.revision) ?? undefined);
 
-          if (current?.execution_id !== exec.id) {
-            current = { execution_id: exec.id, update: 0 };
-            revisions.set(variable.name, current);
-            yield* report(
-              Backend.Event.VariableBound({ executionId: exec.id, ...details }),
+          if (binders.get(variable.name) !== exec.id) {
+            const revision = carried ?? { execution_id: exec.id, update: 0 };
+
+            binders.set(variable.name, exec.id);
+            revisions.set(variable.name, revision);
+
+            return yield* report(
+              Backend.Event.VariableBound({
+                executionId: exec.id,
+                ...details,
+                revision: carried,
+              }),
             );
           }
 
-          while (current.update < variable.revision.update) {
-            current = { ...current, update: current.update + 1 };
-            revisions.set(variable.name, current);
-            yield* report(
-              Backend.Event.VariableUpdated({ runtimeId: runtimeOf(), ...details }),
-            );
+          const current = revisions.get(variable.name);
+
+          if (current !== undefined && current.update < variable.revision.update) {
+            mirror.updates.push({ ...details, revision: variable.revision });
+
+            return;
+          }
+
+          // A later frame of the same binding describes its value better, as marimo's
+          // preview of a value it formatted after binding it does.
+          yield* report(
+            Backend.Event.VariableBound({
+              executionId: exec.id,
+              ...details,
+              revision: current,
+            }),
+          );
+        });
+
+      /**
+       * Publishes the updates a child held, each as far as the child revision it
+       * reached. An update the child paired with the republished completion of the cell
+       * whose own code made it names that cell, so its result stays current.
+       */
+      const publish = (mirror: Mirror, exempt?: Protocol.Execution) =>
+        Effect.gen(function* () {
+          for (const update of mirror.updates.splice(0)) {
+            const read =
+              exempt?.state.status === "completed"
+                ? exempt.state.depends_on[update.name]
+                : undefined;
+            const owner =
+              exempt === undefined ? undefined : mirror.executions.get(exempt.id);
+            const exemptCell =
+              owner?.kind === "cell" &&
+              read !== undefined &&
+              read !== null &&
+              read.execution_id === update.revision.execution_id &&
+              read.update === update.revision.update
+                ? Protocol.Schemas.CellId.make(owner.exec.cell)
+                : undefined;
+
+            for (
+              let current = revisions.get(update.name);
+              current !== undefined && current.update < update.revision.update;
+              current = revisions.get(update.name)
+            ) {
+              revisions.set(update.name, { ...current, update: current.update + 1 });
+              yield* report(
+                Backend.Event.VariableUpdated({
+                  runtimeId: runtimeOf(),
+                  name: update.name,
+                  type: update.type,
+                  preview: update.preview,
+                  exemptCell:
+                    current.update + 1 === update.revision.update
+                      ? exemptCell
+                      : undefined,
+                }),
+              );
+            }
           }
         });
 
@@ -1084,6 +1235,7 @@ export const make =
             revisions.get(bound.name)?.execution_id === bound.exec.id
           ) {
             revisions.delete(bound.name);
+            binders.delete(bound.name);
             yield* report(
               Backend.Event.VariableUnbound({
                 runtimeId: runtimeOf(),
@@ -1127,12 +1279,16 @@ export const make =
             );
           }
 
-          // The child dropped records the coordinator never saw, so the runtime's account
-          // of it is gone, and the next run opens a fresh child.
-          if (record._tag === "Overflowed") {
-            return yield* fault(
-              `The ${kind} engine's records overflowed: ${record.message}`,
-            );
+          // The coordinator's account of the child is gone, as when it dropped records
+          // the coordinator never saw or its engine's process was retired, so a runtime
+          // that holds the child faults, and the next run opens a fresh one.
+          if (record._tag === "Lost") {
+            const current = runtime;
+
+            return current !== null &&
+              (current.children.has(kind) || current.starting.has(kind))
+              ? yield* fault(`The ${kind} engine lost its records: ${record.message}`)
+              : undefined;
           }
 
           if (record._tag === "Runtime") {
@@ -1143,6 +1299,13 @@ export const make =
 
           if (records === undefined) {
             return;
+          }
+
+          if (records.updates.length > 0) {
+            yield* publish(
+              records,
+              record._tag === "Execution" ? record.execution : undefined,
+            );
           }
 
           switch (record._tag) {
@@ -1162,8 +1325,11 @@ export const make =
               return retired(records, record.id);
             case "Output":
             case "Console":
+            case "Input":
             case "Variable":
               return yield* item(records, record);
+            case "Idle":
+              return;
             case "VariableRemoved":
               return yield* unbind(records, record.id);
           }
@@ -1385,7 +1551,7 @@ export const make =
           return;
         }
 
-        const forms = projection.engine.forms;
+        const accepts = projection.engine.forms.accepts;
         const staged = new Map<string, Staged>();
 
         const runnable = yield* locked(
@@ -1484,7 +1650,8 @@ export const make =
           hide_code: false,
           expand_output: false,
         };
-        const bridged = [...read].filter((name) => forms.accepts(name)).sort();
+        const bridged = [...read].filter(accepts).sort();
+        const forms = child.forms;
 
         if (run.fenced) {
           return;
@@ -1733,8 +1900,20 @@ export const make =
         );
       });
 
-      const backend: Backend.Backend = {
-        prepare: () => Effect.void,
+      /** The engines the latest document's cells name, in the order the host lists them. */
+      const needed = () => {
+        const kinds = new Set(
+          [...statusDocument.cells.values()].map(
+            (cell) => Grammar.parse(cell.code).kind,
+          ),
+        );
+
+        return options.engines.flatMap(({ engine }) =>
+          kinds.has(engine.kind) ? [engine.kind] : [],
+        );
+      };
+
+      const backend: Backend.Backend<Prepared> = {
         readValue: (name, revision) =>
           Effect.gen(function* () {
             const captured = captures.get(captureKey(name, revision));
@@ -1774,26 +1953,118 @@ export const make =
             }
             return null;
           }),
-        start: (runtimeId) =>
+        // A preparation starts the child runtime of each engine the document needs,
+        // after the shutdowns of earlier runtimes ended theirs. Children a runtime never
+        // adopts stop with the preparation's scope.
+        prepare: () =>
           Effect.gen(function* () {
-            runtime = {
+            const children: Array<Prepared["children"][number]> = [];
+            let adopted = false;
+
+            yield* Effect.addFinalizer(() =>
+              adopted
+                ? Effect.void
+                : Effect.forEach(children, ({ child }) => Effect.ignore(child.stop), {
+                    discard: true,
+                  }),
+            );
+            yield* Effect.forEach([...shutdowns], Deferred.await, { discard: true });
+
+            for (const kind of needed()) {
+              const projection = projections.get(kind);
+
+              if (projection === undefined) {
+                continue;
+              }
+
+              engineStates.set(kind, {
+                status: "starting",
+                version: null,
+                message: null,
+              });
+              yield* publishState;
+
+              const started = yield* Effect.gen(function* () {
+                const child = yield* projection.execution;
+                const runtime = (yield* child.live) ?? (yield* child.start);
+
+                return { kind, child, runtime };
+              }).pipe(
+                Effect.tapError((error) =>
+                  Effect.sync(() =>
+                    engineStates.set(kind, {
+                      status: "unavailable",
+                      version: null,
+                      message: error.message,
+                    }),
+                  ).pipe(Effect.andThen(publishState)),
+                ),
+                Effect.mapError(
+                  (error) =>
+                    new Backend.BackendError({
+                      message: `The ${kind} engine could not start: ${error.message}`,
+                    }),
+                ),
+              );
+
+              children.push(started);
+            }
+
+            return {
+              children,
+              adopt: () => {
+                adopted = true;
+              },
+            };
+          }),
+        start: (runtimeId, prepared) =>
+          Effect.gen(function* () {
+            const current: Runtime = {
               id: runtimeId,
               scope: yield* Scope.fork(scope),
-              children: new Map(),
+              children: new Map(
+                prepared.children.map(({ kind, runtime }) => [kind, runtime.id]),
+              ),
               starting: new Map(),
               mirrors: new Map(
-                options.engines.map(({ engine }) => [
-                  engine.kind,
-                  { executions: new Map(), variables: new Map() },
-                ]),
+                options.engines.map(({ engine }) => [engine.kind, emptyMirror()]),
               ),
               stopping: false,
               ended: false,
             };
+
+            runtime = current;
+            prepared.adopt();
             revisions.clear();
+            binders.clear();
+            inputs.clear();
             engineStates.clear();
+
+            for (const { kind, runtime: started } of prepared.children) {
+              engineStates.set(kind, {
+                status: "ready",
+                version: started.marimo_version,
+                message: null,
+              });
+            }
+
             yield* publishState;
-            yield* report(Backend.Event.Running({ runtimeId, version: null }));
+            yield* report(
+              Backend.Event.Running({
+                runtimeId,
+                version:
+                  prepared.children.find(({ kind }) => kind === "python")?.runtime
+                    .marimo_version ?? null,
+              }),
+            );
+
+            // A child runtime that ended between the preparation and its adoption is
+            // gone as surely as one that ends later.
+            for (const { kind, child, runtime: started } of prepared.children) {
+              if ((yield* child.live)?.id !== started.id) {
+                yield* fault(`The ${kind} engine's runtime ended`);
+              }
+            }
           }),
         stop: (runtimeId) =>
           Effect.gen(function* () {
@@ -1882,7 +2153,27 @@ export const make =
             yield* revoke(() => true);
           }),
         ),
-        replyInput: () => Effect.void,
+        // The answer goes to the child once, under the lock, so the child's records
+        // after it wait until the answer is delivered. A delivery whose outcome is
+        // unknown retired the child's engine, and core ends the input's run.
+        replyInput: (inputId, value) =>
+          Effect.suspend(() => {
+            const target = inputs.get(inputId);
+
+            if (target === undefined) {
+              return Effect.fail(
+                new Protocol.Problems.NotFoundProblem({
+                  detail: `No input ${inputId}`,
+                }),
+              );
+            }
+
+            return locked(target.child.reply(target.input, value)).pipe(
+              Effect.catchTag("ChildError", (error) =>
+                Effect.die(new Error(error.message)),
+              ),
+            );
+          }),
         forget: (runId) =>
           locked(
             Effect.gen(function* () {
@@ -1907,6 +2198,18 @@ export const make =
                 for (const [id, entry] of records.executions) {
                   if (entry.attempt.run.id === runId) {
                     retired(records, id);
+                  }
+                }
+
+                // An origin stays while a binding still holds a revision it names.
+                for (const [id, origin] of records.origins) {
+                  if (
+                    !mirrored.has(origin) &&
+                    ![...revisions.values()].some(
+                      (revision) => revision.execution_id === origin,
+                    )
+                  ) {
+                    records.origins.delete(id);
                   }
                 }
               }

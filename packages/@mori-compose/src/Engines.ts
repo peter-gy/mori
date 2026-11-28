@@ -6,14 +6,18 @@
  * and {@link js} serves JavaScript notebooks, each in the composite's process: the
  * coordinator holds each host's service and calls it directly, so every call answers
  * with its result or a typed problem, and follows each child notebook through the
- * host's log. Both run lazily, so they evaluate what the coordinator asks for and the
- * ancestors they consider stale.
+ * host's log. {@link python} runs a stock `marimo edit` the composite owns and reaches
+ * it over loopback HTTP. Every engine runs lazily, so it evaluates what the
+ * coordinator asks for and the ancestors it considers stale.
  *
  * @example
  * ```ts
  * import { ComposeHost, Engines } from "@mori/compose";
  *
- * const host = ComposeHost.layer({ root: "notebooks", engines: [Engines.sql(), Engines.js()] });
+ * const host = ComposeHost.layer({
+ *   root: "notebooks",
+ *   engines: [Engines.sql(), Engines.python({ checkout: "../marimo" }), Engines.js()],
+ * });
  * ```
  *
  * @module
@@ -26,15 +30,31 @@ import { Analysis, JsHost } from "@mori/js";
 import { parseSqlCell, SqlHost } from "@mori/sql";
 import { Context, Effect, Layer } from "effect";
 import type { Scope } from "effect";
+import type * as Child from "./Child.ts";
+import * as Marimo from "./Marimo.ts";
+import * as Python from "./Python.ts";
+import type * as Spool from "./Spool.ts";
 
-/** A launched engine host, which only the composite that launched it holds. */
-export interface Connection {
+/** An engine host in the composite's process, which only the composite that launched it holds. */
+export interface Embedded {
   readonly host: Host.Interface;
   /** The body of the `notebook.create` request that makes a projection named `name`. */
   readonly create: (
     name: string,
   ) => Protocol.Of<typeof Protocol.Schemas.CreateNotebookRequest>;
+  readonly forms: Forms;
 }
+
+/** An engine host out of the composite's process, which opens its children itself. */
+export interface Remote {
+  /** Opens a child notebook for the lifetime of the scope. */
+  readonly open: (
+    options: Child.Options,
+  ) => Effect.Effect<Child.Child, Child.ChildError, Scope.Scope>;
+}
+
+/** A launched engine host. */
+export type Connection = Embedded | Remote;
 
 /** How the coordinator writes an engine's import and export cell forms. */
 export interface Forms {
@@ -48,20 +68,22 @@ export interface Forms {
   readonly isForm: (body: string) => boolean;
 }
 
+/** What an engine's host receives when the composite host launches it. */
+export interface Launch {
+  /** The engine's own folder in the composite's instance directory. */
+  readonly directory: string;
+  /** What the import and export cells of an engine in the composite's process use. */
+  readonly spool: Transfer.Spool;
+  /** Where an engine out of the composite's process reads and writes blobs. */
+  readonly files: Spool.Files;
+}
+
 /** An engine a composite host evaluates cells of one kind with. */
 export interface Engine {
   /** The marker kind of the cells it evaluates, such as `sql`. */
-  readonly kind: "sql" | "js";
-  /**
-   * Starts the engine's private host for the lifetime of the scope.
-   *
-   * `directory` is the engine's own folder in the composite's instance directory, and
-   * `spool` is what its import and export cells use.
-   */
-  readonly launch: (context: {
-    readonly directory: string;
-    readonly spool: Transfer.Spool;
-  }) => Effect.Effect<Connection, never, Scope.Scope>;
+  readonly kind: "sql" | "js" | "python";
+  /** Starts the engine's private host for the lifetime of the scope. */
+  readonly launch: (context: Launch) => Effect.Effect<Connection, never, Scope.Scope>;
   readonly forms: Forms;
 }
 
@@ -85,23 +107,29 @@ export const sql = (): Engine => ({
   launch: ({ spool }) =>
     Effect.map(
       build(SqlHost.layer({ scratchEngine: "duckdb", onCellChange: "lazy", spool })),
-      (host) => ({ host, create: (name) => ({ project_id: project("sql"), name }) }),
+      (host): Embedded => ({
+        host,
+        create: (name) => ({ project_id: project("sql"), name }),
+        forms: sqlForms,
+      }),
     ),
-  forms: {
-    accepts: (name) => {
-      const parsed = parseSqlCell(`${name} = mori.load(null)`);
-
-      return parsed.kind === "import" && parsed.name === name;
-    },
-    load: (name, handle) => `${name} = mori.load(${literal(handle)})`,
-    export: (name) => `mori.export(${name})`,
-    isForm: (body) => {
-      const kind = parseSqlCell(body).kind;
-
-      return kind === "import" || kind === "export";
-    },
-  },
+  forms: sqlForms,
 });
+
+const sqlForms: Forms = {
+  accepts: (name) => {
+    const parsed = parseSqlCell(`${name} = mori.load(null)`);
+
+    return parsed.kind === "import" && parsed.name === name;
+  },
+  load: (name, handle) => `${name} = mori.load(${literal(handle)})`,
+  export: (name) => `mori.export(${name})`,
+  isForm: (body) => {
+    const kind = parseSqlCell(body).kind;
+
+    return kind === "import" || kind === "export";
+  },
+};
 
 /** JavaScript, through a private `@mori/js` host whose projections are files in its folder. */
 export const js = (): Engine => ({
@@ -118,14 +146,37 @@ export const js = (): Engine => ({
       return {
         host,
         create: (name: string) => ({ project_id: project("js"), path: name + ".js" }),
+        forms: jsForms,
       };
     }),
-  forms: {
-    accepts: (name) =>
-      !name.startsWith("_") &&
-      Analysis.parseCell(`const ${name} = await mori.load(null);`).form?.name === name,
-    load: (name, handle) => `const ${name} = await mori.load(${literal(handle)});`,
-    export: (name) => `mori.export(${name});`,
-    isForm: (body) => Analysis.parseCell(body).form !== null,
-  },
+  forms: jsForms,
+});
+
+const jsForms: Forms = {
+  accepts: (name) =>
+    !name.startsWith("_") &&
+    Analysis.parseCell(`const ${name} = await mori.load(null);`).form?.name === name,
+  load: (name, handle) => `const ${name} = await mori.load(${literal(handle)});`,
+  export: (name) => `mori.export(${name});`,
+  isForm: (body) => Analysis.parseCell(body).form !== null,
+};
+
+/** How to run the Python engine. */
+export interface PythonOptions {
+  /** A marimo checkout at the revision whose protocol mori vendors. */
+  readonly checkout: string;
+}
+
+/**
+ * Python, through a stock `marimo edit` the composite owns, whose projections are
+ * notebooks in its folder.
+ *
+ * The process starts when a notebook first needs Python. An answer it loses, a request
+ * that outlasts its bound, or a stream that breaks retires the process, and the next
+ * runtime that needs Python starts a fresh one.
+ */
+export const python = (options: PythonOptions): Engine => ({
+  kind: "python",
+  launch: (context) => Marimo.engine({ ...context, checkout: options.checkout }),
+  forms: Python.forms,
 });
