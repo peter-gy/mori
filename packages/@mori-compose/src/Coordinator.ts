@@ -197,6 +197,12 @@ interface Attempt {
   readonly transfers: boolean;
   /** Done once the attempt has ended. */
   readonly done: Deferred.Deferred<void>;
+  /**
+   * Whether the child cancelled a cell of the attempt that the composite never asked
+   * to cancel. A private notebook's work is cancelled by no one else, so its runtime
+   * is ending.
+   */
+  abandoned: boolean;
 }
 
 /** A composite run while the coordinator works on it. */
@@ -216,6 +222,8 @@ interface RunState {
   readonly transfers: Map<string, string>;
   /** Whether an execution of the run failed. */
   failed: boolean;
+  /** Whether the run's end was reported. */
+  done: boolean;
   attempt: Attempt | null;
 }
 
@@ -683,6 +691,22 @@ export const make =
         }
       };
 
+      /** Reports a run's end once, whichever of its orchestration or a fault gets there. */
+      const finish = (
+        run: RunState,
+        outcome: "succeeded" | "failed" | "cancelled",
+        message?: string,
+      ) =>
+        Effect.suspend(() => {
+          if (run.done) {
+            return Effect.void;
+          }
+
+          run.done = true;
+
+          return report(Backend.Event.RunDone({ runId: run.id, outcome, message }));
+        });
+
       /**
        * Cancels the child run of each attempt `revoked` selects, by its id, and applies
        * what the children delivered meanwhile. Runs under the lock, after the fences.
@@ -715,7 +739,22 @@ export const make =
 
           current.ended = true;
 
+          // The runtime exited on its own, so each unfinished run fails with its reason
+          // and an execution it started fails indeterminate, since no engine can say
+          // what became of it. Core cancels the queued ones as the run ends. Each run is
+          // settled before its fence, which would wake its orchestration to report it
+          // cancelled, so the outcome is the same however the fibers interleave.
           for (const run of runs.values()) {
+            if (!run.done) {
+              for (const exec of run.executions.values()) {
+                if (exec.started) {
+                  yield* completed(exec, failure("indeterminate", reason));
+                }
+              }
+
+              yield* finish(run, "failed", reason);
+            }
+
             fence(run);
           }
 
@@ -973,6 +1012,14 @@ export const make =
             } else if (state.status === "completed") {
               if (state.started_at !== null) {
                 yield* started(exec, state.started_at);
+              }
+
+              // The child cancelled work the composite never asked it to cancel, so its
+              // runtime is ending, and the fault that follows settles the execution.
+              if (state.outcome.kind === "cancelled" && !exec.run.fenced) {
+                entry.attempt.abandoned = true;
+
+                return;
               }
 
               yield* completed(
@@ -1768,6 +1815,7 @@ export const make =
                 failures: new Map(),
                 transfers,
                 done: Deferred.makeUnsafe<void>(),
+                abandoned: false,
               };
 
               attempts.add(attempt);
@@ -1788,6 +1836,16 @@ export const make =
 
         // The run goes on once its attempt ended, so an engine never holds two.
         yield* Deferred.await(admitted.attempt.done);
+
+        // The child's runtime may report its end after the attempt's, so an abandoned
+        // attempt faults the runtime here, with the reason the report would give.
+        if (admitted.attempt.abandoned) {
+          yield* locked(
+            Effect.suspend(() =>
+              run.fenced ? Effect.void : fault(`The ${kind} engine's runtime ended`),
+            ),
+          );
+        }
 
         yield* locked(
           Effect.forEach(
@@ -1813,19 +1871,11 @@ export const make =
         );
 
         if (Result.isFailure(analysis)) {
-          return yield* report(
-            Backend.Event.RunDone({
-              runId: run.id,
-              outcome: "failed",
-              message: analysis.failure.message,
-            }),
-          );
+          return yield* finish(run, "failed", analysis.failure.message);
         }
 
         if (analysis.success === undefined || run.fenced) {
-          return yield* report(
-            Backend.Event.RunDone({ runId: run.id, outcome: "cancelled" }),
-          );
+          return yield* finish(run, "cancelled");
         }
 
         const result = analysis.success;
@@ -1904,11 +1954,9 @@ export const make =
           }
         }
 
-        yield* report(
-          Backend.Event.RunDone({
-            runId: run.id,
-            outcome: run.fenced ? "cancelled" : run.failed ? "failed" : "succeeded",
-          }),
+        yield* finish(
+          run,
+          run.fenced ? "cancelled" : run.failed ? "failed" : "succeeded",
         );
       });
 
@@ -2147,6 +2195,7 @@ export const make =
               causes: new Map(),
               transfers: new Map(),
               failed: false,
+              done: false,
               attempt: null,
             };
 

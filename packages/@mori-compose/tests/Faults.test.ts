@@ -110,6 +110,47 @@ describe("faults in a child engine", () => {
     }
   }, 60_000);
 
+  it("fails the run and its started cell with the reason when a child runtime ends mid-run", async () => {
+    const { s, js, notebook, stream } = await setup(
+      document({
+        threshold: "%%sql\nthreshold = 500",
+        slow: "%%js\nconst slow = await new Promise((resolve) => setTimeout(() => resolve(threshold), 4000));",
+        after: "%%js\nconst after = slow + 1;",
+      }),
+    );
+
+    try {
+      const run = await submit(notebook, stream, "threshold");
+
+      await until(
+        () => latest(stream.state, "slow").execution?.state.status === "running",
+      );
+
+      const child = await Effect.runPromise(js.host().notebook(js.execution()));
+
+      await Effect.runPromise(child.restart(null));
+      await until(() => stream.state.runs.get(run)?.state.status === "completed");
+
+      const reason = "The js engine's runtime ended";
+
+      expect(stream.state.runtime?.state).toMatchObject({
+        outcome: { kind: "failed", message: reason },
+      });
+      expect(stream.state.runs.get(run)?.state).toMatchObject({
+        outcome: { kind: "failed", message: reason },
+      });
+      expect(latest(stream.state, "threshold").outcome).toEqual({ kind: "succeeded" });
+      expect(latest(stream.state, "slow").outcome).toMatchObject({
+        kind: "failed",
+        error: { kind: "indeterminate", message: reason },
+      });
+      expect(latest(stream.state, "after").outcome).toEqual({ kind: "cancelled" });
+    } finally {
+      stream.close();
+      await s.close();
+    }
+  }, 60_000);
+
   it("keeps a run running while a child works, and cancels it on request", async () => {
     const { s, js, notebook, stream } = await setup(slow);
 
