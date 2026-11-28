@@ -48,7 +48,7 @@ Every cell can use `md`, `html`, and `svg` template tags, which render as HTML a
 
 `runtime.execute` evaluates scratch code against the notebook's values. Its declarations and assignments stay local, so it binds nothing, and an assigned name starts from the notebook's value, so `a += 1` reads `a`. Scratch code shares the objects cells hold. When the contents of a value it reads by name differ afterwards, as after `list.push(1)`, the variable's revision advances and the results that read it become outdated. Changes cells make to the values they read, and changes made through closures or by background work, are not tracked.
 
-A composite host passes a `spool` option, through which two more cell forms move values between engines. A cell that is exactly `const plan = await mori.load("<handle>");` binds a fresh copy of a value another engine captured, and a cell that is exactly `mori.export(plan);` captures the value `plan` holds as JSON, refusing values that would not read back the same, such as a `Map` or an integer beyond ±(2⁵³ − 1). The forms are cell syntax rather than calls, so a cell that binds `mori` does not change them, and without a spool they fail with `spool-unavailable`. [Composite notebooks](../@mori-compose/README.md)
+A composite host supplies a spool for cross-engine values. The cell form `const plan = await mori.load("<handle>");` binds a fresh copy of a staged value. The form `mori.export(plan);` captures its binding as JSON or, for an array of plain records, as an Arrow table. Both forms require a spool. [Composite notebooks](../@mori-compose/README.md)
 
 Notebook code runs in the worker with the privileges of the user running the host, so serve only notebooks you trust.
 
@@ -59,5 +59,5 @@ An interrupt stops the running execution and the work earlier executions left ru
 Read a published variable with `GET /api/marimo/v1/notebooks/{id}/value`.
 Send its `name`, `execution_id`, and `update` as query parameters and the host
 token as a bearer credential. The worker samples JSON values up to 16 MiB and
-encodes arrays of plain records with matching columns as Arrow IPC. A 412
+encodes arrays of plain records as Arrow IPC. A 412
 response includes the current binding so a reader can request its revision.

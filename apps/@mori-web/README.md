@@ -53,3 +53,5 @@ vp dev    # in apps/@mori-web
 ```
 
 `vp dev` serves the app with hot reload on `http://localhost:5173` and proxies `/api` to the gateway on port 2780, which answers that origin only when `--public-origin` lists it. Open `http://localhost:5173/#key=dev`. `vp build` writes `dist`, which `mori web` serves.
+
+The launcher reads each composite notebook’s engines from the host catalog. Opening the notebook follows its document, runs, and bindings through the mori Effect client.
