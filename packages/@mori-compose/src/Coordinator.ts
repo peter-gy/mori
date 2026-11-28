@@ -312,6 +312,11 @@ export const make =
       const results = new Map<string, Plan.Result>();
       const revisions = new Map<string, Protocol.Revision>();
       const latest = new Map<string, string>();
+      /**
+       * The execution each cell's latest one replaced, whose value an edited import
+       * cell may carry forward, so its origin outlives its run.
+       */
+      const predecessors = new Map<string, string>();
       const captures = new Map<
         string,
         { readonly digest: string; readonly exec: string }
@@ -454,6 +459,13 @@ export const make =
             };
 
             retire(cell);
+
+            const previous = latest.get(cell);
+
+            if (previous !== undefined) {
+              predecessors.set(cell, previous);
+            }
+
             latest.set(cell, exec.id);
             mirrored.set(exec.id, exec);
             run.executions.set(cell, exec);
@@ -2201,10 +2213,14 @@ export const make =
                   }
                 }
 
-                // An origin stays while a binding still holds a revision it names.
+                // An origin stays while a binding still holds a revision it names, or
+                // while its execution is the one a cell's latest replaced.
+                const replaced = new Set(predecessors.values());
+
                 for (const [id, origin] of records.origins) {
                   if (
                     !mirrored.has(origin) &&
+                    !replaced.has(origin) &&
                     ![...revisions.values()].some(
                       (revision) => revision.execution_id === origin,
                     )
@@ -2229,6 +2245,7 @@ export const make =
                     if (!document.cells.has(cell)) {
                       retire(cell);
                       latest.delete(cell);
+                      predecessors.delete(cell);
                     }
                   }
                 }),

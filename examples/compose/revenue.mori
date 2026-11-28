@@ -14,10 +14,14 @@ threshold = 500
 # %% {"id":"segments","name":"segments","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":180}
 %%sql
 segments = mo.sql(f"""SELECT lifetime_revenue > {threshold} AS high, count(*) AS customers, avg(lifetime_revenue)::DOUBLE AS mean_ltv FROM ltv GROUP BY high ORDER BY high""")
-# %% {"id":"plan","name":"plan","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":138}
-%%js
-const high = segments.find(row => row.high);
-const plan = {startingCustomers: high.customers, price: Math.round(high.mean_ltv / 24)};
+# %% {"id":"plan","name":"plan","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":169}
+%%python
+_high = next(row for row in segments if row["high"])
+plan = {
+    "startingCustomers": _high["customers"],
+    "price": round(_high["mean_ltv"] / 24, 2),
+}
+plan
 # %% {"id":"customers","name":"customers","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":133}
 %%js
 const customers = Array.from({length:months}, (_, month) => Math.round(plan.startingCustomers * (1 + growth - churn) ** month));

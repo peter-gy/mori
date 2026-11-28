@@ -50,4 +50,4 @@ Configure a reverse proxy to point at the gateway's loopback address and pass th
 
 `mori serve compose ./notebooks --grant mori-js` permits value reads on the path-backed notebooks listed by that JavaScript host when the command starts. Repeat `--grant` to include a SQL host. Each host name must resolve to one live discovery record.
 
-`mori demo` starts the ecommerce and pricing source notebooks and grants the composite access to those two paths. Open `revenue.mori` to run the forecast. Running a changed `growth` cell in `pricing.js` updates the linked assumption and schedules the forecast cells that use it.
+`mori demo` starts the ecommerce and pricing source notebooks and grants the composite access to those two paths. Open `revenue.mori` to run the forecast: DuckDB splits the linked customers by a threshold, a Python cell turns the high segment into a plan, and JavaScript cells project it. The Python cell needs the marimo checkout. Running a changed `growth` cell in `pricing.js` updates the linked assumption and schedules the forecast cells that use it.

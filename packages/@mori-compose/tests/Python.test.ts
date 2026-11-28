@@ -137,6 +137,98 @@ live("a composite notebook with a Python engine", () => {
     }
   }, 120_000);
 
+  it("reads a DuckDB table in Python as records and hands its plan to JavaScript", async () => {
+    const s = await open(
+      {
+        "table.mori": document({
+          threshold: "%%sql\nthreshold = 500",
+          segments:
+            '%%sql\nsegments = mo.sql(f"""SELECT revenue > {threshold} AS high, count(*) AS customers, avg(revenue)::DOUBLE AS mean FROM (VALUES (100), (700), (900)) AS t(revenue) GROUP BY high ORDER BY high""")',
+          plan: '%%python\n_high = next(row for row in segments if row["high"])\nplan = {"customers": _high["customers"], "price": round(_high["mean"] / 24, 2)}\nplan',
+          revenue: "%%js\nconst revenue = plan.customers * plan.price;",
+        }),
+      },
+      { engines: engines() },
+    );
+
+    try {
+      const notebook = await s.notebook("table.mori");
+      const stream = follow(notebook.client);
+
+      await until(() => stream.state.ready);
+      await notebook.start();
+      expect((await notebook.run("threshold")).state).toMatchObject({
+        outcome: { kind: "succeeded" },
+      });
+      await until(() => latest(stream.state, "revenue").outcome !== undefined, 30_000);
+      expect(latest(stream.state, "plan").outcome).toEqual({ kind: "succeeded" });
+      expect(
+        latest(stream.state, "revenue").variables.map((item) => item.preview),
+      ).toEqual(["66.66"]);
+      expect(latest(stream.state, "plan").dependsOn).toMatchObject({
+        segments: {
+          execution_id: latest(stream.state, "segments").execution?.id,
+          update: 0,
+        },
+      });
+      stream.close();
+    } finally {
+      await s.close();
+    }
+  }, 120_000);
+
+  it("keeps the revision of a module an edited import cell carries forward", async () => {
+    const s = await open(
+      {
+        "import.mori": document({
+          imports: "import math",
+          tau: "%%python\ntau = math.tau",
+          shown: "%%js\nconst shown = tau.toFixed(2);",
+        }),
+      },
+      { engines: engines() },
+    );
+
+    try {
+      const notebook = await s.notebook("import.mori");
+      const stream = follow(notebook.client);
+
+      await until(() => stream.state.ready);
+      await notebook.start();
+      await notebook.run("imports");
+      await until(() => latest(stream.state, "shown").outcome !== undefined, 30_000);
+
+      const first = latest(stream.state, "imports").execution?.id;
+      const edited = await notebook.replace("imports", "import math\nimport json");
+
+      await until(
+        () => stream.state.cells.get("imports")?.etag === edited.cells["imports"]?.etag,
+      );
+      await notebook.run("imports");
+      await until(() => latest(stream.state, "imports").execution?.id !== first);
+      await until(() => latest(stream.state, "shown").outcome !== undefined, 30_000);
+
+      const binding = [...stream.state.variables.values()].find(
+        (variable) => variable.name === "math",
+      );
+
+      expect(binding?.revision).toEqual({ execution_id: first, update: 0 });
+      expect(latest(stream.state, "tau").dependsOn).toEqual({
+        math: { execution_id: first, update: 0 },
+      });
+      expect(freshness(stream.state)).toEqual(
+        new Map([
+          ["imports", "current"],
+          ["tau", "current"],
+          ["shown", "current"],
+        ]),
+      );
+      stream.close();
+    } finally {
+      await s.close();
+    }
+  }, 120_000);
+
   it("answers a Python cell's input() through the protocol", async () => {
     const s = await open(
       {

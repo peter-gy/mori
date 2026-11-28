@@ -13,7 +13,10 @@
  * writes them, stops at the transfer limit, and shows the receipt as
  * `application/json` media through `_mime_`. An import opens the installed blob
  * without following a link, requires a regular file the user owns whose bytes match
- * the digest, and decodes it.
+ * the digest, and decodes it. A table arrives as an Arrow IPC stream, which the import
+ * reads with pyarrow and turns into a list of dicts under `records-v1`: dates and
+ * timestamps become ISO strings, timestamps in UTC, and a decimal, an integer beyond
+ * ±(2⁵³ − 1), or a duplicate column name is refused with the cast that fixes it.
  *
  * Handles, names, and paths enter the code as JSON string literals, which are Python
  * string literals too, and names pass {@link forms}' `accepts` first.
@@ -63,7 +66,7 @@ const keywords = new Set([
 
 const literal = (value: string) => JSON.stringify(value);
 
-const handlePattern = /^sha256-([0-9a-f]{64})\.json$/;
+const handlePattern = /^sha256-([0-9a-f]{64})\.(json|arrow)$/;
 
 /** Where the forms of one child read and write blobs. */
 export interface Files {
@@ -144,8 +147,76 @@ _export(${name}, ${literal(name)}, ${literal(files.incoming)}, ${files.limit})
 `;
 }
 
+/** Reads an installed blob without following a link and checks it against its digest. */
+const reader = `def _read(path, digest, handle):
+    with _os.fdopen(_os.open(path, _os.O_RDONLY | _os.O_NOFOLLOW), "rb") as blob:
+        info = _os.fstat(blob.fileno())
+        if not _stat.S_ISREG(info.st_mode) or info.st_uid != _os.getuid():
+            raise RuntimeError(f"{handle} is not a regular file this user owns")
+        data = blob.read()
+    if _hashlib.sha256(data).hexdigest() != digest:
+        raise RuntimeError(f"The bytes of {handle} do not match its digest")
+    return data`;
+
+/** Turns an Arrow table into records under `records-v1`. */
+const records = `def _records(table, name):
+    columns = table.column_names
+    if len(set(columns)) != len(columns):
+        raise ValueError(f"{name} has duplicate column names; alias them apart")
+
+    def convert(value, path):
+        if value is None or isinstance(value, (bool, str)):
+            return value
+        if isinstance(value, int):
+            if abs(value) > 9007199254740991:
+                raise ValueError(f"{path} is outside ±(2**53 - 1); cast it with ::DOUBLE or ::VARCHAR")
+            return value
+        if isinstance(value, float):
+            if not _math.isfinite(value):
+                raise ValueError(f"{path} is {value}, which records-v1 refuses")
+            return value
+        if isinstance(value, _datetime.datetime):
+            moment = value if value.tzinfo is None else value.astimezone(_datetime.timezone.utc)
+            return moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        if isinstance(value, _datetime.date):
+            return value.isoformat()
+        if isinstance(value, list):
+            return [convert(item, f"{path}[{index}]") for index, item in enumerate(value)]
+        if isinstance(value, dict):
+            return {key: convert(item, f"{path}[{key!r}]") for key, item in value.items()}
+        raise ValueError(f"{path} is a {type(value).__name__}, which records-v1 refuses; cast it with ::DOUBLE or ::VARCHAR")
+
+    return [
+        {column: convert(value, f"{name}[{index}][{column!r}]") for column, value in row.items()}
+        for index, row in enumerate(table.to_pylist())
+    ]`;
+
 /** An import of `name` from the installed blob `digest` names. */
-function loadCode(name: string, digest: string, files: Files) {
+function loadCode(name: string, digest: string, encoding: string, files: Files) {
+  const handle = `sha256-${digest}.${encoding}`;
+  const args = `${literal(files.path(digest))}, ${literal(digest)}, ${literal(handle)}`;
+
+  if (encoding === "arrow") {
+    return `# mori.load(${literal(name)})
+import datetime as _datetime
+import hashlib as _hashlib
+import math as _math
+import os as _os
+import stat as _stat
+
+import pyarrow as _pyarrow
+
+
+${reader}
+
+
+${records}
+
+
+${name} = _records(_pyarrow.ipc.open_stream(_read(${args})).read_all(), ${literal(name)})
+`;
+  }
+
   return `# mori.load(${literal(name)})
 import hashlib as _hashlib
 import json as _json
@@ -153,22 +224,14 @@ import os as _os
 import stat as _stat
 
 
-def _load(path, digest):
-    with _os.fdopen(_os.open(path, _os.O_RDONLY | _os.O_NOFOLLOW), "rb") as blob:
-        info = _os.fstat(blob.fileno())
-        if not _stat.S_ISREG(info.st_mode) or info.st_uid != _os.getuid():
-            raise RuntimeError(f"sha256-{digest}.json is not a regular file this user owns")
-        data = blob.read()
-    if _hashlib.sha256(data).hexdigest() != digest:
-        raise RuntimeError(f"The bytes of sha256-{digest}.json do not match its digest")
-
-    def refuse(constant):
-        raise ValueError(f"sha256-{digest}.json holds {constant}, which is not transferable JSON")
-
-    return _json.loads(data.decode("utf-8"), parse_constant=refuse)
+${reader}
 
 
-${name} = _load(${literal(files.path(digest))}, ${literal(digest)})
+def _refuse(constant):
+    raise ValueError(f"{constant} is not transferable JSON")
+
+
+${name} = _json.loads(_read(${args}).decode("utf-8"), parse_constant=_refuse)
 `;
 }
 
@@ -196,11 +259,13 @@ export const forms: Engines.Forms = {
 /** The forms of one child, which read and write the blobs `files` places. */
 export const bound = (files: Files): Pick<Engines.Forms, "load" | "export"> => ({
   load: (name, handle) => {
-    const digest = handle === null ? undefined : handlePattern.exec(handle)?.[1];
+    const matched = handle === null ? null : handlePattern.exec(handle);
+    const digest = matched?.[1];
+    const encoding = matched?.[2];
 
-    return digest === undefined
+    return digest === undefined || encoding === undefined
       ? forms.load(name, null)
-      : loadCode(name, digest, files);
+      : loadCode(name, digest, encoding, files);
   },
   export: (name) => exportCode(name, files),
 });
