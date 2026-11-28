@@ -17,5 +17,8 @@
     "@mori/js": "workspace:*",
     "@mori/sql": "workspace:*",
     "effect": "4.1.7"
+  },
+  "devDependencies": {
+    "playwright": "1.64.0"
   }
 }
