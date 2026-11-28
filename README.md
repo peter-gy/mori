@@ -12,7 +12,7 @@ bun run --cwd apps/@mori-web build
 bun apps/@mori-cli/src/main.ts demo --port 0 --print-launch-link
 ```
 
-`mori demo` writes example databases and notebooks to `./mori-examples`, serves SQL, JavaScript, and composite hosts, and prints a launch link for the web app. Open a notebook, then press **+** on the parameter the workspace suggests: its dependents turn outdated in every pane, run, and settle. Switch a pane's view, or switch the host from the header and keep the same panes. In the composite host's `tier.mori`, a JavaScript cell reads a threshold that DuckDB holds, and editing the threshold outdates the JavaScript result until the threshold runs again. Set `MARIMO_CHECKOUT` to add marimo's Python host.
+`mori demo` writes examples to `./mori-examples`. Open the launch link, choose **pricing.js** on the JavaScript host, and select **Run stale**. The notebook shows a subscription forecast. Press **+** beside a parameter to recalculate its chart and summary.
 
 ## Workspaces
 
@@ -38,19 +38,21 @@ Use [Bun](https://bun.sh/) to run the workspace and Git to fetch the marimo sour
 bun setup
 ```
 
-Setup fetches the marimo revision in the `marimo` field of [package.json](package.json), builds marimo's host protocol and client packages with marimo's pinned pnpm, and vendors them into [vendor](vendor/). Set `MARIMO_CHECKOUT` to build from an existing marimo checkout. Setup runs pnpm there and refreshes its built packages. Use a dedicated checkout for parallel work. Offline setup requires cached downloads for the pinned pnpm release and both workspaces' dependencies. The demo also reads `MARIMO_CHECKOUT` to start the Python host.
+Setup fetches the marimo revision in the `marimo` field of [package.json](package.json), builds marimo's host protocol and client packages with marimo's pinned pnpm, and vendors them into [vendor](vendor/). Set `MARIMO_CHECKOUT` to build from an existing marimo checkout. Setup runs pnpm there and refreshes its built packages. Use a dedicated checkout for parallel work. Offline setup requires cached downloads for the pinned pnpm release and both workspaces' dependencies. The default setup keeps the pinned checkout under `.cache/marimo`.
+
+To run the three-engine examples, install [uv](https://docs.astral.sh/uv/) and start the demo with that checkout after building the web app:
 
 ```sh
-MARIMO_CHECKOUT=~/src/marimo bun setup
-bun run --cwd apps/@mori-web build
-MARIMO_CHECKOUT=~/src/marimo bun apps/@mori-cli/src/main.ts demo --port 0 --print-launch-link
+bun apps/@mori-cli/src/main.ts demo --port 0 --print-launch-link --marimo ".cache/marimo/$(bun -p 'require("./package.json").marimo.revision')"
 ```
+
+Open **tier.mori** and run **threshold**. DuckDB supplies the threshold, Python builds the plan, and JavaScript displays its tier and discount. Run **greeting** separately to answer the Python prompt. **revenue.mori** also needs the running SQL and JavaScript source notebooks described in the [composite guide](packages/@mori-compose/README.md#linked-notebooks).
 
 Run hosts on their own with `mori serve sql <path>`, `mori serve js <dir>`, or `mori serve compose <dir>`, and open every host on the machine, including `marimo edit` sessions, with `mori web --print-launch-link`. The [CLI README](apps/@mori-cli/README.md) lists every command.
 
 ## Add a host or a view
 
-A host is a package that depends on `@mori/core` and provides `Host.Service`, as `@mori/sql` and `@mori/js` do. Serve it with `serveHost` from [Serve.ts](apps/@mori-cli/src/Serve.ts) and it appears in the web app, in `mori hosts`, and in moku.
+A host is a package that depends on `@mori/core` and provides `Host.Service`, as `@mori/sql` and `@mori/js` do. The [echo backend](packages/@mori-core/README.md) shows a complete host. Serve it with `serveHost` from [Serve.ts](apps/@mori-cli/src/Serve.ts) and it appears in the web app, in `mori hosts`, and in moku.
 
 A view is an Effect UI component registered with `View.define` from `@mori/view`. Its props are `View.Props`: the host's gateway id in `host`, the notebook's id in `notebook`, and the cell selected in every pane in `selected`. The view reads the notebook's state by declaring the `Notebook.Live` query for those props, and asks for a new selection by emitting `View.Events.Selected`:
 

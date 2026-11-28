@@ -8,7 +8,15 @@ bun run --cwd apps/@mori-web build
 bun apps/@mori-cli/src/main.ts demo --port 0 --print-launch-link
 ```
 
-Run the commands at the repository root. The build writes `apps/@mori-web/dist/index.html` and its assets. `mori demo` serves the SQL, JavaScript, and composite examples, including `tier.mori`, whose DuckDB and JavaScript cells share a graph. Pass `--marimo <checkout>` to include the Python host. Open the printed launch link and pick a notebook. Press **+** on the parameter the workspace offers to watch its dependents turn outdated, run, and settle. Use `mori web --print-launch-link` for hosts that are already running. [Setup requirements](../../README.md#getting-started)
+Run the commands at the repository root. The build writes `apps/@mori-web/dist/index.html` and its assets. Open the printed launch link, choose **pricing.js** on the JavaScript host, and select **Run stale** to see the subscription forecast. Press **+** beside a parameter to recalculate the chart.
+
+For **tier.mori** and **revenue.mori**, install [uv](https://docs.astral.sh/uv/) and run the demo with the pinned marimo checkout prepared by `bun setup`:
+
+```sh
+bun apps/@mori-cli/src/main.ts demo --port 0 --print-launch-link --marimo ".cache/marimo/$(bun -p 'require("./package.json").marimo.revision')"
+```
+
+Run **threshold** in **tier.mori** to pass a DuckDB value through Python to JavaScript. Use `mori web --print-launch-link` for hosts that are already running. [Setup requirements](../../README.md#getting-started)
 
 The app reads the launch key from the link's fragment, trades it for a session token with the gateway, and removes it from the address bar. Every request sends the token as `Authorization: Bearer <token>`, and the tab keeps it in `sessionStorage`, so a reload keeps the session and a new tab needs the launch link. A tab without a session shows how to open the link.
 
