@@ -59,3 +59,29 @@ export function duration(ms: number): string {
 
   return `${Math.round(ms / 60_000)} min`;
 }
+
+/** A byte count as `512 B`, `3.4 KiB`, or `12 MiB`. */
+function size(bytes: number): string {
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+
+  const [value, unit] =
+    bytes < 1024 ** 2 ? [bytes / 1024, "KiB"] : [bytes / 1024 ** 2, "MiB"];
+
+  return `${value.toFixed(value < 10 ? 1 : 0)} ${unit}`;
+}
+
+/** How a value crossed engines, as `3 B JSON, loaded in 2 ms`. */
+export function transferText(transfer: {
+  readonly bytes: number;
+  readonly encoding: string;
+  readonly materializeMs: number | null;
+}): string {
+  const loaded =
+    transfer.materializeMs === null
+      ? ""
+      : `, loaded in ${duration(transfer.materializeMs)}`;
+
+  return `${size(transfer.bytes)} ${transfer.encoding === "arrow" ? "Arrow" : "JSON"}${loaded}`;
+}

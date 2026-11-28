@@ -179,6 +179,29 @@ export function tier(
         startedAt: 1000,
         completedAt: complete ? 1008 : null,
         executions: ["e-sql", "e-js"],
+        segments: executions.map((execution, index) => ({
+          id: `s-${execution.engine ?? index}`,
+          engine: execution.engine ?? "",
+          childRun: execution.status === "queued" ? null : `child-${index}`,
+          executions: [execution.id],
+          status: execution.status,
+          startedAt: execution.startedAt,
+          completedAt: execution.completedAt,
+          inputs:
+            execution.cell === "tier"
+              ? [
+                  {
+                    name: "threshold",
+                    revision: { execution: "e-sql", update: 3 },
+                    digest: "d1",
+                    encoding: "json" as const,
+                    bytes: 3,
+                    captureMs: 1,
+                    materializeMs: execution.status === "completed" ? 2 : null,
+                  },
+                ]
+              : [],
+        })),
       },
     ],
   };

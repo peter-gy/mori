@@ -12,7 +12,7 @@ const lane = (engine: string, label: string, status: string) =>
     HtmlLocator.role("button", { name: `${label} ${status}` }),
   );
 
-it.effect("updates each engine's executions independently as the run settles", () =>
+it.effect("draws each reported engine segment as a lane that settles on its own", () =>
   Effect.gen(function* () {
     const scene = yield* HtmlScene.make(RunsView, {
       host: "compose",
@@ -30,6 +30,13 @@ it.effect("updates each engine's executions independently as the run settles", (
       .expect(lane("JavaScript", "tier", "running"))
       .toExist()
       .loaded("notebook", tier())
+      .expect(
+        Locator.inside(
+          HtmlLocator.role("list", { name: "JavaScript received" }),
+          Locator.text("3 B JSON, loaded in 2 ms"),
+        ),
+      )
+      .toExist()
       .click(
         Locator.inside(
           HtmlLocator.role("list", { name: "JavaScript" }),
@@ -52,6 +59,7 @@ const run = (id: string, cells: ReadonlyArray<string>, at: number) => ({
   startedAt: at,
   completedAt: at + 4,
   executions: cells.map((cell) => `${id}-${cell}`),
+  segments: [],
 });
 /** A completed execution of `cell` in the run its id starts with. */
 const execution = (id: string, cell: string, at: number) => ({

@@ -1,9 +1,11 @@
 /**
- * Recent runs as execution timelines with consecutive engine groups.
+ * Recent runs as execution timelines, in one lane per engine segment on a composite host.
  *
  * A run's bars are placed on its own time axis, so the order the runtime chose and
  * how long each cell took read side by side. Bars of running executions grow while
- * the run is active.
+ * the run is active. A composite host reports each step of a run's plan as a segment,
+ * so its lanes show which engine evaluated which cells, the values each engine
+ * received from another, and how long each step took.
  *
  * A host keeps one result per cell, so a later execution of a cell removes its lane
  * from earlier runs. Each run counts the results it still holds, and a completed run
@@ -17,14 +19,13 @@ import { ToastProvider } from "@effect/ui-kit";
 import { Html } from "@effect/ui/html";
 import { Button, Dot, Icon, Logo, Tag, cellEngineLabel, cellLogo } from "@mori/design";
 import type { Tone } from "@mori/design";
-import * as Composite from "@mori/view/Composite";
 import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
 import * as View from "@mori/view/View";
 import { Clock, Effect, Schedule, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { failure, notice } from "../../components/Notice.ts";
-import { duration } from "../../components/Result.ts";
+import { duration, transferText } from "../../components/Result.ts";
 import "./runs.css";
 
 const RunsViewMessage = UiSchema.TaggedEnum({
@@ -158,27 +159,90 @@ const Lane = RunsViewDef.fragment(
   },
 );
 
-const groupTone = (
+const segmentTone = (
+  segment: Snapshot.Segment,
   executions: ReadonlyArray<Snapshot.Execution>,
-): keyof typeof groupText => {
-  if (executions.some((execution) => execution.status === "running")) {
-    return "running";
-  }
-  if (executions.some((execution) => execution.status === "queued")) {
-    return "queued";
+): keyof typeof segmentText => {
+  if (segment.status !== "completed") {
+    return segment.status;
   }
 
   return executions.some((execution) => execution.outcome === "failed")
     ? "failed"
-    : "current";
+    : segment.startedAt === null
+      ? "unexecuted"
+      : "current";
 };
 
-const groupText = {
+const segmentText = {
   running: "running",
   queued: "queued",
   failed: "failed",
   current: "settled",
+  unexecuted: "not reached",
 };
+
+const SegmentLane = RunsViewDef.fragment(
+  (
+    h,
+    segment: Snapshot.Segment,
+    byId: ReadonlyMap<string, Snapshot.Execution>,
+    labels: ReadonlyMap<string, string>,
+    start: number,
+    span: number,
+    now: number,
+  ) => {
+    const executions = segment.executions.flatMap((id) => {
+      const found = byId.get(id);
+
+      return found === undefined ? [] : [found];
+    });
+    const label = cellEngineLabel(segment.engine);
+    const logo = cellLogo(segment.engine);
+    const tone = segmentTone(segment, executions);
+    const took =
+      segment.startedAt === null
+        ? null
+        : (segment.completedAt ?? now) - segment.startedAt;
+
+    return h.li
+      .key(segment.id)
+      .class("run-group")
+      .attrs({ "data-engine": segment.engine })
+      .children(
+        h.div
+          .class("run-group-head")
+          .children(
+            logo !== undefined && Logo(h, logo, 13),
+            h.span.class("run-group-engine").children(label),
+            took !== null &&
+              h.span.class("run-group-took md-data").children(duration(took)),
+            h.span.class("run-group-status").children(Dot(h, tone), segmentText[tone]),
+          ),
+        segment.inputs.length > 0 &&
+          h.ul
+            .class("run-transfers")
+            .attr("aria-label", `${label} received`)
+            .children(
+              segment.inputs.map((input) =>
+                h.li
+                  .key(input.name)
+                  .class("run-transfer")
+                  .children(
+                    h.code.class("md-mono").children(input.name),
+                    h.span.class("md-data").children(transferText(input)),
+                  ),
+              ),
+            ),
+        h.ol
+          .class("run-lanes")
+          .attr("aria-label", label)
+          .children(
+            executions.map((execution) => Lane(h, execution, labels, start, span, now)),
+          ),
+      );
+  },
+);
 
 const RunCard = RunsViewDef.fragment(
   (
@@ -258,7 +322,7 @@ const RunCard = RunsViewDef.fragment(
                     ? "Waiting for the runtime to plan this run…"
                     : "This run had no executions.",
                 )
-            : !snapshot.composite
+            : run.segments.length === 0
               ? h.ol
                   .class("run-lanes")
                   .children(
@@ -268,38 +332,10 @@ const RunCard = RunsViewDef.fragment(
                   )
               : h.ol
                   .class("run-groups")
-                  .attr("aria-label", "Executions grouped by engine")
+                  .attr("aria-label", "Engine segments")
                   .children(
-                    Composite.engineGroups(executions).map(
-                      ({ engine, executions: group }) => {
-                        const label =
-                          engine === null ? "Unknown engine" : cellEngineLabel(engine);
-                        const logo = engine === null ? undefined : cellLogo(engine);
-                        const tone = groupTone(group);
-
-                        return h.li
-                          .key(group[0]?.id ?? label)
-                          .class("run-group")
-                          .children(
-                            h.div
-                              .class("run-group-head")
-                              .children(
-                                logo !== undefined && Logo(h, logo, 13),
-                                h.span.class("run-group-engine").children(label),
-                                h.span
-                                  .class("run-group-status")
-                                  .children(Dot(h, tone), groupText[tone]),
-                              ),
-                            h.ol
-                              .class("run-lanes")
-                              .attr("aria-label", label)
-                              .children(
-                                group.map((execution) =>
-                                  Lane(h, execution, labels, start, span, now),
-                                ),
-                              ),
-                          );
-                      },
+                    run.segments.map((segment) =>
+                      SegmentLane(h, segment, byId, labels, start, span, now),
                     ),
                   ),
       );

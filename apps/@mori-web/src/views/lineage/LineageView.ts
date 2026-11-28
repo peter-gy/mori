@@ -1,6 +1,10 @@
 /**
  * The exact input revisions recorded for a cell's latest execution.
  *
+ * On a composite host, a read that crossed engines names the transfer its segment
+ * reported: the size and encoding of the bytes and how long the engine took to load
+ * them.
+ *
  * @module
  */
 import { LinkedSource } from "../../components/LinkedSource.ts";
@@ -13,7 +17,7 @@ import * as Snapshot from "@mori/view/Snapshot";
 import * as View from "@mori/view/View";
 import { Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
-import { statusText } from "../../components/Result.ts";
+import { statusText, transferText } from "../../components/Result.ts";
 import "./lineage.css";
 
 const Message = UiSchema.TaggedEnum({
@@ -82,17 +86,14 @@ const Reads = Definition.fragment(
             .class("lineage-reads")
             .attr("aria-label", "Recorded inputs")
             .children(
-              reads.map(({ consumer, read, producer, depth }) => {
+              reads.map(({ consumer, read, producer, transfer, depth }) => {
                 const source =
                   producer === undefined || producer.cell === null
                     ? undefined
                     : byCell.get(producer.cell);
                 const reader =
                   consumer.cell === null ? undefined : byCell.get(consumer.cell);
-                const handoff = Composite.crosses(
-                  producer?.engine ?? null,
-                  consumer.engine,
-                );
+                const handoff = transfer !== undefined;
 
                 return h.li
                   .key(JSON.stringify([consumer.id, read.name]))
@@ -123,7 +124,11 @@ const Reads = Definition.fragment(
                       producer !== undefined &&
                         producer.engine !== null &&
                         Engine(h, producer.engine),
-                      handoff && h.span.class("lineage-handoff").children("Handoff"),
+                      transfer !== undefined &&
+                        h.span
+                          .class("lineage-handoff")
+                          .attr("title", `sha256 ${transfer.digest}`)
+                          .children(`Handoff · ${transferText(transfer)}`),
                     ),
                     source &&
                       Object.hasOwn(snapshot.links, source.id) &&

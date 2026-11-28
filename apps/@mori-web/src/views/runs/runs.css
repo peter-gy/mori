@@ -199,3 +199,29 @@
   width: 5px;
   height: 5px;
 }
+
+.run-group-took {
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+.run-transfers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  margin: 0;
+  padding: 0 6px 5px;
+  list-style: none;
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+.run-transfer {
+  display: inline-flex;
+  gap: 6px;
+  min-width: 0;
+}
+
+.run-transfer code {
+  color: var(--ink-body);
+}

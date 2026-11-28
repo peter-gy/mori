@@ -12,26 +12,33 @@ const node = (label: string) =>
 const glows = Locator.attr("class", "graph-node-glow");
 
 describe("GraphView", () => {
-  it.effect(
-    "highlights an engine handoff while the selected consumer is outdated",
-    () =>
-      Effect.gen(function* () {
-        const scene = yield* HtmlScene.make(GraphView, { ...props, selected: "tier" });
-        const handoff = HtmlLocator.role("img", {
-          name: "Engine handoff, threshold to tier, threshold",
-        });
+  it.effect("names the bytes a segment moved across an engine handoff", () =>
+    Effect.gen(function* () {
+      const scene = yield* HtmlScene.make(GraphView, { ...props, selected: "tier" });
+      // The completed tier execution's segment reported the bytes it loaded.
+      const transferred = HtmlLocator.role("img", {
+        name: "Engine handoff, threshold to tier, threshold 3 B JSON, loaded in 2 ms",
+      });
+      // A running tier has not recorded what it read yet.
+      const planned = HtmlLocator.role("img", {
+        name: "Engine handoff, threshold to tier, threshold",
+      });
 
-        scene
-          .loaded("notebook", tier("outdated", "outdated"))
-          .expectMount(TrackWidth())
-          .expect(handoff)
-          .toHaveAttribute("data-relation", "upstream")
-          .expect(handoff)
-          .toHaveAttribute("data-state", "outdated")
-          .loaded("notebook", tier("current", "running"))
-          .expect(handoff)
-          .toHaveAttribute("data-state", "flowing");
-      }),
+      scene
+        .loaded("notebook", tier("outdated", "outdated"))
+        .expectMount(TrackWidth())
+        .expect(transferred)
+        .toHaveAttribute("data-relation", "upstream")
+        .expect(transferred)
+        .toHaveAttribute("data-state", "outdated")
+        .expect(transferred)
+        .toHaveAttribute("data-transfer", "")
+        .expect(Locator.text("threshold 3 B JSON, loaded in 2 ms"))
+        .toExist()
+        .loaded("notebook", tier("current", "running"))
+        .expect(planned)
+        .toHaveAttribute("data-state", "flowing");
+    }),
   );
 
   it.effect(

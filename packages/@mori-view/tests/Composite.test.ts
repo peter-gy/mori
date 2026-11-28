@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { Schemas } from "@mori/protocol/Schemas";
 import { describe, expect, it } from "@effect/vitest";
+import { Segment } from "@mori/protocol/Composite";
 import * as Composite from "../src/Composite.ts";
 import * as Snapshot from "../src/Snapshot.ts";
 import { bound, cell, ran, state } from "./fixtures.ts";
@@ -25,6 +26,25 @@ const initial = state({
     bound("summary", py.id),
   ],
 });
+
+/** A completed segment of run r1. */
+const segment = (
+  id: string,
+  engine: string,
+  executions: ReadonlyArray<string>,
+  inputs: ReadonlyArray<unknown> = [],
+) =>
+  Schema.decodeUnknownSync(Segment)({
+    id,
+    run_id: "r1",
+    engine,
+    child_run_id: `child-${id}`,
+    execution_ids: executions,
+    state: "completed",
+    started_at: "2026-11-27T12:00:01.000Z",
+    completed_at: "2026-11-27T12:00:01.010Z",
+    inputs,
+  });
 
 describe("Composite notebooks", () => {
   it("derives handoffs and outdates consumers across different engines", () => {
@@ -89,9 +109,7 @@ describe("Composite notebooks", () => {
     expect(reconnected[0]?.producer).toBeUndefined();
   });
 
-  it("keeps two visits to the same engine distinct on a run timeline", () => {
-    const report = cell("report", "%%sql\nreport = 10");
-    const total = cell("total", "%%sql\ntotal = 20");
+  it("reads a run's lanes, engines, and transfers from its reported segments", () => {
     const run = Schema.decodeUnknownSync(Schemas.Run)({
       id: "r1",
       notebook_id: "n1",
@@ -100,30 +118,59 @@ describe("Composite notebooks", () => {
       created_at: "2026-11-27T12:00:01.000Z",
       state: { status: "queued" },
     });
+    const moved = {
+      name: "threshold",
+      revision: { execution_id: sql.id, update: 2 },
+      digest: "d1",
+      encoding: "json",
+      bytes: 3,
+      capture_ms: 1,
+      materialize_ms: 4,
+    };
+    // Published out of plan order, as a reconnecting client can receive them.
+    const segments = [
+      segment("s3", "python", [py.id]),
+      segment("s1", "sql", [sql.id]),
+      segment("s2", "js", [js.id], [moved]),
+    ];
     const snapshot = Snapshot.fromState({
       ...initial,
-      cells: new Map([...initial.cells, [report.id, report], [total.id, total]]),
       runs: new Map([[run.id, run]]),
-      executions: new Map(
-        [sql, js, py, ran("e-report", report), ran("e-total", total)].map(
-          (execution) => [execution.id, execution],
-        ),
-      ),
+      segments: new Map(segments.map((item) => [item.id, item])),
     });
-    const ordered = (snapshot.runs[0]?.executions ?? []).flatMap((id) =>
-      snapshot.executions.filter((execution) => execution.id === id),
-    );
 
     expect(
-      Composite.engineGroups(ordered).map(({ engine, executions }) => [
+      snapshot.runs[0]?.segments.map(({ id, engine, executions }) => [
+        id,
         engine,
-        executions.map(({ id }) => id),
+        executions,
       ]),
     ).toEqual([
-      ["sql", ["e-sql"]],
-      ["js", ["e-js"]],
-      ["python", ["e-py"]],
-      ["sql", ["e-report", "e-total"]],
+      ["s1", "sql", ["e-sql"]],
+      ["s2", "js", ["e-js"]],
+      ["s3", "python", ["e-py"]],
+    ]);
+    expect(Composite.segmentOf(snapshot, js.id)?.childRun).toBe("child-s2");
+
+    const transfer = {
+      name: "threshold",
+      revision: { execution: "e-sql", update: 2 },
+      digest: "d1",
+      encoding: "json",
+      bytes: 3,
+      captureMs: 1,
+      materializeMs: 4,
+    };
+    expect(Composite.received(snapshot).get("tier")).toEqual([transfer]);
+    expect(Composite.received(snapshot).has("summary")).toBe(false);
+    expect(
+      Composite.lineage(snapshot, py.id).reads.map(({ read, transfer }) => [
+        read.name,
+        transfer,
+      ]),
+    ).toEqual([
+      ["tier", undefined],
+      ["threshold", transfer],
     ]);
   });
 });

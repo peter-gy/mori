@@ -4,7 +4,8 @@
  * Every node carries its cell's state, so a parameter edit shows as a wave: the
  * dependents turn outdated, then queued and running as executions arrive, then
  * current again. Selecting a node lights the cells it depends on and the cells that
- * depend on it.
+ * depend on it. On a composite host, an edge between engines is a handoff, and once a
+ * run's segment reports the bytes that crossed it, the edge names their size.
  *
  * @module
  */
@@ -26,7 +27,13 @@ import {
   observe,
   resultsOf,
 } from "../../components/Afterglow.ts";
-import { duration, explain, reasonText, statusText } from "../../components/Result.ts";
+import {
+  duration,
+  explain,
+  reasonText,
+  statusText,
+  transferText,
+} from "../../components/Result.ts";
 import { fit, layout, nodeHeight, nodeWidth } from "./layout.ts";
 import "./graph.css";
 
@@ -105,6 +112,7 @@ const Detail = GraphViewDef.fragment(
   (h, snapshot: Snapshot.Snapshot, cell: Snapshot.Cell) => {
     const up = Snapshot.upstream(snapshot, cell.id).size;
     const down = Snapshot.downstream(snapshot, cell.id).size;
+    const received = Composite.received(snapshot).get(cell.id) ?? [];
 
     return h.aside
       .class("graph-detail")
@@ -153,6 +161,17 @@ const Detail = GraphViewDef.fragment(
               h.dt.children("downstream"),
               h.dd.class("md-data").children(String(down)),
             ),
+            received.length > 0 &&
+              h.div.children(
+                h.dt.children("received"),
+                h.dd
+                  .class("md-data")
+                  .children(
+                    received
+                      .map((input) => `${input.name} ${transferText(input)}`)
+                      .join(" · "),
+                  ),
+              ),
           ),
       );
   },
@@ -173,6 +192,7 @@ const Canvas = GraphViewDef.fragment(
       width === 0 ? 4 : fit(width / 0.8),
     );
     const byId = new Map(snapshot.cells.map((cell) => [cell.id, cell]));
+    const received = Composite.received(snapshot);
     const up =
       selected === null ? new Set<string>() : Snapshot.upstream(snapshot, selected);
     const down =
@@ -238,16 +258,25 @@ const Canvas = GraphViewDef.fragment(
             const from = byId.get(link.from);
             const to = byId.get(link.to);
             const handoff = Composite.crosses(from?.engine ?? null, to?.engine ?? null);
+            const moved = (received.get(link.to) ?? []).filter((input) =>
+              link.names.includes(input.name),
+            );
 
             return h.g
               .key(JSON.stringify([link.from, link.to]))
               .class("graph-link")
               .attrs({
                 "data-handoff": handoff ? "" : undefined,
+                "data-transfer": moved.length > 0 ? "" : undefined,
                 role: handoff ? "img" : undefined,
                 "aria-label":
                   handoff && from && to
-                    ? `Engine handoff, ${from.label} to ${to.label}${link.names.length === 0 ? "" : `, ${link.names.join(", ")}`}`
+                    ? [
+                        `Engine handoff, ${from.label} to ${to.label}`,
+                        ...(moved.length > 0
+                          ? moved.map((input) => `${input.name} ${transferText(input)}`)
+                          : link.names),
+                      ].join(", ")
                     : undefined,
                 "data-relation": linkRelation(link.from, link.to),
                 "data-state": linkState(link.to),

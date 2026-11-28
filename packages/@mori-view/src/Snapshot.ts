@@ -186,7 +186,10 @@ export const Execution = Schema.Struct({
   id: Schema.String,
   cell: Schema.NullOr(Schema.String),
   run: Schema.NullOr(Schema.String),
-  /** The engine of the executed source, or null when its marker cannot be determined. */
+  /**
+   * The engine that evaluated it: its segment's engine on a composite host, otherwise
+   * the executed source's marker, or null when neither is known.
+   */
   engine: Schema.NullOr(Schema.String),
   /** The host's recorded reads, or null until the execution completes. */
   reads: Schema.NullOr(Schema.Array(Read)),
@@ -199,6 +202,37 @@ export const Execution = Schema.Struct({
   completedAt: Schema.NullOr(Schema.Number),
 });
 export type Execution = typeof Execution.Type;
+
+/** A value one engine segment read from another engine or a link. */
+export const Transfer = Schema.Struct({
+  name: Schema.String,
+  /** The composite revision the transferred bytes hold. */
+  revision: Revision,
+  digest: Schema.String,
+  encoding: Schema.Literals(["json", "arrow"]),
+  bytes: Schema.Number,
+  /** How long the producer's export took, or null when the host did not measure it. */
+  captureMs: Schema.NullOr(Schema.Number),
+  /** How long the consuming engine took to load the bytes, or null until it did. */
+  materializeMs: Schema.NullOr(Schema.Number),
+});
+export type Transfer = typeof Transfer.Type;
+
+/** A stretch of a composite run that one engine evaluated, as the host reported it. */
+export const Segment = Schema.Struct({
+  id: Schema.String,
+  /** `sql`, `js`, `python`, `link`, `md`, or another kind the host names. */
+  engine: Schema.String,
+  /** The private child run that evaluated the segment, or null for none. */
+  childRun: Schema.NullOr(Schema.String),
+  /** The public executions the segment evaluated, in plan order. */
+  executions: Schema.Array(Schema.String),
+  status: Progress,
+  startedAt: Schema.NullOr(Schema.Number),
+  completedAt: Schema.NullOr(Schema.Number),
+  inputs: Schema.Array(Transfer),
+});
+export type Segment = typeof Segment.Type;
 
 /** A cycle of work and the executions it caused. */
 export const Run = Schema.Struct({
@@ -215,6 +249,8 @@ export const Run = Schema.Struct({
   completedAt: Schema.NullOr(Schema.Number),
   /** Execution ids in the order the runtime scheduled them. */
   executions: Schema.Array(Schema.String),
+  /** A composite run's engine segments in plan order, empty for other hosts. */
+  segments: Schema.Array(Segment),
 });
 export type Run = typeof Run.Type;
 
@@ -532,8 +568,36 @@ function topology(
   };
 }
 
+type SegmentOutput =
+  Session.NotebookState["segments"] extends ReadonlyMap<string, infer S> ? S : never;
+
+function segmentOf(segment: SegmentOutput): Segment {
+  return {
+    id: segment.id,
+    engine: segment.engine,
+    childRun: segment.child_run_id,
+    executions: segment.execution_ids,
+    status: segment.state,
+    startedAt: millis(segment.started_at),
+    completedAt: millis(segment.completed_at),
+    inputs: segment.inputs.map((input) => ({
+      name: input.name,
+      revision: {
+        execution: input.revision.execution_id,
+        update: input.revision.update,
+      },
+      digest: input.digest,
+      encoding: input.encoding,
+      bytes: input.bytes,
+      captureMs: input.capture_ms,
+      materializeMs: input.materialize_ms,
+    })),
+  };
+}
+
 function projectHistory(
   runItems: State["runs"],
+  segmentItems: State["segments"],
   items: State["executions"],
   latest: ReadonlyMap<string, ExecutionOutput>,
   cells: State["cells"],
@@ -555,12 +619,46 @@ function projectHistory(
     }
   }
 
+  const segmentsByRun = new Map<string, Array<SegmentOutput>>();
+
+  for (const segment of segmentItems.values()) {
+    const list = segmentsByRun.get(segment.run_id);
+
+    if (list) {
+      list.push(segment);
+    } else {
+      segmentsByRun.set(segment.run_id, [segment]);
+    }
+  }
+
+  /** The engine each execution's segment ran it in. */
+  const evaluatedBy = new Map<string, string>();
+
   const runs = [...runItems.values()]
     .map((run): Run => {
       const { state: progress, origin } = run;
       const executions = [...(executionsByRun.get(run.id) ?? [])].sort((a, b) =>
         compareText(a.created_at ?? "", b.created_at ?? ""),
       );
+      const order = new Map(
+        executions.map((execution, index) => [execution.id, index]),
+      );
+      // A plan publishes its executions in plan order, so a segment's place is that of
+      // its first execution.
+      const placeOf = (segment: SegmentOutput) =>
+        Math.min(
+          Infinity,
+          ...segment.execution_ids.map((id) => order.get(id) ?? Infinity),
+        );
+      const segments = [...(segmentsByRun.get(run.id) ?? [])]
+        .sort((a, b) => placeOf(a) - placeOf(b))
+        .map(segmentOf);
+
+      for (const segment of segments) {
+        for (const id of segment.executions) {
+          evaluatedBy.set(id, segment.engine);
+        }
+      }
 
       return {
         id: run.id,
@@ -577,6 +675,7 @@ function projectHistory(
         completedAt:
           progress.status === "completed" ? millis(progress.completed_at) : null,
         executions: executions.map((execution) => execution.id),
+        segments,
       };
     })
     .sort((a, b) => b.createdAt - a.createdAt)
@@ -601,9 +700,10 @@ function projectHistory(
     const cell =
       item === undefined || item.cell_id === null ? undefined : cells.get(item.cell_id);
     const engine =
-      cell !== undefined && cell.code_fingerprint === item?.code_fingerprint
+      evaluatedBy.get(id) ??
+      (cell !== undefined && cell.code_fingerprint === item?.code_fingerprint
         ? (engines.get(cell.id) ?? null)
-        : (previous?.engine ?? null);
+        : (previous?.engine ?? null));
     const execution = item === undefined ? previous : executionOf(item, engine);
 
     if (execution !== undefined) {
@@ -667,6 +767,7 @@ export function projector() {
   const historyOf = memoizeLast(
     (
       runs: State["runs"],
+      segments: State["segments"],
       executions: State["executions"],
       latest: ReadonlyMap<string, ExecutionOutput>,
       cells: State["cells"],
@@ -675,6 +776,7 @@ export function projector() {
     ) => {
       const history = projectHistory(
         runs,
+        segments,
         executions,
         latest,
         cells,
@@ -710,6 +812,7 @@ export function projector() {
     const engines = enginesOf(state.cells, markers, composite);
     const { runs, executions } = historyOf(
       state.runs,
+      state.segments,
       state.executions,
       latest,
       state.cells,

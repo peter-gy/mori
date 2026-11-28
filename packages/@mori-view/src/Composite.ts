@@ -1,5 +1,6 @@
 /**
- * Cross-engine dependencies, recorded lineage, and engine groups in runs.
+ * Cross-engine dependencies, recorded lineage, and the engine segments a composite host
+ * reports for its runs.
  *
  * @module
  */
@@ -41,12 +42,81 @@ export function handoffs(
   return incoming;
 }
 
+/** The segment that evaluated `execution`, when its host reported one. */
+export function segmentOf(
+  snapshot: Snapshot.Snapshot,
+  execution: string,
+): Snapshot.Segment | undefined {
+  for (const run of snapshot.runs) {
+    const found = run.segments.find((segment) =>
+      segment.executions.includes(execution),
+    );
+
+    if (found !== undefined) {
+      return found;
+    }
+  }
+
+  return undefined;
+}
+
+/** The transfer that delivered `read` to the segment that evaluated `execution`. */
+export function transferOf(
+  snapshot: Snapshot.Snapshot,
+  execution: string,
+  read: Snapshot.Read,
+): Snapshot.Transfer | undefined {
+  const revision = read.revision;
+
+  return revision === null
+    ? undefined
+    : segmentOf(snapshot, execution)?.inputs.find(
+        (input) =>
+          input.name === read.name &&
+          input.revision.execution === revision.execution &&
+          input.revision.update === revision.update,
+      );
+}
+
+/**
+ * The values each cell's latest execution received from other engines, by cell.
+ *
+ * Each transfer is one its segment loaded for a name the execution read, so a segment
+ * that bridged values for several cells credits each cell with its own.
+ */
+export function received(
+  snapshot: Snapshot.Snapshot,
+): ReadonlyMap<string, ReadonlyArray<Snapshot.Transfer>> {
+  const byId = new Map(
+    snapshot.executions.map((execution) => [execution.id, execution]),
+  );
+  const result = new Map<string, ReadonlyArray<Snapshot.Transfer>>();
+
+  for (const cell of snapshot.cells) {
+    const execution = cell.execution === null ? undefined : byId.get(cell.execution);
+    const transfers = (execution?.reads ?? []).flatMap((read) => {
+      const found =
+        execution === undefined ? undefined : transferOf(snapshot, execution.id, read);
+
+      return found === undefined ? [] : [found];
+    });
+
+    if (transfers.length > 0) {
+      result.set(cell.id, transfers);
+    }
+  }
+
+  return result;
+}
+
 /** A recorded read on the selected execution or on one of its producers. */
 export interface LineageRead {
   readonly consumer: Snapshot.Execution;
   readonly read: Snapshot.Read;
   /** Undefined when the host did not supply the producer's execution record. */
   readonly producer: Snapshot.Execution | undefined;
+  /** The bytes that carried the value across engines, when a segment reported them. */
+  readonly transfer: Snapshot.Transfer | undefined;
   /** Zero for a direct read, increasing by one for each intervening execution. */
   readonly depth: number;
 }
@@ -69,8 +139,9 @@ export function lineage(snapshot: Snapshot.Snapshot, id: string) {
     for (const read of consumer.reads ?? []) {
       const producer =
         read.revision === null ? undefined : byId.get(read.revision.execution);
+      const transfer = transferOf(snapshot, consumer.id, read);
 
-      reads.push({ consumer, read, producer, depth });
+      reads.push({ consumer, read, producer, transfer, depth });
       if (producer && !seen.has(producer.id)) {
         seen.add(producer.id);
         queue.push({ consumer: producer, depth: depth + 1 });
@@ -79,32 +150,4 @@ export function lineage(snapshot: Snapshot.Snapshot, id: string) {
   }
 
   return { root, reads };
-}
-
-/** A consecutive group of public executions whose source names the same engine. */
-export interface EngineGroup {
-  readonly engine: string | null;
-  readonly executions: ReadonlyArray<Snapshot.Execution>;
-}
-
-/** Groups executions in the public scheduling order, keeping repeated engine visits distinct. */
-export function engineGroups(
-  executions: ReadonlyArray<Snapshot.Execution>,
-): ReadonlyArray<EngineGroup> {
-  const groups: Array<{
-    engine: string | null;
-    executions: Array<Snapshot.Execution>;
-  }> = [];
-
-  for (const execution of executions) {
-    const current = groups.at(-1);
-
-    if (current?.engine === execution.engine) {
-      current.executions.push(execution);
-    } else {
-      groups.push({ engine: execution.engine, executions: [execution] });
-    }
-  }
-
-  return groups;
 }
