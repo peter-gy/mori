@@ -1,27 +1,27 @@
 # mori-compose notebook v1
 # {}
-# %% {"id":"intro","name":"intro","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":210}
+# %% {"id":"intro","name":"intro","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":258}
 %%md
 # Customer tiers
 
 DuckDB holds the threshold, Python turns it into a plan, and a JavaScript worker
-labels the plan. Change `threshold` and the plan and its label go outdated until
-the threshold runs again.
+labels the plan. Run the threshold cell to see the offer, then try a different
+threshold. Run the greeting cell separately to try entering text in Python.
 # %% {"id":"threshold","name":"threshold","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":21}
 %%sql
 threshold = 500
-# %% {"id":"plan","name":"plan","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":125}
+# %% {"id":"plan","name":"plan","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":172}
 %%python
 plan = {
     "tier": "premium" if threshold > 400 else "standard",
     "discount": round(threshold / 100, 1),
 }
-plan
+print(f"{plan['tier']}, {plan['discount']:g}% off")
 # %% {"id":"tier","name":"tier","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":61}
 %%js
 const tier = `${plan.tier}, ${plan.discount}% off`;
 tier
-# %% {"id":"greeting","name":"greeting","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":74}
+# %% {"id":"greeting","name":"greeting","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":81}
 %%python
 customer = input("Who is this plan for? ")
-f"Welcome, {customer}"
+print(f"Welcome, {customer}")

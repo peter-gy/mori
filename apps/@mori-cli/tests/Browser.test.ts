@@ -9,6 +9,7 @@ import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUrl from "node:url";
 import * as NodeUtil from "node:util";
+import { ComposeHost, Engines, writeExamples } from "@mori/compose";
 import { JsHost } from "@mori/js";
 import { Effect, Exit, Scope } from "effect";
 import * as Playwright from "playwright";
@@ -55,6 +56,12 @@ beforeAll(async () => {
 
   await NodeFs.mkdir(notebooks);
   await NodeFs.mkdir(manual);
+  const checkout = process.env.MARIMO_CHECKOUT;
+  const composite = NodePath.join(directory, "composite");
+
+  if (checkout) {
+    await writeExamples(composite);
+  }
   await NodeFs.writeFile(NodePath.join(notebooks, "model.js"), notebook);
   await NodeFs.writeFile(NodePath.join(notebooks, "long.js"), long);
   await NodeFs.writeFile(NodePath.join(notebooks, "conflict.js"), notebook);
@@ -89,6 +96,19 @@ beforeAll(async () => {
         name: "manual-fixture",
       });
 
+      const compose = checkout
+        ? yield* serveHost({
+            host: ComposeHost.layer({
+              root: composite,
+              state: NodePath.join(directory, "state"),
+              engines: [Engines.sql(), Engines.python({ checkout }), Engines.js()],
+            }),
+            port: 0,
+            discovery: false,
+            name: "mori-compose",
+          })
+        : undefined;
+
       return yield* Web.serve({
         port: 0,
         web,
@@ -102,6 +122,17 @@ beforeAll(async () => {
             token: js.token,
             engine: "js",
           },
+          ...(compose === undefined
+            ? []
+            : [
+                {
+                  id: "compose",
+                  name: "Composite",
+                  url: compose.api,
+                  token: compose.token,
+                  engine: "compose",
+                },
+              ]),
         ],
       });
     }).pipe(Scope.provide(scope)),
@@ -435,3 +466,32 @@ it("proxies Vite's API to the gateway named by the development environment", asy
     await exited;
   }
 }, 30_000);
+
+it.skipIf(!process.env.MARIMO_CHECKOUT)(
+  "runs a DuckDB threshold through Python and JavaScript and answers Python input",
+  async () => {
+    const page = await browser.newPage();
+    try {
+      await page.goto(open);
+      await page.getByRole("link", { name: /tier\.mori/ }).click();
+
+      const notebook = page.getByRole("region", { name: "Notebook view" });
+      const cell = (name: string) =>
+        notebook.getByRole("article", { name: new RegExp(`^Cell [0-9]+: ${name}$`) });
+      await cell("threshold").getByRole("button", { name: "Run cell" }).click();
+      await cell("plan").getByText("premium, 5% off", { exact: true }).waitFor();
+      await cell("tier").getByText("premium, 5% off", { exact: true }).waitFor();
+
+      const greeting = cell("greeting");
+      await greeting.getByRole("button", { name: "Run cell" }).click();
+      const answer = greeting.getByRole("textbox", { name: "Who is this plan for?" });
+      await answer.pressSequentially("Ada");
+      expect(await answer.inputValue()).toBe("Ada");
+      await greeting.getByRole("button", { name: "Send", exact: true }).click();
+      await greeting.getByText("Welcome, Ada", { exact: true }).waitFor();
+    } finally {
+      await page.close();
+    }
+  },
+  120_000,
+);
