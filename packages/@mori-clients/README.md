@@ -27,3 +27,55 @@ A session talks to its host through the Effect client derived from `@mori/protoc
 `Freshness.compute` applies the protocol's rules for result freshness, including outdated upstream results, and `Graph.build` lays the analysis out in layers with labelled edges and cycles. `SqlDisplay` shows `mo.sql` and `mo.md` cells as SQL and Markdown and writes edits back in the layout marimo's editor uses.
 
 `AuditorAgent.auditAndPatch` attaches as an agent, runs stale cells, writes a summary cell guarded by the etags it audited, and publishes a `mori.audit.completed` event. When another client edits the same part of the document first, the host answers `412 precondition-failed` and the auditor rebases its edit onto the document the problem carries.
+
+## Read a published value
+
+Run a cell that binds `price`, such as `const price = 17;` in a JavaScript
+notebook. Use its host API URL, bearer token, and notebook ID to read the value
+at the revision published in the notebook stream.
+
+```ts
+import * as Session from "@mori/clients/Session";
+import { Effect } from "effect";
+
+export async function readPrice(url: string, token: string, notebookId: string) {
+  const client = Session.connect({ url, token });
+  const session = new Session.NotebookSession(client.notebook(notebookId));
+
+  try {
+    const state = await session.ready;
+    const price = [...state.variables.values()].find((v) => v.name === "price");
+    if (!price) {
+      throw new Error("Run the cell that binds price first.");
+    }
+
+    const response = await Effect.runPromise(
+      session.client.readValue(price.name, price.revision, "application/json"),
+    );
+    if (!response.ok) {
+      throw new Error(`Could not read price (HTTP ${response.status})`);
+    }
+
+    return {
+      value: await response.json(),
+      capture: response.headers.get("mori-capture"),
+      digest: response.headers.get("mori-digest"),
+      capturedAt: response.headers.get("mori-captured-at"),
+    };
+  } finally {
+    session.close();
+  }
+}
+```
+
+With `const price = 17;`, `value` is the number `17` and `capture` is
+`"sample"`. The other headers give the SHA-256 digest of the response bytes
+and the capture timestamp. The host and notebook must both offer
+`mori.value.read`.
+
+For a table binding, request `application/vnd.apache.arrow.stream` and pass
+the response bytes from `await response.arrayBuffer()` to an
+[Apache Arrow IPC reader](https://arrow.apache.org/docs/js/). A `406` problem
+lists the available encodings in `encodings`. A `412` means the requested
+revision was replaced or unbound. Wait for the session to reflect the change
+before choosing whether to read its new revision.
