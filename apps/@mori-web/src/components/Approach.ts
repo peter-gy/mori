@@ -1,0 +1,107 @@
+/**
+ * Tells when elements come near the visible part of their scroll container, so a view
+ * can leave out what nobody has scrolled to yet.
+ *
+ * Elements count as near within {@link margin} of the container's visible area, so
+ * their content is ready before it scrolls in. The container is the nearest ancestor
+ * that scrolls, such as a pane's body, or the viewport.
+ *
+ * @module
+ */
+import { Mount } from "@effect/ui";
+import { Effect, Queue, Stream } from "effect";
+
+/** How far outside the visible area an element counts as near. */
+const margin = "800px 0px";
+
+/**
+ * The nearest ancestor of `node` whose content scrolls vertically, or null for the
+ * viewport. An element that only scrolls sideways computes `overflow-y: auto` too, so
+ * the ancestor must also hold more than it shows.
+ */
+function scroller(node: Element): Element | null {
+  for (
+    let parent = node.parentElement;
+    parent !== null;
+    parent = parent.parentElement
+  ) {
+    const { overflowY } = getComputedStyle(parent);
+
+    if (
+      (overflowY === "auto" || overflowY === "scroll") &&
+      parent.scrollHeight > parent.clientHeight
+    ) {
+      return parent;
+    }
+  }
+
+  return null;
+}
+
+/** Waits until `node` comes near the visible part of its scroll container. */
+export const near = (node: Element): Effect.Effect<void> =>
+  Effect.callback<void>((resume) => {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          observer.disconnect();
+          resume(Effect.void);
+        }
+      },
+      { root: scroller(node), rootMargin: margin },
+    );
+
+    observer.observe(node);
+
+    return Effect.sync(() => observer.disconnect());
+  });
+
+/**
+ * Reports the `data-near` value of each element under the node that comes near,
+ * including elements added later, in batches.
+ */
+export const TrackNear = Mount.makeStream("TrackNear", {}, (node: HTMLElement) =>
+  Stream.callback<ReadonlyArray<string>>(
+    Effect.fnUntraced(function* (queue) {
+      yield* Effect.acquireRelease(
+        Effect.sync(() => {
+          const intersections = new IntersectionObserver(
+            (entries) => {
+              const found = entries.flatMap((entry) => {
+                const id = entry.target.getAttribute("data-near");
+
+                if (!entry.isIntersecting || id === null) {
+                  return [];
+                }
+                intersections.unobserve(entry.target);
+
+                return [id];
+              });
+
+              if (found.length > 0) {
+                Queue.offerUnsafe(queue, found);
+              }
+            },
+            { root: scroller(node), rootMargin: margin },
+          );
+          // Observing an element again does nothing, so each change rescans the node.
+          const watch = () => {
+            for (const element of node.querySelectorAll("[data-near]")) {
+              intersections.observe(element);
+            }
+          };
+          const mutations = new MutationObserver(watch);
+
+          watch();
+          mutations.observe(node, { childList: true, subtree: true });
+
+          return () => {
+            intersections.disconnect();
+            mutations.disconnect();
+          };
+        }),
+        (stop) => Effect.sync(stop),
+      );
+    }),
+  ),
+);

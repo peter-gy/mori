@@ -3,7 +3,8 @@
  *
  * HTML, and the HTML marimo sends for `mo.md` under `text/markdown`, renders in an
  * iframe whose `sandbox` leaves out `allow-same-origin`, so its document has an
- * opaque origin. It can't read this page, its session token in `sessionStorage`, or
+ * opaque origin. The frame is created once its place comes near the visible part of
+ * the pane, so a long notebook holds frames only for the outputs someone reaches. It can't read this page, its session token in `sessionStorage`, or
  * call the gateway as this tab, which refuses the `null` origin such a frame sends.
  * SVG and other images render as `<img>`, which never runs script, Markdown text
  * through `@effect/ui`'s parser, which keeps raw HTML as text, JSON indented, and
@@ -16,6 +17,7 @@ import type { Html } from "@effect/ui/html";
 import { Markdown, MarkdownParser } from "@effect/ui/html";
 import type * as Snapshot from "@mori/view/Snapshot";
 import { Effect, Option, Schema, Stream } from "effect";
+import { near } from "./Approach.ts";
 
 const blocked =
   "script, iframe, object, embed, frame, frameset, base, meta, link, noscript, template";
@@ -158,7 +160,7 @@ const decodeFrameSize = Schema.decodeUnknownOption(FrameSize);
 
 /** Sizes `node` to the height its own frame reports, ignoring every other window. */
 const resizeFrom = (node: HTMLIFrameElement) => (event: MessageEvent) => {
-  if (event.source !== node.contentWindow) {
+  if (event.source === null || event.source !== node.contentWindow) {
     return;
   }
   const size = decodeFrameSize(event.data);
@@ -175,22 +177,41 @@ const randomNonce = () =>
   ).join("");
 
 /**
- * Loads sanitized HTML into a sandboxed frame, again whenever it changes, and sizes
- * the frame to the height its sizer reports.
+ * Creates a sandboxed frame in the node once it comes near the visible part of the
+ * pane, loads sanitized HTML into it, again whenever the HTML changes, and sizes the
+ * frame to the height its sizer reports.
  *
- * The listener takes messages from this frame's window alone and clamps the height,
- * so a frame can't resize another output or grow without bound.
+ * `allow-popups-to-escape-sandbox` lets a link the user clicks open as an ordinary
+ * tab, while the frame's own document keeps its opaque origin and its policy. The
+ * listener takes messages from this frame's window alone and clamps the height, so a
+ * frame can't resize another output or grow without bound.
  */
 export const RenderFrame = Mount.make(
   "RenderFrame",
   { args: { html: Schema.String } },
-  (node: HTMLIFrameElement, _args, changes) =>
+  (node: HTMLElement, _args, changes) =>
     Effect.gen(function* () {
       const nonce = randomNonce();
+      const frame = document.createElement("iframe");
+      let html: string | undefined;
+      let placed = false;
+      const load = () => {
+        if (placed && html !== undefined) {
+          frame.srcdoc = frameDocument(html, nonce);
+        }
+      };
+
+      frame.className = "media media-html";
+      frame.title = "Cell output";
+      frame.setAttribute(
+        "sandbox",
+        "allow-scripts allow-popups allow-popups-to-escape-sandbox",
+      );
+      frame.referrerPolicy = "no-referrer";
 
       yield* Effect.acquireRelease(
         Effect.sync(() => {
-          const listen = resizeFrom(node);
+          const listen = resizeFrom(frame);
           globalThis.addEventListener("message", listen);
 
           return listen;
@@ -199,9 +220,21 @@ export const RenderFrame = Mount.make(
           Effect.sync(() => globalThis.removeEventListener("message", listen)),
       );
 
-      yield* Stream.runForEach(changes, ({ html }) =>
+      yield* Effect.forkScoped(
+        Effect.andThen(
+          near(node),
+          Effect.sync(() => {
+            node.replaceChildren(frame);
+            placed = true;
+            load();
+          }),
+        ),
+      );
+
+      yield* Stream.runForEach(changes, (next) =>
         Effect.sync(() => {
-          node.srcdoc = frameDocument(html, nonce);
+          html = next.html;
+          load();
         }),
       );
 
@@ -228,16 +261,7 @@ export const MediaView = <M>(h: Html.H<M>, media: Snapshot.Media) => {
     mimetype === "text/html" ||
     (mimetype === "text/markdown" && data.trimStart().startsWith("<"))
   ) {
-    // `allow-popups-to-escape-sandbox` lets a link the user clicks open as an ordinary
-    // tab. The frame's own document keeps its opaque origin and its policy.
-    return h.iframe
-      .class("media media-html")
-      .attrs({
-        sandbox: "allow-scripts allow-popups allow-popups-to-escape-sandbox",
-        title: "Cell output",
-        referrerpolicy: "no-referrer",
-      })
-      .onMount(RenderFrame({ html: data }));
+    return h.div.class("media media-frame").onMount(RenderFrame({ html: data }));
   }
 
   if (mimetype === "image/svg+xml") {

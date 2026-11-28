@@ -7,6 +7,7 @@ import type * as Snapshot from "@mori/view/Snapshot";
 import * as View from "@mori/view/View";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
+import { TrackNear } from "../src/components/Approach.ts";
 import { RenderFrame } from "../src/components/Media.ts";
 import { failure, notice } from "../src/components/Notice.ts";
 import { Reveal } from "../src/components/Reveal.ts";
@@ -261,7 +262,7 @@ describe("NotebookView", () => {
     }),
   );
 
-  it.effect("renders a host's HTML in a frame with an opaque origin", () =>
+  it.effect("renders a host's HTML through the frame mount, never inline", () =>
     Effect.gen(function* () {
       const s = yield* HtmlScene.make(NotebookView, props);
       const html = "<p>Total</p><script>parent.document.cookie</script>";
@@ -276,11 +277,37 @@ describe("NotebookView", () => {
         ),
       })
         .expectMount(RenderFrame({ html }))
-        .expect(Locator.tag("iframe"))
-        .toHaveAttribute(
-          "sandbox",
-          "allow-scripts allow-popups allow-popups-to-escape-sandbox",
-        );
+        .expect(Locator.text("Total"))
+        .toBeAbsent();
+    }),
+  );
+
+  it.effect("mounts editors for later cells once they come near the pane's view", () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(NotebookView, props);
+      const base = forecast(["current", "current", "current"]);
+      const [first] = base.cells;
+      const cells = Array.from({ length: 30 }, (_, index) => ({
+        ...first,
+        id: `c${index}`,
+        index,
+        label: `c${index}`,
+        code: `c${index} = ${index}`,
+      }));
+
+      s.loaded("notebook", { ...base, cells, edges: [] })
+        .expectMount(TrackNear())
+        .expect(code("c23"))
+        .toHaveValue("c23 = 23")
+        .expect(code("c28"))
+        .toBeAbsent()
+        .expect(Locator.text("c28 = 28"))
+        .toExist()
+        .mounted(TrackNear, ["c28"])
+        .expect(code("c28"))
+        .toHaveValue("c28 = 28")
+        .expect(code("c29"))
+        .toBeAbsent();
     }),
   );
 

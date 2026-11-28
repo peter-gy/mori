@@ -29,7 +29,7 @@
  *
  * @module
  */
-import { Command, UiSchema } from "@effect/ui";
+import { Command, Mount, UiSchema } from "@effect/ui";
 import { Menu, ToastProvider } from "@effect/ui-kit";
 import { Html } from "@effect/ui/html";
 import {
@@ -60,6 +60,7 @@ import {
   observe,
   resultsOf,
 } from "../../components/Afterglow.ts";
+import { TrackNear } from "../../components/Approach.ts";
 import { ConsoleEntryView, MediaView } from "../../components/Media.ts";
 import { failure, notice } from "../../components/Notice.ts";
 import { SaveDecisionProvider, decide } from "../../components/SaveDecision.ts";
@@ -95,6 +96,7 @@ export const NotebookViewMessage = UiSchema.TaggedEnum({
   RequestedCloseCellMenu: {},
   PickedCellMenuAction: { cell: Schema.String, action: Schema.String },
   ClickedAddCell: {},
+  ApproachedCells: { cells: Schema.Array(Schema.String) },
   ClickedNudge: {
     cell: Schema.String,
     name: Schema.String,
@@ -114,6 +116,13 @@ export const NotebookViewMessage = UiSchema.TaggedEnum({
   FailedOperation: { error: Notebook.OperationFailed },
 });
 
+/**
+ * How many leading cells always mount their editor. Later cells show their code as
+ * plain text until they come near the visible part of the pane, so a long notebook
+ * mounts editors and highlighting only for the cells someone reaches.
+ */
+const eagerCells = 24;
+
 const NotebookViewDef = Html.component({
   name: "NotebookView",
   props: View.Props,
@@ -121,6 +130,8 @@ const NotebookViewDef = Html.component({
     drafts: Schema.ReadonlyMap(Schema.String, Draft),
     /** The cell whose action menu is open. */
     menu: Schema.NullOr(Schema.String),
+    /** Cells past the first {@link eagerCells} that came near enough to edit. */
+    near: Schema.ReadonlySet(Schema.String),
     ...AfterglowFields,
   }),
   message: NotebookViewMessage,
@@ -431,6 +442,8 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
         ...observe($.model, results),
         drafts: (drafts) => settled(drafts, snapshot),
       }),
+    ApproachedCells: ({ cells }) =>
+      $.evolve({ near: (near) => new Set([...near, ...cells]) }),
     SucceededRun: () => $.model,
     SucceededSave: () => $.model,
     FailedEdit: ({ cell, error }) =>
@@ -627,6 +640,7 @@ const CellView = NotebookViewDef.fragment(
     menu: boolean,
     language: Language,
     handoffs: ReadonlyArray<Composite.Handoff>,
+    near: boolean,
   ) => {
     const selected = h.props.selected === cell.id;
     const code = shownCode(cell, draft);
@@ -822,6 +836,23 @@ const CellView = NotebookViewDef.fragment(
             ),
           ),
       showsCode &&
+        !near &&
+        draft === undefined &&
+        !selected &&
+        h.div
+          .class("md-code nb-code")
+          .attr("data-near", cell.id)
+          .children(
+            h.div
+              .class("md-code-stack")
+              .children(
+                h.pre
+                  .class("md-code-tokens")
+                  .children(code, code.endsWith("\n") ? " " : ""),
+              ),
+          ),
+      showsCode &&
+        (near || draft !== undefined || selected) &&
         h.div
           .class("md-code nb-code")
           .attr("data-draft", dirty ? "" : undefined)
@@ -880,7 +911,12 @@ const CellView = NotebookViewDef.fragment(
 );
 
 export const NotebookView = NotebookViewDef.make({
-  init: () => ({ drafts: new Map<string, Draft>(), menu: null, ...initial }),
+  init: () => ({
+    drafts: new Map<string, Draft>(),
+    menu: null,
+    near: new Set<string>(),
+    ...initial,
+  }),
   update: NotebookViewUpdate,
   view: (h, model) =>
     AsyncResult.match(h.queries.notebook, {
@@ -893,7 +929,17 @@ export const NotebookView = NotebookViewDef.make({
         const answerable = snapshot.operations.includes("input.reply");
         const handoffs = snapshot.composite ? Composite.handoffs(snapshot) : undefined;
 
-        return h.div.class("nb").children(
+        const notebook = h.div.class("nb");
+
+        return (
+          snapshot.cells.length > eagerCells
+            ? notebook.onMount(
+                TrackNear().pipe(
+                  Mount.map((cells) => NotebookViewMessage.ApproachedCells({ cells })),
+                ),
+              )
+            : notebook
+        ).children(
           snapshot.cells.length === 0 &&
             snapshot.phase === "live" &&
             h.p.class("view-empty").children("This notebook has no cells yet."),
@@ -911,6 +957,7 @@ export const NotebookView = NotebookViewDef.make({
               model.menu === cell.id,
               languageOf(cell.engine, snapshot.path, shownCode(cell, draft)),
               handoffs?.get(cell.id) ?? [],
+              cell.index < eagerCells || model.near.has(cell.id),
             );
           }),
           editable &&

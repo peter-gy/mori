@@ -394,6 +394,10 @@
 }
 
 /* The frame starts one line tall and takes the height its document reports. */
+.media-frame {
+  min-height: 20px;
+}
+
 .media-html {
   display: block;
   width: 100%;
