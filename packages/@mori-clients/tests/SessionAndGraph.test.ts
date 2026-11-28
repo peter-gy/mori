@@ -41,6 +41,35 @@ function follow(
 }
 
 describe("HostSession", () => {
+  it.each([
+    [503, 1, 2],
+    [503, 5, 4],
+    [401, 1, 1],
+  ])(
+    "handles HTTP %i for %i responses with %i catalog requests",
+    async (status, refused, expected) => {
+      const served = await host([]);
+      let requests = 0;
+      const catalog = new Session.HostSession(
+        Session.connect({
+          url: served.url,
+          token,
+          fetch: (input, init) =>
+            ++requests <= refused
+              ? Promise.resolve(new Response(null, { status }))
+              : fetch(input, init),
+        }),
+      );
+      cleanup.push(() => catalog.close());
+      if (expected > refused) {
+        expect((await catalog.ready).phase).toBe("live");
+      } else {
+        await expect(catalog.ready).rejects.toMatchObject({ status });
+      }
+      expect(requests).toBe(expected);
+    },
+  );
+
   it("follows the catalog and the attachments of every client", async () => {
     const served = await host([["a", "let x = 1"]]);
 

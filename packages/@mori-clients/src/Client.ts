@@ -69,6 +69,7 @@ function follow<A, E>(
     close: () => controller.abort(),
     subscribe(onEvent: (event: A) => void, onEnd: (error?: unknown) => void) {
       const loop = Effect.gen(function* () {
+        let refusals = 0;
         while (!controller.signal.aborted) {
           options.onStatus?.("connecting");
           const attempt = yield* Effect.result(
@@ -76,7 +77,7 @@ function follow<A, E>(
               Effect.gen(function* () {
                 const response = yield* request(cursor);
                 if (response.status !== 200) {
-                  throw new StreamRefused({
+                  return yield* new StreamRefused({
                     status: response.status,
                     message: "Event stream returned HTTP " + response.status,
                   });
@@ -84,11 +85,12 @@ function follow<A, E>(
                 if (
                   !response.headers["content-type"]?.startsWith("text/event-stream")
                 ) {
-                  throw new StreamRefused({
+                  return yield* new StreamRefused({
                     status: response.status,
                     message: "Expected text/event-stream",
                   });
                 }
+                refusals = 0;
                 options.onStatus?.("connected");
                 yield* response.stream.pipe(
                   Stream.timeout("45 seconds"),
@@ -121,6 +123,14 @@ function follow<A, E>(
               }),
             ),
           );
+          if (attempt._tag === "Failure" && Schema.is(StreamRefused)(attempt.failure)) {
+            const { status } = attempt.failure;
+            if (![408, 429, 500, 502, 503, 504].includes(status) || refusals >= 3) {
+              return yield* attempt.failure;
+            }
+            yield* Effect.sleep(250 * 2 ** refusals++);
+            continue;
+          }
           options.onStatus?.("connecting");
           yield* Effect.sleep(
             attempt._tag === "Failure" && Sse.Retry.is(attempt.failure)
