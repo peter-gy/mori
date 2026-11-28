@@ -92,8 +92,8 @@ live("the stock marimo sampler", () => {
       const marimo = await source(scope);
       try {
         const linked = document({
-          link: "%%link python:" + marimo.path + "\nrate = rate",
-          total: "%%js\nconst total = rate * 2;",
+          link: "%%link python:" + marimo.path + "\nlevel = rate",
+          total: "%%js\nconst total = level * 2;",
         });
         const compose = await open(
           { "linked.mori": linked },
@@ -115,13 +115,13 @@ live("the stock marimo sampler", () => {
             const held = await session.waitFor(
               (s) =>
                 preview(s, "total") === "8" &&
-                s.composite?.links.link?.names.rate?.state === "held",
+                s.composite?.links.link?.names.level?.state === "held",
               30_000,
             );
             const rate = [...marimo.rates.state.variables.values()].find(
               (variable) => variable.name === "rate",
             );
-            const [sample] = held.composite?.links.link?.names.rate?.samples ?? [];
+            const [sample] = held.composite?.links.link?.names.level?.samples ?? [];
             expect(held.composite?.links.link).toMatchObject({
               host: "marimo",
               status: "resolved",
@@ -168,7 +168,7 @@ live("the stock marimo sampler", () => {
               30_000,
             );
             expect(
-              updated.composite?.links.link?.names.rate?.samples.at(-1)?.local_revision
+              updated.composite?.links.link?.names.level?.samples.at(-1)?.local_revision
                 .update,
             ).toBe(1);
           } finally {

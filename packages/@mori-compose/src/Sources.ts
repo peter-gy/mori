@@ -390,7 +390,7 @@ export function take(
   owner: string,
 ): Effect.Effect<Sample, Error> {
   return binding.read === "sampler"
-    ? scratch(binding, name, local, spool, owner)
+    ? scratch(binding, name, spool, owner)
     : read(binding, name, local, spool, owner);
 }
 
@@ -542,7 +542,6 @@ const same = (
 function scratch(
   binding: Binding,
   name: string,
-  local: string,
   spool: Spool.Spool,
   owner: string,
 ): Effect.Effect<Sample, Error> {
@@ -635,8 +634,9 @@ function scratch(
       },
       catch: failed,
     }).pipe(Effect.ensuring(Effect.sync(unwatch)));
+    // The export names the source's variable in its receipt.
     const blob = yield* spool
-      .adopt(notebookId, local, result.media, owner)
+      .adopt(notebookId, name, result.media, owner)
       .pipe(Effect.mapError((error) => new Error(error.message)));
     return {
       blob,
