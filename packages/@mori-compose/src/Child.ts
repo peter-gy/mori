@@ -12,6 +12,7 @@
  *
  * @module
  */
+import type { Capture } from "@mori/core/Value";
 import type * as Document from "@mori/core/Document";
 import type * as Host from "@mori/core/Host";
 import * as Protocol from "@mori/core/Protocol";
@@ -41,6 +42,10 @@ export type Record =
 
 /** A child notebook and the calls the owner makes on it. */
 export interface Child {
+  readonly readValue?: (
+    name: string,
+    revision: Protocol.Revision,
+  ) => Effect.Effect<Capture | null, ChildError>;
   readonly id: string;
   /** The child's document as its host holds it now. */
   readonly document: Effect.Effect<Document.State>;
@@ -299,6 +304,8 @@ export const open = Effect.fnUntraced(function* (options: Options) {
   const child: Child = {
     id: notebookId,
     document: handle.document,
+    readValue: (name, revision) =>
+      handle.readValue(name, revision).pipe(Effect.mapError(refused)),
     edit: (changes) =>
       host
         .edit({ key: null, notebookId, body: { changes } })

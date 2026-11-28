@@ -18,6 +18,21 @@ function sqlValue(value: DuckDBValue, type: string) {
   if (Predicate.isObject(value) && Predicate.isUint8Array(value.bytes)) {
     return value.bytes;
   }
+  if (Predicate.isObject(value)) {
+    if (typeof value.days === "number") {
+      return value.days * 86_400_000;
+    }
+    if (typeof value.micros === "bigint") {
+      return value.micros;
+    }
+    if (typeof value.value === "bigint" && typeof value.scale === "number") {
+      const words = new Uint32Array(4);
+      for (let i = 0; i < words.length; i++) {
+        words[i] = Number(BigInt.asUintN(32, value.value >> BigInt(i * 32)));
+      }
+      return words;
+    }
+  }
   return value;
 }
 

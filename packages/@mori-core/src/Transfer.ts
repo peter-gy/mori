@@ -37,6 +37,17 @@ export class TransferError extends Schema.TaggedError<TransferError>()(
 
 /** Where a host's import and export cells reach the values a composite owns. */
 export interface Spool {
+  /** A staged Arrow table as a bounded SQL relation for a SQL bridge. */
+  readonly loadTable?: (request: {
+    readonly notebookId: string;
+    readonly handle: string;
+  }) => Effect.Effect<{ sql: string; count: number }, TransferError>;
+  /** Captures Arrow IPC from a table-producing engine. */
+  readonly captureTable?: (request: {
+    readonly notebookId: string;
+    readonly name: string;
+    readonly chunks: ReadonlyArray<Uint8Array>;
+  }) => Effect.Effect<Protocol.Media, TransferError>;
   /** The most bytes one encoded value may take. */
   readonly limit: number;
   /**

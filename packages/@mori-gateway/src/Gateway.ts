@@ -260,11 +260,20 @@ const forwarded = [
 ];
 
 // Response headers a client reads.
-const returned = ["content-type", "cache-control", "etag", "location"];
+const returned = [
+  "content-type",
+  "cache-control",
+  "etag",
+  "location",
+  "mori-capture",
+  "mori-captured-at",
+  "mori-digest",
+];
 
 // The media types the host protocol answers with. Anything else, such as an HTML page
 // a host serves next to its API, would render as a document on the gateway's origin.
 const protocolTypes = new Set([
+  "application/vnd.apache.arrow.stream",
   "application/json",
   "application/problem+json",
   "text/event-stream",

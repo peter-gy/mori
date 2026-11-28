@@ -65,9 +65,12 @@ export interface Options {
 }
 
 /** The operations a composite host offers: every one but scratch execution and `open`. */
-export const operations = Host.operations.filter(
-  (operation) => operation !== "runtime.execute" && operation !== "notebook.open",
-);
+export const operations = [
+  ...Host.operations.filter(
+    (operation) => operation !== "runtime.execute" && operation !== "notebook.open",
+  ),
+  "mori.value.read",
+];
 
 const internal = (cause: unknown) =>
   new Protocol.Problems.InternalProblem({

@@ -2,11 +2,12 @@
  * @module
  */
 import * as Arrow from "apache-arrow";
-import { Predicate } from "effect";
+import * as Transfer from "./Transfer.ts";
+import { Predicate, Result, Schema } from "effect";
 import { arrowLimit } from "./Value.ts";
 import type { Capture } from "./Value.ts";
 
-type ColumnType = "integer" | "float" | "text" | "boolean" | "binary" | "null";
+type ColumnType = keyof typeof types | Arrow.DataType;
 export interface Column {
   readonly name: string;
   readonly type?: ColumnType | undefined;
@@ -44,14 +45,39 @@ const types = {
 };
 
 class Writer extends Arrow.RecordBatchStreamWriter {
-  get bytes() {
-    return this._position;
+  readonly chunks: Array<Uint8Array> = [];
+  readonly limit: number;
+  bytes = 0;
+
+  constructor(limit: number) {
+    super();
+    this.limit = limit;
+  }
+  protected override _write(
+    chunk: Parameters<Arrow.RecordBatchStreamWriter["_write"]>[0],
+  ): this {
+    if (!this._started) {
+      return this;
+    }
+    if (!ArrayBuffer.isView(chunk)) {
+      throw new TypeError("Expected an Arrow IPC buffer");
+    }
+    this.bytes += chunk.byteLength;
+    if (this.bytes > this.limit) {
+      throw new Error("Arrow value exceeds the " + this.limit + " byte limit");
+    }
+    const bytes = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    for (let offset = 0; offset < bytes.length; offset += 65_536) {
+      this.chunks.push(bytes.subarray(offset, offset + 65_536));
+    }
+    this._position += chunk.byteLength;
+    return this;
   }
 }
 
 /** Accumulates bounded record batches and closes them with one Arrow stream footer. */
 export class Builder {
-  readonly #writer = new Writer();
+  readonly #writer: Writer;
   readonly #columns: ReadonlyArray<Column>;
   readonly #types: Array<ColumnType | undefined>;
   readonly #limit: number;
@@ -63,6 +89,7 @@ export class Builder {
     if (new Set(columns.map((c) => c.name)).size !== columns.length) {
       throw new Error("Rename duplicate columns before exporting this table");
     }
+    this.#writer = new Writer(limit);
     this.#columns = columns;
     this.#types = columns.map((column) => column.type);
     this.#limit = limit;
@@ -73,8 +100,8 @@ export class Builder {
     }
     for (const [i, value] of row.entries()) {
       if (value !== null) {
-        const type = classify(value);
         const expected = this.#types[i];
+        const type = typeof expected === "object" ? expected : classify(value);
         if (expected && expected !== type) {
           throw new Error(
             "Cast " + this.#columns[i].name + " to one type before exporting",
@@ -107,15 +134,47 @@ export class Builder {
     const columns = this.#columns.map((column, i) => {
       const kind = this.#types[i] ?? "null";
       this.#types[i] = kind;
-      return [
-        column.name,
-        Arrow.vectorFromArray(
-          this.#rows.map((row) => row[i]),
-          types[kind],
-        ),
-      ] as const;
+      const type = typeof kind === "object" ? kind : types[kind];
+      const values = this.#rows.map((row) => row[i]);
+      if (Arrow.DataType.isTimestamp(type)) {
+        const bitmap = new Uint8Array(Math.ceil(values.length / 8));
+        const data = BigInt64Array.from(values, (v, index) => {
+          if (v === null) {
+            return 0n;
+          }
+          if (typeof v !== "bigint") {
+            throw new Error("Expected an integral timestamp in " + column.name);
+          }
+          bitmap[index >> 3] |= 1 << (index % 8);
+          return v;
+        });
+        return [
+          column.name,
+          Arrow.makeVector(
+            Arrow.makeData({
+              type,
+              data,
+              nullBitmap: bitmap,
+              length: data.length,
+              nullCount: values.filter((v) => v === null).length,
+            }),
+          ),
+        ] as const;
+      }
+      return [column.name, Arrow.vectorFromArray(values, type)] as const;
     });
-    const table = new Arrow.Table(Object.fromEntries(columns));
+    const table = columns.length
+      ? new Arrow.Table(Object.fromEntries(columns))
+      : new Arrow.Table(
+          new Arrow.RecordBatch(
+            new Arrow.Schema([]),
+            Arrow.makeData({
+              type: new Arrow.Struct([]),
+              length: this.#rows.length,
+              children: [],
+            }),
+          ),
+        );
     for (const batch of table.batches) {
       this.#writer.write(batch);
     }
@@ -127,50 +186,153 @@ export class Builder {
   finish(): Capture {
     this.#flush();
     this.#writer.finish();
-    const bytes = this.#writer.toUint8Array(true);
-    if (bytes.byteLength > this.#limit) {
-      throw new Error("Arrow value exceeds the " + this.#limit + " byte limit");
-    }
-    const chunks: Array<Uint8Array> = [];
-    for (let offset = 0; offset < bytes.length; offset += 65_536) {
-      chunks.push(bytes.subarray(offset, offset + 65_536));
-    }
     return {
       encoding: "arrow",
       mode: "sample",
       capturedAt: new Date().toISOString(),
-      chunks,
+      chunks: this.#writer.chunks,
     };
   }
 }
 
-/** Encodes an array of plain records using their field names as table columns. */
+const plain = (value: unknown) =>
+  Predicate.isObject(value) &&
+  (Object.getPrototypeOf(value) === Object.prototype ||
+    Object.getPrototypeOf(value) === null);
+
+/** Whether JavaScript represents the value as table rows. */
+export const isRecords = (value: unknown): value is ReadonlyArray<unknown> =>
+  Array.isArray(value) && value.length > 0 && value.every(plain);
+
+function infer(values: ReadonlyArray<unknown>, depth: number): Arrow.DataType {
+  if (depth > Transfer.depth) {
+    throw new Error("Arrow column exceeds the nesting limit");
+  }
+  const present = values.filter((v) => v !== null);
+  const first = present[0];
+  if (first === undefined) {
+    return types.null;
+  }
+  if (Array.isArray(first) && present.every((v) => Array.isArray(v))) {
+    return new Arrow.List(
+      new Arrow.Field("item", infer(present.flat(), depth + 1), true),
+    );
+  }
+  if (plain(first) && present.every(Predicate.isObject) && present.every(plain)) {
+    const keys = new Set(present.flatMap((v) => Object.keys(v)));
+    return new Arrow.Struct(
+      [...keys].map(
+        (key) =>
+          new Arrow.Field(
+            key,
+            infer(
+              present.map((v) => (Object.hasOwn(v, key) ? v[key] : null)),
+              depth + 1,
+            ),
+            true,
+          ),
+      ),
+    );
+  }
+  const type = classify(first);
+  if (typeof type !== "string" || !present.every((v) => classify(v) === type)) {
+    throw new Error("Cast the column to one Arrow type");
+  }
+  return types[type];
+}
+
+/** Encodes plain records with nullable fields, nested structs and list columns. */
 export function records(rows: ReadonlyArray<unknown>, limit = arrowLimit) {
-  const first = rows[0];
-  const names = Predicate.isObject(first) ? Object.keys(first) : [];
-  const builder = new Builder(
-    names.map((name) => ({ name })),
-    limit,
-  );
-  for (const row of rows) {
-    if (
-      !Predicate.isObject(row) ||
-      (Object.getPrototypeOf(row) !== null &&
-        Object.getPrototypeOf(row) !== Object.prototype) ||
-      Reflect.ownKeys(row).length !== names.length ||
-      !names.every((name) => Object.hasOwn(row, name))
-    ) {
-      throw new Error(
-        "Arrow records must be plain objects with the same named columns",
+  const columns = new Map<string, Array<unknown>>();
+  let bytes = 0;
+  type FieldValue =
+    | null
+    | string
+    | number
+    | boolean
+    | bigint
+    | Uint8Array
+    | ReadonlyArray<FieldValue>
+    | { readonly [name: string]: FieldValue };
+  const visit = (value: unknown, depth: number): FieldValue => {
+    if (depth > Transfer.depth) {
+      throw new Error("Arrow column exceeds the nesting limit");
+    }
+    bytes += typeof value === "string" ? Buffer.byteLength(value) + 4 : 8;
+    if (bytes > limit) {
+      throw new Error("Arrow value exceeds the " + limit + " byte limit");
+    }
+    if (Array.isArray(value)) {
+      const items: Array<FieldValue> = [];
+      for (let i = 0; i < value.length; i++) {
+        items.push(visit(value[i], depth + 1));
+      }
+      return items;
+    }
+    if (Predicate.isObject(value) && plain(value)) {
+      if (
+        Object.getOwnPropertySymbols(value).some((key) =>
+          Object.prototype.propertyIsEnumerable.call(value, key),
+        )
+      ) {
+        throw new Error("Arrow records require string keys");
+      }
+      return Object.fromEntries(
+        Object.keys(value).map((key) => [key, visit(value[key], depth + 1)]),
       );
     }
-    builder.append(names.map((name) => row[name]));
+    classify(value);
+    if (
+      value === null ||
+      typeof value === "number" ||
+      typeof value === "string" ||
+      typeof value === "boolean" ||
+      typeof value === "bigint" ||
+      Predicate.isUint8Array(value)
+    ) {
+      return value;
+    }
+    throw new Error("Invalid Arrow field");
+  };
+  const held = rows.map((row) => {
+    if (!plain(row)) {
+      throw new Error("Expected a plain record");
+    }
+    const copy = visit(row, 0);
+    if (!Predicate.isObject(copy) || !plain(copy)) {
+      throw new Error("Expected a table row");
+    }
+    for (const key of Object.keys(copy)) {
+      const values = columns.get(key) ?? [];
+      columns.set(key, values);
+      values.push(copy[key]);
+    }
+    return copy;
+  });
+  const builder = new Builder(
+    [...columns].map(([name, values]) => ({ name, type: infer(values, 0) })),
+    limit,
+  );
+  for (const row of held) {
+    builder.append(
+      [...columns.keys()].map((key) => (Object.hasOwn(row, key) ? row[key] : null)),
+    );
   }
   return builder.finish();
 }
 
 /** The Arrow column representation of a SQL scalar type. */
 export function sqlType(name: string): ColumnType | undefined {
+  const decimal = /^DECIMAL\((\d+),\s*(\d+)\)$/i.exec(name);
+  if (decimal) {
+    return new Arrow.Decimal(Number(decimal[2]), Number(decimal[1]));
+  }
+  if (name === "DATE") {
+    return new Arrow.DateDay();
+  }
+  if (name === "TIMESTAMP" || name === "TIMESTAMP WITH TIME ZONE") {
+    return new Arrow.TimestampMicrosecond("UTC");
+  }
   if (/^(?:U?(?:TINY|SMALL|BIG)?INT(?:EGER)?|INT[248])$/i.test(name)) {
     return "integer";
   }
@@ -187,4 +349,241 @@ export function sqlType(name: string): ColumnType | undefined {
     return "binary";
   }
   return undefined;
+}
+
+/** Requires a complete IPC stream, including its end marker. */
+export function validate(chunks: ReadonlyArray<Uint8Array>) {
+  const footer = Buffer.alloc(8);
+  let end = 8;
+  for (let i = chunks.length - 1; i >= 0 && end > 0; i--) {
+    const chunk = chunks[i];
+    const count = Math.min(end, chunk.byteLength);
+    end -= count;
+    footer.set(chunk.subarray(chunk.byteLength - count), end);
+  }
+  if (end !== 0 || footer.readInt32LE(0) !== -1 || footer.readInt32LE(4) !== 0) {
+    throw new Error("Incomplete Arrow IPC stream");
+  }
+  const reader = Arrow.RecordBatchReader.from(chunks).open();
+  if (!reader.isStream()) {
+    throw new Error("Expected an Arrow IPC stream");
+  }
+  if (!reader.schema) {
+    throw new Error("Missing Arrow stream schema");
+  }
+  for (const batch of reader) {
+    if (!batch.schema) {
+      throw new Error("Missing Arrow record batch schema");
+    }
+  }
+}
+
+/** Decodes an IPC stream as JSON records under the records-v1 conversion policy. */
+export function toRecords(bytes: ReadonlyArray<Uint8Array>, limit: number): string {
+  const table = Arrow.tableFromIPC(bytes);
+  const names = table.schema.fields.map((field) => field.name);
+  if (new Set(names).size !== names.length) {
+    throw new Error("Rename duplicate columns before transferring the table");
+  }
+  const columns = table.schema.fields.map((field, i) => {
+    const vector = table.getChildAt(i);
+    if (!vector || field.metadata.has("ARROW:extension:name")) {
+      throw new Error("Cast " + field.name + " to a records column");
+    }
+    return { field, vector };
+  });
+  if (limit < 2) {
+    throw new Error("Records exceed the conversion budget");
+  }
+  let remaining = limit - 2;
+  const rows: Array<string> = [];
+  for (let index = 0; index < table.numRows; index++) {
+    const record = Object.fromEntries(
+      columns.map(({ field, vector }) => [
+        field.name,
+        recordsField(field.name, vector, index),
+      ]),
+    );
+    const json = Transfer.encode(record, remaining);
+    if (Result.isFailure(json)) {
+      throw new Error(json.failure);
+    }
+    rows.push(json.success);
+    remaining -= Buffer.byteLength(json.success) + 1;
+  }
+  return "[" + rows.join(",") + "]";
+}
+
+function recordsField(name: string, vector: Arrow.Vector, index: number): Schema.Json {
+  const type: unknown = vector.type;
+  if (Arrow.DataType.isTimestamp(type) && vector.isValid(index)) {
+    let i = index;
+    for (const batch of vector.data) {
+      if (i >= batch.length) {
+        i -= batch.length;
+        continue;
+      }
+      const values: unknown = batch.values;
+      if (
+        !ArrayBuffer.isView(values) ||
+        !("length" in values) ||
+        !Predicate.hasProperty(values, i)
+      ) {
+        throw new Error("Invalid timestamp data");
+      }
+      const raw: unknown = values[i];
+      if (typeof raw !== "bigint") {
+        throw new Error("Invalid timestamp in " + name);
+      }
+      const micros =
+        type.unit === Arrow.TimeUnit.SECOND
+          ? raw * 1_000_000n
+          : type.unit === Arrow.TimeUnit.MILLISECOND
+            ? raw * 1000n
+            : type.unit === Arrow.TimeUnit.NANOSECOND
+              ? raw / 1000n
+              : raw;
+      const sub = ((micros % 1000n) + 1000n) % 1000n;
+      return (
+        new Date(Number((micros - sub) / 1000n)).toISOString().slice(0, -1) +
+        String(sub).padStart(3, "0") +
+        "Z"
+      );
+    }
+  }
+  return recordValue(name, type, vector.get(index));
+}
+function recordValue(name: string, type: unknown, value: unknown): Schema.Json {
+  if (value === null) {
+    return null;
+  }
+  if (!Schema.is(Schema.instanceOf(Arrow.DataType))(type)) {
+    throw new Error("Invalid Arrow column type");
+  }
+  if (Arrow.DataType.isDictionary(type)) {
+    return recordValue(name, type.dictionary, value);
+  }
+  if (Arrow.DataType.isDate(type) && typeof value === "number") {
+    return new Date(value).toISOString().slice(0, 10);
+  }
+  if (Arrow.DataType.isTimestamp(type) && typeof value === "number") {
+    const millis = Math.floor(value);
+    return (
+      new Date(millis).toISOString().slice(0, -1) +
+      String(Math.round((value - millis) * 1000)).padStart(3, "0") +
+      "Z"
+    );
+  }
+  if (typeof value === "bigint" && Number.isSafeInteger(Number(value))) {
+    return Number(value);
+  }
+  if (
+    (Arrow.DataType.isInt(type) || Arrow.DataType.isFloat(type)) &&
+    typeof value === "number" &&
+    Number.isFinite(value)
+  ) {
+    return value;
+  }
+  if (typeof value === "string" || typeof value === "boolean") {
+    return value;
+  }
+  if (Arrow.DataType.isList(type) && Predicate.isIterable(value)) {
+    return Array.from(value, (item: unknown) =>
+      recordValue(name, type.valueType, item),
+    );
+  }
+  if (Arrow.DataType.isStruct(type) && Predicate.isObject(value)) {
+    return Object.fromEntries(
+      type.children.map((field) => [
+        field.name,
+        recordValue(name + "." + field.name, field.type, value[field.name]),
+      ]),
+    );
+  }
+  throw new Error(
+    "Cast column " + name + " to DOUBLE or VARCHAR before transferring it as records",
+  );
+}
+
+const quoted = (name: string) => '"' + name.replaceAll('"', '""') + '"';
+const string = (text: string) => "'" + text.replaceAll("'", "''") + "'";
+/** Builds a typed SQL relation for a staged Arrow stream, retaining decimal and int64 values. */
+export function sqlRelation(bytes: ReadonlyArray<Uint8Array>, limit: number) {
+  const table = Arrow.tableFromIPC(bytes);
+  const columns = table.schema.fields.map((field, i) => {
+    const vector = table.getChildAt(i);
+    if (!vector) {
+      throw new Error("Missing Arrow column " + field.name);
+    }
+    const type = Schema.decodeUnknownSync(Schema.instanceOf(Arrow.DataType))(
+      vector.type,
+    );
+    return { name: field.name, type, vector };
+  });
+  if (!columns.length) {
+    throw new Error("A SQL relation needs at least one column");
+  }
+  const rows: Array<string> = [];
+  let size = 0;
+  for (let i = 0; i < table.numRows; i++) {
+    const row =
+      "(" +
+      columns
+        .map(({ name, type, vector }) => {
+          const value: unknown = vector.get(i);
+          if (value === null) {
+            return "NULL";
+          }
+          if (Arrow.DataType.isDecimal(type)) {
+            const raw = String(value);
+            if (!/^-?\d+$/.test(raw)) {
+              throw new Error("Invalid decimal in " + name);
+            }
+            const digits = raw.replace("-", "").padStart(type.scale + 1, "0");
+            const scaled = type.scale
+              ? digits.slice(0, -type.scale) + "." + digits.slice(-type.scale)
+              : digits;
+            return (
+              "CAST(" +
+              string((raw.startsWith("-") ? "-" : "") + scaled) +
+              " AS DECIMAL(" +
+              type.precision +
+              "," +
+              type.scale +
+              "))"
+            );
+          }
+          if (typeof value === "bigint") {
+            return value.toString();
+          }
+          const item = recordValue(name, type, value);
+          if (typeof item === "number") {
+            return String(item);
+          }
+          if (typeof item === "boolean") {
+            return item ? "TRUE" : "FALSE";
+          }
+          if (typeof item === "string") {
+            return string(item);
+          }
+          throw new Error("Cast " + name + " to a SQL scalar before importing");
+        })
+        .join(",") +
+      ")";
+    size += Buffer.byteLength(row) + 1;
+    if (size > limit) {
+      throw new Error("SQL conversion exceeds the " + limit + " byte limit");
+    }
+    rows.push(row);
+  }
+  const sql = rows.length
+    ? "WITH records(" +
+      columns.map((c) => quoted(c.name)).join(",") +
+      ") AS (VALUES " +
+      rows.join(",") +
+      ") SELECT * FROM records"
+    : "SELECT " +
+      columns.map((c) => "NULL AS " + quoted(c.name)).join(",") +
+      " WHERE FALSE";
+  return { sql, count: table.numRows };
 }

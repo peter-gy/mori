@@ -432,7 +432,20 @@ function exported(request: typeof Messages.Export.Type): Messages.Result {
     return refused(request.name + " is not bound in js");
   }
 
-  const json = Transfer.encode(namespace.get(request.name), request.limit);
+  const value: unknown = namespace.get(request.name);
+  if (Table.isRecords(value)) {
+    try {
+      return {
+        status: "succeeded",
+        output: null,
+        variables: [],
+        arrow: Table.records(value).chunks,
+      };
+    } catch (error) {
+      return refused(error instanceof Error ? error.message : String(error));
+    }
+  }
+  const json = Transfer.encode(value, request.limit);
 
   return Result.isSuccess(json)
     ? { status: "succeeded", output: null, variables: [], json: json.success }
@@ -464,10 +477,9 @@ port?.on("message", (message: unknown) => {
       ) {
         try {
           const value: unknown = namespace.get(request.name);
-          const capture =
-            Array.isArray(value) && value.length > 0 && Predicate.isObject(value[0])
-              ? Table.records(value)
-              : Value.json(value);
+          const capture = Table.isRecords(value)
+            ? Table.records(value)
+            : Value.json(value);
           result = {
             encoding: capture.encoding,
             chunks: capture.chunks,

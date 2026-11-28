@@ -1436,7 +1436,12 @@ export const make =
         const bridges = bridged.map((name): Projection.Entry => {
           const held = staged.get(name);
           const code = needed.has(name)
-            ? forms.load(name, held === undefined ? null : `sha256-${held.digest}.json`)
+            ? forms.load(
+                name,
+                held === undefined
+                  ? null
+                  : (options.spool.blob(held.digest)?.handle ?? null),
+              )
             : (projection.bridgeCode(before, name) ?? forms.load(name, null));
 
           return { id: projection.bridge(name), code, name: "_", config };
@@ -1641,6 +1646,42 @@ export const make =
       });
 
       const backend: Backend.Backend = {
+        readValue: (name, revision) =>
+          Effect.gen(function* () {
+            const captured = captures.get(captureKey(name, revision));
+            if (captured) {
+              return yield* options.spool
+                .read(captured.digest)
+                .pipe(
+                  Effect.mapError(
+                    (error) => new Backend.BackendError({ message: error.message }),
+                  ),
+                );
+            }
+            for (const [kind, mirror] of runtime?.mirrors ?? []) {
+              const item = [...mirror.variables.values()].find(
+                (binding) =>
+                  binding.name === name && binding.exec.id === revision.execution_id,
+              );
+              const projection = projections.get(kind);
+              if (item && projection) {
+                const sample = Effect.flatMap(projection.execution, (child) =>
+                  child.readValue
+                    ? child.readValue(name, {
+                        execution_id: Protocol.Schemas.ExecutionId.make(item.execution),
+                        update: revision.update,
+                      })
+                    : Effect.succeed(null),
+                );
+                return yield* sample.pipe(
+                  Effect.mapError(
+                    (error) => new Backend.BackendError({ message: error.message }),
+                  ),
+                );
+              }
+            }
+            return null;
+          }),
         start: (runtimeId) =>
           Effect.gen(function* () {
             runtime = {

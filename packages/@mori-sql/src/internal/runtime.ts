@@ -253,6 +253,20 @@ export const makeRuntime = Effect.fnUntraced(function* (
       return yield* fail("mori has not transferred " + parsed.name + " to sql");
     }
 
+    if (parsed.handle.endsWith(".arrow") && spool.loadTable) {
+      const rel = yield* spool
+        .loadTable({ notebookId: ctx.notebookId, handle: parsed.handle })
+        .pipe(Effect.mapError((error) => fail(error.message)));
+      yield* attempt(() => driver.bind(parsed.name, rel.sql, signal)).pipe(
+        Effect.mapError((error) => fail(error.message)),
+      );
+      return {
+        media: { mimetype: "text/plain", data: rel.count + " rows" },
+        count: rel.count,
+        views: [parsed.name],
+        literal: undefined,
+      };
+    }
     const json = yield* spool
       .load({ notebookId: ctx.notebookId, handle: parsed.handle })
       .pipe(Effect.mapError((error) => fail(error.message)));
@@ -297,6 +311,16 @@ export const makeRuntime = Effect.fnUntraced(function* (
     const literal = parameters.get(name);
 
     if (literal === undefined) {
+      if (driver.readTable && spool.captureTable && revisions.has(name)) {
+        const read = driver.readTable;
+        const table = yield* attempt(() => read(name)).pipe(
+          Effect.mapError((error) => fail(error.message)),
+        );
+        const media = yield* spool
+          .captureTable({ notebookId: ctx.notebookId, name, chunks: table.chunks })
+          .pipe(Effect.mapError((error) => fail(error.message)));
+        return { media, count: 0, views: [], literal: undefined };
+      }
       return yield* fail(
         views.has(name)
           ? name + " is a relation, and only scalar parameters cross engines"

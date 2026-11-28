@@ -36,6 +36,8 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
 import type * as Protocol from "@mori/core/Protocol";
+import * as Value from "@mori/core/Value";
+import * as Table from "@mori/core/Table";
 import * as Transfer from "@mori/core/Transfer";
 import { Effect, Predicate, Result, Schema, Semaphore } from "effect";
 
@@ -69,6 +71,9 @@ export interface Spool {
    * each receipt is adopted once. An installed copy of the same digest that no longer
    * matches it is replaced.
    */
+  readonly read: (
+    digest: string,
+  ) => Effect.Effect<Value.Capture, Transfer.TransferError>;
   readonly adopt: (
     notebookId: string,
     name: string,
@@ -98,7 +103,7 @@ const Receipt = Schema.Struct({
   mori: Schema.Literal("receipt"),
   version: Schema.Literal(1),
   name: Schema.String,
-  encoding: Schema.Literal("json"),
+  encoding: Schema.Literals(["json", "arrow"]),
   file: Schema.String.check(Schema.isPattern(/^[0-9a-f]{32}\.part$/)),
   bytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   sha256: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
@@ -106,7 +111,7 @@ const Receipt = Schema.Struct({
 
 const decodeReceipt = Schema.decodeUnknownResult(Schema.fromJsonString(Receipt));
 
-const handlePattern = /^sha256-([0-9a-f]{64})\.json$/;
+const handlePattern = /^sha256-([0-9a-f]{64})\.(?:json|arrow)$/;
 
 const refused = (message: string) => new Transfer.TransferError({ message });
 
@@ -116,7 +121,7 @@ const describe = (cause: unknown) =>
 const { O_RDONLY, O_WRONLY, O_CREAT, O_EXCL, O_NOFOLLOW } = NodeFs.constants;
 
 /** Reads a file without following a link, requiring a regular file this user owns. */
-async function readOwned(path: string, bytes: number): Promise<Buffer> {
+async function readOwned(path: string, bytes: number): Promise<Array<Buffer>> {
   const handle = await NodeFs.open(path, O_RDONLY | O_NOFOLLOW);
 
   try {
@@ -134,14 +139,30 @@ async function readOwned(path: string, bytes: number): Promise<Buffer> {
       throw new Error(`The file holds ${stat.size} bytes, not ${bytes}`);
     }
 
-    return await handle.readFile();
+    const chunks: Array<Buffer> = [];
+    let offset = 0;
+    while (offset < bytes) {
+      const chunk = Buffer.allocUnsafe(Math.min(bytes - offset, 65_536));
+      const read = await handle.read(chunk, 0, chunk.byteLength, offset);
+      if (read.bytesRead === 0) {
+        throw new Error("The capture ended before its declared length");
+      }
+      chunks.push(chunk.subarray(0, read.bytesRead));
+      offset += read.bytesRead;
+    }
+    return chunks;
   } finally {
     await handle.close();
   }
 }
 
-const sha256 = (data: Buffer) =>
-  NodeCrypto.createHash("sha256").update(data).digest("hex");
+const sha256 = (chunks: ReadonlyArray<Uint8Array>) => {
+  const hash = NodeCrypto.createHash("sha256");
+  for (const chunk of chunks) {
+    hash.update(chunk);
+  }
+  return hash.digest("hex");
+};
 
 /** Opens the spool under `options.directory`, creating its directories. */
 export const make = Effect.fnUntraced(function* (options: Options) {
@@ -158,12 +179,27 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   /** Installed blobs, with the owners that pin them. */
   const blobs = new Map<
     string,
-    { readonly bytes: number; readonly pins: Set<string> }
+    {
+      readonly bytes: number;
+      readonly encoding: Value.Capture["encoding"];
+      readonly capturedAt: string;
+      readonly pins: Set<string>;
+      records?: {
+        readonly policy: "records-v1";
+        readonly json: string;
+        readonly bytes: number;
+      };
+    }
   >();
   /** Temporary files not yet adopted, with the notebook whose export wrote them. */
   const temporary = new Map<
     string,
-    { readonly notebookId: string; readonly bytes: number }
+    {
+      readonly notebookId: string;
+      readonly encoding: Value.Capture["encoding"];
+      readonly bytes: number;
+      readonly capturedAt: string;
+    }
   >();
   const staged = new Map<string, ReadonlySet<string>>();
   /** Files a removal could not delete, by path, with the bytes they still take. */
@@ -204,22 +240,22 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       ),
     );
 
-  const pathOf = (digest: string) =>
-    NodePath.join(installed, digest.slice(0, 2), digest + ".json");
+  const pathOf = (digest: string, encoding = blobs.get(digest)?.encoding ?? "json") =>
+    NodePath.join(installed, digest.slice(0, 2), digest + "." + encoding);
 
   const blobOf = (digest: string): Blob | undefined => {
     const held = blobs.get(digest);
 
     return held === undefined
       ? undefined
-      : { digest, bytes: held.bytes, handle: `sha256-${digest}.json` };
+      : { digest, bytes: held.bytes, handle: `sha256-${digest}.${held.encoding}` };
   };
 
   const resident = () => {
     let total = 0;
 
-    for (const { bytes } of blobs.values()) {
-      total += bytes;
+    for (const { bytes, records } of blobs.values()) {
+      total += bytes + (records?.bytes ?? 0);
     }
 
     for (const { bytes } of temporary.values()) {
@@ -237,10 +273,11 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const drop = (digest: string) =>
     Effect.suspend(() => {
       const bytes = blobs.get(digest)?.bytes ?? 0;
+      const path = pathOf(digest);
 
       blobs.delete(digest);
 
-      return remove(pathOf(digest), bytes);
+      return remove(path, bytes);
     });
 
   /** Fails naming the budget unless `bytes` more fit. */
@@ -262,24 +299,34 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         }
 
         blobs.delete(digest);
-        yield* remove(pathOf(digest), held.bytes);
+        yield* remove(pathOf(digest, held.encoding), held.bytes);
       }
     });
 
-  const capture: Transfer.Spool["capture"] = ({ notebookId, name, json }) =>
+  const capture = (
+    notebookId: string,
+    name: string,
+    encoding: Value.Capture["encoding"],
+    chunks: ReadonlyArray<Uint8Array>,
+  ) =>
     serial(
       Effect.gen(function* () {
-        const data = Buffer.from(json, "utf8");
-
-        if (data.length > limit) {
+        const bytes = chunks.reduce((n, chunk) => n + chunk.byteLength, 0);
+        const ceiling = encoding === "json" ? limit : Value.arrowLimit;
+        if (bytes > ceiling) {
           return yield* refused(
-            `${name} is ${data.length} bytes, over the ${limit}-byte transfer limit`,
+            `${name} is ${bytes} bytes, over the ${ceiling}-byte transfer limit`,
           );
         }
-
-        yield* reserve(data.length);
+        yield* reserve(bytes);
+        const hash = NodeCrypto.createHash("sha256");
         const file = NodeCrypto.randomBytes(16).toString("hex") + ".part";
-        temporary.set(file, { notebookId, bytes: data.length });
+        temporary.set(file, {
+          notebookId,
+          bytes,
+          encoding,
+          capturedAt: new Date().toISOString(),
+        });
 
         // A write that stops leaves a partial file, which goes with its reservation.
         yield* Effect.tryPromise({
@@ -291,7 +338,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             );
 
             try {
-              await handle.writeFile(data);
+              for (const chunk of chunks) {
+                await handle.writeFile(chunk);
+                hash.update(chunk);
+              }
             } finally {
               await handle.close();
             }
@@ -302,7 +352,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             Effect.suspend(() => {
               temporary.delete(file);
 
-              return remove(NodePath.join(incoming, file), data.length);
+              return remove(NodePath.join(incoming, file), bytes);
             }),
           ),
         );
@@ -313,46 +363,104 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             mori: "receipt",
             version: 1,
             name,
-            encoding: "json",
+            encoding,
             file,
-            bytes: data.length,
-            sha256: sha256(data),
+            bytes,
+            sha256: hash.digest("hex"),
           }),
         };
       }),
     );
 
-  const load: Transfer.Spool["load"] = ({ notebookId, handle }) =>
+  const read = (digest: string) =>
+    Effect.gen(function* () {
+      const held = blobs.get(digest);
+
+      if (held === undefined) {
+        return yield* refused(`The spool no longer holds ${digest}`);
+      }
+
+      const data = yield* Effect.tryPromise({
+        try: () => readOwned(pathOf(digest), held.bytes),
+        catch: (cause) => refused(`Could not read ${digest}: ${describe(cause)}`),
+      }).pipe(Effect.tapError(() => drop(digest)));
+
+      if (sha256(data) !== digest) {
+        yield* drop(digest);
+
+        return yield* refused(`The bytes of ${digest} do not match its digest`);
+      }
+
+      return {
+        encoding: held.encoding,
+        chunks: data,
+        mode: "snapshot" as const,
+        capturedAt: held.capturedAt,
+      };
+    });
+
+  const stagedBlob = ({ notebookId, handle }: { notebookId: string; handle: string }) =>
+    Effect.gen(function* () {
+      const digest = handlePattern.exec(handle)?.[1];
+
+      if (digest === undefined) {
+        return yield* refused(`${handle} is not a blob handle`);
+      }
+
+      if (staged.get(notebookId)?.has(digest) !== true) {
+        return yield* refused(`${handle} is not staged for this notebook`);
+      }
+
+      const held = yield* read(digest);
+      if (handle !== `sha256-${digest}.${held.encoding}`) {
+        return yield* refused("The handle has the wrong encoding");
+      }
+      return held;
+    });
+  const load: Transfer.Spool["load"] = (request) =>
     serial(
       Effect.gen(function* () {
-        const digest = handlePattern.exec(handle)?.[1];
-
-        if (digest === undefined) {
-          return yield* refused(`${handle} is not a blob handle`);
+        const held = yield* stagedBlob(request);
+        if (held.encoding === "json") {
+          return Buffer.concat(held.chunks).toString("utf8");
         }
-
-        if (staged.get(notebookId)?.has(digest) !== true) {
-          return yield* refused(`${handle} is not staged for this notebook`);
+        const digest = handlePattern.exec(request.handle)?.[1] ?? "";
+        const blob = blobs.get(digest);
+        if (!blob) {
+          return yield* refused("The staged blob is no longer available");
         }
-
-        const held = blobs.get(digest);
-
-        if (held === undefined) {
-          return yield* refused(`The spool no longer holds ${handle}`);
+        if (blob.records) {
+          return blob.records.json;
         }
-
-        const data = yield* Effect.tryPromise({
-          try: () => readOwned(pathOf(digest), held.bytes),
-          catch: (cause) => refused(`Could not read ${handle}: ${describe(cause)}`),
-        }).pipe(Effect.tapError(() => drop(digest)));
-
-        if (sha256(data) !== digest) {
-          yield* drop(digest);
-
-          return yield* refused(`The bytes of ${handle} do not match its digest`);
+        const json = yield* Effect.try({
+          try: () =>
+            Table.toRecords(
+              held.chunks,
+              Math.min(Value.arrowLimit, budget - resident()),
+            ),
+          catch: (cause) => refused(describe(cause)),
+        });
+        const bytes = Buffer.byteLength(json);
+        yield* reserve(bytes);
+        blob.records = { policy: "records-v1", json, bytes };
+        return json;
+      }),
+    );
+  const loadTable: NonNullable<Transfer.Spool["loadTable"]> = (request) =>
+    serial(
+      Effect.gen(function* () {
+        const held = yield* stagedBlob(request);
+        if (held.encoding !== "arrow") {
+          return yield* refused("Expected an Arrow table");
         }
-
-        return data.toString("utf8");
+        return yield* Effect.try({
+          try: () =>
+            Table.sqlRelation(
+              held.chunks,
+              Math.min(Value.arrowLimit, budget - resident()),
+            ),
+          catch: (cause) => refused(describe(cause)),
+        });
       }),
     );
 
@@ -377,7 +485,12 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           );
         }
 
-        if (temporary.get(receipt.file)?.notebookId !== notebookId) {
+        const sourceFile = temporary.get(receipt.file);
+        if (
+          sourceFile?.notebookId !== notebookId ||
+          sourceFile.encoding !== receipt.encoding ||
+          sourceFile.bytes !== receipt.bytes
+        ) {
           return yield* refused(
             `The receipt for ${name} names a file this export did not write`,
           );
@@ -397,17 +510,26 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           );
         }
 
-        if (Result.isFailure(Transfer.decode(data.toString("utf8")))) {
+        if (
+          receipt.encoding === "json" &&
+          Result.isFailure(Transfer.decode(Buffer.concat(data).toString("utf8")))
+        ) {
           return yield* refused(
             `The bytes captured for ${name} are not transferable JSON`,
           );
         }
 
+        if (receipt.encoding === "arrow") {
+          yield* Effect.try({
+            try: () => Table.validate(data),
+            catch: (cause) => refused(describe(cause)),
+          });
+        }
         const installed = blobs.get(digest);
         const sound =
           installed !== undefined &&
           (yield* Effect.promise(() =>
-            readOwned(pathOf(digest), installed.bytes).then(
+            readOwned(pathOf(digest, receipt.encoding), installed.bytes).then(
               (bytes) => sha256(bytes) === digest,
               () => false,
             ),
@@ -415,35 +537,53 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
         if (sound) {
           temporary.delete(receipt.file);
-          yield* remove(source, data.length);
+          yield* remove(source, receipt.bytes);
         } else {
           yield* Effect.tryPromise({
             try: async () => {
-              await NodeFs.mkdir(NodePath.dirname(pathOf(digest)), {
+              await NodeFs.mkdir(NodePath.dirname(pathOf(digest, receipt.encoding)), {
                 recursive: true,
                 mode: 0o700,
               });
-              await NodeFs.rename(source, pathOf(digest));
+              await NodeFs.rename(source, pathOf(digest, receipt.encoding));
             },
             catch: (cause) =>
               refused(`Could not install ${name}'s capture: ${describe(cause)}`),
           });
           temporary.delete(receipt.file);
-          leftovers.delete(pathOf(digest));
+          leftovers.delete(pathOf(digest, receipt.encoding));
         }
 
         if (installed === undefined) {
-          blobs.set(digest, { bytes: data.length, pins: new Set([owner]) });
+          blobs.set(digest, {
+            bytes: receipt.bytes,
+            encoding: receipt.encoding,
+            capturedAt: sourceFile.capturedAt,
+            pins: new Set([owner]),
+          });
         } else {
           installed.pins.add(owner);
         }
 
-        return { digest, bytes: data.length, handle: `sha256-${digest}.json` };
+        return {
+          digest,
+          bytes: receipt.bytes,
+          handle: `sha256-${digest}.${receipt.encoding}`,
+        };
       }),
     );
 
   const spool: Spool = {
-    engine: { limit, capture, load },
+    engine: {
+      limit,
+      capture: ({ notebookId, name, json }) =>
+        capture(notebookId, name, "json", [Buffer.from(json)]),
+      captureTable: ({ notebookId, name, chunks }) =>
+        capture(notebookId, name, "arrow", chunks),
+      load,
+      loadTable,
+    },
+    read: (digest) => serial(read(digest)),
     adopt,
     blob: blobOf,
     stage: (notebookId, digests) =>

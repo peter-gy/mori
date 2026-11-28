@@ -407,17 +407,20 @@ export const make = (options: Options): Backend.Make =>
         }),
       );
 
-      if (result.status !== "succeeded" || result.json === undefined) {
+      if (result.status !== "succeeded") {
         return result;
       }
-
-      const receipt = yield* Effect.result(
-        spool.capture({
-          notebookId: ctx.notebookId,
-          name: form.name,
-          json: result.json,
-        }),
-      );
+      const request = { notebookId: ctx.notebookId, name: form.name };
+      const capture =
+        result.arrow && spool.captureTable
+          ? spool.captureTable({ ...request, chunks: result.arrow })
+          : result.json !== undefined
+            ? spool.capture({ ...request, json: result.json })
+            : undefined;
+      if (!capture) {
+        return refused("The spool cannot capture this table");
+      }
+      const receipt = yield* Effect.result(capture);
 
       return Result.isFailure(receipt)
         ? refused(receipt.failure.message)

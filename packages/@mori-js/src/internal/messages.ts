@@ -108,6 +108,7 @@ export const Result = Schema.Union([
     variables: Schema.Array(Variable),
     /** The JSON an export serialized. */
     json: Schema.optionalKey(Schema.String),
+    arrow: Schema.optionalKey(Schema.Array(Schema.Uint8Array)),
   }),
   Schema.Struct({
     status: Schema.Literal("failed"),
