@@ -330,6 +330,30 @@ export interface QueryFlags extends Connect.Flags {
   readonly start?: boolean | undefined;
 }
 
+/**
+ * Fails before `query` writes anything when the workspace has no runtime and `query`
+ * may not start one.
+ */
+function refuseStart(state: Session.NotebookState, flags: QueryFlags) {
+  const status = state.runtime?.state.status;
+
+  if (status === "ready" || status === "starting") {
+    return;
+  }
+
+  if (!(flags.start ?? true)) {
+    throw new Connect.UsageError(
+      "The workspace has no running runtime. Start one, or run the query without --no-start.",
+    );
+  }
+
+  if (!Session.permits(state, "runtime.start")) {
+    throw new Connect.UsageError(
+      "The workspace has no running runtime, and its host does not let clients start one.",
+    );
+  }
+}
+
 /** Writes SQL or Python into a query cell, runs it, and prints its result and lineage. */
 export async function query(
   flags: QueryFlags,
@@ -342,6 +366,8 @@ export async function query(
 
   try {
     let state = await session.ready;
+
+    refuseStart(state, flags);
     // JavaScript hosts run the text as typed. Elsewhere SQL goes through `mo.sql`.
     const code =
       target.name !== "mori-js" && SqlDisplay.looksLikeSql(text)
@@ -399,12 +425,7 @@ export async function query(
 
     if (state.runtime?.state.status !== "ready") {
       if (state.runtime?.state.status !== "starting") {
-        if (!(flags.start ?? true) || !Session.permits(state, "runtime.start")) {
-          throw new Connect.UsageError(
-            "The workspace has no ready runtime. Pass --start to start one.",
-          );
-        }
-
+        refuseStart(state, flags);
         const started = await session.client.start();
 
         if (!started.ok) {

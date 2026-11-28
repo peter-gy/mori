@@ -25,7 +25,7 @@ MARIMO_CHECKOUT=~/src/marimo bun apps/@mori-cli/src/main.ts demo   # plus marimo
 | `mori query <notebook> <code>` | Writes a query cell, runs it, and prints the result                                                                                        |
 | `mori audit [notebook]`        | Runs the auditor agent and prints its report                                                                                               |
 
-`mori web` and `mori demo` serve the build in `apps/@mori-web/dist`, or the directory `--web` names, and stop with a hint when it has no `index.html`. `mori query` writes SQL through `mo.sql` on SQL and Python hosts, sends the text as typed to JavaScript hosts, and exits with status 1 when the query cell does not succeed.
+`mori web` and `mori demo` serve the build in `apps/@mori-web/dist`, or the directory `--web` names, and stop with a hint when it has no `index.html`. `mori query` writes SQL through `mo.sql` on SQL and Python hosts, sends the text as typed to JavaScript hosts, and exits with status 1 when the query cell does not succeed. With `--no-start`, it stops before writing the cell when the notebook has no running runtime.
 
 `mori serve` takes `--port`, `--token`, `--cors-origin` and `--no-discovery`, and publishes a discovery record named `mori-<engine>`, such as `mori-compose`. Client commands find hosts through those records, or take `--url` and `--token` for a host elsewhere. A bare origin means the API at `/api/marimo/v1`.
 

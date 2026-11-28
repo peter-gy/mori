@@ -62,6 +62,42 @@ async function serve(cells: ReadonlyArray<Protocol.CellInput>) {
   );
 }
 
+/** The notebook state a fresh session reads from `served`. */
+async function read(
+  served: { readonly api: string; readonly token: string },
+  id: string,
+) {
+  const session = new Session.NotebookSession(
+    Session.connect({ url: served.api, token: served.token }).notebook(id),
+  );
+
+  try {
+    return await session.ready;
+  } finally {
+    session.close();
+  }
+}
+
+/** Serves the composite example notebooks written under `root`. */
+async function serveCompose(root: string) {
+  await writeExamples(NodePath.join(root, "notebooks"));
+
+  const scope = await Effect.runPromise(Scope.make());
+  scopes.push(scope);
+
+  return Effect.runPromise(
+    serveHost({
+      host: ComposeHost.layer({
+        root: NodePath.join(root, "notebooks"),
+        engines: [Engines.sql(), Engines.js()],
+        state: NodePath.join(root, "state"),
+      }),
+      port: 0,
+      discovery: false,
+    }).pipe(Scope.provide(scope)),
+  );
+}
+
 describe("query", () => {
   it("waits for the cell version the edit returned and keeps the cell's config", async () => {
     vi.spyOn(process.stdout, "write").mockImplementation(() => true);
@@ -94,6 +130,26 @@ describe("query", () => {
       status: "completed",
       outcome: { kind: "succeeded" },
     });
+  });
+
+  it("refuses --no-start before writing when the workspace has no runtime", async () => {
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+
+    const served = await serve([
+      { id: Protocol.Schemas.CellId.make("a"), code: "show a" },
+    ]);
+
+    await expect(
+      Commands.query(
+        { url: served.api, token: served.token, start: false },
+        "n1",
+        "show q",
+      ),
+    ).rejects.toThrow("run the query without --no-start");
+
+    const state = await read(served, "n1");
+
+    expect([...state.cells.keys()]).toEqual(["a"]);
   });
 });
 
@@ -136,22 +192,7 @@ describe("inspect", () => {
     });
 
     try {
-      await writeExamples(NodePath.join(root, "notebooks"));
-
-      const scope = await Effect.runPromise(Scope.make());
-      scopes.push(scope);
-
-      const served = await Effect.runPromise(
-        serveHost({
-          host: ComposeHost.layer({
-            root: NodePath.join(root, "notebooks"),
-            engines: [Engines.sql(), Engines.js()],
-            state: NodePath.join(root, "state"),
-          }),
-          port: 0,
-          discovery: false,
-        }).pipe(Scope.provide(scope)),
-      );
+      const served = await serveCompose(root);
 
       await Commands.inspect({ url: served.api, token: served.token });
 
