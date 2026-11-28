@@ -27,3 +27,13 @@ SQLite runs queries in a Node.js child process so cancellation can interrupt syn
 Arrow IPC stream containing its rows, including rows beyond the display
 preview. The response identifies the sample with its capture time and SHA-256
 digest. A changed revision returns 412.
+
+DuckDB relations can transfer integers through 64 bits as well as floating-point,
+decimal, boolean, text, enum, date, microsecond timestamp, and binary columns. Lists, arrays, and
+structs can contain fields of those types. For a `HUGEINT` or `TIMESTAMP_NS`
+column, cast to `VARCHAR` when the consumer can use text and needs all digits.
+
+```sql
+SELECT CAST(large_id AS VARCHAR) AS large_id, CAST(observed_at AS VARCHAR) AS observed_at
+FROM measurements
+```

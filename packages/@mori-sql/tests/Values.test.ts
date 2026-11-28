@@ -94,7 +94,35 @@ it("negotiates a relation before converting its columns to Arrow", async () => {
     const rejected = await read(host.url, "local-sql", host.handle.id, variable);
     expect(await rejected.json()).toMatchObject({
       encodings: [],
-      detail: expect.stringContaining("HUGEINT"),
+      detail: "Cast SQL type HUGEINT to VARCHAR in the query to transfer it as text.",
+    });
+  } finally {
+    await host.close();
+  }
+});
+
+it("transfers full-width DuckDB integers and nanosecond timestamps as text after a cast", async () => {
+  const host = await setup("duckdb");
+  try {
+    await host.add(
+      "measurements",
+      `measurements = mo.sql(f"""SELECT '170141183460469231731687303715884105727'::HUGEINT AS large_id, TIMESTAMP_NS '2026-11-28 12:00:00.123456789' AS observed_at""")`,
+    );
+    await host.add(
+      "text",
+      'text = mo.sql(f"""SELECT CAST(large_id AS VARCHAR) AS large_id, CAST(observed_at AS VARCHAR) AS observed_at FROM measurements""")',
+    );
+    await host.run("measurements", "text");
+    const vars = (await snapshot(host.notebook)).variables;
+    const text = vars.find((v) => v.name === "text");
+    if (!text) {
+      throw new Error("Missing measurements");
+    }
+
+    const result = await table(await read(host.url, "local-sql", host.handle.id, text));
+    expect(result.get(0)?.toJSON()).toEqual({
+      large_id: "170141183460469231731687303715884105727",
+      observed_at: "2026-11-28 12:00:00.123456789",
     });
   } finally {
     await host.close();

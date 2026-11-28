@@ -87,7 +87,9 @@ function sqlValue(value: DuckDBValue, type: DuckDBType): ArrowField {
     }
     return words;
   }
-  throw new Error("Cast SQL type " + type.toString() + " before transferring it");
+  throw new Error(
+    `Cast SQL type ${type.toString()} to VARCHAR in the query to transfer it as text.`,
+  );
 }
 
 function text(value: unknown): string {

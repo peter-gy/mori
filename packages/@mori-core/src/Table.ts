@@ -401,7 +401,9 @@ export function sqlType(name: string): ColumnType | undefined {
 export function dataType(name: string): Arrow.DataType {
   const type = sqlType(name);
   if (!type) {
-    throw new Error("Cast SQL type " + name + " before transferring it");
+    throw new Error(
+      `Cast SQL type ${name} to VARCHAR in the query to transfer it as text.`,
+    );
   }
   return typeof type === "string" ? types[type] : type;
 }
