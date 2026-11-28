@@ -1227,7 +1227,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       const check = locked(
         Effect.gen(function* () {
           yield* absorb;
-          yield* requireLive();
+          yield* require();
+          if (!runtime || runtime.state.status === "ended") {
+            return false;
+          }
           const variable = executions.variable(name);
           if (
             variable?.revision.execution_id !== revision.execution_id ||
@@ -1237,11 +1240,20 @@ export const make = Effect.fnUntraced(function* (options: Options) {
               variable: variable ?? null,
             });
           }
+          return true;
         }),
       );
-      yield* check;
+      const live = yield* check;
       const result = yield* Effect.result(read(name, revision));
-      yield* check;
+      const stillLive = yield* check;
+      if (
+        (!live || !stillLive) &&
+        !(Result.isSuccess(result) && result.success?.mode === "snapshot")
+      ) {
+        return yield* new Problems.NoRuntimeProblem({
+          detail: "The notebook has no live runtime or held capture of this revision",
+        });
+      }
       if (Result.isFailure(result) || result.success === null) {
         return yield* new Values.NotAcceptableProblem({
           encodings: [],

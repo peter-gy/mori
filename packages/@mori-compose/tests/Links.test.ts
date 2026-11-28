@@ -1,3 +1,5 @@
+import * as Fs from "node:fs/promises";
+import * as Os from "node:os";
 import * as Path from "node:path";
 import * as Session from "@mori/clients/Session";
 import { expect, it } from "vite-plus/test";
@@ -97,6 +99,18 @@ it("samples a granted binding and queues its reader when the source changes", as
         expect(
           [...after.variables.values()].find((v) => v.name === "rate")?.revision.update,
         ).toBe(1);
+        await sourceNotebook.replace("growth", "const replacement = 3;");
+        await sourceNotebook.run("growth");
+        const missing = await session.waitFor(
+          (s) => s.composite?.links.link?.names.rate?.state === "unbound",
+        );
+        expect(
+          [...missing.variables.values()].some((variable) => variable.name === "rate"),
+        ).toBe(false);
+        await sourceNotebook.client.stop();
+        await session.waitFor(
+          (s) => s.composite?.links.link?.names.rate?.state === "ended",
+        );
       } finally {
         session.close();
       }
@@ -118,5 +132,74 @@ it("fails a link whose path has no grant", async () => {
     expect((await nb.run("link")).state).toMatchObject({ outcome: { kind: "failed" } });
   } finally {
     await compose.close();
+  }
+});
+
+it("requires an edited link to accept a different source document after reopening the composite", async () => {
+  const root = await Fs.mkdtemp(Path.join(Os.tmpdir(), "mori-link-site-"));
+  const source = await openJs({
+    "source.js": notebookFile({ rate: "const rate = 5;" }),
+  });
+  try {
+    const src = await source.notebook("source.js");
+    await src.start();
+    await src.run("rate");
+    const path = Path.join(source.project?.root ?? source.root, "source.js");
+    const code = "%%link " + path + "\nrate = rate";
+    const options = {
+      root,
+      grants: [
+        {
+          name: "source",
+          engine: "js" as const,
+          url: source.url,
+          token: "js",
+          paths: [path],
+          operations: ["mori.value.read" as const],
+        },
+      ],
+    };
+    const initial = await open({ "link.mori": document({ link: code }) }, options);
+    try {
+      const nb = await initial.notebook("link.mori");
+      await nb.start();
+      expect((await nb.run("link")).state).toMatchObject({
+        outcome: { kind: "succeeded" },
+      });
+      expect((await nb.client.save()).ok).toBe(true);
+    } finally {
+      await initial.close();
+    }
+    await src.replace("rate", "const rate = 8;");
+    await src.run("rate");
+    const reopened = await open({}, options);
+    try {
+      const nb = await reopened.notebook("link.mori");
+      await nb.start();
+      const session = new Session.NotebookSession(
+        Session.connect({ url: reopened.client.url, token: "compose" }).notebook(nb.id),
+      );
+      try {
+        await session.ready;
+        expect((await nb.run("link")).state).toMatchObject({
+          outcome: { kind: "failed" },
+        });
+        await session.waitFor((s) => s.composite?.links.link?.status === "replaced");
+        await nb.replace("link", code + " # confirmed");
+        expect((await nb.run("link")).state).toMatchObject({
+          outcome: { kind: "succeeded" },
+        });
+        await session.waitFor(
+          (s) => s.composite?.links.link?.names.rate?.state === "held",
+        );
+      } finally {
+        session.close();
+      }
+    } finally {
+      await reopened.close();
+    }
+  } finally {
+    await source.close();
+    await Fs.rm(root, { recursive: true, force: true });
   }
 });

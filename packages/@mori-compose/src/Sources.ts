@@ -88,7 +88,13 @@ export class Sources {
     }> = [];
     for (const grant of this.grants.filter(permits)) {
       const host = this.#catalog(grant);
-      await host.ready;
+      await host.waitFor(
+        (state) =>
+          state.phase === "live" &&
+          [...state.projects.values()].every(
+            (project) => project.status !== "indexing",
+          ),
+      );
       signal.throwIfAborted();
       if (this.#closed || host.state.status !== "connected") {
         return { status: "disconnected", message: "Source catalog disconnected" };
@@ -204,6 +210,7 @@ export function variable(binding: Binding, name: string) {
   if (
     !binding.admitted() ||
     s.status !== "connected" ||
+    s.phase !== "live" ||
     !runtime ||
     runtime.state.status === "ended"
   ) {
@@ -218,7 +225,8 @@ export function variable(binding: Binding, name: string) {
 /** Samples a revision and verifies the source's immutable response before committing it. */
 export async function sample(binding: Binding, name: string, signal: AbortSignal) {
   const v = variable(binding, name);
-  if (!v) {
+  const generation = binding.session.state.runtime?.id;
+  if (!v || !generation) {
     throw new Error("The source does not currently bind " + name);
   }
   const response = await Effect.runPromise(
@@ -278,6 +286,7 @@ export async function sample(binding: Binding, name: string, signal: AbortSignal
     }
     const now = variable(binding, name);
     if (
+      binding.session.state.runtime?.id !== generation ||
       now?.revision.execution_id !== v.revision.execution_id ||
       now.revision.update !== v.revision.update
     ) {
@@ -293,6 +302,7 @@ export async function sample(binding: Binding, name: string, signal: AbortSignal
         execution_id: Schemas.ExecutionId.make(v.revision.execution_id),
         update: v.revision.update,
       }),
+      generation,
       variable: v,
     } as const;
   } finally {

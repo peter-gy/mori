@@ -21,6 +21,7 @@ interface Link {
   readonly active: () => boolean;
   binding?: Sources.Binding;
   generation?: string | undefined;
+  queued?: boolean;
   status: State["status"];
   readonly names: Map<string, Name>;
   readonly sourceCells: Map<string, string>;
@@ -34,6 +35,8 @@ export interface Options {
   readonly publish: Effect.Effect<void>;
   readonly revisions: Map<string, Protocol.Revision>;
   readonly capture: (name: string, revision: Protocol.Revision, digest: string) => void;
+  readonly referenced: (name: string, revision: Protocol.Revision) => boolean;
+  readonly discard: (name: string, revision: Protocol.Revision) => void;
   readonly readers: (cell: string, name: string) => ReadonlyArray<Protocol.CellId>;
   readonly autorun: boolean;
 }
@@ -169,6 +172,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     for (const { sampled } of values) {
       const v = Sources.variable(binding, sampled.variable.name);
       if (
+        binding.session.state.runtime?.id !== sampled.generation ||
         v?.revision.execution_id !== sampled.source_revision.execution_id ||
         v.revision.update !== sampled.source_revision.update
       ) {
@@ -208,7 +212,19 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         source: name.source,
         state: "held",
         freshness: fresh === "current" || fresh === "outdated" ? fresh : "unknown",
-        samples: [sample],
+        samples: [
+          ...name.samples.filter((old) => {
+            if (old.local_revision.update === localRevision.update) {
+              return false;
+            }
+            if (options.referenced(local, old.local_revision)) {
+              return true;
+            }
+            options.discard(local, old.local_revision);
+            return false;
+          }),
+          sample,
+        ],
       });
       if (!same) {
         const info = {
@@ -228,6 +244,12 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         }
       }
     }
+    const retained = new Set(
+      [...link.names.values()].flatMap((name) =>
+        name.samples.map((sample) => sample.digest),
+      ),
+    );
+    yield* options.spool.release("revision:" + link.execution, retained);
     link.status = "resolved";
     link.generation = binding.session.state.runtime?.id;
     const etag = binding.session.state.document?.etag;
@@ -325,7 +347,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     const values = yield* Effect.forEach([...definition.names], ([local, source]) =>
       transfer(link, local, source, resolved.binding),
     );
-    yield* commit(link, values, true);
+    yield* Effect.uninterruptible(commit(link, values, true));
   });
 
   const refresh = Effect.fnUntraced(function* (link: Link) {
@@ -382,6 +404,16 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     for (const [local, name] of link.names) {
       const held = name.samples.at(-1);
       if (!held) {
+        const status = !connected
+          ? "disconnected"
+          : !state.runtime || state.runtime.state.status === "ended"
+            ? "ended"
+            : "unbound";
+        link.names.set(local, {
+          ...name,
+          state: status,
+          freshness: status === "unbound" ? "unbound" : "unknown",
+        });
         continue;
       }
       const v = Sources.variable(binding, name.source);
@@ -415,6 +447,13 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           state: status,
           freshness: status === "unbound" ? "unbound" : "unknown",
         });
+      } else if (!options.revisions.has(local) && options.context.schedule) {
+        if (!link.queued) {
+          link.queued = true;
+          yield* options.context.schedule(link.runtime, options.document().etag, [
+            link.cell.id,
+          ]);
+        }
       } else if (
         v.revision.execution_id !== held.source_revision.execution_id ||
         v.revision.update !== held.source_revision.update ||
@@ -422,7 +461,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       ) {
         const result = yield* Effect.result(
           transfer(link, local, name.source, binding).pipe(
-            Effect.flatMap((value) => commit(link, [value], false)),
+            Effect.flatMap((value) =>
+              Effect.uninterruptible(commit(link, [value], false)),
+            ),
           ),
         );
         if (result._tag === "Failure") {

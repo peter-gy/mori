@@ -14,7 +14,11 @@ const base = `http://127.0.0.1:${port}/api/marimo/v1`;
 const loopback: Http.Connection = { remoteAddress: "127.0.0.1", localPort: port };
 
 /** A host with one notebook, served in process. */
-function serve(options: Partial<Http.Options> = {}, host: Host.Options = {}) {
+function serve(
+  options: Partial<Http.Options> = {},
+  host: Host.Options = {},
+  permitted?: ReadonlyArray<string>,
+) {
   const mock = MockBackend.make();
 
   const seeded = Layer.effectDiscard(
@@ -25,6 +29,7 @@ function serve(options: Partial<Http.Options> = {}, host: Host.Options = {}) {
         projectId,
         id: Schemas.NotebookId.make("n1"),
         name: "Revenue",
+        operations: permitted,
         cells: [cell("a", "let x = 1")],
         backend: mock.backend,
       });
@@ -97,6 +102,24 @@ async function readUntil(response: Response, marker: string) {
 
   return text;
 }
+
+describe("value read authority", () => {
+  const absent = serve();
+  const forbidden = serve(
+    {},
+    { operations: [...Host.operations, "mori.value.read"] },
+    Host.operations,
+  );
+  it("checks the host operation before inspecting the requested revision", async () => {
+    const response = await absent("/notebooks/n1/value");
+    expect(response.status).toBe(501);
+  });
+  it("checks notebook permission before disclosing a binding or validating the query", async () => {
+    const response = await forbidden("/notebooks/n1/value");
+    expect(response.status).toBe(403);
+    expect(await problem(response)).not.toHaveProperty("variable");
+  });
+});
 
 describe("access", () => {
   const request = serve();

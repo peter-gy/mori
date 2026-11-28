@@ -75,6 +75,7 @@ interface Mirrored {
   cause: Protocol.ExecutionId | null;
   started: boolean;
   completed: boolean;
+  reads?: Readonly<Record<string, Protocol.Revision | null>>;
   output: string | null;
   /** What each public console item last showed. */
   readonly consoles: Map<string, string>;
@@ -324,6 +325,24 @@ export const make =
         revisions,
         capture: (name, rev, digest) =>
           captures.set(captureKey(name, rev), { digest, exec: rev.execution_id }),
+        referenced: (name, revision) =>
+          [...mirrored.values()].some((execution) => {
+            const read = execution.reads?.[name];
+            return (
+              read?.execution_id === revision.execution_id &&
+              read.update === revision.update
+            );
+          }) ||
+          [...attempts].some((attempt) => {
+            const staged = attempt.bridges.get(name)?.revision;
+            return (
+              staged?.execution_id === revision.execution_id &&
+              staged.update === revision.update
+            );
+          }),
+        discard: (name, revision) => {
+          captures.delete(captureKey(name, revision));
+        },
         readers: (cell, name) =>
           statusDocument.cells
             .values()
@@ -431,6 +450,7 @@ export const make =
           }
 
           exec.completed = true;
+          exec.reads = dependsOn;
 
           if (outcome.kind === "succeeded" && runtime !== null) {
             exec.run.causes.delete(exec.cell);
@@ -1673,7 +1693,9 @@ export const make =
                     cell,
                     generation,
                     exec.id,
-                    () => !run.fenced && latest.get(exec.cell) === exec.id,
+                    () =>
+                      (exec.completed || !run.fenced) &&
+                      latest.get(exec.cell) === exec.id,
                   ),
                 ),
               );
@@ -1714,7 +1736,10 @@ export const make =
                   ),
                 );
             }
-            for (const [kind, mirror] of runtime?.mirrors ?? []) {
+            if (!runtime || runtime.ended || runtime.stopping) {
+              return null;
+            }
+            for (const [kind, mirror] of runtime.mirrors) {
               const item = [...mirror.variables.values()].find(
                 (binding) =>
                   binding.name === name && binding.exec.id === revision.execution_id,

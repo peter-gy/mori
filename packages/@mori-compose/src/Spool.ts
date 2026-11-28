@@ -93,7 +93,7 @@ export interface Spool {
    */
   readonly settle: (notebookId: string) => Effect.Effect<void>;
   /** Releases every pin `owner` holds, removing each blob it leaves unpinned. */
-  readonly release: (owner: string) => Effect.Effect<void>;
+  readonly release: (owner: string, keep?: ReadonlySet<string>) => Effect.Effect<void>;
   /** Every resident byte, for tests and diagnostics. */
   readonly resident: () => number;
 }
@@ -615,7 +615,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           }
         }),
       ),
-    release: (owner) => serial(unpin(owner)),
+    release: (owner, keep) => serial(unpin(owner, keep)),
     resident,
   };
 

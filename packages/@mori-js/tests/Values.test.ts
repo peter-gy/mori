@@ -24,6 +24,15 @@ it("serves a JSON value or an Arrow table at the published revision", async () =
     expect(response.headers.get("mori-capture")).toBe("sample");
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(await response.json()).toBe(17);
+    const refused = await read(
+      host.url,
+      "js",
+      nb.id,
+      price,
+      "application/json;q=0, */*;q=1",
+    );
+    expect(refused.status).toBe(406);
+    expect(await refused.json()).toMatchObject({ encodings: ["json"] });
     const arrow = await read(host.url, "js", nb.id, rows);
     expect(arrow.headers.get("content-type")).toContain(
       "application/vnd.apache.arrow.stream",
