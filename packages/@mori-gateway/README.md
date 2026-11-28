@@ -29,13 +29,13 @@ A discovered record named `marimo` has the engine `python`. A record named `mori
 
 ## HTTP API
 
-| Route                             | Behavior                                                                                                                                                           |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `POST /api/session`               | Takes `Authorization: Bearer <launchKey>` and answers `{ token }`, the session token. The launch link carries the key as `#key=<launchKey>`                        |
-| `GET /api/session`                | `200` with a valid session, `401 { code: "session-required" }` without                                                                                             |
-| `GET /api/hosts`                  | Host summaries: `id`, `name`, `url`, `source`, `engine`, `description`, `pid`                                                                                      |
-| `POST /api/hosts`                 | Registers a manual host and returns its summary with `201`. A page on a public origin gets `403 { code: "registration-local-only" }`                               |
-| `* /api/hosts/<id>/marimo/<path>` | Forwards to `<host url>/<path>` with the host's token. Unknown ids answer `404 { code: "host-unavailable" }`, unreachable hosts `502 { code: "host-unreachable" }` |
+| Route                             | Behavior                                                                                                                                                                                                                                            |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /api/session`               | Takes `Authorization: Bearer <launchKey>` and answers `{ token }`, the session token. The launch link carries the key as `#key=<launchKey>`                                                                                                         |
+| `GET /api/session`                | `200` with a valid session, `401 { code: "session-required" }` without                                                                                                                                                                              |
+| `GET /api/hosts`                  | Host summaries: `id`, `name`, `url`, `source`, `engine`, `description`, `pid`                                                                                                                                                                       |
+| `POST /api/hosts`                 | Reads the host catalog with the supplied token and registers it on success with `201`. A refused or incomplete catalog returns `502 { code: "host-catalog-unavailable" }`. A page on a public origin gets `403 { code: "registration-local-only" }` |
+| `* /api/hosts/<id>/marimo/<path>` | Forwards to `<host url>/<path>` with the host's token. Unknown ids answer `404 { code: "host-unavailable" }`, unreachable hosts `502 { code: "host-unreachable" }`                                                                                  |
 
 Every route except `POST /api/session` requires `Authorization: Bearer <token>` with the session token. The gateway reads no cookies, because browsers share cookies between every port of `127.0.0.1`, so any other local service could receive one. The web app keeps the token in `sessionStorage`, so a reload keeps the tab's session and a new tab needs the launch link again.
 

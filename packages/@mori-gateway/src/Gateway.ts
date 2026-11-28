@@ -40,6 +40,8 @@ import { once } from "node:events";
 import * as NodeFs from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
+import { StreamRefused } from "@mori/clients/Client";
+import * as Session from "@mori/clients/Session";
 import { discoverHosts } from "@mori/protocol/Discovery";
 import type { HostRecordOutput } from "@mori/protocol/Schemas";
 import { Effect, Schema } from "effect";
@@ -246,6 +248,42 @@ const types = new Map([
   [".woff2", "font/woff2"],
   [".woff", "font/woff"],
 ]);
+
+/** Checks that the submitted credentials can read a complete catalog. */
+async function catalogError(url: string, token: string, signal: AbortSignal) {
+  const session = new Session.HostSession(
+    Session.connect({
+      url,
+      token,
+      fetch: (input, init) => fetch(input, { ...init, redirect: "error" }),
+    }),
+  );
+  const close = () => session.close();
+  signal.addEventListener("abort", close, { once: true });
+
+  try {
+    if (signal.aborted) {
+      return "The catalog request was cancelled.";
+    }
+
+    await session.waitFor((state) => state.phase === "live", 4000);
+
+    return undefined;
+  } catch (error) {
+    if (Schema.is(StreamRefused)(error)) {
+      if (error.status === 401 || error.status === 403) {
+        return "The host refused the token. Check its credentials.";
+      }
+
+      return `${error.message}. Check the host's API URL.`;
+    }
+
+    return "Could not reach the host or read its catalog within 4 seconds.";
+  } finally {
+    signal.removeEventListener("abort", close);
+    session.close();
+  }
+}
 
 // Request headers a host reads. Everything else, cookies included, stays here.
 const forwarded = [
@@ -732,8 +770,30 @@ export function createHandler(options: Options & { readonly origin: () => string
           pid: null,
         };
 
-        manual.set(id, { summary, token: input.token });
-        json(response, 201, summary);
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        inflight.add(controller);
+        response.on("close", abort);
+
+        try {
+          const error = await catalogError(hostUrl, input.token, controller.signal);
+
+          if (controller.signal.aborted) {
+            return;
+          }
+
+          if (error !== undefined) {
+            json(response, 502, { code: "host-catalog-unavailable", error });
+
+            return;
+          }
+
+          manual.set(id, { summary, token: input.token });
+          json(response, 201, summary);
+        } finally {
+          response.off("close", abort);
+          inflight.delete(controller);
+        }
       } catch {
         json(response, 400, { error: "Enter an HTTP or HTTPS API URL and its token." });
       }

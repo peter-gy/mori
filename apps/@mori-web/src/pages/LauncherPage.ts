@@ -193,7 +193,11 @@ const HostCard = LauncherPageDef.fragment(
         failed
           ? h.p
               .class("host-empty md-caption")
-              .children("Its discovery record remains, but the host stopped answering.")
+              .children(
+                host.source === "local"
+                  ? "Its discovery record remains. Check whether the host is running."
+                  : "The host catalog is unavailable. Check the host and its credentials.",
+              )
           : NotebookRows(h, host, catalog),
       ),
 );

@@ -35,7 +35,7 @@ interface Seen {
  *
  * `/api/marimo/v1/page` answers with an HTML page, as a host's own frontend would.
  */
-async function upstream() {
+async function upstream(catalog = { status: 200, type: "text/event-stream" }) {
   const seen: Array<Seen> = [];
   let streamsClosed = 0;
   const server = NodeHttp.createServer((request, response) => {
@@ -60,8 +60,15 @@ async function upstream() {
       }
 
       if (request.url?.startsWith("/api/marimo/v1/events") === true) {
-        response.writeHead(200, { "content-type": "text/event-stream" });
-        response.write("event: ready\ndata: {}\n\n");
+        response.writeHead(catalog.status, { "content-type": catalog.type });
+
+        if (catalog.status !== 200 || catalog.type !== "text/event-stream") {
+          response.end("The catalog is unavailable");
+
+          return;
+        }
+
+        response.write("event: ready\nid: 1\ndata: {}\n\n");
         response.on("close", () => {
           streamsClosed += 1;
         });
@@ -238,7 +245,9 @@ describe("Gateway.serve", () => {
     expect(events.headers.get("content-type")).toBe("text/event-stream");
     const reader = events.body?.getReader();
     const first = await reader?.read();
-    expect(new TextDecoder().decode(first?.value)).toBe("event: ready\ndata: {}\n\n");
+    expect(new TextDecoder().decode(first?.value)).toBe(
+      "event: ready\nid: 1\ndata: {}\n\n",
+    );
     await reader?.cancel();
 
     expect(host.seen).toMatchObject([
@@ -278,6 +287,7 @@ describe("Gateway.serve", () => {
     expect(await requestWithHost(served, "evil.example")).toBe(403);
     expect(await requestWithHost(served, "mori.example.ts.net:8443")).toBe(404);
 
+    const host = await upstream();
     const register = (origin: string | undefined) =>
       fetch(`${served.origin}/api/hosts`, {
         method: "POST",
@@ -285,16 +295,16 @@ describe("Gateway.serve", () => {
           authorization: headers.authorization,
           ...(origin === undefined ? undefined : { origin }),
         },
-        body: JSON.stringify({ url: "http://127.0.0.1:9/api/marimo/v1", token: "t" }),
+        body: JSON.stringify({ url: host.url, token: "t" }),
       });
     expect((await register(undefined)).status).toBe(403);
     expect((await register("https://evil.example")).status).toBe(403);
     const created = await register(served.origin);
     expect(created.status).toBe(201);
     expect(await created.json()).toMatchObject({
-      name: "127.0.0.1:9",
+      name: new URL(host.url).host,
       source: "manual",
-      url: "http://127.0.0.1:9/api/marimo/v1",
+      url: host.url,
     });
   });
 
@@ -302,8 +312,9 @@ describe("Gateway.serve", () => {
     const publicOrigin = "https://mori.example.ts.net:8443";
     const served = await start({ publicOrigins: [publicOrigin] });
     const headers = await session(served);
+    const host = await upstream();
     const body = JSON.stringify({
-      url: "http://127.0.0.1:9/api/marimo/v1",
+      url: host.url,
       token: "t",
     });
     const remote = await new Promise<{ status: number | undefined; body: string }>(
@@ -346,6 +357,31 @@ describe("Gateway.serve", () => {
 
     expect(local.status).toBe(201);
   });
+
+  it.each([
+    { status: 401, type: "application/json", reason: "The host refused the token" },
+    { status: 200, type: "text/html", reason: "Expected text/event-stream" },
+  ])(
+    "rejects manual registration when the catalog answers $status $type",
+    async ({ status, type, reason }) => {
+      const served = await start();
+      const headers = await session(served);
+      const host = await upstream({ status, type });
+      const response = await fetch(`${served.origin}/api/hosts`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ url: host.url, token: "test-token" }),
+      });
+
+      expect(response.status).toBe(502);
+      expect(await response.json()).toMatchObject({
+        code: "host-catalog-unavailable",
+        error: expect.stringContaining(reason),
+      });
+      const hosts = await fetch(`${served.origin}/api/hosts`, { headers });
+      expect(await hosts.json()).toEqual([]);
+    },
+  );
 
   it("reports a stopped host as unreachable", async () => {
     const served = await start({
