@@ -44,13 +44,18 @@ import * as Host from "@mori/core/Host";
 import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
 import { Effect, Layer, Predicate, Schema, Semaphore } from "effect";
+import type { Grant } from "./Sources.ts";
 import * as Coordinator from "./Coordinator.ts";
 import type * as Engines from "./Engines.ts";
 import * as Format from "./Format.ts";
 import * as Spool from "./Spool.ts";
 
 /** Where a composite host keeps its notebooks and how it runs them. */
+export type { Grant } from "./Sources.ts";
+
 export interface Options {
+  /** Source notebooks that may publish linked values into this host. */
+  readonly grants?: ReadonlyArray<Grant> | undefined;
   /** The directory of composite documents, which must exist. */
   readonly root: string;
   /** The engines cells can name. */
@@ -328,6 +333,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const backend: Backend.Make = (ctx) =>
     Coordinator.make({
       engines,
+      grants: options.grants,
+      root,
       spool,
       onCellChange: options.onCellChange ?? "autorun",
       save: save(() => ctx.notebookId),

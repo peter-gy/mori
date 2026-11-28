@@ -298,7 +298,7 @@ interface Driver {
 
 /** Options for {@link open}. */
 export interface OpenOptions extends Partial<
-  Pick<ComposeHost.Options, "engines" | "onCellChange">
+  Pick<ComposeHost.Options, "engines" | "onCellChange" | "grants">
 > {
   readonly state?: string;
   /** Serves this directory, which outlives the host, instead of a fresh one. */
@@ -342,6 +342,7 @@ export async function open(
         engines: options.engines ?? [Engines.sql(), Engines.js()],
         onCellChange: options.onCellChange,
         state,
+        grants: options.grants,
       }).pipe(Scope.provide(scope)),
     );
     const app = Http.toWebHandler(Layer.succeed(Host.Service, host), {

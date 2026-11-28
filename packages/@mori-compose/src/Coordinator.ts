@@ -40,6 +40,8 @@ import { marked } from "marked";
 import * as Analysis from "./Analysis.ts";
 import * as Child from "./Child.ts";
 import type * as Engines from "./Engines.ts";
+import * as Links from "./Links.ts";
+import * as Sources from "./Sources.ts";
 import * as Grammar from "./Grammar.ts";
 import * as Plan from "./Plan.ts";
 import * as Projection from "./Projection.ts";
@@ -47,6 +49,8 @@ import type * as Spool from "./Spool.ts";
 
 /** What a composite notebook's backend runs on. */
 export interface Options {
+  readonly root?: string;
+  readonly grants?: ReadonlyArray<Sources.Grant> | undefined;
   readonly engines: ReadonlyArray<{
     readonly engine: Engines.Engine;
     readonly connection: Engines.Connection;
@@ -279,7 +283,8 @@ export const make =
       /** The records of the live composite runtime for one engine's child. */
       let statusDocument = ctx.document;
       const engineStates = new Map<string, Protocol.Composite["engines"][string]>();
-      const publishState = Effect.suspend(() => {
+      let graph: Analysis.Result | undefined;
+      const publishState: Effect.Effect<void> = Effect.suspend(() => {
         const engines = new Set(
           statusDocument.cells
             .values()
@@ -303,10 +308,33 @@ export const make =
                   },
                 ]),
               ),
-              links: {},
+              links: links.state(statusDocument),
             },
           }),
         );
+      });
+      const links = yield* Links.make({
+        sources: new Sources.Sources(options.root ?? ".", options.grants ?? []),
+        spool: options.spool,
+        context: ctx,
+        document: () => ctx.currentDocument?.() ?? statusDocument,
+        runtime: () =>
+          runtime && !runtime.stopping && !runtime.ended ? runtime.id : undefined,
+        publish: publishState,
+        revisions,
+        capture: (name, rev, digest) =>
+          captures.set(captureKey(name, rev), { digest, exec: rev.execution_id }),
+        readers: (cell, name) =>
+          statusDocument.cells
+            .values()
+            .filter(
+              (c) =>
+                graph?.cells[c.id]?.parents?.some((p) => p === cell) &&
+                graph.cells[c.id]?.refs.includes(name),
+            )
+            .map((c) => c.id)
+            .toArray(),
+        autorun: options.onCellChange === "autorun",
       });
       const mirrorOf = (kind: string) =>
         runtime === null || runtime.ended ? undefined : runtime.mirrors.get(kind);
@@ -1630,6 +1658,34 @@ export const make =
                 Effect.suspend(() => (run.fenced ? Effect.void : markdown(run, exec))),
               );
             }
+          } else if (step.engine === "link") {
+            for (const exec of yield* locked(gate(run, step.cells))) {
+              const cell = run.document.cells.get(exec.cell);
+              const generation = runtime?.id;
+              if (!cell || !generation || run.fenced) {
+                continue;
+              }
+              yield* started(exec);
+              const result = yield* Effect.result(
+                unlessFenced(
+                  run,
+                  links.run(
+                    cell,
+                    generation,
+                    exec.id,
+                    () => !run.fenced && latest.get(exec.cell) === exec.id,
+                  ),
+                ),
+              );
+              yield* completed(
+                exec,
+                run.fenced
+                  ? { kind: "cancelled" }
+                  : Result.isFailure(result)
+                    ? failure("link", result.failure.message)
+                    : { kind: "succeeded" },
+              );
+            }
           } else if (step.engine === "blocked") {
             yield* locked(gate(run, step.cells));
           } else {
@@ -1727,6 +1783,7 @@ export const make =
             yield* Effect.gen(function* () {
               yield* shutdown(current);
               current.ended = true;
+              links.reset();
               for (const [kind, engine] of engineStates) {
                 engineStates.set(kind, { ...engine, status: "ended" });
               }
@@ -1822,6 +1879,7 @@ export const make =
         analyze: (document) =>
           Effect.sync(() => {
             statusDocument = document;
+            links.changed();
           }).pipe(
             Effect.andThen(publishState),
             Effect.andThen(analyzer.latest(document)),
@@ -1837,7 +1895,10 @@ export const make =
                 }),
               ),
             ),
-            Effect.map((result) => result.cells),
+            Effect.map((result) => {
+              graph = result;
+              return result.cells;
+            }),
             Effect.mapError(
               (error) => new Backend.BackendError({ message: error.message }),
             ),

@@ -347,6 +347,46 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const engine = yield* Engine.make(options.backend, {
     notebookId,
     document: options.document,
+    currentDocument: () => Ref.getUnsafe(document),
+    updateConfig: (change) =>
+      locked(
+        Effect.gen(function* () {
+          if (closed) {
+            return;
+          }
+          const previous = Ref.getUnsafe(document);
+          const appConfig = change(previous);
+          if (!appConfig) {
+            return;
+          }
+          const applied = Document.replace(previous, {
+            cells: [...previous.cells.values()].map(Document.cellInput),
+            appConfig,
+          });
+          yield* publishChanged(previous, applied, null);
+        }),
+      ),
+    schedule: (runtimeId, etag, cellIds) =>
+      locked(
+        Effect.gen(function* () {
+          const current = yield* Ref.get(document);
+          if (
+            runtime?.id !== runtimeId ||
+            runtime.state.status !== "ready" ||
+            current.etag !== etag ||
+            !cellIds.length ||
+            !runner?.open
+          ) {
+            return;
+          }
+          yield* accept(
+            runtime,
+            { kind: "runtime" },
+            (runId) => ({ kind: "cells", runId, document: current, cellIds }),
+            null,
+          );
+        }),
+      ),
     report: (event) =>
       Effect.sync(() => {
         inbox.push(event);

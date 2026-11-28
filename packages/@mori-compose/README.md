@@ -37,9 +37,34 @@ A composite notebook has one namespace. Its analysis gives each cell the `parent
 
 A run plans against the document it was accepted in, runs one engine at a time, and publishes one execution per cell under the composite's own ids. Running a cell also runs the cells that read from it, across engines, and every ancestor whose result is not current. Pass `onCellChange: "lazy"` to run only the requested cells and those ancestors.
 
-A value crosses engines as immutable JSON bytes. The run captures it in the producer's engine and materializes a fresh copy in each consumer's run, and the consumer's execution records the composite revision it read in `depends_on`. So editing a SQL cell outdates the JavaScript results that read it, by the protocol's own freshness rules, and running the SQL cell again makes them current. Values cross only when they read back as the same value, so objects are plain, integers stay within ±(2⁵³ − 1), and SQL cells read scalars. A value the contract refuses fails the reading cell with a `transfer` error that names the value's path and how to convert it, and so does a value an engine cannot read, such as a list a SQL cell expects as a scalar. When the stored bytes of a value are lost or damaged, the reading cell fails the same way and the next run of a reader runs the producer again. A run in which any cell fails ends `failed`.
+An export captures a value in its producer's run. The composite makes a fresh copy for each consumer, and the consumer records the public revision it read in `depends_on`. Scalars cross as JSON. Tables cross as [Apache Arrow IPC streams](https://arrow.apache.org/docs/format/Columnar.html#ipc-streaming-format). A SQL bridge exposes a table as a relation. A JavaScript bridge reads an array of records. An integer outside JavaScript's safe range or a decimal must be cast to a suitable type before conversion to records.
 
-Each engine runs in the composite host's process, with private notebooks of its own that no client sees. Composite notebooks offer every notebook operation except `runtime.execute`, so scratch code answers `501`.
+Use `mori.value.read` with the name and revision reported by the notebook. A cross-engine export or committed link returns its held snapshot. For a binding still in an embedded engine, the composite translates the public revision and asks that engine for a live sample. Check `Mori-Capture` for the capture mode.
+
+## Linked notebooks
+
+```text
+%%link js:../js/pricing.js
+growth = growth
+```
+
+A link resolves its path against the composite project root. Each assignment binds the local name on the left to the source name on the right. Start the source runtime and run the cells that bind the names before running the link. The notebook in the example must appear in a host grant with the `mori.value.read` operation.
+
+```ts
+const grants = [{
+  name: "mori-js",
+  engine: "js" as const,
+  url: source.api,
+  token: source.token,
+  paths: [pricingPath],
+  operations: ["mori.value.read" as const],
+}];
+const host = ComposeHost.layer({ root, engines: [Engines.sql(), Engines.js()], grants });
+```
+
+Here `source` is the JavaScript listener and `pricingPath` is the absolute notebook path in its catalog. Readers of the composite can read imported values. Links sharing a granted source notebook share a stream attachment.
+
+The link publishes a sample when its source revision changes. While a source cell reruns, the link keeps the previous sample. An unbound name leaves the local namespace. A disconnected source or an ended runtime leaves the sample available with its status. Under autorun, a changed sample queues the cells that read it behind previously accepted runs. The composite saves its expected source host and document revision in `app_config["mori.links"]`. Edit a link marked `replaced` to confirm its new binding.
 
 ## Notebook files
 

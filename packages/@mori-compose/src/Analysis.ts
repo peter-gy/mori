@@ -97,6 +97,12 @@ function classify(
     return blocked("unknown-engine", `%%${parsed.marker ?? ""} names no engine`);
   }
 
+  if (parsed.kind === "link") {
+    const link = Grammar.link(parsed);
+    return typeof link === "string"
+      ? blocked("invalid-link", link)
+      : { cell: { id: cell.id, parsed, engine: "link" }, blocked: null };
+  }
   if (parsed.kind === "md") {
     return { cell: { id: cell.id, parsed, engine: null }, blocked: null };
   }
@@ -289,6 +295,20 @@ export const make = Effect.fnUntraced(function* (
       }
     }
 
+    const imports = new Map<string, ReadonlyArray<string>>();
+    for (const cell of info.values()) {
+      if (cell.engine !== "link") {
+        continue;
+      }
+      const link = Grammar.link(cell.parsed);
+      if (typeof link === "string") {
+        continue;
+      }
+      imports.set(cell.id, [...link.names.keys()]);
+      for (const name of link.names.keys()) {
+        definers.set(name, [...(definers.get(name) ?? []), cell.id]);
+      }
+    }
     const unique = new Map<string, string>();
 
     for (const [name, cells] of definers) {
@@ -345,7 +365,7 @@ export const make = Effect.fnUntraced(function* (
       const diagnostic = blocked.get(cell.id);
 
       cells[cell.id] = {
-        defs: [],
+        defs: imports.get(cell.id) ?? [],
         refs: [],
         parents: [],
         diagnostics: diagnostic === undefined ? [] : [diagnostic],

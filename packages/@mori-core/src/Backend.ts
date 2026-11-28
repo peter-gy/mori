@@ -341,6 +341,18 @@ export interface Backend {
 
 /** What a backend receives when its notebook creates it. */
 export interface Context {
+  /** The document at the instant a backend commits an asynchronous sample. */
+  /** Changes app configuration against the latest document under the notebook lock. */
+  readonly updateConfig?: (
+    change: (document: Document.State) => Document.State["appConfig"] | undefined,
+  ) => Effect.Effect<void>;
+  readonly currentDocument?: () => Document.State;
+  /** Queues a runtime-origin run while the runtime and accepted document are current. */
+  readonly schedule?: (
+    runtimeId: Protocol.RuntimeId,
+    etag: Protocol.Etag,
+    cells: ReadonlyArray<Protocol.CellId>,
+  ) => Effect.Effect<void>;
   readonly notebookId: Protocol.NotebookId;
   /** The document as the notebook starts with it. */
   readonly document: Document.State;

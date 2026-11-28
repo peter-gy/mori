@@ -73,3 +73,34 @@ export function shift<R extends Range | null>(range: R, parsed: Parsed): R {
     end: { ...range.end, line: range.end.line + 1 },
   };
 }
+
+/** The path and variable names declared by a link cell. */
+export interface Link {
+  readonly locator: string;
+  readonly names: ReadonlyMap<string, string>;
+}
+
+/** Parses the local assignment on each nonblank line of a link cell. */
+export function link(parsed: Parsed): Link | string {
+  if (!parsed.argument) {
+    return "A link marker needs a notebook path";
+  }
+  const names = new Map<string, string>();
+  for (const line of parsed.body.split("\n")) {
+    const body = line.split("#", 1)[0].trim();
+    if (!body) {
+      continue;
+    }
+    const match = /^([\p{ID_Start}_$][\p{ID_Continue}$]*)\s*=\s*([^\s=]+)$/u.exec(body);
+    if (!match) {
+      return "Expected local = source_name in a link cell";
+    }
+    if (names.has(match[1])) {
+      return "A link binds " + match[1] + " twice";
+    }
+    names.set(match[1], match[2]);
+  }
+  return names.size
+    ? { locator: parsed.argument, names }
+    : "A link needs at least one variable";
+}
