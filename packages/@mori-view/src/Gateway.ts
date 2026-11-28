@@ -68,8 +68,11 @@ export interface Interface {
   readonly origin: string;
   /** Groups the notebook streams of this page into one attachment. */
   readonly identity: string;
-  /** A protocol client for one host, through the gateway. */
-  readonly client: (host: string) => Client;
+  /**
+   * A protocol client for one host, through the gateway. `observe`, when given, sees
+   * every response the client receives, such as a refused event stream.
+   */
+  readonly client: (host: string, observe?: (response: Response) => void) => Client;
   /** Sends a request to the gateway's own API, such as `/api/hosts`. */
   readonly request: (
     path: string,
@@ -137,11 +140,19 @@ export function make(options: Options): Interface {
   return {
     origin: options.origin,
     identity,
-    client: (host) =>
+    client: (host, observe) =>
       Session.connect({
         url: new URL(`/api/hosts/${encodeURIComponent(host)}/marimo`, options.origin),
         attachment: { kind: "browser", name, identity },
-        fetch: send,
+        fetch:
+          observe === undefined
+            ? send
+            : (input, init) =>
+                send(input, init).then((response) => {
+                  observe(response);
+
+                  return response;
+                }),
       }),
     request: (path, init) =>
       Effect.tryPromise({

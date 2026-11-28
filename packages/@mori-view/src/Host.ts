@@ -22,7 +22,7 @@
  */
 import { Query } from "@effect/ui";
 import * as Session from "@mori/clients/Session";
-import { DateTime, Effect, Option, Schema, Semaphore } from "effect";
+import { DateTime, Deferred, Effect, Option, Schema, Semaphore } from "effect";
 import * as Gateway from "./Gateway.ts";
 import { Attachment, Runtime } from "./Presence.ts";
 
@@ -123,7 +123,10 @@ export function fromState(state: Session.CatalogState): Catalog {
  *
  * Each read opens the catalog stream, takes its snapshot, and closes it, so a page
  * that lists many hosts keeps no stream open per host. A browser allows six
- * connections to the gateway's origin, and a notebook's own stream needs one.
+ * connections to the gateway's origin, and a notebook's own stream needs one, so
+ * reads share four. A read fails as soon as the stream is refused, since the next
+ * refetch is the retry. Hosts whose last read failed retry through one of the four
+ * connections, so a batch of slow hosts never holds back the hosts that answer.
  */
 export class Notebooks extends Query.Service<Notebooks>()("@mori/view/Host/Notebooks", {
   args: { host: Schema.String },
@@ -135,19 +138,48 @@ export class Notebooks extends Query.Service<Notebooks>()("@mori/view/Host/Noteb
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const gateway = yield* Gateway.Service;
-      // Leave connections available for a notebook stream and foreground commands.
-      const catalogs = yield* Semaphore.make(4);
+      const answering = yield* Semaphore.make(3);
+      const retrying = yield* Semaphore.make(1);
+      const failing = new Set<string>();
+
+      const read = (host: string) =>
+        Effect.acquireUseRelease(
+          Effect.sync(() => {
+            const refused = Deferred.makeUnsafe<never, Disconnected>();
+            const session = new Session.HostSession(
+              gateway.client(host, (response) => {
+                if (!response.ok) {
+                  Deferred.doneUnsafe(
+                    refused,
+                    Effect.fail(
+                      new Disconnected({
+                        message: `The host did not answer (HTTP ${response.status}).`,
+                      }),
+                    ),
+                  );
+                }
+              }),
+            );
+
+            return { session, refused };
+          }),
+          ({ session, refused }) =>
+            Effect.raceFirst(
+              Effect.tryPromise({
+                try: () => session.waitFor((state) => state.phase === "live", 4000),
+                catch: () => new Disconnected({ message: "The host did not answer." }),
+              }),
+              Deferred.await(refused),
+            ).pipe(Effect.map(fromState)),
+          ({ session }) => Effect.sync(() => session.close()),
+        );
 
       return ({ host }) =>
-        Effect.acquireUseRelease(
-          Effect.sync(() => new Session.HostSession(gateway.client(host))),
-          (session) =>
-            Effect.tryPromise({
-              try: () => session.waitFor((state) => state.phase === "live", 4000),
-              catch: () => new Disconnected({ message: "The host did not answer." }),
-            }).pipe(Effect.map(fromState)),
-          (session) => Effect.sync(() => session.close()),
-        ).pipe(catalogs.withPermits(1));
+        read(host).pipe(
+          (failing.has(host) ? retrying : answering).withPermits(1),
+          Effect.tap(() => Effect.sync(() => failing.delete(host))),
+          Effect.tapError(() => Effect.sync(() => failing.add(host))),
+        );
     }),
   );
 }
