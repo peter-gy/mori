@@ -1,0 +1,348 @@
+/** Follows mori event streams and calls notebook operations through the Effect contract.
+ * @module
+ */
+import { events, objectDefinitions } from "@mori/protocol";
+import * as Contract from "@mori/protocol/Client";
+import { Schemas } from "@mori/protocol/Schemas";
+import { Effect, Option, Schema, Stream } from "effect";
+import { Sse } from "effect/encoding";
+import { FetchHttpClient } from "effect/http";
+import { HttpClientResponse } from "effect/http";
+
+export type CatalogStreamEvent = typeof events.CatalogStreamEvent.Type;
+export type NotebookStreamEvent = typeof events.NotebookStreamEvent.Type;
+export type Problem = typeof Schemas.Problem.Type;
+export type Result<A, P = Problem> =
+  | { readonly ok: true; readonly data: A; readonly status: number }
+  | { readonly ok: false; readonly problem: P; readonly status: number };
+
+interface Options {
+  readonly fetch?: typeof fetch | undefined;
+  readonly token?: string | undefined;
+}
+interface Mutation {
+  readonly signal?: AbortSignal | undefined;
+  readonly idempotencyKey?: string | undefined;
+}
+interface Follow {
+  readonly kinds?: ReadonlyArray<string> | undefined;
+  readonly onStatus?:
+    | ((status: "connecting" | "connected" | "closed") => void)
+    | undefined;
+}
+const kinds = (stream: "catalog" | "notebook") =>
+  new Set([
+    "ready",
+    "reset",
+    ...(stream === "notebook" ? ["custom"] : []),
+    ...objectDefinitions
+      .filter((obj) => obj.streams.some((s) => s === stream))
+      .flatMap((obj) =>
+        obj.removable ? [obj.kind, obj.kind + ".removed"] : [obj.kind],
+      ),
+  ]);
+const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json));
+const catalog = kinds("catalog");
+const notebook = kinds("notebook");
+
+/** A host refused a stream request or answered it with another media type. */
+export class StreamRefused extends Schema.TaggedError<StreamRefused>()(
+  "StreamRefused",
+  {
+    status: Schema.Number,
+    message: Schema.String,
+  },
+) {}
+
+function follow<A, E>(
+  request: (
+    cursor: string | undefined,
+  ) => Effect.Effect<HttpClientResponse.HttpClientResponse, E>,
+  decode: (input: unknown) => A,
+  known: ReadonlySet<string>,
+  options: Follow,
+) {
+  const controller = new AbortController();
+  let cursor: string | undefined;
+  let snapshot = true;
+  return {
+    close: () => controller.abort(),
+    subscribe(onEvent: (event: A) => void, onEnd: (error?: unknown) => void) {
+      const loop = Effect.gen(function* () {
+        while (!controller.signal.aborted) {
+          options.onStatus?.("connecting");
+          const attempt = yield* Effect.result(
+            Effect.scoped(
+              Effect.gen(function* () {
+                const response = yield* request(cursor);
+                if (response.status !== 200) {
+                  throw new StreamRefused({
+                    status: response.status,
+                    message: "Event stream returned HTTP " + response.status,
+                  });
+                }
+                if (
+                  !response.headers["content-type"]?.startsWith("text/event-stream")
+                ) {
+                  throw new StreamRefused({
+                    status: response.status,
+                    message: "Expected text/event-stream",
+                  });
+                }
+                options.onStatus?.("connected");
+                yield* response.stream.pipe(
+                  Stream.timeout("45 seconds"),
+                  Stream.decodeText(),
+                  Stream.pipeThroughChannel(Sse.decode()),
+                  Stream.runForEach((frame) =>
+                    Effect.sync(() => {
+                      if (known.has(frame.event)) {
+                        const data = decodeJson(frame.data);
+                        const event = decode(
+                          frame.id === undefined
+                            ? { event: frame.event, data }
+                            : { event: frame.event, data, id: frame.id },
+                        );
+                        onEvent(event);
+                      }
+                      if (frame.event === "reset") {
+                        cursor = undefined;
+                        snapshot = true;
+                      }
+                      if (frame.event === "ready") {
+                        snapshot = false;
+                      }
+                      if (!snapshot && frame.id !== undefined) {
+                        cursor = frame.id;
+                      }
+                    }),
+                  ),
+                );
+              }),
+            ),
+          );
+          options.onStatus?.("connecting");
+          yield* Effect.sleep(
+            attempt._tag === "Failure" && Sse.Retry.is(attempt.failure)
+              ? attempt.failure.duration
+              : "250 millis",
+          );
+        }
+      });
+      void Effect.runPromise(loop, { signal: controller.signal }).then(
+        () => onEnd(),
+        (error: unknown) => onEnd(controller.signal.aborted ? undefined : error),
+      );
+    },
+  };
+}
+
+const requestHeaders = (options: Mutation) => ({
+  idempotencyKey: options.idempotencyKey ?? crypto.randomUUID(),
+});
+
+/** A host connection using the API URL the host advertises. */
+export class Client {
+  readonly #api;
+  readonly #fetch;
+  constructor(url: string | URL, options: Options = {}) {
+    this.#api = Effect.runSync(
+      Contract.make(url, options.token).pipe(Effect.provide(FetchHttpClient.layer)),
+    );
+    this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
+  }
+  #send<A, E>(effect: Effect.Effect<A, E>) {
+    return effect.pipe(Effect.provideService(FetchHttpClient.Fetch, this.#fetch));
+  }
+  #reply<A, E>(
+    effect: Effect.Effect<[A, HttpClientResponse.HttpClientResponse], E>,
+    options: Mutation,
+  ): Promise<Result<A>> {
+    return Effect.runPromise(
+      this.#send(effect).pipe(
+        Effect.map(([data, response]) => ({
+          ok: true as const,
+          data,
+          status: response.status,
+        })),
+        Effect.catch((error) =>
+          Schema.is(Schemas.Problem)(error)
+            ? Effect.succeed({
+                ok: false as const,
+                problem: error,
+                status: error.status,
+              })
+            : Effect.fail(error),
+        ),
+      ),
+      options.signal ? { signal: options.signal } : undefined,
+    );
+  }
+  events(options: Follow = {}) {
+    const query = options.kinds ? { kinds: options.kinds.join(",") } : {};
+    return follow(
+      (cursor) =>
+        this.#send(
+          this.#api.Host.events({
+            query,
+            headers: cursor ? { cursor } : {},
+            responseMode: "response-only",
+          }),
+        ),
+      Schema.decodeUnknownSync(events.CatalogStreamEvent),
+      catalog,
+      options,
+    );
+  }
+  createNotebook(
+    payload: typeof Schemas.CreateNotebookRequest.Encoded,
+    options: Mutation = {},
+  ) {
+    return this.#reply(
+      this.#api.Host.create({
+        payload: Schema.decodeUnknownSync(Schemas.CreateNotebookRequest)(payload),
+        headers: requestHeaders(options),
+        responseMode: "decoded-and-response",
+      }),
+      options,
+    );
+  }
+  notebook(id: string) {
+    const params = { notebookId: Schemas.NotebookId.make(id) };
+    const api = this.#api.Notebook;
+    const call = (options: Mutation) => ({
+      params,
+      headers: requestHeaders(options),
+      responseMode: "decoded-and-response" as const,
+    });
+    return {
+      id,
+      events: (options: Follow = {}) =>
+        follow(
+          (cursor) =>
+            this.#send(
+              api.events({
+                params,
+                query: options.kinds ? { kinds: options.kinds.join(",") } : {},
+                headers: cursor ? { cursor } : {},
+                responseMode: "response-only",
+              }),
+            ),
+          Schema.decodeUnknownSync(events.NotebookStreamEvent),
+          notebook,
+          options,
+        ),
+      edit: (
+        changes: (typeof Schemas.EditRequest.Encoded)["changes"],
+        options: Mutation = {},
+      ) =>
+        this.#reply(
+          api.edit({
+            ...call(options),
+            payload: Schema.decodeUnknownSync(Schemas.EditRequest)({ changes }),
+          }),
+          options,
+        ),
+      run: ({ cells, ...options }: typeof Schemas.RunRequest.Encoded & Mutation) =>
+        this.#reply(
+          api.run({
+            ...call(options),
+            payload: Schema.decodeUnknownSync(Schemas.RunRequest)({ cells }),
+          }),
+          options,
+        ),
+      start: (options: Mutation & typeof Schemas.StartRuntimeRequest.Encoded = {}) =>
+        this.#reply(
+          api
+            .start({
+              ...call(options),
+              payload: options.decisions ? { decisions: options.decisions } : {},
+            })
+            .pipe(Effect.map(([result, response]) => [result.body, response])),
+          options,
+        ),
+      delete: (options: Mutation = {}) =>
+        this.#reply(api.delete(call(options)), options),
+      open: (options: Mutation = {}) => this.#reply(api.open(call(options)), options),
+      update: (
+        payload: typeof Schemas.UpdateNotebookRequest.Encoded,
+        options: Mutation = {},
+      ) =>
+        this.#reply(
+          api.update({
+            ...call(options),
+            payload: Schema.decodeUnknownSync(Schemas.UpdateNotebookRequest)(payload),
+          }),
+          options,
+        ),
+      stop: (options: Mutation = {}) => this.#reply(api.stop(call(options)), options),
+      restart: (options: Mutation = {}) =>
+        this.#reply(api.restart(call(options)), options),
+      cancel: (options: Mutation & { runId: string }) =>
+        this.#reply(
+          api.cancel({
+            ...call(options),
+            params: { ...params, runId: Schemas.RunId.make(options.runId) },
+          }),
+          options,
+        ),
+      interrupt: (options: Mutation = {}) =>
+        this.#reply(api.interrupt(call(options)), options),
+      input: (
+        inputId: string,
+        payload: typeof Schemas.InputReplyRequest.Type,
+        options: Mutation = {},
+      ) =>
+        this.#reply(
+          api.reply({
+            ...call(options),
+            params: { ...params, inputId: Schemas.ItemId.make(inputId) },
+            payload,
+          }),
+          options,
+        ),
+      save: (
+        options: Mutation &
+          typeof Schemas.SaveRequest.Encoded & { ifMatch?: string } = {},
+      ) =>
+        this.#reply(
+          api.save({
+            ...call(options),
+            headers: {
+              ...requestHeaders(options),
+              expectedEtag: options.ifMatch ?? "*",
+            },
+            payload:
+              options.decisions === undefined ? {} : { decisions: options.decisions },
+          }),
+          options,
+        ),
+      emit: (payload: typeof Schemas.EmitRequest.Type, options: Mutation = {}) =>
+        this.#reply(api.emit({ ...call(options), payload }), options),
+      execute: ({ code, ...options }: Mutation & { code: string }) =>
+        this.#reply(api.execute({ ...call(options), payload: { code } }), options),
+      readValue: (
+        name: string,
+        revision: typeof Schemas.Revision.Encoded,
+        accept = "*/*",
+      ) =>
+        this.#send(
+          api.readValue({
+            params,
+            query: {
+              name,
+              executionId: Schemas.ExecutionId.make(revision.execution_id),
+              update: revision.update,
+            },
+            headers: { accept },
+            responseMode: "response-only",
+          }),
+        ).pipe(
+          Effect.map((response) =>
+            Option.getOrThrow(HttpClientResponse.toWeb(response)),
+          ),
+        ),
+    };
+  }
+}
+export type NotebookClient = ReturnType<Client["notebook"]>;

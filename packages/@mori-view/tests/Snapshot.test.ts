@@ -1,4 +1,5 @@
-import * as Protocol from "@marimo-team/client/protocol";
+import { Schema } from "effect";
+import { Schemas } from "@mori/protocol/Schemas";
 import { describe, expect, it } from "@effect/vitest";
 import * as Snapshot from "../src/Snapshot.ts";
 import { bound, cell, ran, state } from "./fixtures.ts";
@@ -71,7 +72,7 @@ describe("Snapshot.fromState", () => {
     expect(updated.cells[2]?.reason).toBe("updated");
     expect(updated.variables.find((item) => item.name === "growth")?.update).toBe(1);
 
-    const document = Protocol.Document.parse({
+    const document = Schema.decodeUnknownSync(Schemas.Document)({
       ...settled.document,
       order: ["summary", "forecast", "growth"],
       etag: "next",
@@ -117,7 +118,7 @@ describe("Snapshot.fromState", () => {
 
   it("lists the inputs a running cell waits on beside its console, in seq order", () => {
     const ask = cell("ask", 'name = input("Name? ")');
-    const running = Protocol.Execution.parse({
+    const running = Schema.decodeUnknownSync(Schemas.Execution)({
       id: "e1",
       run_id: "r1",
       runtime_id: "rt1",
@@ -133,7 +134,7 @@ describe("Snapshot.fromState", () => {
         graph: { ask: { defs: ["name"], refs: [] } },
         executions: [running],
         consoles: [
-          Protocol.Console.parse({
+          Schema.decodeUnknownSync(Schemas.Console)({
             id: "c2",
             execution_id: "e1",
             seq: 2,
@@ -141,7 +142,7 @@ describe("Snapshot.fromState", () => {
           }),
         ],
         inputs: [
-          Protocol.Input.parse({
+          Schema.decodeUnknownSync(Schemas.Input)({
             id: "i3",
             execution_id: "e1",
             seq: 3,
@@ -149,7 +150,7 @@ describe("Snapshot.fromState", () => {
             password: true,
             status: "pending",
           }),
-          Protocol.Input.parse({
+          Schema.decodeUnknownSync(Schemas.Input)({
             id: "i1",
             execution_id: "e1",
             seq: 1,

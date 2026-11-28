@@ -32,8 +32,8 @@
  *
  * @module
  */
-import type { NotebookClient, Result } from "@marimo-team/client";
-import type { Change } from "@marimo-team/client/protocol";
+import type { NotebookClient, Result } from "@mori/clients/Client";
+import type { Change } from "@mori/protocol/Schemas";
 import { Effect, Schema } from "effect";
 import * as Freshness from "./Freshness.ts";
 import * as Graph from "./Graph.ts";

@@ -19,4 +19,5 @@ export const objectDefinitions = [
 /** The versioned HTTP mount shared with marimo. */
 export const basePath = "/api/marimo/v1";
 /** The API with the paths a host serves. */
-export const Api = contract.Api.prefix(basePath);
+export const HostApi = contract.Api;
+export const Api = HostApi.prefix(basePath);

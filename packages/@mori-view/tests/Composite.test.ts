@@ -1,4 +1,5 @@
-import * as Protocol from "@marimo-team/client/protocol";
+import { Schema } from "effect";
+import { Schemas } from "@mori/protocol/Schemas";
 import { describe, expect, it } from "@effect/vitest";
 import * as Composite from "../src/Composite.ts";
 import * as Snapshot from "../src/Snapshot.ts";
@@ -91,7 +92,7 @@ describe("Composite notebooks", () => {
   it("keeps two visits to the same engine distinct on a run timeline", () => {
     const report = cell("report", "%%sql\nreport = 10");
     const total = cell("total", "%%sql\ntotal = 20");
-    const run = Protocol.Run.parse({
+    const run = Schema.decodeUnknownSync(Schemas.Run)({
       id: "r1",
       notebook_id: "n1",
       runtime_id: "rt1",

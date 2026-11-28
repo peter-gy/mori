@@ -1,4 +1,5 @@
-import { Cell, Execution, Variable } from "@marimo-team/client/protocol";
+import { Schema } from "effect";
+import { Schemas } from "@mori/protocol/Schemas";
 import * as Backend from "@mori/core/Backend";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import * as Freshness from "../src/Freshness.ts";
@@ -170,7 +171,7 @@ describe("freshness over a live host", () => {
 // The records go through the protocol's schemas, which brand their ids.
 
 const cell = (id: string, fingerprint: string) =>
-  Cell.parse({
+  Schema.decodeUnknownSync(Schemas.Cell)({
     id,
     notebook_id: "n1",
     code: "",
@@ -187,7 +188,7 @@ const execution = (
   fingerprint: string,
   dependsOn: Record<string, { execution_id: string; update: number } | null>,
 ) =>
-  Execution.parse({
+  Schema.decodeUnknownSync(Schemas.Execution)({
     id,
     run_id: "r1",
     runtime_id: "rt1",
@@ -209,7 +210,7 @@ const variable = (
   executionId: string,
   revision: { execution_id: string; update: number },
 ) =>
-  Variable.parse({
+  Schema.decodeUnknownSync(Schemas.Variable)({
     id: `v-${name}`,
     execution_id: executionId,
     name,

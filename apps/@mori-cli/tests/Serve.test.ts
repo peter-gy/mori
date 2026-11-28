@@ -2,8 +2,8 @@ import * as NodeFs from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
-import { Client } from "@marimo-team/client";
-import { discoverHosts } from "@marimo-team/client/node";
+import * as Session from "@mori/clients/Session";
+import { discoverHosts } from "@mori/protocol/Discovery";
 import { JsHost, writeExamples } from "@mori/js";
 import { Effect, Exit, Scope } from "effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
@@ -40,19 +40,11 @@ describe("serveHost", () => {
     expect(served.token).toBe("test-token");
     expect((await fetch(`${served.api}/events`)).status).toBe(401);
 
-    const client = new Client(served.api, { token: served.token });
-    const paths: Array<string | null> = [];
-
-    for await (const event of client.events({ kinds: ["notebook"] })) {
-      if (event.event === "notebook") {
-        paths.push(event.data.notebook.path);
-      }
-
-      if (event.event === "ready") {
-        break;
-      }
-    }
-
+    const session = new Session.HostSession(
+      Session.connect({ url: served.api, token: served.token }),
+    );
+    const catalog = await session.ready.finally(() => session.close());
+    const paths = [...catalog.notebooks.values()].map((nb) => nb.path);
     expect(paths.toSorted((a, b) => String(a).localeCompare(String(b)))).toEqual([
       "epidemic.js",
       "pipeline.js",

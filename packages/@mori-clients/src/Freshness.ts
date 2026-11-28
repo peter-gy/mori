@@ -25,7 +25,7 @@ import type {
   ExecutionOutput,
   RuntimeOutput,
   VariableOutput,
-} from "@marimo-team/client/protocol";
+} from "@mori/protocol/Schemas";
 
 /** Why an outdated result no longer describes the notebook, from most to least severe. */
 export type Reason = "replaced" | "updated" | "edited";

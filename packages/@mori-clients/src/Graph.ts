@@ -18,10 +18,7 @@
  *
  * @module
  */
-import type {
-  AnalysisOutput,
-  CellDiagnosticOutput,
-} from "@marimo-team/client/protocol";
+import type { AnalysisOutput, CellDiagnosticOutput } from "@mori/protocol/Schemas";
 
 /**
  * The engine a cell's first-line marker names, such as `sql` for `%%sql`, or null for

@@ -2,7 +2,7 @@
  * Keeps a host's catalog and a notebook's state current from their event streams.
  *
  * A {@link HostSession} follows the catalog stream and a {@link NotebookSession}
- * follows one notebook's stream, both through `@marimo-team/client`, so they work with
+ * follows one notebook's stream, both through the mori Effect client, so they work with
  * any host that speaks the marimo host protocol. Each folds events into an immutable
  * state with the client's reducers: the snapshot ends at `ready`, `reset` discards
  * everything before the fresh snapshot, and a reconnect replays what it missed. A
@@ -29,19 +29,13 @@
  *
  * @module
  */
-import {
-  Client,
-  createCatalogReducer,
-  createNotebookReducer,
-} from "@marimo-team/client";
+import { Client } from "./Client.ts";
 import type {
-  CatalogReducerState,
-  CatalogResource,
   CatalogStreamEvent,
   NotebookClient,
-  NotebookResource,
   NotebookStreamEvent,
-} from "@marimo-team/client";
+} from "./Client.ts";
+import type { Composite } from "@mori/protocol/Composite";
 import type {
   AnalysisOutput,
   AttachmentOutput,
@@ -58,7 +52,7 @@ import type {
   RunOutput,
   RuntimeOutput,
   VariableOutput,
-} from "@marimo-team/client/protocol";
+} from "@mori/protocol/Schemas";
 
 // ---- connections ------------------------------------------------------
 
@@ -214,52 +208,60 @@ export interface CatalogState {
   readonly phase: "snapshot" | "replay" | "live";
   readonly status: Status;
   readonly host: HostOutput | null;
+  readonly composites: ReadonlyMap<string, typeof Composite.Type>;
   readonly projects: ReadonlyMap<string, ProjectOutput>;
   readonly notebooks: ReadonlyMap<string, NotebookOutput>;
   readonly runtimes: ReadonlyMap<string, RuntimeOutput>;
   readonly attachments: ReadonlyMap<string, AttachmentOutput>;
 }
 
-/** A map resource for one kind, keyed by id, with its removal event. */
-function records<
-  K extends "project" | "notebook" | "runtime" | "attachment",
-  T extends { readonly id: string },
->(kind: K, read: (event: Extract<CatalogStreamEvent, { event: K }>) => T) {
-  const resource: CatalogResource<ReadonlyMap<string, T>> = {
-    initial: new Map(),
-    on: {
-      [kind]: (
-        state: ReadonlyMap<string, T>,
-        event: Extract<CatalogStreamEvent, { event: K }>,
-      ) => put(state, read(event)),
-      [`${kind}.removed`]: (
-        state: ReadonlyMap<string, T>,
-        event: { data: { id: string } },
-      ) => drop(state, event.data.id),
-    },
-  };
-
-  return resource;
+type CatalogReduced = Omit<CatalogState, "status">;
+const emptyCatalog: CatalogReduced = {
+  phase: "snapshot",
+  host: null,
+  projects: new Map(),
+  notebooks: new Map(),
+  runtimes: new Map(),
+  attachments: new Map(),
+  composites: new Map(),
+};
+function reduceCatalog(s: CatalogReduced, e: CatalogStreamEvent): CatalogReduced {
+  switch (e.event) {
+    case "reset":
+      return emptyCatalog;
+    case "ready":
+      return { ...s, phase: "live" };
+    case "host":
+      return { ...s, host: e.data.host };
+    case "mori.composite": {
+      const composite = e.data["mori.composite"];
+      return {
+        ...s,
+        composites: new Map(s.composites).set(composite.notebook_id, composite),
+      };
+    }
+    case "project":
+      return { ...s, projects: put(s.projects, e.data.project) };
+    case "project.removed":
+      return { ...s, projects: drop(s.projects, e.data.id) };
+    case "notebook":
+      return { ...s, notebooks: put(s.notebooks, e.data.notebook) };
+    case "notebook.removed":
+      return {
+        ...s,
+        notebooks: drop(s.notebooks, e.data.id),
+        composites: drop(s.composites, e.data.id),
+      };
+    case "runtime":
+      return { ...s, runtimes: put(s.runtimes, e.data.runtime) };
+    case "runtime.removed":
+      return { ...s, runtimes: drop(s.runtimes, e.data.id) };
+    case "attachment":
+      return { ...s, attachments: put(s.attachments, e.data.attachment) };
+    case "attachment.removed":
+      return { ...s, attachments: drop(s.attachments, e.data.id) };
+  }
 }
-
-const catalogReducer = createCatalogReducer({
-  host: {
-    initial: null as HostOutput | null,
-    on: { host: (_state, event) => event.data.host },
-  },
-  projects: records("project", (event) => event.data.project),
-  notebooks: records("notebook", (event) => event.data.notebook),
-  runtimes: records("runtime", (event) => event.data.runtime),
-  attachments: records("attachment", (event) => event.data.attachment),
-});
-
-type CatalogReduced = CatalogReducerState<{
-  readonly host: HostOutput | null;
-  readonly projects: ReadonlyMap<string, ProjectOutput>;
-  readonly notebooks: ReadonlyMap<string, NotebookOutput>;
-  readonly runtimes: ReadonlyMap<string, RuntimeOutput>;
-  readonly attachments: ReadonlyMap<string, AttachmentOutput>;
-}>;
 
 /**
  * A host's catalog, followed until {@link HostSession.close}.
@@ -274,7 +276,7 @@ export class HostSession {
   readonly ready: Promise<CatalogState>;
   readonly #events;
   readonly #listeners = new Listeners<CatalogState, CatalogStreamEvent>();
-  #reduced: CatalogReduced = catalogReducer.initial;
+  #reduced: CatalogReduced = emptyCatalog;
   #status: Status = "connecting";
   #connected = false;
   #closed = false;
@@ -287,7 +289,7 @@ export class HostSession {
     this.#events = client.events({ onStatus: (status) => this.#onStatus(status) });
     this.#events.subscribe(
       (event) => {
-        this.#reduced = catalogReducer.reduce(this.#reduced, event);
+        this.#reduced = reduceCatalog(this.#reduced, event);
         this.#publish(event);
       },
       (error) => {
@@ -353,7 +355,7 @@ export class HostSession {
     if (status === "connecting" && this.#connected) {
       this.#reduced =
         this.#reduced.phase === "snapshot"
-          ? catalogReducer.initial
+          ? emptyCatalog
           : { ...this.#reduced, phase: "replay" };
     }
 
@@ -371,9 +373,8 @@ export class HostSession {
 
   #view(): CatalogState {
     return {
-      phase: this.#reduced.phase,
       status: this.#status,
-      ...this.#reduced.resources,
+      ...this.#reduced,
     };
   }
 }
@@ -422,6 +423,7 @@ export interface CustomEvent {
 
 /** Everything a notebook stream has said about one notebook. */
 export interface NotebookState {
+  readonly composite: typeof Composite.Type | null;
   readonly phase: "snapshot" | "replay" | "live";
   readonly status: Status;
   readonly notebook: NotebookOutput | null;
@@ -469,98 +471,101 @@ function drop<T>(map: ReadonlyMap<string, T>, id: string): ReadonlyMap<string, T
   return next;
 }
 
-type Kind =
-  | "cell"
-  | "attachment"
-  | "run"
-  | "execution"
-  | "output"
-  | "console"
-  | "variable";
-
-/** A map resource for a notebook kind, keyed by id, with its removal event. */
-function items<K extends Kind, T extends { readonly id: string }>(
-  kind: K,
-  read: (event: Extract<NotebookStreamEvent, { event: K }>) => T,
-): NotebookResource<ReadonlyMap<string, T>> {
-  return {
-    initial: new Map(),
-    on: {
-      [kind]: (
-        state: ReadonlyMap<string, T>,
-        event: Extract<NotebookStreamEvent, { event: K }>,
-      ) => put(state, read(event)),
-      [`${kind}.removed`]: (
-        state: ReadonlyMap<string, T>,
-        event: { data: { id: string } },
-      ) => drop(state, event.data.id),
-    },
-  };
+type NotebookReduced = Omit<NotebookState, "status">;
+const emptyNotebook: NotebookReduced = {
+  phase: "snapshot",
+  notebook: null,
+  document: null,
+  analysis: null,
+  runtime: null,
+  composite: null,
+  cells: new Map(),
+  attachments: new Map(),
+  runs: new Map(),
+  executions: new Map(),
+  outputs: new Map(),
+  consoles: new Map(),
+  variables: new Map(),
+  inputs: new Map(),
+  custom: [],
+};
+function reduceNotebook(
+  s: NotebookReduced,
+  e: NotebookStreamEvent,
+  limit: number,
+): NotebookReduced {
+  switch (e.event) {
+    case "reset":
+      return emptyNotebook;
+    case "ready":
+      return { ...s, phase: "live" };
+    case "notebook.removed":
+      return s.notebook?.id === e.data.id ? { ...emptyNotebook, phase: s.phase } : s;
+    case "notebook":
+      return { ...s, notebook: e.data.notebook };
+    case "document":
+      return { ...s, document: e.data.document };
+    case "analysis":
+      return { ...s, analysis: e.data.analysis };
+    case "mori.composite":
+      return { ...s, composite: e.data["mori.composite"] };
+    case "runtime":
+      return { ...s, runtime: e.data.runtime };
+    case "runtime.removed":
+      return s.runtime?.id === e.data.id ? { ...s, runtime: null } : s;
+    case "custom":
+      return {
+        ...s,
+        custom: limit
+          ? [
+              ...s.custom,
+              {
+                ...e.data.custom,
+                requestId: e.data.request_id ?? null,
+                time: e.data.time,
+                cursor: e.id ?? null,
+              },
+            ].slice(-limit)
+          : [],
+      };
+    case "input":
+      return { ...s, inputs: put(s.inputs, e.data.input) };
+    case "cell":
+      return { ...s, cells: put(s.cells, e.data.cell) };
+    case "cell.removed":
+      return { ...s, cells: drop(s.cells, e.data.id) };
+    case "attachment":
+      return { ...s, attachments: put(s.attachments, e.data.attachment) };
+    case "attachment.removed":
+      return { ...s, attachments: drop(s.attachments, e.data.id) };
+    case "run":
+      return { ...s, runs: put(s.runs, e.data.run) };
+    case "run.removed":
+      return { ...s, runs: drop(s.runs, e.data.id) };
+    case "execution":
+      return { ...s, executions: put(s.executions, e.data.execution) };
+    case "execution.removed":
+      return {
+        ...s,
+        executions: drop(s.executions, e.data.id),
+        inputs: new Map(
+          [...s.inputs].filter(([, input]) => input.execution_id !== e.data.id),
+        ),
+      };
+    case "output":
+      return { ...s, outputs: put(s.outputs, e.data.output) };
+    case "output.removed":
+      return { ...s, outputs: drop(s.outputs, e.data.id) };
+    case "console":
+      return { ...s, consoles: put(s.consoles, e.data.console) };
+    case "console.removed":
+      return { ...s, consoles: drop(s.consoles, e.data.id) };
+    case "variable":
+      return { ...s, variables: put(s.variables, e.data.variable) };
+    case "variable.removed":
+      return { ...s, variables: drop(s.variables, e.data.id) };
+  }
 }
-
-function notebookReducer(customLimit: number) {
-  return createNotebookReducer({
-    document: {
-      initial: null as DocumentOutput | null,
-      on: { document: (_state, event) => event.data.document },
-    },
-    cells: items("cell", (event) => event.data.cell),
-    analysis: {
-      initial: null as AnalysisOutput | null,
-      on: { analysis: (_state, event) => event.data.analysis },
-    },
-    runtime: {
-      initial: null as RuntimeOutput | null,
-      on: {
-        runtime: (_state, event) => event.data.runtime,
-        "runtime.removed": (state, event) =>
-          state?.id === event.data.id ? null : state,
-      },
-    },
-    attachments: items("attachment", (event) => event.data.attachment),
-    runs: items("run", (event) => event.data.run),
-    executions: items("execution", (event) => event.data.execution),
-    outputs: items("output", (event) => event.data.output),
-    consoles: items("console", (event) => event.data.console),
-    variables: items("variable", (event) => event.data.variable),
-    inputs: {
-      initial: new Map() as ReadonlyMap<string, InputOutput>,
-      on: {
-        input: (state, event) => put(state, event.data.input),
-        // Inputs have no removal event of their own: they leave with their execution.
-        "execution.removed": (state, event) => {
-          const kept = [...state.values()].filter(
-            (input) => input.execution_id !== event.data.id,
-          );
-
-          return kept.length === state.size
-            ? state
-            : new Map(kept.map((input) => [input.id, input]));
-        },
-      },
-    },
-    custom: {
-      initial: [] as ReadonlyArray<CustomEvent>,
-      on: {
-        custom: (state, event) =>
-          [
-            ...state,
-            {
-              type: event.data.custom.type,
-              data: event.data.custom.data,
-              requestId: event.data.request_id ?? null,
-              time: event.data.time,
-              cursor: event.id ?? null,
-            },
-          ].slice(-customLimit),
-      },
-    },
-  });
-}
-
-type NotebookReducer = ReturnType<typeof notebookReducer>;
-
-type NotebookReduced = NotebookReducer["initial"];
 
 /**
  * One notebook's state, followed until {@link NotebookSession.close}.
@@ -573,7 +578,7 @@ export class NotebookSession {
   readonly client: NotebookClient;
   /** Settles with the state at the end of the first snapshot. */
   readonly ready: Promise<NotebookState>;
-  readonly #reducer: NotebookReducer;
+  readonly #customLimit: number;
   readonly #events;
   readonly #listeners = new Listeners<NotebookState, NotebookStreamEvent>();
   #reduced: NotebookReduced;
@@ -585,13 +590,13 @@ export class NotebookSession {
 
   constructor(client: NotebookClient, options: NotebookSessionOptions = {}) {
     this.client = client;
-    this.#reducer = notebookReducer(options.customLimit ?? 200);
-    this.#reduced = this.#reducer.initial;
+    this.#customLimit = options.customLimit ?? 200;
+    this.#reduced = emptyNotebook;
     this.#state = this.#view();
     this.#events = client.events({ onStatus: (status) => this.#onStatus(status) });
     this.#events.subscribe(
       (event) => {
-        this.#reduced = this.#reducer.reduce(this.#reduced, event);
+        this.#reduced = reduceNotebook(this.#reduced, event, this.#customLimit);
         this.#publish(event);
       },
       (error) => {
@@ -671,7 +676,10 @@ export class NotebookSession {
   #onStatus(status: Status) {
     // A reconnect keeps confirmed state while the stream replays what it missed.
     if (status === "connecting" && this.#connected) {
-      this.#reduced = this.#reducer.resume(this.#reduced);
+      this.#reduced =
+        this.#reduced.phase === "snapshot"
+          ? emptyNotebook
+          : { ...this.#reduced, phase: "replay" };
     }
 
     if (status === "connected") {
@@ -688,10 +696,8 @@ export class NotebookSession {
 
   #view(): NotebookState {
     return {
-      phase: this.#reduced.phase,
       status: this.#status,
-      notebook: this.#reduced.notebook,
-      ...this.#reduced.resources,
+      ...this.#reduced,
     };
   }
 }

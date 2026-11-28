@@ -22,7 +22,7 @@ for (const [cellId, cell] of Freshness.compute(state)) {
 session.close();
 ```
 
-A session talks to its host only through `@marimo-team/client`, so the same code works with a mori host, a stock marimo server, or any other host. It folds the notebook stream into one immutable state with the client's reducers and calls subscribers after every event, which is how `mori watch`, the web app, and the auditor agent share one view of the notebook. The stream delivers a cell before the document that orders it, so wait on `document` when an edit's order matters. `Session.analysis` returns the analysis only while it describes the current document.
+A session talks to its host through the Effect client derived from `@mori/protocol`, so the same code works with a mori host, a stock marimo server, or any other host. It folds the notebook stream into one immutable state with the client's reducers and calls subscribers after every event, which is how `mori watch`, the web app, and the auditor agent share one view of the notebook. The stream delivers a cell before the document that orders it, so wait on `document` when an edit's order matters. `Session.analysis` returns the analysis only while it describes the current document.
 
 `Freshness.compute` applies the protocol's rules for result freshness, including outdated upstream results, and `Graph.build` lays the analysis out in layers with labelled edges and cycles. `SqlDisplay` shows `mo.sql` and `mo.md` cells as SQL and Markdown and writes edits back in the layout marimo's editor uses.
 

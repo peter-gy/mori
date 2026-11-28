@@ -13,8 +13,8 @@
   },
   "dependencies": {
     "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@22128c65",
-    "@marimo-team/client": "file:../../vendor/client",
     "@mori/clients": "workspace:*",
+    "@mori/protocol": "workspace:*",
     "effect": "4.1.7"
   }
 }

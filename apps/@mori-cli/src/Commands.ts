@@ -6,8 +6,8 @@
  *
  * @module
  */
-import type { NotebookStreamEvent } from "@marimo-team/client";
-import type { Change } from "@marimo-team/client/protocol";
+import type { NotebookStreamEvent } from "@mori/clients/Client";
+import type { Change } from "@mori/protocol/Schemas";
 import * as AsciiGraph from "@mori/clients/AsciiGraph";
 import * as AuditorAgent from "@mori/clients/AuditorAgent";
 import * as Freshness from "@mori/clients/Freshness";

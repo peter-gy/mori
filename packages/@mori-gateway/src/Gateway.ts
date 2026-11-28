@@ -40,8 +40,8 @@ import { once } from "node:events";
 import * as NodeFs from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
-import { discoverHosts } from "@marimo-team/client/node";
-import type { HostRecordOutput } from "@marimo-team/client/protocol";
+import { discoverHosts } from "@mori/protocol/Discovery";
+import type { HostRecordOutput } from "@mori/protocol/Schemas";
 import { Effect, Schema } from "effect";
 
 /** The gateway could not start. */

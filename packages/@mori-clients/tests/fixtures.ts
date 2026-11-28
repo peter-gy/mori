@@ -5,7 +5,8 @@
  * output, `sleep 50` waits, and `fail boom` raises.
  */
 import * as NodeHttp from "node:http";
-import { Client } from "@marimo-team/client";
+import { HostSession } from "../src/Session.ts";
+import { Client } from "@mori/clients/Client";
 import type * as Backend from "@mori/core/Backend";
 import * as Host from "@mori/core/Host";
 import * as Http from "@mori/core/Http";
@@ -79,10 +80,11 @@ export async function serve(
   const client = new Client(url, { token });
 
   // The host builds on its first request, which also creates the mock's instance.
-  for await (const event of client.events({ kinds: ["notebook"] })) {
-    if (event.event === "ready") {
-      break;
-    }
+  const catalog = new HostSession(client);
+  try {
+    await catalog.ready;
+  } finally {
+    catalog.close();
   }
 
   return {

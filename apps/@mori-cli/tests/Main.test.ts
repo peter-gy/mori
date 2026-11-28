@@ -3,7 +3,7 @@ import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUrl from "node:url";
-import { discoverHosts } from "@marimo-team/client/node";
+import { discoverHosts } from "@mori/protocol/Discovery";
 import { Schema } from "effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 

@@ -19,12 +19,12 @@
         "mori": "./src/main.ts",
       },
       "dependencies": {
-        "@marimo-team/client": "file:../../vendor/client",
         "@mori/clients": "workspace:*",
         "@mori/compose": "workspace:*",
         "@mori/core": "workspace:*",
         "@mori/gateway": "workspace:*",
         "@mori/js": "workspace:*",
+        "@mori/protocol": "workspace:*",
         "@mori/sql": "workspace:*",
         "effect": "4.1.7",
       },
@@ -45,7 +45,7 @@
     "packages/@mori-clients": {
       "name": "@mori/clients",
       "dependencies": {
-        "@marimo-team/client": "file:../../vendor/client",
+        "@mori/protocol": "workspace:*",
         "effect": "4.1.7",
       },
       "devDependencies": {
@@ -92,7 +92,7 @@
     "packages/@mori-gateway": {
       "name": "@mori/gateway",
       "dependencies": {
-        "@marimo-team/client": "file:../../vendor/client",
+        "@mori/protocol": "workspace:*",
         "effect": "4.1.7",
       },
     },
@@ -133,8 +133,8 @@
       "name": "@mori/view",
       "dependencies": {
         "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@22128c65",
-        "@marimo-team/client": "file:../../vendor/client",
         "@mori/clients": "workspace:*",
+        "@mori/protocol": "workspace:*",
         "effect": "4.1.7",
       },
     },
@@ -764,25 +764,17 @@
 
     "@babel/code-frame/js-tokens": ["js-tokens@4.0.0", "", {}, "sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ=="],
 
-    "@mori/cli/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
-
-    "@mori/clients/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
-
     "@mori/compose/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
 
     "@mori/core/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
 
     "@mori/core/@marimo-team/host-protocol": ["@marimo-team/host-protocol@file:vendor/host-protocol", { "dependencies": { "effect": "4.1.0" } }],
 
-    "@mori/gateway/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
-
     "@mori/js/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
 
     "@mori/protocol/@marimo-team/host-protocol": ["@marimo-team/host-protocol@file:vendor/host-protocol", { "dependencies": { "effect": "4.1.0" } }],
 
     "@mori/sql/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
-
-    "@mori/view/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
 
     "apache-arrow/@types/node": ["@types/node@25.9.12", "", { "dependencies": { "undici-types": ">=7.24.0 <7.24.7" } }, "sha512-49uWGmIcvfuuEnFIm83Pn7MGcDvdY8UQ3v3DF4O0ouWbElWTaT/HudacSntQwFrnLAgiMoKtXEVV5dFC+DZ2cQ=="],
 

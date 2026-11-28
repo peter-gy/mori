@@ -1,4 +1,4 @@
-import type * as Protocol from "@marimo-team/client/protocol";
+import type * as Protocol from "@mori/protocol/Schemas";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Fiber, Layer, Redacted } from "effect";
 import { TestClock } from "effect/testing";
@@ -14,8 +14,8 @@ const time = "2026-11-27T12:00:00.000Z";
 interface ProblemFields {
   readonly detail?: string;
   readonly index?: number;
-  readonly cell?: Protocol.Cell | null;
-  readonly document?: Protocol.Document;
+  readonly cell?: Protocol.CellOutput | null;
+  readonly document?: Protocol.DocumentOutput;
 }
 
 const problem = (
@@ -31,12 +31,12 @@ const problem = (
 
 /** A body the host protocol answers with. */
 type Answer =
-  | Protocol.Runtime
-  | Protocol.Run
-  | Protocol.Input
+  | Protocol.RuntimeOutput
+  | Protocol.RunOutput
+  | Protocol.InputOutput
   | {
-      readonly document: Protocol.Document;
-      readonly cells: Protocol.EditResponse["cells"];
+      readonly document: Protocol.DocumentOutput;
+      readonly cells: (typeof Protocol.Schemas.EditResponse.Encoded)["cells"];
     };
 
 const json = (status: number, body: Answer) =>
@@ -45,7 +45,7 @@ const json = (status: number, body: Answer) =>
     headers: { "content-type": "application/json" },
   });
 
-const runtime: Protocol.Runtime = {
+const runtime: Protocol.RuntimeOutput = {
   id: "rt1",
   notebook_id: "n1",
   marimo_version: null,
@@ -53,7 +53,7 @@ const runtime: Protocol.Runtime = {
   state: { status: "starting", message: null },
 };
 
-const run: Protocol.Run = {
+const run: Protocol.RunOutput = {
   id: "run1",
   notebook_id: "n1",
   runtime_id: "rt1",
@@ -79,7 +79,7 @@ const scripted = (answers: ReadonlyArray<() => Response>) => {
     requests.push({
       method: init?.method ?? "GET",
       path: url.pathname.replace("/api/hosts/sql/marimo", ""),
-      body: typeof init?.body === "string" ? init.body : "",
+      body: await new Response(init?.body).text(),
       headers: new Headers(init?.headers),
     });
     const answer = answers[next++];
@@ -153,7 +153,7 @@ describe("Notebook.Run", () => {
   });
 });
 
-const document = (etag: string, saved: string | null): Protocol.Document => ({
+const document = (etag: string, saved: string | null): Protocol.DocumentOutput => ({
   notebook_id: "n1",
   order: ["growth"],
   app_config: {},

@@ -7,7 +7,7 @@
  * @module
  */
 import * as NodeUtil from "node:util";
-import type { MediaOutput } from "@marimo-team/client/protocol";
+import type { MediaOutput } from "@mori/protocol/Schemas";
 
 /** Whether output carries ANSI colors. */
 export const color =

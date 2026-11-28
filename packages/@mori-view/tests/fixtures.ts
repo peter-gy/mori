@@ -1,9 +1,11 @@
+import { Schema } from "effect";
+import { Schemas } from "@mori/protocol/Schemas";
 /**
  * Notebook session states built by hand, as a host's stream would leave them.
  *
  * @module
  */
-import * as Protocol from "@marimo-team/client/protocol";
+import type * as Protocol from "@mori/protocol/Schemas";
 import type * as Session from "@mori/clients/Session";
 
 type State = Session.NotebookState;
@@ -23,7 +25,7 @@ export const cell = (
   name = "_",
   config: Partial<Protocol.CellConfig> = {},
 ) =>
-  Protocol.Cell.parse({
+  Schema.decodeUnknownSync(Schemas.Cell)({
     id,
     notebook_id: "n1",
     code,
@@ -44,7 +46,7 @@ export const ran = (
   > = {},
   at = "2026-11-27T12:00:01.000Z",
 ) =>
-  Protocol.Execution.parse({
+  Schema.decodeUnknownSync(Schemas.Execution)({
     id,
     run_id: "r1",
     runtime_id: "rt1",
@@ -63,7 +65,7 @@ export const ran = (
 
 /** A variable `name` that `execution` bound. */
 export const bound = (name: string, execution: string, update = 0) =>
-  Protocol.Variable.parse({
+  Schema.decodeUnknownSync(Schemas.Variable)({
     id: `${execution}:${name}`,
     execution_id: execution,
     name,
@@ -85,7 +87,7 @@ export function state(options: {
   readonly inputs?: ReadonlyArray<Protocol.InputOutput>;
 }): State {
   const etag = "doc-1";
-  const analysis = Protocol.Analysis.parse({
+  const analysis = Schema.decodeUnknownSync(Schemas.Analysis)({
     notebook_id: "n1",
     document_etag: etag,
     cells: Object.fromEntries(
@@ -98,6 +100,7 @@ export function state(options: {
 
   return {
     phase: "live",
+    composite: null,
     status: "connected",
     notebook: {
       id: "n1",
@@ -107,7 +110,7 @@ export function state(options: {
       operations: ["notebook.edit", "runtime.run"],
       modified_at: null,
     },
-    document: Protocol.Document.parse({
+    document: Schema.decodeUnknownSync(Schemas.Document)({
       notebook_id: "n1",
       order: options.cells.map((item) => item.id),
       app_config: {},

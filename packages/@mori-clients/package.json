@@ -9,10 +9,11 @@
     "./Freshness": "./src/Freshness.ts",
     "./Graph": "./src/Graph.ts",
     "./Session": "./src/Session.ts",
-    "./SqlDisplay": "./src/SqlDisplay.ts"
+    "./SqlDisplay": "./src/SqlDisplay.ts",
+    "./Client": "./src/Client.ts"
   },
   "dependencies": {
-    "@marimo-team/client": "file:../../vendor/client",
+    "@mori/protocol": "workspace:*",
     "effect": "4.1.7"
   },
   "devDependencies": {

@@ -30,8 +30,8 @@
  *
  * @module
  */
-import type { NotebookClient, Problem, Result } from "@marimo-team/client";
-import type * as Protocol from "@marimo-team/client/protocol";
+import type { NotebookClient, Problem, Result } from "@mori/clients/Client";
+import * as Protocol from "@mori/protocol/Schemas";
 import { Command, Query } from "@effect/ui";
 import * as Session from "@mori/clients/Session";
 import {
@@ -132,8 +132,8 @@ export const Change = Schema.Union([
 ]);
 export type Change = typeof Change.Type;
 
-const cellOf = ({ config, ...cell }: typeof CellInput.Type): Protocol.CellInput =>
-  config === undefined ? { ...cell } : { ...cell, config: { ...config } };
+const cellOf = (cell: typeof CellInput.Type): Protocol.CellInput =>
+  Schema.decodeUnknownSync(Protocol.Schemas.CellInput)(cell);
 
 const toProtocol = (change: Change): Protocol.Change => {
   switch (change.kind) {

@@ -1,8 +1,21 @@
-/** Derives the typed host and notebook operations from mori's HTTP contract.
+/** Builds an Effect client at the API URL supplied by discovery or the gateway.
  * @module
  */
+import { HttpClient, HttpClientRequest } from "effect/http";
 import { HttpApiClient } from "effect/http-api";
-import { Api } from "./Contract.ts";
+import { HostApi } from "./Contract.ts";
 
-/** Builds a client using the current HTTP transport. */
-export const make = (baseUrl: URL | string) => HttpApiClient.make(Api, { baseUrl });
+/** Derives all operations, including both event streams, from the mounted contract. */
+export const make = (baseUrl: URL | string, token?: string) =>
+  HttpApiClient.make(HostApi, {
+    baseUrl,
+    transformClient: (client) =>
+      HttpClient.mapRequest(client, (request) => {
+        const headers = request.url.endsWith("/events")
+          ? HttpClientRequest.setHeader(request, "accept", "text/event-stream")
+          : request;
+        return token === undefined
+          ? headers
+          : HttpClientRequest.bearerToken(headers, token);
+      }),
+  });

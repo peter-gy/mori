@@ -1,5 +1,6 @@
-import type { NotebookStreamEvent } from "@marimo-team/client";
-import { Analysis } from "@marimo-team/client/protocol";
+import { Schema } from "effect";
+import { Schemas } from "@mori/protocol/Schemas";
+import type { NotebookStreamEvent } from "@mori/clients/Client";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import * as AsciiGraph from "../src/AsciiGraph.ts";
 import * as Graph from "../src/Graph.ts";
@@ -281,7 +282,7 @@ const analysis = (
     { defs: Array<string>; refs: Array<string>; parents?: Array<string> }
   >,
 ) =>
-  Analysis.parse({
+  Schema.decodeUnknownSync(Schemas.Analysis)({
     notebook_id: notebookId,
     document_etag: "e",
     cells: Object.fromEntries(

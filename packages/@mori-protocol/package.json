@@ -6,7 +6,9 @@
     ".": "./src/Contract.ts",
     "./Client": "./src/Client.ts",
     "./Values": "./src/features/values.ts",
-    "./Composite": "./src/features/composite.ts"
+    "./Composite": "./src/features/composite.ts",
+    "./Schemas": "./src/Schemas.ts",
+    "./Discovery": "./src/Discovery.ts"
   },
   "scripts": {
     "openapi": "bun src/openapi.ts"

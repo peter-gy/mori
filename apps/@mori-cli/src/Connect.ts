@@ -8,7 +8,9 @@
  *
  * @module
  */
-import { discoverHosts } from "@marimo-team/client/node";
+import { discoverHosts } from "@mori/protocol/Discovery";
+import { Schema } from "effect";
+import { StreamRefused } from "@mori/clients/Client";
 import * as Session from "@mori/clients/Session";
 
 /** A host to connect to. */
@@ -78,8 +80,8 @@ export async function targets(flags: Flags): Promise<ReadonlyArray<Target>> {
 export function failure(target: Target, error: unknown) {
   const reason = error instanceof Error ? error.message : String(error);
 
-  if (error instanceof Error && error.name === "StreamStopped") {
-    return /\((401|403)\)/.test(reason)
+  if (Schema.is(StreamRefused)(error)) {
+    return error.status === 401 || error.status === 403
       ? {
           status: "unauthorized",
           message: `${target.url} refused the token. Pass the host's token with --token.`,

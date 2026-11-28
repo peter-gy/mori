@@ -9,7 +9,7 @@
  */
 import * as NodeChild from "node:child_process";
 import * as NodeNet from "node:net";
-import { discoverHosts } from "@marimo-team/client/node";
+import { discoverHosts } from "@mori/protocol/Discovery";
 import type * as Gateway from "@mori/gateway/Gateway";
 import { Effect, Schedule, Schema } from "effect";
 

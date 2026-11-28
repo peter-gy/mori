@@ -26,7 +26,7 @@
  *
  * @module
  */
-import type { CellOutput, VariableOutput } from "@marimo-team/client/protocol";
+import type { CellOutput, VariableOutput } from "@mori/protocol/Schemas";
 import * as Freshness from "./Freshness.ts";
 import * as Graph from "./Graph.ts";
 import * as Session from "./Session.ts";

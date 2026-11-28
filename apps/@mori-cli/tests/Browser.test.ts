@@ -54,6 +54,7 @@ beforeAll(async () => {
   await NodeFs.mkdir(notebooks);
   await NodeFs.writeFile(NodePath.join(notebooks, "model.js"), notebook);
   await NodeFs.writeFile(NodePath.join(notebooks, "long.js"), long);
+  await NodeFs.writeFile(NodePath.join(notebooks, "conflict.js"), notebook);
   await execFile(
     NodePath.join(root, "node_modules/.bin/vp"),
     ["build", "--outDir", web, "--emptyOutDir"],
@@ -198,6 +199,45 @@ it("mounts a long notebook's editors and output frames as they come near", async
       )
       .toBe(1);
     expect(await frames.count()).toBeLessThan(40);
+  } finally {
+    await page.close();
+  }
+}, 120_000);
+
+it("keeps edits, reloads the file, or overwrites it when a save finds an external change", async () => {
+  const page = await browser.newPage();
+  const path = NodePath.join(directory, "notebooks", "conflict.js");
+  try {
+    await page.goto(open);
+    await page.getByRole("link", { name: /^conflict\.js/ }).click();
+    const code = page.getByRole("textbox", { name: "Code of rate" });
+    const keepEditing = page.getByRole("button", { name: "Keep editing" });
+    const edit = async (value: number) => {
+      await code.click();
+      await page.keyboard.press("ControlOrMeta+A");
+      await page.keyboard.insertText(`const rate = ${value};`);
+      await page.keyboard.press("Shift+Enter");
+      await keepEditing.waitFor();
+    };
+    await code.waitFor();
+    const external = notebook.replace("rate = 2", "rate = 9");
+    await NodeFs.writeFile(path, external);
+    await edit(4);
+    await keepEditing.click();
+    await keepEditing.waitFor({ state: "hidden" });
+    expect(await code.inputValue()).toBe("const rate = 4;");
+    expect(await NodeFs.readFile(path, "utf8")).toBe(external);
+
+    await edit(5);
+    await page.getByRole("button", { name: "Reload the file" }).click();
+    await expect.poll(() => code.inputValue()).toBe("const rate = 9;");
+    expect(await NodeFs.readFile(path, "utf8")).toBe(external);
+
+    await NodeFs.writeFile(path, notebook.replace("rate = 2", "rate = 10"));
+    await edit(6);
+    await page.getByRole("button", { name: "Save this revision over it" }).click();
+    await keepEditing.waitFor({ state: "hidden" });
+    await expect.poll(() => NodeFs.readFile(path, "utf8")).toContain("const rate = 6;");
   } finally {
     await page.close();
   }
