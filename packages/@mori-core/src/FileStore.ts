@@ -1,0 +1,272 @@
+/**
+ * The notebook files of one project root, as a host that keeps one file per notebook
+ * stores them.
+ *
+ * A store creates, saves, moves, and deletes notebook files through {@link Files}, one
+ * change at a time. It writes and reads a file's text through the host's format, and
+ * remembers the text each file had when the store last read or wrote it. A save of a
+ * file that changed since then asks the client to reload or overwrite. A move takes
+ * effect in the store before the catalog publishes it, so a save that follows writes
+ * the moved file. A deletion removes only the file the store gave the notebook.
+ *
+ * The host discovers its notebook files, registers each one, and hands its file to the
+ * store with {@link Store.own}. Its backend saves through {@link Store.save}:
+ *
+ * ```ts
+ * const store = yield* FileStore.make({ host, root, format: Format, cells: [] });
+ * const backend: Backend.Make = (ctx) => engine(ctx, store.save(ctx.notebookId));
+ *
+ * yield* host.addProject(project, {
+ *   backend,
+ *   create: store.create,
+ *   update: store.update,
+ *   delete: store.delete,
+ * });
+ *
+ * for (const { path, text, file } of found) {
+ *   const { cells, appConfig } = Format.decode(text);
+ *
+ *   yield* host.registerNotebook({
+ *     projectId,
+ *     name: path,
+ *     path,
+ *     saved: true,
+ *     cells,
+ *     appConfig,
+ *     backend,
+ *   });
+ *   store.own(path, text, file);
+ * }
+ * ```
+ *
+ * @module
+ */
+import * as NodePath from "node:path";
+import { Effect, Predicate, Semaphore } from "effect";
+import * as Backend from "./Backend.ts";
+import * as Document from "./Document.ts";
+import type * as DocumentFile from "./DocumentFile.ts";
+import * as Files from "./Files.ts";
+import type * as Host from "./Host.ts";
+import * as Protocol from "./Protocol.ts";
+
+/** How a host writes and reads the text of a notebook file. */
+export interface Format {
+  readonly encode: (content: DocumentFile.Content) => string;
+  /** Throws for text that is not a notebook of the format. */
+  readonly decode: (text: string) => DocumentFile.Content;
+}
+
+/** Where a store keeps its files and how it writes them. */
+export interface Options {
+  /** The host whose catalog records each notebook's path. */
+  readonly host: Host.Interface;
+  /** The real path of the project root. */
+  readonly root: string;
+  readonly format: Format;
+  /** The cells a created notebook starts with. */
+  readonly cells: ReadonlyArray<Protocol.CellInput>;
+}
+
+type ProjectOptions = Required<
+  Pick<Host.ProjectOptions, "create" | "update" | "delete">
+>;
+
+/** The notebook files of a project, and the changes a host makes to them. */
+export interface Store extends ProjectOptions {
+  /** Records the file a host read at `path` for the notebook it registered there. */
+  readonly own: (path: string, text: string, file: Files.Identity) => void;
+  /** Writes a notebook's revision to its file, as its backend's `save`. */
+  readonly save: (notebookId: string) => NonNullable<Backend.Backend["save"]>;
+}
+
+const message = (cause: unknown) =>
+  Predicate.isError(cause) ? cause.message : String(cause);
+
+const internal = (cause: unknown) =>
+  new Protocol.Problems.InternalProblem({ detail: message(cause) });
+
+const backendError = (cause: unknown) =>
+  new Backend.BackendError({ message: message(cause) });
+
+const invalidPath = (cause: unknown) =>
+  new Protocol.Problems.InvalidRequestProblem({ detail: message(cause) });
+
+/** A conflict when a file is already at `path`, or an internal problem. */
+const taken = (path: string) => (cause: unknown) =>
+  Predicate.hasProperty(cause, "code") && cause.code === "EEXIST"
+    ? new Protocol.Problems.ConflictProblem({
+        detail: "A file already exists at " + path,
+      })
+    : internal(cause);
+
+/** Asks whether to reload or overwrite a notebook file that changed or was deleted. */
+const changed = (path: string, gone: boolean) =>
+  new Protocol.Problems.DecisionRequiredProblem({
+    detail: gone
+      ? "The notebook file was deleted since it was read."
+      : "The notebook file changed on disk since it was read.",
+    decisions: [
+      {
+        id: "file",
+        prompt: "Resolve the change to " + path,
+        options: gone
+          ? [{ id: "overwrite", label: "Save this revision as the file" }]
+          : [
+              { id: "reload", label: "Reload the file" },
+              { id: "overwrite", label: "Save this revision over it" },
+            ],
+      },
+    ],
+  });
+
+/** Makes the store of the notebook files under `options.root`. */
+export const make = Effect.fnUntraced(function* (options: Options) {
+  const { host, root, format } = options;
+  /** The text each notebook file last had when the store read or wrote it, by path. */
+  const known = new Map<string, string>();
+  /** Where moved notebooks are now, before the catalog publishes the move. */
+  const paths = new Map<string, string>();
+  /** The file the store gave each notebook, and the deletions it still owes. */
+  const ledger = Files.ledger();
+  /** Serializes the changes to notebook files. */
+  const changes = yield* Semaphore.make(1);
+  const location = (notebookId: string) =>
+    paths.get(notebookId) ?? host.record(notebookId)?.path ?? null;
+
+  const store: Store = {
+    own: (path, text, file) => {
+      known.set(path, text);
+      ledger.own(path, file);
+    },
+    save: (notebookId) => (document, decisions) =>
+      Effect.gen(function* () {
+        const path = location(notebookId);
+
+        if (path === null) {
+          return;
+        }
+
+        const text = format.encode({
+          cells: [...document.cells.values()].map(Document.cellInput),
+          appConfig: document.appConfig,
+        });
+        const result = yield* Effect.tryPromise({
+          try: () => Files.save(root, path, text, known.get(path), decisions["file"]),
+          catch: backendError,
+        });
+
+        if (result.kind === "conflict") {
+          return yield* changed(path, result.gone);
+        }
+
+        if (result.kind === "reloaded") {
+          const contents = yield* Effect.try({
+            try: () => format.decode(result.text),
+            catch: backendError,
+          });
+
+          known.set(path, result.text);
+          ledger.refresh(path, result.file);
+
+          return { cells: contents.cells, appConfig: contents.appConfig };
+        }
+
+        ledger.refresh(path, result.file);
+        known.set(path, result.text);
+      }).pipe(changes.withPermits(1)),
+    create: Effect.fnUntraced(function* ({ name, path }) {
+      if (path === undefined) {
+        return yield* new Protocol.Problems.InvalidRequestProblem({
+          detail: "Provide a path for the notebook file",
+        });
+      }
+
+      const full = yield* Effect.tryPromise({
+        try: () => Files.target(root, path),
+        catch: invalidPath,
+      });
+      const relative = NodePath.relative(root, full);
+      const text = format.encode({ cells: options.cells, appConfig: {} });
+
+      yield* Effect.tryPromise({
+        try: () => Files.create(root, relative, text),
+        catch: taken(path),
+      }).pipe(
+        Effect.map((file) => ledger.own(relative, file)),
+        changes.withPermits(1),
+      );
+      known.set(relative, text);
+
+      return {
+        path: relative,
+        name: name ?? NodePath.basename(path),
+        cells: options.cells,
+      };
+    }),
+    update: (notebook, request) =>
+      Effect.gen(function* () {
+        const from = location(notebook.id);
+
+        if (request.path === undefined || request.path === from || from === null) {
+          if (request.path !== undefined && from === null) {
+            return yield* new Protocol.Problems.ConflictProblem({
+              detail: "This notebook has no file to move",
+            });
+          }
+
+          return { path: from, name: request.name ?? notebook.name };
+        }
+
+        const requested = request.path;
+        const to = yield* Effect.tryPromise({
+          try: async () => NodePath.relative(root, await Files.target(root, requested)),
+          catch: invalidPath,
+        });
+
+        yield* Effect.tryPromise({
+          try: () => Files.move(root, from, to),
+          catch: taken(requested),
+        });
+
+        const baseline = known.get(from);
+
+        known.delete(from);
+
+        if (baseline !== undefined) {
+          known.set(to, baseline);
+        }
+
+        paths.set(notebook.id, to);
+        ledger.move(from, to);
+
+        return {
+          path: to,
+          name:
+            request.name ??
+            (notebook.name === NodePath.basename(from)
+              ? NodePath.basename(to)
+              : notebook.name),
+        };
+      }).pipe(changes.withPermits(1)),
+    delete: (notebook) =>
+      Effect.gen(function* () {
+        const released = yield* Effect.tryPromise({
+          try: () =>
+            ledger.delete(
+              root,
+              notebook.id,
+              host.record(notebook.id) === undefined ? null : location(notebook.id),
+            ),
+          catch: internal,
+        });
+
+        if (released !== null) {
+          known.delete(released);
+        }
+        paths.delete(notebook.id);
+      }).pipe(changes.withPermits(1)),
+  };
+
+  return store;
+});

@@ -36,15 +36,15 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
-import * as Backend from "@mori/core/Backend";
+import type * as Backend from "@mori/core/Backend";
 import * as Discovery from "@mori/core/Discovery";
-import * as Document from "@mori/core/Document";
 import * as Files from "@mori/core/Files";
+import * as FileStore from "@mori/core/FileStore";
 import * as Host from "@mori/core/Host";
 import * as Http from "@mori/core/Http";
 import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
-import { Effect, Layer, Predicate, Schema, Semaphore } from "effect";
+import { Effect, Layer, Predicate, Schema } from "effect";
 import type { Grant } from "./Sources.ts";
 import type * as Sources from "./Sources.ts";
 import * as Coordinator from "./Coordinator.ts";
@@ -91,14 +91,6 @@ const internal = (cause: unknown) =>
   new Protocol.Problems.InternalProblem({
     detail: Predicate.isError(cause) ? cause.message : String(cause),
   });
-
-const backendError = (cause: unknown) =>
-  new Backend.BackendError({
-    message: Predicate.isError(cause) ? cause.message : String(cause),
-  });
-
-const errorCode = (cause: unknown) =>
-  Predicate.hasProperty(cause, "code") ? cause.code : undefined;
 
 /**
  * Every composite document under `root` with the text and file it held when found,
@@ -161,26 +153,6 @@ async function discover(root: string) {
 
   return { found, failures, partial };
 }
-
-/** Asks whether to reload or overwrite a document file that changed or was deleted. */
-const changed = (path: string, gone: boolean) =>
-  new Protocol.Problems.DecisionRequiredProblem({
-    detail: gone
-      ? "The notebook file was deleted since it was read."
-      : "The notebook file changed on disk since it was read.",
-    decisions: [
-      {
-        id: "file",
-        prompt: "Resolve the change to " + path,
-        options: gone
-          ? [{ id: "overwrite", label: "Save this revision as the file" }]
-          : [
-              { id: "reload", label: "Reload the file" },
-              { id: "overwrite", label: "Save this revision over it" },
-            ],
-      },
-    ],
-  });
 
 const Owner = Schema.Struct({ pid: Schema.Number, started_at: Schema.String });
 
@@ -310,54 +282,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       });
     },
   };
-  /** The text each document file last had when the host read or wrote it, by path. */
-  const known = new Map<string, string>();
-  /** Where moved notebooks are now, before the catalog publishes the move. */
-  const paths = new Map<string, string>();
-  /** The file the store gave each notebook, and the deletions it still owes. */
-  const ledger = Files.ledger();
-  const changes = yield* Semaphore.make(1);
-  const location = (notebookId: string) =>
-    paths.get(notebookId) ?? host.record(notebookId)?.path ?? null;
-
-  const save =
-    (notebookId: () => string): Backend.Backend["save"] =>
-    (document, decisions) =>
-      Effect.gen(function* () {
-        const path = location(notebookId());
-
-        if (path === null) {
-          return;
-        }
-
-        const text = Format.encode({
-          cells: [...document.cells.values()].map(Document.cellInput),
-          appConfig: document.appConfig,
-        });
-        const result = yield* Effect.tryPromise({
-          try: () => Files.save(root, path, text, known.get(path), decisions["file"]),
-          catch: backendError,
-        });
-
-        if (result.kind === "conflict") {
-          return yield* changed(path, result.gone);
-        }
-
-        if (result.kind === "reloaded") {
-          const contents = yield* Effect.try({
-            try: () => Format.decode(result.text),
-            catch: backendError,
-          });
-
-          known.set(path, result.text);
-          ledger.refresh(path, result.file);
-
-          return { cells: contents.cells, appConfig: contents.appConfig };
-        }
-
-        ledger.refresh(path, result.file);
-        known.set(path, result.text);
-      }).pipe(changes.withPermits(1));
+  const store = yield* FileStore.make({ host, root, format: Format, cells: [] });
 
   const backend: Backend.Make = (ctx) =>
     Coordinator.make({
@@ -381,7 +306,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       root,
       spool,
       onCellChange: options.onCellChange ?? "autorun",
-      save: save(() => ctx.notebookId),
+      save: store.save(ctx.notebookId),
     })(ctx);
 
   /** Registers the document discovery read at `relative`, from the text it verified. */
@@ -419,8 +344,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           ),
         ),
       );
-    known.set(relative, text);
-    ledger.own(relative, file);
+    store.own(relative, text, file);
   });
 
   const project: Protocol.Project = {
@@ -434,103 +358,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
   const projectOptions: Host.ProjectOptions = {
     backend,
-    create: Effect.fnUntraced(function* ({ name, path }) {
-      if (path === undefined) {
-        return yield* new Protocol.Problems.InvalidRequestProblem({
-          detail: "Provide a path for the notebook file",
-        });
-      }
-
-      const full = yield* Effect.tryPromise({
-        try: () => Files.target(root, path),
-        catch: (cause) =>
-          new Protocol.Problems.InvalidRequestProblem({
-            detail: Predicate.isError(cause) ? cause.message : String(cause),
-          }),
-      });
-      const relative = NodePath.relative(root, full);
-      const text = Format.encode({ cells: [] });
-
-      yield* Effect.tryPromise({
-        try: () => Files.create(root, relative, text),
-        catch: (cause) =>
-          errorCode(cause) === "EEXIST"
-            ? new Protocol.Problems.ConflictProblem({
-                detail: "A file already exists at " + path,
-              })
-            : internal(cause),
-      }).pipe(
-        Effect.map((file) => ledger.own(relative, file)),
-        changes.withPermits(1),
-      );
-      known.set(relative, text);
-
-      return { path: relative, name: name ?? NodePath.basename(path), cells: [] };
-    }),
-    update: (notebook, request) =>
-      Effect.gen(function* () {
-        const from = location(notebook.id);
-
-        if (request.path === undefined || request.path === from || from === null) {
-          return { path: from, name: request.name ?? notebook.name };
-        }
-
-        const requested = request.path;
-        const to = yield* Effect.tryPromise({
-          try: async () => NodePath.relative(root, await Files.target(root, requested)),
-          catch: (cause) =>
-            new Protocol.Problems.InvalidRequestProblem({
-              detail: Predicate.isError(cause) ? cause.message : String(cause),
-            }),
-        });
-
-        yield* Effect.tryPromise({
-          try: () => Files.move(root, from, to),
-          catch: (cause) =>
-            errorCode(cause) === "EEXIST"
-              ? new Protocol.Problems.ConflictProblem({
-                  detail: "A file already exists at " + requested,
-                })
-              : internal(cause),
-        });
-
-        const baseline = known.get(from);
-
-        known.delete(from);
-
-        if (baseline !== undefined) {
-          known.set(to, baseline);
-        }
-
-        paths.set(notebook.id, to);
-        ledger.move(from, to);
-
-        return {
-          path: to,
-          name:
-            request.name ??
-            (notebook.name === NodePath.basename(from)
-              ? NodePath.basename(to)
-              : notebook.name),
-        };
-      }).pipe(changes.withPermits(1)),
-    delete: (notebook) =>
-      Effect.gen(function* () {
-        const released = yield* Effect.tryPromise({
-          try: () =>
-            ledger.delete(
-              root,
-              notebook.id,
-              host.record(notebook.id) === undefined ? null : location(notebook.id),
-            ),
-          catch: internal,
-        });
-
-        if (released !== null) {
-          known.delete(released);
-        }
-        paths.delete(notebook.id);
-      }).pipe(changes.withPermits(1)),
+    create: store.create,
+    update: store.update,
+    delete: store.delete,
   };
 
   yield* host.addProject(project, projectOptions);

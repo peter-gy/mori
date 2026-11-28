@@ -1669,7 +1669,7 @@ const app = Http.toWebHandler(host, { token });
 
 | Module           | Owns                                                                                                                                                                                |
 | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ComposeHost.ts` | `layer(options)`: the project for `root`, signature discovery, document files and their saves, notebook registration, the instance directory, engine hosts within the layer's scope |
+| `ComposeHost.ts` | `layer(options)`: the project for `root`, signature discovery, document files through `FileStore`, notebook registration, the instance directory, engine hosts in the layer's scope |
 | `Coordinator.ts` | the `Backend`: the runtime lifecycle and, from slice 2, `prepare`, run-owned orchestration, the public record, fences, admission and revocation under one lock, shutdown            |
 | `Mirror.ts`      | one composite runtime's translation of its children's executions, revisions, outputs, inputs, and bindings into public ones                                                         |
 | `Run.ts`         | a composite run as the coordinator works on it: public executions, segments, and admitted attempts                                                                                  |
@@ -1710,6 +1710,7 @@ slice 3 with `@mori/clients/Client`.
 | `StreamLog.Log.follow` detaches a follower that throws                                                                                                                                                                  | 1     |
 | `internal/engine.ts`, the one holder of a notebook's backend, which suspends every call, answers every throw, defect, and failure as a `Fault`, counts the calls in flight, and has teardown wait for them              | 1     |
 | `Files`, the file operations every store makes, with `Ledger`, which records the file each handout of a path holds and binds each deletion to it                                                                        | 1     |
+| `FileStore`, a host's notebook files through its format: the text each file last had, moves, the ledger, one change at a time, and save conflicts                                                                       | 1     |
 | store handlers called inside their effects, and each reservation of a registration or a deletion one region with its release                                                                                            | 1     |
 | `StreamLog.open` acquires a stream's attachment outside the lock                                                                                                                                                        | 1     |
 | `testing/EngineContract`, the contract an engine's tests run against its backend                                                                                                                                        | 1     |

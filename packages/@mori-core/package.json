@@ -9,6 +9,7 @@
     "./Document": "./src/Document.ts",
     "./DocumentFile": "./src/DocumentFile.ts",
     "./Files": "./src/Files.ts",
+    "./FileStore": "./src/FileStore.ts",
     "./Host": "./src/Host.ts",
     "./Http": "./src/Http.ts",
     "./Ids": "./src/Ids.ts",
