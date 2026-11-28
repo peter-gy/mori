@@ -34,7 +34,10 @@ import type {
   CatalogStreamEvent,
   NotebookClient,
   NotebookStreamEvent,
+  Problem,
 } from "./Client.ts";
+import { Effect, Schema } from "effect";
+import { Schemas } from "@mori/protocol/Schemas";
 import type { Composite } from "@mori/protocol/Composite";
 import type {
   AnalysisOutput,
@@ -752,3 +755,115 @@ export function results(state: NotebookState, executionId: string): Results {
 export function permits(state: NotebookState, operation: string): boolean {
   return state.notebook?.operations.includes(operation) ?? false;
 }
+
+/** How a caller lets a runtime start and handles decisions the host requests. */
+export interface RuntimeOptions {
+  /** Start a missing runtime. Defaults to true. */
+  readonly start?: boolean;
+  /** Wait for a ready runtime for this many milliseconds. Defaults to 10 seconds. */
+  readonly timeout?: number;
+  /** Answers a decision with option ids, or leaves it to the caller by returning undefined. */
+  readonly decide?: (
+    problem: Extract<Problem, { type: "urn:marimo:problem:decision-required" }>,
+  ) => Readonly<Record<string, string>> | undefined;
+}
+
+/** A runtime request was refused, or the stream could not confirm readiness. */
+export class RuntimeStartFailed extends Schema.TaggedError<RuntimeStartFailed>()(
+  "RuntimeStartFailed",
+  { message: Schema.String, problem: Schema.NullOr(Schemas.Problem) },
+) {}
+
+const runtimeFailure = (message: string) =>
+  new RuntimeStartFailed({ message, problem: null });
+
+/**
+ * Waits for a ready runtime, starting one when permitted by the caller and host.
+ *
+ * A missing runtime returns null when starting is disabled or unsupported. A
+ * pending decision is returned as a failure unless `decide` supplies option ids.
+ */
+export const readyRuntime = Effect.fnUntraced(function* (
+  session: NotebookSession,
+  options: RuntimeOptions = {},
+) {
+  const timeout = options.timeout ?? 10_000;
+  const wait = (check: (state: NotebookState) => boolean) =>
+    Effect.tryPromise({
+      try: () => session.waitFor(check, timeout),
+      catch: (error) =>
+        runtimeFailure(
+          `Could not confirm runtime readiness. ${error instanceof Error ? error.message : String(error)}`,
+        ),
+    });
+
+  const state = yield* wait((state) => state.phase === "live");
+  const current = state.runtime;
+
+  if (current?.state.status === "ready") {
+    return current;
+  }
+
+  let runtimeId = current?.id;
+
+  if (current === null || current.state.status === "ended") {
+    if (options.start === false || !permits(state, "runtime.start")) {
+      return null;
+    }
+
+    const start = (decisions?: Readonly<Record<string, string>>) =>
+      Effect.tryPromise({
+        try: (signal) =>
+          session.client.start(
+            decisions === undefined ? { signal } : { decisions, signal },
+          ),
+        catch: () => runtimeFailure("Could not request a runtime from the host."),
+      });
+
+    let result = yield* start();
+
+    if (!result.ok && result.problem.type === "urn:marimo:problem:decision-required") {
+      const decisions = options.decide?.(result.problem);
+      if (decisions !== undefined) {
+        result = yield* start(decisions);
+      }
+    }
+
+    if (result.ok) {
+      runtimeId = result.data.id;
+    } else {
+      const concurrent = session.state.runtime;
+
+      if (
+        result.problem.type !== "urn:marimo:problem:conflict" ||
+        concurrent === null ||
+        (concurrent.state.status !== "starting" && concurrent.state.status !== "ready")
+      ) {
+        return yield* new RuntimeStartFailed({
+          message: result.problem.detail ?? result.problem.title,
+          problem: result.problem,
+        });
+      }
+
+      runtimeId = concurrent.id;
+    }
+  }
+
+  const { runtime } = yield* wait(
+    (state) =>
+      state.phase === "live" &&
+      (state.runtime?.state.status === "ready" ||
+        (state.runtime?.id === runtimeId && state.runtime?.state.status === "ended")),
+  );
+
+  if (runtime?.state.status !== "ready") {
+    const reason = runtime?.state.status === "ended" ? runtime.state.outcome : null;
+    return yield* runtimeFailure(
+      reason?.kind === "failed" && reason.message !== null
+        ? reason.message
+        : "The runtime ended before it became ready.",
+    );
+  }
+
+  return runtime;
+});

@@ -462,22 +462,19 @@ export async function query(
       (current) => (current.cells.get(cellId)?.version ?? 0) >= written.version,
     );
 
-    if (state.runtime?.state.status !== "ready") {
-      if (state.runtime?.state.status !== "starting") {
-        refuseStart(state, flags);
-        const started = await session.client.start();
+    const readiness = await Effect.runPromise(
+      Session.readyRuntime(session, {
+        start: flags.start ?? true,
+        timeout: 60_000,
+      }).pipe(Effect.result),
+    );
 
-        if (!started.ok) {
-          throw new Connect.UsageError(
-            `The runtime did not start: ${started.problem.title}`,
-          );
-        }
-      }
+    if (readiness._tag === "Failure") {
+      throw new Connect.UsageError(readiness.failure.message);
+    }
 
-      state = await session.waitFor(
-        (current) => current.runtime?.state.status === "ready",
-        60_000,
-      );
+    if (readiness.success === null) {
+      throw new Connect.UsageError("The workspace has no running runtime.");
     }
 
     const run = await session.client.run({

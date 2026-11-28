@@ -1,7 +1,6 @@
 import type * as Protocol from "@mori/protocol/Schemas";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Fiber, Layer, Redacted } from "effect";
-import { TestClock } from "effect/testing";
 import * as Gateway from "../src/Gateway.ts";
 import * as Notebook from "../src/Notebook.ts";
 import * as Snapshot from "../src/Snapshot.ts";
@@ -16,6 +15,11 @@ interface ProblemFields {
   readonly index?: number;
   readonly cell?: Protocol.CellOutput | null;
   readonly document?: Protocol.DocumentOutput;
+  readonly decisions?: ReadonlyArray<{
+    readonly id: string;
+    readonly prompt: string;
+    readonly options: ReadonlyArray<{ readonly id: string; readonly label: string }>;
+  }>;
 }
 
 const problem = (
@@ -105,36 +109,88 @@ const scripted = (answers: ReadonlyArray<() => Response>) => {
 };
 
 describe("Notebook.Run", () => {
-  it.effect("starts a runtime the notebook lacks, then runs once it is ready", () => {
-    const host = scripted([
-      () => problem(409, "urn:marimo:problem:no-runtime", "No runtime"),
-      () => json(202, runtime),
-      () =>
-        problem(409, "urn:marimo:problem:conflict", "Conflict", {
-          detail: "The runtime is starting",
-        }),
-      () => json(202, run),
-    ]);
+  it.effect(
+    "answers the host's startup decision and waits for a ready runtime event",
+    () => {
+      const requested = Promise.withResolvers<void>();
+      const encoder = new TextEncoder();
+      const frame = (event: string, data: Protocol.JsonValueOutput, id: number) =>
+        encoder.encode(`event: ${event}\nid: ${id}\ndata: ${JSON.stringify(data)}\n\n`);
+      let stream: ReadableStreamDefaultController<Uint8Array> | undefined;
+      const host = scripted([
+        () => problem(409, "urn:marimo:problem:no-runtime", "No runtime"),
+        () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                stream = controller;
+                stream.enqueue(
+                  frame(
+                    "notebook",
+                    {
+                      notebook: {
+                        id: "n1",
+                        project_id: "p1",
+                        path: "model.py",
+                        name: "Model",
+                        operations: ["runtime.start"],
+                        modified_at: null,
+                      },
+                    },
+                    1,
+                  ),
+                );
+                stream.enqueue(frame("ready", {}, 2));
+              },
+            }),
+            { headers: { "content-type": "text/event-stream" } },
+          ),
+        () =>
+          problem(409, "urn:marimo:problem:decision-required", "Decision required", {
+            decisions: [
+              {
+                id: "environment",
+                prompt: "Choose an environment",
+                options: [
+                  { id: "local", label: "Local" },
+                  { id: "other", label: "Other" },
+                ],
+              },
+            ],
+          }),
+        () => {
+          requested.resolve();
+          return json(202, runtime);
+        },
+        () => json(202, run),
+      ]);
 
-    return Effect.gen(function* () {
-      const running = yield* Effect.forkChild(
-        Notebook.Run.make({ target, cells: [{ id: "growth" }] }).effect,
-      );
-      yield* TestClock.adjust("200 millis");
-      const id = yield* Fiber.join(running);
+      return Effect.gen(function* () {
+        const running = yield* Effect.forkChild(
+          Notebook.Run.make({ target, cells: [{ id: "growth" }] }).effect,
+        );
+        yield* Effect.promise(() => requested.promise);
+        assert.strictEqual(host.requests.length, 4);
+        assert.include(host.requests[3]?.body, '"environment":"local"');
+        stream?.enqueue(
+          frame("runtime", { runtime: { ...runtime, state: { status: "ready" } } }, 3),
+        );
+        const id = yield* Fiber.join(running);
 
-      assert.strictEqual(id, "run1");
-      assert.deepStrictEqual(
-        host.requests.map((request) => `${request.method} ${request.path}`),
-        [
-          "POST /notebooks/n1/runtime/runs",
-          "PUT /notebooks/n1/runtime",
-          "POST /notebooks/n1/runtime/runs",
-          "POST /notebooks/n1/runtime/runs",
-        ],
-      );
-    }).pipe(Effect.provide(host.layer));
-  });
+        assert.strictEqual(id, "run1");
+        assert.deepStrictEqual(
+          host.requests.map((request) => `${request.method} ${request.path}`),
+          [
+            "POST /notebooks/n1/runtime/runs",
+            "GET /notebooks/n1/events",
+            "PUT /notebooks/n1/runtime",
+            "PUT /notebooks/n1/runtime",
+            "POST /notebooks/n1/runtime/runs",
+          ],
+        );
+      }).pipe(Effect.provide(host.layer));
+    },
+  );
 
   it.effect("reports a refusal with the host's problem", () => {
     const host = scripted([

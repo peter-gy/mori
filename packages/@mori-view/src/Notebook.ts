@@ -34,16 +34,7 @@ import type { NotebookClient, Problem, Result } from "@mori/clients/Client";
 import * as Protocol from "@mori/protocol/Schemas";
 import { Command, Query } from "@effect/ui";
 import * as Session from "@mori/clients/Session";
-import {
-  Cause,
-  Effect,
-  Layer,
-  Queue,
-  Redacted,
-  Schedule,
-  Schema,
-  Stream,
-} from "effect";
+import { Cause, Effect, Layer, Queue, Redacted, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import * as Gateway from "./Gateway.ts";
 import * as Snapshot from "./Snapshot.ts";
@@ -395,34 +386,35 @@ const send = <T>(
     ),
   );
 
-/**
- * Starts the notebook's runtime, answering any decision the host asks for with the
- * first option it offers.
- */
 const start = (client: NotebookClient) =>
-  attempt("runtime.start", (signal) => client.start({ signal })).pipe(
-    Effect.flatMap((result) => {
-      if (result.ok) {
-        return Effect.void;
-      }
-      const { problem } = result;
-
-      if (problem.type !== "urn:marimo:problem:decision-required") {
-        return Effect.fail(failure("runtime.start", problem, result.status));
-      }
-
-      const decisions = Object.fromEntries(
-        problem.decisions.flatMap((decision) =>
-          decision.options[0] === undefined
-            ? []
-            : [[decision.id, decision.options[0].id]],
-        ),
-      );
-
-      return send("runtime.start", (signal) =>
-        client.start({ decisions, signal }),
-      ).pipe(Effect.asVoid);
-    }),
+  Effect.acquireUseRelease(
+    Effect.sync(() => new Session.NotebookSession(client)),
+    (session) =>
+      Session.readyRuntime(session, {
+        decide: ({ decisions }) =>
+          Object.fromEntries(
+            decisions.flatMap((decision) =>
+              decision.options[0] === undefined
+                ? []
+                : [[decision.id, decision.options[0].id]],
+            ),
+          ),
+      }),
+    (session) => Effect.sync(() => session.close()),
+  ).pipe(
+    Effect.mapError((error) =>
+      error.problem === null
+        ? new OperationFailed({
+            operation: "runtime.start",
+            status: 0,
+            title: error.message,
+            detail: null,
+            cell: null,
+            current: null,
+            decisions: [],
+          })
+        : failure("runtime.start", error.problem, error.problem.status),
+    ),
   );
 
 /** The etags a host gave an accepted edit, before its events reach the stream. */
@@ -581,15 +573,12 @@ export class Run extends Command.Service<Run>()("@mori/view/Notebook/Run", {
 
             return result.problem.type === "urn:marimo:problem:no-runtime"
               ? start(client).pipe(
-                  // A host may answer `409` until the runtime it is starting is ready.
-                  Effect.andThen(
-                    send("runtime.run", request).pipe(
-                      Effect.retry({
-                        schedule: Schedule.spaced("200 millis"),
-                        times: 50,
-                        while: (error) => error.status === 409,
-                      }),
-                    ),
+                  Effect.flatMap((runtime) =>
+                    runtime === null
+                      ? Effect.fail(
+                          failure("runtime.run", result.problem, result.status),
+                        )
+                      : send("runtime.run", request),
                   ),
                   Effect.map((run) => run.id),
                 )
@@ -626,7 +615,23 @@ export class Control extends Command.Service<Control>()("@mori/view/Notebook/Con
 
         switch (action) {
           case "start":
-            return start(client);
+            return start(client).pipe(
+              Effect.flatMap((runtime) =>
+                runtime === null
+                  ? Effect.fail(
+                      new OperationFailed({
+                        operation,
+                        status: 405,
+                        title: "The notebook cannot start a runtime",
+                        detail: null,
+                        cell: null,
+                        current: null,
+                        decisions: [],
+                      }),
+                    )
+                  : Effect.void,
+              ),
+            );
           case "stop":
             return send(operation, (signal) => client.stop({ signal })).pipe(
               Effect.asVoid,

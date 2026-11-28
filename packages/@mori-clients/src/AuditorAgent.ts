@@ -386,36 +386,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   );
   const notebook: NotebookClient = session.client;
 
-  const start = Effect.fnUntraced(function* () {
-    const state = session.state;
-    const status = state.runtime?.state.status;
-
-    if (status === "ready") {
-      return true;
-    }
-
-    if (status === undefined || status === "ended") {
-      if (!options.start || !Session.permits(state, "runtime.start")) {
-        return false;
-      }
-      yield* accepted(
-        "runtime.start",
-        yield* attempt("Could not start a runtime", () => notebook.start()),
-      );
-    }
-
-    const ready = yield* attempt("The runtime did not become ready", () =>
-      session.waitFor(
-        (current) =>
-          current.runtime?.state.status === "ready" ||
-          current.runtime?.state.status === "ended",
-        timeout,
-      ),
-    );
-
-    return ready.runtime?.state.status === "ready";
-  });
-
   /** Runs one pass of stale cells, or answers null when a cell changed first. */
   const pass = Effect.fnUntraced(function* (findings: Findings) {
     const cells = runOrder(findings).flatMap((id) => {
@@ -463,7 +433,14 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       return null;
     }
 
-    if (!(yield* start())) {
+    const runtime = yield* Session.readyRuntime(session, {
+      start: options.start === true,
+      timeout,
+    }).pipe(
+      Effect.mapError((cause) => new AuditError({ cause, message: cause.message })),
+    );
+
+    if (runtime === null) {
       return null;
     }
     const cells: Array<string> = [];
