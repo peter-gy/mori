@@ -55,6 +55,7 @@
     "packages/@mori-compose": {
       "name": "@mori/compose",
       "dependencies": {
+        "@mori/clients": "workspace:*",
         "@mori/core": "workspace:*",
         "@mori/js": "workspace:*",
         "@mori/sql": "workspace:*",

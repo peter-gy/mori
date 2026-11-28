@@ -144,7 +144,7 @@ const NotebookRows = LauncherPageDef.fragment(
                     .class("notebook-row-name")
                     .children(
                       composite
-                        ? EngineMark(h, host.engine, "sm")
+                        ? notebook.engines.map((engine) => EngineMark(h, engine, "sm"))
                         : logo !== undefined && Logo(h, logo, 14),
                       notebook.name,
                     ),

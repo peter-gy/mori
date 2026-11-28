@@ -103,8 +103,7 @@ export interface Engine {
  * The design's name and logos for an engine id such as `sql`, `js`, or `python`.
  *
  * Python runs in marimo, marimo's reference host, so its logos are Python's and
- * marimo's. A composite host runs DuckDB and JavaScript cells in one notebook, so its
- * logos are theirs.
+ * marimo's. Composite notebooks list their engines in their catalog record.
  */
 export function engineOf(engine: string): Engine {
   switch (engine) {
@@ -116,7 +115,7 @@ export function engineOf(engine: string): Engine {
     case "python":
       return { id: "python", label: "Python", logos: ["python", "marimo"] };
     case "compose":
-      return { id: "compose", label: "Composite", logos: ["duckdb", "javascript"] };
+      return { id: "compose", label: "Composite", logos: [] };
     default:
       return { id: "other", label: engine === "unknown" ? "Other" : engine, logos: [] };
   }

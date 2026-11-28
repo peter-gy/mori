@@ -7,6 +7,7 @@
  * @module
  */
 import { Host, Notebook, Schemas } from "@marimo-team/host-protocol/experimental";
+import type { Composite as CompositeSchema } from "@mori/protocol/Composite";
 import { events } from "@mori/protocol";
 import type { Schema } from "effect";
 
@@ -36,6 +37,9 @@ export type EventName = Event["event"];
 
 /** The kinds `kinds` accepts, such as `cell`, `analysis`, or `custom`. */
 export type ObjectKind = typeof events.ObjectKind.Type;
+
+/** The engine and link state of a composite notebook. */
+export type Composite = typeof CompositeSchema.Type;
 
 export type HostObject = Of<typeof Schemas.Host>;
 

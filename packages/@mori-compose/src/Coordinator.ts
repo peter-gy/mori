@@ -277,6 +277,37 @@ export const make =
       const projections = new Map<string, Projection.Projection>();
 
       /** The records of the live composite runtime for one engine's child. */
+      let statusDocument = ctx.document;
+      const engineStates = new Map<string, Protocol.Composite["engines"][string]>();
+      const publishState = Effect.suspend(() => {
+        const engines = new Set(
+          statusDocument.cells
+            .values()
+            .map((cell) => Grammar.parse(cell.code).kind)
+            .filter((kind) => kind === "python" || kind === "js" || kind === "sql"),
+        );
+        return report(
+          Backend.Event.Record({
+            composite: {
+              notebook_id: ctx.notebookId,
+              document_etag: statusDocument.etag,
+              engines: Object.fromEntries(
+                [...engines].map((kind) => [
+                  kind,
+                  engineStates.get(kind) ?? {
+                    status: options.engines.some(({ engine }) => engine.kind === kind)
+                      ? "idle"
+                      : "unavailable",
+                    version: null,
+                    message: null,
+                  },
+                ]),
+              ),
+              links: {},
+            },
+          }),
+        );
+      });
       const mirrorOf = (kind: string) =>
         runtime === null || runtime.ended ? undefined : runtime.mirrors.get(kind);
 
@@ -1249,9 +1280,27 @@ export const make =
 
         // A start runs to its end, so a shutdown that waits for it finds the runtime it
         // started among the children it stops.
+        engineStates.set(kind, { status: "starting", version: null, message: null });
+        yield* publishState;
         yield* child.start.pipe(
           Effect.tap((begun) =>
-            Effect.sync(() => current.children.set(kind, begun.id)),
+            Effect.sync(() => {
+              current.children.set(kind, begun.id);
+              engineStates.set(kind, {
+                status: "ready",
+                version: begun.marimo_version,
+                message: null,
+              });
+            }).pipe(Effect.andThen(publishState)),
+          ),
+          Effect.tapError((error) =>
+            Effect.sync(() =>
+              engineStates.set(kind, {
+                status: "unavailable",
+                version: null,
+                message: error.message,
+              }),
+            ).pipe(Effect.andThen(publishState)),
           ),
           Effect.ensuring(
             Effect.sync(() => {
@@ -1609,6 +1658,8 @@ export const make =
               ended: false,
             };
             revisions.clear();
+            engineStates.clear();
+            yield* publishState;
             yield* report(Backend.Event.Running({ runtimeId, version: null }));
           }),
         stop: (runtimeId) =>
@@ -1635,6 +1686,10 @@ export const make =
             yield* Effect.gen(function* () {
               yield* shutdown(current);
               current.ended = true;
+              for (const [kind, engine] of engineStates) {
+                engineStates.set(kind, { ...engine, status: "ended" });
+              }
+              yield* publishState;
               yield* report(Backend.Event.Stopped({ runtimeId }));
             }).pipe(Effect.forkIn(scope));
           }),
@@ -1724,7 +1779,11 @@ export const make =
             }),
           ),
         analyze: (document) =>
-          analyzer.latest(document).pipe(
+          Effect.sync(() => {
+            statusDocument = document;
+          }).pipe(
+            Effect.andThen(publishState),
+            Effect.andThen(analyzer.latest(document)),
             Effect.tap(() =>
               locked(
                 Effect.sync(() => {

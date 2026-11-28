@@ -32,6 +32,7 @@ export const Notebook = Schema.Struct({
   name: Schema.String,
   path: Schema.NullOr(Schema.String),
   project: Schema.String,
+  engines: Schema.Array(Schema.String),
   /** The runtime's status, or null while the notebook has none. */
   runtime: Schema.NullOr(Runtime),
   attachments: Schema.Array(Attachment),
@@ -92,6 +93,7 @@ export function fromState(state: Session.CatalogState): Catalog {
           name: notebook.name,
           path: notebook.path,
           project: notebook.project_id,
+          engines: Object.keys(state.composites.get(notebook.id)?.engines ?? {}),
           runtime:
             runtime === undefined
               ? null

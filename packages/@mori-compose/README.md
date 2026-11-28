@@ -46,3 +46,7 @@ Each engine runs in the composite host's process, with private notebooks of its 
 A notebook is any file under the root whose first line is `# mori-compose notebook v1`, whatever its extension. The file stores each cell's exact code with its id, name, and settings, so a notebook reads back as it was saved. The host reads a notebook only as a regular file inside the root, so a symbolic link, or a directory that leads outside the root, is refused. It skips hidden and `node_modules` directories, and reports the project `partial` with the reason when it stops scanning at 16 levels or 10,000 files or refuses or cannot read a file. Saving writes a temporary file beside the notebook and renames it into place, and asks the client to reload or overwrite the file when it changed since the host read or wrote it.
 
 The host keeps its captured values and its engines' files in a directory of its own under `$XDG_STATE_HOME/mori/compose`, or the `state` option, and removes it when it closes. A host that starts removes the directories of earlier hosts whose process has exited.
+
+A catalog or notebook stream carries the `mori.composite` object. Its
+`document_etag` identifies the document whose markers select the engines.
+Each engine reports its status and its runtime version when available.

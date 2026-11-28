@@ -6,6 +6,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@mori/clients": "workspace:*",
     "@mori/core": "workspace:*",
     "@mori/js": "workspace:*",
     "@mori/sql": "workspace:*",

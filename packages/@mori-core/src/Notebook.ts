@@ -302,6 +302,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   /** The latest published state of each run a cancellation is answering for. */
   const answering = new Map<string, Protocol.Run>();
   let runtimeRequest: string | null = null;
+  let composite: Protocol.Composite | null = null;
   let analysis: Protocol.Analysis | null = null;
   let runner: Runner | null = null;
   let closed = false;
@@ -384,7 +385,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   // ---- publication ----------------------------------------------------
 
   const publish = (
-    kind: RecordKind | "custom",
+    kind: RecordKind | "custom" | "mori.composite",
     body: Protocol.Json,
     requestId: string | null,
     runId: string | null = null,
@@ -830,6 +831,12 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     }
 
     switch (event._tag) {
+      case "Record":
+        if (event.composite.document_etag === Ref.getUnsafe(document).etag) {
+          composite = event.composite;
+          publish("mori.composite", composite, null);
+        }
+        return;
       case "Starting":
       case "Running":
       case "Stopped":
@@ -1655,6 +1662,18 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         if (analysis !== null) {
           entries.push(StreamLog.snapshot("analysis", { analysis }, routing));
         }
+      }
+      if (
+        composite !== null &&
+        composite.document_etag === Ref.getUnsafe(document).etag
+      ) {
+        entries.push(
+          StreamLog.snapshot(
+            "mori.composite",
+            { "mori.composite": composite },
+            routing,
+          ),
+        );
       }
       if (runtime !== null) {
         entries.push(StreamLog.snapshot("runtime", { runtime }, routing));

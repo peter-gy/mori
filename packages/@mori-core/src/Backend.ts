@@ -72,6 +72,8 @@ export interface PlannedExecution {
  * notebook has replaced is ignored. Reports about unknown executions are ignored too.
  */
 export type Event = Data.TaggedEnum<{
+  /** Replaces the engine and link status for a document revision. */
+  Record: { readonly composite: Protocol.Composite };
   /** The runtime is still launching, with an optional status line. */
   Starting: {
     readonly runtimeId: Protocol.RuntimeId;
