@@ -66,3 +66,33 @@ it("preserves nested DuckDB fields, scaled decimals, and microsecond timestamps 
     await host.close();
   }
 });
+
+it("negotiates a relation before converting its columns to Arrow", async () => {
+  const host = await setup("duckdb");
+  try {
+    await host.add("rows", 'rows = mo.sql(f"""SELECT 1::HUGEINT AS wide""")');
+    await host.run("rows");
+    const variable = (await snapshot(host.notebook)).variables.find(
+      (v) => v.name === "rows",
+    );
+    if (!variable) {
+      throw new Error("Missing relation");
+    }
+    const response = await read(
+      host.url,
+      "local-sql",
+      host.handle.id,
+      variable,
+      "application/json",
+    );
+    expect(response.status).toBe(406);
+    expect(await response.json()).toMatchObject({ encodings: ["arrow"] });
+    const rejected = await read(host.url, "local-sql", host.handle.id, variable);
+    expect(await rejected.json()).toMatchObject({
+      encodings: [],
+      detail: expect.stringContaining("HUGEINT"),
+    });
+  } finally {
+    await host.close();
+  }
+});

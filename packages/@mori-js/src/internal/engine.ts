@@ -14,7 +14,7 @@
  *
  * @module
  */
-import type { Capture } from "@mori/core/Value";
+import type { ReadResult } from "@mori/core/Value";
 import * as NodeWorker from "node:worker_threads";
 import { Result, Schema } from "effect";
 import * as Messages from "./messages.ts";
@@ -56,7 +56,8 @@ export interface Engine {
     name: string,
     executionId: string,
     update: number,
-  ) => Promise<Capture | null>;
+    accept?: string,
+  ) => Promise<ReadResult | null>;
   /**
    * Evaluates an execution. Resolves `cancelled` when the worker stops or is replaced.
    *
@@ -225,7 +226,7 @@ export async function spawn(handlers: Handlers): Promise<Engine> {
   };
 
   return {
-    read: async (name, executionId, update) => {
+    read: async (name, executionId, update, accept) => {
       if (!current || stopping) {
         return null;
       }
@@ -236,6 +237,7 @@ export async function spawn(handlers: Handlers): Promise<Engine> {
       try {
         current.worker.postMessage({
           kind: "read",
+          accept,
           name,
           executionId,
           update,

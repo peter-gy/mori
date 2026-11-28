@@ -10,7 +10,7 @@
  *
  * @module
  */
-import type { Capture } from "../Value.ts";
+import type { ReadResult } from "../Value.ts";
 import { Cause, Data, Deferred, Effect, Exit, Option, Predicate } from "effect";
 import type * as Scope from "effect/Scope";
 import * as Backend from "../Backend.ts";
@@ -29,7 +29,8 @@ export interface Engine {
     | ((
         name: string,
         revision: Protocol.Revision,
-      ) => Effect.Effect<Capture | null, Fault>)
+        accept?: string,
+      ) => Effect.Effect<ReadResult | null, Fault>)
     | undefined;
   /** Prepares a runtime. A request for decisions passes through as it is. */
   readonly prepare: (
@@ -168,7 +169,8 @@ export const make = (
     return {
       readValue:
         readValue &&
-        ((name, revision) => call("readValue", () => readValue(name, revision))),
+        ((name, revision, accept) =>
+          call("readValue", () => readValue(name, revision, accept))),
       prepare: (decisions) =>
         call(
           "prepare",

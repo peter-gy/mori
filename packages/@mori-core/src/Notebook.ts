@@ -26,7 +26,7 @@ import {
 import type * as Backend from "./Backend.ts";
 import * as Document from "./Document.ts";
 import * as Ids from "./Ids.ts";
-import type * as Value from "./Value.ts";
+import * as Value from "./Value.ts";
 import * as Values from "@mori/protocol/Values";
 import * as Engine from "./internal/engine.ts";
 import { Executions } from "./internal/executions.ts";
@@ -66,6 +66,7 @@ export interface Interface {
   readonly readValue: (
     name: string,
     revision: Protocol.Revision,
+    accept?: string,
   ) => Effect.Effect<
     Value.Capture,
     | Problems.NotFoundProblem
@@ -1376,7 +1377,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   });
 
   const readValue: Interface["readValue"] = Effect.fnUntraced(
-    function* (name, revision) {
+    function* (name, revision, accept) {
       const read = engine.readValue;
       if (!read) {
         return yield* new Problems.UnsupportedOperationProblem({
@@ -1403,7 +1404,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         }),
       );
       const live = yield* check;
-      const result = yield* Effect.result(read(name, revision));
+      const result = yield* Effect.result(read(name, revision, accept));
       const stillLive = yield* check;
       if (
         (!live || !stillLive) &&
@@ -1419,6 +1420,14 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           detail: Result.isFailure(result)
             ? result.failure.message
             : "The engine holds no capture of this binding",
+        });
+      }
+      if (
+        !("chunks" in result.success) ||
+        !Value.accepts(accept, result.success.encoding)
+      ) {
+        return yield* new Values.NotAcceptableProblem({
+          encodings: [result.success.encoding],
         });
       }
       return result.success;

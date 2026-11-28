@@ -19,6 +19,11 @@ export interface Capture {
   readonly capturedAt: string;
 }
 
+/** The binding's available representation when the caller declines its bytes. */
+export type ReadResult =
+  | Capture
+  | { readonly encoding: Capture["encoding"]; readonly mode: Capture["mode"] };
+
 /** Serializes a sample under the transfer contract, with a bound on the writer. */
 export function json(value: unknown, limit = jsonLimit): Capture {
   const encoded = Transfer.encode(value, limit);

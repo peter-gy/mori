@@ -825,10 +825,10 @@ export const make = (options: Options): Backend.Make =>
             },
           );
         }),
-      readValue: (name, revision) =>
+      readValue: (name, revision, accept) =>
         Effect.tryPromise({
           try: async () =>
-            engine?.read(name, revision.execution_id, revision.update) ?? null,
+            engine?.read(name, revision.execution_id, revision.update, accept) ?? null,
           catch: (cause) =>
             new Backend.BackendError({
               message: cause instanceof Error ? cause.message : String(cause),

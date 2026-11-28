@@ -1926,12 +1926,12 @@ export const make =
       };
 
       const backend: Backend.Backend<Prepared> = {
-        readValue: (name, revision) =>
+        readValue: (name, revision, accept) =>
           Effect.gen(function* () {
             const captured = captures.get(captureKey(name, revision));
             if (captured) {
               return yield* options.spool
-                .read(captured.digest)
+                .read(captured.digest, accept)
                 .pipe(
                   Effect.mapError(
                     (error) => new Backend.BackendError({ message: error.message }),
@@ -1950,10 +1950,16 @@ export const make =
               if (item && projection) {
                 const sample = Effect.flatMap(projection.execution, (child) =>
                   child.readValue
-                    ? child.readValue(name, {
-                        execution_id: Protocol.Schemas.ExecutionId.make(item.execution),
-                        update: revision.update,
-                      })
+                    ? child.readValue(
+                        name,
+                        {
+                          execution_id: Protocol.Schemas.ExecutionId.make(
+                            item.execution,
+                          ),
+                          update: revision.update,
+                        },
+                        accept,
+                      )
                     : Effect.succeed(null),
                 );
                 return yield* sample.pipe(

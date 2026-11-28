@@ -779,7 +779,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
 
   const backend: Backend.Backend = {
     prepare: () => Effect.void,
-    readValue: (name, revision) =>
+    readValue: (name, revision, accept) =>
       permit.withPermits(1)(
         attempt(async () => {
           const current = revisions.get(name);
@@ -792,12 +792,16 @@ export const makeRuntime = Effect.fnUntraced(function* (
           }
           const literal = parameters.get(name);
           if (literal) {
-            return Value.json(valueOf(literal));
+            return Value.accepts(accept, "json")
+              ? Value.json(valueOf(literal))
+              : { encoding: "json" as const, mode: "sample" as const };
           }
           if (!driver.readTable) {
             return null;
           }
-          return driver.readTable(name);
+          return Value.accepts(accept, "arrow")
+            ? driver.readTable(name)
+            : { encoding: "arrow" as const, mode: "sample" as const };
         }),
       ),
     start: (id) =>

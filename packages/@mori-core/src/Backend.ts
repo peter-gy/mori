@@ -43,7 +43,7 @@
  *
  * @module
  */
-import type { Capture } from "./Value.ts";
+import type { ReadResult } from "./Value.ts";
 import { Data, Schema } from "effect";
 import type { Effect, Scope } from "effect";
 import type * as Document from "./Document.ts";
@@ -279,7 +279,8 @@ export interface Backend<Prepared = void> {
     | ((
         name: string,
         revision: Protocol.Revision,
-      ) => Effect.Effect<Capture | null, BackendError>)
+        accept?: string,
+      ) => Effect.Effect<ReadResult | null, BackendError>)
     | undefined;
   /**
    * Acquires what a runtime needs, in the scope the notebook gives it, before the

@@ -44,7 +44,6 @@ import {
 import type { HttpApiEndpoint } from "effect/http-api";
 import { HttpApiBuilder, OpenApi } from "effect/http-api";
 import * as Value from "./Value.ts";
-import * as Values from "@mori/protocol/Values";
 import * as Host from "./Host.ts";
 import * as Protocol from "./Protocol.ts";
 import { Problems } from "./Protocol.ts";
@@ -438,15 +437,14 @@ const notebookGroup = (options: Options) =>
         readValue: ({ params, query, headers }) =>
           Effect.gen(function* () {
             const notebook = yield* host.notebook(params.notebookId);
-            const capture = yield* notebook.readValue(query.name, {
-              execution_id: query.executionId,
-              update: query.update,
-            });
-            if (!Value.accepts(headers.accept, capture.encoding)) {
-              return yield* new Values.NotAcceptableProblem({
-                encodings: [capture.encoding],
-              });
-            }
+            const capture = yield* notebook.readValue(
+              query.name,
+              {
+                execution_id: query.executionId,
+                update: query.update,
+              },
+              headers.accept,
+            );
             const digest = NodeCrypto.createHash("sha256");
             for (const chunk of capture.chunks) {
               digest.update(chunk);

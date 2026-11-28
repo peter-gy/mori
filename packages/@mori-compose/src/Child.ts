@@ -16,7 +16,7 @@
  *
  * @module
  */
-import type { Capture } from "@mori/core/Value";
+import type { ReadResult } from "@mori/core/Value";
 import type * as Host from "@mori/core/Host";
 import * as Protocol from "@mori/core/Protocol";
 import { Deferred, Effect, Exit, Queue, Schema } from "effect";
@@ -73,7 +73,8 @@ export interface Child {
   readonly readValue?: (
     name: string,
     revision: Protocol.Revision,
-  ) => Effect.Effect<Capture | null, ChildError>;
+    accept?: string,
+  ) => Effect.Effect<ReadResult | null, ChildError>;
   readonly id: string;
   /** How the coordinator writes import and export cells this child runs. */
   readonly forms: Pick<Engines.Forms, "load" | "export">;
@@ -426,8 +427,16 @@ const embedded = Effect.fnUntraced(function* (
     id: notebookId,
     forms: connection.forms,
     document: handle.document,
-    readValue: (name, revision) =>
-      handle.readValue(name, revision).pipe(Effect.mapError(refused)),
+    readValue: (name, revision, accept) =>
+      handle.readValue(name, revision, accept).pipe(
+        Effect.catchTag("NotAcceptableProblem", (error) => {
+          const encoding = error.encodings[0];
+          return encoding
+            ? Effect.succeed({ encoding, mode: "sample" as const })
+            : Effect.fail(error);
+        }),
+        Effect.mapError(refused),
+      ),
     edit: (changes) =>
       host
         .edit({ key: null, notebookId, body: { changes } })

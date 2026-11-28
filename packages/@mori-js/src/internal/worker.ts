@@ -477,14 +477,18 @@ port?.on("message", (message: unknown) => {
       ) {
         try {
           const value: unknown = namespace.get(request.name);
-          const capture = Table.isRecords(value)
-            ? Table.records(value)
-            : Value.json(value);
-          result = {
-            encoding: capture.encoding,
-            chunks: capture.chunks,
-            capturedAt: capture.capturedAt,
-          };
+          const records = Table.isRecords(value);
+          const encoding = records ? "arrow" : "json";
+          if (!Value.accepts(request.accept, encoding)) {
+            result = { encoding };
+          } else {
+            const capture = records ? Table.records(value) : Value.json(value);
+            result = {
+              encoding: capture.encoding,
+              chunks: capture.chunks,
+              capturedAt: capture.capturedAt,
+            };
+          }
         } catch (error) {
           result = { error: error instanceof Error ? error.message : String(error) };
         }

@@ -76,6 +76,7 @@ const Cancel = Schema.Struct({ kind: Schema.Literal("cancel"), run: Schema.Numbe
 /** A message the worker receives. */
 const Read = Schema.Struct({
   kind: Schema.Literal("read"),
+  accept: Schema.optional(Schema.String),
   id: Schema.Number,
   name: Schema.String,
   executionId: Schema.String,
@@ -133,6 +134,7 @@ export const Sample = Schema.Struct({
       chunks: Schema.Array(Schema.Uint8Array),
       capturedAt: Schema.String,
     }),
+    Schema.Struct({ encoding: Schema.Literals(["arrow", "json"]) }),
     Schema.Struct({ error: Schema.String }),
     Schema.Null,
   ]),

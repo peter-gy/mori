@@ -89,7 +89,8 @@ export interface Spool {
    */
   readonly read: (
     digest: string,
-  ) => Effect.Effect<Value.Capture, Transfer.TransferError>;
+    accept?: string,
+  ) => Effect.Effect<Value.ReadResult, Transfer.TransferError>;
   readonly adopt: (
     notebookId: string,
     name: string,
@@ -611,7 +612,15 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       load,
       loadTable,
     },
-    read: (digest) => serial(read(digest)),
+    read: (digest, accept) =>
+      serial(
+        Effect.suspend(() => {
+          const held = blobs.get(digest);
+          return held && !Value.accepts(accept, held.encoding)
+            ? Effect.succeed({ encoding: held.encoding, mode: "snapshot" as const })
+            : read(digest);
+        }),
+      ),
     files: {
       incoming: (notebookId) =>
         serial(
