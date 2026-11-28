@@ -1,0 +1,18 @@
+{
+  "name": "@mori/protocol",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/Contract.ts",
+    "./Client": "./src/Client.ts",
+    "./Values": "./src/features/values.ts",
+    "./Composite": "./src/features/composite.ts"
+  },
+  "scripts": {
+    "openapi": "bun src/openapi.ts"
+  },
+  "dependencies": {
+    "@marimo-team/host-protocol": "file:../../vendor/host-protocol",
+    "effect": "4.1.7"
+  }
+}

@@ -109,6 +109,13 @@
         "@types/estree": "1.0.11",
       },
     },
+    "packages/@mori-protocol": {
+      "name": "@mori/protocol",
+      "dependencies": {
+        "@marimo-team/host-protocol": "file:../../vendor/host-protocol",
+        "effect": "4.1.7",
+      },
+    },
     "packages/@mori-sql": {
       "name": "@mori/sql",
       "dependencies": {
@@ -208,6 +215,8 @@
     "@mori/gateway": ["@mori/gateway@workspace:packages/@mori-gateway"],
 
     "@mori/js": ["@mori/js@workspace:packages/@mori-js"],
+
+    "@mori/protocol": ["@mori/protocol@workspace:packages/@mori-protocol"],
 
     "@mori/sql": ["@mori/sql@workspace:packages/@mori-sql"],
 
@@ -760,6 +769,8 @@
     "@mori/gateway/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
 
     "@mori/js/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
+
+    "@mori/protocol/@marimo-team/host-protocol": ["@marimo-team/host-protocol@file:vendor/host-protocol", { "dependencies": { "effect": "4.1.0" } }],
 
     "@mori/sql/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
 
