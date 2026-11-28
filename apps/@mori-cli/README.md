@@ -49,3 +49,8 @@ The demo prints a launch link for each origin. Anyone who opens one can edit and
 ## Embedding
 
 `serveHost` in [Serve.ts](src/Serve.ts) serves any layer that provides `Host.Service`, and `engines` in [main.ts](src/main.ts) names the engines `mori serve` can run. [Web.ts](src/Web.ts) runs the web app with managed hosts.
+
+
+`mori serve compose ./notebooks --grant mori-js` permits value reads on the path-backed notebooks listed by that JavaScript host when the command starts. Repeat `--grant` to include a SQL host. Each host name must resolve to one live discovery record.
+
+`mori demo` starts the ecommerce and pricing source notebooks and grants the composite access to those two paths. Open `revenue.mori` to run the forecast. Running a changed `growth` cell in `pricing.js` updates the linked assumption and schedules the forecast cells that use it.

@@ -201,12 +201,19 @@ describe("discovering composite notebooks", () => {
     const root = NodePath.join(parent, "notebooks");
 
     try {
-      expect(await writeExamples(root)).toEqual([NodePath.join(root, "tier.mori")]);
+      expect(await writeExamples(root)).toEqual([
+        NodePath.join(root, "tier.mori"),
+        NodePath.join(root, "revenue.mori"),
+      ]);
 
       const s = await open({}, { root, state: NodePath.join(parent, "state") });
 
       try {
-        expect(s.notebooks.map((record) => record.path)).toEqual(["tier.mori"]);
+        expect(
+          s.notebooks
+            .map((record) => record.path)
+            .toSorted((a, b) => String(a).localeCompare(String(b))),
+        ).toEqual(["revenue.mori", "tier.mori"]);
       } finally {
         await s.close();
       }

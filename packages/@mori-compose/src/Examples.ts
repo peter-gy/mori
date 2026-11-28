@@ -26,23 +26,58 @@ DuckDB holds the threshold and a JavaScript worker assigns the tier. Change
   ["tier", '%%js\nconst tier = threshold > 400 ? "premium" : "standard";\ntier'],
 ];
 
-/**
- * Writes `tier.mori` into `directory`, creating the directory when it is missing and
- * refusing to replace a file already there. Answers the paths it wrote.
- */
+const revenue: ReadonlyArray<readonly [string, string]> = [
+  [
+    "ltv",
+    "%%link sql:../sql/ecommerce_analytics.duckdb\nltv = analytics__customer_ltv_segments",
+  ],
+  [
+    "assumptions",
+    "%%link js:../js/pricing.js\ngrowth = growth\nchurn = churn\nmonths = months",
+  ],
+  ["threshold", "%%sql\nthreshold = 500"],
+  [
+    "segments",
+    '%%sql\nsegments = mo.sql(f"""SELECT lifetime_revenue > {threshold} AS high, count(*) AS customers, avg(lifetime_revenue)::DOUBLE AS mean_ltv FROM ltv GROUP BY high ORDER BY high""")',
+  ],
+  [
+    "plan",
+    "%%js\nconst high = segments.find(row => row.high);\nconst plan = {startingCustomers: high.customers, price: Math.round(high.mean_ltv / 24)};",
+  ],
+  [
+    "customers",
+    "%%js\nconst customers = Array.from({length:months}, (_, month) => Math.round(plan.startingCustomers * (1 + growth - churn) ** month));",
+  ],
+  [
+    "margin",
+    "%%js\nconst margin = customers.map((count, index) => ({month:index+1, mrr: count * plan.price, costs:count * 11 + 3000, profit:count*(plan.price-11)-3000}));",
+  ],
+  [
+    "trend",
+    '%%js\nchart.line(margin, {x:"month", y:["mrr","costs"],title:"Monthly revenue and costs"})',
+  ],
+];
+
+/** Writes the tier and revenue examples into a composite project. */
 export async function writeExamples(directory: string): Promise<ReadonlyArray<string>> {
-  const path = NodePath.join(directory, "tier.mori");
-  const text = Format.encode({
-    cells: tier.map(([name, code]) => ({
-      id: Protocol.Schemas.CellId.make(name),
-      name,
-      code,
-      config: Document.defaultConfig,
-    })),
-  });
-
   await NodeFs.mkdir(directory, { recursive: true });
-  await NodeFs.writeFile(path, text, { flag: "wx" });
-
-  return [path];
+  const examples = [
+    ["tier", tier],
+    ["revenue", revenue],
+  ] as const;
+  const paths: Array<string> = [];
+  for (const [title, cells] of examples) {
+    const path = NodePath.join(directory, title + ".mori");
+    const text = Format.encode({
+      cells: cells.map(([name, code]) => ({
+        id: Protocol.Schemas.CellId.make(name),
+        name,
+        code,
+        config: Document.defaultConfig,
+      })),
+    });
+    await NodeFs.writeFile(path, text, { flag: "wx" });
+    paths.push(path);
+  }
+  return paths;
 }

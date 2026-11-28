@@ -16,6 +16,7 @@ import { sqlHostLayer } from "@mori/sql";
 import type { CellFormat } from "@mori/sql";
 import { Cause, Effect, Exit, Fiber } from "effect";
 import type { Layer, Scope } from "effect";
+import * as Sources from "./Sources.ts";
 import * as Commands from "./Commands.ts";
 import { UsageError } from "./Connect.ts";
 import * as Examples from "./Examples.ts";
@@ -27,6 +28,7 @@ import { paint } from "./Terminal.ts";
 
 /** Options parsed from `mori serve` flags that an engine may read. */
 export interface BuildOptions {
+  readonly grants?: ReadonlyArray<ComposeHost.Grant> | undefined;
   readonly readWrite?: boolean | undefined;
   readonly cellFormat?: CellFormat | undefined;
   readonly onCellChange?: "autorun" | "lazy" | undefined;
@@ -78,6 +80,7 @@ export const engines = new Map<string, Engine>([
           root: NodePath.resolve(path),
           engines: [Engines.sql(), Engines.js()],
           onCellChange: options.onCellChange,
+          grants: options.grants,
         }),
     },
   ],
@@ -115,6 +118,7 @@ Command flags
 `;
 
 const options = {
+  grant: { type: "string", multiple: true },
   url: { type: "string" },
   token: { type: "string" },
   cell: { type: "string" },
@@ -242,6 +246,7 @@ async function serve(
     );
   }
 
+  const grants = await Sources.granted(values.grant ?? []);
   const port = portOf(values, 2718);
   await untilSignal(
     "serve",
@@ -251,6 +256,7 @@ async function serve(
           readWrite: values["read-write"],
           cellFormat,
           onCellChange,
+          grants,
         }),
         port,
         token: values.token,
@@ -327,9 +333,36 @@ async function demo(values: Values, target: string | undefined) {
         port: 0,
         name: "mori-js",
       });
+      const sqlGrant: ComposeHost.Grant = {
+        name: "mori-sql",
+        engine: "sql",
+        url: sql.api,
+        token: sql.token,
+        operations: ["mori.value.read"],
+        paths: [
+          NodeFs.realpathSync(NodePath.join(paths.sql, "ecommerce_analytics.duckdb")),
+        ],
+      };
+      const jsGrant: ComposeHost.Grant = {
+        name: "mori-js",
+        engine: "js",
+        url: js.api,
+        token: js.token,
+        operations: ["mori.value.read"],
+        paths: [NodeFs.realpathSync(NodePath.join(paths.js, "pricing.js"))],
+      };
+      yield* Effect.promise(() =>
+        Promise.all([
+          Sources.seed(sqlGrant, "ecommerce_analytics.duckdb", [
+            "rel-analytics.customer_ltv_segments",
+          ]),
+          Sources.seed(jsGrant, "pricing.js", ["growth", "churn", "months"]),
+        ]),
+      );
       const compose = yield* serveHost({
         host: ComposeHost.layer({
           root: paths.compose,
+          grants: [sqlGrant, jsGrant],
           engines: [Engines.sql(), Engines.js()],
         }),
         port: 0,

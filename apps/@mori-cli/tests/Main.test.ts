@@ -209,7 +209,7 @@ describe("mori demo", () => {
     const composite = await NodeFs.readdir(
       NodePath.join(run.cwd, "examples", "compose"),
     );
-    expect(composite).toEqual(["tier.mori"]);
+    expect(composite.toSorted()).toEqual(["revenue.mori", "tier.mori"]);
 
     run.child.kill("SIGTERM");
     expect(await run.exited).toBe(0);
