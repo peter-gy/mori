@@ -159,37 +159,74 @@ const reader = `def _read(path, digest, handle):
     return data`;
 
 /** Turns an Arrow table into records under `records-v1`. */
-const records = `def _records(table, name):
-    columns = table.column_names
+const records = `def _records(batches, name, byte_limit, row_limit=100_000):
+    columns = batches.schema.names
     if len(set(columns)) != len(columns):
         raise ValueError(f"{name} has duplicate column names; alias them apart")
 
-    def convert(value, path):
-        if value is None or isinstance(value, (bool, str)):
-            return value
-        if isinstance(value, int):
-            if abs(value) > 9007199254740991:
-                raise ValueError(f"{path} is outside ±(2**53 - 1); cast it with ::DOUBLE or ::VARCHAR")
-            return value
-        if isinstance(value, float):
-            if not _math.isfinite(value):
-                raise ValueError(f"{path} is {value}, which records-v1 refuses")
-            return value
+    remaining = byte_limit
+    def charge(size, path):
+        nonlocal remaining
+        remaining -= size
+        if remaining < 0:
+            raise ValueError(f"{path} exceeds the {byte_limit}-byte records limit")
+
+    def json_size(value):
+        return len(_json.dumps(value, ensure_ascii=False).encode("utf-8"))
+
+    def convert(scalar, path):
+        if not scalar.is_valid:
+            charge(4, path)
+            return None
+        if isinstance(scalar, (_pyarrow.ListScalar, _pyarrow.LargeListScalar, _pyarrow.FixedSizeListScalar)):
+            charge(2 + max(0, len(scalar.values) - 1), path)
+            return [convert(item, path) for item in scalar.values]
+        if isinstance(scalar, _pyarrow.DictionaryScalar):
+            return convert(scalar.value, path)
+        if isinstance(scalar, _pyarrow.StructScalar):
+            return record(scalar.items(), path)
+        if isinstance(scalar, (_pyarrow.StringScalar, _pyarrow.LargeStringScalar)) and scalar.as_buffer().size > remaining:
+            raise ValueError(f"{path} exceeds the {byte_limit}-byte records limit")
+        kind = scalar.type
+        if not any(check(kind) for check in (
+            _pyarrow.types.is_string, _pyarrow.types.is_large_string, _pyarrow.types.is_boolean,
+            _pyarrow.types.is_integer, _pyarrow.types.is_floating, _pyarrow.types.is_date,
+            _pyarrow.types.is_timestamp,
+        )):
+            raise ValueError(f"{path} has Arrow type {kind}, which records-v1 refuses; cast it with ::DOUBLE or ::VARCHAR")
+        value = scalar.as_py()
+        if isinstance(value, int) and abs(value) > 9007199254740991:
+            raise ValueError(f"{path} is outside ±(2**53 - 1); cast it with ::DOUBLE or ::VARCHAR")
+        if isinstance(value, float) and not _math.isfinite(value):
+            raise ValueError(f"{path} is {value}, which records-v1 refuses")
         if isinstance(value, _datetime.datetime):
             moment = value if value.tzinfo is None else value.astimezone(_datetime.timezone.utc)
-            return moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-        if isinstance(value, _datetime.date):
-            return value.isoformat()
-        if isinstance(value, list):
-            return [convert(item, f"{path}[{index}]") for index, item in enumerate(value)]
-        if isinstance(value, dict):
-            return {key: convert(item, f"{path}[{key!r}]") for key, item in value.items()}
-        raise ValueError(f"{path} is a {type(value).__name__}, which records-v1 refuses; cast it with ::DOUBLE or ::VARCHAR")
+            value = moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        elif isinstance(value, _datetime.date):
+            value = value.isoformat()
+        charge(json_size(value), path)
+        return value
 
-    return [
-        {column: convert(value, f"{name}[{index}][{column!r}]") for column, value in row.items()}
-        for index, row in enumerate(table.to_pylist())
-    ]`;
+    def record(fields, path):
+        result = {}
+        charge(2, path)
+        for column, scalar in fields:
+            field = f"{path}[{column!r}]"
+            charge(json_size(column) + 1 + bool(result), field)
+            result[column] = convert(scalar, field)
+        return result
+
+    rows = []
+    charge(2, name)
+    for batch in batches:
+        if len(rows) + batch.num_rows > row_limit:
+            raise ValueError(f"{name} exceeds the {row_limit}-row records limit")
+        arrays = batch.columns
+        for index in range(batch.num_rows):
+            charge(int(bool(rows)), name)
+            fields = ((column, array[index]) for column, array in zip(columns, arrays))
+            rows.append(record(fields, name))
+    return rows`;
 
 /** An import of `name` from the installed blob `digest` names. */
 function loadCode(name: string, digest: string, encoding: string, files: Files) {
@@ -199,6 +236,7 @@ function loadCode(name: string, digest: string, encoding: string, files: Files) 
   if (encoding === "arrow") {
     return `# mori.load(${literal(name)})
 import datetime as _datetime
+import json as _json
 import hashlib as _hashlib
 import math as _math
 import os as _os
@@ -213,7 +251,7 @@ ${reader}
 ${records}
 
 
-${name} = _records(_pyarrow.ipc.open_stream(_read(${args})).read_all(), ${literal(name)})
+${name} = _records(_pyarrow.ipc.open_stream(_read(${args})), ${literal(name)}, ${files.limit})
 `;
   }
 

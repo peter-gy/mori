@@ -177,6 +177,40 @@ live("a composite notebook with a Python engine", () => {
     }
   }, 120_000);
 
+  it.each([
+    ["SELECT i FROM range(100001) t(i)", "100000-row"],
+    ["SELECT repeat(chr(10), 9000000) AS text", "16777216-byte"],
+  ])(
+    "bounds Python records for %s",
+    async (query, budget) => {
+      const s = await open(
+        {
+          "limits.mori": document({
+            rows: `%%sql\nrows = mo.sql(f"""${query}""")`,
+            size: "%%python\nsize = len(rows)",
+          }),
+        },
+        { engines: engines() },
+      );
+      try {
+        const nb = await s.notebook("limits.mori");
+        const stream = follow(nb.client);
+        await until(() => stream.state.ready);
+        await nb.start();
+        await nb.run("size");
+        await until(() => latest(stream.state, "size").outcome !== undefined, 30_000);
+        expect(latest(stream.state, "size").outcome).toMatchObject({
+          kind: "failed",
+          error: { message: expect.stringContaining(budget + " records limit") },
+        });
+        stream.close();
+      } finally {
+        await s.close();
+      }
+    },
+    120_000,
+  );
+
   it("keeps the revision of a module an edited import cell carries forward", async () => {
     const s = await open(
       {
