@@ -286,8 +286,8 @@ export const open = Effect.fnUntraced(function* (
 
   const driver: Driver = {
     catalog: { engine: "sqlite", path, version, relations },
-    async readTable(name) {
-      const { arrow } = await worker.call(connection, { op: "read", name });
+    async readTable(name, signal) {
+      const { arrow } = await worker.call(connection, { op: "read", name }, signal);
       if (!arrow) {
         throw new Error("Missing SQLite Arrow stream");
       }

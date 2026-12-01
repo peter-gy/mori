@@ -189,16 +189,29 @@ export const open = Effect.fnUntraced(function* (path: string, readWrite = false
   yield* Effect.addFinalizer(() => Effect.sync(() => execution.closeSync()));
   const meta = yield* attempt(() => inspect(analysis));
 
+  const stream = async (sql: string, signal?: AbortSignal) => {
+    signal?.throwIfAborted();
+    const prepared = await execution.prepare(sql);
+    try {
+      signal?.throwIfAborted();
+      // startStream registers the query on this connection synchronously, so an
+      // interrupt can reach it even while getResult is queued on a native worker.
+      return await prepared.startStream().getResult();
+    } finally {
+      prepared.destroySync();
+    }
+  };
+
   const tables = new Set<string>();
-  const discard = async (name: string) => {
+  const discard = async (name: string, signal?: AbortSignal) => {
     const kind = tables.has(name) ? "TABLE" : "VIEW";
-    await execution.run("DROP " + kind + " IF EXISTS temp.main." + quote(name));
+    await stream("DROP " + kind + " IF EXISTS temp.main." + quote(name), signal);
     tables.delete(name);
   };
   const driver: Driver = {
     catalog: { engine: "duckdb", path, ...meta },
-    async readTable(name) {
-      const result = await execution.stream("SELECT * FROM " + quote(name));
+    async readTable(name, signal) {
+      const result = await stream("SELECT * FROM " + quote(name), signal);
       const columns = result
         .columnNames()
         .map((label, i) => ({ name: label, type: result.columnType(i) }));
@@ -209,6 +222,7 @@ export const open = Effect.fnUntraced(function* (path: string, readWrite = false
         })),
       );
       for await (const chunk of result) {
+        signal?.throwIfAborted();
         for (let i = 0; i < chunk.rowCount; i++) {
           table.append(
             chunk
@@ -220,19 +234,7 @@ export const open = Effect.fnUntraced(function* (path: string, readWrite = false
       return table.finish();
     },
     async execute(sql, signal) {
-      signal.throwIfAborted();
-      const prepared = await execution.prepare(sql);
-
-      const result = await (async () => {
-        try {
-          signal.throwIfAborted();
-
-          return await prepared.stream();
-        } finally {
-          prepared.destroySync();
-        }
-      })();
-
+      const result = await stream(sql, signal);
       const columns = result
         .columnNames()
         .map((name, i) => ({ name, type: result.columnType(i).toString() }));
@@ -271,25 +273,26 @@ export const open = Effect.fnUntraced(function* (path: string, readWrite = false
       return { columns, count, rows };
     },
     async bind(name, sql, signal) {
-      signal.throwIfAborted();
-
       if (tables.has(name)) {
-        await discard(name);
+        await discard(name, signal);
       }
       const query = /^(?:DESCRIBE|SUMMARIZE|SHOW)\b/i.test(sql)
         ? "SELECT * FROM (" + sql + ")"
         : sql;
 
-      await execution.run(
+      await stream(
         "CREATE OR REPLACE TEMP VIEW " + quote(name) + " AS " + query,
+        signal,
       );
     },
     async materialize(name, sql, signal) {
-      signal.throwIfAborted();
       if (!tables.has(name)) {
-        await discard(name);
+        await discard(name, signal);
       }
-      await execution.run("CREATE OR REPLACE TEMP TABLE " + quote(name) + " AS " + sql);
+      await stream(
+        "CREATE OR REPLACE TEMP TABLE " + quote(name) + " AS " + sql,
+        signal,
+      );
       tables.add(name);
     },
     discard,

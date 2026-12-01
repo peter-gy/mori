@@ -22,7 +22,7 @@ export const attempt = <A>(work: () => Promise<A>) =>
  */
 export interface Driver {
   catalog: Render.Catalog;
-  readTable?: (name: string) => Promise<Capture>;
+  readTable?: (name: string, signal?: AbortSignal) => Promise<Capture>;
   execute: (sql: string, signal: AbortSignal) => Promise<Render.Result>;
   /** Creates or replaces a session view over the supplied query. */
   bind: (name: string, sql: string, signal: AbortSignal) => Promise<void>;

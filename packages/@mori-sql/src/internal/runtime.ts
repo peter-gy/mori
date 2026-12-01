@@ -311,6 +311,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
   const capture = Effect.fnUntraced(function* (
     parsed: Extract<Cell.ParsedCell, { kind: "export" }>,
     spool: Transfer.Spool,
+    signal: AbortSignal,
   ) {
     const fail = (message: string) =>
       new SqlFailure({ message, statement: parsed.text, kind: "transfer" });
@@ -320,7 +321,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
     if (literal === undefined) {
       if (driver.readTable && spool.captureTable && revisions.has(name)) {
         const read = driver.readTable;
-        const table = yield* attempt(() => read(name)).pipe(
+        const table = yield* attempt(() => read(name, signal)).pipe(
           Effect.mapError((error) => fail(error.message)),
         );
         const media = yield* spool
@@ -619,7 +620,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
         spool !== undefined && !diagnosed && parsed.kind === "import"
           ? yield* Effect.result(load(parsed, spool, signal))
           : spool !== undefined && !diagnosed && parsed.kind === "export"
-            ? yield* Effect.result(capture(parsed, spool))
+            ? yield* Effect.result(capture(parsed, spool, signal))
             : yield* evaluate(driver, {
                 parsed,
                 binding,

@@ -1,12 +1,13 @@
 import * as Fs from "node:fs/promises";
 import * as Path from "node:path";
 import * as Os from "node:os";
+import { DuckDBPendingResult } from "@duckdb/node-api";
 import { DatabaseSync } from "node:sqlite";
 import * as Backend from "@mori/core/Backend";
 import * as Document from "@mori/core/Document";
 import * as Protocol from "@mori/core/Protocol";
 import { Effect, Exit, Fiber, Scope } from "effect";
-import { expect, it } from "@effect/vitest";
+import { expect, it, vi } from "@effect/vitest";
 import * as DuckDb from "../src/DuckDbBackend.ts";
 import * as Sqlite from "../src/SqliteBackend.ts";
 import { makeRuntime, seed } from "../src/internal/runtime.ts";
@@ -38,6 +39,31 @@ it("retains a lower-bound count for large DuckDB queries and an exact count at t
     ),
   );
 });
+
+it.live("cancels a DuckDB write before its native worker executes it", () =>
+  Effect.gen(function* () {
+    const db = yield* DuckDb.open(":memory:");
+    yield* Effect.promise(async () => {
+      await db.execute("SET threads = 1", signal);
+      await db.execute("CREATE TABLE writes(n INTEGER)", signal);
+      const controller = new AbortController();
+      const getResult = DuckDBPendingResult.prototype.getResult;
+      using queued = vi.spyOn(DuckDBPendingResult.prototype, "getResult");
+      queued.mockImplementationOnce(function (this: DuckDBPendingResult) {
+        controller.abort();
+        db.interrupt();
+        return getResult.call(this);
+      });
+
+      await expect(
+        db.execute("INSERT INTO writes VALUES (1)", controller.signal),
+      ).rejects.toThrow();
+      expect((await db.execute("SELECT count(*) FROM writes", signal)).rows).toEqual([
+        ["0"],
+      ]);
+    });
+  }).pipe(Effect.scoped),
+);
 
 it.each(["sqlite", "duckdb"] as const)(
   "%s bounds string and blob previews",
