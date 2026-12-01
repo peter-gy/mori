@@ -70,7 +70,7 @@ const columns: ReadonlyArray<Column> = [
   {
     engine: "compose",
     title: "Composite",
-    description: "DuckDB and JavaScript cells share a reactive graph.",
+    description: "DuckDB, Python, and JavaScript cells form one reactive graph.",
     empty: "No composite host is running.",
     command: "bun apps/@mori-cli/src/main.ts serve compose <dir>",
   },

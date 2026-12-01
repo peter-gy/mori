@@ -52,7 +52,7 @@ const Web = App.make<View.Requirements<(typeof views)[number]>>(views);
 
 Each parameter button submits a run with the cell revision the host accepted. The Notebook, Graph, and Flow views mark a cell with a short seafoam glow when it gets a new result, staggered by dependency layer. The Variables view flashes a row whose revision changed. The Runs view draws each run's executions as a timeline, and the Freshness view groups stale cells by reason as their state changes.
 
-A cell whose first line names its engine, as the cells of a composite notebook do with `%%sql` and `%%js`, shows that engine's logo beside its name in the Notebook view, and its parameter nudges edit the literal below the marker.
+A cell whose first line names its engine, as the cells of a composite notebook do with `%%sql`, `%%python`, and `%%js`, shows that engine's logo beside its name in the Notebook view, and its parameter nudges edit the literal below the marker.
 
 A draft in the Notebook view keeps the etag of the cell it started from. If another client changes the cell first, the edit fails, the cell shows **changed elsewhere**, and running the draft again replaces their version. An accepted edit runs the revision it wrote and saves that document on hosts that permit `notebook.save`.
 
