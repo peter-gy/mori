@@ -209,7 +209,10 @@ export function make(options: Options = {}) {
         runId: string,
         work: Effect.Effect<void>,
       ) {
+        // An interrupt can arrive before the first turn. Install the RunDone handler
+        // before the worker accepts that interrupt.
         const fiber = yield* work.pipe(
+          Effect.interruptible,
           Effect.onInterrupt(() =>
             crashed
               ? Effect.void
@@ -227,7 +230,7 @@ export function make(options: Options = {}) {
               }
             }),
           ),
-          Effect.forkIn(scope),
+          Effect.forkIn(scope, { uninterruptible: true }),
         );
 
         active = { runId, fiber };
