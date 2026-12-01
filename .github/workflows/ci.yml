@@ -91,7 +91,7 @@ jobs:
           echo "$RUNNER_TEMP/uv/bin" >> "$GITHUB_PATH"
 
       - name: Prepare the Python engine
-        run: uv sync --locked --no-dev --extra sql --python 3.13 --project "$MARIMO_CHECKOUT"
+        run: uv sync --no-dev --extra sql --python 3.13 --project "$MARIMO_CHECKOUT"
 
       - name: Install Chromium for browser tests
         working-directory: apps/@mori-cli

@@ -135,7 +135,6 @@ export const serve = Effect.fnUntraced(function* (options: ServeOptions) {
         [
           NodeUrl.fileURLToPath(new URL("./supervise.mjs", import.meta.url)),
           "run",
-          "--locked",
           "--no-dev",
           "--extra",
           "sql",
