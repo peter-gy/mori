@@ -42,6 +42,17 @@
         "effect": "4.1.7",
       },
     },
+    "examples/hosts": {
+      "name": "@mori/example-hosts",
+      "dependencies": {
+        "@mori/cli": "workspace:*",
+        "@mori/core": "workspace:*",
+        "effect": "4.1.7",
+      },
+      "devDependencies": {
+        "@marimo-team/client": "file:../../vendor/client",
+      },
+    },
     "packages/@mori-clients": {
       "name": "@mori/clients",
       "dependencies": {
@@ -220,6 +231,8 @@
     "@mori/core": ["@mori/core@workspace:packages/@mori-core"],
 
     "@mori/design": ["@mori/design@workspace:packages/@mori-design"],
+
+    "@mori/example-hosts": ["@mori/example-hosts@workspace:examples/hosts"],
 
     "@mori/gateway": ["@mori/gateway@workspace:packages/@mori-gateway"],
 
@@ -776,6 +789,8 @@
     "@mori/core/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
 
     "@mori/core/@marimo-team/host-protocol": ["@marimo-team/host-protocol@file:vendor/host-protocol", { "dependencies": { "effect": "4.1.0" } }],
+
+    "@mori/example-hosts/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
 
     "@mori/js/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
 

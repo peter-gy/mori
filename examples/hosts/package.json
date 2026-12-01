@@ -1,0 +1,13 @@
+{
+  "name": "@mori/example-hosts",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@mori/cli": "workspace:*",
+    "@mori/core": "workspace:*",
+    "effect": "4.1.7"
+  },
+  "devDependencies": {
+    "@marimo-team/client": "file:../../vendor/client"
+  }
+}

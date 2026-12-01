@@ -3,7 +3,7 @@ import * as Vite from "vite-plus";
 
 export default Vite.defineConfig({
   test: {
-    include: ["apps/**/*.test.ts", "packages/**/*.test.ts"],
+    include: ["apps/**/*.test.ts", "packages/**/*.test.ts", "examples/**/*.test.ts"],
     coverage: {
       provider: "v8",
       include: ["apps/*/src/**/*.ts", "packages/*/src/**/*.ts"],

@@ -12,5 +12,5 @@
     "skipLibCheck": true,
     "types": ["node", "vite-plus/client"]
   },
-  "include": ["apps", "packages", "scripts", "vite.config.ts"]
+  "include": ["apps", "packages", "examples", "scripts", "vite.config.ts"]
 }
