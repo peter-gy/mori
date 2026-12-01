@@ -2,59 +2,167 @@
 
 <p align="center">custom marimo hosts and the clients that read them</p>
 
-## About
+mori serves notebooks over the marimo [host protocol](https://github.com/marimo-team/marimo/blob/main/protocols/host/spec.md), the HTTP and server-sent-events API through which clients list a host's notebooks, edit cells, run them, and follow executions, outputs, and variables. A host decides how cells are stored and evaluated. A client reads any host through the same catalog, documents, analysis, runs, and variables, so one set of views shows every engine. The code is **experimental and not for production use**.
 
-mori builds custom hosts and custom clients on the marimo [host protocol](https://github.com/marimo-team/marimo/blob/main/protocols/host/spec.md). A host decides how a computation graph is stored and evaluated: DuckDB and SQLite databases, JavaScript in a worker, Python in marimo itself, or one graph whose cells run in different engines. A client reads any host through the same catalog, document, analysis, runs, variables, and freshness, so one view renders every engine. The code is **experimental and not for production use**.
+`mori web` opens every host on the machine side by side, mori's own and marimo's:
+
+| Host                             | Started with                   | A cell is                                                                    |
+| -------------------------------- | ------------------------------ | ---------------------------------------------------------------------------- |
+| SQL                              | `mori serve sql <path>`        | a table, view, or query in a `.duckdb` or `.sqlite` file                     |
+| JavaScript                       | `mori serve js <dir>`          | JavaScript evaluated reactively in a worker thread                           |
+| Composite                        | `mori serve compose <dir>`     | a `%%sql`, `%%python`, or `%%js` cell, and all three engines share one graph |
+| marimo                           | `marimo edit <dir> --headless` | a Python cell in stock marimo                                                |
+| [Your own](#write-a-custom-host) | `serveHost(...)`               | whatever your backend evaluates, such as `total = price + tax`               |
+
+The composite host is a host of hosts. Its backend evaluates each engine's cells in private notebooks on that engine's host: DuckDB through the SQL host, JavaScript through the JavaScript host, and Python through a `marimo edit` process it owns. Clients see one notebook with one document, analysis, and run history, and its link cells import variables from notebooks on other running hosts, stock marimo included. Each mori host passes marimo's own [conformance suite](#checks-tests-and-conformance).
+
+## Getting started
+
+Install [Bun](https://bun.sh/), which runs the workspace, and Git. The SQLite worker needs [Node.js 24.16 or later on the 24.x line, or Node.js 26 or newer](https://nodejs.org/download/release/v24.16.0/docs/api/sqlite.html#databaseserializedbname) on `PATH`.
 
 ```sh
+git clone https://github.com/peter-gy/mori.git
+cd mori
 bun setup
 bun run --cwd apps/@mori-web build
 bun apps/@mori-cli/src/main.ts demo --port 0 --print-launch-link
 ```
 
-`mori demo` writes examples to `./mori-examples`. Each launch runs seed cells in the existing ecommerce and pricing notebooks and runs `queueing.py` when Python is enabled. Open the launch link, choose **pricing.js** on the JavaScript host, and select **Run stale**. The notebook shows a subscription forecast. Press **+** beside a parameter to recalculate its chart and summary.
+`bun setup` fetches the marimo revision named in the `marimo` field of [package.json](package.json) into `.cache/marimo/<revision>`, builds marimo's host protocol and client packages with marimo's pinned pnpm, and vendors them into [vendor](vendor/). `mori demo` writes example notebooks to `./mori-examples`, serves the SQL, JavaScript, and composite hosts, and prints a `web` link.
 
-## Workspaces
+Open the `web` link, choose **pricing.js** under JavaScript, and select **Run stale**. The notebook shows a subscription forecast. Press **+** beside `growth`, and the chart, tables, and summary that read it run again while the Graph pane marks each cell outdated, then current.
 
-| Workspace                                  | Role                                                                                                                                                                                                   |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [@mori/protocol](packages/@mori-protocol/) | Host operations and stream schemas, the Effect client, and the OpenAPI document                                                                                                                        |
-| [@mori/core](packages/@mori-core/)         | The protocol engine every host shares: documents, the event log, idempotency, notebooks, the catalog, HTTP, and discovery records. A host implements its [Backend](packages/@mori-core/src/Backend.ts) |
-| [@mori/sql](packages/@mori-sql/)           | Host for `.duckdb` and `.sqlite` files, with tables, views, and queries as cells and foreign keys and view reads as edges                                                                              |
-| [@mori/js](packages/@mori-js/)             | Host for JavaScript notebooks evaluated reactively in a worker thread, with SVG charts and interruptible loops                                                                                         |
-| [@mori/compose](packages/@mori-compose/)   | Host for composite notebooks, whose `%%sql` and `%%js` cells run in private DuckDB and JavaScript notebooks and form one reactive graph                                                                |
-| [@mori/gateway](packages/@mori-gateway/)   | One browser origin for every host on the machine, holding host tokens on the server                                                                                                                    |
-| [@mori/clients](packages/@mori-clients/)   | Client sessions, freshness, the dependency graph, and the auditor agent, over the mori Effect client                                                                                                   |
-| [@mori/view](packages/@mori-view/)         | The contract for a custom view and the live notebook models views read                                                                                                                                 |
-| [@mori/design](packages/@mori-design/)     | Design tokens and styled primitives for views built on [Effect UI](https://github.com/Effect-TS/ui)                                                                                                    |
-| [@mori/web](apps/@mori-web/)               | The browser app: a launcher of hosts and side-by-side panes, each showing one notebook through a different view                                                                                        |
-| [@mori/cli](apps/@mori-cli/)               | The `mori` command: `demo`, `web`, `serve`, `examples`, `hosts`, `inspect`, `watch`, `query`, `audit`                                                                                                  |
+`bun apps/@mori-cli/src/main.ts` is the `mori` command. The [CLI README](apps/@mori-cli/README.md) lists every command.
 
-## Getting started
+### Add Python
 
-Use [Bun](https://bun.sh/) to run the workspace and Git to fetch the marimo source. The SQLite worker requires [Node.js 24.16 or later on the 24.x line, or Node.js 26 or newer](https://nodejs.org/download/release/v24.16.0/docs/api/sqlite.html#databaseserializedbname) on `PATH`. Install [uv](https://docs.astral.sh/uv/), the Python package manager, to include marimo's Python host.
-
-```sh
-bun setup
-```
-
-Setup fetches the marimo revision in the `marimo` field of [package.json](package.json), builds marimo's host protocol and client packages with marimo's pinned pnpm, and vendors them into [vendor](vendor/). Set `MARIMO_CHECKOUT` to build from an existing marimo checkout. Setup runs pnpm there and refreshes its built packages. Use a dedicated checkout for parallel work. Offline setup requires cached downloads for the pinned pnpm release and both workspaces' dependencies. The default setup keeps the pinned checkout under `.cache/marimo`.
-
-To run the three-engine examples, install [uv](https://docs.astral.sh/uv/) and start the demo with that checkout after building the web app:
+Install [uv](https://docs.astral.sh/uv/), the Python package manager the demo runs marimo with, and pass the checkout that setup fetched:
 
 ```sh
 bun apps/@mori-cli/src/main.ts demo --port 0 --print-launch-link --marimo ".cache/marimo/$(bun -p 'require("./package.json").marimo.revision')"
 ```
 
-Open **tier.mori** and run **threshold**. DuckDB supplies the threshold, Python builds the plan, and JavaScript displays its tier and discount. Run **greeting** separately to answer the Python prompt. **revenue.mori** also needs the running SQL and JavaScript source notebooks described in the [composite guide](packages/@mori-compose/README.md#linked-notebooks). After **revenue.mori** has run, **outlook.mori** links its forecast and samples the checkout queue from **queueing.py** on marimo's host.
+The demo now also serves marimo's own host with `queueing.py` and `carbon_budget.py`, and the composite host gains a Python engine. Open **tier.mori** and run **threshold**: DuckDB holds the threshold, Python turns it into a plan, and JavaScript labels it. The [composite guide](packages/@mori-compose/README.md#linked-notebooks) explains **revenue.mori** and **outlook.mori**, which link notebooks across hosts.
 
-Run hosts on their own with `mori serve sql <path>`, `mori serve js <dir>`, or `mori serve compose <dir>`, and open every host on the machine, including `marimo edit` sessions, with `mori web --print-launch-link`. The [CLI README](apps/@mori-cli/README.md) lists every command.
+Set `MARIMO_CHECKOUT` to build the vendored packages from a marimo checkout of your own. [AGENTS.md](AGENTS.md#local-marimo-checkout) describes that workflow.
 
-## Add a host or a view
+## Write a custom host
 
-A host is a package that depends on `@mori/core` and provides `Host.Service`, as `@mori/sql` and `@mori/js` do. The [echo backend](packages/@mori-core/README.md) shows a complete host. Serve it with `serveHost` from [Serve.ts](apps/@mori-cli/src/Serve.ts) and it appears in the web app, in `mori hosts`, and in moku.
+A host is a layer that provides `Host.Service` from [@mori/core](packages/@mori-core/README.md). Core owns everything the protocol makes observable: the catalog, documents and etags, the run queue, executions, variables and their revisions, idempotent mutations, and the event streams. Each notebook gets a `Backend` that runs cells and reports what happened.
 
-A view is an Effect UI component registered with `View.define` from `@mori/view`. Its props are `View.Props`: the host's gateway id in `host`, the notebook's id in `notebook`, and the cell selected in every pane in `selected`. The view reads the notebook's state by declaring the `Notebook.Live` query for those props, and asks for a new selection by emitting `View.Events.Selected`:
+[examples/hosts/arithmetic.ts](examples/hosts/arithmetic.ts) is a complete host whose cells are `name = expression` lines, such as `tax = price * 0.25`. Its backend reports each cell's definitions and parents through the optional `analyze` hook, so clients draw the dependency graph and compute freshness. `runCells` runs the requested cells and every cell that reads from them, parents first:
+
+```ts
+const make: Backend.Make = ({ report }) =>
+  Effect.sync(() => {
+    const values = new Map<string, number>();
+
+    return {
+      prepare: () => Effect.void,
+      start: (runtimeId) =>
+        Effect.andThen(
+          Effect.sync(() => values.clear()),
+          report(Backend.Event.Running({ runtimeId })),
+        ),
+      stop: (runtimeId) => report(Backend.Event.Stopped({ runtimeId })),
+      analyze: (document) => Effect.succeed(analyze(document)),
+      runCells: ({ runId, document, cellIds }) =>
+        Effect.gen(function* () {
+          // The requested cells and every cell that reads from them, parents first.
+          const cells = [...document.cells.values()];
+          const graph = analyze(document);
+          const seen = new Set<Document.Cell>();
+          const order: Array<Document.Cell> = [];
+          const visit = (cell: Document.Cell) => {
+            if (!seen.has(cell)) {
+              seen.add(cell);
+              cells
+                .filter((c) => graph[c.id]?.parents?.includes(cell.id))
+                .forEach(visit);
+              order.unshift(cell);
+            }
+          };
+          cells.filter((cell) => cellIds.includes(cell.id)).forEach(visit);
+
+          const executions = order.map((cell) => ({
+            id: Ids.execution(),
+            cellId: cell.id,
+            codeFingerprint: cell.code_fingerprint,
+            code: cell.code,
+          }));
+          yield* report(Backend.Event.Planned({ runId, executions }));
+
+          let failed = false;
+          for (const { id: executionId, code } of executions) {
+            yield* report(Backend.Event.Started({ executionId }));
+            let outcome: Protocol.ExecutionOutcome = { kind: "succeeded" };
+            try {
+              const { name, value } = evaluate(code, values);
+              const preview = String(value);
+              values.set(name, value);
+              const media = { mimetype: "text/plain", data: preview };
+              yield* report(Backend.Event.OutputDisplayed({ executionId, media }));
+              yield* report(
+                Backend.Event.VariableBound({ executionId, name, preview }),
+              );
+            } catch (error) {
+              failed = true;
+              values.delete(parse(code).name);
+              outcome = failure(error);
+            }
+            yield* report(Backend.Event.Completed({ executionId, outcome }));
+          }
+          const outcome = failed ? "failed" : "succeeded";
+          yield* report(Backend.Event.RunDone({ runId, outcome }));
+        }),
+      cancel: () => Effect.void,
+      interrupt: Effect.void,
+      replyInput: (inputId) =>
+        Effect.fail(new Problems.NotFoundProblem({ detail: `No input ${inputId}` })),
+      forget: () => Effect.void,
+    };
+  });
+```
+
+The reports drive everything a client sees. `Planned` publishes the run's executions as queued and replaces each cell's previous result. `Started`, `OutputDisplayed`, `VariableBound`, and `Completed` move one execution through its lifecycle, and `RunDone` ends the run. A `Completed` report without `dependsOn` records the revisions of the names that `analyze` says the cell reads, so an edit to `price` marks `tax` and `total` outdated until they run again. The full file defines `parse`, `evaluate`, `analyze`, and `failure`, and registers an `Order` notebook in an in-memory project. [Backend.ts](packages/@mori-core/src/Backend.ts) documents every command and report.
+
+### Serve it
+
+`serveHost` from [Serve.ts](apps/@mori-cli/src/Serve.ts) answers the host API on loopback with a bearer token and publishes a discovery record in `$XDG_STATE_HOME/marimo/hosts-v1`, or `~/.local/state/marimo/hosts-v1`, until its scope closes. The example serves its `layer` when run directly:
+
+```ts
+if (import.meta.main) {
+  const server = Effect.runFork(
+    Effect.gen(function* () {
+      const served = yield* serveHost({ host: layer, port: 0, name: "arithmetic" });
+      process.stdout.write(`Serving ${served.api}\nRecord ${served.record}\n`);
+      return yield* Effect.never;
+    }).pipe(Effect.scoped),
+  );
+  process.once("SIGINT", () => Effect.runFork(Fiber.interrupt(server)));
+}
+```
+
+Interrupting the fiber on Ctrl-C closes the scope, which stops the server and removes the record.
+
+Run the example, and it prints its API URL and record path:
+
+```sh
+bun examples/hosts/arithmetic.ts
+```
+
+Every client that reads discovery records now finds it. `mori hosts` lists it as `arithmetic` with its `Order` notebook. `mori web --print-launch-link` shows it under **Other**, where the Notebook view runs it and the Graph view draws `price → tax → total`. Once its runtime is running, marimo's own pair client lists the notebook too:
+
+```sh
+cd <marimo checkout>
+uv run marimo pair list
+```
+
+[arithmetic.test.ts](examples/hosts/arithmetic.test.ts) serves the example's `layer` with `serveHost` and drives it with marimo's stock `@marimo-team/client`. It edits `price`, runs it, and checks that `tax` and `total` run again in the same run with new outputs. The host passes marimo's conformance suite with the same results as the SQL host, through the [direct check](#checks-tests-and-conformance).
+
+## Add a view
+
+A view is an [Effect UI](https://github.com/Effect-TS/ui) component registered with `View.define` from [@mori/view](packages/@mori-view/README.md). It receives `View.Props`: the host's gateway id in `host`, the notebook's id in `notebook`, and the cell selected across panes in `selected`. It reads the notebook through the `Notebook.Live` query and changes the selection by emitting `View.Events.Selected`:
 
 ```ts
 import { Html } from "@effect/ui/html";
@@ -91,31 +199,48 @@ export const staleCount = View.define({
 });
 ```
 
-Add `staleCount` to the `views` list in the web app's [main.ts](apps/@mori-web/src/main.ts), and every pane's view picker offers it. The [@mori/view README](packages/@mori-view/README.md) describes the snapshot and the commands, and the [web app README](apps/@mori-web/README.md) shows the built-in views.
+Add `staleCount` to the `views` list in [main.ts](apps/@mori-web/src/main.ts), and every pane's view picker offers it for notebooks on any host. The [web app README](apps/@mori-web/README.md) describes the built-in views.
+
+## Workspaces
+
+| Workspace                                  | Role                                                                                                                |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
+| [@mori/protocol](packages/@mori-protocol/) | Host operation and stream schemas, mori's protocol features, the Effect client, and the OpenAPI document            |
+| [@mori/core](packages/@mori-core/)         | The protocol engine every host shares. A host supplies a [Backend](packages/@mori-core/src/Backend.ts) per notebook |
+| [@mori/sql](packages/@mori-sql/)           | Host for `.duckdb` and `.sqlite` files, with tables, views, and queries as cells                                    |
+| [@mori/js](packages/@mori-js/)             | Host for JavaScript notebooks evaluated reactively in a worker thread                                               |
+| [@mori/compose](packages/@mori-compose/)   | Host for composite notebooks whose cells run in DuckDB, JavaScript, and a marimo Python process the host owns       |
+| [@mori/gateway](packages/@mori-gateway/)   | One browser origin for every host on the machine, holding host tokens on the server                                 |
+| [@mori/clients](packages/@mori-clients/)   | Client sessions, freshness, the dependency graph, and the auditor agent                                             |
+| [@mori/view](packages/@mori-view/)         | The custom view contract and the live notebook models views read                                                    |
+| [@mori/design](packages/@mori-design/)     | Design tokens and styled primitives for views                                                                       |
+| [@mori/web](apps/@mori-web/)               | The browser app: a launcher of hosts and side-by-side panes, each showing one notebook through a different view     |
+| [@mori/cli](apps/@mori-cli/)               | The `mori` command                                                                                                  |
+| [examples/hosts](examples/hosts/)          | The arithmetic host from [Write a custom host](#write-a-custom-host)                                                |
 
 ## Checks, tests, and conformance
 
 ```sh
-bun run check   # format, lint with @cloudflare/oxlint-config, and types
+bun run check   # format, lint, and types
 bun run knip
 bun run test
-bun run test:coverage  # coverage/index.html
 ```
 
-Set `MARIMO_CHECKOUT` to the pinned marimo checkout and run a live conformance profile against a disposable host.
+The tests that start marimo run when `MARIMO_CHECKOUT` names a marimo checkout and uv is on `PATH`.
+
+[conformance.py](scripts/conformance.py) runs marimo's live conformance suite from `$MARIMO_CHECKOUT` against a disposable host:
 
 ```sh
-python3 scripts/conformance.py sql
-python3 scripts/conformance.py compose
-python3 scripts/conformance.py js
+python3 scripts/conformance.py sql       # 113 passed, 7 skipped
+python3 scripts/conformance.py compose   # 113 passed, 7 skipped
+python3 scripts/conformance.py js        # 120 passed
 ```
 
-Compose runs the suite’s Python cells with its Python engine. SQL and Compose skip the cases that require the optional scratch operation, `runtime.execute`. The JavaScript profile supplies JavaScript scratch programs for the upstream queue and interrupt assertions.
+The skipped cases need `runtime.execute`, the optional scratch operation, which the SQL and composite hosts leave out. The JavaScript profile supplies JavaScript scratch programs for the queue and interrupt cases.
 
-To check a running host directly, pass its discovery record to marimo’s suite.
+To check any running host, such as your own, pass its discovery record to the suite from the marimo checkout:
 
 ```sh
-cd ~/src/marimo
 uv run --locked --project protocols/host/conformance pytest \
   -c protocols/host/conformance/pyproject.toml \
   protocols/host/conformance protocols/host/experimental \
