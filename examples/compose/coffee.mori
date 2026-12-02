@@ -45,7 +45,7 @@ for (let clock = 7; clock < 19; clock++) {
     today.push({ clock, drink, cups: Math.max(0, Math.round(coffee + tea + cocoa + wobble)) });
   }
 }
-# %% {"id":"sales","name":"sales","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":372}
+# %% {"id":"sales","name":"sales","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":382}
 %%malloy
 source: sales is today extend {
   join_one: menu on drink = menu.drink
@@ -57,7 +57,7 @@ source: sales is today extend {
 
   measure:
     cups_sold is cups.sum()
-    revenue is sum(cups * menu.price)
+    revenue is round(sum(cups * menu.price), 2)
 
   view: by_clock is {
     group_by: clock
@@ -94,7 +94,7 @@ run: sales -> {
     limit: 2
   }
 }
-# %% {"id":"chart","name":"chart","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1249}
+# %% {"id":"chart","name":"chart","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1261}
 %%lua
 -- Cups an hour stacked by kind, with the rush hours shaded.
 local _w, _h = 640, 300
@@ -120,8 +120,8 @@ for _, row in ipairs(by_kind) do
   _below[row.clock] = base + row.cups_sold
 end
 for i, kind in ipairs(_kinds) do
-  _c:rect(52 + (i - 1) * 86, 9, 10, 10, { fill = _colors[kind], radius = 2 })
-  _c:text(67 + (i - 1) * 86, 18, kind, { fill = draw.ink, size = 12 })
+  _c:rect(_w - 266 + (i - 1) * 86, 9, 10, 10, { fill = _colors[kind], radius = 2 })
+  _c:text(_w - 251 + (i - 1) * 86, 18, kind, { fill = draw.ink, size = 12 })
 end
 _c
 # %% {"id":"takings","name":"takings","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":82}
