@@ -19,7 +19,7 @@ const margin = "800px 0px";
  * viewport. An element that only scrolls sideways computes `overflow-y: auto` too, so
  * the ancestor must also hold more than it shows.
  */
-function scroller(node: Element): Element | null {
+export function scroller(node: Element): Element | null {
   for (
     let parent = node.parentElement;
     parent !== null;

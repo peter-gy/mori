@@ -1,5 +1,10 @@
-import { assert, it } from "@effect/vitest";
-import { place } from "../src/views/notebook/CellOrder.ts";
+import { assert, describe, it } from "@effect/vitest";
+import type * as Snapshot from "@mori/view/Snapshot";
+import * as CellOrder from "../src/views/notebook/CellOrder.ts";
+import { forecast } from "./notebooks.ts";
+
+const live = forecast(["current", "current", "current"]);
+const host = { order: ["growth", "forecast", "summary"], base: "order-1" };
 
 function permutations(ids: ReadonlyArray<string>): Array<Array<string>> {
   if (ids.length === 0) {
@@ -10,31 +15,194 @@ function permutations(ids: ReadonlyArray<string>): Array<Array<string>> {
   );
 }
 
-it("places a cell alongside its target and preserves the order of every other cell", () => {
-  for (const order of permutations(["a", "b", "c", "d", "__proto__"])) {
-    for (const cell of order) {
-      for (const anchor of order) {
-        for (const after of [false, true]) {
-          const move = { cell, base: "observed-order", order };
-          const change = place(move, anchor, after);
-          const result = change?.order ?? order;
+const lifted = (cell: string, pending: CellOrder.Pending | null = null) => {
+  const lift = CellOrder.lift(live, pending, cell, "keyboard");
+  assert.isDefined(lift);
+  return lift;
+};
 
+describe("moved", () => {
+  it("lands the cell at the index and keeps every other cell in order", () => {
+    for (const order of permutations(["a", "b", "c", "d", "__proto__"])) {
+      for (const cell of order) {
+        for (let to = 0; to < order.length; to++) {
+          const result = CellOrder.moved(order, cell, to);
+
+          assert.strictEqual(result.indexOf(cell), to);
           assert.deepStrictEqual(
             result.filter((id) => id !== cell),
             order.filter((id) => id !== cell),
           );
-          assert.strictEqual(result.filter((id) => id === cell).length, 1);
-          if (cell === anchor) {
-            assert.isUndefined(change);
-          } else {
-            assert.strictEqual(
-              result.indexOf(cell) - result.indexOf(anchor),
-              after ? 1 : -1,
-            );
-          }
-          assert.isUndefined(place({ ...move, order: result }, anchor, after));
         }
       }
     }
-  }
+  });
+});
+
+describe("lift", () => {
+  it("lifts from the order on screen and the etag it was read at", () => {
+    assert.deepStrictEqual(lifted("forecast"), {
+      cell: "forecast",
+      from: 1,
+      to: 1,
+      order: ["growth", "forecast", "summary"],
+      base: "order-1",
+      via: "keyboard",
+    });
+  });
+
+  it("refuses a notebook the user may not edit or that is still arriving", () => {
+    const readOnly: Snapshot.Snapshot = { ...live, operations: ["runtime.run"] };
+    const arriving: Snapshot.Snapshot = {
+      ...live,
+      document: live.document && {
+        ...live.document,
+        order: [...live.document.order, "late"],
+      },
+    };
+    const connecting: Snapshot.Snapshot = { ...live, phase: "snapshot" };
+
+    for (const snapshot of [readOnly, arriving, connecting]) {
+      assert.isUndefined(CellOrder.lift(snapshot, null, "growth", "pointer"));
+    }
+  });
+});
+
+describe("keyboard steps", () => {
+  it("moves the slot with the arrows, Home and End, and stops at either end", () => {
+    const lift = lifted("forecast");
+    const keys = ["ArrowUp", "ArrowUp", "ArrowDown", "End", "ArrowDown", "Home", "Tab"];
+    const slots: Array<number> = [];
+    for (const key of keys) {
+      slots.push(CellOrder.step({ ...lift, to: slots.at(-1) ?? 1 }, key).to);
+    }
+
+    assert.deepStrictEqual(slots, [0, 0, 1, 2, 2, 0, 0]);
+  });
+});
+
+describe("drop", () => {
+  it("sends one set_order against the etag the lift was read at", () => {
+    const result = CellOrder.drop(lifted("growth"), null, host, 2);
+
+    assert.deepStrictEqual(result, {
+      _tag: "Sent",
+      pending: {
+        cell: "growth",
+        order: ["forecast", "summary", "growth"],
+        base: "order-1",
+        sending: true,
+        queue: [],
+      },
+      change: {
+        kind: "set_order",
+        order: ["forecast", "summary", "growth"],
+        base_etag: "order-1",
+      },
+    });
+  });
+
+  it("sends nothing when the cell lands where it started", () => {
+    assert.deepStrictEqual(CellOrder.drop(lifted("growth"), null, host, 0), {
+      _tag: "Unmoved",
+    });
+  });
+
+  it("queues a move made while another waits, and shows both", () => {
+    const first = CellOrder.drop(lifted("growth"), null, host, 2);
+    assert.strictEqual(first._tag, "Sent");
+    if (first._tag !== "Sent") {
+      return;
+    }
+    const second = CellOrder.drop(
+      lifted("summary", first.pending),
+      first.pending,
+      host,
+      0,
+    );
+
+    assert.deepStrictEqual(second, {
+      _tag: "Queued",
+      pending: {
+        cell: "summary",
+        order: ["summary", "forecast", "growth"],
+        base: "order-1",
+        sending: true,
+        queue: [{ cell: "summary", after: null }],
+      },
+    });
+  });
+});
+
+describe("settle", () => {
+  const pending: CellOrder.Pending = {
+    cell: "growth",
+    order: ["forecast", "summary", "growth"],
+    base: "order-1",
+    sending: false,
+    queue: [],
+  };
+
+  it("keeps the order on screen until the host reports a new order", () => {
+    assert.strictEqual(CellOrder.settle(pending, host), pending);
+    const sending = { ...pending, sending: true };
+    assert.strictEqual(
+      CellOrder.settle(sending, { ...host, base: "order-2" }),
+      sending,
+    );
+  });
+
+  it("finishes once the host's order moves on", () => {
+    assert.isNull(CellOrder.settle(pending, { order: pending.order, base: "order-2" }));
+  });
+
+  it("replays queued moves on the host's order, keeping a peer's move", () => {
+    // A peer moved summary to the top while our move of growth was in flight.
+    const peer = { order: ["summary", "forecast", "growth"], base: "order-3" };
+    const next = CellOrder.settle(
+      { ...pending, queue: [{ cell: "growth", after: "summary" }] },
+      peer,
+    );
+
+    assert.deepStrictEqual(next, {
+      pending: {
+        ...pending,
+        order: ["summary", "growth", "forecast"],
+        base: "order-3",
+        sending: true,
+        queue: [],
+      },
+      change: {
+        kind: "set_order",
+        order: ["summary", "growth", "forecast"],
+        base_etag: "order-3",
+      },
+    });
+  });
+});
+
+describe("shown", () => {
+  it("shows a pending order, with cells it doesn't name after it", () => {
+    const pending: CellOrder.Pending = {
+      cell: "summary",
+      order: ["summary", "growth"],
+      base: "order-1",
+      sending: true,
+      queue: [],
+    };
+
+    assert.deepStrictEqual(
+      CellOrder.shown(live, null, pending).map((cell) => cell.id),
+      ["summary", "growth", "forecast"],
+    );
+  });
+
+  it("retries a refused move on the host's current order", () => {
+    assert.deepStrictEqual(CellOrder.retry(host, "summary", null), {
+      kind: "set_order",
+      order: ["summary", "growth", "forecast"],
+      base_etag: "order-1",
+    });
+    assert.isUndefined(CellOrder.retry(host, "forecast", "growth"));
+  });
 });
