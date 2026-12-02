@@ -12,6 +12,7 @@
     "./Discovery": "./src/Discovery.ts",
     "./Files": "./src/features/files.ts",
     "./Bindings": "./src/features/bindings.ts",
+    "./Decimal": "./src/Decimal.ts",
     "./NumberGrid": "./src/NumberGrid.ts",
     "./Relations": "./src/features/relations.ts",
     "./Sql": "./src/features/sql.ts",

@@ -1,4 +1,5 @@
 /** Page or profile an immutable in-memory relation. @module */
+import * as Decimal from "@mori/protocol/Decimal";
 import * as Relations from "@mori/protocol/Relations";
 import { Schema } from "effect";
 import type { Snapshot } from "./Rows.ts";
@@ -16,24 +17,21 @@ const standardDecimal = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:e[+-]?\d+)?$/i;
 const typeOf = (type: string) =>
   type.startsWith("Dictionary<") ? type.slice(type.indexOf(", ") + 2, -1) : type;
 
+/** A decimal's sign, its count of integer places, and its significant digits, which order it. */
 function decimal(text: string) {
-  const match = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/.exec(
-    text.trim(),
-  );
-  if (!match) {
+  const parsed = Decimal.parse(text);
+  if (parsed === undefined) {
     return null;
   }
-  const whole = match[2] ?? "";
-  const digits = (whole + (match[3] ?? match[4] ?? "")).replace(/^0+/, "");
-  if (!digits) {
+  if (parsed.coefficient === 0n) {
     return { sign: 0, places: 0n, digits: "" };
   }
-  const leadingZeros =
-    whole.length + (match[3] ?? match[4] ?? "").length - digits.length;
+  const negative = parsed.coefficient < 0n;
+  const magnitude = String(negative ? -parsed.coefficient : parsed.coefficient);
   return {
-    sign: match[1] === "-" ? -1 : 1,
-    places: BigInt(match[5] ?? 0) + BigInt(whole.length - leadingZeros),
-    digits: digits.replace(/0+$/, ""),
+    sign: negative ? -1 : 1,
+    places: BigInt(magnitude.length) + parsed.exponent,
+    digits: magnitude.replace(/0+$/, ""),
   };
 }
 

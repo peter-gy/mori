@@ -1,13 +1,13 @@
 /** Decimal stepping shared by numeric runtime bindings and their editors. @module */
+import * as Decimal from "./Decimal.ts";
 
 /** JSON numbers are decimal on the wire. Scale to a common exponent before stepping. */
 function decimal(value: number) {
-  const [mantissa = "", exponent = "0"] = String(value).split("e");
-  const [whole = "", fraction = ""] = mantissa.split(".");
-  return {
-    coefficient: BigInt(whole + fraction),
-    exponent: Number(exponent) - fraction.length,
-  };
+  const parsed = Decimal.parse(String(value));
+  if (parsed === undefined) {
+    throw new RangeError(`${value} is not a finite number`);
+  }
+  return { coefficient: parsed.coefficient, exponent: Number(parsed.exponent) };
 }
 
 function scaled(value: ReturnType<typeof decimal>, exponent: number) {

@@ -1,4 +1,5 @@
 /** Runs pages, profiles, and selections over SQL relation column ordinals. @module */
+import * as Decimal from "@mori/protocol/Decimal";
 import * as Relations from "@mori/protocol/Relations";
 import * as Render from "../Render.ts";
 import { quote, tokenize } from "@mori/sql-language/Lexer";
@@ -53,18 +54,15 @@ function fixedScale(type: string) {
 }
 
 function scaled(value: string, scale: number) {
-  const match = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:e([+-]?\d+))?$/i.exec(
-    value.trim(),
-  );
-  if (!match) {
+  const parsed = Decimal.parse(value);
+  if (!parsed) {
     return undefined;
   }
-  const fraction = match[3] ?? match[4] ?? "";
-  const exponent = Number(match[5] ?? 0) + scale - fraction.length;
+  const exponent = Number(parsed.exponent) + scale;
   if (!Number.isSafeInteger(exponent) || Math.abs(exponent) > 8192) {
     return undefined;
   }
-  const coefficient = BigInt(match[1] + (match[2] ?? "0") + fraction);
+  const { coefficient } = parsed;
   if (exponent >= 0) {
     return { whole: coefficient * 10n ** BigInt(exponent), exact: true };
   }
