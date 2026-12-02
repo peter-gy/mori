@@ -404,7 +404,9 @@ export const LauncherPage = LauncherPageDef.make({
                     h.p.children(
                       "Start a host on the gateway machine, then open a notebook here.",
                     ),
-                    h.code.class("md-mono").children("bun examples/hosts/lua.ts"),
+                    h.code
+                      .class("md-mono")
+                      .children("bun examples/hosts/arithmetic.ts"),
                   )
               : cards.length === 0
                 ? h.p

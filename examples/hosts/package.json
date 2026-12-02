@@ -5,12 +5,10 @@
   "dependencies": {
     "@mori/cli": "workspace:*",
     "@mori/core": "workspace:*",
-    "effect": "4.1.7",
-    "wasmoon": "1.16.0"
+    "effect": "4.1.7"
   },
   "devDependencies": {
     "@marimo-team/client": "file:../../vendor/client",
-    "@mori/clients": "workspace:*",
-    "@mori/protocol": "workspace:*"
+    "@mori/clients": "workspace:*"
   }
 }

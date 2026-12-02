@@ -19,7 +19,7 @@ bun apps/@mori-cli/src/main.ts demo "$demo_dir" --port 0 --no-discovery --print-
 
 Open the printed `web` link. The demo writes its examples to the temporary directory and serves them on loopback. `--no-discovery` keeps other locally discovered hosts out of the launcher. Keep the launch link private because it grants access to the demo hosts.
 
-Under **DuckDB + SQLite**, open **ecommerce_analytics.duckdb**. In **Database**, select **customer_ltv_segments** and choose **Preview rows** to see customer revenue and segments. **research_graph.sqlite** has a **venue_impact** view with paper counts and mean citations by venue. Follow the [data workspace walkthrough](apps/@mori-web/README.md#query-the-demo-data) to add a query, filter and export its results, or start a scratch notebook. Use [Inputs](apps/@mori-web/README.md#use-inputs) to adjust the forecast in **pricing.js**.
+Under **DuckDB + SQLite**, open **ecommerce_analytics.duckdb**. In **Database**, select **customer_ltv_segments** and choose **Preview rows** to see customer revenue and segments. **research_graph.sqlite** has a **venue_impact** view with paper counts and mean citations by venue. Follow the [data workspace walkthrough](apps/@mori-web/README.md#query-the-demo-data) to add a query, filter and export its results, or start a scratch notebook. Use [Inputs](apps/@mori-web/README.md#use-inputs) to adjust the forecast in **pricing.js**. Under **Lua**, run **physics.lua** and drag `gravity` under **Inputs**: the balls replay their fall under the new gravity while the cell's source stays as it is.
 
 `bun setup` fetches the marimo revision pinned in [package.json](package.json) and builds the protocol and client used by mori. `bun apps/@mori-cli/src/main.ts` runs the [mori CLI](apps/@mori-cli/README.md).
 
@@ -37,12 +37,12 @@ Set `MARIMO_CHECKOUT` to build the vendored packages from a marimo checkout of y
 
 ## Choose an integration
 
-| What you want to do                                                                           | Where it belongs                                                                                                                                                                  |
-| --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Publish an interactive explanation that a reader can use offline                              | Put the calculation and controls in the page itself, for example with [vangle](https://koaning.github.io/vangle/docs/javascript.html) reactive HTML. A static page needs no host. |
-| Show a running notebook in a different way                                                    | Register a [view](#add-a-view). The app supplies the same live notebook and selection to each pane.                                                                               |
-| Drive an existing notebook from a terminal or an agent                                        | Use a [protocol client](packages/@mori-clients/README.md). It can follow state, submit an edit and run its accepted revision.                                                     |
-| Let independent clients operate the same database, language runtime, or mixed-engine notebook | Provide a [host](#write-a-custom-host). Its backend evaluates or persists the notebook and the host publishes the accepted state.                                                 |
+| What you want to do                                                                           | Where it belongs                                                                                                                                                                                                |
+| --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Publish an interactive explanation that a reader can use offline                              | Put the calculation and controls in the page itself, for example with [vangle](https://koaning.github.io/vangle/docs/javascript.html) reactive HTML. A static page needs no host.                               |
+| Show a running notebook in a different way                                                    | Register a [view](#add-a-view). The app supplies the same live notebook and selection to each pane.                                                                                                             |
+| Drive an existing notebook from a terminal or an agent                                        | Use a [protocol client](packages/@mori-clients/README.md). It can follow state, submit an edit and run its accepted revision.                                                                                   |
+| Let independent clients operate the same database, language runtime, or mixed-engine notebook | Provide a [host](#write-a-custom-host). Its backend evaluates or persists the notebook and the host publishes the accepted state. [@mori/lua](packages/@mori-lua/README.md) serves a language runtime this way. |
 
 ## Add a view
 
@@ -115,16 +115,16 @@ Core owns run ordering, cell versions and event streams. `serveHost` mounts the 
 
 ### Available hosts
 
-| Host                                           | Started with                   | A cell is                                                                    |
-| ---------------------------------------------- | ------------------------------ | ---------------------------------------------------------------------------- |
-| SQL                                            | `mori serve sql <path>`        | a table, view, or query in a `.duckdb` or `.sqlite` file                     |
-| JavaScript                                     | `mori serve js <dir>`          | JavaScript evaluated reactively in a worker thread                           |
-| Composite                                      | `mori serve compose <dir>`     | a `%%sql`, `%%python`, or `%%js` cell, and all three engines share one graph |
-| [Lua playground](examples/hosts/lua/README.md) | `bun examples/hosts/lua.ts`    | a live Lua scene with inputs shared across clients                           |
-| marimo                                         | `marimo edit <dir> --headless` | a Python cell in stock marimo                                                |
-| [Your own](#write-a-custom-host)               | `serveHost(...)`               | whatever your backend evaluates, such as `total = price + tax`               |
+| Host                                | Started with                   | A cell is                                                                         |
+| ----------------------------------- | ------------------------------ | --------------------------------------------------------------------------------- |
+| SQL                                 | `mori serve sql <path>`        | a table, view, or query in a `.duckdb` or `.sqlite` file                          |
+| JavaScript                          | `mori serve js <dir>`          | JavaScript evaluated reactively in a worker thread                                |
+| [Lua](packages/@mori-lua/README.md) | `mori serve lua <dir>`         | Lua evaluated reactively in a worker, with live inputs and animated drawings      |
+| Composite                           | `mori serve compose <dir>`     | a `%%sql`, `%%python`, `%%js`, or `%%lua` cell, and every engine shares one graph |
+| marimo                              | `marimo edit <dir> --headless` | a Python cell in stock marimo                                                     |
+| [Your own](#write-a-custom-host)    | `serveHost(...)`               | whatever your backend evaluates, such as `total = price + tax`                    |
 
-The composite host coordinates one document and run history across SQL, JavaScript and Python. Use it when a cell in one engine depends on results from another. To inspect independent notebooks side by side, open their existing hosts in `mori web`. [Composite notebooks and links](packages/@mori-compose/README.md)
+The composite host coordinates one document and run history across SQL, JavaScript, Lua, and Python. Use it when a cell in one engine depends on results from another. To inspect independent notebooks side by side, open their existing hosts in `mori web`. [Composite notebooks and links](packages/@mori-compose/README.md)
 
 ## Workspaces
 
@@ -136,14 +136,15 @@ The composite host coordinates one document and run history across SQL, JavaScri
 | [@mori/sql](packages/@mori-sql/)                   | Host for `.duckdb` and `.sqlite` files, with tables, views, and queries as cells                                    |
 | [@mori/sql-language](packages/@mori-sql-language/) | The SQL tokenizer and editor completion that SQL hosts and browser clients share                                    |
 | [@mori/js](packages/@mori-js/)                     | Host for JavaScript notebooks evaluated reactively in a worker thread                                               |
-| [@mori/compose](packages/@mori-compose/)           | Host for composite notebooks whose cells run in DuckDB, JavaScript, and a marimo Python process the host owns       |
+| [@mori/lua](packages/@mori-lua/)                   | Host for Lua notebooks with live inputs and drawings, evaluated in one Lua state per runtime                        |
+| [@mori/compose](packages/@mori-compose/)           | Host for composite notebooks whose cells run in DuckDB, JavaScript, Lua, and a marimo Python process the host owns  |
 | [@mori/gateway](packages/@mori-gateway/)           | One browser origin for every host on the machine, holding host tokens on the server                                 |
 | [@mori/clients](packages/@mori-clients/)           | Client sessions, freshness, the dependency graph, and the auditor agent                                             |
 | [@mori/view](packages/@mori-view/)                 | The custom view contract and the live notebook models views read                                                    |
 | [@mori/design](packages/@mori-design/)             | Design tokens and styled primitives for views                                                                       |
 | [@mori/web](apps/@mori-web/)                       | The browser app: a launcher of hosts and side-by-side panes, each showing one notebook through a different view     |
 | [@mori/cli](apps/@mori-cli/)                       | The `mori` command                                                                                                  |
-| [examples/hosts](examples/hosts/)                  | The arithmetic and Lua hosts                                                                                        |
+| [examples/hosts](examples/hosts/)                  | The arithmetic host, a minimal custom backend                                                                       |
 
 ## Checks, tests, and conformance
 

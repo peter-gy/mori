@@ -20,11 +20,11 @@ import * as Fixture from "../../../packages/@mori-core/tests/fixtures.ts";
 import * as MockBackend from "../../../packages/@mori-core/tests/MockBackend.ts";
 import { ComposeHost, Engines, Marimo, writeExamples } from "@mori/compose";
 import { JsHost } from "@mori/js";
+import { LuaHost, writeExamples as writeLuaExamples } from "@mori/lua";
 import { SqlHost } from "@mori/sql";
 import { Effect, Exit, Layer, Scope } from "effect";
 import * as Playwright from "playwright";
 import { afterAll, beforeAll, expect, it } from "vite-plus/test";
-import { layer as lua } from "../../../examples/hosts/lua.ts";
 import { serveHost } from "../src/Serve.ts";
 import * as Web from "../src/Web.ts";
 
@@ -185,6 +185,8 @@ beforeAll(async () => {
     },
   );
 
+  const lua = await writeLuaExamples(NodePath.join(directory, "lua"));
+
   scope = await Effect.runPromise(Scope.make());
   const served = await Effect.runPromise(
     Effect.gen(function* () {
@@ -203,7 +205,7 @@ beforeAll(async () => {
       });
 
       const game = yield* serveHost({
-        host: lua,
+        host: LuaHost.layer({ root: lua }),
         port: 0,
         discovery: false,
         name: "mori-lua",
@@ -820,19 +822,21 @@ it("opens the game and its inputs together, runs its scene, and navigates direct
     const game = page.getByRole("region", { name: "Notebook view" });
     const inputs = page.getByRole("region", { name: "Inputs view" });
     await page.getByRole("button", { name: /^Run notebook/ }).click();
-    const ball = game.getByRole("img", { name: "Bouncing ball at gravity 240" });
+    // The notebook mounts each output as its cell comes near the visible part.
+    await game.getByRole("article", { name: /: scene$/ }).scrollIntoViewIfNeeded();
+    const ball = game.getByRole("img", { name: "Bouncing balls at gravity 240" });
     await ball.waitFor();
     // Inputs opens once the runtime declares its live inputs.
     await inputs.waitFor();
     expect(streams).toHaveLength(1);
     expect(runs).toEqual([202]);
-    expect(await ball.getAttribute("aria-description")).toContain("Radius 12 units.");
+    expect(await ball.getAttribute("aria-description")).toContain("radius 12 units");
     const radius = inputs.getByRole("spinbutton", { name: "radius" });
     await radius.focus();
     await radius.press("ArrowUp");
     await expect
       .poll(() => ball.getAttribute("aria-description"))
-      .toContain("Radius 13 units.");
+      .toContain("radius 13 units");
 
     await page.getByRole("link", { name: "All hosts" }).click();
     await page
@@ -2163,13 +2167,13 @@ it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
   90_000,
 );
 
-it("edits a Lua scene's floor in its source and keeps the live gravity on the next run", async () => {
+it("edits a Lua notebook's ball count in its source and keeps the live gravity on the next run", async () => {
   const page = await browser.newPage();
   try {
     const { notebook, parameters, bindings } = await openInputs(page, /^physics\.lua/);
-    const floor = parameters.getByRole("spinbutton", { name: "floor" });
-    await floor.waitFor();
-    expect(await parameters.getByRole("spinbutton").count()).toBe(1);
+    const balls = parameters.getByRole("spinbutton", { name: "balls" });
+    await balls.waitFor();
+    expect(await parameters.getByRole("spinbutton").count()).toBe(2);
 
     // An earlier case may have left the scene's runtime running.
     const gravity = bindings.getByRole("spinbutton", { name: "gravity" });
@@ -2183,14 +2187,15 @@ it("edits a Lua scene's floor in its source and keeps the live gravity on the ne
     await gravity.press("Enter");
     await gravity.fill("500");
     await gravity.press("Enter");
-    const ball = notebook.getByRole("img", { name: "Bouncing ball at gravity 500" });
+    await notebook.getByRole("article", { name: /: scene$/ }).scrollIntoViewIfNeeded();
+    const ball = notebook.getByRole("img", { name: "Bouncing balls at gravity 500" });
     await ball.waitFor();
 
-    await floor.press("Enter");
-    await floor.fill("200");
-    await floor.press("Enter");
-    await expect.poll(() => floor.inputValue()).toBe("200");
-    await ball.waitFor();
+    await balls.press("Enter");
+    await balls.fill("4");
+    await balls.press("Enter");
+    await expect.poll(() => balls.inputValue()).toBe("4");
+    await expect.poll(() => ball.getAttribute("aria-description")).toMatch(/^4 balls/);
     expect(await gravity.inputValue()).toBe("500");
   } finally {
     await page.close();

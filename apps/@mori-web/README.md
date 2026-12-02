@@ -38,19 +38,19 @@ Choose **Inputs** in a pane's view picker. Each section appears when the noteboo
 | **Live bindings**     | Release a number, toggle a switch, or choose **Apply** for text or JSON. The accepted value belongs to the running engine and appears in other attached clients. The source stays as it is, and a runtime restart starts from it. |
 | **Pending prompts**   | Enter a reply and choose **Send** to answer a waiting execution, such as a Python cell calling `input()`. The host accepts one reply per prompt. Password prompts mask the field.                                                 |
 
-Open **pricing.js** in the demo and select **Run stale** if results are missing. Increase `growth` under **Source parameters** to recalculate the subscription forecast, and the cell's code changes to the new value. Raise `churn` under **Live bindings**, and the forecast follows while the `churn` cell keeps its source. The [Lua playground](../../examples/hosts/lua/README.md) exposes the ball's gravity and radius as live bindings and the shaft's `floor` as a source parameter.
+Open **pricing.js** in the demo and select **Run stale** if results are missing. Increase `growth` under **Source parameters** to recalculate the subscription forecast, and the cell's code changes to the new value. Raise `churn` under **Live bindings**, and the forecast follows while the `churn` cell keeps its source. Under **Lua**, **physics.lua** exposes the balls' gravity and radius as live bindings and `balls` and `restitution` as source parameters, and dragging `gravity` replays the animation under the new gravity. [Lua notebooks](../../packages/@mori-lua/README.md#live-values)
 
 For a prompt, [start the demo with Python](../../README.md#add-python) and open **tier.mori** in **Composite**. Choose **Inputs** in a pane and run the **greeting** cell. Enter `Ada` under **Pending prompts** and choose **Send**. The cell prints `Welcome, Ada`.
 
 Each host declares its source parameters, cell languages, and SQL spans in [`mori.syntax`](../../packages/@mori-protocol/features/syntax/spec.md), and the app reads every host through that record.
 
-| Host       | Source parameters                                            | Live bindings         | Prompts          |
-| ---------- | ------------------------------------------------------------ | --------------------- | ---------------- |
-| SQL        | A parameter cell, such as `growth = 0.08`                    | None                  | None             |
-| JavaScript | Each literal of a cell that only assigns literals            | `mori.live` cells     | None             |
-| Composite  | Each cell as its engine reads it                             | Its engines' bindings | Python `input()` |
-| Lua        | Top-level `local` literals that are not the scene's controls | The scene's controls  | None             |
-| marimo     | By the marimo convention, a cell that only assigns literals  | None                  | Python `input()` |
+| Host       | Source parameters                                           | Live bindings         | Prompts          |
+| ---------- | ----------------------------------------------------------- | --------------------- | ---------------- |
+| SQL        | A parameter cell, such as `growth = 0.08`                   | None                  | None             |
+| JavaScript | Each literal of a cell that only assigns literals           | `mori.live` cells     | None             |
+| Composite  | Each cell as its engine reads it                            | Its engines' bindings | Python `input()` |
+| Lua        | Each literal of a cell that only assigns literals           | `mori.live` cells     | None             |
+| marimo     | By the marimo convention, a cell that only assigns literals | None                  | Python `input()` |
 
 Stock marimo keeps the values of its UI elements, such as `mo.ui.slider`, in its own kernel. The host protocol at the pinned revision carries their rendered HTML in outputs and an `update` to a variable's revision when one changes, and has no object that lists the elements and no operation that sets a value. Change a marimo UI element in marimo's own editor, and the Notebook pane shows the dependent results it reran.
 

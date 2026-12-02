@@ -51,12 +51,10 @@
         "@mori/cli": "workspace:*",
         "@mori/core": "workspace:*",
         "effect": "4.1.7",
-        "wasmoon": "1.16.0",
       },
       "devDependencies": {
         "@marimo-team/client": "file:../../vendor/client",
         "@mori/clients": "workspace:*",
-        "@mori/protocol": "workspace:*",
       },
     },
     "packages/@mori-clients": {
