@@ -162,9 +162,10 @@ The tests that start marimo run when `MARIMO_CHECKOUT` names a marimo checkout a
 python3 scripts/conformance.py sql       # 123 passed, 1 skipped
 python3 scripts/conformance.py compose   # 117 passed, 7 skipped
 python3 scripts/conformance.py js        # 124 passed
+python3 scripts/conformance.py lua       # 124 passed
 ```
 
-The suite writes its scratch programs in Python. The JavaScript and SQL profiles require `runtime.execute` and replace those programs with their own language through pytest plugins next to the script: [js_workloads.py](scripts/js_workloads.py) for the queue and interrupt cases, and [sql_workloads.py](scripts/sql_workloads.py) for the same cases plus the successful scratch run, whose text a SQL host reports as an output item. Each plugin names the upstream cases it rewrites and stops the run when the pinned suite no longer has them.
+The suite writes its scratch programs in Python. The JavaScript, Lua, and SQL profiles require `runtime.execute` and replace those programs with their own language through pytest plugins next to the script: [js_workloads.py](scripts/js_workloads.py) and [lua_workloads.py](scripts/lua_workloads.py) for the queue and interrupt cases, and [sql_workloads.py](scripts/sql_workloads.py) for the same cases plus the successful scratch run, whose text a SQL host reports as an output item. Each plugin names the upstream cases it rewrites and stops the run when the pinned suite no longer has them.
 
 The composite host leaves out `runtime.execute`, so its seven scratch cases skip. The SQL host's skipped case needs `notebook.save`, which its scratch notebook leaves out.
 

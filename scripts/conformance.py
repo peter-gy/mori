@@ -9,7 +9,7 @@ import time
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("engine", choices=("sql", "compose", "js"))
+    parser.add_argument("engine", choices=("sql", "compose", "js", "lua"))
     engine = parser.parse_args().engine
     checkout = Path(os.environ["MARIMO_CHECKOUT"]).resolve()
     protocol = checkout / "protocols" / "host"
@@ -35,7 +35,7 @@ def main():
                 raise RuntimeError("Timed out waiting for the discovery record")
             suite = protocol / "conformance"
             profile = []
-            if engine in ("js", "sql"):
+            if engine in ("js", "lua", "sql"):
                 profile = ["-p", engine + "_workloads", "--require-operation", "runtime.execute"]
                 env["PYTHONPATH"] = os.pathsep.join(filter(None, (
                     str(Path(__file__).resolve().parent), env.get("PYTHONPATH"),
