@@ -198,7 +198,12 @@ export const lua = (): Engine => ({
 });
 
 const luaForms: Forms = {
-  accepts: (name) => !name.startsWith("_") && LuaAnalysis.isIdentifier(name),
+  // Lua's standard library and helpers keep their names, so a Python `import math`
+  // leaves `math` in Lua cells as Lua's own.
+  accepts: (name) =>
+    !name.startsWith("_") &&
+    !LuaAnalysis.provided.has(name) &&
+    LuaAnalysis.isIdentifier(name),
   load: (name, handle) =>
     `local ${name} = mori.load(${handle === null ? "nil" : LuaAnalysis.quote(handle)})`,
   export: (name) => `mori.export(${name})`,

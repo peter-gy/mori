@@ -112,6 +112,35 @@ it("hands JavaScript scalars and records to Lua and back", async () => {
   }
 }, 60_000);
 
+it("keeps Lua's standard library when another engine defines the same name", async () => {
+  const source = await open(
+    {
+      "names.mori": document({
+        math: '%%js\nconst math = "a JavaScript value";',
+        rounded: "%%lua\nlocal rounded = math.floor(2.5)",
+        label: "%%js\nconst label = `${math}, ${rounded}`;",
+      }),
+    },
+    { engines },
+  );
+  const notebook = await source.notebook("names.mori");
+  const stream = follow(notebook.client);
+
+  try {
+    await until(() => stream.state.ready);
+    await notebook.start();
+    await notebook.run("math", "rounded", "label");
+    await until(() => latest(stream.state, "label").outcome !== undefined);
+    expect(latest(stream.state, "rounded").variables[0]?.preview).toBe("2");
+    expect(latest(stream.state, "label").variables[0]?.preview).toBe(
+      "'a JavaScript value, 2'",
+    );
+  } finally {
+    stream.close();
+    await source.close();
+  }
+}, 60_000);
+
 it("forwards a Lua live value and reruns its readers across engines on commit", async () => {
   const source = await open(
     {

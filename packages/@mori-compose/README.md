@@ -43,7 +43,7 @@ const tier = threshold > 400 ? "premium" : "standard";
 
 SQL, JavaScript, and Lua table results support paging, filtering, sorting, column profiles, and Parquet export through the composite notebook. Each result keeps the snapshot from the child execution that produced it. A SQL result also answers `mori.sql.selection`, and the generated query arrives as a new `%%sql` cell. Python outputs that carry inline records or a typed [Data Resource](https://specs.frictionlessdata.io/data-resource/) can use the same table viewer.
 
-A composite notebook has one namespace. Its analysis gives each cell the `parents` its own engine reports, with names another engine defines resolved to the cell that defines them, so a client draws one graph across engines. A name two engines define is a `multiple-definitions` error on both cells, and a cycle across engines is `cycle-dependencies`. Cells with such an error fail without running, and the cells that read them skip.
+A composite notebook has one namespace. Its analysis gives each cell the `parents` its own engine reports, with names another engine defines resolved to the cell that defines them, so a client draws one graph across engines. A name two engines define is a `multiple-definitions` error on both cells, and a cycle across engines is `cycle-dependencies`. Lua cells keep the names of Lua's standard library and helpers, so `math` in a `%%lua` cell stays Lua's module when a Python cell runs `import math`. Cells with such an error fail without running, and the cells that read them skip.
 
 ## Inputs
 
