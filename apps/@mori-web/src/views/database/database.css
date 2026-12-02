@@ -122,8 +122,22 @@
 .db-columns td > * {
   margin-inline-end: 4px;
 }
-.db-definition summary {
+.db-detail {
+  --relation-grid-height: min(60vh, 520px);
+}
+.db-section summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+  font-weight: 500;
   cursor: pointer;
+}
+.db-section summary small {
+  font-weight: 400;
+}
+.db-section > .db-columns {
+  margin-top: 8px;
 }
 .db-definition .md-code {
   margin-top: 8px;
@@ -135,9 +149,6 @@
   display: grid;
   min-width: 0;
   gap: 6px;
-  padding: 8px;
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-xs);
 }
 .sql-scratch header {
   display: flex;
@@ -163,16 +174,4 @@
 .db-reference {
   overflow-wrap: anywhere;
   font-size: 0.8125rem;
-}
-
-.db-full-relation {
-  display: grid;
-  min-width: 0;
-  gap: 6px;
-}
-
-.db-full-relation > p {
-  margin: 0;
-  color: var(--ink-muted);
-  font-size: var(--text-caption);
 }

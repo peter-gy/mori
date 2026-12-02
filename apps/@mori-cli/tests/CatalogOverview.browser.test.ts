@@ -160,6 +160,7 @@ it.each(scenarios)(
   "summarizes the full $engine view and browses its columns at $width px",
   async ({ engine, database: file, width, height }) => {
     const page = await browser.newPage({ viewport: { width, height } });
+    page.setDefaultTimeout(8000);
     const reads: Array<Playwright.Request> = [];
     page.on("request", (request) => {
       if (isCatalogRead(request)) {
@@ -176,25 +177,22 @@ it.each(scenarios)(
       workspace.searchParams.set("panes", "database");
       await page.goto(workspace.toString());
       const database = page.getByRole("region", { name: "Database view" });
-      await database.getByRole("button", { name: /skewed_view/ }).click();
-      expect(reads).toHaveLength(0);
-
-      await database.getByRole("button", { name: "Preview rows", exact: true }).click();
-      const preview = database.getByRole("region", {
-        name: "Preview · up to 100 rows",
-      });
-      await preview.getByText(/of 100 rows/).waitFor();
-      expect(reads).toHaveLength(0);
-
       const started = performance.now();
-      await database.getByRole("button", { name: "Explore full relation" }).click();
-      const full = database.getByRole("region", { name: "Full relation", exact: true });
+      await database.getByRole("button", { name: /skewed_view/ }).click();
+      // Choosing a relation shows its rows as a live catalog relation.
+      const full = database.getByRole("region", {
+        name: "Table output for skewed_view",
+      });
       await full.getByText(/of 150 rows/).waitFor();
 
-      const metric = full.getByRole("button", { name: "Inspect metric", exact: true });
-      // Visible summaries load as their columns scroll into view.
-      await metric.scrollIntoViewIfNeeded();
-      await metric.getByText(/102 distinct/).waitFor();
+      const metric = full.getByRole("group", { name: "Distribution of metric" });
+      // Header distributions load as their columns scroll into view.
+      await full
+        .getByRole("button", { name: "Sort by metric" })
+        .scrollIntoViewIfNeeded();
+      await expect
+        .poll(() => metric.getAttribute("aria-description"))
+        .toBe("-500 – 1,000");
       const profileReads = reads.filter((request) =>
         request.postData()?.includes('"kind":"profile"'),
       );
@@ -203,40 +201,52 @@ it.each(scenarios)(
       const firstProfileMs = performance.now() - started;
       const initialReads = [...reads];
 
-      await metric.click();
-      const summary = full.getByRole("region", { name: "Summary of metric" });
-      await summary.getByText("-500", { exact: true }).waitFor();
-      await summary.getByText("1000", { exact: true }).waitFor();
-      await summary.getByRole("button", { name: "850 to 1000, 30 rows" }).click();
+      await full
+        .getByRole("button", { name: "Column metric: summary and filters" })
+        .click();
+      const panel = full.getByRole("dialog", { name: "Column metric" });
+      await panel.getByText("-500", { exact: true }).waitFor();
+      await panel.getByText("1,000", { exact: true }).waitFor();
+      await panel
+        .getByRole("button", { name: "Filter metric: 850 – 1,000, 30 rows" })
+        .click();
       await full.getByText(/of 30 rows · 150 total/).waitFor();
-      await metric.getByText(/1 distinct/).waitFor();
-      await full
-        .getByRole("button", { name: "Remove filter metric at least 850" })
-        .click();
-      await full
-        .getByRole("button", { name: "Remove filter metric at most 1000" })
-        .click();
+      await expect.poll(() => metric.getAttribute("aria-description")).toBe("1,000");
+      await page.keyboard.press("Escape");
+      await expect.poll(() => panel.count()).toBe(0);
+      await full.getByRole("button", { name: "Remove filter metric ≥ 850" }).click();
+      await full.getByRole("button", { name: "Remove filter metric ≤ 1000" }).click();
       await full.getByText(/of 150 rows/).waitFor();
 
-      const lastColumn = full.getByRole("button", {
-        name: "Inspect extra_27",
-        exact: true,
-      });
-      await lastColumn.scrollIntoViewIfNeeded();
-      await lastColumn.getByText(/150 distinct/).waitFor();
-      await full.getByRole("button", { name: "Last", exact: true }).click();
+      const lastColumn = full.getByRole("group", { name: "Distribution of extra_27" });
+      await full
+        .getByRole("button", { name: "Sort by extra_27" })
+        .scrollIntoViewIfNeeded();
+      await expect
+        .poll(() => lastColumn.getAttribute("aria-description"))
+        .toBe("0 – 149");
+      const grid = full.getByRole("grid");
+      await grid.focus();
+      await grid.press("ControlOrMeta+End");
       await full.getByRole("gridcell", { name: "149", exact: true }).first().waitFor();
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
         width,
       );
+
+      await database.getByRole("button", { name: "Preview rows", exact: true }).click();
+      const preview = database.getByRole("region", {
+        name: "Preview · first 100 rows",
+      });
+      await preview.getByText(/of 100 rows/).waitFor();
+      expect(await full.count()).toBe(0);
+      await preview.getByRole("button", { name: "Dismiss" }).click();
+      await full.getByText(/of 150 rows/).waitFor();
       const output = process.env.MORI_CATALOG_EVIDENCE;
       if (output) {
         await metric.scrollIntoViewIfNeeded();
-        await metric.getByText(/102 distinct/).waitFor();
-        await full
-          .getByRole("button", { name: "Inspect id", exact: true })
-          .getByText(/150 distinct/)
-          .waitFor();
+        await expect
+          .poll(() => metric.getAttribute("aria-description"))
+          .toBe("-500 – 1,000");
         await page.screenshot({
           path: Path.join(output, `catalog-${engine}-${width}.png`),
         });
@@ -280,13 +290,14 @@ it.each(scenarios)(
       });
       try {
         const startedProfile = page.waitForRequest(delayedProfile);
+        await full.getByRole("button", { name: "Search rows" }).click();
         await full.getByRole("searchbox", { name: "Search rows" }).fill("tail");
         const request = await startedProfile;
         const cancelled = page.waitForEvent(
           "requestfailed",
           (failed) => failed === request,
         );
-        await database.getByRole("button", { name: "Close full relation" }).click();
+        await database.getByRole("button", { name: /^skewed\s*table$/ }).click();
         expect((await cancelled).failure()?.errorText).toMatch(/abort|cancel/i);
       } finally {
         release();
@@ -302,26 +313,17 @@ it.each(scenarios)(
       workspace.searchParams.set("cell", resultCell);
       await page.goto(workspace.toString());
       const results = page.getByRole("region", { name: "Results view" });
-      const overview = results.getByRole("button", { name: "Column overview" });
-      await expect.poll(() => overview.getAttribute("aria-expanded")).toBe("false");
-      await overview.click();
-      await results
-        .getByRole("button", { name: "Inspect metric", exact: true })
-        .click();
-      await results
-        .getByRole("region", { name: "Summary of metric" })
-        .getByText("1000", { exact: true })
-        .waitFor();
+      const summary = results.getByRole("button", {
+        name: "Column metric: summary and filters",
+      });
+      const resultPanel = results.getByRole("dialog", { name: "Column metric" });
+      await summary.click();
+      await resultPanel.getByText("1,000", { exact: true }).waitFor();
       await rerun();
-      await expect.poll(() => overview.getAttribute("aria-expanded")).toBe("false");
-      await overview.click();
-      await results
-        .getByRole("button", { name: "Inspect metric", exact: true })
-        .click();
-      await results
-        .getByRole("region", { name: "Summary of metric" })
-        .getByText("2000", { exact: true })
-        .waitFor();
+      // The new result replaces the table, so its resultPanel closes.
+      await expect.poll(() => resultPanel.count()).toBe(0);
+      await summary.click();
+      await resultPanel.getByText("2,000", { exact: true }).waitFor();
     } finally {
       await page.close();
     }

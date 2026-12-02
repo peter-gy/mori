@@ -11,7 +11,7 @@ import * as View from "@mori/view/View";
 import { Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { failure, notice } from "../../components/Notice.ts";
-import { RelationTable } from "../../components/RelationTable.ts";
+import { RelationTable } from "../../components/relation/RelationTable.ts";
 import { decide, SaveDecisionProvider } from "../../components/SaveDecision.ts";
 import { AppRoute } from "../../routes.ts";
 import { ScratchRequest, ScratchResult, scratchObservation } from "./ScratchResult.ts";
@@ -28,7 +28,6 @@ const Message = UiSchema.TaggedEnum({
   Filtered: { schema: Schema.String },
   Selected: { relation: Schema.String },
   Refreshed: {},
-  Explored: { relation: Schema.String },
   Previewed: { relation: Schema.String },
   AcceptedPreview: { relation: Schema.String, run: Schema.String },
   RejectedPreview: { relation: Schema.String, error: Notebook.OperationFailed },
@@ -49,7 +48,6 @@ const Def = Html.component({
     schema: Schema.String,
     selected: Schema.NullOr(Schema.String),
     refresh: Schema.Number,
-    explored: Schema.NullOr(Schema.String),
     preview: Schema.NullOr(
       Schema.Struct({ relation: Schema.String, request: ScratchRequest }),
     ),
@@ -122,7 +120,6 @@ export const DatabaseView = Def.make({
     schema: "",
     selected: null,
     refresh: 0,
-    explored: null,
     preview: null,
     inserted: null,
   }),
@@ -140,8 +137,6 @@ export const DatabaseView = Def.make({
       Filtered: ({ schema }) => $.evolve({ schema }),
       Selected: ({ relation }) => $.evolve({ selected: relation }),
       Refreshed: () => $.evolve({ refresh: (n) => n + 1 }),
-      Explored: ({ relation }) =>
-        $.evolve({ explored: $.model.explored === relation ? null : relation }),
       Previewed: ({ relation }) => {
         const found = relationOf(relation);
         if (
@@ -268,7 +263,6 @@ export const DatabaseView = Def.make({
       revision !== undefined &&
       !!selected?.columns.length &&
       live.operations.includes("mori.sql.catalog.query");
-    const exploring = canExplore && model.explored === selected?.reference;
     const catalogState = Notebook.catalogArgs(
       View.target(h.props),
       live,
@@ -361,19 +355,12 @@ export const DatabaseView = Def.make({
                 .children(h.h2.children(selected.name), Tag(h).children(selected.kind)),
               h.code.class("db-reference").children(selected.reference),
               h.div.class("db-actions").children(
-                canExplore &&
-                  Button(h, { variant: "secondary", size: "sm" })
-                    .attrs({
-                      "aria-expanded": exploring ? "true" : "false",
-                      title:
-                        "Count rows and profile visible columns across the full table or view.",
-                    })
-                    .on("click", Message.Explored({ relation: selected.reference }))
-                    .children(
-                      exploring ? "Close full relation" : "Explore full relation",
-                    ),
                 live.operations.includes("runtime.execute") &&
                   Button(h, { variant: "secondary", size: "sm" })
+                    .attrs({
+                      title:
+                        "Run a query for the first 100 rows, to download them or copy their SQL.",
+                    })
                     .disabled(h.isRunning(Notebook.Execute) || active)
                     .on("click", Message.Previewed({ relation: selected.reference }))
                     .children(Icon(h, "play", 14), "Preview rows"),
@@ -387,16 +374,27 @@ export const DatabaseView = Def.make({
                     .on("click", Message.OpenedCell({ cell: model.inserted }))
                     .children("Open query cell", Icon(h, "arrow-right", 14)),
               ),
-              exploring &&
-                revision !== undefined &&
-                !catalog.waiting &&
-                h.section
-                  .class("db-full-relation")
-                  .attr("aria-label", "Full relation")
-                  .children(
-                    h.p.children(
-                      "Live table or view · Counts, filters and profiles can scan the full relation.",
-                    ),
+              request
+                ? ScratchResult(h, {
+                    key: request.kind === "accepted" ? request.run : request.kind,
+                    props: {
+                      target: View.target(h.props),
+                      request,
+                      observation: scratchObservation(live, request),
+                      connected: true,
+                      operations: live.operations,
+                      label: "Preview · first 100 rows",
+                      after: h.props.selected,
+                    },
+                    onEmit: {
+                      Dismissed: () => Message.DismissedPreview(),
+                      AddedQuery: ({ cell, accepted }) =>
+                        Message.AcceptedInsert({ cell, accepted }),
+                    },
+                  })
+                : canExplore &&
+                    revision !== undefined &&
+                    !catalog.waiting &&
                     RelationTable(h, {
                       key: JSON.stringify([selected.reference, revision, catalogState]),
                       props: {
@@ -412,31 +410,20 @@ export const DatabaseView = Def.make({
                             revision,
                           },
                         },
-                        startOverview: true,
                       },
                     }),
+              h.details
+                .class("db-section")
+                .attr("open", canExplore ? undefined : "")
+                .children(
+                  h.summary.children(
+                    "Columns",
+                    h.small.children(String(selected.columns.length)),
                   ),
-              request &&
-                ScratchResult(h, {
-                  key: request.kind === "accepted" ? request.run : request.kind,
-                  props: {
-                    target: View.target(h.props),
-                    request,
-                    observation: scratchObservation(live, request),
-                    connected: true,
-                    operations: live.operations,
-                    label: "Preview · up to 100 rows",
-                    after: h.props.selected,
-                  },
-                  onEmit: {
-                    Dismissed: () => Message.DismissedPreview(),
-                    AddedQuery: ({ cell, accepted }) =>
-                      Message.AcceptedInsert({ cell, accepted }),
-                  },
-                }),
-              Columns(h, selected),
+                  Columns(h, selected),
+                ),
               selected.definition &&
-                h.details.class("db-definition").children(
+                h.details.class("db-section db-definition").children(
                   h.summary.children("Definition"),
                   h.div.class("md-code").children(
                     CodeTokens(h, {
