@@ -90,6 +90,11 @@ class Worker {
   ) {
     signal?.throwIfAborted();
 
+    // A stopped process stays connected until it closes, and drops whatever it receives.
+    if (this.child?.killed) {
+      await this.closed;
+    }
+
     if (!this.child) {
       const child = Child.fork(
         new URL("./internal/sqliteWorker.ts", import.meta.url),
@@ -313,7 +318,7 @@ export const open = Effect.fnUntraced(function* (
       }
     },
     async inspectTemporary() {
-      if (!worker.child?.connected) {
+      if (!worker.child?.connected || worker.child.killed) {
         return [];
       }
       const reply = await worker.call(connection, { op: "temporary-catalog" });

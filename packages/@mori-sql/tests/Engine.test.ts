@@ -150,6 +150,23 @@ it("permits SQLite schema changes after a temporary view loses its source", asyn
   );
 });
 
+it("runs the next SQLite statement on a fresh worker right after an interrupt", async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const db = yield* Sqlite.open(":memory:");
+        yield* Effect.promise(async () => {
+          await db.execute("SELECT 1", signal);
+          // A cancellation that lands before the run reaches the worker stops the idle
+          // worker, and the run finishes before that process has closed.
+          db.interrupt();
+          expect((await db.execute("SELECT 42", signal)).rows).toEqual([["42"]]);
+        });
+      }),
+    ),
+  );
+});
+
 it("stops a cancelled in-memory SQLite catalog read and keeps the session's temporary tables", async () => {
   await Effect.runPromise(
     Effect.scoped(
