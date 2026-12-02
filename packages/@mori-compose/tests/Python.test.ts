@@ -407,6 +407,11 @@ _TypedTable()`,
         [...stream.state.variables.values()].find((item) => item.name === "get_n");
 
       await until(() => counted()?.revision.update === 1, 30_000);
+      // The update and the republished completion that advances bump's entry are
+      // separate reports, so bump reads as outdated until the second one arrives.
+      await until(
+        () => latest(stream.state, "bump").dependsOn?.["get_n"]?.update === 1,
+      );
       expect(counted()?.revision.execution_id).toBe(
         latest(stream.state, "counter").execution?.id,
       );
