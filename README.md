@@ -132,6 +132,7 @@ The composite host coordinates one document and run history across SQL, JavaScri
 | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | [@mori/protocol](packages/@mori-protocol/)         | Host operation and stream schemas, mori's protocol features, the Effect client, and the OpenAPI document            |
 | [@mori/core](packages/@mori-core/)                 | The protocol engine every host shares. A host supplies a [Backend](packages/@mori-core/src/Backend.ts) per notebook |
+| [@mori/relations](packages/@mori-relations/)       | In-memory table captures and the relation queries over them, for hosts and views without a database                 |
 | [@mori/sql](packages/@mori-sql/)                   | Host for `.duckdb` and `.sqlite` files, with tables, views, and queries as cells                                    |
 | [@mori/sql-language](packages/@mori-sql-language/) | The SQL tokenizer and editor completion that SQL hosts and browser clients share                                    |
 | [@mori/js](packages/@mori-js/)                     | Host for JavaScript notebooks evaluated reactively in a worker thread                                               |
