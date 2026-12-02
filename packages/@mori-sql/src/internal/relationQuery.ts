@@ -1,7 +1,7 @@
 /** Runs pages, profiles, and selections over SQL relation column ordinals. @module */
 import * as Relations from "@mori/protocol/Relations";
 import * as Render from "../Render.ts";
-import { quote, tokenize } from "./lexer.ts";
+import { quote, tokenize } from "@mori/sql-language/Lexer";
 
 export type Parameter = string | number | bigint;
 /**

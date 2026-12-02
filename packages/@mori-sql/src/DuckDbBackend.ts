@@ -11,7 +11,7 @@ import {
 import type { DuckDBConnection, DuckDBValue, DuckDBType } from "@duckdb/node-api";
 import { Effect, Predicate, Schema } from "effect";
 import type { CatalogRelation, Column } from "./Render.ts";
-import { quote } from "./internal/lexer.ts";
+import { quote } from "@mori/sql-language/Lexer";
 import { attachmentPath } from "./internal/attachment.ts";
 import type { Attachment } from "./internal/attachment.ts";
 import { attempt } from "./internal/session.ts";

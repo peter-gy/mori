@@ -9,7 +9,7 @@ import type {
 } from "@duckdb/node-api";
 import type * as Relations from "@mori/protocol/Relations";
 import { jsonColumn } from "./duckdbJson.ts";
-import { quote } from "./lexer.ts";
+import { quote } from "@mori/sql-language/Lexer";
 import { PREVIEW_LIMIT, previewValue } from "../Render.ts";
 import type { Result } from "../Render.ts";
 import { field, query } from "./relationQuery.ts";

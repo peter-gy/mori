@@ -1,6 +1,22 @@
-/** SQL tokens retain their UTF-16 positions in the original source. @module */
+/**
+ * Splits DuckDB and SQLite source into tokens that keep their UTF-16 positions in the
+ * original source.
+ *
+ * @example
+ * ```ts
+ * import { readName, tokenize } from "@mori/sql-language/Lexer";
+ *
+ * const { tokens } = tokenize('SELECT * FROM "main".orders', "duckdb");
+ * readName(tokens, 3)?.name; // "main.orders"
+ * ```
+ *
+ * @module
+ */
+
+/** The SQL dialects the lexer reads. */
 export type Dialect = "duckdb" | "sqlite";
 
+/** A token and its `[start, end)` span in the source. */
 export interface Token {
   kind: "word" | "identifier" | "string" | "symbol" | "number";
   value: string;
@@ -14,6 +30,11 @@ interface Issue {
   end: number;
 }
 
+/**
+ * Splits `sql` into tokens, comment spans, and issues such as an unterminated string.
+ *
+ * The dialect decides which quotes delimit identifiers. Defaults to DuckDB.
+ */
 export function tokenize(sql: string, dialect?: Dialect) {
   const tokens: Array<Token> = [];
   const issues: Array<Issue> = [];
@@ -163,18 +184,26 @@ export function tokenize(sql: string, dialect?: Dialect) {
   return { tokens, issues, comments };
 }
 
+/** The token in upper case when it is a bare word, or an empty string otherwise. */
 export const keyword = (t: Token | undefined) =>
   t?.kind === "word" ? t.value.toUpperCase() : "";
 
+/** Whether the token can name an object, as a bare word or a quoted identifier. */
 export const identifier = (t: Token | undefined) =>
   t?.kind === "word" || t?.kind === "identifier";
 
+/** Quotes a name as a SQL identifier. */
 export const quote = (value: string) => '"' + value.replaceAll('"', '""') + '"';
 
 /** Requotes components containing dots so qualified names stay unambiguous. */
 export const qualified = (parts: ReadonlyArray<string>) =>
   parts.map((p) => (/^[\p{L}_][\p{L}\p{N}_$]*$/u.test(p) ? p : quote(p))).join(".");
 
+/**
+ * Reads a dotted name that starts at token `i`, and answers its parts, its
+ * {@link qualified} spelling, and the index after it. Answers undefined when token `i`
+ * cannot start a name.
+ */
 export function readName(tokens: ReadonlyArray<Token>, i: number) {
   if (!identifier(tokens[i])) {
     return;

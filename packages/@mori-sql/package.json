@@ -3,14 +3,14 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
-    "./Completion": "./src/Completion.ts"
+    ".": "./src/index.ts"
   },
   "dependencies": {
     "@duckdb/node-api": "1.5.6-r.1",
     "@mori/core": "workspace:*",
     "@mori/protocol": "workspace:*",
     "@mori/relations": "workspace:*",
+    "@mori/sql-language": "workspace:*",
     "apache-arrow": "^21.2.0",
     "effect": "4.1.7"
   },

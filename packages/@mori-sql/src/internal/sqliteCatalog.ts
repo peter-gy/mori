@@ -4,7 +4,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { attachmentPath } from "./attachment.ts";
 import type { Attachment } from "./attachment.ts";
-import { quote } from "./lexer.ts";
+import { quote } from "@mori/sql-language/Lexer";
 
 export const authorize = (action: number) =>
   action === constants.SQLITE_ATTACH || action === constants.SQLITE_DETACH

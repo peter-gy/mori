@@ -11,7 +11,7 @@ import { Data, Effect } from "effect";
 import * as Analysis from "../SqlAnalysis.ts";
 import * as Cell from "../SqlCell.ts";
 import * as Render from "../Render.ts";
-import { quote, keyword } from "./lexer.ts";
+import { quote, keyword } from "@mori/sql-language/Lexer";
 
 export const backendError = (cause: unknown) =>
   new Backend.BackendError({

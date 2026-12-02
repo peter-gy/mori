@@ -1,7 +1,7 @@
 /** Query scopes and projection names for incomplete SQL. @module */
 import type * as Sql from "@mori/protocol/Sql";
-import { identifier, keyword, readName, tokenize } from "./lexer.ts";
-import type { Dialect, Token } from "./lexer.ts";
+import { identifier, keyword, readName, tokenize } from "../Lexer.ts";
+import type { Dialect, Token } from "../Lexer.ts";
 
 type Column = Pick<Sql.Relation["columns"][number], "name" | "type"> & {
   quoted?: boolean;

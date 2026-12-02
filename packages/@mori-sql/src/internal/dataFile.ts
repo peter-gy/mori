@@ -5,8 +5,8 @@ import { DatabaseSync } from "node:sqlite";
 import { DuckDBInstance, DuckDBTypeId } from "@duckdb/node-api";
 import type { DuckDBResult, DuckDBValue } from "@duckdb/node-api";
 import { Predicate } from "effect";
-import { quote } from "./lexer.ts";
-import type { Dialect } from "./lexer.ts";
+import { quote } from "@mori/sql-language/Lexer";
+import type { Dialect } from "@mori/sql-language/Lexer";
 
 const readers = [
   { extension: "csv", reader: "read_csv($1, delim=chr(44))" },

@@ -4,8 +4,8 @@
  */
 import * as Crypto from "node:crypto";
 import * as Syntax from "@mori/protocol/Syntax";
-import { readName, tokenize } from "./internal/lexer.ts";
-import type { Dialect } from "./internal/lexer.ts";
+import { readName, tokenize } from "@mori/sql-language/Lexer";
+import type { Dialect } from "@mori/sql-language/Lexer";
 
 /** Presentation of synthesized SQL cells. Both forms are accepted on edits. */
 export type CellFormat = "mo-sql" | "raw";

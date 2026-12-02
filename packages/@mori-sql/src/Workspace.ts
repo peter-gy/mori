@@ -18,14 +18,14 @@ import { fingerprint, formatMarkdownCell, formatSqlCell, syntax } from "./SqlCel
 import { markdownLiteral, reference } from "./Render.ts";
 import { fileIdentity, sameFile } from "./internal/attachment.ts";
 import type { Attachment } from "./internal/attachment.ts";
-import { quote } from "./internal/lexer.ts";
+import { quote } from "@mori/sql-language/Lexer";
 import { attempt } from "./internal/session.ts";
 import type { Options as RuntimeOptions, Driver } from "./internal/session.ts";
 import { makeRuntime, seed } from "./internal/runtime.ts";
 import * as DataFile from "./internal/dataFile.ts";
 import * as Scratch from "./internal/scratch.ts";
 import * as Sidecar from "./internal/sidecar.ts";
-import type { Dialect } from "./internal/lexer.ts";
+import type { Dialect } from "@mori/sql-language/Lexer";
 
 /** Paths and execution settings for a SQL host. */
 export interface Options extends RuntimeOptions {

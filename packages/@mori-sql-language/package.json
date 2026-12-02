@@ -1,0 +1,12 @@
+{
+  "name": "@mori/sql-language",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./Completion": "./src/Completion.ts",
+    "./Lexer": "./src/Lexer.ts"
+  },
+  "dependencies": {
+    "@mori/protocol": "workspace:*"
+  }
+}

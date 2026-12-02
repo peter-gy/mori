@@ -1,7 +1,13 @@
 /** Resolves the live source of a retained SQL result before generating a selection. @module */
 import * as Analysis from "../SqlAnalysis.ts";
-import { identifier, keyword, quote, readName, tokenize } from "./lexer.ts";
-import type { Dialect, Token } from "./lexer.ts";
+import {
+  identifier,
+  keyword,
+  quote,
+  readName,
+  tokenize,
+} from "@mori/sql-language/Lexer";
+import type { Dialect, Token } from "@mori/sql-language/Lexer";
 
 export interface Definition {
   readonly reference: ReadonlyArray<string>;

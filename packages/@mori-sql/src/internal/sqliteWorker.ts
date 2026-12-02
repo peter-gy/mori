@@ -10,7 +10,7 @@ import type { Definition } from "./selectionSource.ts";
 import { attach, authorize, inspect, objects } from "./sqliteCatalog.ts";
 import { decodeAttachment } from "./attachment.ts";
 import type { EncodedAttachment } from "./attachment.ts";
-import { quote } from "./lexer.ts";
+import { quote } from "@mori/sql-language/Lexer";
 import { queryCatalog } from "./relationQuery.ts";
 
 export type Request =

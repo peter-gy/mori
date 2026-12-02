@@ -1,11 +1,7 @@
 /** Static completion for SQL editors using the current database catalog. @module */
 import type * as Sql from "@mori/protocol/Sql";
-import {
-  catalogQualifier,
-  completionScope,
-  reserved,
-} from "./internal/completionScope.ts";
-import { identifier, quote, tokenize } from "./internal/lexer.ts";
+import { catalogQualifier, completionScope, reserved } from "./internal/scope.ts";
+import { identifier, quote, tokenize } from "./Lexer.ts";
 
 const keywords =
   "SELECT FROM WHERE JOIN ON GROUP BY ORDER BY HAVING LIMIT OFFSET AS DISTINCT WITH UNION ALL INSERT INTO UPDATE SET DELETE FROM CREATE TABLE CREATE VIEW ALTER TABLE DROP TABLE DROP VIEW IS NULL IS NOT NULL CASE WHEN THEN ELSE END".split(

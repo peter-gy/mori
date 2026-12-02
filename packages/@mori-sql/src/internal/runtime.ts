@@ -15,7 +15,7 @@ import { Context, Effect, Option, Result, Scope, Semaphore } from "effect";
 import * as Analysis from "../SqlAnalysis.ts";
 import * as Cell from "../SqlCell.ts";
 import * as Render from "../Render.ts";
-import { qualified, quote } from "./lexer.ts";
+import { qualified, quote } from "@mori/sql-language/Lexer";
 
 import { attempt, backendError, evaluate, SqlFailure } from "./session.ts";
 import type { Driver, Source, Options } from "./session.ts";

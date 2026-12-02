@@ -11,8 +11,8 @@ import {
   qualified,
   readName,
   tokenize,
-} from "./internal/lexer.ts";
-import type { Dialect, Token } from "./internal/lexer.ts";
+} from "@mori/sql-language/Lexer";
+import type { Dialect, Token } from "@mori/sql-language/Lexer";
 
 /** Classification used for rendering and execution policy. */
 export type StatementKind =

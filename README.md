@@ -128,20 +128,21 @@ The composite host coordinates one document and run history across SQL, JavaScri
 
 ## Workspaces
 
-| Workspace                                  | Role                                                                                                                |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
-| [@mori/protocol](packages/@mori-protocol/) | Host operation and stream schemas, mori's protocol features, the Effect client, and the OpenAPI document            |
-| [@mori/core](packages/@mori-core/)         | The protocol engine every host shares. A host supplies a [Backend](packages/@mori-core/src/Backend.ts) per notebook |
-| [@mori/sql](packages/@mori-sql/)           | Host for `.duckdb` and `.sqlite` files, with tables, views, and queries as cells                                    |
-| [@mori/js](packages/@mori-js/)             | Host for JavaScript notebooks evaluated reactively in a worker thread                                               |
-| [@mori/compose](packages/@mori-compose/)   | Host for composite notebooks whose cells run in DuckDB, JavaScript, and a marimo Python process the host owns       |
-| [@mori/gateway](packages/@mori-gateway/)   | One browser origin for every host on the machine, holding host tokens on the server                                 |
-| [@mori/clients](packages/@mori-clients/)   | Client sessions, freshness, the dependency graph, and the auditor agent                                             |
-| [@mori/view](packages/@mori-view/)         | The custom view contract and the live notebook models views read                                                    |
-| [@mori/design](packages/@mori-design/)     | Design tokens and styled primitives for views                                                                       |
-| [@mori/web](apps/@mori-web/)               | The browser app: a launcher of hosts and side-by-side panes, each showing one notebook through a different view     |
-| [@mori/cli](apps/@mori-cli/)               | The `mori` command                                                                                                  |
-| [examples/hosts](examples/hosts/)          | The arithmetic and Lua hosts                                                                                        |
+| Workspace                                          | Role                                                                                                                |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| [@mori/protocol](packages/@mori-protocol/)         | Host operation and stream schemas, mori's protocol features, the Effect client, and the OpenAPI document            |
+| [@mori/core](packages/@mori-core/)                 | The protocol engine every host shares. A host supplies a [Backend](packages/@mori-core/src/Backend.ts) per notebook |
+| [@mori/sql](packages/@mori-sql/)                   | Host for `.duckdb` and `.sqlite` files, with tables, views, and queries as cells                                    |
+| [@mori/sql-language](packages/@mori-sql-language/) | The SQL tokenizer and editor completion that SQL hosts and browser clients share                                    |
+| [@mori/js](packages/@mori-js/)                     | Host for JavaScript notebooks evaluated reactively in a worker thread                                               |
+| [@mori/compose](packages/@mori-compose/)           | Host for composite notebooks whose cells run in DuckDB, JavaScript, and a marimo Python process the host owns       |
+| [@mori/gateway](packages/@mori-gateway/)           | One browser origin for every host on the machine, holding host tokens on the server                                 |
+| [@mori/clients](packages/@mori-clients/)           | Client sessions, freshness, the dependency graph, and the auditor agent                                             |
+| [@mori/view](packages/@mori-view/)                 | The custom view contract and the live notebook models views read                                                    |
+| [@mori/design](packages/@mori-design/)             | Design tokens and styled primitives for views                                                                       |
+| [@mori/web](apps/@mori-web/)                       | The browser app: a launcher of hosts and side-by-side panes, each showing one notebook through a different view     |
+| [@mori/cli](apps/@mori-cli/)                       | The `mori` command                                                                                                  |
+| [examples/hosts](examples/hosts/)                  | The arithmetic and Lua hosts                                                                                        |
 
 ## Checks, tests, and conformance
 

@@ -39,7 +39,7 @@
         "@effect/ui-kit": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@22128c65",
         "@mori/design": "workspace:*",
         "@mori/protocol": "workspace:*",
-        "@mori/sql": "workspace:*",
+        "@mori/sql-language": "workspace:*",
         "@mori/view": "workspace:*",
         "effect": "4.1.7",
       },
@@ -164,11 +164,18 @@
         "@mori/core": "workspace:*",
         "@mori/protocol": "workspace:*",
         "@mori/relations": "workspace:*",
+        "@mori/sql-language": "workspace:*",
         "apache-arrow": "^21.2.0",
         "effect": "4.1.7",
       },
       "devDependencies": {
         "@marimo-team/client": "file:../../vendor/client",
+      },
+    },
+    "packages/@mori-sql-language": {
+      "name": "@mori/sql-language",
+      "dependencies": {
+        "@mori/protocol": "workspace:*",
       },
     },
     "packages/@mori-view": {
@@ -273,6 +280,8 @@
     "@mori/relations": ["@mori/relations@workspace:packages/@mori-relations"],
 
     "@mori/sql": ["@mori/sql@workspace:packages/@mori-sql"],
+
+    "@mori/sql-language": ["@mori/sql-language@workspace:packages/@mori-sql-language"],
 
     "@mori/view": ["@mori/view@workspace:packages/@mori-view"],
 

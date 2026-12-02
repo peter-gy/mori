@@ -7,7 +7,7 @@ import type { Destination } from "./internal/sqliteRelations.ts";
 import { attempt, backendError } from "./internal/session.ts";
 import type { Driver } from "./internal/session.ts";
 import { analyzeCell } from "./SqlAnalysis.ts";
-import { tokenize } from "./internal/lexer.ts";
+import { tokenize } from "@mori/sql-language/Lexer";
 import * as RelationFiles from "./internal/relationFiles.ts";
 import { attach, authorize, inspect } from "./internal/sqliteCatalog.ts";
 import { encodeAttachment } from "./internal/attachment.ts";

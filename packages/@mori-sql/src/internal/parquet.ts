@@ -2,7 +2,7 @@
 import * as DuckDB from "@duckdb/node-api";
 import type * as Relations from "@mori/protocol/Relations";
 import * as Path from "node:path";
-import { quote } from "./lexer.ts";
+import { quote } from "@mori/sql-language/Lexer";
 import { field, selectRows } from "./relationQuery.ts";
 import type { Parameter } from "./relationQuery.ts";
 

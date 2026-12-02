@@ -1,7 +1,7 @@
 /** SQL selection, comments, and catalog-aware completion for notebook editors. @module */
 import type * as Sql from "@mori/protocol/Sql";
 import * as Syntax from "@mori/protocol/Syntax";
-import * as Completion from "@mori/sql/Completion";
+import * as Completion from "@mori/sql-language/Completion";
 import * as Snapshot from "@mori/view/Snapshot";
 
 /** Returns the selected SQL text when the selection lies inside the SQL span. */
