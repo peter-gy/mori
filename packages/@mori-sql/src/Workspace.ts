@@ -585,7 +585,8 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         }),
       });
       const record = host.record(notebook.id);
-      if (sourcePath && identity && record) {
+      // A DuckDB instance that attaches the file never sees this notebook's commits.
+      if (sourcePath && identity && record && !(engine === "duckdb" && access)) {
         sources.set(notebook.id, {
           record: {
             id: notebook.id,

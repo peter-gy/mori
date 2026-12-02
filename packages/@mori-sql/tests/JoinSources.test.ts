@@ -222,3 +222,104 @@ it.each(["duckdb", "sqlite"] as const)(
     }
   },
 );
+
+it.each(["duckdb", "sqlite"] as const)(
+  "joins a %s database that its own notebook writes",
+  async (engine) => {
+    const dir = await Fs.mkdtemp(Path.join(Os.tmpdir(), "mori-join-test-"));
+    const left = Path.join(dir, "ledger." + engine);
+    const right = Path.join(dir, "stock." + engine);
+    try {
+      await database(
+        engine,
+        left,
+        "CREATE TABLE entries(id INTEGER PRIMARY KEY, item TEXT); INSERT INTO entries VALUES (7, 'paper');",
+      );
+      await database(
+        engine,
+        right,
+        "CREATE TABLE entries(id INTEGER PRIMARY KEY, stock INTEGER); INSERT INTO entries VALUES (7, 231);",
+      );
+      const s = await setup(engine, {
+        files: [left, right],
+        readWrite: true,
+        cellFormat: "raw",
+      });
+      try {
+        const endpoint = s.url + "/projects/" + s.sql.projectId + "/sql";
+        const sources = Schema.decodeUnknownSync(Schema.Array(Source))(
+          await (await fetch(endpoint + "/sources", { headers })).json(),
+        );
+        const records: Array<{ id: string; name: string }> = [];
+        for await (const event of s.client.events()) {
+          if (event.event === "notebook") {
+            records.push(event.data.notebook);
+          }
+          if (event.event === "ready") {
+            break;
+          }
+        }
+        const writer = records.find(({ name }) => name === "ledger." + engine);
+        const reader = records.find(({ name }) => name === "stock." + engine);
+        if (!writer || !reader) {
+          throw new Error("Expected both database notebooks");
+        }
+        const join = await fetch(endpoint + "/join", {
+          method: "POST",
+          headers: {
+            ...headers,
+            "content-type": "application/json",
+            "idempotency-key": crypto.randomUUID(),
+          },
+          body: JSON.stringify({ left: writer.id, right: reader.id }),
+        });
+        if (engine === "duckdb") {
+          // A second DuckDB instance that attaches the file never sees the writer's commits.
+          expect(sources.map(({ id }) => id)).not.toContain(writer.id);
+          expect(join.status).toBe(403);
+          await join.body?.cancel();
+          return;
+        }
+        expect(sources.map(({ id }) => id)).toContain(writer.id);
+        const body: unknown = await join.json();
+        expect(join.status, JSON.stringify(body)).toBe(201);
+        const joined = Schema.decodeUnknownSync(Protocol.Schemas.Notebook)(body);
+
+        const started = new Set<string>();
+        const execute = async (id: string, code: string) => {
+          const notebook = s.client.notebook(id);
+          const handle = await Effect.runPromise(s.sql.host.notebook(id));
+          if (!started.has(id)) {
+            started.add(id);
+            await Effect.runPromise(
+              handle.awaitRuntime(data(await notebook.start()).id),
+            );
+          }
+          const run = data(await notebook.execute({ code }));
+          expect(
+            (await Effect.runPromise(handle.awaitRun(run.id)))?.state,
+          ).toMatchObject({ outcome: { kind: "succeeded" } });
+          const state = await snapshot(notebook);
+          const execution = state.executions.find(
+            (item) => item.run_id === String(run.id),
+          );
+          return JSON.stringify(
+            state.outputs.find((item) => item.execution_id === execution?.id),
+          );
+        };
+        expect(await execute(joined.id, "SELECT item FROM source_1.entries")).toContain(
+          "paper",
+        );
+        await execute(writer.id, "INSERT INTO entries VALUES (8, 'quill')");
+        expect(
+          await execute(joined.id, "SELECT item FROM source_1.entries ORDER BY id"),
+        ).toContain("quill");
+      } finally {
+        await s.close();
+      }
+    } finally {
+      await Fs.rm(dir, { recursive: true, force: true });
+    }
+  },
+  20_000,
+);
