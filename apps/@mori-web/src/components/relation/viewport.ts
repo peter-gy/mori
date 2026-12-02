@@ -1,7 +1,7 @@
 import { Mount } from "@effect/ui";
 import { Effect, Queue, Schema, Stream } from "effect";
 
-export const rowHeight = 32;
+export const rowHeight = 28;
 const scrollHeightLimit = 8_000_000;
 
 export const bodyHeight = (total: number) =>

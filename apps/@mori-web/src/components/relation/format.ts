@@ -1,14 +1,17 @@
 /** How the relation table reads a column's type and displays its values. @module */
 import type * as Relations from "@mori/protocol/Relations";
+import { Schema } from "effect";
 
-export type Kind =
-  | "integer"
-  | "decimal"
-  | "float"
-  | "boolean"
-  | "date"
-  | "time"
-  | "text";
+export const Kind = Schema.Literals([
+  "integer",
+  "decimal",
+  "float",
+  "boolean",
+  "date",
+  "time",
+  "text",
+]);
+export type Kind = typeof Kind.Type;
 
 /** The kind of a host type name, such as `BIGINT`, `DECIMAL(38,2)` or `VARCHAR`. */
 export function columnKind(type: string): Kind {
@@ -82,8 +85,8 @@ export type Display = {
   readonly text: string;
   /** A muted suffix, such as a midnight time after a date. */
   readonly muted?: string;
-  /** How the value is styled: `null`, `empty`, or plain. */
-  readonly tone?: "null" | "empty";
+  /** How the value is styled: `null`, `empty`, a boolean, or plain. */
+  readonly tone?: "null" | "empty" | "true" | "false";
 };
 
 /** A cell's text for display. Copy, export and filters keep the original value. */
@@ -103,8 +106,14 @@ export function display(cell: string | null, kind: Kind, name: string): Display 
     const match = decimalPattern.exec(line);
     return { text: match ? match[1] + group(match[2]) + (match[3] ?? "") : line };
   }
+  if (kind === "boolean" && (line === "true" || line === "false")) {
+    return { text: line, tone: line };
+  }
   if (kind === "float") {
     return { text: float(line) };
+  }
+  if (kind === "date") {
+    return { text: line.slice(0, 10) };
   }
   if (kind === "time") {
     const split = /^(\d{4}-\d{2}-\d{2})([ T].*)$/.exec(line);
@@ -162,27 +171,40 @@ export function fullValue(cell: string | null) {
   return cell;
 }
 
+const midnight = /^\d{4}-\d{2}-\d{2}[ T]00:00(?::00(?:\.0+)?)?(?:Z|[+-]00(?::?00)?)?$/;
+
 /**
- * Column widths in `ch`, from the type, the header, and the values first loaded.
- * They are measured once so the columns stay put as rows scroll past.
+ * How each column displays, from its type, its header, and the values first loaded:
+ * its width in `ch`, and its kind, where a timestamp column whose loaded values all
+ * fall at midnight reads as dates. Measured once, so columns stay put as rows scroll.
  */
-export function columnWidths(
+export function columnLayout(
   columns: ReadonlyArray<Relations.Column>,
   labels: ReadonlyArray<string>,
   rows: ReadonlyArray<ReadonlyArray<string | null>>,
   projection: ReadonlyArray<number>,
 ) {
-  return columns.map(({ type }, column) => {
-    const kind = columnKind(type);
+  const layout = columns.map(({ type }, column) => {
     const position = projection.indexOf(column);
-    const longest = rows.reduce((max, row) => {
-      const cell = position === -1 ? null : row[position];
-      const shown = display(cell ?? null, kind, labels[column]);
+    const cells = position === -1 ? [] : rows.map((row) => row[position] ?? null);
+    const typed = columnKind(type);
+    const kind: Kind =
+      typed === "time" &&
+      cells.some((cell) => cell !== null) &&
+      cells.every((cell) => cell === null || midnight.test(cell))
+        ? "date"
+        : typed;
+    const longest = cells.reduce((max, cell) => {
+      const shown = display(cell, kind, labels[column]);
       return Math.max(max, shown.text.length + (shown.muted?.length ?? 0));
     }, 0);
     const minimum = kind === "date" ? 10 : 6;
     // The header holds the glyph and a sort arrow beside the name.
     const header = labels[column].length + 5;
-    return Math.min(28, Math.max(minimum, header, longest + 1));
+    return { kind, width: Math.min(28, Math.max(minimum, header, longest + 1)) };
   });
+  return {
+    widths: layout.map(({ width }) => width),
+    kinds: layout.map(({ kind }) => kind),
+  };
 }

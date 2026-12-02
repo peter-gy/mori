@@ -13,6 +13,7 @@ import { Command, Component, Mount, UiSchema } from "@effect/ui";
 import { Menu, Popover } from "@effect/ui-kit";
 import { Html, HtmlCommand } from "@effect/ui/html";
 import { Button, Icon } from "@mori/design";
+import { CodeTokens } from "@mori/design/Code";
 import * as Relations from "@mori/protocol/Relations";
 import type * as Sql from "@mori/protocol/Sql";
 import * as Notebook from "@mori/view/Notebook";
@@ -24,10 +25,11 @@ import * as Filters from "./filters.ts";
 import {
   columnKind,
   columnLabels,
-  columnWidths,
+  columnLayout,
   count,
   display,
   numeric,
+  Kind,
   plural,
 } from "./format.ts";
 import { TypeGlyph } from "./glyph.ts";
@@ -64,7 +66,9 @@ const RelationTableModel = Schema.Struct({
   filters: Schema.Array(Relations.Filter),
   sort: Schema.Array(Relations.Sort),
   columns: Schema.Array(Schema.Number),
-  widths: Schema.NullOr(Schema.Array(Schema.Number)),
+  layout: Schema.NullOr(
+    Schema.Struct({ widths: Schema.Array(Schema.Number), kinds: Schema.Array(Kind) }),
+  ),
   menu: Schema.Boolean,
   showSql: Schema.Boolean,
   panel: Schema.NullOr(Schema.Number),
@@ -103,7 +107,7 @@ const RelationTableMessage = UiSchema.TaggedEnum({
   ChangedLiteral: { value: Schema.String },
   SubmittedFilter: {},
   PickedFilters: { filters: Schema.Array(Relations.Filter) },
-  RemovedFilter: { index: Schema.Number },
+  RemovedFilters: { indices: Schema.Array(Schema.Number) },
   ClearedFilters: {},
   HidColumn: { column: Schema.Number },
   ShowedColumns: {},
@@ -206,10 +210,10 @@ const profiled = (model: RelationTableModel, distributions: boolean) => {
   return columns;
 };
 
-/** Short results get no distributions: a bar per row says nothing a glance doesn't. */
+/** A result that fits the grid at once gets no distributions: every value is in view. */
 const distributionsShown = (props: RelationTableProps, model: RelationTableModel) => {
   const rows = props.data.rows ?? model.catalogTotal;
-  return rows === null || rows > 2;
+  return rows === null || rows > 11;
 };
 
 const Grid = Html.ref("RelationGrid", "div");
@@ -225,6 +229,8 @@ const LinkDownload = Mount.make(
       Effect.sync(() => {
         const url = URL.createObjectURL(file);
         node.href = url;
+        // The export was asked for, so it downloads at once. The link stays to save it again.
+        node.click();
         return url;
       }),
       (url) => Effect.sync(() => URL.revokeObjectURL(url)),
@@ -560,10 +566,10 @@ const update = RelationTableDef.update(($, message) => {
         ? model
         : $.evolve({ ...cleared(model), filters });
     }
-    case "RemovedFilter":
+    case "RemovedFilters":
       return $.evolve({
         ...cleared(model),
-        filters: model.filters.filter((_, i) => i !== message.index),
+        filters: model.filters.filter((_, i) => !message.indices.includes(i)),
       });
     case "ClearedFilters":
       return $.evolve({
@@ -590,22 +596,22 @@ const update = RelationTableDef.update(($, message) => {
       const pages = $.queries.rows.flatMap(({ result }) => loadedPage(result) ?? []);
       const total = pages[0]?.total;
       const first = pages.find((page) => page.offset === 0);
-      const widths =
-        model.widths === null && first !== undefined
-          ? columnWidths(
+      const layout =
+        model.layout === null && first !== undefined
+          ? columnLayout(
               props.data.columns,
               columnLabels(props.data.columns),
               first.rows,
               model.columns,
             )
-          : model.widths;
-      if (total === undefined || (model.total === total && widths === model.widths)) {
+          : model.layout;
+      if (total === undefined || (model.total === total && layout === model.layout)) {
         return model;
       }
       const counts =
         props.data.source.kind === "catalog" && !model.search && !model.filters.length
-          ? { total, catalogTotal: total, widths }
-          : { total, widths };
+          ? { total, catalogTotal: total, layout }
+          : { total, layout };
       if (model.offset >= total && model.offset !== 0) {
         return $.evolve({
           ...destination(model, total, model.offset),
@@ -803,6 +809,16 @@ function gridKey(
           : undefined;
     case "/":
       return RelationTableMessage.OpenedSearch();
+    case "g":
+      return RelationTableMessage.OpenedJump();
+    case "f":
+      return RelationTableMessage.OpenedPanel({ column: model.columns[active.column] });
+    case "s":
+    case "S":
+      return RelationTableMessage.CycledSort({
+        column: model.columns[active.column],
+        add: key.shift,
+      });
     case "PageUp":
     case "PageDown": {
       const stride = Math.max(1, Math.floor(model.height / Viewport.rowHeight));
@@ -836,6 +852,7 @@ type View = {
   readonly total: number;
   readonly rows: VisibleData;
   readonly labels: ReadonlyArray<string>;
+  readonly kinds: ReadonlyArray<Kind>;
   readonly waiting: boolean;
   readonly failure: Cause.Cause<Table.Unavailable> | null;
   readonly profile: (column: number) => {
@@ -973,7 +990,6 @@ const Header = RelationTableDef.fragment(
 
 const Body = RelationTableDef.fragment((h, model: RelationTableModel, view: View) => {
   const { rows, total } = view;
-  const columns = h.props.data.columns;
   const cellId = (row: number, column: number) => h.id("value", `${row}-${column}`);
   const span = String(model.columns.length + 1);
   const notice = (key: string, ...children: ReadonlyArray<Child>) =>
@@ -1014,7 +1030,14 @@ const Body = RelationTableDef.fragment((h, model: RelationTableModel, view: View
       );
   }
   if (model.total === null && rows.every(({ cells }) => cells === undefined)) {
-    const placeholder = Math.min(3, Math.max(1, total || 3));
+    // Placeholders keep the grid's height while a new sort or filter loads.
+    const placeholder = Math.max(
+      1,
+      Math.min(
+        Viewport.visibleRows(model.height),
+        h.props.data.rows ?? model.catalogTotal ?? 3,
+      ),
+    );
     return h.tbody.attr("role", "rowgroup").children(
       Array.from({ length: placeholder }, (_, index) =>
         h.tr
@@ -1052,7 +1075,7 @@ const Body = RelationTableDef.fragment((h, model: RelationTableModel, view: View
       .class("relation-spacer")
       .attr("aria-hidden", "true")
       .children(h.td.attrs({ colspan: span }).style({ height: `${height}px` }));
-  const kinds = model.columns.map((column) => columnKind(columns[column].type));
+  const kinds = model.columns.map((column) => view.kinds[column]);
   return h.tbody.attr("role", "rowgroup").children(
     before > 0 && spacer("before", before),
     rows.map(({ index, cells }) => {
@@ -1228,15 +1251,14 @@ const Caption = RelationTableDef.fragment(
             .class("relation-chips")
             .attr("aria-label", "Active row filters")
             .children(
-              model.filters.map((filter, index) => {
-                const label = Filters.filterLabel(filter, labels[filter.column]);
-                return chip(
-                  `filter-${index}`,
+              Filters.chips(model.filters, labels).map(({ label, indices }) =>
+                chip(
+                  `filter-${indices.join("-")}`,
                   label,
-                  RelationTableMessage.RemovedFilter({ index }),
+                  RelationTableMessage.RemovedFilters({ indices }),
                   `Remove filter ${label}`,
-                );
-              }),
+                ),
+              ),
               hidden > 0 &&
                 chip(
                   "hidden",
@@ -1334,7 +1356,12 @@ const SqlPanel = RelationTableDef.fragment((h, model: RelationTableModel) => {
       h.header.children(h.strong.children("Selection SQL"), close),
       query?.kind === "sql"
         ? [
-            h.pre.children(h.code.children(query.sql)),
+            h.div.class("md-code").children(
+              CodeTokens(h, {
+                key: query.sql,
+                props: { code: query.sql, language: "sql" },
+              }),
+            ),
             h.footer.children(
               h.p.children(
                 "Reads the live source. Download the rows to keep a snapshot.",
@@ -1396,7 +1423,7 @@ export const RelationTable = RelationTableDef.make({
     filters: [],
     sort: [],
     columns: props.data.columns.map((_, index) => index),
-    widths: null,
+    layout: null,
     menu: false,
     showSql: false,
     panel: null,
@@ -1434,7 +1461,8 @@ export const RelationTable = RelationTableDef.make({
             index >= model.offset && index < lastVisible && cells === undefined,
         ));
     const labels = columnLabels(columns);
-    const widths = model.widths ?? columnWidths(columns, labels, [], model.columns);
+    const { widths, kinds } =
+      model.layout ?? columnLayout(columns, labels, [], model.columns);
     const profileOf = (column: number) => {
       const entry = h.queries.profiles.find(
         ({ args }) => args.query.kind === "profile" && args.query.column === column,
@@ -1448,6 +1476,7 @@ export const RelationTable = RelationTableDef.make({
       total,
       rows,
       labels,
+      kinds,
       waiting,
       failure: failed,
       profile: profileOf,
@@ -1521,33 +1550,25 @@ export const RelationTable = RelationTableDef.make({
                     }),
                   })
                   .children(Icon(h, "more", 17)),
-                menu
-                  .positioner(h.div.class("md-positioner"))
-                  .children(
-                    menu
-                      .popup(h.div.class("md-popup relation-menu-popup"))
-                      .children(
-                        model.menu &&
-                          items.flatMap((item, index) => [
-                            index > 0 &&
-                              item.value === "sql" &&
-                              menu.separator(h.div.class("relation-menu-separator")),
-                            menu
-                              .item({
-                                element: h.div.class("md-option"),
-                                value: item.value,
-                              })
-                              .children(
-                                Icon(
-                                  h,
-                                  item.value === "sql" ? "code" : "arrow-down",
-                                  15,
-                                ),
-                                item.label,
-                              ),
-                          ]),
-                      ),
+                menu.positioner(h.div.class("md-positioner")).children(
+                  menu.popup(h.div.class("md-popup relation-menu-popup")).children(
+                    model.menu &&
+                      items.flatMap((item, index) => [
+                        index > 0 &&
+                          item.value === "sql" &&
+                          menu.separator(h.div.class("relation-menu-separator")),
+                        menu
+                          .item({
+                            element: h.div.class("md-option"),
+                            value: item.value,
+                          })
+                          .children(
+                            Icon(h, item.value === "sql" ? "code" : "arrow-down", 15),
+                            item.label,
+                          ),
+                      ]),
                   ),
+                ),
               ),
           });
         return h.section

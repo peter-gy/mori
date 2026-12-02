@@ -95,15 +95,35 @@ function bound(value: string, kind: Kind, name: string) {
   return kind === "time" ? value.slice(0, 10) : summaryValue(value, kind, name);
 }
 
-/** A date range as short as its span allows: `2024-03-01 – 03-31` or `2023-01 – 2025-12`. */
+const months = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+];
+const day = (date: string) =>
+  `${months[Number(date.slice(5, 7)) - 1]} ${Number(date.slice(8, 10))}`;
+
+/** A date range short enough for a date column: `Apr 1 – Jun 30` within a year, else `2023 – 2025`. */
 function dates(min: string, max: string) {
   const [low, high] = [min.slice(0, 10), max.slice(0, 10)];
   if (low === high) {
     return low;
   }
-  return low.slice(0, 4) === high.slice(0, 4)
-    ? `${low} – ${high.slice(5)}`
-    : `${low.slice(0, 7)} – ${high.slice(0, 7)}`;
+  if (low.slice(0, 4) !== high.slice(0, 4)) {
+    return `${low.slice(0, 4)} – ${high.slice(0, 4)}`;
+  }
+  return low.slice(0, 7) === high.slice(0, 7)
+    ? `${day(low)} – ${Number(high.slice(8, 10))}`
+    : `${day(low)} – ${day(high)}`;
 }
 
 /** The muted line under a header's bars: the range, the distinct count, the nulls. */

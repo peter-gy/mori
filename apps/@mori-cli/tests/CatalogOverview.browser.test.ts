@@ -214,8 +214,10 @@ it.each(scenarios)(
       await expect.poll(() => metric.getAttribute("aria-description")).toBe("1,000");
       await page.keyboard.press("Escape");
       await expect.poll(() => panel.count()).toBe(0);
-      await full.getByRole("button", { name: "Remove filter metric ≥ 850" }).click();
-      await full.getByRole("button", { name: "Remove filter metric ≤ 1000" }).click();
+      // A bar's bounds read as one range and leave together.
+      await full
+        .getByRole("button", { name: "Remove filter metric 850 – 1000" })
+        .click();
       await full.getByText(/of 150 rows/).waitFor();
 
       const lastColumn = full.getByRole("group", { name: "Distribution of extra_27" });

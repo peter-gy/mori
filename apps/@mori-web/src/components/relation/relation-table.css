@@ -1,4 +1,5 @@
 .relation-table {
+  --relation-head: 35px;
   container: relation / inline-size;
   min-width: 0;
   max-width: 100%;
@@ -229,25 +230,18 @@
   color: var(--ink-muted);
 }
 
-.relation-sql pre {
+.relation-sql .md-code {
   max-height: 14rem;
-  margin: 0;
-  padding: 8px 10px;
   overflow: auto;
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--hairline);
-  color: var(--code-plain);
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  line-height: 1.55;
+  font-variant-ligatures: none;
 }
 
 /* Grid */
 
 .relation-scroll {
   max-width: 100%;
-  max-height: var(--relation-grid-height, min(60vh, 360px));
+  /* Whole rows: the header, then eleven rows of 28px. */
+  max-height: var(--relation-grid-height, calc(var(--relation-head) + 11 * 28px));
   overflow: auto;
   overflow-anchor: none;
   overscroll-behavior-x: contain;
@@ -491,7 +485,9 @@ th[data-numeric] .relation-bars-caption {
 
 /* Rows */
 
+/* Rows keep the 28px height viewport.ts places them by, borders included. */
 .relation-scroll tbody :is(td, th) {
+  box-sizing: border-box;
   height: 28px;
   padding: 0 8px;
   border-bottom: 1px solid var(--hairline-faint);
@@ -514,8 +510,13 @@ th[data-numeric] .relation-bars-caption {
   color: var(--ink-muted);
 }
 
-.relation-scroll td[data-tone] {
+.relation-scroll td:is([data-tone="null"], [data-tone="empty"], [data-tone="false"]) {
   color: var(--ink-muted);
+}
+
+.relation-scroll td[data-tone="true"] {
+  color: var(--data);
+  font-weight: 500;
 }
 
 .relation-scroll td[data-tone="null"] {
@@ -578,6 +579,15 @@ th[data-numeric] .relation-bars-caption {
   .relation-scroll .relation-data-row:hover > .relation-row-index {
     color: var(--ink);
   }
+}
+
+.relation-table[data-distributions] {
+  --relation-head: 75px;
+}
+
+.relation-loading td,
+.relation-loading th {
+  opacity: 0.8;
 }
 
 .relation-scroll .relation-spacer td {

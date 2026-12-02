@@ -96,6 +96,36 @@ export const removed = (
   filters: ReadonlyArray<Relations.Filter>,
 ) => current.filter((item) => !filters.some((filter) => same(item, filter)));
 
+/**
+ * The filters as chips, each with the indices it removes. A bar of a histogram adds
+ * a lower and an upper bound together, and they read as one range.
+ */
+export function chips(
+  filters: ReadonlyArray<Relations.Filter>,
+  names: ReadonlyArray<string>,
+) {
+  const result: Array<{ label: string; indices: ReadonlyArray<number> }> = [];
+  for (let index = 0; index < filters.length; index++) {
+    const low = filters[index];
+    const high = filters[index + 1];
+    if (
+      low.op === "gte" &&
+      high !== undefined &&
+      high.column === low.column &&
+      (high.op === "lt" || high.op === "lte")
+    ) {
+      result.push({
+        label: `${names[low.column]} ${low.value} – ${high.value}`,
+        indices: [index, index + 1],
+      });
+      index++;
+    } else {
+      result.push({ label: filterLabel(low, names[low.column]), indices: [index] });
+    }
+  }
+  return result;
+}
+
 /** A filter as people read it, such as `department = Apparel`. */
 export function filterLabel(filter: Relations.Filter, name: string) {
   return (
