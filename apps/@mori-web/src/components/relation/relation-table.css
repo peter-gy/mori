@@ -548,7 +548,7 @@ th[data-numeric] .relation-bars-caption {
   gap: 8px;
   min-width: 100%;
   max-width: 32ch;
-  padding-inline-end: 2px;
+  padding-inline: 4px;
   background: var(--surface);
   color: var(--ink);
 }
@@ -943,7 +943,7 @@ th[data-numeric] .relation-bars-tip {
 
 .relation-stats {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(7ch, 1fr));
   justify-content: space-between;
   gap: 2px 10px;
   margin: 0;

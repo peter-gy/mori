@@ -38,6 +38,12 @@
   max-height: 45%;
 }
 
+.results-view .relation-table > .relation-sql {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
 @container results (min-width: 760px) {
   .results-view > .relation-table:has(> .relation-inspector) {
     display: grid;

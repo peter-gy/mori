@@ -148,7 +148,7 @@ describe("relation column fit", () => {
   });
 
   it("keeps room for the header's glyph, sort arrow and chevron", () => {
-    expect(fit(["1"], "integer", "customers", 120)).toBe("customers".length + 7);
+    expect(fit(["1"], "integer", "customers", 120)).toBe("customers".length + 8);
   });
 });
 

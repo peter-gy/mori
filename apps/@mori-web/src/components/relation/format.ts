@@ -201,7 +201,7 @@ export function fit(
   }, 0);
   const minimum = kind === "date" ? 10 : 6;
   // The header holds the glyph, a sort arrow and the column panel's chevron beside the name.
-  const header = label.length + 7;
+  const header = label.length + 8;
   return Math.min(limit, Math.max(minimum, header, longest + 1));
 }
 
