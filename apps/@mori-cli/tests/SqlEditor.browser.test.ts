@@ -157,11 +157,16 @@ it.each(engines)(
         const start = field.value.indexOf(sql);
         field.setSelectionRange(start, start + sql.length);
       }, create);
+      // The run changes the catalog's query key, so the page aborts the catalog read
+      // it superseded, and Chromium keeps no body for an aborted response.
       const refreshed = page.waitForResponse(async (response) => {
         if (!response.url().endsWith("/sql/catalog") || !response.ok()) {
           return false;
         }
-        return (await response.text()).includes("net collected");
+        return response.text().then(
+          (text) => text.includes("net collected"),
+          () => false,
+        );
       });
       await editor.press("Control+Enter");
       await refreshed;
