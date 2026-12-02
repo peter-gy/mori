@@ -211,6 +211,37 @@ describe.each(["duckdb", "sqlite"] as const)("%s retained results", (engine) => 
     }
   });
 
+  it("splits a floating-point range into histogram bins with readable edges", async () => {
+    const s = await setup(engine);
+    try {
+      const double = engine === "duckdb" ? "DOUBLE" : "REAL";
+      await s.add(
+        "minutes",
+        `SELECT CAST(2 AS ${double}) AS minutes UNION ALL SELECT 40.13 UNION ALL SELECT 129.1`,
+      );
+      expect(await s.run("minutes")).toMatchObject({ outcome: { kind: "succeeded" } });
+      const relation = await forCell(s, "minutes");
+      const profile = await read(s, relation, { kind: "profile", column: 0 });
+      const bins = profile.kind === "profile" ? (profile.bins ?? []) : [];
+      // The first edge is the column's minimum in the engine's own spelling.
+      expect(bins.map(({ low }) => low).slice(1)).toEqual([
+        "14.71",
+        "27.42",
+        "40.13",
+        "52.84",
+        "65.55",
+        "78.26",
+        "90.97",
+        "103.68",
+        "116.39",
+      ]);
+      expect(bins.reduce((sum, { count }) => sum + count, 0)).toBe(3);
+      expect(bins[3]).toMatchObject({ low: "40.13", count: 1 });
+    } finally {
+      await s.close();
+    }
+  });
+
   it("queries stable pages and profiles with duplicate column names, exact integers, blobs, and nulls", async () => {
     const s = await setup(engine);
     try {

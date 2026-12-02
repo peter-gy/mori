@@ -175,3 +175,29 @@ it("uses numeric comparison and groups equivalent JSON number representations", 
     ],
   });
 });
+
+it("splits a decimal range into histogram bins with readable edges", () => {
+  const table = Inline.decode({
+    mimetype: "application/vnd.dataresource+json; charset=utf-8",
+    data: JSON.stringify({
+      schema: { fields: [{ name: "minutes", type: "number" }] },
+      data: [{ minutes: 2 }, { minutes: 40.13 }, { minutes: 129.1 }],
+    }),
+  });
+  const profile = table?.query({ kind: "profile", column: 0 });
+  const bins = profile?.kind === "profile" ? (profile.bins ?? []) : [];
+  expect(bins.map(({ low }) => low)).toEqual([
+    "2",
+    "14.71",
+    "27.42",
+    "40.13",
+    "52.84",
+    "65.55",
+    "78.26",
+    "90.97",
+    "103.68",
+    "116.39",
+  ]);
+  expect(bins.at(-1)?.high).toBe("129.1");
+  expect(bins.reduce((sum, { count }) => sum + count, 0)).toBe(3);
+});

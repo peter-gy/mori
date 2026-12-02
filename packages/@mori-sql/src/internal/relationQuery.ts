@@ -327,6 +327,12 @@ async function page(
 
 const binCount = 10;
 
+/**
+ * An edge between two histogram bins at twelve significant digits, which keeps edges
+ * apart and leaves out the rounding noise of the arithmetic, such as 40.129999999999995.
+ */
+const edge = (value: number) => String(Number(value.toPrecision(12)));
+
 function intervals(min: string, max: string, scale: number | undefined) {
   if (scale !== undefined) {
     const low = scaled(min, scale)?.whole;
@@ -352,7 +358,7 @@ function intervals(min: string, max: string, scale: number | undefined) {
       min,
       ...Array.from({ length: binCount - 1 }, (_, i) => {
         const ratio = (i + 1) / binCount;
-        return String(low * (1 - ratio) + high * ratio);
+        return edge(low * (1 - ratio) + high * ratio);
       }),
       max,
     ]),

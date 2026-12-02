@@ -120,6 +120,12 @@ function test(filter: Relations.Filter, compare: Compare) {
   };
 }
 
+/**
+ * An edge between two histogram bins at twelve significant digits, which keeps edges
+ * apart and leaves out the rounding noise of the arithmetic, such as 40.129999999999995.
+ */
+const edge = (value: number) => String(Number(value.toPrecision(12)));
+
 function profile(
   rows: ReadonlyArray<Row>,
   column: number,
@@ -189,8 +195,8 @@ function profile(
     return result;
   }
   const bins = Array.from({ length: 10 }, (_, i) => ({
-    low: String(low + step * i),
-    high: String(i === 9 ? high : low + step * (i + 1)),
+    low: i === 0 ? String(low) : edge(low + step * i),
+    high: i === 9 ? String(high) : edge(low + step * (i + 1)),
     count: 0,
   }));
   if (bins.some((bin) => bin.low === bin.high)) {
