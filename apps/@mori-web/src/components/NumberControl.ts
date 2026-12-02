@@ -1,6 +1,7 @@
 /** A numeric field with local pointer previews and revision-checked commits. @module */
 import { Mount, UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
+import * as Decimal from "@mori/protocol/Decimal";
 import * as NumberGrid from "@mori/protocol/NumberGrid";
 import { Effect, Queue, Schema, Stream } from "effect";
 import "./number-control.css";
@@ -35,12 +36,73 @@ type Edit =
 
 const blocked = (options: Options) => options.disabled || options.pending;
 
+function decimal(text: string) {
+  const point = text.trim().replace(",", ".");
+  const value = Decimal.parse(point) === undefined ? Number.NaN : Number(point);
+  return Number.isFinite(value) ? value : undefined;
+}
+
+const bound = (input: HTMLInputElement, name: string, value: number | undefined) =>
+  value === undefined
+    ? input.removeAttribute(name)
+    : input.setAttribute(name, String(value));
+
+// The decimal text, not the number, so assistive technology reads the literal's
+// own digits. Chromium keeps range values as 32-bit floats.
+function announce(input: HTMLInputElement, text: string) {
+  input.setAttribute("aria-valuetext", text);
+  const value = decimal(text);
+  if (value !== undefined) {
+    input.setAttribute("aria-valuenow", String(value));
+  }
+}
+
+function show(input: HTMLInputElement, value: number) {
+  input.value = String(value);
+  input.setCustomValidity("");
+  announce(input, input.value);
+}
+
+function typed(input: HTMLInputElement, base: Options) {
+  const value = parse(input.value, base);
+  input.setCustomValidity(typeof value === "number" ? "" : value);
+  return value;
+}
+
+/**
+ * Reads typed text as a number on the control's grid. Answers a message for the
+ * user when the text is not one. A comma counts as the decimal point, which some
+ * decimal keypads offer instead of a period.
+ */
+export function parse(
+  text: string,
+  { min, max, step }: Pick<Options, "min" | "max" | "step">,
+): number | string {
+  const value = decimal(text);
+  if (value === undefined) {
+    return "Enter a number.";
+  }
+  if (min !== undefined && value < min) {
+    return `Enter ${min} or more.`;
+  }
+  if (max !== undefined && value > max) {
+    return `Enter ${max} or less.`;
+  }
+  if (min !== undefined && !NumberGrid.contains(value, min, step)) {
+    return `Enter a value in steps of ${step} from ${min}.`;
+  }
+  return value;
+}
+
 const scale = (event: PointerEvent, base: Options) =>
   event.altKey && base.min === undefined ? 0.1 : event.shiftKey ? 10 : 1;
 
-// A commit targets the version observed at gesture start even if a peer's update
-// arrived during the gesture. The latest accepted value wins on cancellation.
-const attach = Mount.makeStream(
+/**
+ * Previews drags and typing on the field and emits completed gestures. A commit
+ * targets the version observed at gesture start even if a peer's update arrived
+ * during the gesture. The latest accepted value wins on cancellation.
+ */
+export const NumberField = Mount.makeStream(
   "NumberField",
   { args: Options },
   (input: HTMLInputElement, initial, changes) =>
@@ -66,16 +128,15 @@ const attach = Mount.makeStream(
           input.disabled = next.disabled;
           input.readOnly = next.pending;
           input.setAttribute("aria-label", next.label);
-          input.min = next.min === undefined ? "" : String(next.min);
-          input.max = next.max === undefined ? "" : String(next.max);
-          input.step = next.min === undefined ? "any" : String(next.step);
+          bound(input, "aria-valuemin", next.min);
+          bound(input, "aria-valuemax", next.max);
           if (!edit) {
-            input.value = String(next.value);
+            show(input, next.value);
           }
         };
         const cancel = () => {
           edit = undefined;
-          input.value = String(current.value);
+          show(input, current.value);
         };
         const commit = (value: number, base: Options) => {
           cancel();
@@ -119,7 +180,7 @@ const attach = Mount.makeStream(
           const multiplier = scale(event, base);
           if (edit.scale !== multiplier) {
             edit.x = event.clientX;
-            edit.value = input.valueAsNumber;
+            edit.value = Number(input.value);
             edit.scale = multiplier;
           }
           const distance = event.clientX - edit.x;
@@ -129,20 +190,14 @@ const attach = Mount.makeStream(
           edit.moved = true;
           const count = Math.trunc(distance / 6) * (multiplier === 10 ? 10 : 1);
           const step = multiplier === 0.1 ? base.step / 10 || base.step : base.step;
-          input.valueAsNumber = NumberGrid.advance(
-            edit.value,
-            step,
-            count,
-            base.min,
-            base.max,
-          );
+          show(input, NumberGrid.advance(edit.value, step, count, base.min, base.max));
         });
         on("pointerup", (event) => {
           if (edit?.kind !== "drag" || edit.pointer !== event.pointerId) {
             return;
           }
           if (edit.moved) {
-            commit(input.valueAsNumber, edit.base);
+            commit(Number(input.value), edit.base);
           } else {
             enterText(edit.base);
           }
@@ -165,14 +220,13 @@ const attach = Mount.makeStream(
         );
         on("input", () => {
           edit ??= { kind: "typing", base: current };
+          input.setCustomValidity("");
+          announce(input, input.value);
         });
         on("blur", () => {
-          if (
-            edit?.kind === "typing" &&
-            input.validity.valid &&
-            Number.isFinite(input.valueAsNumber)
-          ) {
-            commit(input.valueAsNumber, edit.base);
+          const value = edit?.kind === "typing" ? typed(input, edit.base) : undefined;
+          if (edit && typeof value === "number") {
+            commit(value, edit.base);
           } else {
             cancel();
           }
@@ -196,26 +250,24 @@ const attach = Mount.makeStream(
             event.preventDefault();
             if (!edit) {
               enterText(current);
-            } else if (input.reportValidity() && Number.isFinite(input.valueAsNumber)) {
-              commit(input.valueAsNumber, edit.base);
+              return;
+            }
+            const value = typed(input, edit.base);
+            if (input.reportValidity() && typeof value === "number") {
+              commit(value, edit.base);
             }
             return;
           }
           if (event.key === "ArrowUp" || event.key === "ArrowDown") {
             event.preventDefault();
-            if (!input.reportValidity() || !Number.isFinite(input.valueAsNumber)) {
+            const base = edit?.base ?? current;
+            const value = typed(input, base);
+            if (!input.reportValidity() || typeof value !== "number") {
               return;
             }
-            const base = edit?.base ?? current;
             const count = event.key === "ArrowUp" ? 1 : -1;
             commit(
-              NumberGrid.advance(
-                input.valueAsNumber,
-                base.step,
-                count,
-                base.min,
-                base.max,
-              ),
+              NumberGrid.advance(value, base.step, count, base.min, base.max),
               base,
             );
           }
@@ -242,15 +294,22 @@ export const NumberControl = Html.component({
     h.input
       .class("number-control")
       .attrs({
-        type: "number",
+        type: "text",
+        role: "spinbutton",
         "aria-description":
           "Drag horizontally or use the arrow keys to adjust. Type a value, then press Enter to apply or Escape to cancel.",
         inputmode: "decimal",
+        autocomplete: "off",
+        spellcheck: "false",
         "aria-label": h.props.label,
         "aria-busy": h.props.pending ? "true" : undefined,
+        "aria-valuenow": String(h.props.value),
+        "aria-valuetext": String(h.props.value),
+        "aria-valuemin": h.props.min === undefined ? undefined : String(h.props.min),
+        "aria-valuemax": h.props.max === undefined ? undefined : String(h.props.max),
         value: String(h.props.value),
         title: "Drag to adjust, or click to enter a value",
       })
       .disabled(h.props.disabled)
-      .onMount(attach(h.props)),
+      .onMount(NumberField(h.props)),
 });
