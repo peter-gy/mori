@@ -46,6 +46,7 @@
 import type { Binding } from "@mori/protocol/Bindings";
 import type * as Relations from "@mori/protocol/Relations";
 import type * as Sql from "@mori/protocol/Sql";
+import type * as Syntax from "@mori/protocol/Syntax";
 import type { ReadResult } from "./Value.ts";
 import { Data, Schema } from "effect";
 import type { Effect, Scope } from "effect";
@@ -460,6 +461,21 @@ export interface Backend<Prepared = void> {
   >;
   /** Releases a run the notebook no longer retains. Later reports about it are dropped. */
   readonly forget: (runId: Protocol.RunId) => Effect.Effect<void>;
+  /**
+   * How clients read and edit the cells, which the notebook publishes as `mori.syntax`
+   * with each document revision.
+   *
+   * `describe` parses one cell's code. It must depend on that code alone, because the
+   * notebook reuses a description while the code stays the same. Without `syntax`,
+   * clients read the cells by the marimo convention.
+   */
+  readonly syntax?:
+    | {
+        /** The language of a cell `describe` has not seen, such as a client's new cell. */
+        readonly language: string;
+        readonly describe: (code: string) => Syntax.Description;
+      }
+    | undefined;
   /**
    * Analyzes every cell of one revision, including cells that do not parse.
    *

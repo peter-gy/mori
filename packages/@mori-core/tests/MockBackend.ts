@@ -31,6 +31,8 @@ export interface Options {
   readonly withoutExecute?: boolean;
   /** Replaces the default save, which accepts every revision. */
   readonly save?: Backend.Backend["save"];
+  /** How clients read the cells, which the mock leaves to the marimo convention otherwise. */
+  readonly syntax?: Backend.Backend["syntax"];
   /** A decision every start must carry, which a preparation without it asks for. */
   readonly needs?: {
     readonly id: string;
@@ -409,7 +411,11 @@ export function make(options: Options = {}) {
       const backend = options.withoutExecute
         ? commands
         : { ...commands, execute: executeCode };
-      return options.save ? { ...backend, save: options.save } : backend;
+      return {
+        ...backend,
+        ...(options.save && { save: options.save }),
+        ...(options.syntax && { syntax: options.syntax }),
+      };
     });
 
   return { backend, instances };

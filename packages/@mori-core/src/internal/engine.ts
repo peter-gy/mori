@@ -113,6 +113,7 @@ export interface Engine {
     Fault | Protocol.Problems.ConflictProblem | Protocol.Problems.NotFoundProblem
   >;
   readonly forget: (runId: Protocol.RunId) => Effect.Effect<void, Fault>;
+  readonly syntax: Backend.Backend["syntax"];
   readonly analyze:
     | ((
         document: Document.State,
@@ -229,6 +230,7 @@ export const make = (
     const save = backend.save;
 
     return {
+      syntax: backend.syntax,
       queryRelation:
         queryRelation &&
         ((executionId, revision, query) =>

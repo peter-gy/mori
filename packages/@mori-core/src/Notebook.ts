@@ -12,6 +12,7 @@
  * @module
  */
 import type * as Sql from "@mori/protocol/Sql";
+import type * as Syntax from "@mori/protocol/Syntax";
 import {
   Clock,
   Deferred,
@@ -431,6 +432,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   /** The segments the backend reported for each run it still holds, by run id. */
   const segments = new Map<string, Map<string, Protocol.Segment>>();
   let analysis: Protocol.Analysis | null = null;
+  /** The syntax of the current document, once the backend describes its cells. */
+  let syntax: Syntax.Syntax | null = null;
+  /** The description of each cell code the current document holds. */
+  let described = new Map<string, Syntax.Description>();
   let runner: Runner | null = null;
   let closed = false;
   let deleting = false;
@@ -560,6 +565,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       | "custom"
       | "mori.composite"
       | "mori.links"
+      | "mori.syntax"
       | "mori.segment"
       | "mori.output.preview"
       | "mori.relation",
@@ -723,6 +729,40 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
   // ---- document -------------------------------------------------------
 
+  /** Describes the syntax of `state`, reusing the description of code that did not change. */
+  const describe = Effect.fnUntraced(function* (state: Document.State) {
+    const parser = engine.syntax;
+
+    if (parser === undefined) {
+      return;
+    }
+    const cells: Record<string, Syntax.Cell> = {};
+    const next = new Map<string, Syntax.Description>();
+
+    for (const cell of state.cells.values()) {
+      let description = next.get(cell.code) ?? described.get(cell.code);
+
+      if (description === undefined) {
+        try {
+          description = parser.describe(cell.code);
+        } catch (error) {
+          // A cell the parser cannot describe reads as code in the notebook's language.
+          yield* Effect.logWarning("Syntax description failed", String(error));
+          continue;
+        }
+      }
+      next.set(cell.code, description);
+      cells[cell.id] = { etag: cell.etag, ...description };
+    }
+    described = next;
+    syntax = {
+      notebook_id: notebookId,
+      document_etag: state.etag,
+      language: parser.language,
+      cells,
+    };
+  });
+
   const refresh = (requestId: string | null) => {
     const record = Document.record(Ref.getUnsafe(document));
 
@@ -753,6 +793,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     refresh(requestId);
 
     if (state.etag !== previous.etag) {
+      yield* describe(state);
+      if (syntax !== null) {
+        publish("mori.syntax", syntax, requestId);
+      }
       yield* Queue.offer(analyses, requestId);
     }
   });
@@ -1541,6 +1585,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   // Teardown waits for the engine's calls in flight before the backend's resources go,
   // after the analysis worker has stopped and before the notebook's other fibers do.
   yield* Effect.addFinalizer(() => engine.retire);
+
+  yield* describe(options.document);
 
   if (engine.analyze) {
     const analyze = engine.analyze;
@@ -2463,6 +2509,12 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
         if (analysis !== null) {
           entries.push(StreamLog.snapshot("analysis", { analysis }, routing));
+        }
+
+        if (syntax !== null) {
+          entries.push(
+            StreamLog.snapshot("mori.syntax", { "mori.syntax": syntax }, routing),
+          );
         }
       }
       if (

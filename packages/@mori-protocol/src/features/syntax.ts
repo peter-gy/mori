@@ -1,0 +1,270 @@
+/**
+ * How a client reads and edits each cell's source: its language, the literals a client
+ * may rewrite in place, and the span of SQL a cell embeds.
+ *
+ * A host parses its own language and publishes the result as `mori.syntax`, so a client
+ * never guesses a host's language from file names or source patterns. The
+ * [spec](../../features/syntax/spec.md) defines the record and the rules a client
+ * follows to rewrite a literal and to decode embedded SQL.
+ *
+ * @module
+ */
+import { defineFeature } from "@marimo-team/host-protocol/experimental";
+import { Etag, NotebookId, Range } from "@marimo-team/host-protocol/Schemas";
+import { Schema } from "effect";
+
+/** A literal a client may replace with another value of the same kind. */
+export const Literal = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("number"),
+    value: Schema.Finite,
+    /** Whether the literal is an integer, which a rewrite keeps for a whole value. */
+    integer: Schema.Boolean,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("boolean"),
+    value: Schema.Boolean,
+    /** How the language spells false and true, in that order. */
+    spelling: Schema.Tuple([Schema.String, Schema.String]),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("text"),
+    value: Schema.String,
+    /** The quote that delimits the literal, which a rewrite keeps. */
+    quote: Schema.Literals(['"', "'"]),
+  }),
+]).annotate({ identifier: "MoriSyntaxLiteral" });
+export type Literal = typeof Literal.Type;
+
+/** A literal that initializes a name, and where it is written in the cell. */
+export const Parameter = Schema.Struct({
+  /** The name the literal initializes. */
+  name: Schema.String,
+  /** The literal's span in the cell's code, delimiters included. */
+  range: Range,
+  literal: Literal,
+}).annotate({ identifier: "MoriSyntaxParameter" });
+export type Parameter = typeof Parameter.Type;
+
+/** The string literal that holds embedded text, which decides how the text is escaped. */
+export const Quoted = Schema.Struct({
+  /** The delimiter that closes the literal, such as `"""`. */
+  quote: Schema.NonEmptyString,
+  /** Whether a backslash starts an escape sequence. */
+  escapes: Schema.Boolean,
+  /** Whether a doubled brace stands for one brace, as in a format string. */
+  braces: Schema.Boolean,
+}).annotate({ identifier: "MoriSyntaxQuoted" });
+export type Quoted = typeof Quoted.Type;
+
+/** Text in another language that a cell embeds. */
+export const Embedded = Schema.Struct({
+  /** The text's span in the cell's code, without the delimiters of a string literal. */
+  range: Range,
+  /** The literal that holds the text, or null when the code holds it verbatim. */
+  quoted: Schema.NullOr(Quoted),
+}).annotate({ identifier: "MoriSyntaxEmbedded" });
+export type Embedded = typeof Embedded.Type;
+
+/** What a host's parser found in one cell's code. */
+export const Cell = Schema.Struct({
+  /** The etag of the cell this description belongs to, which changes with its code. */
+  etag: Etag,
+  /** The language to edit and highlight the code in, as an LSP language identifier. */
+  language: Schema.String,
+  /** The literals a client may rewrite, in source order. */
+  parameters: Schema.Array(Parameter),
+  /** The SQL the cell evaluates, or null when it has none. */
+  sql: Schema.NullOr(Embedded),
+}).annotate({ identifier: "MoriSyntaxCell" });
+export type Cell = typeof Cell.Type;
+
+/** The syntax of every cell of one document revision. */
+export const Syntax = Schema.Struct({
+  notebook_id: NotebookId,
+  document_etag: Etag,
+  /** The language of a cell the record does not describe, such as a new one. */
+  language: Schema.String,
+  cells: Schema.Record(Schema.String, Cell),
+}).annotate({ identifier: "MoriSyntax" });
+export type Syntax = typeof Syntax.Type;
+
+type Span = typeof Range.Type;
+type Position = Span["start"];
+
+/** A cell's syntax without its etag, as a host's parser reports it. */
+export type Description = Omit<Cell, "etag">;
+
+/** The UTF-16 offset of a position in `code`, or undefined when the position is outside it. */
+export function offset(code: string, position: Position): number | undefined {
+  let start = 0;
+
+  for (let line = 0; line < position.line; line++) {
+    const next = code.indexOf("\n", start);
+
+    if (next === -1) {
+      return undefined;
+    }
+    start = next + 1;
+  }
+  const end = code.indexOf("\n", start);
+  const at = start + position.character;
+
+  return at <= (end === -1 ? code.length : end) ? at : undefined;
+}
+
+/** The position of a UTF-16 offset in `code`. */
+export function position(code: string, at: number): Position {
+  const before = code.slice(0, at);
+  const line = before.split("\n").length - 1;
+
+  return { line, character: at - (before.lastIndexOf("\n") + 1) };
+}
+
+/** The range from one UTF-16 offset to another in `code`. */
+export const range = (code: string, start: number, end: number): Span => ({
+  start: position(code, start),
+  end: position(code, end),
+});
+
+/** The offsets a range covers in `code`, or undefined when it lies outside the code. */
+export function span(
+  code: string,
+  { start, end }: Span,
+): { readonly start: number; readonly end: number } | undefined {
+  const from = offset(code, start);
+  const to = offset(code, end);
+
+  return from === undefined || to === undefined || from > to
+    ? undefined
+    : { start: from, end: to };
+}
+
+const quoteEscapes = (text: string, quote: string) =>
+  text
+    .replaceAll("\\", String.raw`\\`)
+    .replaceAll(quote, "\\" + quote)
+    .replaceAll("\n", String.raw`\n`)
+    .replaceAll("\r", String.raw`\r`)
+    .replaceAll("\t", String.raw`\t`);
+
+/**
+ * The literal that spells `value` as another value of `literal`'s kind, or undefined
+ * when the value does not fit it.
+ *
+ * A whole number keeps its literal's integer or fractional form, a boolean takes the
+ * declared spelling,
+ * and text keeps its quote and escapes backslashes, the quote, and line breaks and tabs
+ * with backslash sequences.
+ */
+export function spell(literal: Literal, value: Literal["value"]): string | undefined {
+  switch (literal.kind) {
+    case "number": {
+      if (
+        typeof value !== "number" ||
+        !Number.isFinite(value) ||
+        (literal.integer && Number.isInteger(value) && !Number.isSafeInteger(value))
+      ) {
+        return undefined;
+      }
+      const text = String(value);
+
+      return literal.integer || /[.e]/.test(text) ? text : text + ".0";
+    }
+    case "boolean":
+      return typeof value === "boolean" ? literal.spelling[value ? 1 : 0] : undefined;
+    case "text":
+      return typeof value === "string"
+        ? literal.quote + quoteEscapes(value, literal.quote) + literal.quote
+        : undefined;
+  }
+}
+
+/**
+ * The code with one parameter's literal replaced by `value`, or undefined when the
+ * parameter no longer lies in `code` or the value does not fit its kind.
+ */
+export function rewrite(
+  code: string,
+  parameter: Parameter,
+  value: Literal["value"],
+): string | undefined {
+  const at = span(code, parameter.range);
+  const literal = spell(parameter.literal, value);
+
+  return at === undefined || literal === undefined
+    ? undefined
+    : code.slice(0, at.start) + literal + code.slice(at.end);
+}
+
+const escapes = new Map([
+  ["\\", "\\"],
+  ['"', '"'],
+  ["'", "'"],
+  ["n", "\n"],
+  ["r", "\r"],
+  ["t", "\t"],
+]);
+
+/** Embedded text and the source offset of each of its offsets and of its end. */
+export interface Decoded {
+  readonly text: string;
+  readonly offsets: ReadonlyArray<number>;
+}
+
+/**
+ * Embedded text decoded from `source`, the code between an embedding's start and end,
+ * with the source offset of every text offset and of the text's end.
+ */
+export function decode(source: string, quoted: Quoted | null): Decoded {
+  if (quoted === null) {
+    return {
+      text: source,
+      offsets: Array.from({ length: source.length + 1 }, (_, i) => i),
+    };
+  }
+  const offsets: Array<number> = [];
+  let text = "";
+
+  for (let i = 0; i < source.length; i++) {
+    offsets.push(i);
+    const char = source[i];
+    const next = source[i + 1] ?? "";
+    const escaped = quoted.escapes && char === "\\" ? escapes.get(next) : undefined;
+
+    if (escaped !== undefined) {
+      text += escaped;
+      i++;
+    } else {
+      text += char;
+      if (quoted.braces && (char === "{" || char === "}") && char === next) {
+        i++;
+      }
+    }
+  }
+  offsets.push(source.length);
+
+  return { text, offsets };
+}
+
+/** Text written into an embedding so that it decodes back to `text`. */
+export function encode(text: string, quoted: Quoted | null): string {
+  if (quoted === null) {
+    return text;
+  }
+  let encoded = text;
+
+  if (quoted.escapes) {
+    encoded = encoded
+      .replaceAll("\\", String.raw`\\`)
+      .replaceAll(quoted.quote, ("\\" + quoted.quote[0]).repeat(quoted.quote.length));
+  }
+
+  return quoted.braces ? encoded.replaceAll("{", "{{").replaceAll("}", "}}") : encoded;
+}
+
+export default defineFeature({
+  objects: [
+    { kind: "mori.syntax", schema: Syntax, streams: ["notebook"], removable: false },
+  ],
+});

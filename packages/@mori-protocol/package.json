@@ -15,7 +15,8 @@
     "./Bindings": "./src/features/bindings.ts",
     "./NumberGrid": "./src/NumberGrid.ts",
     "./Relations": "./src/features/relations.ts",
-    "./Sql": "./src/features/sql.ts"
+    "./Sql": "./src/features/sql.ts",
+    "./Syntax": "./src/features/syntax.ts"
   },
   "scripts": {
     "openapi": "bun src/openapi.ts"

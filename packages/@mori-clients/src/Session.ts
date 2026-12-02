@@ -42,6 +42,7 @@ import { Schemas } from "@mori/protocol/Schemas";
 import type { Binding } from "@mori/protocol/Bindings";
 import type { OutputPreview } from "@mori/protocol/Output";
 import type { Composite, Links, Segment } from "@mori/protocol/Composite";
+import type { Syntax } from "@mori/protocol/Syntax";
 import type {
   AnalysisOutput,
   AttachmentOutput,
@@ -433,6 +434,8 @@ export interface NotebookState {
   readonly composite: typeof Composite.Type | null;
   /** The link cells of a composite notebook and the samples they hold. */
   readonly links: typeof Links.Type | null;
+  /** How to read and edit each cell, or null while the host has described none. */
+  readonly syntax: Syntax | null;
   readonly phase: "snapshot" | "replay" | "live";
   readonly status: Status;
   readonly notebook: NotebookOutput | null;
@@ -515,6 +518,7 @@ const emptyNotebook: NotebookReduced = {
   runtime: null,
   composite: null,
   links: null,
+  syntax: null,
   cells: new Map(),
   attachments: new Map(),
   runs: new Map(),
@@ -555,6 +559,8 @@ function reduceNotebook(
       return { ...s, bindings: drop(s.bindings, e.data.id) };
     case "mori.links":
       return { ...s, links: e.data["mori.links"] };
+    case "mori.syntax":
+      return { ...s, syntax: e.data["mori.syntax"] };
     case "mori.segment":
       return { ...s, segments: put(s.segments, e.data["mori.segment"]) };
     case "mori.segment.removed":

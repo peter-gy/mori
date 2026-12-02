@@ -16,6 +16,7 @@ import files from "./features/files.ts";
 import output from "./features/output.ts";
 import relations from "./features/relations.ts";
 import sql from "./features/sql.ts";
+import syntax from "./features/syntax.ts";
 import values from "./features/values.ts";
 
 const extensions = [
@@ -27,6 +28,7 @@ const extensions = [
   output,
   bindings,
   files,
+  syntax,
 ] as const;
 const contract = makeHostContract(extensions);
 

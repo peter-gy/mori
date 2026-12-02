@@ -85,6 +85,7 @@ export function state(options: {
   readonly variables?: ReadonlyArray<Protocol.VariableOutput>;
   readonly consoles?: ReadonlyArray<Protocol.ConsoleOutput>;
   readonly inputs?: ReadonlyArray<Protocol.InputOutput>;
+  readonly syntax?: Session.NotebookState["syntax"];
 }): State {
   const etag = "doc-1";
   const analysis = Schema.decodeUnknownSync(Schemas.Analysis)({
@@ -102,6 +103,7 @@ export function state(options: {
     phase: "live",
     composite: null,
     links: null,
+    syntax: options.syntax ?? null,
     status: "connected",
     notebook: {
       id: "n1",

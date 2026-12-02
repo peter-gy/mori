@@ -5,6 +5,7 @@ import * as Document from "../src/Document.ts";
 import * as Host from "../src/Host.ts";
 import * as Ids from "../src/Ids.ts";
 import type * as Protocol from "../src/Protocol.ts";
+import type * as Syntax from "@mori/protocol/Syntax";
 import { Problems, Schemas } from "../src/Protocol.ts";
 import type * as StreamLog from "../src/StreamLog.ts";
 import {
@@ -1022,6 +1023,57 @@ group("documents", () => {
 
       expect(results.filter((result) => result._tag === "Success")).toHaveLength(1);
       expect(results.filter((result) => result._tag === "Failure")).toHaveLength(1);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("publishes the syntax of each revision with its document", () =>
+    Effect.gen(function* () {
+      let described = 0;
+      const { host } = yield* setup({
+        mock: {
+          syntax: {
+            language: "mock",
+            describe: (code) => {
+              described += 1;
+              return {
+                language: code.startsWith("let") ? "mock" : "plaintext",
+                parameters: [],
+                sql: null,
+              };
+            },
+          },
+        },
+      });
+      const stream = yield* open(host);
+      const snapshot = yield* stream.ready;
+      const first = body<Syntax.Syntax>(
+        snapshot.find((entry) => entry.event === "mori.syntax")!,
+      );
+
+      expect(first.language).toBe("mock");
+      expect(first.cells.a).toMatchObject({ language: "mock" });
+      expect(first.cells.b).toMatchObject({ language: "plaintext" });
+
+      const edited = yield* host.edit({
+        key: "edit",
+        notebookId: n1,
+        body: {
+          changes: [
+            {
+              kind: "replace_cell",
+              base_etag: "*",
+              cell: { id: cellId("b"), code: "show x" },
+            },
+          ],
+        },
+      });
+      const events = yield* stream.until((entry) => entry.event === "mori.syntax");
+      const next = body<Syntax.Syntax>(events.at(-1)!);
+
+      expect(next.document_etag).toBe(edited.document.etag);
+      expect(next.cells.b?.etag).toBe(edited.cells.b?.etag);
+      // The unchanged cell keeps the description of its code.
+      expect(described).toBe(3);
     }).pipe(Effect.scoped),
   );
 
