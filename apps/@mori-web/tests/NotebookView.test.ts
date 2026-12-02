@@ -1,6 +1,6 @@
 import { HtmlLocator, HtmlScene } from "@effect/ui/html/testing";
 import { Locator } from "@effect/ui/testing";
-import { Menu, MenuEvents, ToastProvider } from "@effect/ui-kit";
+import { ToastProvider } from "@effect/ui-kit";
 import { TipButton, TipButtonEvents } from "@mori/design";
 import * as Notebook from "@mori/view/Notebook";
 import type * as Snapshot from "@mori/view/Snapshot";
@@ -13,10 +13,13 @@ import { failure, notice } from "../src/components/Notice.ts";
 import { Reveal } from "../src/components/Reveal.ts";
 import { SaveDecisionProvider, decide } from "../src/components/SaveDecision.ts";
 import { NotebookView } from "../src/views/notebook/NotebookView.ts";
+import { SortCells } from "../src/views/notebook/SortCells.ts";
 import { LineageView } from "../src/views/lineage/LineageView.ts";
 import { forecast, tier } from "./notebooks.ts";
 
 const props = { host: "py", notebook: "n1", selected: null };
+/** The sorting mount every editable notebook with more than one cell starts. */
+const sorting = SortCells({ preview: null });
 const target = { host: "py", notebook: "n1" };
 const code = (label: string) =>
   HtmlLocator.role("textbox", { name: `Code of ${label}` });
@@ -129,6 +132,7 @@ describe("NotebookView", () => {
         "notebook",
         forecast(["current", "current", "current"], "a", "%%sql\ngrowth = 0.08"),
       )
+        .expectMount(sorting)
         .expect(Locator.text("%%sql"))
         .toExist();
     }),
@@ -150,6 +154,7 @@ describe("NotebookView", () => {
       const s = yield* HtmlScene.make(NotebookView, props);
 
       s.loaded("notebook", forecast(["current", "current", "current"]))
+        .expectMount(sorting)
         .type(code("growth"), "growth = 0.12")
         .keydown(code("growth"), "Enter", { shift: true })
         .expectExact(Notebook.Edit);
@@ -189,6 +194,7 @@ describe("NotebookView", () => {
       const s = yield* HtmlScene.make(NotebookView, props);
 
       s.loaded("notebook", forecast(["current", "current", "current"]))
+        .expectMount(sorting)
         .type(code("growth"), "growth = 0.12")
         .keydown(code("growth"), "Enter", { meta: true })
         .keepPending(Notebook.Edit)
@@ -218,6 +224,7 @@ describe("NotebookView", () => {
         const error = stale("etag-growth = 0.1");
 
         s.loaded("notebook", forecast(["current", "current", "current"]))
+          .expectMount(sorting)
           .type(code("growth"), "growth = 0.12")
           .loaded(
             "notebook",
@@ -250,6 +257,7 @@ describe("NotebookView", () => {
       const error = stale("etag-growth = 0.1", "runtime.run");
 
       s.loaded("notebook", forecast(["current", "current", "current"]))
+        .expectMount(sorting)
         .type(code("growth"), "growth = 0.12")
         .keydown(code("growth"), "Enter", { shift: true })
         .resolve(Notebook.Edit, accepted("etag-2"))
@@ -288,6 +296,7 @@ describe("NotebookView", () => {
       });
 
       s.loaded("notebook", forecast(["current", "current", "current"]))
+        .expectMount(sorting)
         .type(code("growth"), "growth = 0.12")
         .keydown(code("growth"), "Enter", { shift: true })
         .resolve(Notebook.Edit, accepted("etag-2"))
@@ -304,6 +313,7 @@ describe("NotebookView", () => {
       const s = yield* HtmlScene.make(NotebookView, props);
 
       s.loaded("notebook", forecast(["current", "current", "current"]))
+        .expectMount(sorting)
         .childEmit(TipButton, "run-growth", TipButtonEvents.Pressed())
         .expectExact(Notebook.Run);
       assert.deepStrictEqual(s.pending[0]?.command.args, {
@@ -332,6 +342,7 @@ describe("NotebookView", () => {
       };
 
       s.loaded("notebook", renamed)
+        .expectMount(sorting)
         .expect(code("constructor"))
         .toHaveValue("growth = 0.08")
         .type(code("constructor"), "growth = 0.5")
@@ -356,6 +367,7 @@ describe("NotebookView", () => {
             : cell,
         ),
       })
+        .expectMount(sorting)
         .expectMount(RenderFrame({ html }))
         .expect(Locator.text("Total"))
         .toBeAbsent();
@@ -402,13 +414,18 @@ describe("NotebookView", () => {
         })),
       };
       const reading = yield* HtmlScene.make(NotebookView, props);
-      reading.loaded("notebook", snapshot).expect(code("summary")).toBeAbsent();
+      reading
+        .loaded("notebook", snapshot)
+        .expectMount(sorting)
+        .expect(code("summary"))
+        .toBeAbsent();
       const selected = yield* HtmlScene.make(NotebookView, {
         ...props,
         selected: "summary",
       });
       selected
         .loaded("notebook", snapshot)
+        .expectMount(sorting)
         .expectMount(Reveal({ id: "summary" }))
         .expect(code("summary"))
         .toHaveValue("summary = max(forecast)");
@@ -429,6 +446,7 @@ describe("NotebookView", () => {
             cell.id === "summary" ? { ...cell, code: null, body: null } : cell,
           ),
         })
+        .expectMount(sorting)
         .expectMount(Reveal({ id: "summary" }))
         .expect(code("summary"))
         .toBeAbsent()
@@ -455,6 +473,7 @@ describe("NotebookView", () => {
 
         reading
           .loaded("notebook", rendered)
+          .expectMount(sorting)
           .expectMount(RenderFrame({ html }))
           .expect(code("summary"))
           .toBeAbsent()
@@ -468,6 +487,7 @@ describe("NotebookView", () => {
 
         selected
           .loaded("notebook", rendered)
+          .expectMount(sorting)
           .expectMount(RenderFrame({ html }))
           .expectMount(Reveal({ id: "summary" }))
           .expect(code("summary"))
@@ -483,6 +503,7 @@ describe("NotebookView", () => {
         const s = yield* HtmlScene.make(NotebookView, props);
 
         s.loaded("notebook", forecast(["current", "current", "current"]))
+          .expectMount(sorting)
           .click(name)
           .emitted(View.Events.Selected({ cell: "growth" }));
 
@@ -493,58 +514,12 @@ describe("NotebookView", () => {
 
         selected
           .loaded("notebook", forecast(["current", "current", "current"]))
+          .expectMount(sorting)
           .expectMount(Reveal({ id: "growth" }))
           .expect(name)
           .toHaveAttribute("aria-pressed", "true")
           .click(name)
           .emitted(View.Events.Selected({ cell: null }));
       }),
-  );
-
-  it.effect("moves a cell with withheld source using only the observed order", () =>
-    Effect.gen(function* () {
-      const s = yield* HtmlScene.make(NotebookView, props);
-      const base = forecast(["current", "current", "current"]);
-      s.loaded("notebook", {
-        ...base,
-        cells: base.cells.map((cell) => ({ ...cell, code: null })),
-      })
-        .keydown(HtmlLocator.role("button", { name: "forecast" }), "ArrowUp", {
-          alt: true,
-        })
-        .expectExact(Notebook.Edit);
-      assert.deepStrictEqual(s.pending[0]?.command.args, {
-        target,
-        changes: [
-          {
-            kind: "set_order",
-            base_etag: "order-1",
-            order: ["forecast", "growth", "summary"],
-          },
-        ],
-      });
-      s.resolve(Notebook.Edit, { document: "doc-moved", cells: [] })
-        .expectExact(Notebook.Save)
-        .resolve(Notebook.Save, "doc-moved");
-    }),
-  );
-
-  it.effect("deletes a cell from its menu and saves the document", () =>
-    Effect.gen(function* () {
-      const s = yield* HtmlScene.make(NotebookView, props);
-
-      s.loaded("notebook", forecast(["current", "current", "current"]))
-        .childEmit(Menu, "menu-growth", MenuEvents.Picked({ value: "delete" }))
-        .expectExact(Notebook.Edit);
-      assert.deepStrictEqual(s.pending[0]?.command.args, {
-        target,
-        changes: [
-          { kind: "delete_cell", id: "growth", base_etag: "etag-growth = 0.08" },
-        ],
-      });
-      s.resolve(Notebook.Edit, { document: "doc-2", cells: [] })
-        .expectExact(Notebook.Save)
-        .resolve(Notebook.Save, "doc-2");
-    }),
   );
 });

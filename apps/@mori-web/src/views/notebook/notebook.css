@@ -1,8 +1,9 @@
 /* The notebook reads as one document: cells sit on the page in a single column,
-   separated by whitespace. Each cell's gutter, left of the column, holds a thin bar
-   in its state's color and, on hover or focus, its run button and menu. A caption in
-   the gap above the cell names it. Both float beside the cell, so nothing shifts as a
-   run moves through the notebook. */
+   separated by whitespace. Each cell's chrome stays quiet until a pointer or focus
+   reaches it. A caption in the gap above the cell names it, and a toolbar at the
+   caption's end runs it and opens its actions. The gutter left of the column holds a
+   thin bar in the cell's state color and a handle that moves it. All of it floats
+   beside the cell, so nothing shifts as a run moves through the notebook. */
 
 .nb {
   --nb-gutter: 56px;
@@ -11,16 +12,37 @@
   row-gap: 34px;
   max-width: calc(720px + var(--nb-gutter) + 32px);
   margin: 0 auto;
-  padding: 36px 32px 96px var(--nb-gutter);
+  padding: 44px 32px 96px var(--nb-gutter);
+}
+
+.nb-sheet {
+  display: contents;
+}
+
+.nb-cells {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 44px;
+  min-width: 0;
 }
 
 .nb-cell {
   position: relative;
+  min-width: 0;
+  scroll-margin: 56px 0 32px;
+}
+
+.nb-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   min-width: 0;
-  scroll-margin: 56px 0 32px;
+  outline: none;
+}
+
+.nb-cell[data-disabled] .nb-body > :not(.nb-caption, .nb-toolbar) {
+  opacity: 0.5;
 }
 
 /* State gutter */
@@ -125,48 +147,61 @@
   }
 }
 
-/* Gutter tools: run and the cell's menu */
+/* Handle: drag it, or press Space on it and move with the arrow keys. */
 
-.nb-tools {
+.nb-handle {
   position: absolute;
-  top: -2px;
-  left: calc(4px - var(--nb-gutter));
+  top: -1px;
+  left: calc(10px - var(--nb-gutter));
   display: grid;
-  gap: 2px;
+  place-items: center;
+  width: 22px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--ink-faint);
+  cursor: grab;
   opacity: 0;
-  transition: opacity var(--duration-fast) var(--ease);
+  touch-action: pan-y;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  transition:
+    opacity var(--duration-fast) var(--ease),
+    color var(--duration-fast) var(--ease),
+    background-color var(--duration-fast) var(--ease);
 }
 
-.nb-tools .md-icon-button {
-  width: 26px;
-  height: 26px;
-  color: var(--ink-muted);
-}
-
-.nb-tools .md-icon-button:hover:not(:disabled) {
+.nb-handle:hover {
+  background: var(--hover-wash);
   color: var(--ink);
 }
 
-.nb-cell:is(:hover, :focus-within, [data-selected], [data-menu]) .nb-tools {
+.nb-handle[aria-pressed="true"] {
+  background: var(--selected-wash);
+  color: var(--ink);
+  cursor: grabbing;
+}
+
+.nb-cell:is(:hover, :focus-within, [data-selected], [data-menu], [data-lifted])
+  .nb-handle,
+.nb-handle:focus-visible {
   opacity: 1;
 }
 
-.nb-menu-popup {
-  min-width: 180px;
-}
-
-/* The caption sits above the cell so changes in state leave its output in place. */
+/* Caption and toolbar share the gap above the cell. */
 
 .nb-caption {
   position: absolute;
-  right: 0;
-  bottom: calc(100% + 5px);
+  left: 0;
+  right: 76px;
+  bottom: calc(100% + 6px);
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 10px;
-  max-width: 100%;
-  height: 20px;
+  gap: 8px;
+  height: 22px;
   color: var(--ink-muted);
   font-size: 11.5px;
   line-height: 1;
@@ -183,9 +218,12 @@
     [data-dirty],
     [data-collapsed],
     [data-menu],
+    [data-lifted],
+    [data-disabled],
     [data-status="failed"]
   )
-  .nb-caption {
+  .nb-caption,
+.nb-cell[data-engine]:not([data-engine="md"]) .nb-caption {
   opacity: 1;
   pointer-events: auto;
 }
@@ -193,7 +231,8 @@
 .nb-label {
   min-width: 0;
   max-width: 260px;
-  height: 20px;
+  height: 22px;
+  margin-left: -4px;
   padding: 0 4px;
   overflow: hidden;
   border: 0;
@@ -203,39 +242,6 @@
   font-size: 11.5px;
   text-overflow: ellipsis;
   cursor: pointer;
-}
-
-.nb-label[draggable="true"] {
-  pointer-events: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  cursor: grab;
-}
-.nb-label[draggable="true"]:active {
-  cursor: grabbing;
-}
-.nb-announcement {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-}
-
-.nb-cell[data-placement]::after {
-  content: "";
-  position: absolute;
-  inset-inline: -4px;
-  height: 2px;
-  background: var(--focus-ring);
-  pointer-events: none;
-}
-.nb-cell[data-placement="before"]::after {
-  top: -6px;
-}
-.nb-cell[data-placement="after"]::after {
-  bottom: -6px;
 }
 
 .nb-label:hover {
@@ -248,6 +254,237 @@
   font-weight: 600;
 }
 
+.nb-rename {
+  width: auto;
+  min-width: 8ch;
+  max-width: 260px;
+  height: 22px;
+  margin-left: -4px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 11.5px;
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  outline: none;
+}
+
+.nb-rename:focus {
+  box-shadow:
+    inset 0 0 0 1px var(--hairline-strong),
+    0 0 0 2px var(--focus-ring);
+}
+
+.nb-toolbar {
+  position: absolute;
+  right: -4px;
+  bottom: calc(100% + 3px);
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  padding: 1px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  opacity: 0;
+  transition: opacity var(--duration-fast) var(--ease);
+}
+
+.nb-toolbar .md-icon-button {
+  width: 26px;
+  height: 26px;
+  color: var(--ink-muted);
+}
+
+.nb-toolbar .md-icon-button:hover:not(:disabled) {
+  color: var(--ink);
+}
+
+.nb-cell:is(:hover, :focus-within, [data-selected], [data-menu]) .nb-toolbar {
+  opacity: 1;
+}
+
+.nb-menu-popup {
+  min-width: 220px;
+}
+
+.nb-menu-popup .md-kbd {
+  margin-left: 16px;
+  padding: 0;
+  background: transparent;
+  color: var(--ink-muted);
+  font-family: var(--font-sans);
+  font-size: var(--text-caption);
+  letter-spacing: 0.04em;
+  box-shadow: none;
+}
+
+/* Adding a cell: a line in the gap under a cell, and above the first. */
+
+.nb-insert {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 2px);
+  display: block;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.nb-insert[data-edge="top"] {
+  top: auto;
+  bottom: calc(100% + 30px);
+}
+
+.nb-insert::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 0;
+  right: 0;
+  height: 1px;
+  background: var(--hairline-strong);
+  opacity: 0;
+  transition: opacity var(--duration-fast) var(--ease);
+}
+
+.nb-insert-plus {
+  position: absolute;
+  top: 50%;
+  left: calc(13px - var(--nb-gutter));
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: var(--radius-full);
+  background: var(--surface);
+  color: var(--ink-muted);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  opacity: 0;
+  transform: translateY(-50%);
+  transition:
+    opacity var(--duration-fast) var(--ease),
+    color var(--duration-fast) var(--ease);
+}
+
+.nb-cell:is(:hover, :focus-within) .nb-insert[data-edge="bottom"] .nb-insert-plus {
+  opacity: 0.6;
+}
+
+.nb-insert:is(:hover, :focus-visible) .nb-insert-plus,
+.nb-insert:is(:hover, :focus-visible)::before {
+  opacity: 1;
+}
+
+.nb-insert:is(:hover, :focus-visible) .nb-insert-plus {
+  color: var(--ink);
+}
+
+.nb-insert:focus-visible {
+  outline: none;
+}
+
+.nb-insert:focus-visible .nb-insert-plus {
+  box-shadow:
+    inset 0 0 0 1px var(--hairline-strong),
+    0 0 0 2px var(--focus-ring);
+}
+
+/* Moving: the lifted cell rides on a card, its neighbors slide to open the slot it
+   would land in, and the slot shows as an outline. */
+
+.nb-slot {
+  position: absolute;
+  top: 0;
+  left: -12px;
+  right: -12px;
+  border: 1.5px dashed var(--hairline-strong);
+  border-radius: var(--radius);
+  background: var(--surface-sunken);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.nb-slot[data-visible] {
+  opacity: 1;
+  transition:
+    transform var(--duration) var(--ease),
+    height var(--duration) var(--ease),
+    opacity var(--duration-fast) var(--ease);
+}
+
+.nb-cells[data-sorting] > .nb-cell:not([data-lifted="pointer"]) {
+  transition: transform var(--duration) var(--ease);
+}
+
+.nb-cell:is([data-lifted], [data-settling]) {
+  z-index: 3;
+}
+
+.nb-cell:is([data-lifted], [data-settling])::before {
+  content: "";
+  position: absolute;
+  inset: -34px -14px -14px calc(4px - var(--nb-gutter));
+  z-index: -1;
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: var(--shadow-popup);
+  pointer-events: none;
+}
+
+.nb-cell[data-settling]::before {
+  animation: nb-land var(--duration) var(--ease) forwards;
+}
+
+@keyframes nb-land {
+  to {
+    opacity: 0;
+  }
+}
+
+/* A tall cell travels as a short preview of its top. */
+.nb-cell[data-compact] > .nb-body {
+  max-height: 160px;
+  overflow: hidden;
+}
+
+.nb-cell[data-compact]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 48px;
+  background: linear-gradient(transparent, var(--surface));
+  pointer-events: none;
+}
+
+.nb-cells[data-sorting="pointer"],
+.nb-cells[data-sorting="pointer"] * {
+  cursor: grabbing !important;
+  user-select: none;
+}
+
+.nb-cells[data-sorting] iframe {
+  pointer-events: none;
+}
+
+.nb-cells[data-sorting] .nb-insert,
+.nb-cells[data-sorting] .nb-cell:not([data-lifted]) :is(.nb-toolbar, .nb-handle) {
+  visibility: hidden;
+}
+
+.nb-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
 .nb-engine {
   display: inline-flex;
   flex: none;
@@ -255,19 +492,6 @@
   gap: 4px;
   color: var(--ink-muted);
   font-size: 10px;
-}
-
-.nb-cell[data-engine]:not([data-engine="md"]) .nb-caption {
-  right: auto;
-  left: 0;
-  justify-content: flex-start;
-  gap: 7px;
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.nb-cell[data-engine]:not(:hover, :focus-within, [data-selected]) .nb-keys {
-  visibility: hidden;
 }
 
 .nb-status {
@@ -454,29 +678,74 @@
   color: var(--signal-ink);
 }
 
-/* Touch has no hover, and a narrow pane no gutter to spare: the tools sit beside the
-   caption, above the cell, and stay in view. */
+/* A collapsed output, and the notice that offers a way back */
+
+.nb-folded {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+  color: var(--ink-muted);
+  font-size: var(--text-caption);
+  cursor: pointer;
+}
+
+.nb-folded:hover {
+  background: var(--hover-wash);
+  color: var(--ink);
+}
+
+.nb-notice {
+  position: sticky;
+  bottom: 16px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-self: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 4px 4px 4px 14px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink-body);
+  font-size: var(--text-ui);
+  box-shadow: var(--shadow-raised);
+  animation: nb-notice var(--duration) var(--ease);
+}
+
+.nb-notice-text {
+  min-width: 0;
+  margin-right: 6px;
+}
+
+@keyframes nb-notice {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+/* Touch has no hover, and a narrow pane no gutter to spare: the handle and toolbar
+   stay in view, a little dimmed until the cell has focus. */
 @media (hover: none), (max-width: 600px) {
-  .nb-tools {
-    top: auto;
-    right: -4px;
-    bottom: calc(100% + 1px);
-    left: auto;
-    display: flex;
-    opacity: 0.55;
+  .nb-toolbar,
+  .nb-handle {
+    opacity: 0.6;
   }
 
-  .nb-cell:is(:focus-within, [data-selected], [data-menu]) .nb-tools {
+  .nb-cell:is(:focus-within, [data-selected], [data-menu])
+    :is(.nb-toolbar, .nb-handle) {
     opacity: 1;
   }
 
-  .nb-caption,
-  .nb-cell[data-engine]:not([data-engine="md"]) .nb-caption {
-    inset-inline: 0 62px;
+  .nb-caption {
     opacity: 1;
     pointer-events: auto;
-    justify-content: flex-start;
-    gap: 6px;
   }
 
   .nb-caption .nb-keys {
@@ -488,22 +757,50 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+
+  .nb-cell:focus-within .nb-insert-plus {
+    opacity: 0.6;
+  }
+}
+
+@media (pointer: coarse) {
+  .nb-handle {
+    width: 26px;
+    height: 34px;
+    top: -4px;
+  }
 }
 
 @media (max-width: 600px) {
   .nb {
-    --nb-gutter: 28px;
-    row-gap: 40px;
-    padding: 40px 16px 72px var(--nb-gutter);
+    --nb-gutter: 30px;
+    padding: 44px 16px 72px var(--nb-gutter);
+  }
+
+  .nb-handle {
+    left: -30px;
+  }
+
+  .nb-insert-plus {
+    left: -27px;
   }
 
   .nb-state {
-    left: -14px;
+    left: -4px;
   }
 
   .nb-cell[data-selected] .nb-state,
   .nb-glow {
-    left: -15px;
+    left: -5px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nb-cells > .nb-cell,
+  .nb-slot[data-visible],
+  .nb-notice {
+    transition: none !important;
+    animation: none !important;
   }
 }
 

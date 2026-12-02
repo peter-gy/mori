@@ -1,0 +1,244 @@
+/**
+ * The notebook view's definition: its Model, its messages, and the drafts it keeps of
+ * code typed into cells. `NotebookView.ts` gives it its `update` and `view`, and
+ * `CellView.ts` draws each cell.
+ *
+ * @module
+ */
+import { UiSchema } from "@effect/ui";
+import { Html } from "@effect/ui/html";
+import * as Notebook from "@mori/view/Notebook";
+import * as Snapshot from "@mori/view/Snapshot";
+import * as View from "@mori/view/View";
+import { Schema } from "effect";
+import { AsyncResult } from "effect/reactivity";
+import {
+  AfterglowFields,
+  ChangedNotebook,
+  resultsOf,
+} from "../../components/Afterglow.ts";
+import { ScratchRequest } from "../database/ScratchResult.ts";
+import * as CellOrder from "./CellOrder.ts";
+
+export const Draft = Schema.Struct({
+  code: Schema.String,
+  /** The cell's etag when the draft began, which its edit names as the precondition. */
+  base: Schema.String,
+  /** Set until the edit or its run request settles. */
+  sending: Schema.Boolean,
+  /** The accepted cell etag, used until the stream catches up. */
+  accepted: Schema.NullOr(Schema.String),
+  /** Set when another client's change made the draft's edit fail. */
+  conflict: Schema.Boolean,
+});
+export type Draft = typeof Draft.Type;
+
+/** Drafts by cell id. A `Map`, so an id such as `constructor` is just a key. */
+export type Drafts = ReadonlyMap<string, Draft>;
+
+export const LivePreview = Schema.Struct({
+  cell: Schema.String,
+  code: Schema.String,
+  revision: Schema.Number,
+  output: Schema.NullOr(Snapshot.Media),
+  error: Schema.NullOr(Schema.String),
+});
+export type LivePreview = typeof LivePreview.Type;
+
+/**
+ * A quiet note at the foot of the notebook that offers a way back: a deleted cell
+ * that can be restored, or a move the host refused that can be tried again.
+ */
+export const Notice = Schema.Union([
+  Schema.TaggedStruct("Deleted", {
+    cell: Notebook.CellInput,
+    label: Schema.String,
+    /** The cell's index in the host's order when it was deleted. */
+    index: Schema.Number,
+  }),
+  Schema.TaggedStruct("Unmoved", {
+    cell: Schema.String,
+    label: Schema.String,
+    /** The cell the move placed it after, or null for first. */
+    after: Schema.NullOr(Schema.String),
+    /** Set when another client changed the order first. */
+    conflict: Schema.Boolean,
+  }),
+]);
+export type Notice = typeof Notice.Type;
+
+export const NotebookViewMessage = UiSchema.TaggedEnum({
+  ClickedCell: { cell: Schema.String },
+  SelectedProducer: { cell: Schema.String },
+  UpdatedDraft: { cell: Schema.String, code: Schema.String },
+  PressedRunShortcut: { cell: Schema.String },
+  RanSql: { cell: Schema.String, selection: Schema.String },
+  ToggledLivePreview: { cell: Schema.String },
+  ResolvedLivePreview: { revision: Schema.Number, output: Snapshot.Media },
+  RejectedLivePreview: { revision: Schema.Number, error: Notebook.OperationFailed },
+  AcceptedSelection: { cell: Schema.String, run: Schema.String },
+  RejectedSelection: { cell: Schema.String, error: Notebook.OperationFailed },
+  DismissedSelection: { cell: Schema.String },
+  CancelledRun: { run: Schema.String },
+  CollapsedCell: {},
+  PressedDiscardShortcut: { cell: Schema.String },
+  PressedRun: { cell: Schema.String },
+  RequestedOpenCellMenu: { cell: Schema.String },
+  RequestedCloseCellMenu: {},
+  PickedCellMenuAction: { cell: Schema.String, action: Schema.String },
+  RequestedOpenCellContextMenu: { cell: Schema.String },
+  RequestedCloseCellContextMenu: {},
+  PickedCellContextMenuAction: { action: Schema.String },
+  PressedCellShortcut: {
+    cell: Schema.String,
+    action: Schema.String,
+    /** The control the key was pressed on, which keeps focus after a move. */
+    on: Schema.Literals(["handle", "name"]),
+  },
+  ClickedHandle: { cell: Schema.String },
+  PressedHandleKey: { cell: Schema.String, key: Schema.String },
+  BlurredHandle: { cell: Schema.String },
+  LiftedCell: { cell: Schema.String },
+  DroppedCell: { cell: Schema.String, to: Schema.Number },
+  CancelledCellDrag: { cell: Schema.String },
+  AcceptedMove: { cell: Schema.String, accepted: Notebook.Accepted },
+  FailedMove: { cell: Schema.String, error: Notebook.OperationFailed },
+  ClickedRetryMove: {},
+  AcceptedDelete: {
+    cell: Notebook.CellInput,
+    label: Schema.String,
+    index: Schema.Number,
+    accepted: Notebook.Accepted,
+  },
+  ClickedUndoDelete: {},
+  DismissedNotice: {},
+  CompletedWaitBeforeNoticeExpires: { notice: Schema.Number },
+  ClickedAddCell: { index: Schema.NullOr(Schema.Number) },
+  UpdatedCellName: { value: Schema.String },
+  SubmittedCellName: {},
+  CancelledCellRename: {},
+  ClickedShowOutput: { cell: Schema.String },
+  SucceededCopyCode: { label: Schema.String },
+  FailedCopyCode: { message: Schema.String },
+  ApproachedCells: { cells: Schema.Array(Schema.String) },
+  SucceededEdit: { cell: Schema.String, accepted: Notebook.Accepted },
+  AcceptedStructure: { accepted: Notebook.Accepted },
+  SucceededCreate: { cell: Schema.String, accepted: Notebook.Accepted },
+  ChangedNotebook,
+  FinishedEditRun: {
+    cell: Schema.String,
+    accepted: Notebook.Accepted,
+    error: Schema.NullOr(Notebook.OperationFailed),
+  },
+  SucceededSave: { etag: Schema.String },
+  ClickedDownloadOutput: { id: Schema.String, revision: Schema.String },
+  FailedEdit: { cell: Schema.String, error: Notebook.OperationFailed },
+  FailedSave: { etag: Schema.String, error: Notebook.OperationFailed },
+  FailedOperation: { error: Notebook.OperationFailed },
+});
+export type NotebookViewMessage = typeof NotebookViewMessage.Type;
+
+export const NotebookViewDef = Html.component({
+  name: "NotebookView",
+  props: View.Props,
+  // A gesture, a move in flight or a timed notice depends on work that Back doesn't
+  // restart, so none of them is saved.
+  restore: (model) => ({
+    ...model,
+    livePreview: null,
+    menu: null,
+    context: null,
+    lifted: null,
+    pending: null,
+    notice: null,
+    renaming: null,
+  }),
+  model: Schema.Struct({
+    drafts: Schema.ReadonlyMap(Schema.String, Draft),
+    selections: Schema.ReadonlyMap(Schema.String, ScratchRequest),
+    livePreview: Schema.NullOr(LivePreview),
+    previewRevision: Schema.Number,
+    expanded: Schema.NullOr(Schema.String),
+    /** The cell whose action menu is open. */
+    menu: Schema.NullOr(Schema.String),
+    /** The cell whose context menu is open. */
+    context: Schema.NullOr(Schema.String),
+    /** Cells past the first `eagerCells` that came near enough to edit. */
+    near: Schema.ReadonlySet(Schema.String),
+    /** The cell a pointer or the keyboard picked up. */
+    lifted: Schema.NullOr(CellOrder.Lift),
+    /** The order shown while a move waits for the host. */
+    pending: Schema.NullOr(CellOrder.Pending),
+    /** What the live region last said about a move or a deletion. */
+    announcement: Schema.String,
+    notice: Schema.NullOr(Notice),
+    /** Counts notices, so an expiry only closes the notice it was started for. */
+    notices: Schema.Number,
+    /** The cell whose name is being edited, and the name typed so far. */
+    renaming: Schema.NullOr(
+      Schema.Struct({ cell: Schema.String, value: Schema.String }),
+    ),
+    /** Cells whose output is collapsed in this view. */
+    folded: Schema.ReadonlySet(Schema.String),
+    ...AfterglowFields,
+  }),
+  message: NotebookViewMessage,
+  events: View.Events,
+  queries: {
+    notebook: {
+      query: Notebook.Live,
+      args: ({ props }) => View.target(props),
+      restore: false,
+      dropPrevious: true,
+      onChange: (result) =>
+        NotebookViewMessage.ChangedNotebook({ results: resultsOf(result) }),
+    },
+    catalog: {
+      query: Notebook.SqlCatalog,
+      args: ({ props, queries }) =>
+        Notebook.catalogArgs(View.target(props), Notebook.ready(queries.notebook)),
+      restore: false,
+    },
+  },
+});
+
+/** The handle that moves a cell, for returning focus to it after a move. */
+export const CellHandle = Html.ref("CellHandle", "button");
+
+/** The button that names a cell, for returning focus to it after a rename or move. */
+export const CellName = Html.ref("CellName", "button");
+
+/** The field that renames a cell. */
+export const CellNameInput = Html.ref("CellNameInput", "input");
+
+export const snapshotOf = (
+  result: AsyncResult.AsyncResult<Snapshot.Snapshot, Notebook.Disconnected>,
+) => (AsyncResult.isSuccess(result) ? result.value : Snapshot.empty);
+
+/** Whether the stream has caught up with or passed an accepted draft. */
+export const superseded = (cell: Snapshot.Cell, draft: Draft) =>
+  draft.accepted !== null && (cell.etag === draft.accepted || cell.etag !== draft.base);
+
+/** The code the editor shows: the draft while it is still ahead of the stream. */
+export const shownCode = (cell: Snapshot.Cell, draft: Draft | undefined) =>
+  draft === undefined || superseded(cell, draft) ? (cell.code ?? "") : draft.code;
+
+/** A source parameter waits while the code editor holds a draft of its cell. */
+export const hasDraft = (cell: Snapshot.Cell, draft: Draft | undefined) =>
+  draft !== undefined && !superseded(cell, draft);
+
+/** The run of `cell` that is still going, if any. */
+export const activeRun = (
+  snapshot: Snapshot.Snapshot,
+  cell: string,
+  selection: ScratchRequest | undefined,
+) =>
+  snapshot.runs.find(
+    (run) =>
+      run.status !== "completed" &&
+      ((selection?.kind === "accepted" && run.id === selection.run) ||
+        run.cells.includes(cell) ||
+        snapshot.executions.some(
+          (execution) => execution.run === run.id && execution.cell === cell,
+        )),
+  );

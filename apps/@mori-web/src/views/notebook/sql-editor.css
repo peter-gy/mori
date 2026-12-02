@@ -69,9 +69,9 @@
   padding: 10px 0;
   background: var(--surface);
 }
-.nb-expanded .nb-tools {
+.nb-expanded .nb-toolbar {
   position: static;
-  visibility: visible;
+  justify-self: end;
   opacity: 1;
 }
 .nb-expanded .nb-code {
