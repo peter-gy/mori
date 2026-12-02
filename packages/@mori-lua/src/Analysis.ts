@@ -64,6 +64,8 @@ export type Live = {
   | {
       readonly value: Schema.Json;
       readonly control: Bindings.Control;
+      /** Whether the value is a Lua float, as a fractional literal or grid makes it. */
+      readonly float: boolean;
       readonly problem: null;
     }
   | { readonly problem: string }
@@ -221,14 +223,15 @@ const attribute = /^<\s*(?:const|close)\s*>/;
 
 /**
  * Parses `code`, blanking each Lua 5.4 attribute luaparse stops at so the offsets of
- * everything else stay where they are.
+ * everything else stay where they are. The answer's `text` is `code` itself, with its
+ * attributes, since Lua 5.4 runs them.
  */
 function parseAttributed(code: string): Parsed {
   let text = code;
 
   for (let attempt = 0; ; attempt++) {
     try {
-      return { chunk: parse(text), text };
+      return { chunk: parse(text), text: code };
     } catch (error_) {
       const { index } = syntaxError(error_);
       const found = attempt < 200 ? attribute.exec(text.slice(index)) : null;
@@ -509,8 +512,19 @@ function liveOf(name: string, args: ReadonlyArray<Lua.Expression>): Live {
           : { kind: "json" };
   }
 
+  const written = first?.type === "UnaryExpression" ? first.argument : first;
+  const float =
+    control.kind === "number" &&
+    ((written?.type === "NumericLiteral" &&
+      (/^0[xX]/.test(written.raw)
+        ? /[.pP]/.test(written.raw)
+        : /[.eE]/.test(written.raw))) ||
+      ![control.min, control.max, control.step].every((number) =>
+        Number.isInteger(number),
+      ));
+
   return Bindings.accepts(control, value)
-    ? { kind: "live", name, value, control, problem: null }
+    ? { kind: "live", name, value, control, float, problem: null }
     : {
         kind: "live",
         name,
@@ -809,17 +823,17 @@ function endingOf(chunk: Lua.Chunk, text: string): Ending | null {
   const last = chunk.body.at(-1);
 
   if (last?.type === "ReturnStatement") {
-    const [first] = last.arguments;
-    const final = last.arguments.at(-1);
     const [start, end] = span(last);
 
+    // The values keep their parentheses and line breaks, which the argument ranges
+    // leave out.
     return {
       start,
       end,
-      values:
-        first === undefined || final === undefined
-          ? ""
-          : text.slice(span(first)[0], span(final)[1]),
+      values: text
+        .slice(start + "return".length, end)
+        .replace(/^[ \t]+/, "")
+        .replace(/;\s*$/, ""),
     };
   }
   if (last?.type === "CallStatement") {

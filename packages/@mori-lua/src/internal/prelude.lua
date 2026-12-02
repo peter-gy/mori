@@ -20,8 +20,10 @@ local raw = {
   pcall = pcall,
   xpcall = xpcall,
   error = error,
+  pack = table.pack,
   create = coroutine.create,
   resume = coroutine.resume,
+  close = coroutine.close,
   sethook = debug.sethook,
   traceback = debug.traceback,
 }
@@ -64,6 +66,10 @@ function coroutine.resume(co, ...)
   return rethrow(raw.resume(co, ...))
 end
 
+function coroutine.close(co)
+  return rethrow(raw.close(co))
+end
+
 function coroutine.wrap(f)
   local co = coroutine.create(f)
   return function(...)
@@ -89,12 +95,29 @@ function io.read()
   raw.error("Cells cannot ask for input", 2)
 end
 
-io.write = function(...)
-  local parts = table.pack(...)
-  for i = 1, parts.n do
-    parts[i] = tostring(parts[i])
+-- The standard streams write to the console of the execution that writes them.
+local function stream(name)
+  local file = {}
+  function file:write(...)
+    local parts = table.pack(...)
+    for i = 1, parts.n do
+      parts[i] = tostring(parts[i])
+    end
+    write(name, table.concat(parts, "", 1, parts.n))
+    return self
   end
-  write("stdout", table.concat(parts, "", 1, parts.n))
+  function file:flush()
+    return self
+  end
+  function file:setvbuf()
+    return true
+  end
+  return setmetatable(file, { __name = "FILE*", __tostring = function() return "file (" .. name .. ")" end })
+end
+io.stdout, io.stderr = stream("stdout"), stream("stderr")
+
+function io.write(...)
+  return io.stdout:write(...)
 end
 
 function print(...)
@@ -128,6 +151,9 @@ local function marksRecords(meta)
 end
 
 local function number(value)
+  if type(value) ~= "number" then
+    return nil
+  end
   if math.type(value) == "integer" then
     return string.format("%d", value)
   end
@@ -170,7 +196,7 @@ local function keysOf(value)
     return nil, "mixes list items and named fields"
   end
   if strings == 0 then
-    if integers ~= #value or value[integers] == nil then
+    if integers > 0 and (integers ~= rawlen(value) or rawget(value, integers) == nil) then
       return nil, "is a list with holes"
     end
     return nil
@@ -209,7 +235,7 @@ local function isRecords(value)
   if type(value) ~= "table" or meta ~= nil and not marksRecords(meta) then
     return false
   end
-  local count = #value
+  local count = rawlen(value)
   if count == 0 or count > 1000000 then
     return false
   end
@@ -237,6 +263,9 @@ local function encode(value, strict, limits)
   local parts, seen = {}, {}
   local items = limits and limits.items or math.huge
   local depthLimit = limits and limits.depth or 64
+  -- Raw encoding reads every table's own contents, whatever its metatable, to tell
+  -- whether a value changed.
+  local plain = limits and limits.raw
 
   local function refuse(path, message)
     raw.error({ refusal = path .. " " .. message }, 0)
@@ -250,6 +279,9 @@ local function encode(value, strict, limits)
       parts[#parts + 1] = value and "true" or "false"
     elseif kind == "number" then
       local text = number(value)
+      if strict and math.type(value) == "integer" and (value > 9007199254740991 or value < -9007199254740991) then
+        refuse(path, "is an integer beyond ±(2⁵³ − 1), so convert it to a string")
+      end
       if text == nil then
         if strict then
           refuse(path, "is " .. tostring(value) .. ", which JSON cannot hold")
@@ -264,11 +296,13 @@ local function encode(value, strict, limits)
       parts[#parts + 1] = jsonString(value)
     elseif kind == "table" then
       local meta = getmetatable(value)
-      if meta ~= nil and not marksRecords(meta) then
+      if meta ~= nil and not marksRecords(meta) and not plain then
+        local name = type(meta) == "table" and rawget(meta, "__name")
+        name = type(name) == "string" and name or "table with a metatable"
         if strict then
-          refuse(path, "is a " .. tostring(meta.__name or "table with a metatable") .. ", which JSON cannot hold")
+          refuse(path, "is a " .. name .. ", which JSON cannot hold")
         end
-        parts[#parts + 1] = jsonString(meta.__name or tostring(value))
+        parts[#parts + 1] = jsonString(name)
         return
       end
       if seen[value] then
@@ -305,11 +339,11 @@ local function encode(value, strict, limits)
       if keys == nil then
         local columns = isRecords(value) and columnsOf(value) or nil
         parts[#parts + 1] = "["
-        for index = 1, math.min(#value, items) do
+        for index = 1, math.min(rawlen(value), items) do
           if index > 1 then
             parts[#parts + 1] = ","
           end
-          put(value[index], path .. "[" .. (index - 1) .. "]", depth + 1, columns)
+          put(rawget(value, index), path .. "[" .. (index - 1) .. "]", depth + 1, columns)
         end
         parts[#parts + 1] = "]"
       else
@@ -333,7 +367,11 @@ local function encode(value, strict, limits)
           parts[#parts + 1] = jsonString(key)
           parts[#parts + 1] = ":"
           local field = key:match("^[%a_][%w_]*$") and path .. "." .. key or path .. "[" .. jsonString(key) .. "]"
-          put(rawget(value, math.tointeger(tonumber(key)) or key) or value[key], field, depth + 1)
+          local field_value = rawget(value, key)
+          if field_value == nil then
+            field_value = rawget(value, math.tointeger(tonumber(key)) or key)
+          end
+          put(field_value, field, depth + 1)
         end
         parts[#parts + 1] = "}"
       end
@@ -378,11 +416,12 @@ end
 
 local function typeName(value)
   local meta = getmetatable(value)
-  if type(meta) == "table" and type(meta.__name) == "string" then
+  local name = type(meta) == "table" and rawget(meta, "__name")
+  if type(name) == "string" then
     if meta == Media then
       return value.mimetype == "text/markdown" and "markdown" or "html"
     end
-    return marksRecords(meta) and "table" or meta.__name
+    return marksRecords(meta) and "table" or name
   end
   local kind = type(value)
   if kind == "number" then
@@ -430,10 +469,10 @@ local function previewOf(value, depth)
   if problem ~= nil then
     return "{…}"
   elseif keys == nil then
-    for index = 1, math.min(#value, 6) do
-      parts[#parts + 1] = previewOf(value[index], depth + 1)
+    for index = 1, math.min(rawlen(value), 6) do
+      parts[#parts + 1] = previewOf(rawget(value, index), depth + 1)
     end
-    if #value > 6 then
+    if rawlen(value) > 6 then
       parts[#parts + 1] = "…"
     end
   else
@@ -442,12 +481,12 @@ local function previewOf(value, depth)
         parts[#parts + 1] = "…"
         break
       end
-      parts[#parts + 1] = tostring(key) .. " = " .. previewOf(value[key], depth + 1)
+      parts[#parts + 1] = tostring(key) .. " = " .. previewOf(rawget(value, key), depth + 1)
     end
   end
   local text = "{" .. table.concat(parts, ", ") .. "}"
-  if keys == nil and #value > 6 then
-    text = text .. " (" .. #value .. " items)"
+  if keys == nil and rawlen(value) > 6 then
+    text = text .. " (" .. rawlen(value) .. " items)"
   end
   return text
 end
@@ -485,8 +524,11 @@ local function coordinate(value)
   return text == "-0" and "0" or text
 end
 
+-- Escapes text for SVG markup and drops the control characters XML forbids.
 local function xml(text)
-  return (tostring(text):gsub('[&<>"]', { ["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;", ['"'] = "&quot;" }))
+  return (tostring(text)
+    :gsub("[%z\1-\8\11\12\14-\31]", "")
+    :gsub('[&<>"]', { ["&"] = "&amp;", ["<"] = "&lt;", [">"] = "&gt;", ['"'] = "&quot;" }))
 end
 
 local fonts = {
@@ -922,10 +964,11 @@ local function display(value)
   return string.format('{"mimetype":"text/plain","data":%s}', jsonString(preview(value))), nil
 end
 
+-- The cell frames of an error's stack, innermost first. Only the innermost levels
+-- are read, since each lookup walks the stack and a runaway recursion is deep.
 local function frames(chunkname)
   local found, line = {}, nil
-  local level = 3
-  while true do
+  for level = 3, 66 do
     local info = debug.getinfo(level, "Sln")
     if info == nil then
       break
@@ -938,7 +981,6 @@ local function frames(chunkname)
         line = info.currentline
       end
     end
-    level = level + 1
   end
   return found, line
 end
@@ -949,9 +991,13 @@ local function failure(message, traceback, line)
 end
 
 local function snapshot(value)
-  local ok, text = raw.pcall(encode, value, false, { depth = 32 })
+  local ok, text = raw.pcall(encode, value, false, { depth = 32, raw = true })
   return ok and text or tostring(value)
 end
+
+-- What a compiled chunk returns first when it ends normally, as opposed to a `return`
+-- inside a top-level block.
+local MARK = {}
 
 --- Evaluates a compiled cell, binding `outputs` from the table it returns.
 local function evaluate(source, chunkname, inputs, outputs, track)
@@ -972,7 +1018,7 @@ local function evaluate(source, chunkname, inputs, outputs, track)
   end
   local caught
   raw.sethook(hook, "", HOOK_COUNT)
-  local ok, defs, out = raw.xpcall(chunk, function(message)
+  local ok, mark, defs, out = raw.xpcall(chunk, function(message)
     if message == INTERRUPTED then
       return message
     end
@@ -981,9 +1027,31 @@ local function evaluate(source, chunkname, inputs, outputs, track)
     text = text:gsub("^cell:[^:]*:%d+: ", "")
     caught = { message = text, frames = found, line = line }
     return message
-  end)
+  end, MARK, raw.pack)
+
+  -- A `return` inside a top-level block ends the cell before it captures its names, so
+  -- its first value is the output and the names it defines bind nil.
+  local value
+  if ok and mark ~= MARK then
+    value, defs = mark, {}
+  elseif ok and out ~= nil and out.n > 0 then
+    value = out[1]
+  end
+
+  -- The display and the previews may run the cell's metamethods, so the hook stays on.
+  local shown, media, records, variables
+  if ok then
+    shown, media, records, variables = raw.pcall(function()
+      local media, records = display(value)
+      local variables = {}
+      for _, name in ipairs(lines(outputs)) do
+        variables[#variables + 1] = variable(name, defs[name])
+      end
+      return media, records, variables
+    end)
+  end
   raw.sethook()
-  caught = caught or { message = tostring(defs), frames = {}, line = nil }
+
   local updated = {}
   for index, name in ipairs(tracked) do
     if snapshot(NS[name]) ~= before[index] then
@@ -991,26 +1059,22 @@ local function evaluate(source, chunkname, inputs, outputs, track)
     end
   end
   updated = "[" .. table.concat(updated, ",") .. "]"
-  if not ok then
-    if defs == INTERRUPTED or stopped() then
+  if not ok or not shown then
+    local thrown = ok and media or mark
+    if thrown == INTERRUPTED or stopped() then
       return '{"status":"cancelled"}', updated
     end
+    caught = ok and { message = tostring(thrown), frames = {}, line = nil }
+      or caught
+      or { message = tostring(thrown), frames = {}, line = nil }
     local traceback = "LuaError: " .. caught.message
     if #caught.frames > 0 then
       traceback = traceback .. "\n" .. table.concat(caught.frames, "\n")
     end
     return failure(caught.message, traceback, caught.line), updated
   end
-  local value = out ~= nil and out.n > 0 and out[1] or nil
-  local okDisplay, media, records = raw.pcall(display, value)
-  if not okDisplay then
-    return failure(tostring(media), "LuaError: " .. tostring(media), nil), updated
-  end
-  local variables = {}
   for _, name in ipairs(lines(outputs)) do
-    local bound = defs[name]
-    NS[name] = bound
-    variables[#variables + 1] = variable(name, bound)
+    NS[name] = defs[name]
   end
   return string.format('{"status":"succeeded","output":%s,"records":%s,"variables":[%s]}', media,
     records and jsonString(records) or "null", table.concat(variables, ",")), updated

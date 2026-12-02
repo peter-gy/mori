@@ -273,6 +273,7 @@ describe("values and scratch code", () => {
         price: "local price = 17",
         rows: "local rows = { { x = 7 }, { x = 9 } }",
         fn: "local fn = function() end",
+        big: "local big = math.maxinteger",
       }),
     });
 
@@ -280,7 +281,7 @@ describe("values and scratch code", () => {
       const notebook = await s.notebook("values.lua");
 
       await notebook.start();
-      await notebook.run("price", "rows", "fn");
+      await notebook.run("price", "rows", "fn", "big");
       const variables = (await notebook.state()).variables;
       const named = (name: string) => {
         const found = variables.find((item) => item.name === name);
@@ -309,6 +310,9 @@ describe("values and scratch code", () => {
       expect(await unreadable.json()).toMatchObject({
         detail: expect.stringContaining("is a function"),
       });
+      expect(
+        await (await read(s.url, "lua", notebook.id, named("big"))).json(),
+      ).toMatchObject({ detail: expect.stringContaining("convert it to a string") });
       await notebook.run("price");
       expect((await read(s.url, "lua", notebook.id, named("price"))).status).toBe(412);
     } finally {
@@ -338,6 +342,13 @@ describe("values and scratch code", () => {
         revision: { update: 1 },
       });
       expect(state.variables.map((item) => item.name).sort()).toEqual(["list", "size"]);
+      await notebook.add("canvas", "local canvas = draw.canvas(10, 10)");
+      await notebook.run("canvas");
+      await notebook.execute("canvas:circle(1, 1, 1)");
+      expect(
+        (await notebook.state()).variables.find((item) => item.name === "canvas")
+          ?.revision.update,
+      ).toBe(1);
     } finally {
       await s.close();
     }

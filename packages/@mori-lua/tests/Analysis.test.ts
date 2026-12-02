@@ -103,8 +103,17 @@ describe("cell analysis", () => {
       name: "g",
       value: 9.8,
       control: { kind: "number", min: 0, max: 20, step: 0.1 },
+      float: true,
       problem: null,
     });
+    expect(
+      Analysis.parseCell("local n = mori.live(10.0, { min = 0, max = 20, step = 1 })")
+        .form,
+    ).toMatchObject({ value: 10, float: true });
+    expect(
+      Analysis.parseCell("local n = mori.live(10, { min = 0, max = 20, step = 1 })")
+        .form,
+    ).toMatchObject({ value: 10, float: false });
     expect(Analysis.parseCell('local mode = mori.live("fast")').form).toMatchObject({
       control: { kind: "text" },
       problem: null,

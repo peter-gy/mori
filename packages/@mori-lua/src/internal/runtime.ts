@@ -50,10 +50,14 @@ export const fingerprint = (code: string): string =>
 
 /**
  * The source the worker evaluates for a parsed cell: its code ending in a `return` of
- * a table holding the values of `outputs`, then the values its last statement gives.
+ * the worker's mark, a table holding the values of `outputs`, and the values its last
+ * statement gives, packed.
  *
- * The rewrite stays on the lines of the statement it replaces, so the line numbers
- * of errors match the cell's code.
+ * The worker passes the mark and its own `table.pack` as the chunk's arguments, so a
+ * cell that rebinds `table` still runs, and a `return` inside a top-level block, which
+ * returns no mark, ends the cell early. The rewrite stays on the lines of the
+ * statement it replaces and the prefix stays on the first line, so the line numbers of
+ * errors match the cell's code.
  */
 function compile(
   text: string,
@@ -61,16 +65,18 @@ function compile(
   outputs: ReadonlyArray<string>,
 ) {
   const captured = "{" + outputs.map((name) => name + " = " + name).join(", ") + "}";
-
-  return ending === null
-    ? text + "\nreturn " + captured
-    : text.slice(0, ending.start) +
-        "local __mori_out = table.pack(" +
+  const body =
+    ending === null
+      ? text + "\nreturn __mori_mark, " + captured
+      : text.slice(0, ending.start) +
+        "local __mori_out = __mori_pack(" +
         ending.values +
-        ") return " +
+        ") return __mori_mark, " +
         captured +
         ", __mori_out" +
         text.slice(ending.end);
+
+  return "local __mori_mark, __mori_pack = ... " + body;
 }
 
 /** What a notebook's backend needs from its host. */
@@ -146,20 +152,6 @@ const refused = (message: string): Messages.Result => ({
   line: null,
 });
 
-/**
- * Whether a live value's numbers are Lua floats: a numeric control whose value or grid
- * is fractional keeps a committed whole number such as `10` a float, as its source
- * literal was.
- */
-const floats = (binding: Pick<Bindings.Binding, "value" | "control">) =>
-  binding.control.kind === "number" &&
-  ![
-    binding.value,
-    binding.control.min,
-    binding.control.max,
-    binding.control.step,
-  ].every((number) => Number.isInteger(number));
-
 /** A failed outcome for a diagnostic that keeps a cell from running. */
 const diagnosed = (diagnostic: Analysis.Diagnostic): Protocol.ExecutionOutcome => ({
   kind: "failed",
@@ -178,6 +170,8 @@ export const make = (options: Options): Backend.Make =>
     const results = new Map<string, Result>();
     /** The live values the runtime declared when it started, with their current values. */
     const live = new Map<string, Pick<Bindings.Binding, "id" | "value" | "control">>();
+    /** The live values whose numbers are Lua floats, so a committed `10` binds `10.0`. */
+    const floating = new Set<string>();
     const relations = new Map<string, { runId: string; rows: Rows.Snapshot }>();
 
     const display = (
@@ -441,7 +435,7 @@ export const make = (options: Options): Backend.Make =>
             run: token,
             name: form.name,
             text: JSON.stringify(live.get(form.name)?.value ?? form.value),
-            float: floats(form),
+            float: form.float,
           }),
         );
 
@@ -889,6 +883,7 @@ export const make = (options: Options): Backend.Make =>
 
           current = runtimeId;
           live.clear();
+          floating.clear();
 
           const document = ctx.currentDocument?.() ?? committed;
           const graph = Analysis.analyze(document, {
@@ -908,6 +903,9 @@ export const make = (options: Options): Backend.Make =>
                 value: form.value,
                 control: form.control,
               });
+              if (form.float) {
+                floating.add(form.name);
+              }
             }
           }
           const bindings = [...live.values()];
@@ -950,7 +948,7 @@ export const make = (options: Options): Backend.Make =>
           if (engine === null || revision === undefined || current === null) {
             return;
           }
-          engine.assign(id, JSON.stringify(value), floats(binding));
+          engine.assign(id, JSON.stringify(value), floating.has(id));
           revisions.set(id, { ...revision, update: revision.update + 1 });
 
           // Under `lazy`, an owner such as a composite host runs the readers itself.

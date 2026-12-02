@@ -151,6 +151,86 @@ describe("outputs", () => {
   });
 });
 
+describe("edge cases", () => {
+  it("shows booleans, including false, and keeps empty tables exportable as lists", async () => {
+    const state = await ran({
+      yes: "local n = 4\nn > 3",
+      no: "1 > 2",
+      empty: "local empty = {}\nempty",
+    });
+
+    expect(result(state, "yes").output?.data).toBe("true");
+    expect(result(state, "no").output?.data).toBe("false");
+    expect(result(state, "empty").output).toEqual({
+      mimetype: "application/json",
+      data: "[]",
+    });
+    expect(result(state, "empty").variables[0]?.preview).toBe("{}");
+  });
+
+  it("runs Lua 5.4 attributes, parenthesised returns, and a cell that rebinds table", async () => {
+    const state = await ran({
+      closing: [
+        "local closed = {}",
+        "do local _guard <close> = setmetatable({}, { __close = function() closed[1] = 'yes' end }) end",
+        "local limit <const> = 3",
+        "return (closed[1]), limit",
+      ].join("\n"),
+      table: "local table = { 1, 2 }\n#table",
+      multiline: "return\n  1 + 1",
+    });
+
+    expect(result(state, "closing").output?.data).toBe("yes");
+    expect(result(state, "table").output?.data).toBe("2");
+    expect(result(state, "multiline").output?.data).toBe("2");
+  });
+
+  it("ends a cell early at a return inside a top-level block", async () => {
+    const state = await ran({
+      early: "local x = 1\nif x > 0 then return 'positive' end\nx",
+    });
+
+    expect(result(state, "early").outcome).toEqual({ kind: "succeeded" });
+    expect(result(state, "early").output?.data).toBe("positive");
+    expect(result(state, "early").variables[0]).toMatchObject({
+      name: "x",
+      type: "nil",
+    });
+  });
+
+  it("reports runaway recursion with the innermost frames", async () => {
+    const started = performance.now();
+    const state = await ran({
+      recurse: "local function f(n) return f(n + 1) + 1 end\nf(1)",
+    });
+    const traceback = result(state, "recurse").outcome;
+
+    expect(performance.now() - started).toBeLessThan(15_000);
+    expect(traceback).toMatchObject({
+      kind: "failed",
+      error: { message: expect.stringContaining("stack overflow") },
+    });
+  }, 30_000);
+
+  it("previews a table whose metamethods fail without running them", async () => {
+    const state = await ran({
+      strict:
+        "local strict = setmetatable({ a = 1 }, { __index = function(_, k) error('no field ' .. k) end })",
+    });
+
+    expect(result(state, "strict").outcome).toEqual({ kind: "succeeded" });
+    expect(result(state, "strict").variables[0]?.preview).toBe("{a = 1}");
+  });
+
+  it("writes io.stdout and io.stderr to the execution's console", async () => {
+    const state = await ran({
+      streams: "io.stdout:write('a'):write('b')\nio.write('c'):write('d')",
+    });
+
+    expect(result(state, "streams").console).toBe("abcd");
+  });
+});
+
 describe("drawing", () => {
   it("renders a canvas as labelled SVG with shapes, text, and axes", async () => {
     const state = await ran({
