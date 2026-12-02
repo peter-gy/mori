@@ -9,6 +9,8 @@
  * linked DuckDB view and `pricing.js` with a Python Monte Carlo, and `checkout.mori`
  * links `members.mori`, the stock marimo notebook `queueing.py`, and the shop's
  * orders, asks for a till's cost with `input()`, and animates the busiest hour in Lua.
+ * `coffee.mori` models a café's day in Malloy over a DuckDB menu and JavaScript
+ * orders, draws it in Lua, and links the regulars a Malloy notebook queries.
  *
  * @module
  */

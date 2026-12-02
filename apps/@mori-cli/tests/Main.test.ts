@@ -9,6 +9,7 @@ import * as NodeUrl from "node:url";
 import * as Session from "@mori/clients/Session";
 import { Format, writeExamples } from "@mori/compose";
 import { writeExamples as writeLuaExamples } from "@mori/lua";
+import { writeExamples as writeMalloyExamples } from "@mori/malloy";
 import { Schemas } from "@mori/protocol/Schemas";
 import { discoverHosts } from "@mori/protocol/Discovery";
 import { Effect, Schema } from "effect";
@@ -294,6 +295,58 @@ describe("mori serve", () => {
             output.media?.data.includes("<title>Bouncing balls at gravity 400</title>"),
           ),
         );
+      } finally {
+        notebook.close();
+      }
+    } finally {
+      catalog.close();
+    }
+  }, 30_000);
+
+  it("serves a Malloy project whose notebook queries its imported models", async () => {
+    const directory = await writeMalloyExamples(await temporary("mori-malloy-serve-"));
+    const token = "malloy-serve-test";
+    const tokenFile = await credential("malloy-serve", token);
+    const served = await launch(
+      [
+        "serve",
+        "malloy",
+        directory,
+        "--port",
+        "0",
+        "--no-discovery",
+        "--token-file",
+        tokenFile,
+      ],
+      /api +(http:\S+)/,
+    );
+    const client = Session.connect({ url: served.match[1] ?? "", token });
+    const catalog = new Session.HostSession(client);
+
+    try {
+      const state = await catalog.ready;
+
+      expect(
+        [...state.notebooks.values()]
+          .map((notebook) => notebook.path ?? "")
+          .toSorted((a, b) => a.localeCompare(b)),
+      ).toEqual(["models/catalog.malloy", "models/orders.malloy", "shop.malloynb"]);
+      const notebook = await notebookAt(catalog, "shop.malloynb");
+
+      try {
+        await notebook.ready;
+        const runtime = await notebook.client.start();
+
+        if (!runtime.ok) {
+          throw new Error(runtime.problem.title);
+        }
+        expect((await runCell(notebook, "regulars")).state).toMatchObject({
+          outcome: { kind: "succeeded" },
+        });
+        const regulars = [...notebook.state.variables.values()].find(
+          (variable) => variable.name === "regulars",
+        );
+        expect(regulars).toMatchObject({ type: "query", preview: "6 rows" });
       } finally {
         notebook.close();
       }
@@ -1162,6 +1215,7 @@ describe("mori demo", () => {
       "mori-compose",
       "mori-js",
       "mori-lua",
+      "mori-malloy",
       "mori-sql",
     ]);
 
@@ -1177,17 +1231,32 @@ describe("mori demo", () => {
       { id: "sql", engine: "sql", source: "managed" },
       { id: "js", engine: "js", source: "managed" },
       { id: "lua", engine: "lua", source: "managed" },
+      { id: "malloy", engine: "malloy", source: "managed" },
       { id: "compose", engine: "compose", source: "managed" },
     ]);
     const files = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "js"));
     expect(files.toSorted()).toEqual(["automata.js", "orbits.js", "pricing.js"]);
     const lua = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "lua"));
     expect(lua.toSorted()).toEqual(["automata.lua", "physics.lua"]);
+    const malloy = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "malloy"), {
+      recursive: true,
+    });
+    expect(malloy.toSorted()).toEqual([
+      "data",
+      "data/customers.parquet",
+      "data/orders.parquet",
+      "data/products.parquet",
+      "models",
+      "models/catalog.malloy",
+      "models/orders.malloy",
+      "shop.malloynb",
+    ]);
     const composite = await NodeFs.readdir(
       NodePath.join(run.cwd, "examples", "compose"),
     );
     expect(composite.toSorted()).toEqual([
       "checkout.mori",
+      "coffee.mori",
       "fireflies.mori",
       "members.mori",
       "rides.mori",

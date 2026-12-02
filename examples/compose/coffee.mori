@@ -1,0 +1,140 @@
+# mori-compose notebook v1
+# {}
+# %% {"id":"intro","name":"intro","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":531}
+%%md
+# The morning rush
+
+A café's day, modeled in [Malloy](https://www.malloydata.dev/). DuckDB holds the
+menu, JavaScript simulates the cups of each drink sold an hour, Malloy joins them
+into a `sales` source with revenue measures and a view by hour, and Lua draws the
+day. Under **Inputs**, drag `rush` to make the morning busier, and change
+`busy`, the cups an hour that make a rush hour, to shade different hours.
+
+The last cells link the regulars from **shop.malloynb** on the Malloy host and
+summarize them with Malloy again.
+# %% {"id":"menu","name":"menu","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":221}
+%%sql
+SELECT * FROM (VALUES
+  ('espresso', 'coffee', 2.8),
+  ('latte', 'coffee', 3.6),
+  ('filter', 'coffee', 2.9),
+  ('chai', 'tea', 3.2),
+  ('green tea', 'tea', 2.5),
+  ('cocoa', 'other', 3.4)
+) AS t(drink, kind, price)
+# %% {"id":"rush","name":"rush","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":124}
+%%js
+// How much busier the morning peak is than a quiet hour.
+const rush = mori.live(1.6, { min: 0.5, max: 3, step: 0.1 });
+# %% {"id":"busy","name":"busy","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":21}
+%%js
+const busy = 60;
+# %% {"id":"today","name":"today","config":{"column":null,"disabled":false,"hide_code":true,"expand_output":false},"length":781}
+%%js
+// Cups of each drink an hour, from opening at 7 to closing at 19. Coffee peaks
+// with the morning rush, tea after lunch, and cocoa when school is out.
+const _drinks = ["espresso", "latte", "filter", "chai", "green tea", "cocoa"];
+const _peak = (clock, at, width) => Math.exp(-(((clock - at) / width) ** 2));
+const today = [];
+for (let clock = 7; clock < 19; clock++) {
+  for (const [i, drink] of _drinks.entries()) {
+    const coffee = i < 3 ? rush * 14 * _peak(clock, 8.5, 1.6) + 4 : 0;
+    const tea = i === 3 || i === 4 ? 9 * _peak(clock, 15, 2) + 2 : 0;
+    const cocoa = i === 5 ? 7 * _peak(clock, 16.5, 1.2) + 1 : 0;
+    const wobble = ((clock * 7 + i * 3) % 5) - 2;
+    today.push({ clock, drink, cups: Math.max(0, Math.round(coffee + tea + cocoa + wobble)) });
+  }
+}
+# %% {"id":"sales","name":"sales","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":372}
+%%malloy
+source: sales is today extend {
+  join_one: menu on drink = menu.drink
+
+  dimension: part is
+    pick 'morning' when clock < 11
+    pick 'midday' when clock < 15
+    else 'afternoon'
+
+  measure:
+    cups_sold is cups.sum()
+    revenue is sum(cups * menu.price)
+
+  view: by_clock is {
+    group_by: clock
+    aggregate: cups_sold, revenue
+    order_by: clock
+  }
+}
+# %% {"id":"hourly","name":"hourly","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":43}
+%%malloy
+query: hourly is sales -> by_clock
+# %% {"id":"by_kind","name":"by_kind","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":109}
+%%malloy
+query: by_kind is sales -> {
+  group_by: clock, menu.kind
+  aggregate: cups_sold
+  order_by: clock
+}
+# %% {"id":"rushes","name":"rushes","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":126}
+%%malloy
+query: rushes is sales -> {
+  group_by: clock
+  aggregate: cups_sold
+  having: cups_sold >= $busy
+  order_by: clock
+}
+# %% {"id":"parts","name":"parts","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":161}
+%%malloy
+run: sales -> {
+  group_by: part
+  aggregate: cups_sold, revenue
+  nest: top_drinks is {
+    group_by: drink
+    aggregate: cups_sold
+    limit: 2
+  }
+}
+# %% {"id":"chart","name":"chart","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1249}
+%%lua
+-- Cups an hour stacked by kind, with the rush hours shaded.
+local _w, _h = 640, 300
+local _kinds = { "coffee", "tea", "other" }
+local _colors = { coffee = draw.palette[1], tea = draw.palette[2], other = draw.palette[3] }
+local _top = 0
+for _, row in ipairs(hourly) do _top = math.max(_top, row.cups_sold) end
+local _x = draw.scale(7, 19, 48, _w - 16)
+local _y = draw.scale(0, _top * 1.1, _h - 36, 32)
+local _c = draw.canvas(_w, _h, {
+  title = "Cups sold by hour",
+  description = string.format("%d rush hours at %d cups or more", #rushes, busy),
+})
+for _, row in ipairs(rushes) do
+  _c:rect(_x(row.clock), 32, _x(row.clock + 1) - _x(row.clock), _h - 68, { fill = "#f4d35e", opacity = 0.3 })
+end
+_c:axes(_x, _y, { x = "hour", y = "cups", grid = true })
+local _below = {}
+for _, row in ipairs(by_kind) do
+  local base = _below[row.clock] or 0
+  _c:rect(_x(row.clock) + 3, _y(base + row.cups_sold), _x(row.clock + 1) - _x(row.clock) - 6,
+    _y(base) - _y(base + row.cups_sold), { fill = _colors[row.kind] })
+  _below[row.clock] = base + row.cups_sold
+end
+for i, kind in ipairs(_kinds) do
+  _c:rect(52 + (i - 1) * 86, 9, 10, 10, { fill = _colors[kind], radius = 2 })
+  _c:text(67 + (i - 1) * 86, 18, kind, { fill = draw.ink, size = 12 })
+end
+_c
+# %% {"id":"takings","name":"takings","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":82}
+%%js
+const takings = hourly.reduce((sum, row) => sum + row.revenue, 0).toFixed(2);
+# %% {"id":"regulars","name":"regulars","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":57}
+%%link malloy:../malloy/shop.malloynb
+regulars = regulars
+# %% {"id":"loyal","name":"loyal","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":126}
+%%malloy
+run: regulars -> {
+  aggregate:
+    customers is count()
+    spent is revenue.sum()
+    orders is order_count.sum()
+}

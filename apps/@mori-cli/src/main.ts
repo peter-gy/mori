@@ -14,6 +14,7 @@ import type * as Host from "@mori/core/Host";
 import type * as Gateway from "@mori/gateway/Gateway";
 import { JsHost } from "@mori/js";
 import { LuaHost, writeExamples as writeLuaExamples } from "@mori/lua";
+import { MalloyHost, writeExamples as writeMalloyExamples } from "@mori/malloy";
 import { checkSqliteNode, SqlHost } from "@mori/sql";
 import type { CellFormat } from "@mori/sql";
 import { Cause, Effect, Exit, Fiber } from "effect";
@@ -63,6 +64,7 @@ const composeEngines = (python: string | undefined) => [
     : [Engines.python({ checkout: NodePath.resolve(python) })]),
   Engines.js(),
   Engines.lua(),
+  Engines.malloy(),
 ];
 
 /** The engines `mori serve` offers. */
@@ -97,10 +99,17 @@ export const engines = new Map<string, Engine>([
     },
   ],
   [
+    "malloy",
+    {
+      description: "Malloy notebooks and models whose queries run on DuckDB",
+      build: (path) => MalloyHost.layer({ root: NodePath.resolve(path) }),
+    },
+  ],
+  [
     "compose",
     {
       description:
-        "Composite notebooks whose cells run in DuckDB, Python, JavaScript, and Lua as one graph",
+        "Composite notebooks whose cells run in DuckDB, Malloy, Python, JavaScript, and Lua as one graph",
       build: (path, options) =>
         ComposeHost.layer({
           root: NodePath.resolve(path),
@@ -117,7 +126,7 @@ const engineNames = [...engines.keys()].join("|");
 const usage = `mori serves marimo hosts and works with the notebooks they serve.
 
 Usage
-  mori demo [dir]                            serve example SQL, JavaScript, Lua, composite, and Python hosts in the browser
+  mori demo [dir]                            serve example SQL, JavaScript, Lua, Malloy, composite, and Python hosts in the browser
   mori web                                   open every host on this machine in the browser
   mori serve <${engineNames}> <path>              serve a host's API and publish its record
   mori examples [dir]                        write the example databases and notebooks
@@ -336,15 +345,21 @@ async function credential(values: Values, flag: "token-file" | "key-file") {
 const luaExamples = (paths: Examples.Layout) =>
   writeLuaExamples(NodePath.join(NodePath.dirname(paths.js), "lua"));
 
+/** Where the Malloy project lives, beside the other engines' examples. */
+const malloyExamples = (paths: Examples.Layout) =>
+  writeMalloyExamples(NodePath.join(NodePath.dirname(paths.js), "malloy"));
+
 async function examples(target: string | undefined) {
   const paths = await Examples.write(target ?? "mori-examples");
   const lua = await luaExamples(paths);
+  const malloy = await malloyExamples(paths);
   process.stdout.write(
     [
       `${paint("bold", "mori")} examples`,
       `  sql     ${paths.sql}`,
       `  js      ${paths.js}`,
       `  lua     ${lua}`,
+      `  malloy  ${malloy}`,
       `  python  ${paths.python}`,
       `  compose ${paths.compose}`,
       "",
@@ -530,6 +545,7 @@ async function demo(values: Values, target: string | undefined) {
 
   const paths = await Examples.write(target ?? "mori-examples");
   const lua = await luaExamples(paths);
+  const malloy = await malloyExamples(paths);
   const fromEnv = process.env.MARIMO_CHECKOUT;
   const checkout = values.marimo ?? (fromEnv === "" ? undefined : fromEnv);
   await untilSignal(
@@ -556,6 +572,11 @@ async function demo(values: Values, target: string | undefined) {
         host: LuaHost.layer({ root: lua }),
         port: 0,
         name: "mori-lua",
+      });
+      const malloyHost = yield* serveHost({
+        host: MalloyHost.layer({ root: malloy }),
+        port: 0,
+        name: "mori-malloy",
       });
       const marimo = python === undefined ? undefined : yield* Fiber.join(python);
       const sources: Array<{
@@ -604,6 +625,13 @@ async function demo(values: Values, target: string | undefined) {
         NodePath.join(paths.js, "pricing.js"),
         ["growth", "churn", "months"],
         "members.mori and its consumer checkout.mori",
+      );
+      source(
+        "malloy",
+        { name: "mori-malloy", url: malloyHost.api, token: malloyHost.token },
+        NodePath.join(malloy, "shop.malloynb"),
+        ["regulars"],
+        "coffee.mori",
       );
       if (marimo !== undefined) {
         source(
@@ -654,6 +682,14 @@ async function demo(values: Values, target: string | undefined) {
           description: "Notebooks with live inputs and animated drawings in Lua",
         },
         {
+          id: "malloy",
+          name: "Malloy",
+          url: malloyHost.api,
+          token: malloyHost.token,
+          engine: "malloy",
+          description: "Semantic models whose imports compose, queried on DuckDB",
+        },
+        {
           id: "compose",
           name: "Composite",
           url: compose.api,
@@ -661,8 +697,8 @@ async function demo(values: Values, target: string | undefined) {
           engine: "compose",
           description:
             checkout === undefined
-              ? "Notebooks whose DuckDB, JavaScript, and Lua cells form one graph"
-              : "Notebooks whose DuckDB, Python, JavaScript, and Lua cells form one graph",
+              ? "Notebooks whose DuckDB, Malloy, JavaScript, and Lua cells form one graph"
+              : "Notebooks whose DuckDB, Malloy, Python, JavaScript, and Lua cells form one graph",
         },
       ];
 
