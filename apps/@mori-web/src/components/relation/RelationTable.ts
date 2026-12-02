@@ -1234,7 +1234,21 @@ const Body = RelationTableDef.fragment((h, model: RelationTableModel, view: View
     before > 0 && spacer("before", before),
     rows.map(({ index, cells }) => {
       if (!cells) {
-        return spacer(`pending-${index}`, Viewport.rowHeight);
+        // A row still loading after a fast scroll keeps its number and placeholders.
+        return h.tr
+          .key(`pending-${index}`)
+          .class("relation-loading")
+          .attr("aria-hidden", "true")
+          .children(
+            h.th.class("relation-row-index").children(count(index + 1)),
+            model.columns.map((column, position) =>
+              h.td
+                .key(String(column))
+                .attr("data-numeric", numeric(kinds[position]) ? "" : undefined)
+                .children(h.i),
+            ),
+            filler,
+          );
       }
       const selected = model.selected.includes(index);
       const number = index + 1;

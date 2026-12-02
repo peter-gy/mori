@@ -50,6 +50,9 @@ type Bar = {
   readonly filters: ReadonlyArray<Relations.Filter>;
 };
 
+const unique = (profile: Relations.Profile) =>
+  profile.distinct > 1 && profile.distinct === profile.total - profile.nulls;
+
 /** The bars of a profile: its numeric bins, or else its most frequent values. */
 export function bars(
   profile: Relations.Profile,
@@ -72,6 +75,10 @@ export function bars(
         ],
       };
     });
+  }
+  // Text values that each occur once, such as emails, draw no bars: they would all be equal.
+  if (kind === "text" && unique(profile)) {
+    return [];
   }
   return profile.top.slice(0, limit).map(({ value, count: frequency }) => ({
     key: value,
@@ -141,7 +148,9 @@ export function caption(profile: Relations.Profile, kind: Kind, name: string) {
     min === null ||
     max === null ||
     !(numeric(kind) || kind === "date" || kind === "time")
-      ? `${count(profile.distinct)} ${profile.distinct === 1 ? "value" : "values"}`
+      ? kind === "text" && unique(profile)
+        ? `${count(profile.distinct)} unique`
+        : `${count(profile.distinct)} ${profile.distinct === 1 ? "value" : "values"}`
       : kind === "date" || kind === "time"
         ? dates(min, max)
         : min === max

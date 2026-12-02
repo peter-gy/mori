@@ -1,4 +1,5 @@
 /** The row inspector: every field of one row, with the active field's actions. @module */
+import { Mount } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
 import { Button, Icon } from "@mori/design";
 import type * as Relations from "@mori/protocol/Relations";
@@ -6,6 +7,14 @@ import { added } from "./filters.ts";
 import type { Kind } from "./format.ts";
 import { count, fullValue } from "./format.ts";
 import { TypeGlyph } from "./glyph.ts";
+import { Effect } from "effect";
+
+/** Brings the inspector into view as it opens, when the grid sits low on the page. */
+const Reveal = Mount.make("RevealRelationInspector", {}, (node: HTMLElement) =>
+  Effect.sync(() => node.scrollIntoView({ block: "nearest" })).pipe(
+    Effect.andThen(Effect.never),
+  ),
+);
 
 export type InspectorState = {
   readonly row: number;
@@ -46,6 +55,7 @@ export const Inspector = <M>(
   return h.section
     .id(id)
     .class("relation-inspector")
+    .onMount(Reveal())
     .attr("aria-label", `Row ${count(row + 1)}`)
     .children(
       h.header.children(

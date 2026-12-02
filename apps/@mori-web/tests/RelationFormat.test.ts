@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { caption } from "../src/components/relation/distribution.ts";
+import { bars, caption } from "../src/components/relation/distribution.ts";
 import { chips } from "../src/components/relation/filters.ts";
 import {
   columnKind,
@@ -170,6 +170,19 @@ describe("relation header caption", () => {
 
   it("writes an identifier's range as its cells show it", () => {
     expect(caption(profile, "integer", "order_id")).toBe("100003 – 124052");
+  });
+
+  it("counts text whose every value is different as unique", () => {
+    const emails = {
+      ...profile,
+      total: 6000,
+      distinct: 6000,
+      min: null,
+      max: null,
+      top: [{ value: "ada@example.com", count: 1 }],
+    };
+    expect(caption(emails, "text", "email")).toBe("6,000 unique");
+    expect(bars(emails, 0, "text", "email", 12)).toEqual([]);
   });
 });
 
