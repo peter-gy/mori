@@ -129,21 +129,31 @@ export async function read(
   return await query("sqlite", relation, request, reader(db));
 }
 
+function encode(value: SQLOutputValue, encoding: "json" | undefined) {
+  // SQLite can store INTEGER and integral REAL values in the same column.
+  if (encoding === "json" && typeof value === "number" && Number.isInteger(value)) {
+    return '{"$mori":"real","value":' + jsonCell(value) + "}";
+  }
+  return encoding === "json" ? jsonCell(value) : value;
+}
+
 export function reader(db: DatabaseSync): Read {
-  return async (sql, parameters, encoding) =>
-    prepare(db, sql)
-      .all(...parameters)
-      .map((row) =>
-        Object.values(row).map((value) => {
-          // SQLite can store INTEGER and integral REAL values in the same column.
-          if (
-            encoding === "json" &&
-            typeof value === "number" &&
-            Number.isInteger(value)
-          ) {
-            return '{"$mori":"real","value":' + jsonCell(value) + "}";
-          }
-          return encoding === "json" ? jsonCell(value) : value;
-        }),
-      );
+  return async (sql, parameters, encoding, fits) => {
+    const rows: Array<ReadonlyArray<unknown>> = [];
+    for (const row of prepare(db, sql).iterate(...parameters)) {
+      const values = Object.values(row).map((value) => encode(value, encoding));
+      if (fits && !fits(values.map(cell))) {
+        break;
+      }
+      rows.push(values);
+    }
+    return rows;
+  };
+}
+
+function cell(value: unknown) {
+  if (value === null || typeof value === "string") {
+    return value;
+  }
+  throw new Error("Expected SQL result text");
 }

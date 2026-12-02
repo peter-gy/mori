@@ -173,13 +173,6 @@ function batch(
       }
       return Effect.succeed(page);
     }),
-    Effect.catch((error) =>
-      query.limit > 1 &&
-      !error.stale &&
-      /too large|too many bytes|size limit|byte limit|exceeds/i.test(error.message)
-        ? batch(gateway, address, { ...query, limit: Math.floor(query.limit / 2) })
-        : Effect.fail(error),
-    ),
   );
 }
 

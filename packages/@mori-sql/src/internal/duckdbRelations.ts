@@ -158,6 +158,13 @@ export async function read(
   }
 }
 
+function text(value: unknown) {
+  if (value === null || typeof value === "string") {
+    return value;
+  }
+  throw new Error("Expected SQL result text");
+}
+
 /** Binds aggregate and page parameters and interrupts native reads on disconnect. */
 export async function withRead<A>(
   db: DuckDBConnection,
@@ -168,17 +175,17 @@ export async function withRead<A>(
   const interrupt = () => db.interrupt();
   signal.addEventListener("abort", interrupt, { once: true });
   try {
-    return await work(async (sql, parameters, encoding) => {
+    return await work(async (sql, parameters, encoding, fits) => {
       signal.throwIfAborted();
       const statement = await db.prepare(sql);
       try {
         statement.bind(parameters);
         signal.throwIfAborted();
         const result = await statement.start().getResult();
-        if (encoding === undefined) {
+        if (encoding === undefined && fits === undefined) {
           return await result.getRows();
         }
-        const rows: Array<Array<string | null>> = [];
+        const rows: Array<ReadonlyArray<string | null>> = [];
         const types = result.columnTypes();
         for await (const chunk of result) {
           signal.throwIfAborted();
@@ -186,7 +193,14 @@ export async function withRead<A>(
             jsonColumn(chunk.getColumnVector(i), types[i]),
           );
           for (let row = 0; row < chunk.rowCount; row++) {
-            rows.push(readers.map((read) => read(row)));
+            const values =
+              encoding === undefined
+                ? chunk.getRowValues(row).map(text)
+                : readers.map((read) => read(row));
+            if (fits && !fits(values)) {
+              return rows;
+            }
+            rows.push(values);
           }
         }
         return rows;

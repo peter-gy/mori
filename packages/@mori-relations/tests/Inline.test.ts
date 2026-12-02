@@ -113,7 +113,7 @@ it("keeps HTML and external resources in their ordinary media renderers", () => 
   ).toBeNull();
 });
 
-it("bounds response bytes while keeping retained values readable in smaller pages", () => {
+it("ends a page at the byte budget and resumes at the next offset", () => {
   const cell = "x".repeat(500_000);
   const table = Inline.decode({
     mimetype: "application/json",
@@ -122,12 +122,30 @@ it("bounds response bytes while keeping retained values readable in smaller page
   if (!table) {
     throw new Error("The inline table was not decoded");
   }
-  expect(() => table.query(page)).toThrow(/4 MiB size limit/);
-  expect(table.query({ ...page, offset: 9, limit: 1 })).toMatchObject({
+  const first = table.query(page);
+  expect(first).toMatchObject({ kind: "page", offset: 0, total: 10 });
+  const read = first.kind === "page" ? first.rows.length : 0;
+  expect(read).toBe(8);
+  expect(table.query({ ...page, offset: read })).toMatchObject({
+    offset: 8,
     total: 10,
-    rows: [[cell]],
+    rows: [[cell], [cell]],
   });
   expect(() => table.query({ ...page, limit: 1001 })).toThrow(/bounded table query/);
+});
+
+it("answers a row larger than the byte budget on its own page", () => {
+  const cell = "y".repeat(900_000);
+  const table = Inline.decode({
+    mimetype: "application/json",
+    data: JSON.stringify([
+      { a: cell, b: cell, c: cell, d: cell, e: cell },
+      { a: "z", b: "z", c: "z", d: "z", e: "z" },
+    ]),
+  });
+  const result = table?.query(page);
+  expect(result).toMatchObject({ total: 2 });
+  expect(result?.kind === "page" && result.rows.length).toBe(1);
 });
 
 it("uses numeric comparison and groups equivalent JSON number representations", () => {

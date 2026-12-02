@@ -67,7 +67,7 @@ export type ExportSelection = typeof ExportSelection.Type;
 /** The media type for a completed Parquet file. */
 export const parquetMediaType = "application/vnd.apache.parquet";
 
-/** Read up to 1000 rows, or summarize one column over the same filtered rows. */
+/** Read up to 1000 rows within the page byte budget, or summarize one column over the same filtered rows. */
 export const Query = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("page"),
@@ -81,7 +81,36 @@ export const Query = Schema.Union([
 ]).annotate({ identifier: "MoriRelationQuery" });
 export type Query = typeof Query.Type;
 
-/** Cells are display text by default. With JSON encoding, each non-null cell is a complete JSON value. */
+/** The most row data one page carries, counted by {@link pageBudget}. */
+export const pageBytes = 4 * 1024 * 1024;
+
+/**
+ * Admits a page's rows in order while they fit {@link pageBytes}, counting each row as
+ * the UTF-8 length of its JSON array plus one separator. The first row always fits, so
+ * a page that starts before the total makes progress.
+ */
+export function pageBudget() {
+  const encoder = new TextEncoder();
+  let bytes = 0;
+  let rows = 0;
+  return (row: ReadonlyArray<string | null>) => {
+    const size = encoder.encode(JSON.stringify(row)).length + 1;
+    if (rows > 0 && bytes + size > pageBytes) {
+      return false;
+    }
+    bytes += size;
+    rows += 1;
+    return true;
+  };
+}
+
+/**
+ * Cells are display text by default. With JSON encoding, each non-null cell is a complete JSON value.
+ *
+ * A page holds at most `limit` rows and stops before the row that would pass
+ * {@link pageBytes}. It holds at least one row when `offset` is below `total`. Read the
+ * next rows at `offset + rows.length`.
+ */
 export const Page = Schema.Struct({
   kind: Schema.Literal("page"),
   offset: Count,

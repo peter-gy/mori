@@ -1,13 +1,18 @@
 /** Runs pages, profiles, and selections over SQL relation column ordinals. @module */
-import type * as Relations from "@mori/protocol/Relations";
+import * as Relations from "@mori/protocol/Relations";
 import * as Render from "../Render.ts";
 import { quote, tokenize } from "./lexer.ts";
 
 export type Parameter = string | number | bigint;
+/**
+ * Runs one statement. With `fits`, the reader stops before the first row of text cells
+ * that `fits` rejects.
+ */
 export type Read = (
   sql: string,
   parameters: Array<Parameter>,
   encoding?: "json",
+  fits?: (row: ReadonlyArray<string | null>) => boolean,
 ) => Promise<ReadonlyArray<ReadonlyArray<unknown>>>;
 
 type Engine = "duckdb" | "sqlite";
@@ -298,22 +303,26 @@ async function page(
       encoding ? field(i) : display(engine, relation.columns[i].type, field(i)),
     )
     .join(", ");
+  const fits = Relations.pageBudget();
   const rows = live
     ? await read(
         `SELECT ${projection} FROM data${where}${request.sort?.length ? " ORDER BY " + order : ""} LIMIT ? OFFSET ?`,
         [...values, limit, offset],
         encoding,
+        fits,
       )
     : where || request.sort?.length
       ? await read(
           `SELECT ${projection} FROM data${where} ORDER BY ${order} LIMIT ? OFFSET ?`,
           [...values, limit, offset],
           encoding,
+          fits,
         )
       : await read(
           `SELECT ${projection} FROM data WHERE rowid ${engine === "duckdb" ? ">=" : ">"} ? ORDER BY rowid LIMIT ?`,
           [offset, limit],
           encoding,
+          fits,
         );
   return { ...result, rows: rows.map((row) => row.map(cell)) };
 }
@@ -458,7 +467,7 @@ export function queryCatalog(
       ? ", row_number() OVER () AS rowid"
       : "";
   const prefix = `WITH data AS (SELECT ${columns.join(", ")}${rowid} FROM ${reference} AS source) `;
-  return query(engine, relation, request, (sql, parameters, encoding) =>
-    read(prefix + sql, parameters, encoding),
+  return query(engine, relation, request, (sql, parameters, encoding, fits) =>
+    read(prefix + sql, parameters, encoding, fits),
   );
 }

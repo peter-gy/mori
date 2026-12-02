@@ -208,16 +208,18 @@ function profile(
   return { ...result, bins };
 }
 
-function bounded(result: Relations.Result): Relations.Result {
-  let bytes = 128;
-  const entries = result.kind === "page" ? result.rows : [result];
-  for (const entry of entries) {
-    bytes += encoder.encode(JSON.stringify(entry)).length + 1;
-    if (bytes > resultLimit) {
-      throw new RangeError("The table response exceeds the 4 MiB size limit");
-    }
+function bounded(result: Relations.Profile): Relations.Profile {
+  if (encoder.encode(JSON.stringify(result)).length > resultLimit) {
+    throw new RangeError("The column summary exceeds the 4 MiB size limit");
   }
   return result;
+}
+
+/** Keeps the leading rows that fit the page byte budget. */
+function fitted<R extends ReadonlyArray<string | null>>(rows: ReadonlyArray<R>) {
+  const fits = Relations.pageBudget();
+  const end = rows.findIndex((row) => !fits(row));
+  return end === -1 ? rows : rows.slice(0, end);
 }
 
 /** Search and filter before counting, profiling or paging. Nulls sort last in both directions. */
@@ -287,29 +289,31 @@ export function query(table: Snapshot, request: Relations.Query): Relations.Resu
         : new Map(table.data.map((row, index) => [row, index]));
     const tokens = table.json;
     const columns = projection ?? table.columns.map((_, i) => i);
-    return bounded({
+    return {
       kind: "page",
       encoding: "json",
       offset: request.offset,
       total: ordered.length,
-      rows: page.map((row, i) => {
-        const index = native ? native.get(row) : request.offset + i;
-        if (index === undefined) {
-          throw new Error("Selected row is missing from the retained table");
-        }
-        return columns.map((column) => {
-          const value = row[column];
-          return (
-            tokens[index][column] ?? (value === null ? null : JSON.stringify(value))
-          );
-        });
-      }),
-    });
+      rows: fitted(
+        page.map((row, i) => {
+          const index = native ? native.get(row) : request.offset + i;
+          if (index === undefined) {
+            throw new Error("Selected row is missing from the retained table");
+          }
+          return columns.map((column) => {
+            const value = row[column];
+            return (
+              tokens[index][column] ?? (value === null ? null : JSON.stringify(value))
+            );
+          });
+        }),
+      ),
+    };
   }
-  return bounded({
+  return {
     kind: "page",
     offset: request.offset,
     total: ordered.length,
-    rows: projection ? page.map((row) => projection.map((i) => row[i])) : page,
-  });
+    rows: fitted(projection ? page.map((row) => projection.map((i) => row[i])) : page),
+  };
 }

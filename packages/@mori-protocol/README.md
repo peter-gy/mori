@@ -83,7 +83,11 @@ live query that can run in the notebook, or `{ kind: "snapshot", reason }` when
 the execution's retained rows are the reproducible source. Use the export
 operation to save those rows. Generating SQL leaves the notebook unchanged.
 
-A page carries the filtered total and rows of strings and nulls. Pass
+A page carries the filtered total and rows of strings and nulls. It holds at most
+`limit` rows and at most 4 MiB of row data (`Relations.pageBytes`), counting each
+row as the UTF-8 length of its JSON array. The host ends the page before the row
+that would pass the budget and returns at least one row while `offset` is below
+`total`. Request the following rows at `offset + rows.length`. Pass
 `encoding: "json"` in the page query to request typed values. A host that supports
 the encoding echoes `encoding: "json"` on the page. Parse each non-null cell
 string as one JSON value. Use the relation descriptor and the projection

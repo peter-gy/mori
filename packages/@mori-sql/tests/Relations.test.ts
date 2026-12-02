@@ -307,6 +307,54 @@ describe.each(["duckdb", "sqlite"] as const)("%s retained results", (engine) => 
     }
   });
 
+  it("ends a page at the byte budget and resumes at the next offset", async () => {
+    const s = await setup(engine);
+    try {
+      await s.add(
+        "wide",
+        engine === "duckdb"
+          ? "SELECT i, repeat('x', 500000) AS cell FROM range(10) AS items(i)"
+          : "WITH RECURSIVE items(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM items WHERE i<9) SELECT i, replace(hex(zeroblob(250000)), '0', 'x') AS cell FROM items",
+      );
+      expect(await s.run("wide")).toMatchObject({ outcome: { kind: "succeeded" } });
+      const relation = await forCell(s, "wide");
+      for (const encoding of [undefined, "json"] as const) {
+        const query = {
+          kind: "page",
+          offset: 0,
+          limit: 10,
+          columns: [0, 1],
+          ...(encoding && { encoding }),
+        } as const;
+        const first = await read(s, relation, query);
+        if (first.kind !== "page") {
+          throw new Error("Expected a page");
+        }
+        expect(first.total).toBe(10);
+        expect(first.rows.map(([i]) => i)).toEqual([
+          "0",
+          "1",
+          "2",
+          "3",
+          "4",
+          "5",
+          "6",
+          "7",
+        ]);
+        expect(await read(s, relation, { ...query, offset: 8 })).toMatchObject({
+          offset: 8,
+          total: 10,
+          rows: [
+            ["8", expect.any(String)],
+            ["9", expect.any(String)],
+          ],
+        });
+      }
+    } finally {
+      await s.close();
+    }
+  });
+
   it("keeps a completed relation readable after cancelling an execution", async () => {
     const s = await setup(engine);
     try {
