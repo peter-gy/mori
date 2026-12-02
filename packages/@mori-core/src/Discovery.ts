@@ -25,9 +25,11 @@
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFs from "node:fs/promises";
-import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
+import { stateDir } from "@mori/protocol/Discovery";
 import { Effect, Redacted, Schema } from "effect";
+
+export { stateDir };
 import { Schemas } from "./Protocol.ts";
 import type * as Protocol from "./Protocol.ts";
 
@@ -49,15 +51,6 @@ export interface Options {
   readonly name?: string | undefined;
   /** The marimo state directory. Defaults to {@link stateDir}. */
   readonly stateDir?: string | undefined;
-}
-
-/** The marimo state directory: `$XDG_STATE_HOME/marimo`, or `~/.local/state/marimo`. */
-export function stateDir(env: NodeJS.ProcessEnv = process.env): string {
-  const home = env.XDG_STATE_HOME?.trim()
-    ? env.XDG_STATE_HOME
-    : NodePath.join(NodeOs.homedir(), ".local", "state");
-
-  return NodePath.join(home, "marimo");
 }
 
 const ps = (pid: number) =>

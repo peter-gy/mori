@@ -26,7 +26,8 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
-import { Predicate } from "effect";
+import * as NotebookSource from "@mori/protocol/NotebookSource";
+import { Predicate, Schema } from "effect";
 
 const { O_RDONLY, O_RDWR, O_CREAT, O_EXCL, O_NOFOLLOW } = NodeFs.constants;
 
@@ -40,21 +41,16 @@ const within = (relative: string) =>
   !NodePath.isAbsolute(relative);
 
 /** A file as the store last held it, told apart from any later file at its name. */
-export interface Identity {
-  readonly dev: number;
-  readonly ino: number;
-  readonly birthtimeMs: number;
-}
+export type Identity = NotebookSource.FileIdentity;
 
 /** The identity of the file `handle` holds. */
 export async function identity(handle: NodeFs.FileHandle): Promise<Identity> {
-  const found = await handle.stat();
-
-  return { dev: found.dev, ino: found.ino, birthtimeMs: found.birthtimeMs };
+  const { dev, ino, birthtimeNs } = await handle.stat({ bigint: true });
+  return { dev, ino, birthtimeNs };
 }
 
 const same = (a: Identity, b: Identity) =>
-  a.dev === b.dev && a.ino === b.ino && a.birthtimeMs === b.birthtimeMs;
+  a.dev === b.dev && a.ino === b.ino && a.birthtimeNs === b.birthtimeNs;
 
 /** Resolves a notebook path inside `root`, refusing paths that leave it. */
 export async function target(root: string, path: string): Promise<string> {
@@ -107,15 +103,17 @@ async function openVerified(root: string, path: string, flags: number) {
     });
 
     try {
-      const opened = await handle.stat();
+      const opened = await handle.stat({ bigint: true });
 
       if (!opened.isFile()) {
         throw new Error(path + " is not a regular file");
       }
 
-      const named = await NodeFs.lstat(await target(root, path)).catch(absent);
+      const named = await NodeFs.lstat(await target(root, path), {
+        bigint: true,
+      }).catch(absent);
 
-      if (named !== null && named.ino === opened.ino && named.dev === opened.dev) {
+      if (named !== null && same(named, opened)) {
         return handle;
       }
     } catch (error) {
@@ -143,7 +141,7 @@ export async function read(
   path: string,
   accept?: (head: string) => boolean,
   headBytes = 64,
-): Promise<{ readonly text: string; readonly file: Identity } | null> {
+): Promise<Revision | null> {
   const handle = await openVerified(root, path, O_RDONLY).catch(absent);
 
   if (handle === null) {
@@ -211,7 +209,15 @@ export async function create(
  * identity: a synced temporary file beside it is renamed into place, so a reader sees
  * the old file or the new one, never part of either.
  */
-export async function replaceAt(full: string, text: string): Promise<Identity> {
+export function replaceAt(full: string, text: string): Promise<Identity> {
+  return writeReplacement(full, text);
+}
+
+async function writeReplacement(
+  full: string,
+  text: string,
+  beforeCommit?: (file: Identity) => Promise<void>,
+): Promise<Identity> {
   const temporary = `${full}.${NodeCrypto.randomBytes(8).toString("hex")}.tmp`;
 
   try {
@@ -220,18 +226,16 @@ export async function replaceAt(full: string, text: string): Promise<Identity> {
       O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW,
       0o600,
     );
-    let file: Identity;
-
     try {
       await overwrite(handle, text);
       await handle.sync();
-      file = await identity(handle);
+      const file = await identity(handle);
+      await beforeCommit?.(file);
+      await NodeFs.rename(temporary, full);
+      return file;
     } finally {
       await handle.close();
     }
-    await NodeFs.rename(temporary, full);
-
-    return file;
   } finally {
     await NodeFs.rm(temporary, { force: true });
   }
@@ -246,17 +250,37 @@ export async function replace(
   return replaceAt(await target(root, path), text);
 }
 
-/** Saves against the store's last observed text, returning a conflict or the accepted revision. */
+/** The notebook's contents and file identity when the store last read or saved it. */
+export interface Revision {
+  readonly text: string;
+  readonly file: Identity;
+}
+
+class FileChanged extends Error {
+  readonly gone: boolean;
+
+  constructor(gone: boolean) {
+    super("The notebook file changed while the host saved it");
+    this.gone = gone;
+  }
+}
+
+const isFileChanged = Schema.is(Schema.instanceOf(FileChanged));
+
+/** Saves against the store's last observed revision, or asks the caller to resolve a conflict. */
 export async function save(
   root: string,
   path: string,
   text: string,
-  expected: string | undefined,
+  expected: Revision | undefined,
   decision: string | undefined,
+  bookmarkState?: string,
 ) {
   const onDisk = await read(root, path);
+  const continues =
+    onDisk !== null && expected !== undefined && same(onDisk.file, expected.file);
 
-  if (expected !== undefined && (onDisk?.text ?? null) !== expected) {
+  if (expected !== undefined && (!continues || onDisk?.text !== expected.text)) {
     if (decision === "reload" && onDisk !== null) {
       return { kind: "reloaded", ...onDisk } as const;
     }
@@ -266,7 +290,48 @@ export async function save(
     }
   }
 
-  return { kind: "saved", file: await replace(root, path, text), text } as const;
+  const full = await target(root, path);
+  const project =
+    bookmarkState !== undefined && continues && full === NodePath.join(root, path)
+      ? NotebookSource.projectKey(root, await NodeFs.lstat(root, { bigint: true }))
+      : undefined;
+  const location =
+    project === undefined ? undefined : NotebookSource.hash([project, path]);
+  const before = continues ? NotebookSource.fileKey(onDisk.file) : undefined;
+  let after: string | undefined;
+
+  try {
+    const file = await writeReplacement(full, text, async (prepared) => {
+      // The receipt names the prepared inode. A later replacement at the path cannot inherit it.
+      after = NotebookSource.fileKey(prepared);
+      if (bookmarkState !== undefined && location !== undefined && before && after) {
+        await NotebookSource.prepare(bookmarkState, location, before, after);
+      }
+
+      const currentPath = await target(root, path);
+      const current = await NodeFs.lstat(full, { bigint: true }).catch(absent);
+      if (
+        currentPath !== full ||
+        (current === null
+          ? onDisk !== null
+          : !current.isFile() || onDisk === null || !same(current, onDisk.file))
+      ) {
+        throw new FileChanged(current === null);
+      }
+    });
+    if (bookmarkState !== undefined && location !== undefined && before && after) {
+      await NotebookSource.forget(bookmarkState, location, before);
+    }
+    return { kind: "saved", file, text } as const;
+  } catch (error) {
+    if (bookmarkState !== undefined && location !== undefined && after) {
+      await NotebookSource.forget(bookmarkState, location, after);
+    }
+    if (isFileChanged(error)) {
+      return { kind: "conflict", gone: error.gone } as const;
+    }
+    throw error;
+  }
 }
 
 /**
@@ -322,7 +387,7 @@ export async function remove(root: string, path: string, file: Identity) {
     return false;
   }
 
-  const found = await NodeFs.lstat(full).catch(absent);
+  const found = await NodeFs.lstat(full, { bigint: true }).catch(absent);
 
   if (found === null || !same(file, found)) {
     return false;

@@ -3,6 +3,7 @@ import * as NodeFs from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
+import * as NotebookSource from "@mori/protocol/NotebookSource";
 import { Effect, Exit, Schema, Scope } from "effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import * as Gateway from "../src/Gateway.ts";
@@ -35,7 +36,11 @@ interface Seen {
  *
  * `/api/marimo/v1/page` answers with an HTML page, as a host's own frontend would.
  */
-async function upstream(catalog = { status: 200, type: "text/event-stream" }) {
+async function upstream(
+  catalog = { status: 200, type: "text/event-stream" },
+  records: () => ReadonlyArray<{ event: string; data: unknown }> = () => [],
+  save?: () => Promise<void>,
+) {
   const seen: Array<Seen> = [];
   let streamsClosed = 0;
   const server = NodeHttp.createServer((request, response) => {
@@ -68,11 +73,26 @@ async function upstream(catalog = { status: 200, type: "text/event-stream" }) {
           return;
         }
 
+        for (const { event, data } of records()) {
+          response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+        }
         response.write("event: ready\nid: 1\ndata: {}\n\n");
         response.on("close", () => {
           streamsClosed += 1;
         });
 
+        return;
+      }
+
+      if (save && request.method === "POST" && request.url?.endsWith("/save")) {
+        void save().then(
+          () =>
+            response.writeHead(200, { "content-type": "application/json" }).end("{}"),
+          () =>
+            response
+              .writeHead(500, { "content-type": "application/problem+json" })
+              .end("{}"),
+        );
         return;
       }
 
@@ -111,7 +131,9 @@ async function start(options: Partial<Gateway.Options> = {}) {
 
 const decodeSession = Schema.decodeUnknownSync(Schema.Struct({ token: Schema.String }));
 const decodeHosts = Schema.decodeUnknownSync(
-  Schema.Array(Schema.Struct({ id: Schema.String, source: Schema.String })),
+  Schema.Array(
+    Schema.Struct({ id: Schema.String, source: Schema.String, url: Schema.String }),
+  ),
 );
 
 /** Trades the launch key for a session, returning the headers a page sends with it. */
@@ -128,7 +150,12 @@ async function session(served: Gateway.Served) {
 }
 
 /** Writes a discovery record for this process, as a host in another terminal would. */
-async function publishRecord(stateDir: string, url: string, token: string) {
+async function publishRecord(
+  stateDir: string,
+  url: string,
+  token: string,
+  filename = "host.json",
+) {
   const lstart = await new Promise<string>((resolve, reject) => {
     NodeChildProcess.execFile(
       "/bin/ps",
@@ -139,7 +166,7 @@ async function publishRecord(stateDir: string, url: string, token: string) {
   });
   const directory = NodePath.join(stateDir, "hosts-v1");
   await NodeFs.mkdir(directory, { recursive: true, mode: 0o700 });
-  const path = NodePath.join(directory, "host.json");
+  const path = NodePath.join(directory, filename);
   const record = {
     version: 1,
     process: {
@@ -153,6 +180,14 @@ async function publishRecord(stateDir: string, url: string, token: string) {
   await NodeFs.writeFile(path, JSON.stringify(record), { mode: 0o600 });
 
   return path;
+}
+
+async function fileKey(path: string) {
+  const key = NotebookSource.fileKey(await NodeFs.lstat(path, { bigint: true }));
+  if (key === undefined) {
+    throw new Error("The file system reports no birth time");
+  }
+  return key;
 }
 
 /** Sends a request with a chosen Host header, which fetch does not allow. */
@@ -169,6 +204,19 @@ function requestWithHost(served: Gateway.Served, host: string) {
 }
 
 describe("Gateway.serve", () => {
+  it("lists managed custom hosts whose runtime is unspecified", async () => {
+    const host = await upstream();
+    const served = await start({
+      hosts: [{ id: "lab", name: "Lab book", url: host.url, token: "secret" }],
+    });
+    const response = await fetch(`${served.origin}/api/hosts`, {
+      headers: await session(served),
+    });
+    expect(await response.json()).toMatchObject([
+      { id: "lab", name: "Lab book", engine: "unknown" },
+    ]);
+  });
+
   it("trades the launch key for a session and keeps host tokens on the server", async () => {
     const host = await upstream();
     const served = await start({
@@ -193,7 +241,7 @@ describe("Gateway.serve", () => {
     });
     expect(asLaunchKey.status).toBe(401);
     const checked = await fetch(`${served.origin}/api/session`, { headers });
-    expect(await checked.json()).toEqual({ authenticated: true });
+    expect(await checked.json()).toEqual({ canRegisterHosts: true });
 
     const listed = await fetch(`${served.origin}/api/hosts`, { headers });
     const text = await listed.text();
@@ -220,21 +268,22 @@ describe("Gateway.serve", () => {
     });
     const headers = await session(served);
 
-    const edit = await fetch(
-      `${served.origin}/api/hosts/sql/marimo/notebooks/n1/edits`,
+    const run = await fetch(
+      `${served.origin}/api/hosts/sql/marimo/notebooks/n1/runtime/runs`,
       {
         method: "POST",
         headers: {
           ...headers,
           "content-type": "application/json",
           "idempotency-key": "k1",
+          "marimo-session-id": "host-r1",
           "if-match": '"etag"',
         },
-        body: JSON.stringify({ edits: [] }),
+        body: JSON.stringify({ cells: [{ id: "a", etag: "etag" }] }),
       },
     );
-    expect(edit.status).toBe(202);
-    expect(await edit.json()).toEqual({ accepted: true });
+    expect(run.status).toBe(202);
+    expect(await run.json()).toEqual({ accepted: true });
 
     const events = await fetch(
       `${served.origin}/api/hosts/sql/marimo/events?kinds=host`,
@@ -253,11 +302,12 @@ describe("Gateway.serve", () => {
     expect(host.seen).toMatchObject([
       {
         method: "POST",
-        url: "/api/marimo/v1/notebooks/n1/edits",
-        body: '{"edits":[]}',
+        url: "/api/marimo/v1/notebooks/n1/runtime/runs",
+        body: '{"cells":[{"id":"a","etag":"etag"}]}',
         headers: {
           authorization: "Bearer secret",
           "idempotency-key": "k1",
+          "marimo-session-id": "host-r1",
           "if-match": '"etag"',
         },
       },
@@ -312,6 +362,10 @@ describe("Gateway.serve", () => {
     const publicOrigin = "https://mori.example.ts.net:8443";
     const served = await start({ publicOrigins: [publicOrigin] });
     const headers = await session(served);
+    const access = await fetch(`${served.origin}/api/session`, {
+      headers: { ...headers, origin: publicOrigin },
+    });
+    expect(await access.json()).toEqual({ canRegisterHosts: false });
     const host = await upstream();
     const body = JSON.stringify({
       url: host.url,
@@ -497,6 +551,281 @@ describe("Gateway.serve", () => {
     expect(gone.status).toBe(404);
     expect(await gone.json()).toMatchObject({ code: "host-unavailable" });
     expect(host.seen).toHaveLength(1);
+  });
+
+  it("scopes a saved notebook link to its discovered endpoint and a unique catalog path", async () => {
+    const stateDir = await NodeFs.mkdtemp(
+      NodePath.join(NodeOs.tmpdir(), "mori-links-"),
+    );
+
+    try {
+      const root = NodePath.join(stateDir, "project");
+      const file = NodePath.join(root, "review.sql");
+      await NodeFs.mkdir(root, { mode: 0o700 });
+      await NodeFs.writeFile(file, "select 42");
+
+      const project = {
+        id: "p1",
+        name: "SQL",
+        root,
+        status: "indexed",
+        message: null,
+        operations: [],
+      };
+      const notebook = {
+        id: "n1",
+        project_id: "p1",
+        name: "review.sql",
+        path: "review.sql",
+        modified_at: null,
+        operations: [],
+      };
+      const records = [
+        { event: "project", data: { project } },
+        { event: "notebook", data: { notebook } },
+      ];
+      const moved = NodePath.join(root, "renamed.sql");
+      const original = await upstream(
+        undefined,
+        () => records,
+        async () => {
+          await NodeFs.rename(file, moved);
+          const prepared = NodePath.join(root, "prepared.sql");
+          await NodeFs.writeFile(prepared, "select 73");
+          await NodeFs.rename(prepared, file);
+        },
+      );
+      const other = await upstream(undefined, () => records);
+      const record = await publishRecord(stateDir, original.url, "original-token");
+      await publishRecord(stateDir, other.url, "other-token", "other.json");
+
+      const gateway = await start({ discover: true, stateDir });
+      const route = new URL("/api/notebook-links", gateway.origin);
+      expect((await fetch(route)).status).toBe(401);
+      const headers = await session(gateway);
+      const listed = decodeHosts(
+        await (await fetch(new URL("/api/hosts", gateway.origin), { headers })).json(),
+      );
+      const registered = listed.find(({ url }) => url === original.url);
+      if (registered === undefined) {
+        throw new Error("The original host is missing from discovery");
+      }
+      const locate = (address: Record<string, string>) => {
+        route.search = new URLSearchParams(address).toString();
+        return fetch(route, { headers });
+      };
+      const decodeLink = Schema.decodeUnknownSync(
+        Schema.Struct({
+          host: Schema.String,
+          notebook: Schema.String,
+          source: Schema.String,
+        }),
+      );
+
+      const issued = await locate({ host: registered.id, notebook: "n1" });
+      expect(issued.status).toBe(200);
+      const link = decodeLink(await issued.json());
+      expect(link).toMatchObject({ host: registered.id, notebook: "n1" });
+      expect(await (await locate({ source: link.source })).json()).toEqual(link);
+      expect(other.seen).toHaveLength(0);
+
+      records.push(
+        { event: "project", data: { project: { ...project, id: "p2" } } },
+        {
+          event: "notebook",
+          data: { notebook: { ...notebook, id: "n2", project_id: "p2" } },
+        },
+      );
+      const ambiguous = await locate({ source: link.source });
+      expect(ambiguous.status).toBe(409);
+      expect(await ambiguous.json()).toMatchObject({ code: "notebook-link-ambiguous" });
+      records.splice(2);
+
+      const duplicate = await publishRecord(
+        stateDir,
+        original.url,
+        "duplicate-token",
+        "duplicate.json",
+      );
+      expect((await locate({ source: link.source })).status).toBe(409);
+      await NodeFs.rm(duplicate);
+
+      const save = new URL(
+        `/api/hosts/${registered.id}/marimo/notebooks/n1/save`,
+        gateway.origin,
+      );
+      expect((await fetch(save, { headers, method: "POST", body: "{}" })).status).toBe(
+        200,
+      );
+      expect(await NodeFs.readFile(file, "utf8")).toBe("select 73");
+      expect((await locate({ source: link.source })).status).toBe(404);
+      const recovered = decodeLink(
+        await (await locate({ host: registered.id, notebook: "n1" })).json(),
+      );
+      expect(recovered.source).not.toBe(link.source);
+      expect(await (await locate({ source: recovered.source })).json()).toEqual(
+        recovered,
+      );
+
+      await NodeFs.rm(file);
+      expect((await locate({ source: link.source })).status).toBe(404);
+      await NodeFs.writeFile(file, "select 42");
+      expect((await locate({ source: link.source })).status).toBe(404);
+      expect((await locate({ source: recovered.source })).status).toBe(404);
+      await NodeFs.rm(file);
+      await NodeFs.rename(moved, file);
+      if (process.getuid?.() !== 0) {
+        await NodeFs.chmod(root, 0o000);
+        try {
+          expect((await locate({ source: link.source })).status).toBe(404);
+        } finally {
+          await NodeFs.chmod(root, 0o700);
+        }
+      }
+
+      const contacted = original.seen.length;
+      await NodeFs.chmod(record, 0o644);
+      expect((await locate({ source: link.source })).status).toBe(404);
+      const writes = new URL(
+        `/api/hosts/${registered.id}/marimo/notebooks/n1/edits`,
+        gateway.origin,
+      );
+      expect(
+        (await fetch(writes, { headers, method: "POST", body: "{}" })).status,
+      ).toBe(404);
+      expect(original.seen).toHaveLength(contacted);
+      expect(other.seen).toHaveLength(0);
+    } finally {
+      await NodeFs.rm(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps a notebook link across receipted saves and rejects a byte-identical replacement", async () => {
+    const stateDir = await NodeFs.mkdtemp(
+      NodePath.join(NodeOs.tmpdir(), "mori-lineage-"),
+    );
+
+    try {
+      const root = NodePath.join(await NodeFs.realpath(stateDir), "project");
+      const file = NodePath.join(root, "review.sql");
+      await NodeFs.mkdir(root, { mode: 0o700 });
+      await NodeFs.writeFile(file, "select 42");
+      const records = [
+        {
+          event: "project",
+          data: {
+            project: {
+              id: "p1",
+              name: "SQL",
+              root,
+              status: "indexed",
+              message: null,
+              operations: [],
+            },
+          },
+        },
+        {
+          event: "notebook",
+          data: {
+            notebook: {
+              id: "n1",
+              project_id: "p1",
+              name: "review.sql",
+              path: "review.sql",
+              modified_at: null,
+              operations: [],
+            },
+          },
+        },
+      ];
+
+      // Saves as `mori serve` does: the receipt links the prepared file to the
+      // lineage before the rename installs it at the catalog path.
+      let saves = 0;
+      const host = await upstream(
+        undefined,
+        () => records,
+        async () => {
+          const project = NotebookSource.projectKey(
+            root,
+            await NodeFs.lstat(root, { bigint: true }),
+          );
+          const location = NotebookSource.hash([project ?? "", "review.sql"]);
+          const before = await fileKey(file);
+          const prepared = NodePath.join(root, ".review.sql.save");
+          saves += 1;
+          await NodeFs.writeFile(prepared, `select ${42 + saves}`);
+          await NotebookSource.prepare(
+            stateDir,
+            location,
+            before,
+            await fileKey(prepared),
+          );
+          await NodeFs.rename(prepared, file);
+          await NotebookSource.forget(stateDir, location, before);
+        },
+      );
+      await publishRecord(stateDir, host.url, "host-token");
+
+      const gateway = await start({ discover: true, stateDir });
+      const headers = await session(gateway);
+      const [registered] = decodeHosts(
+        await (await fetch(new URL("/api/hosts", gateway.origin), { headers })).json(),
+      );
+      if (registered === undefined) {
+        throw new Error("The host is missing from discovery");
+      }
+      const route = new URL("/api/notebook-links", gateway.origin);
+      const locate = (address: Record<string, string>) => {
+        route.search = new URLSearchParams(address).toString();
+        return fetch(route, { headers });
+      };
+      const decodeLink = Schema.decodeUnknownSync(
+        Schema.Struct({
+          host: Schema.String,
+          notebook: Schema.String,
+          source: Schema.String,
+        }),
+      );
+      const link = decodeLink(
+        await (await locate({ host: registered.id, notebook: "n1" })).json(),
+      );
+      const save = () =>
+        fetch(
+          new URL(
+            `/api/hosts/${registered.id}/marimo/notebooks/n1/save`,
+            gateway.origin,
+          ),
+          { headers, method: "POST", body: "{}" },
+        );
+
+      for (const text of ["select 43", "select 44"]) {
+        const before = await NodeFs.stat(file, { bigint: true });
+        expect((await save()).status).toBe(200);
+        expect(await NodeFs.readFile(file, "utf8")).toBe(text);
+        expect((await NodeFs.stat(file, { bigint: true })).ino).not.toBe(before.ino);
+        expect(await (await locate({ source: link.source })).json()).toEqual(link);
+      }
+
+      const copy = NodePath.join(root, "copy.sql");
+      await NodeFs.copyFile(file, copy);
+      await NodeFs.rename(copy, file);
+      const replaced = await locate({ source: link.source });
+      expect(replaced.status).toBe(404);
+      expect(await replaced.json()).toMatchObject({
+        code: "notebook-link-unavailable",
+      });
+      const fresh = decodeLink(
+        await (await locate({ host: registered.id, notebook: "n1" })).json(),
+      );
+      expect(fresh.source).not.toBe(link.source);
+
+      expect((await save()).status).toBe(200);
+      expect(await (await locate({ source: fresh.source })).json()).toEqual(fresh);
+      expect((await locate({ source: link.source })).status).toBe(404);
+    } finally {
+      await NodeFs.rm(stateDir, { recursive: true, force: true });
+    }
   });
 
   it("serves no file that a symbolic link in the web build points outside it", async () => {

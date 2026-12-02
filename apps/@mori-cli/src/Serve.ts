@@ -26,11 +26,11 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeHttp from "node:http";
 import * as Discovery from "@mori/core/Discovery";
+import { BookmarkState } from "@mori/core/FileStore";
 import type * as Host from "@mori/core/Host";
 import * as Http from "@mori/core/Http";
 import * as Protocol from "@mori/core/Protocol";
-import type { Layer } from "effect";
-import { Effect, Schema } from "effect";
+import { Effect, Layer, Schema } from "effect";
 
 /** The server could not start. */
 export class ServeError extends Schema.TaggedError<ServeError>()("ServeError", {
@@ -71,11 +71,14 @@ export interface Served {
 /** Serves `options.host` until the scope closes. */
 export const serveHost = Effect.fnUntraced(function* <E>(options: Options<E>) {
   const token = options.token ?? NodeCrypto.randomBytes(24).toString("base64url");
+  const stateDir = options.stateDir ?? Discovery.stateDir();
+  const host =
+    options.discovery === false
+      ? options.host
+      : options.host.pipe(Layer.provide(Layer.succeed(BookmarkState, stateDir)));
 
   const app = yield* Effect.acquireRelease(
-    Effect.sync(() =>
-      Http.toWebHandler(options.host, { token, origins: options.origins }),
-    ),
+    Effect.sync(() => Http.toWebHandler(host, { token, origins: options.origins })),
     (app) => Effect.promise(() => app.dispose()),
   );
 
@@ -148,7 +151,7 @@ export const serveHost = Effect.fnUntraced(function* <E>(options: Options<E>) {
           url,
           token,
           name: options.name,
-          stateDir: options.stateDir,
+          stateDir,
         }).pipe(
           Effect.mapError((cause) => new ServeError({ message: cause.message, cause })),
         )).path;

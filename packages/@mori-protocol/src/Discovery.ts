@@ -24,6 +24,15 @@ export interface DiscoverHostsOptions {
   stateDir?: string;
 }
 
+/** The marimo state directory shared by discovered hosts and clients. */
+export function stateDir(env: NodeJS.ProcessEnv = process.env): string {
+  const configured = env.XDG_STATE_HOME;
+  return join(
+    configured?.trim() ? configured : join(homedir(), ".local", "state"),
+    "marimo",
+  );
+}
+
 /** Finds live hosts in private discovery records owned by the current user. */
 export async function* discoverHosts(
   options: DiscoverHostsOptions = {},
@@ -31,15 +40,7 @@ export async function* discoverHosts(
   if (process.platform !== "darwin" && process.platform !== "linux") {
     throw new Error("discoverHosts() supports macOS and Linux.");
   }
-  const stateHome = process.env.XDG_STATE_HOME;
-  const directory = join(
-    options.stateDir ??
-      join(
-        stateHome?.trim() ? stateHome : join(homedir(), ".local", "state"),
-        "marimo",
-      ),
-    "hosts-v1",
-  );
+  const directory = join(options.stateDir ?? stateDir(), "hosts-v1");
   const uid = process.getuid?.();
   if (uid === undefined) {
     throw new Error("The host registry requires a POSIX user ID");

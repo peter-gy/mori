@@ -21,11 +21,11 @@ The gateway lists three kinds of host, in this order:
 
 | `source`  | Where it comes from                                                                                                                                    |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `managed` | `options.hosts`: hosts the calling program started, with the id, name, engine, and token it chose                                                      |
+| `managed` | `options.hosts`: hosts the calling program started, with the id, name, and token it chose and an optional engine                                       |
 | `local`   | Discovery records under `<marimo-state-dir>/hosts-v1/`, such as `marimo edit` or `mori serve` in another terminal. Rescanned on every `GET /api/hosts` |
 | `manual`  | `POST /api/hosts` with `{ url, token, name? }`                                                                                                         |
 
-A discovered record named `marimo` has the engine `python`. A record named `mori-<engine>` has the engine `<engine>`. A discovered host whose URL matches a managed host is listed once, as managed.
+A discovered record named `marimo` has the engine `python`. A record named `mori-<engine>` has the engine `<engine>`. Other discovery names carry the generic host mark. A discovered host whose URL matches a managed host is listed once, as managed.
 
 ## HTTP API
 
@@ -34,8 +34,11 @@ A discovered record named `marimo` has the engine `python`. A record named `mori
 | `POST /api/session`               | Takes `Authorization: Bearer <launchKey>` and answers `{ token }`, the session token. The launch link carries the key as `#key=<launchKey>`                                                                                                         |
 | `GET /api/session`                | `200` with a valid session, `401 { code: "session-required" }` without                                                                                                                                                                              |
 | `GET /api/hosts`                  | Host summaries: `id`, `name`, `url`, `source`, `engine`, `description`, `pid`                                                                                                                                                                       |
+| `GET /api/notebook-links`         | With `host` and `notebook`, returns the current target and a source locator when eligible. With `source`, resolves a saved locator to `{ host, notebook, source }`.                                                                                 |
 | `POST /api/hosts`                 | Reads the host catalog with the supplied token and registers it on success with `201`. A refused or incomplete catalog returns `502 { code: "host-catalog-unavailable" }`. A page on a public origin gets `403 { code: "registration-local-only" }` |
 | `* /api/hosts/<id>/marimo/<path>` | Forwards to `<host url>/<path>` with the host's token. Unknown ids answer `404 { code: "host-unavailable" }`, unreachable hosts `502 { code: "host-unreachable" }`                                                                                  |
+
+`GET /api/session` returns `canRegisterHosts` for the requesting origin. The launcher offers registration on the loopback page.
 
 Every route except `POST /api/session` requires `Authorization: Bearer <token>` with the session token. The gateway reads no cookies, because browsers share cookies between every port of `127.0.0.1`, so any other local service could receive one. The web app keeps the token in `sessionStorage`, so a reload keeps the tab's session and a new tab needs the launch link again.
 
@@ -43,7 +46,15 @@ The gateway forwards the request headers a host reads (`Accept`, `Content-Type`,
 
 A proxied request body may hold up to 16 MiB, the limit `@mori/core` hosts read, and a larger one answers `413` with a problem. A host answer passes through only with a media type of the host protocol, `application/json`, `application/problem+json`, `application/vnd.apache.arrow.stream`, or `text/event-stream`, and any other answers `502 { code: "host-invalid-response" }`. Value responses retain their `Mori-Capture`, `Mori-Captured-At`, and `Mori-Digest` headers. Every proxied answer carries `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`, so a host's response can't act as a page of the gateway's origin.
 
-A discovered host is checked again before each request: the gateway rescans the discovery records when its last scan is more than a second old and forwards only while the record with the same URL, process id, and start time still names a running process.
+For reads, the gateway refreshes its discovery scan after one second. For writes, it rechecks the record after reading the request body. The record must still name the same live process at the same URL.
+
+A source locator identifies a discovery name and exact API URL, a canonical project directory, and the lineage of a regular file at its project-relative path. The gateway issues it for a uniquely indexed catalog entry whose directory and file it can read. On resolution it checks a fresh discovery scan and catalog snapshot.
+
+A file's identity is its device, inode, and birth time. An atomic save renames a new file over the old one, so `mori serve` records the save lineage for JavaScript, SQL scratch, and Compose notebooks. Before the rename, the host writes a receipt under `<marimo-state-dir>/notebook-sources-v1/` that links the prepared file to the identity the locator was issued for. After the rename, it removes the receipt of the file it replaced. The gateway resolves the file at the catalog path through its receipt and accepts it when the result matches the locator. Receipts count only in a directory and file private to the current user, and only when the host and gateway share the state directory.
+
+The gateway reads lineage from receipts alone. A save response carries no file identity, and another process can replace the file between the save and the next lookup. A host that publishes the standard catalog alone, such as `marimo edit`, keeps its locators across a restart while the same file stays at the path, and needs a fresh locator after a save that replaces the file.
+
+A missing file or a replacement outside the recorded save lineage returns `404 notebook-link-unavailable`. This includes a byte-identical copy, such as an editor's atomic write of unchanged text. The locator names a file, and a copy carries no receipt from the host. Open the current notebook from **All hosts** to get a fresh locator. Competing discovery records at the same endpoint or multiple catalog entries for the file return `409 notebook-link-ambiguous`. A resolved locator gives the browser the current connection and notebook IDs. Notebook operations use those IDs and the existing gateway session.
 
 ## Origins
 

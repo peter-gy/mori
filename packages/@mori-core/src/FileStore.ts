@@ -42,7 +42,7 @@
  * @module
  */
 import * as NodePath from "node:path";
-import { Effect, Predicate, Semaphore } from "effect";
+import { Context, Effect, Predicate, Semaphore } from "effect";
 import * as Backend from "./Backend.ts";
 import * as Document from "./Document.ts";
 import type * as DocumentFile from "./DocumentFile.ts";
@@ -68,9 +68,9 @@ export interface Options {
   readonly cells: ReadonlyArray<Protocol.CellInput>;
 }
 
-type ProjectOptions = Required<
-  Pick<Host.ProjectOptions, "create" | "update" | "delete">
->;
+type ProjectOptions = {
+  [K in "create" | "update" | "delete"]: NonNullable<Host.ProjectOptions[K]>;
+};
 
 /** The notebook files of a project, and the changes a host makes to them. */
 export interface Store extends ProjectOptions {
@@ -120,11 +120,19 @@ const changed = (path: string, gone: boolean) =>
     ],
   });
 
+/** The discovery state directory where a serving host records notebook save lineage. */
+export const BookmarkState = Context.Reference<string | undefined>(
+  "@mori/core/FileStore/BookmarkState",
+  {
+    defaultValue: () => undefined,
+  },
+);
+
 /** Makes the store of the notebook files under `options.root`. */
 export const make = Effect.fnUntraced(function* (options: Options) {
   const { host, root, format } = options;
-  /** The text each notebook file last had when the store read or wrote it, by path. */
-  const known = new Map<string, string>();
+  const bookmarkState = yield* BookmarkState;
+  const known = new Map<string, Files.Revision>();
   /** Where moved notebooks are now, before the catalog publishes the move. */
   const paths = new Map<string, string>();
   /** The file the store gave each notebook, and the deletions it still owes. */
@@ -136,7 +144,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
   const store: Store = {
     own: (path, text, file) => {
-      known.set(path, text);
+      known.set(path, { text, file });
       ledger.own(path, file);
     },
     save: (notebookId) => (document, decisions) =>
@@ -152,7 +160,15 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           appConfig: document.appConfig,
         });
         const result = yield* Effect.tryPromise({
-          try: () => Files.save(root, path, text, known.get(path), decisions["file"]),
+          try: () =>
+            Files.save(
+              root,
+              path,
+              text,
+              known.get(path),
+              decisions["file"],
+              bookmarkState,
+            ),
           catch: backendError,
         });
 
@@ -166,14 +182,14 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             catch: backendError,
           });
 
-          known.set(path, result.text);
+          known.set(path, result);
           ledger.refresh(path, result.file);
 
           return { cells: contents.cells, appConfig: contents.appConfig };
         }
 
         ledger.refresh(path, result.file);
-        known.set(path, result.text);
+        known.set(path, result);
       }).pipe(changes.withPermits(1)),
     create: Effect.fnUntraced(function* ({ name, path }) {
       if (path === undefined) {
@@ -193,10 +209,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         try: () => Files.create(root, relative, text),
         catch: taken(path),
       }).pipe(
-        Effect.map((file) => ledger.own(relative, file)),
+        Effect.map((file) => store.own(relative, text, file)),
         changes.withPermits(1),
       );
-      known.set(relative, text);
 
       return {
         path: relative,

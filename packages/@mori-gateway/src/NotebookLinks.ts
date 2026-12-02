@@ -1,0 +1,156 @@
+/** Identifies catalog files across discovered host generations. @module */
+import * as NodeFs from "node:fs/promises";
+import * as NodePath from "node:path";
+import type { CatalogState } from "@mori/clients/Session";
+
+import * as NotebookSource from "@mori/protocol/NotebookSource";
+
+/** A discovery name at one API endpoint. */
+export const hostKey = (name: string, url: string) => NotebookSource.hash([name, url]);
+
+const inside = (path: string) =>
+  path !== "" &&
+  path !== ".." &&
+  !NodePath.isAbsolute(path) &&
+  !path.startsWith(".." + NodePath.sep);
+
+async function directory(path: string) {
+  try {
+    const root = await NodeFs.realpath(path);
+    await NodeFs.access(root, NodeFs.constants.R_OK | NodeFs.constants.X_OK);
+    const stat = await NodeFs.lstat(root, { bigint: true });
+
+    const key = stat.isDirectory() ? NotebookSource.projectKey(root, stat) : undefined;
+    if (key !== undefined) {
+      return { root, key };
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+async function fileOrigin(root: string, path: string, key: string, stateDir: string) {
+  const full = NodePath.join(root, path);
+
+  try {
+    if ((await NodeFs.realpath(full)) !== full) {
+      return undefined;
+    }
+
+    const file = await NodeFs.open(
+      full,
+      NodeFs.constants.O_RDONLY |
+        NodeFs.constants.O_NOFOLLOW |
+        NodeFs.constants.O_NONBLOCK,
+    );
+    try {
+      const stat = await file.stat({ bigint: true });
+      const identity = stat.isFile() ? NotebookSource.fileKey(stat) : undefined;
+      if (identity === undefined) {
+        return undefined;
+      }
+      const origin = await NotebookSource.origin(stateDir, key, identity);
+      if ((await NodeFs.realpath(full)) === full) {
+        const current = await NodeFs.lstat(full, { bigint: true });
+        if (current.isFile() && NotebookSource.fileKey(current) === identity) {
+          return origin;
+        }
+      }
+    } finally {
+      await file.close();
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+/** Decodes a locator carried in a workspace URL. */
+export function parse(source: string) {
+  const match = /^v1\.([\w-]{43})\.([\w-]{43})\.([\w-]{43})$/.exec(source);
+
+  return match?.[1] && match[2] && match[3]
+    ? { host: match[1], path: match[2], file: match[3] }
+    : undefined;
+}
+
+/** Finds a unique catalog entry for a live notebook id or a saved locator. */
+export async function resolve(
+  catalog: CatalogState,
+  host: string,
+  stateDir: string,
+  target: string | NonNullable<ReturnType<typeof parse>>,
+) {
+  const roots = new Map<string, Awaited<ReturnType<typeof directory>>>();
+  const candidates = [];
+
+  for (const notebook of catalog.notebooks.values()) {
+    const project = catalog.projects.get(notebook.project_id);
+    if (
+      project === undefined ||
+      project.root === null ||
+      !NodePath.isAbsolute(project.root)
+    ) {
+      continue;
+    }
+
+    const { root } = project;
+    const { path } = notebook;
+    if (path === null) {
+      continue;
+    }
+    if (
+      path === "." ||
+      !inside(path) ||
+      path.endsWith(NodePath.sep) ||
+      NodePath.normalize(path) !== path
+    ) {
+      continue;
+    }
+    if (!roots.has(root)) {
+      roots.set(root, await directory(root));
+    }
+
+    const location = roots.get(root);
+    if (location === undefined) {
+      continue;
+    }
+
+    candidates.push({
+      notebook: notebook.id,
+      project,
+      root: location.root,
+      rootKey: location.key,
+      path,
+      key: NotebookSource.hash([location.key, path]),
+    });
+  }
+
+  const key =
+    typeof target === "string"
+      ? candidates.find((candidate) => candidate.notebook === target)?.key
+      : target.path;
+  const matches = candidates.filter((candidate) => candidate.key === key);
+  if (matches.length > 1) {
+    return { status: "ambiguous" } as const;
+  }
+  const [match] = matches;
+  if (match === undefined || match.project.status !== "indexed") {
+    return { status: "missing" } as const;
+  }
+
+  const file = await fileOrigin(match.root, match.path, match.key, stateDir);
+  const root = await directory(match.root);
+  if (
+    file === undefined ||
+    root?.key !== match.rootKey ||
+    (typeof target !== "string" && file !== target.file)
+  ) {
+    return { status: "missing" } as const;
+  }
+
+  return {
+    status: "found",
+    notebook: match.notebook,
+    source: `v1.${host}.${match.key}.${file}`,
+  } as const;
+}
