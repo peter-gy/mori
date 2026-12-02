@@ -5,7 +5,7 @@
   "workspaces": [
     "apps/*",
     "packages/*",
-    "examples/hosts"
+    "examples/*"
   ],
   "type": "module",
   "scripts": {

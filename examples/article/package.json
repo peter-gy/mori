@@ -1,0 +1,16 @@
+{
+  "name": "@mori/example-article",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun publish.mjs",
+    "test": "vp test run article.browser.test.ts"
+  },
+  "dependencies": {
+    "koaning-vangle": "github:koaning/vangle#6badff5c6708c0fe5ea70d17a3fb7d03b3921b1c"
+  },
+  "devDependencies": {
+    "playwright": "1.64.0",
+    "vite-plus": "1.8.0"
+  }
+}
