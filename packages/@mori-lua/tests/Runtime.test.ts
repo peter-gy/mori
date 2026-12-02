@@ -142,7 +142,8 @@ describe("interrupts", () => {
       "stuck.lua": notebookFile({
         base: "local base = 2",
         double: "local double = base * 2",
-        stuck: 'string.find(string.rep("a", 40), string.rep("a*", 40) .. "b")',
+        stuck:
+          'print("matching")\nstring.find(string.rep("a", 40), string.rep("a*", 40) .. "b")',
       }),
     });
 
@@ -153,11 +154,8 @@ describe("interrupts", () => {
       await notebook.run("base");
       const submitted = data(await notebook.client.run({ cells: [{ id: "stuck" }] }));
 
-      await until(async () =>
-        (await notebook.state()).executions.some(
-          (item) => item.cell_id === "stuck" && item.state.status === "running",
-        ),
-      );
+      // The console line shows the worker is inside the cell, past its start check.
+      await until(async () => result(await notebook.state(), "stuck").console !== "");
       data(await notebook.client.interrupt());
       expect((await notebook.finish(submitted.id)).state).toMatchObject({
         outcome: { kind: "cancelled" },
