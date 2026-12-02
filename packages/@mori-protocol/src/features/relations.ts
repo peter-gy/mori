@@ -178,6 +178,16 @@ export class StaleRelationProblem extends HttpApiError.Problem<StaleRelationProb
   { revision: Revision },
 ) {}
 
+/** The body of `mori.relation.query`: a query at one relation revision. */
+export const QueryRequest = Schema.Struct({ revision: Revision, query: Query });
+
+/** The body of `mori.relation.export`: a selection of one relation revision as Parquet. */
+export const ExportRequest = Schema.Struct({
+  revision: Revision,
+  format: Schema.Literal("parquet"),
+  selection: ExportSelection,
+});
+
 const query = HttpApiEndpoint.post(
   "queryRelation",
   "/notebooks/:notebook_id/executions/:execution_id/relation/query",
@@ -185,7 +195,7 @@ const query = HttpApiEndpoint.post(
     params: Schema.Struct({ notebookId: NotebookId, executionId: ExecutionId }).pipe(
       Schema.encodeKeys({ notebookId: "notebook_id", executionId: "execution_id" }),
     ),
-    payload: Schema.Struct({ revision: Revision, query: Query }),
+    payload: QueryRequest,
     success: Result,
     error: [
       ...Problems.Common.members,
@@ -208,11 +218,7 @@ const exportRelation = HttpApiEndpoint.post(
     params: Schema.Struct({ notebookId: NotebookId, executionId: ExecutionId }).pipe(
       Schema.encodeKeys({ notebookId: "notebook_id", executionId: "execution_id" }),
     ),
-    payload: Schema.Struct({
-      revision: Revision,
-      format: Schema.Literal("parquet"),
-      selection: ExportSelection,
-    }),
+    payload: ExportRequest,
     success: HttpApiSchema.StreamUint8Array({ contentType: parquetMediaType }),
     error: [
       ...Problems.Common.members,

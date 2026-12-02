@@ -1,0 +1,7 @@
+{
+  "revision": "r1",
+  "selection": {
+    "columns": [0, 1],
+    "filters": [{ "column": 1, "op": "gte", "value": "100" }]
+  }
+}

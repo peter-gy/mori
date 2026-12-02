@@ -1,0 +1,34 @@
+{
+  "dialect": "duckdb",
+  "version": "v1.5.0",
+  "schemas": ["main", "temp"],
+  "relations": [
+    {
+      "schema": "main",
+      "name": "orders",
+      "kind": "table",
+      "reference": "\"main\".\"orders\"",
+      "revision": "6f1c2a",
+      "definition": "CREATE TABLE orders(id INTEGER PRIMARY KEY, region VARCHAR NOT NULL, revenue DECIMAL(18,2));",
+      "columns": [
+        { "name": "id", "type": "INTEGER", "primary": true, "required": true },
+        { "name": "region", "type": "VARCHAR", "required": true },
+        { "name": "revenue", "type": "DECIMAL(18,2)" }
+      ],
+      "cell": { "id": "rel-main.orders", "etag": "c9" }
+    },
+    {
+      "schema": "temp",
+      "name": "totals",
+      "kind": "view",
+      "reference": "\"temp\".\"totals\"",
+      "revision": "0b77e4",
+      "definition": "CREATE VIEW totals AS SELECT region, sum(revenue) AS revenue FROM orders GROUP BY region;",
+      "columns": [
+        { "name": "region", "type": "VARCHAR" },
+        { "name": "revenue", "type": "DECIMAL(38,2)" }
+      ],
+      "cell": null
+    }
+  ]
+}

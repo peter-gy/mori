@@ -1,0 +1,6 @@
+{
+  "type": "urn:mori:problem:stale-relation",
+  "status": 412,
+  "title": "Stale relation",
+  "revision": "r2"
+}

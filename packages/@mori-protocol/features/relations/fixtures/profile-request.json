@@ -1,0 +1,8 @@
+{
+  "revision": "r1",
+  "query": {
+    "kind": "profile",
+    "column": 1,
+    "filters": [{ "column": 0, "op": "not_null" }]
+  }
+}

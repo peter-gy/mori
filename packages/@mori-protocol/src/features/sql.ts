@@ -125,6 +125,12 @@ export const SelectionQuery = Schema.Union([
 ]);
 export type SelectionQuery = typeof SelectionQuery.Type;
 
+/** The body of `mori.sql.selection`: a selection of one relation revision. */
+export const SelectionRequest = Schema.Struct({
+  revision: Schema.NonEmptyString,
+  selection: ExportSelection,
+});
+
 const selectionQuery = HttpApiEndpoint.post(
   "sqlSelectionQuery",
   "/notebooks/:notebook_id/executions/:execution_id/relation/sql",
@@ -132,10 +138,7 @@ const selectionQuery = HttpApiEndpoint.post(
     params: Schema.Struct({ notebookId: NotebookId, executionId: ExecutionId }).pipe(
       Schema.encodeKeys({ notebookId: "notebook_id", executionId: "execution_id" }),
     ),
-    payload: Schema.Struct({
-      revision: Schema.NonEmptyString,
-      selection: ExportSelection,
-    }),
+    payload: SelectionRequest,
     success: SelectionQuery,
     error: [
       ...Problems.Common.members,

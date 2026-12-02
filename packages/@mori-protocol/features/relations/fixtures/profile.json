@@ -1,0 +1,13 @@
+{
+  "kind": "profile",
+  "column": 1,
+  "total": 2,
+  "distinct": 2,
+  "nulls": 0,
+  "min": "98.00",
+  "max": "120.50",
+  "top": [
+    { "value": "98.00", "count": 1 },
+    { "value": "120.50", "count": 1 }
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "revision": "r1",
+  "format": "parquet",
+  "selection": { "columns": [0], "sort": [{ "column": 0, "direction": "asc" }] }
+}

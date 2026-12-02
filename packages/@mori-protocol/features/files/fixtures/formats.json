@@ -1,0 +1,8 @@
+{
+  "formats": [
+    { "extension": ".csv", "label": "CSV" },
+    { "extension": ".parquet", "label": "Parquet" },
+    { "extension": ".duckdb", "label": "DuckDB" }
+  ],
+  "max_bytes": 16777216
+}

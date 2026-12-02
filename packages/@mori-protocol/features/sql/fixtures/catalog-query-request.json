@@ -1,0 +1,10 @@
+{
+  "reference": "\"main\".\"orders\"",
+  "revision": "6f1c2a",
+  "query": {
+    "kind": "page",
+    "offset": 0,
+    "limit": 50,
+    "sort": [{ "column": 2, "direction": "desc" }]
+  }
+}

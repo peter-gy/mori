@@ -1,0 +1,16 @@
+[
+  {
+    "id": "nb-orders",
+    "name": "orders.duckdb",
+    "path": "orders.duckdb",
+    "dialect": "duckdb",
+    "mode": "database"
+  },
+  {
+    "id": "nb-regions",
+    "name": "regions.csv",
+    "path": "regions.csv",
+    "dialect": "duckdb",
+    "mode": "snapshot"
+  }
+]

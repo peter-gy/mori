@@ -43,7 +43,8 @@ counts the retained rows. Select
 `execution` and `mori.relation` when following table results. A replacement table
 for the same execution keeps the output ID and publishes its revision. The stream
 sends `mori.relation.removed` when the display clears, switches to media, or the
-execution leaves retention.
+execution leaves retention. The [relations spec](features/relations/spec.md) defines the
+record's lifetime, the query and export semantics, and each reply.
 
 When the notebook permits `mori.relation.query`, send
 `POST /notebooks/<notebook_id>/executions/<execution_id>/relation/query` with the
@@ -88,7 +89,9 @@ same `revision` and `selection`. The response is `{ kind: "sql", sql, code }` fo
 a live query that can run in the notebook, where `code` is the source of a new cell
 that runs it, or `{ kind: "snapshot", reason }` when
 the execution's retained rows are the reproducible source. Use the export
-operation to save those rows. Generating SQL leaves the notebook unchanged.
+operation to save those rows. Generating SQL leaves the notebook unchanged. The
+[SQL spec](features/sql/spec.md) defines the catalog, catalog queries, draft
+previews, Selection SQL, and joins.
 
 A page carries the filtered total and rows of strings and nulls. It holds at most
 `limit` rows and at most 4 MiB of row data (`Relations.pageBytes`), counting each
@@ -119,4 +122,5 @@ and the marimo convention clients follow when a host publishes none.
 
 A project that offers `mori.file.import` also answers
 `GET /projects/<project_id>/files/formats` with the extensions it imports, a name
-for each, and `max_bytes`, the largest file it accepts.
+for each, and `max_bytes`, the largest file it accepts. The [file import spec](features/files/spec.md)
+defines the upload, its retries, and each reply.

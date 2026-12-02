@@ -1,0 +1,5 @@
+{
+  "kind": "sql",
+  "sql": "SELECT region, revenue FROM (SELECT region, revenue FROM orders) AS data WHERE revenue >= 100",
+  "code": "SELECT region, revenue FROM (SELECT region, revenue FROM orders) AS data WHERE revenue >= 100"
+}
