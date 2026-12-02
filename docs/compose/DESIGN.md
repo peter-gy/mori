@@ -1919,8 +1919,8 @@ summary      %%js
              }`
 ```
 
-`ltv` reads the view `analytics.customer_ltv_segments` that `createEcommerceDuckDb` creates in
-`packages/@mori-sql/src/Fixtures.ts`. `assumptions` reads three parameters of `pricing.js` from
+`ltv` reads the view `analytics.customer_ltv_segments` that `writeExamples` creates in
+`packages/@mori-sql/src/internal/examples/store.ts`. `assumptions` reads three parameters of `pricing.js` from
 `packages/@mori-js/src/Examples.ts`. `segments` runs in DuckDB, `plan` in marimo, and the
 forecast cells in a JavaScript worker, adapted from `pricing.js`. Every value that crosses an
 engine fits the JSON contract: `segments` casts its average to `DOUBLE`, and `count(*)` stays

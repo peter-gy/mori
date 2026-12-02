@@ -56,7 +56,7 @@ Set `--data-engine sqlite` for SQLite tabular snapshots and use `"source_1"."dat
 
 ### Run a query
 
-With the demo running, use `mori hosts` to find the workspace ID on the `research_graph.sqlite` row for the demo SQL host. Set `notebook_id` to that ID. The query adds a cell to the SQLite notebook and prints 12 rows.
+With the demo running, use `mori hosts` to find the workspace ID on the `research_graph.sqlite` row for the demo SQL host. Set `notebook_id` to that ID. The query adds a cell to the SQLite notebook and prints 24 rows.
 
 ```sh
 bun apps/@mori-cli/src/main.ts query "$notebook_id" \

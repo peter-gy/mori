@@ -19,7 +19,7 @@ bun apps/@mori-cli/src/main.ts demo "$demo_dir" --port 0 --no-discovery --print-
 
 Open the printed `web` link. The demo writes its examples to the temporary directory and serves them on loopback. `--no-discovery` keeps other locally discovered hosts out of the launcher. Keep the launch link private because it grants access to the demo hosts.
 
-Under **DuckDB + SQLite**, open **ecommerce_analytics.duckdb**. In **Database**, select **customer_ltv_segments** and choose **Preview rows** to see customer revenue and segments. **research_graph.sqlite** has a **venue_impact** view with paper counts and mean citations by venue. Follow the [data workspace walkthrough](apps/@mori-web/README.md#query-the-demo-data) to add a query, filter and export its results, or start a scratch notebook. Use [Inputs](apps/@mori-web/README.md#use-inputs) to adjust the forecast in **pricing.js**. Under **Lua**, run **physics.lua** and drag `gravity` under **Inputs**: the balls replay their fall under the new gravity while the cell's source stays as it is.
+Under **DuckDB + SQLite**, open **ecommerce_analytics.duckdb** and choose **Run notebook**. Its cells read three years of an online shop's orders, returns, and campaigns, and each query follows the parameters above it, such as `since` and `min_orders`. **city_bikes.duckdb** follows 100,000 bike-share trips through the day and the weather, and **research_graph.sqlite** ranks the topics, authors, and venues of an open research graph. Follow the [data workspace walkthrough](apps/@mori-web/README.md#query-the-demo-data) to add a query, filter and export its results, turn a filter into SQL, or start a scratch notebook. Use [Inputs](apps/@mori-web/README.md#use-inputs) to change the forecast in **pricing.js**, the orbit in **orbits.js**, and the rule in **automata.js** while they run. Under **Lua**, run **physics.lua** and drag `gravity` under **Inputs**: the balls replay their fall under the new gravity while the cell's source stays as it is.
 
 `bun setup` fetches the marimo revision pinned in [package.json](package.json) and builds the protocol and client used by mori. `bun apps/@mori-cli/src/main.ts` runs the [mori CLI](apps/@mori-cli/README.md).
 
@@ -31,7 +31,7 @@ Install [uv](https://docs.astral.sh/uv/), the Python package manager the demo ru
 bun apps/@mori-cli/src/main.ts demo "$demo_dir" --port 0 --no-discovery --print-launch-link --marimo ".cache/marimo/$(bun -p 'require("./package.json").marimo.revision')"
 ```
 
-The demo now also serves marimo's own host with `queueing.py` and `carbon_budget.py`, and the composite host gains a Python engine. Open **tier.mori** and run **threshold** to see the offer computed by DuckDB, Python, and JavaScript. The [composite guide](packages/@mori-compose/README.md#linked-notebooks) explains **revenue.mori** and **outlook.mori**, which link notebooks across hosts.
+The demo now also serves marimo's own host with `queueing.py`, `carbon_budget.py`, and `docstrings.py`, and the composite host gains a Python engine. Open **tier.mori** and run **threshold** to see the offer computed by DuckDB, Python, and JavaScript. The [composite guide](packages/@mori-compose/README.md#linked-notebooks) explains **revenue.mori** and **outlook.mori**, which link notebooks across hosts.
 
 Set `MARIMO_CHECKOUT` to build the vendored packages from a marimo checkout of your own. [AGENTS.md](AGENTS.md#local-marimo-checkout) describes that workflow.
 
