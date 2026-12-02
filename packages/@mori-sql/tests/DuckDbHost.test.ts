@@ -203,6 +203,25 @@ describe("DuckDB host", () => {
       "SELECT 2",
     );
   });
+  it("checks parameter placeholders as values of the parameter's kind", async () => {
+    await s.add("since", "since = '2024-01-01'");
+    await s.add("rows", "rows = 5");
+    await s.add("typed", 'typed = mo.sql(f"""SELECT DATE {since} AS day""")');
+    await s.add("cast", 'cast = mo.sql(f"""SELECT {since}::DATE AS day""")');
+    await s.add(
+      "sample",
+      'sample = mo.sql(f"""SELECT * FROM range(10) USING SAMPLE {rows} ROWS""")',
+    );
+    await s.add("broken", 'broken = mo.sql(f"""SELECT DATE {since} FRUM orders""")');
+    const diagnostics = async (id: string) =>
+      (await snapshot(s.notebook)).analysis?.cells[id]?.diagnostics;
+    await expect
+      .poll(async () => (await diagnostics("broken"))?.[0]?.kind)
+      .toBe("syntax");
+    expect(await diagnostics("typed")).toEqual([]);
+    expect(await diagnostics("cast")).toEqual([]);
+    expect(await diagnostics("sample")).toEqual([]);
+  });
   it("reports native parse positions and protects file-backed tables", async () => {
     await s.add("broken", formatSqlCell("SELECT '😀' AS x FRUM orders", "bad"));
     await s.add("change", "DELETE FROM raw.orders");

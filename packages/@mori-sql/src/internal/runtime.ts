@@ -420,6 +420,22 @@ export const makeRuntime = Effect.fnUntraced(function* (
 
   const analyze = Effect.fnUntraced(function* (doc: Document.State) {
     const graph = graphOf(doc);
+    const kinds = new Map<string, Cell.Literal["type"]>();
+
+    for (const [name, literal] of parameters) {
+      kinds.set(name, literal.type);
+    }
+    for (const cell of doc.cells.values()) {
+      const parsed = Cell.parseSqlCell(cell.code);
+
+      if (parsed.kind === "parameter") {
+        kinds.set(parsed.name, parsed.literal.type);
+      }
+    }
+    // A stand-in of the parameter's kind keeps typed forms such as `DATE {since}`
+    // valid. Neither `0` nor `''` parses in every position a value can take.
+    const standIn = (name: string, width: number) =>
+      (kinds.get(name) === "str" ? "''" : "0").padEnd(width);
 
     for (const cell of doc.cells.values()) {
       const parsed = Cell.parseSqlCell(cell.code),
@@ -435,7 +451,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
       if (node.diagnostics.some((d) => d.severity === "error")) {
         continue;
       }
-      const sql = Cell.interpolate(parsed, (_, width) => "0".padEnd(width));
+      const sql = Cell.interpolate(parsed, standIn);
       const statements = Analysis.splitStatements(sql, catalog.engine);
       const local = new Set<string>();
 
