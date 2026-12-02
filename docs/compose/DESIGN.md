@@ -4,7 +4,7 @@ This document is the design of `@mori/compose`, the host that serves composite n
 the cell model, execution and freshness across engines, how values cross between engines,
 the protocol surface, the packages it touches, and the tests that hold it to the contract.
 It describes the mori workspace of 2026-11-28 and the marimo revision mori vendors,
-`906e4c2f4`. The [marimo host protocol](https://github.com/marimo-team/marimo/blob/main/protocols/host/spec.md)
+`49d0df8d0`. The [marimo host protocol](https://github.com/marimo-team/marimo/blob/main/protocols/host/spec.md)
 as marimo ships it, and stock marimo itself, stay fixed, so everything composite is built on
 the protocol's stable records or on features mori defines.
 
@@ -282,8 +282,8 @@ the same notebook whatever it computes now, and the digest leaves out settings a
 Two hosts serving the path make the link `ambiguous` unless the engine qualifier and the grant
 leave one.
 
-**Sources.** A grant names a native SQL or JavaScript host, a composite host (`compose`), or a
-stock marimo host (`python`). A composite host's own composite notebooks are sources of each
+**Sources.** A grant names a host that implements revision-addressed value reads, or a stock
+marimo host (`python`) that permits the scratch sampler. A composite host's own composite notebooks are sources of each
 other without a grant, reached through the host's API in process, since every client of the
 host already reads both.
 
@@ -751,11 +751,10 @@ sequenced per name, and a sample older than one already committed is discarded, 
 transfers completing in reverse order publish the newer one. A sample whose digest equals the
 held one publishes no update and still records the new source revision as provenance.
 
-A host removes an execution's items before the execution itself (`_remove_execution` in
-`marimo/_core/executions.py`), and publishes the removals of one change together, so the
-composite decides between `pending` and `unbound` from the events of that change. The
-source's ordinary rerun therefore goes `held`, `pending` while its new execution runs, then
-`held` with a new sample and one `updated`.
+A source removes the previous result's variable bindings before it publishes the queued
+successor. Its display stays available through a rerun. A link keeps its held sample
+pending while the source is evaluating. Once the source settles, a newly published
+binding replaces the sample and a missing name becomes unbound.
 
 A link cell's execution samples every name and binds all of them, or fails and binds none,
 because its run already retired the previous execution's variables. Updates move one name at
@@ -1077,7 +1076,7 @@ of the private marimo's stream retires its generation.
 that fires on identified work fails a runtime whose work succeeded.
 
 **Treating every source `variable.removed` as an unbind.** A source cell that runs again
-retires its execution, items first, before the replacement binds (`_retire_execution` in
+removes its previous variable bindings before the replacement binds (`_retire_execution` in
 `marimo/_core/executions.py`).
 
 **Waiting for segments inside `runCells`.** `@mori/core` calls `runCells` under the notebook
