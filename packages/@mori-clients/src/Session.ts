@@ -30,6 +30,7 @@
  * @module
  */
 import { Client } from "./Client.ts";
+import type { Relation } from "@mori/protocol/Relations";
 import type {
   CatalogStreamEvent,
   NotebookClient,
@@ -38,6 +39,7 @@ import type {
 } from "./Client.ts";
 import { Effect, Schema } from "effect";
 import { Schemas } from "@mori/protocol/Schemas";
+import type { Binding } from "@mori/protocol/Bindings";
 import type { OutputPreview } from "@mori/protocol/Output";
 import type { Composite, Links, Segment } from "@mori/protocol/Composite";
 import type {
@@ -444,8 +446,12 @@ export interface NotebookState {
   readonly executions: ReadonlyMap<string, ExecutionOutput>;
   /** Outputs by item id. */
   readonly outputs: ReadonlyMap<string, OutputOutput>;
+  /** Queryable result revisions, keyed by the output they describe. */
+  readonly relations: ReadonlyMap<string, typeof Relation.Type>;
   /** Revisions of the full text retained for output previews, by output id. */
   readonly outputPreviews: ReadonlyMap<string, typeof OutputPreview.Type>;
+  /** Inputs declared by the live runtime, keyed by binding id. */
+  readonly bindings: ReadonlyMap<string, typeof Binding.Type>;
   /** The engine segments of a composite notebook's runs, by segment id. */
   readonly segments: ReadonlyMap<string, typeof Segment.Type>;
   /** Console entries by item id. */
@@ -458,6 +464,10 @@ export interface NotebookState {
 
 /** How a notebook session follows its stream. */
 export interface NotebookSessionOptions {
+  /** The event kinds to follow. Defaults to the whole notebook stream. */
+  readonly kinds?: ReadonlyArray<string> | undefined;
+  /** Follow the run and its executions and items. */
+  readonly runId?: string | undefined;
   /** How many custom events {@link NotebookState.custom} keeps. Defaults to 200. */
   readonly customLimit?: number | undefined;
 }
@@ -482,6 +492,20 @@ function drop<T>(map: ReadonlyMap<string, T>, id: string): ReadonlyMap<string, T
   return next;
 }
 
+function removeWhere<T>(
+  items: ReadonlyMap<string, T>,
+  matches: (item: T) => boolean,
+): ReadonlyMap<string, T> {
+  let next: Map<string, T> | undefined;
+  for (const [id, item] of items) {
+    if (matches(item)) {
+      next ??= new Map(items);
+      next.delete(id);
+    }
+  }
+  return next ?? items;
+}
+
 type NotebookReduced = Omit<NotebookState, "status">;
 const emptyNotebook: NotebookReduced = {
   phase: "snapshot",
@@ -497,7 +521,9 @@ const emptyNotebook: NotebookReduced = {
   executions: new Map(),
   outputs: new Map(),
   outputPreviews: new Map(),
+  relations: new Map(),
   segments: new Map(),
+  bindings: new Map(),
   consoles: new Map(),
   variables: new Map(),
   inputs: new Map(),
@@ -523,6 +549,10 @@ function reduceNotebook(
       return { ...s, analysis: e.data.analysis };
     case "mori.composite":
       return { ...s, composite: e.data["mori.composite"] };
+    case "mori.binding":
+      return { ...s, bindings: put(s.bindings, e.data["mori.binding"]) };
+    case "mori.binding.removed":
+      return { ...s, bindings: drop(s.bindings, e.data.id) };
     case "mori.links":
       return { ...s, links: e.data["mori.links"] };
     case "mori.segment":
@@ -564,30 +594,40 @@ function reduceNotebook(
       return { ...s, runs: drop(s.runs, e.data.id) };
     case "execution":
       return { ...s, executions: put(s.executions, e.data.execution) };
-    case "execution.removed":
+    case "execution.removed": {
+      const belongs = (item: { readonly execution_id: string }) =>
+        item.execution_id === e.data.id;
       return {
         ...s,
         executions: drop(s.executions, e.data.id),
-        inputs: new Map(
-          [...s.inputs].filter(([, input]) => input.execution_id !== e.data.id),
+        outputs: removeWhere(s.outputs, belongs),
+        relations: removeWhere(s.relations, belongs),
+        consoles: removeWhere(s.consoles, belongs),
+        variables: removeWhere(s.variables, belongs),
+        inputs: removeWhere(s.inputs, belongs),
+        outputPreviews: removeWhere(
+          s.outputPreviews,
+          (preview) => s.outputs.get(preview.id)?.execution_id === e.data.id,
         ),
       };
+    }
     case "output":
       return {
         ...s,
         outputs: put(s.outputs, e.data.output),
-        outputPreviews: drop(s.outputPreviews, e.data.output.id),
+        outputPreviews:
+          s.phase === "snapshot"
+            ? s.outputPreviews
+            : drop(s.outputPreviews, e.data.output.id),
       };
+    case "mori.relation":
+      return { ...s, relations: put(s.relations, e.data["mori.relation"]) };
+    case "mori.relation.removed":
+      return { ...s, relations: drop(s.relations, e.data.id) };
     case "mori.output.preview":
       return {
         ...s,
         outputPreviews: put(s.outputPreviews, e.data["mori.output.preview"]),
-      };
-    case "output.removed":
-      return {
-        ...s,
-        outputs: drop(s.outputs, e.data.id),
-        outputPreviews: drop(s.outputPreviews, e.data.id),
       };
     case "console":
       return { ...s, consoles: put(s.consoles, e.data.console) };
@@ -626,7 +666,11 @@ export class NotebookSession {
     this.#customLimit = options.customLimit ?? 200;
     this.#reduced = emptyNotebook;
     this.#state = this.#view();
-    this.#events = client.events({ onStatus: (status) => this.#onStatus(status) });
+    this.#events = client.events({
+      kinds: options.kinds,
+      runId: options.runId,
+      onStatus: (status) => this.#onStatus(status),
+    });
     this.#events.subscribe(
       (event) => {
         this.#reduced = reduceNotebook(this.#reduced, event, this.#customLimit);
@@ -723,14 +767,22 @@ export class NotebookSession {
   }
 
   #publish(event: NotebookStreamEvent | null) {
-    this.#state = this.#view();
+    this.#state = this.#view(event);
     this.#listeners.notify(this.#state, event);
   }
 
-  #view(): NotebookState {
+  #view(event?: NotebookStreamEvent | null): NotebookState {
+    // Live edits end with document. Keep the previous cells alongside its etag until
+    // that boundary. A snapshot permits either order and becomes complete at ready.
+    const published =
+      this.#reduced.phase === "snapshot" ||
+      event?.event === "document" ||
+      event?.event === "notebook.removed" ||
+      event?.event === "ready";
     return {
       status: this.#status,
       ...this.#reduced,
+      cells: published ? this.#reduced.cells : this.#state.cells,
     };
   }
 }

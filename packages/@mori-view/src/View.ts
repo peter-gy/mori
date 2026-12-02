@@ -6,6 +6,7 @@
  * view reads the notebook from `Notebook.Live` and emits {@link Events} when the user
  * selects a cell, so selecting in one view highlights the cell in all of them. Any
  * view that keeps to this contract can be registered next to the built-in ones.
+ * Its metadata also determines when the app offers it and how it opens by default.
  *
  * @example
  * ```ts
@@ -42,6 +43,7 @@ import type { Component } from "@effect/ui";
 import { UiSchema } from "@effect/ui";
 import { Schema } from "effect";
 import type { Target } from "./Notebook.ts";
+import type { Snapshot } from "./Snapshot.ts";
 
 /** What the app passes every view. */
 export const Props = Schema.Struct({
@@ -60,16 +62,41 @@ export const Events = UiSchema.TaggedEnum({
 });
 export type Events = typeof Events.Type;
 
-/** A view the app can place in a pane. */
-export interface View<R = never> {
+const Retained = Schema.Literals(["bindings", "prompts"]);
+const Preference = Schema.Union([
+  Schema.Struct({ operation: Schema.String }),
+  Schema.Struct({ retained: Retained }),
+]);
+const DefaultPane = Schema.Struct({
+  slot: Schema.Literals(["primary", "companion"]),
+  priority: Schema.optional(Schema.Number),
+  /** A preference applies when any condition matches. Omit conditions for a fallback. */
+  when: Schema.optional(Schema.Array(Preference)),
+});
+
+/** The registration fields that catalog and workspace menus can read before mounting a view. */
+export const Info = Schema.Struct({
   /** Stable across releases, since it appears in URLs, such as `graph`. */
-  readonly id: string;
+  id: Schema.String,
   /** The name in the view picker, such as `Graph`. */
-  readonly title: string;
+  title: Schema.String,
   /** One sentence about what the view shows. */
-  readonly description: string;
+  description: Schema.String,
   /** An icon name from `@mori/design`, such as `graph`. */
-  readonly icon: string;
+  icon: Schema.String,
+  /** Operations required to read the view. Omit for a view that reads the notebook stream. */
+  readOperations: Schema.optional(Schema.Array(Schema.String)),
+  /** A candidate for a default workspace slot. Higher priority wins within a slot. */
+  defaultPane: Schema.optional(DefaultPane),
+  /** A pane that can share less horizontal space in a two-pane workspace. */
+  width: Schema.optional(Schema.Literal("compact")),
+  /** Whether the pane shows source parameter controls. */
+  showsSourceParameters: Schema.optional(Schema.Boolean),
+});
+export type Info = typeof Info.Type;
+
+/** A view the app can place in a pane. */
+export interface View<R = never> extends Info {
   readonly component:
     | Component.Mountable<Props, Events, R>
     | Component.Lazy<Props, Events, R>;
@@ -80,6 +107,65 @@ export type Requirements<V> = V extends View<infer R> ? R : never;
 
 /** Defines a view, keeping the services its component requires. */
 export const define = <R>(view: View<R>): View<R> => view;
+
+/**
+ * Capabilities from a catalog entry or notebook snapshot.
+ *
+ * A catalog entry advertises operations. A snapshot also supplies retained records.
+ */
+export interface Notebook extends Pick<Snapshot, "operations"> {
+  /** Binding records known to the live snapshot. */
+  readonly bindings?: Snapshot["bindings"];
+  /** Pending execution prompts known to the live snapshot. */
+  readonly prompts?: Snapshot["prompts"];
+}
+
+/** Checks an operation independently of whether a view is readable. */
+export const permits = (notebook: Notebook, operation: string): boolean =>
+  notebook.operations.includes(operation);
+
+/** Whether a view can read its data with the notebook's advertised operations. */
+export function available(view: Info, notebook: Notebook | undefined): boolean {
+  return (view.readOperations ?? []).every(
+    (operation) => notebook !== undefined && permits(notebook, operation),
+  );
+}
+
+/**
+ * Selects an available primary view and optional companion.
+ *
+ * Ties follow registration order. If no primary is declared, the first available
+ * view opens. A preference for retained records waits for a notebook snapshot.
+ */
+export function defaults<V extends Info>(
+  views: ReadonlyArray<V>,
+  notebook: Notebook | undefined,
+): ReadonlyArray<V> {
+  const choices = views.filter((view) => available(view, notebook));
+  const preferred = choices
+    .flatMap((view) => {
+      const placement = view.defaultPane;
+      if (placement === undefined) {
+        return [];
+      }
+      const matches = placement.when?.some(
+        (condition) =>
+          notebook !== undefined &&
+          ("operation" in condition
+            ? permits(notebook, condition.operation)
+            : (notebook[condition.retained]?.length ?? 0) > 0),
+      );
+
+      return matches === false ? [] : [{ view, placement }];
+    })
+    .sort((a, b) => (b.placement.priority ?? 0) - (a.placement.priority ?? 0));
+  const primary =
+    preferred.find(({ placement }) => placement.slot === "primary")?.view ?? choices[0];
+  const companion = preferred.find(
+    ({ placement, view }) => placement.slot === "companion" && view !== primary,
+  )?.view;
+  return [primary, companion].filter((view) => view !== undefined);
+}
 
 /** The notebook a view's props name. */
 export const target = (props: Props): Target => ({

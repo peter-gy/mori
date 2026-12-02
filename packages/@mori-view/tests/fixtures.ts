@@ -130,6 +130,8 @@ export function state(options: {
     outputs: new Map(),
     outputPreviews: new Map(),
     segments: new Map(),
+    bindings: new Map(),
+    relations: new Map(),
     consoles: new Map((options.consoles ?? []).map((item) => [item.id, item])),
     variables: new Map((options.variables ?? []).map((item) => [item.id, item])),
     inputs: new Map((options.inputs ?? []).map((item) => [item.id, item])),

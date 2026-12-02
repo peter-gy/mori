@@ -32,7 +32,7 @@ import { Context, Effect, Layer, Schema } from "effect";
 
 /** A host as the gateway lists it, without its token. */
 export const HostSummary = Schema.Struct({
-  /** Stable within the gateway, and the host's segment in web URLs. */
+  /** The connection id. A discovered host gets a new id when its process restarts. */
   id: Schema.String,
   name: Schema.String,
   /** The host's own API URL, for display. Requests go through the gateway. */
@@ -71,8 +71,13 @@ export interface Interface {
   /**
    * A protocol client for one host, through the gateway. `observe`, when given, sees
    * every response the client receives, such as a refused event stream.
+   * The reference host uses `sessionId` when deciding whether a run may prompt.
    */
-  readonly client: (host: string, observe?: (response: Response) => void) => Client;
+  readonly client: (
+    host: string,
+    observe?: (response: Response) => void,
+    sessionId?: string,
+  ) => Client;
   /** Sends a request to the gateway's own API, such as `/api/hosts`. */
   readonly request: (
     path: string,
@@ -140,20 +145,28 @@ export function make(options: Options): Interface {
   return {
     origin: options.origin,
     identity,
-    client: (host, observe) =>
-      Session.connect({
+    client: (host, observe, sessionId) => {
+      const fetcher: typeof globalThis.fetch = (input, init) => {
+        if (sessionId === undefined) {
+          return send(input, init);
+        }
+        const headers = new Headers(init?.headers);
+        headers.set("Marimo-Session-Id", sessionId);
+        return send(input, { ...init, headers });
+      };
+      return Session.connect({
         url: new URL(`/api/hosts/${encodeURIComponent(host)}/marimo`, options.origin),
         attachment: { kind: "browser", name, identity },
         fetch:
           observe === undefined
-            ? send
+            ? fetcher
             : (input, init) =>
-                send(input, init).then((response) => {
+                fetcher(input, init).then((response) => {
                   observe(response);
-
                   return response;
                 }),
-      }),
+      });
+    },
     request: (path, init) =>
       Effect.tryPromise({
         try: (signal) => send(new URL(path, options.origin), { ...init, signal }),
@@ -243,6 +256,7 @@ const readJson = <S extends Schema.Top>(schema: S) =>
     );
   });
 
+const SessionAccess = Schema.Struct({ canRegisterHosts: Schema.Boolean });
 const SessionToken = Schema.Struct({ token: Schema.String });
 
 /**
@@ -285,6 +299,7 @@ export const authenticate = Effect.fnUntraced(function* (key: string | null) {
       message: `The gateway answered ${checked.status}.`,
     });
   }
+  return yield* readJson(SessionAccess)(checked);
 });
 
 /** The invalidation tag of {@link Hosts}. */
@@ -329,6 +344,51 @@ export class Identity extends Query.Service<Identity>()("@mori/view/Gateway/Iden
       const gateway = yield* Service;
 
       return () => Effect.succeed(gateway.identity);
+    }),
+  );
+}
+
+/** A current notebook target and its bookmark when it has a verified local file. */
+export const NotebookLink = Schema.Struct({
+  host: Schema.String,
+  notebook: Schema.String,
+  source: Schema.NullOr(Schema.String),
+});
+
+/** Resolves a workspace address before the page opens any notebook stream. */
+export class ResolveNotebook extends Command.Service<ResolveNotebook>()(
+  "@mori/view/Gateway/ResolveNotebook",
+  {
+    args: {
+      address: Schema.Union([
+        Schema.Struct({ host: Schema.String, notebook: Schema.String }),
+        Schema.Struct({ source: Schema.String }),
+      ]),
+    },
+    success: NotebookLink,
+    error: Schema.Union([Rejected, Unreachable]),
+  },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const gateway = yield* Service;
+      const decode = readJson(NotebookLink);
+
+      return ({ address }) =>
+        Effect.gen(function* () {
+          const query = new URLSearchParams(address);
+          const response = yield* gateway.request(`/api/notebook-links?${query}`);
+
+          if (!response.ok) {
+            const { message } = yield* reasonOf(
+              response,
+              "The gateway could not open the notebook.",
+            );
+            return yield* new Rejected({ message });
+          }
+
+          return yield* decode(response);
+        });
     }),
   );
 }

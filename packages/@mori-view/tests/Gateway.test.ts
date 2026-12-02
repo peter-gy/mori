@@ -26,7 +26,7 @@ const gateway = () => {
     }
 
     return authorization === "Bearer s1"
-      ? Response.json(url.pathname === "/api/hosts" ? [] : { authenticated: true })
+      ? Response.json(url.pathname === "/api/hosts" ? [] : { canRegisterHosts: true })
       : Response.json({ code: "session-required" }, { status: 401 });
   };
 

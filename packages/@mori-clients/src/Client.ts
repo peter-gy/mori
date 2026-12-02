@@ -1,9 +1,12 @@
 /** Follows mori event streams and calls notebook operations through the Effect contract.
  * @module
  */
+import type * as Relations from "@mori/protocol/Relations";
 import { events, objectDefinitions } from "@mori/protocol";
+import { Commit, StaleBindingProblem } from "@mori/protocol/Bindings";
 import * as Contract from "@mori/protocol/Client";
 import { Schemas } from "@mori/protocol/Schemas";
+import type * as Sql from "@mori/protocol/Sql";
 import { Effect, Option, Schema, Stream } from "effect";
 import { Sse } from "effect/encoding";
 import { FetchHttpClient } from "effect/http";
@@ -26,6 +29,7 @@ interface Mutation {
 }
 interface Follow {
   readonly kinds?: ReadonlyArray<string> | undefined;
+  readonly runId?: string | undefined;
   readonly onStatus?:
     | ((status: "connecting" | "connected" | "closed") => void)
     | undefined;
@@ -164,10 +168,11 @@ export class Client {
   #send<A, E>(effect: Effect.Effect<A, E>) {
     return effect.pipe(Effect.provideService(FetchHttpClient.Fetch, this.#fetch));
   }
-  #reply<A, E>(
+  #reply<A, E, P extends { readonly status: number } = never>(
     effect: Effect.Effect<[A, HttpClientResponse.HttpClientResponse], E>,
     options: Mutation,
-  ): Promise<Result<A>> {
+    featureProblem?: (error: unknown) => error is P,
+  ): Promise<Result<A, Problem | P>> {
     return Effect.runPromise(
       this.#send(effect).pipe(
         Effect.map(([data, response]) => ({
@@ -176,7 +181,7 @@ export class Client {
           status: response.status,
         })),
         Effect.catch((error) =>
-          Schema.is(Schemas.Problem)(error)
+          Schema.is(Schemas.Problem)(error) || featureProblem?.(error)
             ? Effect.succeed({
                 ok: false as const,
                 problem: error,
@@ -217,6 +222,49 @@ export class Client {
       options,
     );
   }
+  /** Lists the project data notebooks available for SQL joins. */
+  sqlSources(projectId: string, options: Mutation = {}) {
+    return this.#reply(
+      this.#api.Host.sqlSources({
+        params: { projectId: Schemas.ProjectId.make(projectId) },
+        responseMode: "decoded-and-response",
+      }),
+      options,
+    );
+  }
+  /** Creates a scratch SQL notebook over two admitted data notebooks. */
+  sqlJoin(projectId: string, left: string, right: string, options: Mutation = {}) {
+    return this.#reply(
+      this.#api.Host.sqlJoin({
+        params: { projectId: Schemas.ProjectId.make(projectId) },
+        payload: {
+          left: Schemas.NotebookId.make(left),
+          right: Schemas.NotebookId.make(right),
+        },
+        headers: requestHeaders(options),
+        responseMode: "decoded-and-response",
+      }),
+      options,
+    );
+  }
+  /** Sends a supported data file to an import-enabled project. */
+  importFile(
+    projectId: string,
+    filename: string,
+    bytes: Uint8Array,
+    options: Mutation = {},
+  ) {
+    return this.#reply(
+      this.#api.Host.importFile({
+        params: { projectId: Schemas.ProjectId.make(projectId) },
+        query: { filename },
+        payload: bytes,
+        headers: requestHeaders(options),
+        responseMode: "decoded-and-response",
+      }),
+      options,
+    );
+  }
   notebook(id: string) {
     const params = { notebookId: Schemas.NotebookId.make(id) };
     const api = this.#api.Notebook;
@@ -233,13 +281,28 @@ export class Client {
             this.#send(
               api.events({
                 params,
-                query: options.kinds ? { kinds: options.kinds.join(",") } : {},
+                query: {
+                  ...(options.kinds && { kinds: options.kinds.join(",") }),
+                  ...(options.runId && { runId: Schemas.RunId.make(options.runId) }),
+                },
                 headers: cursor ? { cursor } : {},
                 responseMode: "response-only",
               }),
             ),
           Schema.decodeUnknownSync(events.NotebookStreamEvent),
           notebook,
+          options,
+        ),
+      querySqlCatalog: (payload: Sql.CatalogQuery) =>
+        this.#send(api.querySqlCatalog({ params, payload })),
+      previewSqlDraft: (code: string, options: Mutation = {}) =>
+        this.#reply(
+          api.previewSqlDraft({ ...call(options), payload: { code } }),
+          options,
+        ),
+      sqlCatalog: (options: Mutation = {}) =>
+        this.#reply(
+          api.sqlCatalog({ params, responseMode: "decoded-and-response" }),
           options,
         ),
       edit: (
@@ -331,6 +394,54 @@ export class Client {
         this.#reply(api.emit({ ...call(options), payload }), options),
       execute: ({ code, ...options }: Mutation & { code: string }) =>
         this.#reply(api.execute({ ...call(options), payload: { code } }), options),
+      commitBinding: (
+        id: string,
+        payload: typeof Commit.Encoded,
+        options: Mutation = {},
+      ) =>
+        this.#reply(
+          api.commitBinding({
+            ...call(options),
+            params: { ...params, id },
+            payload: Schema.decodeUnknownSync(Commit)(payload),
+          }),
+          options,
+          Schema.is(StaleBindingProblem),
+        ),
+      queryRelation: (execution: string, revision: string, query: Relations.Query) =>
+        this.#send(
+          api.queryRelation({
+            params: { ...params, executionId: Schemas.ExecutionId.make(execution) },
+            payload: { revision, query },
+          }),
+        ),
+      sqlSelectionQuery: (
+        execution: string,
+        revision: string,
+        selection: Relations.ExportSelection,
+      ) =>
+        this.#send(
+          api.sqlSelectionQuery({
+            params: { ...params, executionId: Schemas.ExecutionId.make(execution) },
+            payload: { revision, selection },
+          }),
+        ),
+      exportRelation: (
+        execution: string,
+        revision: string,
+        selection: Relations.ExportSelection,
+      ) =>
+        this.#send(
+          api.exportRelation({
+            params: { ...params, executionId: Schemas.ExecutionId.make(execution) },
+            payload: { revision, format: "parquet", selection },
+            responseMode: "response-only",
+          }),
+        ).pipe(
+          Effect.map((response) =>
+            Option.getOrThrow(HttpClientResponse.toWeb(response)),
+          ),
+        ),
       readOutput: (id: string, revision: string) =>
         this.#send(
           api.readOutput({

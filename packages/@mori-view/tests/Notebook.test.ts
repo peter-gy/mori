@@ -1,6 +1,9 @@
 import type * as Protocol from "@mori/protocol/Schemas";
+import { NotebookSession } from "@mori/clients/Session";
+import { notebookId, serve } from "../../@mori-clients/tests/fixtures.ts";
 import { assert, describe, it } from "@effect/vitest";
-import { Effect, Fiber, Layer, Redacted } from "effect";
+import { Effect, Fiber, Layer, Redacted, Schema, Stream } from "effect";
+import { Schemas } from "@mori/protocol/Schemas";
 import * as Gateway from "../src/Gateway.ts";
 import * as Notebook from "../src/Notebook.ts";
 import * as Snapshot from "../src/Snapshot.ts";
@@ -100,6 +103,7 @@ const scripted = (answers: ReadonlyArray<() => Response>) => {
       Notebook.Edit.layer,
       Notebook.Save.layer,
       Notebook.Reply.layer,
+      Notebook.ScratchRun.layer,
     ).pipe(
       Layer.provide(
         Gateway.layer({ origin: "http://127.0.0.1:2780", identity: "tab", fetch }),
@@ -133,7 +137,7 @@ describe("Notebook.Run", () => {
                         project_id: "p1",
                         path: "model.py",
                         name: "Model",
-                        operations: ["runtime.start"],
+                        operations: ["runtime.start", "input.reply"],
                         modified_at: null,
                       },
                     },
@@ -173,11 +177,26 @@ describe("Notebook.Run", () => {
         assert.strictEqual(host.requests.length, 4);
         assert.include(host.requests[3]?.body, '"environment":"local"');
         stream?.enqueue(
-          frame("runtime", { runtime: { ...runtime, state: { status: "ready" } } }, 3),
+          frame(
+            "runtime",
+            {
+              runtime: {
+                ...runtime,
+                marimo_version: "0.1.0",
+                state: { status: "ready" },
+              },
+            },
+            3,
+          ),
         );
         const id = yield* Fiber.join(running);
 
         assert.strictEqual(id, "run1");
+        assert.isNull(host.requests[0]?.headers.get("Marimo-Session-Id"));
+        assert.strictEqual(
+          host.requests[4]?.headers.get("Marimo-Session-Id"),
+          "host-rt1",
+        );
         assert.deepStrictEqual(
           host.requests.map((request) => `${request.method} ${request.path}`),
           [
@@ -220,7 +239,83 @@ const document = (etag: string, saved: string | null): Protocol.DocumentOutput =
   version: 2,
 });
 
+/** A host response carrying `frames` as a complete event stream body. */
+const eventStream =
+  (...frames: ReadonlyArray<string>) =>
+  () =>
+    new Response(frames.join(""), {
+      headers: { "content-type": "text/event-stream" },
+    });
+
+describe("Notebook.ScratchRun", () => {
+  it.effect(
+    "ends with the run gone once a reconnect resets and the stream drops again",
+    () => {
+      // Each response ends after `ready`, so the session reconnects at once and leaves the
+      // live state as soon as it reaches it.
+      const host = scripted([
+        eventStream(
+          `event: run\ndata: ${JSON.stringify({ run })}\n\n`,
+          "id: initial\nevent: ready\ndata: {}\n\n",
+        ),
+        eventStream(
+          "event: reset\ndata: {}\n\n",
+          "id: resumed\nevent: ready\ndata: {}\n\n",
+        ),
+      ]);
+
+      return Effect.gen(function* () {
+        const follow = yield* Notebook.ScratchRun;
+        const states = yield* Stream.runCollect(follow({ target, run: run.id }));
+        const last = states.at(-1);
+
+        assert.strictEqual(last?.phase, "live");
+        assert.strictEqual(last?.connection, "connected");
+        assert.deepStrictEqual(last?.runs, []);
+        assert.deepStrictEqual(
+          host.requests.map((request) => `${request.method} ${request.path}`),
+          ["GET /notebooks/n1/events", "GET /notebooks/n1/events"],
+        );
+      }).pipe(Effect.provide(host.layer));
+    },
+  );
+});
+
 describe("Notebook.Edit", () => {
+  it("guards insertion after the observed last cell when another editor appends", async () => {
+    const host = await serve([["anchor", "let a = 1"]]);
+    const notebook = host.client.notebook(notebookId);
+    const session = new NotebookSession(notebook);
+    try {
+      const initial = Snapshot.fromState(await session.ready);
+      const anchored = Notebook.create(initial, "use a", "anchor");
+      const append = Notebook.create(initial, "use a", null);
+      const peer = await notebook.edit([
+        { kind: "create_cell", cell: { id: "peer", code: "" } },
+      ]);
+      assert.isTrue(peer.ok);
+
+      const submit = (created: Notebook.Created) =>
+        notebook.edit(
+          Schema.decodeUnknownSync(Schemas.EditRequest)({ changes: created.changes })
+            .changes,
+        );
+      const rejected = await submit(anchored);
+      assert.isFalse(rejected.ok);
+      if (!rejected.ok) {
+        assert.strictEqual(rejected.problem.status, 412);
+      }
+      assert.isTrue((await submit(append)).ok);
+      const updated = await session.waitFor(
+        (s) => s.document?.order.includes(append.id) === true,
+      );
+      assert.deepStrictEqual(updated.document?.order, ["anchor", "peer", append.id]);
+    } finally {
+      session.close();
+      await host.close();
+    }
+  });
+
   it.effect(
     "keeps a cell's settings and returns the etags the host gave the edit",
     () => {

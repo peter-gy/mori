@@ -19,8 +19,11 @@
  *
  * @module
  */
+import { Binding as ProtocolBinding } from "@mori/protocol/Bindings";
 import { Links } from "@mori/protocol/Composite";
+import { Relation } from "@mori/protocol/Relations";
 import { OutputPreview } from "@mori/protocol/Output";
+import type { CellOutput, InputOutput, OutputOutput } from "@mori/protocol/Schemas";
 import { Schemas } from "@mori/protocol/Schemas";
 import * as Freshness from "@mori/clients/Freshness";
 import * as Graph from "@mori/clients/Graph";
@@ -50,6 +53,7 @@ export const Media = Schema.Struct({
   mimetype: Schema.String,
   data: Schema.String,
   preview: Schema.optional(OutputPreview),
+  relation: Schema.optional(Relation),
 });
 export type Media = typeof Media.Type;
 
@@ -81,6 +85,14 @@ export const Input = Schema.Struct({
 });
 export type Input = typeof Input.Type;
 
+const inputOf = (input: InputOutput): Input => ({
+  id: input.id,
+  seq: input.seq,
+  prompt: input.prompt,
+  password: input.password,
+  status: input.status,
+});
+
 /** A cell's settings, which an edit of its source carries over. */
 export const CellConfig = Schema.Struct({
   /** The column the cell sits in, or null for the first. */
@@ -98,14 +110,25 @@ export const CellError = Schema.Struct({
 });
 export type CellError = typeof CellError.Type;
 
-/** A numeric literal a parameter cell binds, such as `growth = 0.08`. */
-export const Parameter = Schema.Struct({
+/** A number assigned by a parameter cell, such as `growth = 0.08`. */
+const NumberParameter = Schema.Struct({
   name: Schema.String,
-  value: Schema.Number,
+  value: Schema.Finite,
   /** The literal as written, such as `0.08`. */
   literal: Schema.String,
   integer: Schema.Boolean,
 });
+export type NumberParameter = typeof NumberParameter.Type;
+
+/** A source assignment whose value can be edited without reevaluating the expression. */
+export const Parameter = Schema.Union([
+  NumberParameter,
+  Schema.Struct({
+    name: Schema.String,
+    literal: Schema.String,
+    value: Schema.Union([Schema.Boolean, Schema.String, Schema.Null]),
+  }),
+]);
 export type Parameter = typeof Parameter.Type;
 
 /** A cell, its place in the graph, and its latest result. */
@@ -125,7 +148,7 @@ export const Cell = Schema.Struct({
   engine: Schema.NullOr(Schema.String),
   config: CellConfig,
   etag: Schema.String,
-  /** A short label: the cell's name, the names it defines, or its first line. */
+  /** The cell's name, its definitions, its visible first line, or its document position. */
   label: Schema.String,
   defs: Schema.Array(Schema.String),
   refs: Schema.Array(Schema.String),
@@ -142,6 +165,7 @@ export const Cell = Schema.Struct({
   detail: Schema.NullOr(Schema.String),
   /** The latest execution, or null before the cell ran. */
   execution: Schema.NullOr(Schema.String),
+  /** The current output, or the preceding result while the host retains it during a rerun. */
   output: Schema.NullOr(Media),
   console: Schema.Array(ConsoleEntry),
   /** The inputs the latest execution asked for, in `seq` order. */
@@ -149,7 +173,7 @@ export const Cell = Schema.Struct({
   error: Schema.NullOr(CellError),
   startedAt: Schema.NullOr(Schema.Number),
   completedAt: Schema.NullOr(Schema.Number),
-  /** The numeric literals a parameter cell binds. Empty for any other cell. */
+  /** The scalar literals a parameter cell binds. Empty for any other cell. */
   parameters: Schema.Array(Parameter),
 });
 export type Cell = typeof Cell.Type;
@@ -200,6 +224,13 @@ export const Execution = Schema.Struct({
   createdAt: Schema.NullOr(Schema.Number),
   startedAt: Schema.NullOr(Schema.Number),
   completedAt: Schema.NullOr(Schema.Number),
+  /** Media and error for a scratch execution, while the host retains them. */
+  scratch: Schema.optionalKey(
+    Schema.Struct({
+      output: Schema.NullOr(Media),
+      error: Schema.NullOr(CellError),
+    }),
+  ),
 });
 export type Execution = typeof Execution.Type;
 
@@ -279,6 +310,8 @@ export type CustomEvent = typeof CustomEvent.Type;
 /** The notebook's document identity, for edit preconditions. */
 export const Document = Schema.Struct({
   etag: Schema.String,
+  /** The complete cell order covered by `orderEtag`, including cells still arriving on the stream. */
+  order: Schema.Array(Schema.String),
   orderEtag: Schema.String,
   /** The etag of the document that last reached storage, or null before any did. */
   savedEtag: Schema.NullOr(Schema.String),
@@ -286,6 +319,10 @@ export const Document = Schema.Struct({
   saved: Schema.Boolean,
 });
 export type Document = typeof Document.Type;
+
+/** A declared runtime input and the revision a client can commit against. */
+export const Binding = Schema.toEncoded(ProtocolBinding);
+export type Binding = typeof Binding.Type;
 
 /** Everything a view reads about one notebook. */
 export const Snapshot = Schema.Struct({
@@ -301,6 +338,11 @@ export const Snapshot = Schema.Struct({
   composite: Schema.Boolean,
   /** Source notebooks and sampled revisions, keyed by link cell id. */
   links: Schema.toEncoded(Links.fields.links),
+  bindings: Schema.Array(Binding),
+  /** Every live execution waiting for text, including scratch executions without a cell. */
+  prompts: Schema.Array(
+    Schema.Struct({ input: Input, cell: Schema.NullOr(Schema.String) }),
+  ),
   cells: Schema.Array(Cell),
   edges: Schema.Array(Edge),
   /** The 50 most recent runs, newest first. */
@@ -315,6 +357,31 @@ export const Snapshot = Schema.Struct({
 });
 export type Snapshot = typeof Snapshot.Type;
 
+/** Whether a cell can be run now or after starting the notebook's runtime. */
+export function canRun(snapshot: Snapshot): boolean {
+  return (
+    snapshot.operations.includes("runtime.run") &&
+    (snapshot.runtime?.status === "ready" ||
+      ((snapshot.runtime === null || snapshot.runtime.status === "ended") &&
+        snapshot.operations.includes("runtime.start")))
+  );
+}
+
+/** Whether the ready runtime accepts commits to its declared bindings. */
+export function canCommitBinding(snapshot: Snapshot): boolean {
+  return (
+    snapshot.runtime?.status === "ready" &&
+    snapshot.operations.includes("mori.binding.commit")
+  );
+}
+
+/** Whether the notebook permits clients to answer its pending prompts. */
+export function canReply(snapshot: Snapshot): boolean {
+  return (
+    snapshot.runtime?.status === "ready" && snapshot.operations.includes("input.reply")
+  );
+}
+
 /** A snapshot of a notebook the stream has not described yet. */
 export const empty: Snapshot = {
   phase: "snapshot",
@@ -325,6 +392,8 @@ export const empty: Snapshot = {
   document: null,
   composite: false,
   links: {},
+  bindings: [],
+  prompts: [],
   cells: [],
   edges: [],
   runs: [],
@@ -340,8 +409,14 @@ const millis = (iso: string | null | undefined): number | null =>
     ? null
     : DateTime.make(iso).pipe(Option.map(DateTime.toEpochMillis), Option.getOrNull);
 
+// A whole-cell match keeps a computation with a literal prefix in the code editor.
 const literalLine =
-  /^\s*(?:(?:const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=\s*(-?(?:\d[\d_]*\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*;?\s*(?:(?:#|\/\/).*)?$/;
+  /^\s*(?:(const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=\s*([+-]?(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE][-+]?\d(?:_?\d)*)?|true|false|True|False|null|None|"(?:[^"\\\r\n]|\\[\\'"nrt])*"|'(?:[^'\\\r\n]|\\[\\'"nrt])*')\s*(;?)\s*(?:(#|\/\/|--).*)?$/;
+const escaped = new Map([
+  ["n", "\n"],
+  ["r", "\r"],
+  ["t", "\t"],
+]);
 
 /** The code after a first-line engine marker, or all of it without one. */
 const bodyOf = (code: string) =>
@@ -349,66 +424,144 @@ const bodyOf = (code: string) =>
     ? code
     : code.slice(code.indexOf("\n") + 1 || code.length);
 
-/**
- * The numeric literals a cell binds, when every statement of it is one.
- *
- * `growth = 0.08`, `const growth = 0.08;` and `limit = 10` are parameters. A cell
- * with any other statement has none, so a view can offer to nudge a value without
- * rewriting code it does not understand. A first-line engine marker, such as `%%sql`,
- * is not a statement.
- */
-export function parameters(code: string | null): ReadonlyArray<Parameter> {
-  if (code === null) {
+const syntaxOf = (engine: string | null) => {
+  switch (engine?.trimEnd() ?? null) {
+    case "sql":
+      return "sql";
+    case "py":
+    case "python":
+      return "python";
+    case "js":
+    case "javascript":
+      return "js";
+    case null:
+      return "assignment";
+    default:
+      return "other";
+  }
+};
+
+/** Reads scalar assignment cells in source order. */
+export function parameters(
+  code: string | null,
+  engine: string | null = null,
+): ReadonlyArray<Parameter> {
+  const syntax = syntaxOf(Graph.engine(code) ?? engine);
+  if (code === null || syntax === "other") {
     return [];
   }
-  const found: Array<Parameter> = [];
 
+  const found: Array<Parameter> = [];
+  const names = new Set<string>();
   for (const line of bodyOf(code).split("\n")) {
     const trimmed = line.trim();
-
-    if (trimmed === "" || trimmed.startsWith("#") || trimmed.startsWith("//")) {
+    if (!trimmed) {
       continue;
     }
-    const match = literalLine.exec(line);
-
-    if (match?.[1] === undefined || match[2] === undefined) {
+    if (
+      syntax !== "sql" &&
+      ((syntax !== "js" && trimmed.startsWith("#")) ||
+        (syntax !== "python" && trimmed.startsWith("//")))
+    ) {
+      continue;
+    }
+    const [, declaration, name, literal, semicolon, comment] =
+      literalLine.exec(line) ?? [];
+    if (!name || !literal || names.has(name)) {
       return [];
     }
-    const literal = match[2];
-    found.push({
-      name: match[1],
-      value: Number(literal.replaceAll("_", "")),
-      literal,
-      integer: /^-?[\d_]+$/.test(literal),
-    });
-  }
+    if (
+      ((syntax === "python" || syntax === "sql") &&
+        (declaration ||
+          name.includes("$") ||
+          comment === "//" ||
+          comment === "--" ||
+          /^(?:true|false|null)$/.test(literal))) ||
+      ((syntax === "js" || declaration !== undefined) &&
+        (comment === "#" ||
+          comment === "--" ||
+          /^(?:True|False|None)$/.test(literal))) ||
+      (syntax === "sql" &&
+        (found.length > 0 || semicolon || /^[+-]?[\d.][\d.eE+_-]*_/.test(literal)))
+    ) {
+      return [];
+    }
+    names.add(name);
 
+    if (literal.startsWith("'") || literal.startsWith('"')) {
+      const value = literal
+        .slice(1, -1)
+        .replaceAll(/\\(.)/g, (_, char: string) => escaped.get(char) ?? char);
+      found.push({ name, literal, value });
+    } else if (literal === "None" || literal === "null") {
+      found.push({ name, literal, value: null });
+    } else if (/^(?:true|false)$/i.test(literal)) {
+      found.push({ name, literal, value: literal.toLowerCase() === "true" });
+    } else {
+      const value = Number(literal.replaceAll("_", ""));
+      const integer = /^[+-]?[\d_]+$/.test(literal);
+      if (!Number.isFinite(value) || (integer && !Number.isSafeInteger(value))) {
+        return [];
+      }
+      found.push({ name, literal, value, integer });
+    }
+  }
   return found;
 }
 
-/**
- * The code with the literal bound to `name` replaced by `value`.
- *
- * Integers stay integers, and floats keep four significant digits, so a
- * nudged `0.045` reads `0.0495` rather than `0.049499999999999995`.
- */
-export function withParameter(code: string, name: string, value: number): string {
-  const lines = code.split("\n");
+/** Replaces one scalar assignment's literal, preserving its source syntax. */
+export function withParameter(
+  code: string,
+  name: string,
+  value: Parameter["value"],
+): string {
+  const field = parameters(code).find((parameter) => parameter.name === name);
+  if (
+    field === undefined ||
+    Object.is(field.value, value) ||
+    (field.value !== null && typeof field.value !== typeof value)
+  ) {
+    return code;
+  }
 
-  return lines
+  let literal = String(value);
+  if (typeof value === "number") {
+    if (
+      !Number.isFinite(value) ||
+      ("integer" in field &&
+        field.integer &&
+        Number.isInteger(value) &&
+        !Number.isSafeInteger(value))
+    ) {
+      return code;
+    }
+    if ("integer" in field && !field.integer && !/[.eE]/.test(literal)) {
+      literal += ".0";
+    }
+  } else if (typeof value === "string") {
+    const quote = field.value === null ? '"' : field.literal.charAt(0);
+    const content = value
+      .replaceAll("\\", String.raw`\\`)
+      .replaceAll(quote, "\\" + quote)
+      .replaceAll("\n", String.raw`\n`)
+      .replaceAll("\r", String.raw`\r`)
+      .replaceAll("\t", String.raw`\t`);
+    literal = quote + content + quote;
+  } else if (
+    typeof value === "boolean" &&
+    /^(?:True|False|None)$/.test(field.literal)
+  ) {
+    literal = value ? "True" : "False";
+  }
+  return code
+    .split("\n")
     .map((line) => {
       const match = literalLine.exec(line);
-
-      if (match?.[1] !== name || match[2] === undefined) {
+      if (match?.[2] !== name) {
         return line;
       }
-      const integer = /^-?[\d_]+$/.test(match[2]);
-      const text = integer
-        ? String(Math.round(value))
-        : String(Number(value.toPrecision(4)));
-      const at = line.indexOf(match[2], line.indexOf("=") + 1);
-
-      return line.slice(0, at) + text + line.slice(at + match[2].length);
+      const at = line.indexOf(field.literal, line.indexOf("=") + 1);
+      return line.slice(0, at) + literal + line.slice(at + field.literal.length);
     })
     .join("\n");
 }
@@ -419,14 +572,15 @@ export function withParameter(code: string, name: string, value: number): string
  * Direction `1` always raises the value and `-1` lowers it, whatever its sign. A
  * float moves by a tenth of its magnitude, and a step back undoes a step forward.
  */
-export function step(parameter: Parameter, direction: 1 | -1): number {
+export function step(parameter: NumberParameter, direction: 1 | -1): number {
   if (parameter.integer) {
     // A tenth of the value, so `customers = 400` moves by 40. Past 1000 the value is
     // more likely an identity, such as a year, than a quantity, and moves by one.
     const magnitude = Math.abs(parameter.value);
     const delta = magnitude > 1000 ? 1 : Math.max(1, Math.round(magnitude * 0.1));
 
-    return parameter.value + direction * delta;
+    const next = parameter.value + direction * delta;
+    return Number.isSafeInteger(next) ? next : parameter.value;
   }
 
   if (parameter.value === 0) {
@@ -436,15 +590,16 @@ export function step(parameter: Parameter, direction: 1 | -1): number {
   // Growing the magnitude raises a positive value and lowers a negative one.
   const grow = parameter.value > 0 === (direction === 1);
 
-  return grow ? parameter.value * 1.1 : parameter.value / 1.1;
+  const stepped = grow ? parameter.value * 1.1 : parameter.value / 1.1;
+  return Number.isFinite(stepped) ? Number(stepped.toPrecision(4)) : parameter.value;
 }
 
 // Lines that only open or close a Markdown string, such as `mo.md(r"""` or `"""`.
 const wrapper = /^(?:[\w.]+\()?[rf]*(?:"""|'''|`)?\)?;?$/;
 
-const firstLine = (code: string | null) =>
+const firstLine = (code: string) =>
   code
-    ?.split("\n")
+    .split("\n")
     .map((line) => line.trim())
     .filter((line) => line !== "" && !wrapper.test(line))
     .map((line) =>
@@ -455,7 +610,8 @@ const firstLine = (code: string | null) =>
     )
     .find((line) => line !== "") ?? "";
 
-function labelOf(name: string, defs: ReadonlyArray<string>, code: string | null) {
+function labelOf(cell: CellOutput, defs: ReadonlyArray<string>, index: number) {
+  const { name, code } = cell;
   if (name !== "_" && name !== "") {
     return name;
   }
@@ -464,7 +620,10 @@ function labelOf(name: string, defs: ReadonlyArray<string>, code: string | null)
   if (visible.length > 0) {
     return visible.join(", ");
   }
-  const line = firstLine(code === null ? null : bodyOf(code));
+  if (cell.config.hide_code || code === null) {
+    return `Cell ${index + 1}`;
+  }
+  const line = firstLine(bodyOf(code));
 
   return line === "" ? "empty cell" : line.length > 48 ? `${line.slice(0, 47)}…` : line;
 }
@@ -731,6 +890,22 @@ function bindings(items: State["variables"], executions: State["executions"]) {
     .sort((a, b) => compareText(a.name, b.name));
 }
 
+function mediaOf(state: State, output: OutputOutput | undefined): Media | null {
+  if (output === undefined) {
+    return null;
+  }
+  const descriptor = state.relations.get(output.id);
+  const relation =
+    descriptor?.execution_id === output.execution_id ? descriptor : undefined;
+  const media = output.media;
+  if (media === null) {
+    return relation && state.notebook?.operations.includes("mori.relation.query")
+      ? { mimetype: "text/plain", data: "", relation }
+      : null;
+  }
+  return { ...media, preview: state.outputPreviews.get(output.id), relation };
+}
+
 /** Projects successive states of one session, reusing results while their input resources are unchanged. */
 export function projector() {
   const graph = memoizeLast(topology);
@@ -742,7 +917,7 @@ export function projector() {
       runtime: State["runtime"],
     ) => Freshness.compute({ cells, executions, variables, runtime }),
   );
-  const latestOf = memoizeLast(Freshness.latestExecutions);
+  const byCell = memoizeLast(Freshness.cellExecutions);
   const enginesOf = memoizeLast(
     (
       cells: State["cells"],
@@ -801,7 +976,7 @@ export function projector() {
       state.variables,
       state.runtime,
     );
-    const latest = latestOf(state.executions);
+    const { current: latest, completed: results } = byCell(state.executions);
     const composite =
       state.composite !== null ||
       /\.mori$/i.test(state.notebook?.path ?? state.notebook?.name ?? "") ||
@@ -821,6 +996,16 @@ export function projector() {
     const consoles = byExecution(state.consoles);
     const inputs = byExecution(state.inputs);
 
+    const path = state.notebook?.path ?? state.notebook?.name ?? "";
+    const defaultEngine = state.notebook?.operations.includes("mori.sql.catalog")
+      ? "sql"
+      : /\.(?:[cm]?[jt]s)$/i.test(path)
+        ? "js"
+        : /\.py$/i.test(path)
+          ? "python"
+          : /\.lua$/i.test(path)
+            ? "lua"
+            : null;
     const cells = ordered.map((cell, index): Cell => {
       const node = nodes.get(cell.id);
       const fresh = freshness.get(cell.id);
@@ -829,8 +1014,9 @@ export function projector() {
         execution?.state.status === "completed" ? execution.state : undefined;
       const outcome = completed?.outcome;
       const defs = node?.defs ?? [];
-      const output =
-        execution === undefined ? undefined : outputs.get(execution.id)?.[0];
+      const result = results.get(cell.id);
+      const currentOutput = execution && outputs.get(execution.id)?.[0];
+      const output = currentOutput ?? (result && outputs.get(result.id)?.[0]);
 
       return {
         id: cell.id,
@@ -846,7 +1032,7 @@ export function projector() {
           expandOutput: cell.config.expand_output,
         },
         etag: cell.etag,
-        label: labelOf(cell.name, defs, cell.code),
+        label: labelOf(cell, defs, index),
         defs,
         refs: node?.refs ?? [],
         parents: node?.parents ?? [],
@@ -863,10 +1049,7 @@ export function projector() {
               ? outcome.message
               : null,
         execution: execution?.id ?? null,
-        output:
-          output?.media === undefined || output.media === null
-            ? null
-            : { ...output.media, preview: state.outputPreviews.get(output.id) },
+        output: mediaOf(state, output),
         console:
           execution === undefined
             ? []
@@ -894,13 +1077,7 @@ export function projector() {
             ? []
             : [...(inputs.get(execution.id) ?? [])]
                 .sort((a, b) => a.seq - b.seq)
-                .map((input): Input => ({
-                  id: input.id,
-                  seq: input.seq,
-                  prompt: input.prompt,
-                  password: input.password,
-                  status: input.status,
-                })),
+                .map(inputOf),
         error:
           outcome?.kind === "failed"
             ? { name: outcome.error.name, message: outcome.error.message }
@@ -910,7 +1087,7 @@ export function projector() {
             ? null
             : millis(execution.state.started_at),
         completedAt: completed === undefined ? null : millis(completed.completed_at),
-        parameters: parameters(cell.code),
+        parameters: parameters(cell.code, engines.get(cell.id) ?? defaultEngine),
       };
     });
 
@@ -928,17 +1105,56 @@ export function projector() {
           ? null
           : {
               etag: document.etag,
+              order: document.order,
               orderEtag: document.order_etag,
               savedEtag: document.saved_etag,
               saved: document.saved_etag === document.etag,
             },
       composite,
+      prompts: [...state.inputs.values()].flatMap((input) => {
+        const execution = state.executions.get(input.execution_id);
+        return input.status === "pending" &&
+          execution?.state.status === "running" &&
+          execution.runtime_id === runtime?.id
+          ? [
+              {
+                input: inputOf(input),
+                cell: execution.cell_id,
+              },
+            ]
+          : [];
+      }),
+      bindings: [...state.bindings.values()].filter(
+        (binding) => binding.runtime_id === runtime?.id,
+      ),
       links:
         state.links?.document_etag === document?.etag ? (state.links?.links ?? {}) : {},
       cells,
       edges,
       runs,
-      executions,
+      executions: executions.map((execution) => {
+        if (execution.cell !== null) {
+          return execution;
+        }
+        const stateOfRun = state.executions.get(execution.id)?.state;
+        if (stateOfRun === undefined) {
+          return execution;
+        }
+        const output = outputs.get(execution.id)?.[0];
+        const outcome =
+          stateOfRun.status === "completed" ? stateOfRun.outcome : undefined;
+        const error =
+          outcome?.kind === "failed"
+            ? { name: outcome.error.name, message: outcome.error.message }
+            : null;
+        return {
+          ...execution,
+          scratch: {
+            output: mediaOf(state, output),
+            error,
+          },
+        };
+      }),
       variables,
       attachments: [...state.attachments.values()]
         .map((attachment): Attachment => ({
@@ -1043,14 +1259,18 @@ function reach(
  */
 export function featured(
   snapshot: Snapshot,
-): { readonly cell: Cell; readonly parameter: Parameter } | undefined {
+): { readonly cell: Cell; readonly parameter: NumberParameter } | undefined {
   if (!snapshot.operations.includes("notebook.edit")) {
     return undefined;
   }
   const all = snapshot.cells.flatMap((cell) =>
-    cell.code === null ? [] : cell.parameters.map((parameter) => ({ cell, parameter })),
+    cell.code === null
+      ? []
+      : cell.parameters.flatMap((parameter) =>
+          "integer" in parameter ? [{ cell, parameter }] : [],
+        ),
   );
-  const rank = ({ parameter }: { readonly parameter: Parameter }) =>
+  const rank = ({ parameter }: { readonly parameter: NumberParameter }) =>
     parameter.integer ? 2 : Math.abs(parameter.value) < 1 ? 0 : 1;
 
   const cells = new Map(snapshot.cells.map((cell) => [cell.id, cell]));

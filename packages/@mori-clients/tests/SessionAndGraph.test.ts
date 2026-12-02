@@ -151,6 +151,110 @@ describe("HostSession", () => {
 });
 
 describe("NotebookSession", () => {
+  it("keeps snapshot items received before their execution and removes them together", async () => {
+    const stream = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = stream.writable.getWriter();
+    const session = new Session.NotebookSession(
+      Session.connect({
+        url: "http://localhost/api/marimo/v1",
+        fetch: async () =>
+          new Response(stream.readable, {
+            headers: { "content-type": "text/event-stream" },
+          }),
+      }).notebook(notebookId),
+    );
+    cleanup.push(() => session.close());
+    let cursor = 0;
+    const emit = (event: string, data: unknown) =>
+      writer.write(
+        new TextEncoder().encode(
+          `id: ${++cursor}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`,
+        ),
+      );
+
+    for (const id of ["first", "other"]) {
+      await emit("mori.output.preview", {
+        "mori.output.preview": {
+          id: id + "-output",
+          revision: id + "-full",
+          bytes: 64_000,
+        },
+      });
+      await emit("output", {
+        output: {
+          id: id + "-output",
+          execution_id: id,
+          media: { mimetype: "text/plain", data: "42" },
+        },
+      });
+      await emit("console", {
+        console: {
+          id: id + "-log",
+          execution_id: id,
+          seq: 0,
+          content: { kind: "text", stream: "stdout", text: "hello" },
+        },
+      });
+      await emit("input", {
+        input: {
+          id: id + "-input",
+          execution_id: id,
+          seq: 1,
+          prompt: "Name?",
+          password: false,
+          status: "answered",
+        },
+      });
+      await emit("variable", {
+        variable: {
+          id: id + "-x",
+          execution_id: id,
+          name: "x",
+          revision: { execution_id: id, update: 0 },
+          type: "int",
+          preview: "42",
+        },
+      });
+      await emit("execution", {
+        execution: {
+          id,
+          run_id: null,
+          cell_id: id + "-cell",
+          code_fingerprint: "code",
+          runtime_id: "runtime",
+          caused_by_id: null,
+          created_at: null,
+          state: {
+            status: "completed",
+            started_at: null,
+            completed_at: null,
+            outcome: { kind: "succeeded" },
+            depends_on: {},
+          },
+        },
+      });
+    }
+    await emit("ready", {});
+    const before = await session.ready;
+    expect(Session.results(before, "first")).toMatchObject({
+      output: { id: "first-output" },
+      console: [{ id: "first-log" }],
+      inputs: [{ id: "first-input" }],
+      variables: [{ id: "first-x" }],
+    });
+    expect(before.outputPreviews.get("first-output")?.bytes).toBe(64_000);
+    await emit("execution.removed", { id: "first" });
+    const after = await session.waitFor((s) => !s.executions.has("first"));
+    expect(Session.results(after, "first")).toEqual({
+      output: null,
+      console: [],
+      inputs: [],
+      variables: [],
+    });
+    expect([...after.outputPreviews.keys()]).toEqual(["other-output"]);
+    expect(Session.results(after, "other")).toEqual(Session.results(before, "other"));
+  });
+
   it("rejects pending waits at once when it closes", async () => {
     const served = await host([["a", "let x = 1"]]);
     const session = follow(served);
@@ -189,6 +293,44 @@ describe("NotebookSession", () => {
     const live = await session.waitFor((state) => order(state).includes("c"));
     expect(live.document?.order).toEqual(["a", "b", "c"]);
     expect(Session.cells(live).map((cell) => cell.id)).toEqual(["a", "b", "c"]);
+  });
+
+  it("publishes each live cell edit together with its document revision", async () => {
+    const served = await host([["anchor", "let x = 1"]]);
+    const session = follow(served);
+    const before = await session.ready;
+    const observed: Array<{
+      event: string;
+      code: string | null | undefined;
+      revision: string | undefined;
+    }> = [];
+    session.subscribe((state, event) => {
+      if (event?.event === "cell" || event?.event === "document") {
+        observed.push({
+          event: event.event,
+          code: state.cells.get("anchor")?.code,
+          revision: state.document?.etag,
+        });
+      }
+    });
+    expect(
+      (
+        await session.client.edit([
+          {
+            kind: "replace_cell",
+            base_etag: "*",
+            cell: { id: "anchor", code: "let x = 2" },
+          },
+        ])
+      ).ok,
+    ).toBe(true);
+    const after = await session.waitFor(
+      (s) => s.document?.etag !== before.document?.etag,
+    );
+    expect(observed).toEqual([
+      { event: "cell", code: "let x = 1", revision: before.document?.etag },
+      { event: "document", code: "let x = 2", revision: after.document?.etag },
+    ]);
   });
 
   it("trusts the analysis only while it describes the current document", async () => {
@@ -348,6 +490,28 @@ describe("Graph", () => {
     );
 
     expect(graph.nodes.map((node) => node.parents)).toEqual([[], ["a"]]);
+  });
+
+  it("uses reported dependencies, including unnamed and self edges, before inferring external references", () => {
+    const order = ["source", "local", "consumer"];
+    const build = (cells: Parameters<typeof analysis>[0]) =>
+      Graph.build(order, analysis(cells));
+    const cells = {
+      source: { defs: ["x"], refs: [], parents: [] },
+      local: { defs: ["y"], refs: ["y", "x"] },
+      consumer: { defs: [], refs: ["y"], parents: ["source"] },
+    };
+    const graph = build(cells);
+    expect(graph.nodes.map((node) => node.parents)).toEqual([
+      [],
+      ["source"],
+      ["source"],
+    ]);
+    expect(graph.edges.find((edge) => edge.to === "consumer")?.names).toEqual([]);
+    expect(graph.cycles).toEqual([]);
+    expect(
+      build({ ...cells, local: { ...cells.local, parents: ["local"] } }).cycles,
+    ).toEqual([["local"]]);
   });
 
   it("puts a cycle on one layer and keeps going below it", () => {

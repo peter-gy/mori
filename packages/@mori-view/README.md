@@ -53,6 +53,10 @@ export const outline = View.define({
 
 Register `outline` with the built-in views in the web app's [main.ts](../../apps/@mori-web/src/main.ts). Its id appears in workspace URLs, such as `?panes=outline,graph`, and `icon` names an icon from [`@mori/design`](../@mori-design/README.md).
 
+Declare `readOperations: ["mori.sql.catalog"]` when a view needs to read the database catalog. The app uses a notebook's advertised operations to offer the view in its catalog and pane menus. A direct link keeps its requested pane and explains when the notebook cannot supply the required data. Check write permissions separately with `View.permits(snapshot, operation)` before starting an action.
+
+Set `defaultPane: { slot: "companion", priority: 10 }` to make a view a companion candidate when a workspace URL leaves out `panes`. Higher priority wins among available views in a slot. A `when` list can condition the preference on an advertised operation or retained bindings or prompts.
+
 ## The snapshot
 
 `Notebook.Live` is a stream query keyed by `{ host, notebook }`. It follows the notebook's event stream through [`@mori/clients`](../@mori-clients/README.md) and folds each state into a `Snapshot.Snapshot`: cells in document order with their dependency layer, parents and children, the freshness of their latest result (`current`, `outdated` with a `reason` and a `detail` sentence, `queued`, `running`, `failed`, or `unexecuted`), output media, console entries, and literal parameters. The snapshot also holds the 50 most recent runs with their executions, variables with revisions, attachments, the runtime, and the 30 most recent custom events. Timestamps are epoch milliseconds.
@@ -86,6 +90,8 @@ $.run(
 
 `Run` takes an optional etag for each cell and runs that cell only if it still has that revision. Pass the etag `Accepted` gave an edit to run exactly what the edit wrote. `Run` starts the runtime when the host reports `no-runtime`, then retries while the host answers `409` for a runtime that is still starting. `Save` writes the document to storage with `If-Match`, so a document that changed since the view read its etag fails with `412` and `current` set to the document's etag. `Reply` answers a pending input with a `Redacted` value. `Control` starts, stops, restarts, or interrupts the runtime, answering any start decision with the first option the host offers. `Cancel` ends one run.
 
+A view can edit a live runtime input when the notebook advertises `mori.binding.commit`. Read the controls in `snapshot.bindings` and capture the binding’s `runtime_id` and `revision` when the edit begins. Submit its new JSON value with `Notebook.CommitBinding`. The receipt carries the accepted value, and each attached client sees the new revision on its notebook stream. A changed revision or replaced runtime rejects the stale edit.
+
 ## Gateway and hosts
 
 The models reach hosts through a [`@mori/gateway`](../@mori-gateway/src/Gateway.ts), which serves the page and adds each host's token. Provide `Gateway.layerBrowser` in the entry module and `Notebook.layer`, `Host.Notebooks.layer`, and the `Gateway` queries in the component that owns their lifetime:
@@ -107,7 +113,9 @@ const Root = RootNoDeps.pipe(
 BrowserHost.mount(Root, props, element).pipe(Layer.provide(Gateway.layerBrowser));
 ```
 
-`Gateway.authenticate` trades the key from a launch link for a session token, and every later request of the page, its notebook streams included, sends it as `Authorization: Bearer <token>`. `Gateway.layerBrowser` keeps the token in the tab's `sessionStorage`, or in memory when the browser blocks storage, so a reload keeps the session. `Gateway.Hosts` lists the hosts and refetches every four seconds to find new ones. `Host.Notebooks` reads one host's catalog by opening its event stream, taking the snapshot, and closing it, then refetches every five seconds. Browsers allow six connections to one origin over HTTP/1.1, and each open event stream holds one, so a page keeps a stream open only for the notebook it shows.
+`Gateway.authenticate` trades the key from a launch link for a session token, and every later request of the page, its notebook streams included, sends it as `Authorization: Bearer <token>`. `Gateway.layerBrowser` keeps the token in the tab's `sessionStorage`, or in memory when the browser blocks storage, so a reload keeps the session. `Gateway.Hosts` lists the hosts and refetches every four seconds to find new ones. `Host.Notebooks` reads one host's catalog by opening its event stream, taking the snapshot, and closing it, then refetches every five seconds. All panes and runtime commands for an open notebook share one attachment. Browsers allow six connections to one origin over HTTP/1.1, and each open event stream holds one, so a page keeps a stream open only for the notebook it shows.
+
+The catalog projects each project’s `operations`. Use `Host.creatable(catalog)` to find projects whose host and project grant `notebook.create`. `Host.ManageNotebook` runs standard notebook operations and invalidates the catalog for the affected host.
 
 The catalog model exposes each composite notebook’s `engines` list. Its entries come from the notebook’s `mori.composite` record and follow changes to the document’s engine markers.
 

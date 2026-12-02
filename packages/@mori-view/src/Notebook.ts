@@ -30,11 +30,26 @@
  *
  * @module
  */
-import type { NotebookClient, Problem, Result } from "@mori/clients/Client";
+import type { Problem, Result } from "@mori/clients/Client";
+import type { StaleBindingProblem } from "@mori/protocol/Bindings";
+import { Commit } from "@mori/protocol/Bindings";
 import * as Protocol from "@mori/protocol/Schemas";
+import * as Sql from "@mori/protocol/Sql";
 import { Command, Query } from "@effect/ui";
 import * as Session from "@mori/clients/Session";
-import { Cause, Effect, Layer, Queue, Redacted, Schema, Stream } from "effect";
+import {
+  Cause,
+  Context,
+  Effect,
+  Layer,
+  Option,
+  Queue,
+  RcMap,
+  Redacted,
+  Schema,
+  Stream,
+} from "effect";
+import type * as Scope from "effect/Scope";
 import { AsyncResult } from "effect/reactivity";
 import * as Gateway from "./Gateway.ts";
 import * as Snapshot from "./Snapshot.ts";
@@ -72,6 +87,8 @@ export class OperationFailed extends Schema.TaggedError<OperationFailed>()(
      * edit or a run and the document's for a save. Null when the cell is gone.
      */
     current: Schema.NullOr(Schema.String),
+    /** The live binding at the time a commit failed its revision check. */
+    binding: Schema.optional(Schema.NullOr(Snapshot.Binding)),
     /**
      * The choices the host needs before it completes the operation, such as whether
      * a save reloads or overwrites a file that changed on disk. Empty for any other
@@ -190,7 +207,9 @@ export interface Created {
 /**
  * Creates a cell with `code` and places it after `after`, or last.
  *
- * Returns the changes and the new cell's id, chosen here so the caller can select it.
+ * An anchored insertion uses the observed order etag, including at the end. A
+ * concurrent reorder therefore fails the edit. Passing null appends to the host’s
+ * latest order. The returned id lets the caller select the accepted cell.
  */
 export function create(
   snapshot: Snapshot.Snapshot,
@@ -202,7 +221,7 @@ export function create(
     (byte) => byte.toString(36).padStart(2, "0"),
   ).join("")}`;
 
-  const order = snapshot.cells.map((cell) => cell.id);
+  const order = snapshot.document?.order ?? [];
   const at = after === null ? -1 : order.indexOf(after);
   const placed =
     at === -1
@@ -213,7 +232,7 @@ export function create(
   return {
     id,
     changes:
-      at === -1 || at === order.length - 1 || snapshot.document === null
+      at === -1 || snapshot.document === null
         ? [created]
         : [
             created,
@@ -226,18 +245,39 @@ export function create(
   };
 }
 
+/** Views and runtime commands share one attachment for each open notebook. */
+class Sessions extends Context.Service<
+  Sessions,
+  RcMap.RcMap<Target, Session.NotebookSession>
+>()("@mori/view/Notebook/Sessions") {
+  static readonly layer = Layer.effect(
+    this,
+    Effect.gen(function* () {
+      const gateway = yield* Gateway.Service;
+      return yield* RcMap.make({
+        lookup: ({ host, notebook }: Target) =>
+          Effect.acquireRelease(
+            Effect.sync(
+              () =>
+                new Session.NotebookSession(gateway.client(host).notebook(notebook)),
+            ),
+            (session) => Effect.sync(() => session.close()),
+          ),
+      });
+    }),
+  );
+}
+
 /**
  * Follows a session's states as a stream, newest state first when the consumer lags.
  *
  * The session closes when the stream ends, and the stream fails with {@link Disconnected} when
  * the session stops on its own.
  */
-const follow = (open: () => Session.NotebookSession) =>
+const follow = (open: Effect.Effect<Session.NotebookSession, never, Scope.Scope>) =>
   Stream.callback<Session.NotebookState, Disconnected>(
     Effect.fnUntraced(function* (queue) {
-      const session = yield* Effect.acquireRelease(Effect.sync(open), (session) =>
-        Effect.sync(() => session.close()),
-      );
+      const session = yield* open;
 
       Queue.offerUnsafe(queue, session.state);
       let live = false;
@@ -267,7 +307,7 @@ const follow = (open: () => Session.NotebookSession) =>
       };
       yield* Effect.acquireRelease(
         Effect.sync(() =>
-          session.subscribe(() => {
+          session.subscribe((_, event) => {
             if (session.error !== undefined) {
               cancel();
               Queue.failCauseUnsafe(
@@ -276,6 +316,10 @@ const follow = (open: () => Session.NotebookSession) =>
                   new Disconnected({ message: "The notebook's stream stopped." }),
                 ),
               );
+            } else if (event?.event === "ready") {
+              // A stream that drops right after `ready` leaves the live state for one tick.
+              // Consumers that end on a live state, such as ScratchRun, must still see it.
+              flush();
             } else if (!pending) {
               pending = true;
               // Give a live execution burst time to settle before drawing its latest state.
@@ -305,11 +349,44 @@ export class Live extends Query.StreamService<Live>()("@mori/view/Notebook/Live"
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
-      const gateway = yield* Gateway.Service;
+      const sessions = yield* Sessions;
+      return (target) => follow(RcMap.get(sessions, target));
+    }),
+  ).pipe(Layer.provide(Sessions.layer));
+}
 
-      return ({ host, notebook }) =>
+/** Observes one accepted run until its retained record leaves the host. */
+export class ScratchRun extends Query.StreamService<ScratchRun>()(
+  "@mori/view/Notebook/ScratchRun",
+  {
+    args: { target: Target, run: Schema.String },
+    success: Snapshot.Snapshot,
+    error: Disconnected,
+    idleTimeToLive: 0,
+  },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const gateway = yield* Gateway.Service;
+      return ({ target, run }) =>
         follow(
-          () => new Session.NotebookSession(gateway.client(host).notebook(notebook)),
+          Effect.acquireRelease(
+            Effect.sync(
+              () =>
+                new Session.NotebookSession(
+                  gateway.client(target.host).notebook(target.notebook),
+                  { runId: run },
+                ),
+            ),
+            (session) => Effect.sync(() => session.close()),
+          ),
+        ).pipe(
+          Stream.takeUntil(
+            (snapshot) =>
+              snapshot.phase === "live" &&
+              snapshot.connection === "connected" &&
+              !snapshot.runs.some((item) => item.id === run),
+          ),
         );
     }),
   );
@@ -337,10 +414,12 @@ export function ready(
     : undefined;
 }
 
-const failure = (operation: string, problem: Problem, status: number) => {
+type NotebookProblem = Problem | StaleBindingProblem;
+
+const failure = (operation: string, problem: NotebookProblem, status: number) => {
   const stale = problem.type === "urn:marimo:problem:precondition-failed";
 
-  return new OperationFailed({
+  const data = {
     operation,
     status,
     title: problem.title,
@@ -353,12 +432,15 @@ const failure = (operation: string, problem: Problem, status: number) => {
       : null,
     decisions:
       problem.type === "urn:marimo:problem:decision-required" ? problem.decisions : [],
-  });
+  };
+  return problem.type === "urn:mori:problem:stale-binding"
+    ? new OperationFailed({ ...data, binding: problem.binding })
+    : new OperationFailed(data);
 };
 
 const attempt = <T>(
   operation: string,
-  request: (signal: AbortSignal) => Promise<Result<T, Problem>>,
+  request: (signal: AbortSignal) => Promise<Result<T, NotebookProblem>>,
 ) =>
   Effect.tryPromise({
     try: (signal) => request(signal),
@@ -376,7 +458,7 @@ const attempt = <T>(
 
 const send = <T>(
   operation: string,
-  request: (signal: AbortSignal) => Promise<Result<T, Problem>>,
+  request: (signal: AbortSignal) => Promise<Result<T, NotebookProblem>>,
 ) =>
   attempt(operation, request).pipe(
     Effect.flatMap((result) =>
@@ -386,22 +468,17 @@ const send = <T>(
     ),
   );
 
-const start = (client: NotebookClient) =>
-  Effect.acquireUseRelease(
-    Effect.sync(() => new Session.NotebookSession(client)),
-    (session) =>
-      Session.readyRuntime(session, {
-        decide: ({ decisions }) =>
-          Object.fromEntries(
-            decisions.flatMap((decision) =>
-              decision.options[0] === undefined
-                ? []
-                : [[decision.id, decision.options[0].id]],
-            ),
-          ),
-      }),
-    (session) => Effect.sync(() => session.close()),
-  ).pipe(
+const start = (session: Session.NotebookSession) =>
+  Session.readyRuntime(session, {
+    decide: ({ decisions }) =>
+      Object.fromEntries(
+        decisions.flatMap((decision) =>
+          decision.options[0] === undefined
+            ? []
+            : [[decision.id, decision.options[0].id]],
+        ),
+      ),
+  }).pipe(
     Effect.mapError((error) =>
       error.problem === null
         ? new OperationFailed({
@@ -416,6 +493,54 @@ const start = (client: NotebookClient) =>
         : failure("runtime.start", error.problem, error.problem.status),
     ),
   );
+
+/** Shares the catalog read between an explorer and editors on the same notebook. */
+export function catalogArgs(
+  target: Target,
+  snapshot: Snapshot.Snapshot | undefined,
+  refresh = 0,
+) {
+  if (!snapshot?.operations.includes("mori.sql.catalog")) {
+    return undefined;
+  }
+  const last = snapshot.runs
+    .filter((run) => run.completedAt !== null)
+    .reduce<Snapshot.Run | undefined>(
+      (newest, run) =>
+        newest === undefined || (run.completedAt ?? 0) > (newest.completedAt ?? 0)
+          ? run
+          : newest,
+      undefined,
+    );
+  const session = snapshot.runtime?.status === "ready" ? snapshot.runtime.id : "";
+  return { target, revision: last?.id ?? "", session, refresh };
+}
+
+/** Reads the latest database schema for a SQL notebook. */
+export class SqlCatalog extends Query.Service<SqlCatalog>()(
+  "@mori/view/Notebook/SqlCatalog",
+  {
+    args: {
+      target: Target,
+      revision: Schema.String,
+      session: Schema.String,
+      refresh: Schema.Number,
+    },
+    success: Sql.Catalog,
+    error: OperationFailed,
+    staleTime: "30 seconds",
+  },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const gateway = yield* Gateway.Service;
+      return ({ target }) =>
+        send("mori.sql.catalog", (signal) =>
+          gateway.client(target.host).notebook(target.notebook).sqlCatalog({ signal }),
+        );
+    }),
+  );
+}
 
 /** The etags a host gave an accepted edit, before its events reach the stream. */
 export const Accepted = Schema.Struct({
@@ -522,16 +647,73 @@ export class Reply extends Command.Service<Reply>()("@mori/view/Notebook/Reply",
     Effect.gen(function* () {
       const gateway = yield* Gateway.Service;
 
-      return ({ target, input, value }) =>
-        send("input.reply", (signal) =>
+      return ({ target, input, value }) => {
+        const idempotencyKey = globalThis.crypto.randomUUID();
+        return send("input.reply", (signal) =>
           gateway
             .client(target.host)
             .notebook(target.notebook)
-            .input(input, { value: Redacted.value(value) }, { signal }),
-        ).pipe(Effect.asVoid);
+            .input(input, { value: Redacted.value(value) }, { signal, idempotencyKey }),
+        ).pipe(
+          Effect.retry({ times: 1, while: (error) => error.status === 0 }),
+          Effect.asVoid,
+        );
+      };
     }),
   );
 }
+
+function runtimeClient(
+  gateway: Gateway.Interface,
+  target: Target,
+  session: Session.NotebookSession | undefined,
+) {
+  const runtime = session?.state.runtime;
+  // marimo assigns this session id to runtimes started over the host protocol.
+  const sessionId =
+    runtime?.state.status === "ready" &&
+    runtime.marimo_version !== null &&
+    session?.state.notebook?.operations.includes("input.reply")
+      ? `host-${runtime.id}`
+      : undefined;
+  return gateway.client(target.host, undefined, sessionId).notebook(target.notebook);
+}
+
+const runWithRuntime = Effect.fnUntraced(function* (
+  sessions: RcMap.RcMap<Target, Session.NotebookSession>,
+  target: Target,
+  operation: "runtime.run" | "runtime.execute",
+  request: (
+    session: Session.NotebookSession | undefined,
+  ) => (
+    signal: AbortSignal,
+  ) => Promise<Result<{ readonly id: string }, NotebookProblem>>,
+) {
+  const open = yield* RcMap.getOption(sessions, target);
+  const session = Option.getOrUndefined(open);
+  const state = session?.state;
+  if (
+    session &&
+    state?.phase === "live" &&
+    state.status === "connected" &&
+    state.notebook?.operations.includes(operation) &&
+    state.runtime?.state.status !== "ready"
+  ) {
+    yield* start(session);
+  }
+
+  const result = yield* attempt(operation, request(session));
+  if (result.ok) {
+    return result.data.id;
+  }
+  if (result.problem.type === "urn:marimo:problem:no-runtime") {
+    const session = yield* RcMap.get(sessions, target);
+    if (yield* start(session)) {
+      return (yield* send(operation, request(session))).id;
+    }
+  }
+  return yield* failure(operation, result.problem, result.status);
+}, Effect.scoped);
 
 /**
  * Runs cells and returns the run's id. Pass an etag to run a cell only as it was read.
@@ -552,40 +734,59 @@ export class Run extends Command.Service<Run>()("@mori/view/Notebook/Run", {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const gateway = yield* Gateway.Service;
-
+      const sessions = yield* Sessions;
       return ({ target, cells }) => {
-        const client = gateway.client(target.host).notebook(target.notebook);
-        const request = (signal: AbortSignal) =>
-          client.run({
-            cells: cells.map((cell) =>
-              cell.etag === undefined
-                ? { id: cell.id }
-                : { id: cell.id, etag: cell.etag },
-            ),
-            signal,
-          });
-
-        return attempt("runtime.run", request).pipe(
-          Effect.flatMap((result) => {
-            if (result.ok) {
-              return Effect.succeed(result.data.id);
-            }
-
-            return result.problem.type === "urn:marimo:problem:no-runtime"
-              ? start(client).pipe(
-                  Effect.flatMap((runtime) =>
-                    runtime === null
-                      ? Effect.fail(
-                          failure("runtime.run", result.problem, result.status),
-                        )
-                      : send("runtime.run", request),
-                  ),
-                  Effect.map((run) => run.id),
-                )
-              : Effect.fail(failure("runtime.run", result.problem, result.status));
-          }),
+        const requested = cells.map((cell) =>
+          cell.etag === undefined ? { id: cell.id } : { id: cell.id, etag: cell.etag },
         );
+        return runWithRuntime(sessions, target, "runtime.run", (session) => {
+          const client = runtimeClient(gateway, target, session);
+          return (signal) => client.run({ cells: requested, signal });
+        });
       };
+    }),
+  ).pipe(Layer.provide(Sessions.layer));
+}
+
+/** Executes scratch code and returns its run id. */
+export class Execute extends Command.Service<Execute>()("@mori/view/Notebook/Execute", {
+  args: { target: Target, code: Schema.String },
+  success: Schema.String,
+  error: OperationFailed,
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const gateway = yield* Gateway.Service;
+      const sessions = yield* Sessions;
+      return ({ target, code }) =>
+        runWithRuntime(sessions, target, "runtime.execute", (session) => {
+          const client = runtimeClient(gateway, target, session);
+          return (signal) => client.execute({ code, signal });
+        });
+    }),
+  ).pipe(Layer.provide(Sessions.layer));
+}
+
+/** Previews the current SQL draft after it has held still for 350 milliseconds. */
+export class PreviewSqlDraft extends Command.Service<PreviewSqlDraft>()(
+  "@mori/view/Notebook/PreviewSqlDraft",
+  {
+    args: { target: Target, code: Schema.String },
+    success: Snapshot.Media,
+    error: OperationFailed,
+    mode: "switch",
+  },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const gateway = yield* Gateway.Service;
+      return ({ target, code }) =>
+        send("mori.sql.preview", (signal) =>
+          gateway
+            .client(target.host)
+            .notebook(target.notebook)
+            .previewSqlDraft(code, { signal }),
+        ).pipe(Effect.delay("350 millis"));
     }),
   );
 }
@@ -609,13 +810,17 @@ export class Control extends Command.Service<Control>()("@mori/view/Notebook/Con
     Effect.gen(function* () {
       const gateway = yield* Gateway.Service;
 
+      const sessions = yield* Sessions;
+
       return ({ target, action }) => {
         const client = gateway.client(target.host).notebook(target.notebook);
         const operation = `runtime.${action}`;
 
         switch (action) {
           case "start":
-            return start(client).pipe(
+            return Effect.scoped(
+              RcMap.get(sessions, target).pipe(Effect.flatMap(start)),
+            ).pipe(
               Effect.flatMap((runtime) =>
                 runtime === null
                   ? Effect.fail(
@@ -647,7 +852,7 @@ export class Control extends Command.Service<Control>()("@mori/view/Notebook/Con
         }
       };
     }),
-  );
+  ).pipe(Layer.provide(Sessions.layer));
 }
 
 /** Cancels one run without affecting the others. */
@@ -667,6 +872,30 @@ export class Cancel extends Command.Service<Cancel>()("@mori/view/Notebook/Cance
             .notebook(target.notebook)
             .cancel({ runId: run, signal }),
         ).pipe(Effect.asVoid);
+    }),
+  );
+}
+
+/** Commits to the runtime and binding revision captured when the edit started. */
+export class CommitBinding extends Command.Service<CommitBinding>()(
+  "@mori/view/Notebook/CommitBinding",
+  {
+    args: { target: Target, id: Schema.String, commit: Schema.toEncoded(Commit) },
+    success: Snapshot.Binding,
+    error: OperationFailed,
+  },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const gateway = yield* Gateway.Service;
+      return ({ target, id, commit }) => {
+        // The engine may already have applied a commit whose response was lost.
+        const idempotencyKey = globalThis.crypto.randomUUID();
+        const client = gateway.client(target.host).notebook(target.notebook);
+        return send("mori.binding.commit", (signal) =>
+          client.commitBinding(id, commit, { signal, idempotencyKey }),
+        ).pipe(Effect.retry({ times: 1, while: (error) => error.status === 0 }));
+      };
     }),
   );
 }
@@ -726,16 +955,33 @@ export class DownloadOutput extends Command.Service<DownloadOutput>()(
 
 /** The notebook's live state and every command, over the gateway. */
 export const layer: Layer.Layer<
-  Live | Edit | Save | Run | Reply | Control | Cancel | DownloadOutput,
+  | Live
+  | SqlCatalog
+  | ScratchRun
+  | PreviewSqlDraft
+  | Edit
+  | Save
+  | Run
+  | Execute
+  | Reply
+  | Control
+  | Cancel
+  | CommitBinding
+  | DownloadOutput,
   never,
   Gateway.Service
 > = Layer.mergeAll(
   Live.layer,
+  SqlCatalog.layer,
+  ScratchRun.layer,
+  PreviewSqlDraft.layer,
   Edit.layer,
   Save.layer,
   Run.layer,
+  Execute.layer,
   Reply.layer,
   Control.layer,
   Cancel.layer,
+  CommitBinding.layer,
   DownloadOutput.layer,
 );

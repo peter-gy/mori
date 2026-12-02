@@ -106,7 +106,10 @@ export function build(
     const cell = cells[id];
 
     const direct =
-      cell?.parents ?? (cell?.refs ?? []).flatMap((name) => definers.get(name) ?? []);
+      cell?.parents ??
+      (cell?.refs ?? [])
+        .flatMap((name) => definers.get(name) ?? [])
+        .filter((parent) => parent !== id);
 
     parents.set(
       id,
