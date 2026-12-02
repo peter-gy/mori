@@ -78,7 +78,7 @@ describe("auditAndPatch", () => {
     expect(report.cells.map((cell) => cell.freshness)).toEqual(["current", "current"]);
 
     const state = await human.waitFor((current) => current.cells.has("mori_audit"));
-    const loaded = Freshness.latestExecutions(state.executions).get("load")!;
+    const loaded = Freshness.cellExecutions(state.executions).current.get("load")!;
     expect(report.lineage.total).toEqual({
       orders: { execution_id: loaded.id, update: 0 },
     });

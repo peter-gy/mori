@@ -100,20 +100,33 @@ const freePort = Effect.tryPromise({
   catch: () => new MarimoError({ message: "Could not find a free port" }),
 });
 
-const findRecord = (port: number, stateDir: string | undefined) =>
+const readyRecord = (port: number, stateDir: string | undefined) =>
   Effect.tryPromise({
-    try: async () => {
+    try: async (signal) => {
       for await (const record of discoverHosts(
         stateDir === undefined ? {} : { stateDir },
       )) {
         if (new URL(record.url).port === String(port)) {
+          // marimo writes discovery during ASGI startup, before the HTTP listener opens.
+          const response = await fetch(record.url + "/events?kinds=host", {
+            headers: {
+              authorization: `Bearer ${record.token}`,
+              accept: "text/event-stream",
+            },
+            redirect: "error",
+            signal,
+          });
+          await response.body?.cancel();
+          if (!response.ok) {
+            throw new Error(`Catalog returned HTTP ${response.status}`);
+          }
           return record;
         }
       }
 
       throw new Error(`No discovery record for port ${port} yet`);
     },
-    catch: () => new MarimoError({ message: "marimo did not publish its record" }),
+    catch: () => new MarimoError({ message: "marimo did not open its catalog" }),
   });
 
 /**
@@ -176,7 +189,7 @@ export const serve = Effect.fnUntraced(function* (options: ServeOptions) {
   child.stderr?.on("data", (chunk: Buffer) => {
     errors = (errors + chunk.toString()).slice(-4000);
   });
-  const record = yield* findRecord(port, stateDir).pipe(
+  const record = yield* readyRecord(port, stateDir).pipe(
     Effect.retry(Schedule.spaced("250 millis").pipe(Schedule.while(() => !exited))),
     Effect.timeout("60 seconds"),
     Effect.mapError(

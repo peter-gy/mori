@@ -65,10 +65,11 @@ async function source(scope: Scope.Closeable) {
     throw new Error(started.problem.title);
   }
   await rates.waitFor((s) => s.runtime?.state.status === "ready", 60_000);
-  const run = async () => {
+  /** Runs the cell at `etag`, or at the etag the stream last showed. */
+  const run = async (etag?: string) => {
     const [cell] = Session.cells(rates.state);
     const submitted = await rates.client.run({
-      cells: [{ id: cell?.id ?? "", etag: cell?.etag }],
+      cells: [{ id: cell?.id ?? "", etag: etag ?? cell?.etag }],
     });
     if (!submitted.ok) {
       throw new Error(submitted.problem.title);
@@ -164,7 +165,8 @@ live("the stock marimo sampler", () => {
             if (!edited.ok) {
               throw new Error(edited.problem.title);
             }
-            await marimo.run();
+            // The stream may not show the edit yet, so run the etag the edit returned.
+            await marimo.run(edited.data.cells[cell?.id ?? ""]?.etag);
             const updated = await session.waitFor(
               (s) => preview(s, "total") === "10",
               30_000,

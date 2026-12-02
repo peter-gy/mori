@@ -252,7 +252,7 @@ export function report(
     return cell === undefined || cell.name === "_" ? id : cell.name;
   };
 
-  const latest = Freshness.latestExecutions(state.executions);
+  const latest = Freshness.cellExecutions(state.executions).current;
 
   const lineage: Record<
     string,

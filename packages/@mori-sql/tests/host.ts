@@ -67,9 +67,6 @@ export async function snapshot(nb: NotebookClient) {
         case "execution.removed": {
           throw new Error('Not implemented yet: "execution.removed" case');
         }
-        case "output.removed": {
-          throw new Error('Not implemented yet: "output.removed" case');
-        }
         case "reset": {
           throw new Error('Not implemented yet: "reset" case');
         }

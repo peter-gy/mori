@@ -75,39 +75,35 @@ interface Verdict {
 }
 
 /**
- * The latest execution of each cell.
+ * Indexes each cell’s current execution and the completed result the host retains.
  *
- * A host publishes at most one execution per cell that has not completed, and removes
- * the previous one before publishing the next, so an unfinished execution wins over a
- * completed one and later creation wins otherwise.
+ * A host may keep the preceding result while its replacement is queued or running.
+ * The unfinished execution takes precedence regardless of snapshot order. A
+ * superseded attempt never replaces the cell’s result.
  */
-export function latestExecutions(
-  executions: ReadonlyMap<string, ExecutionOutput>,
-): ReadonlyMap<string, ExecutionOutput> {
-  const latest = new Map<string, ExecutionOutput>();
+export function cellExecutions(executions: ReadonlyMap<string, ExecutionOutput>) {
+  const current = new Map<string, ExecutionOutput>();
+  const completed = new Map<string, ExecutionOutput>();
 
   for (const execution of executions.values()) {
-    if (execution.cell_id === null) {
+    const id = execution.cell_id;
+    if (id === null) {
       continue;
     }
-    const previous = latest.get(execution.cell_id);
-
-    if (previous === undefined || newer(execution, previous)) {
-      latest.set(execution.cell_id, execution);
+    if (execution.state.status === "completed") {
+      const outcome = execution.state.outcome;
+      if (outcome.kind === "skipped" && outcome.reason === "superseded") {
+        continue;
+      }
+      completed.set(id, execution);
+      const active = current.get(id);
+      if (active && active.state.status !== "completed") {
+        continue;
+      }
     }
+    current.set(id, execution);
   }
-
-  return latest;
-}
-
-const pending = (execution: ExecutionOutput) => execution.state.status !== "completed";
-
-function newer(candidate: ExecutionOutput, previous: ExecutionOutput): boolean {
-  if (pending(candidate) !== pending(previous)) {
-    return pending(candidate);
-  }
-
-  return (candidate.created_at ?? "") >= (previous.created_at ?? "");
+  return { current, completed };
 }
 
 /** A variable an execution read whose value another execution bound. */
@@ -261,7 +257,7 @@ export function compute(inputs: Inputs): ReadonlyMap<string, Freshness> {
     }
   }
 
-  const latest = latestExecutions(executions);
+  const { current: latest } = cellExecutions(executions);
   const result = new Map<string, Freshness>();
 
   for (const cell of cells.values()) {

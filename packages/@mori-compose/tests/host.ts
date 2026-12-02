@@ -125,9 +125,18 @@ export function follow(notebook: NotebookClient) {
         state.executions.set(execution.id, execution);
         break;
       }
-      case "execution.removed":
-        state.executions.delete(decode.removed(body).id);
+      case "execution.removed": {
+        const { id } = decode.removed(body);
+        state.executions.delete(id);
+        for (const items of [state.inputs, state.outputs, state.variables]) {
+          for (const [key, item] of items) {
+            if (item.execution_id === id) {
+              items.delete(key);
+            }
+          }
+        }
         break;
+      }
       case "variable": {
         const { variable } = decode.variable(body);
         state.variables.set(variable.id, variable);

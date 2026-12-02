@@ -39,9 +39,10 @@ interface Link {
   status: State["status"];
   message: string | null;
   readonly names: Map<string, Name>;
-  readonly sourceCells: Map<string, string>;
-  /** Names whose variable left while its execution stayed, awaiting confirmation. */
-  readonly unbinding: Set<string>;
+  readonly producers: Map<
+    string,
+    { readonly cell: string; readonly execution: string }
+  >;
 }
 
 /** Why a link did not bind its names, with `link-cycle` for a sample that fed back. */
@@ -328,7 +329,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         depth: provenance.depth,
       };
       if (sourceCell) {
-        link.sourceCells.set(local, sourceCell);
+        link.producers.set(local, {
+          cell: sourceCell,
+          execution: sampled.variable.execution_id,
+        });
       }
       link.names.set(local, {
         source: name.source,
@@ -444,8 +448,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       names: new Map(
         [...definition.names].map(([local, source]) => [local, blank(source)]),
       ),
-      sourceCells: new Map(),
-      unbinding: new Set(),
+      producers: new Map(),
     };
     links.set(cell.id, link);
     yield* options.publish;
@@ -557,32 +560,27 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       }
       const v = Sources.variable(binding, name.source);
       if (!connected || !v) {
-        const cell = link.sourceCells.get(local);
-        const replaced = state.executions.get(held.source_revision.execution_id);
-        const producer = cell
-          ? Freshness.latestExecutions(state.executions).get(cell)
-          : undefined;
+        const lastProducer = link.producers.get(local);
+        const producer =
+          lastProducer &&
+          Freshness.cellExecutions(state.executions).current.get(lastProducer.cell);
+        // A run is already visible when the old binding leaves, even before its
+        // successor is queued. A completed successor can settle the name at once.
         const pending =
-          cell &&
-          state.cells.has(cell) &&
-          !replaced &&
-          producer?.state.status !== "completed";
-        // A source removes a retired execution's variables before the execution, so a
-        // refresh between the two would read a rerun as an unbind. The verdict stands
-        // once a later refresh, after the change's remaining records, still reaches it.
-        const removed = !pending && replaced !== undefined;
-        const confirmed = removed && link.unbinding.has(local);
-        if (removed && !confirmed && connected) {
-          link.unbinding.add(local);
-          setTimeout(changed, 25);
-        } else {
-          link.unbinding.delete(local);
-        }
+          lastProducer &&
+          state.cells.has(lastProducer.cell) &&
+          ((producer && producer.state.status !== "completed") ||
+            ((!producer || producer.id === lastProducer.execution) &&
+              [...state.runs.values()].some(
+                (run) =>
+                  run.runtime_id === state.runtime?.id &&
+                  run.state.status !== "completed",
+              )));
         const status = !connected
           ? "disconnected"
           : !state.runtime || state.runtime.state.status === "ended"
             ? "ended"
-            : pending || (removed && !confirmed)
+            : pending
               ? "pending"
               : "unbound";
         if (

@@ -1,6 +1,7 @@
 import * as NodeFs from "node:fs/promises";
 import { createRequire } from "node:module";
 import * as Vite from "vite-plus";
+import client from "../../vendor/client/package.json";
 
 function gatewayProxy() {
   const url = URL.parse(process.env.MORI_GATEWAY_URL ?? "");
@@ -23,6 +24,8 @@ function gatewayProxy() {
 }
 
 export default Vite.defineConfig({
+  // Bun retains the same file-dependency lockfile entry when setup vendors a new revision.
+  cacheDir: `node_modules/.vite/${client.version}`,
   plugins: [
     {
       name: "mori-asset-notices",
