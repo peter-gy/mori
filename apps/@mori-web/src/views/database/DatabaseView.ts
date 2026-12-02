@@ -3,6 +3,7 @@ import { Command, Component, Router, UiSchema } from "@effect/ui";
 import { ToastProvider } from "@effect/ui-kit";
 import { Html } from "@effect/ui/html";
 import { Button, Icon, Logo, Tag, TipButton } from "@mori/design";
+import type { LogoName } from "@mori/design";
 import { CodeTokens } from "@mori/design/Code";
 import type * as Sql from "@mori/protocol/Sql";
 import * as Notebook from "@mori/view/Notebook";
@@ -15,6 +16,12 @@ import { decide, SaveDecisionProvider } from "../../components/SaveDecision.ts";
 import { AppRoute } from "../../routes.ts";
 import { ScratchRequest, ScratchResult, scratchObservation } from "./ScratchResult.ts";
 import "./database.css";
+
+/** The name and logo of each dialect mori draws. Another dialect shows its own name. */
+const dialects = new Map<string, { readonly label: string; readonly logo: LogoName }>([
+  ["duckdb", { label: "DuckDB", logo: "duckdb" }],
+  ["sqlite", { label: "SQLite", logo: "sqlite" }],
+]);
 
 const Message = UiSchema.TaggedEnum({
   Searched: { text: Schema.String },
@@ -236,7 +243,7 @@ export const DatabaseView = Def.make({
     }
 
     const { dialect, version, schemas, relations } = catalog.value;
-    const engine = dialect === "duckdb" ? "DuckDB" : "SQLite";
+    const known = dialects.get(dialect);
     const requestedSchema = schemas.includes(model.schema) ? model.schema : "";
     const search = model.search.trim().toLowerCase();
     const shown = relations
@@ -277,8 +284,8 @@ export const DatabaseView = Def.make({
         h.span
           .class("db-engine")
           .children(
-            Logo(h, dialect === "duckdb" ? "duckdb" : "sqlite", 17),
-            engine,
+            known && Logo(h, known.logo, 17),
+            known?.label ?? dialect,
             h.small.children(version),
           ),
         TipButton(h, {
