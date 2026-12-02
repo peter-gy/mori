@@ -6,7 +6,7 @@ The app reads the launch key from the link's fragment, trades it for a session t
 
 ## Query the demo data
 
-1. Open the demo link and choose **ecommerce_analytics.duckdb** under **DuckDB + SQLite**. In **Database**, choose **customer_ltv_segments** in the `analytics` schema. **Definition** shows the view's SQL, and **Preview rows** runs a query limited to 100 rows.
+1. Open the demo link and choose **ecommerce_analytics.duckdb** under **DuckDB + SQLite**. In **Database**, choose **customer_ltv_segments** in the `analytics` schema. Its rows appear at once, with each column's distribution in the header. **Definition** shows the view's SQL, and **Preview rows** runs a query limited to 100 rows.
 2. Choose **Insert query**, then **Open query cell**. Use **Run cell** to run the generated SQL against the same DuckDB database.
 
    ```sql
@@ -14,8 +14,8 @@ The app reads the launch key from the link's fragment, trades it for a session t
    LIMIT 100;
    ```
 
-3. Switch the Database pane to **Results** using its view picker, then select the query under **Cell output**. Use **Search rows** to find text across the result. Choose the `segment` column name to see its summary, then select **vip** among its frequent values to filter the result. Choose **Export**, then **Parquet**, and save the file. The file contains the matching rows across all pages.
-4. Choose **Run notebook** to run the notebook's own story. Select **lines** under **Cell output**, a result of tens of thousands of order lines. Choose `department`, then **Apparel** among its frequent values, and open the summary of `unit_price` for its histogram. Choose **Selection SQL**, then **Add query cell**, and the notebook gains a query for the filtered lines right after `lines`.
+3. Switch the Database pane to **Results** using its view picker, then select the query under **Cell output**. Choose **Search rows** and type to find text across the result. Hover the bars under `segment` to read each value's count, then select the **vip** bar to filter the result. Choose **Table actions**, then **Download Parquet**, and save the file. The file contains the matching rows across all pages.
+4. Choose **Run notebook** to run the notebook's own story. Select **lines** under **Cell output**, a result of tens of thousands of order lines. Select the **Apparel** bar under `department`, and choose the chevron beside `unit_price` for its full histogram and filters. Choose **Table actions**, then **Selection SQL** and **Add query cell**, and the notebook gains a query for the filtered lines right after `lines`.
 5. Return to **All hosts** and open **research_graph.sqlite**. In **Database**, choose **venue_impact** in `main` and select **Preview rows**. This query runs in SQLite and shows 24 venues with their paper counts, mean citation counts, and open-access shares. Use **Insert query** to keep the SQL in that notebook.
 
 To start an independent query notebook, choose **New notebook** on the **DuckDB + SQLite** host card. Choose **DuckDB scratch notebooks**, enter `query-practice.sql` in **Path**, and choose **New notebook**. Scratch notebooks start with their own in-memory database. Choose **Add a cell**, paste this query with its own rows, and select **Run cell**.
@@ -92,8 +92,8 @@ The notebook menu offers **Rename notebook** when the host allows it. **Name** c
 | `flow`      | Cells in document order with dependencies as arcs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `lineage`   | The variable revisions the selected cell read or wrote, with links to the cells that produced them. A read that crossed engines in a composite notebook names the bytes that carried it.                                                                                                                                                                                                                                                                                                                                    |
 | `runs`      | Recent runs as timelines of their executions. A composite run shows one lane per engine segment the host reports, with the values each engine received and how long each took. Active runs can be cancelled.                                                                                                                                                                                                                                                                                                                |
-| `database`  | The database's schemas, relations, columns, constraints, definitions, and row previews.                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `results`   | Cell outputs, including tables with paging, search, column summaries, filters, sorting, and export.                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `database`  | The database's schemas and relations. Choosing a relation shows its live rows, columns, constraints, and definition, and **Preview rows** runs a 100-row query.                                                                                                                                                                                                                                                                                                                                                             |
+| `results`   | Cell outputs, with tables that fill the pane. Tables scroll continuously and offer search, column distributions, filters, sorting, a row inspector, and downloads.                                                                                                                                                                                                                                                                                                                                                          |
 | `inputs`    | Source parameters, live bindings, and pending execution prompts.                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `variables` | Bound names with types, previews, and revisions. Select the cell in Bound by to highlight it across panes. A row flashes when a run replaces its value.                                                                                                                                                                                                                                                                                                                                                                     |
 | `freshness` | Stale cells grouped by reason, each with the change that started it and the cells it passed through.                                                                                                                                                                                                                                                                                                                                                                                                                        |
@@ -152,19 +152,50 @@ After typing `result.`, the editor offers `"net amount"`. It reads column lists 
 
 ### Browse a table result
 
-Scroll inside the grid to read more rows. The header stays visible and the grid
-loads nearby rows on demand. Use **First**, **Previous**, **Next**, or **Last**,
-or enter a one-based position in **Jump to row** and choose **Go**. Changing the
-search, filters, sort, or visible columns returns to the first row. Row numbers
-refer to the current filtered order. A cell shows each line break in its value as
-↵, and hovering the cell shows the full text. Copy and export keep the original
-value.
+A table shows its rows under a header and one caption line with the row count,
+**Search rows**, and **Table actions**. Scroll inside the grid to read more rows.
+The header stays visible and the grid loads nearby rows on demand. To reach a
+row, choose the visible range in the caption, such as `1–11`, type a one-based
+**Jump to row**, and press **Enter**. Changing the search, filters, sort, or
+visible columns returns to the first row. Row numbers refer to the current
+filtered order.
 
-Focus the grid to move between cells with the arrow keys. **Page Up** and
-**Page Down** scroll by one viewport. **Ctrl** or **Command** with **Home** or
-**End** moves to the first or last cell. Use **Space** to select the focused row,
-or **Ctrl+A** or **Command+A** to select loaded rows in view. **Copy rows** copies
-those rows as TSV, or the focused cell when no rows are selected.
+| Part of a column header | Action                                                                                                                                                                                                                                                                                              |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Name                    | Choose it to sort ascending, then descending, then unsorted. **Shift** adds the column as a further sort key.                                                                                                                                                                                       |
+| Type glyph              | `123` integers, `1.2` decimals and floats, `Aa` text, `T/F` booleans, a calendar for dates, and a clock for times. Hover the name for the exact type.                                                                                                                                               |
+| Bars                    | When the result has more rows than the grid shows, the bars draw the column's distribution over the filtered rows, with its range or count of values under them. Hover a bar to read its value and row count, and select it to filter by that value or range. Select it again to remove the filter. |
+| Chevron                 | Opens the column panel: sort, the column's rows, distinct values, nulls, minimum and maximum, its full histogram or most frequent values, a filter with an operator and a value, and **Hide column**. On a touch screen, a tap on the name opens the panel.                                         |
+
+Each filter shows as a chip in the caption, and a hidden column adds a
+`1 column hidden` chip. Choose a chip to remove it, or **Clear all** to reset the
+search, filters, and columns.
+
+Numbers align right with digit grouping. Integer columns named like `id`, `*_id`,
+or `year` keep their digits ungrouped, and floats show up to three decimals. Null
+shows as a muted _null_, and an empty string as `""`. A timestamp column whose
+loaded values all fall at midnight shows dates. A cell shows each line break in
+its value as ↵. Copy and export keep the original value.
+
+Double-click a cell, or press **Enter** in the grid, to open the row inspector
+under the grid. It lists every column of the row with its full value, and offers
+**Copy value**, **Only this value**, and **Exclude** for the active column. On a
+touch screen, a tap on a cell opens the inspector.
+
+| Keys in the grid              | Action                                                                                                |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Arrow keys, **Home**, **End** | Move between cells. **Ctrl** or **Command** with **Home** or **End** moves to the first or last cell. |
+| **Page Up**, **Page Down**    | Scroll by one viewport.                                                                               |
+| **Enter**, **Escape**         | Open or close the row inspector. **Escape** then clears the row selection.                            |
+| **Space**                     | Select the focused row. Choosing a row number does the same.                                          |
+| **Ctrl+A** or **Command+A**   | Select the loaded rows in view.                                                                       |
+| **Ctrl+C** or **Command+C**   | Copy the selected rows as TSV, or the focused cell when no rows are selected.                         |
+| **S**, **Shift+S**            | Sort by the focused column, or add it as a further sort key.                                          |
+| **F**                         | Open the focused column's panel.                                                                      |
+| **/**, **G**                  | Search rows, or jump to a row.                                                                        |
+
+With rows selected, the caption shows their count with **Copy rows** and
+**Clear**.
 
 ### Preview a DuckDB draft as you type
 
@@ -184,22 +215,22 @@ to answer the query, so the host requests interruption after two seconds.
 ### Turn a table selection into SQL
 
 Set the visible columns, search, column filters, and sort in a DuckDB or SQLite
-result. Choose **Selection SQL** to see the SQL for all matching rows. **Copy SQL**
+result. Choose **Table actions**, then **Selection SQL** to see the SQL for all matching rows. **Copy SQL**
 copies the displayed statement. **Add query cell** inserts the cell the host
 writes for that statement into the notebook, where you can edit and run it. In a
 composite notebook the new cell is a `%%sql` cell.
 
 The statement reads the live source in the same notebook. SQLite statements
 can use Mori's text matching functions. A changed source can produce different
-rows or a different order for ties. For a fixed result, choose **Export**.
+rows or a different order for ties. For a fixed result, download the rows.
 Results such as `INSERT … RETURNING`, queries that call a function the engine
 does not mark deterministic, such as `random()` or `now()`, and queries whose
-source Mori cannot verify offer **Export snapshot**. The export
+source Mori cannot verify offer **Export snapshot**, which opens **Table actions**. The download
 reads the rows retained by the original execution.
 
 ### Export table results
 
-Choose **Export** for CSV, TSV, or JSON. DuckDB and SQLite results retained by the host also offer Parquet. The file
+Choose **Table actions**, then **Download CSV**, **Download TSV**, or **Download JSON**. DuckDB and SQLite results retained by the host also offer **Download Parquet**. The file
 contains every row matching the current search and filters, in the displayed sort
 and column order. An empty selection produces a file with the selected columns and
 zero rows. Choose **Cancel export** to stop a pending download.

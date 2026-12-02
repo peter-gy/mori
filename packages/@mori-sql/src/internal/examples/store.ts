@@ -640,9 +640,10 @@ const cells: ReadonlyArray<Notebook.Cell> = [
     `
     ## Every order line since then
 
-    Tens of thousands of rows. Sort by \`margin\`, open the column summary of
-    \`unit_price\` for its histogram, or filter \`department\`. **Selection SQL**
-    turns the filters and sort into a query cell, and **Export** saves the rows.
+    Tens of thousands of rows. Sort by \`margin\`, read the histogram of
+    \`unit_price\` in its header, or select a bar under \`department\` to filter.
+    **Selection SQL** turns the filters and sort into a query cell, and the
+    downloads in **Table actions** save the rows.
     `,
   ),
   Notebook.query(

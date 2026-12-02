@@ -581,9 +581,9 @@ const cells: ReadonlyArray<Notebook.Cell> = [
     ## Up the hill
 
     Every trip that starts or ends in \`district\`, with its climb. Hillcrest sits
-    90 m above the river, so riders heading home pick electric bikes. Open the
-    \`minutes\` and \`climb_m\` summaries for their histograms, filter \`bike\`, and
-    choose **Selection SQL** to keep the filter as a query.
+    90 m above the river, so riders heading home pick electric bikes. Read the
+    \`minutes\` and \`climb_m\` histograms in their headers, select a bar under
+    \`bike\` to filter, and choose **Selection SQL** to keep the filter as a query.
     `,
   ),
   Notebook.parameter("district", "Hillcrest"),

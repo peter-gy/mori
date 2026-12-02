@@ -662,9 +662,9 @@ const cells: ReadonlyArray<Notebook.Cell> = [
     ## The field's papers
 
     Every paper of \`field\` since \`since_year\`, with its first author and venue.
-    Sort by \`citations\`, open the summary of \`year\` for its histogram, switch
-    \`open_access_only\` on, or filter \`venue_kind\` and choose **Selection SQL**
-    to keep the filter as a query.
+    Sort by \`citations\`, read the histogram of \`year\` in its header, switch
+    \`open_access_only\` on, or select a bar under \`venue_kind\` and choose
+    **Selection SQL** to keep the filter as a query.
     `,
   ),
   Notebook.parameter("open_access_only", false),
