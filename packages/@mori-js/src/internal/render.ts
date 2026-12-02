@@ -8,13 +8,17 @@
  *
  * @module
  */
+import * as Rows from "@mori/relations";
+import * as Arrow from "apache-arrow";
 import * as Util from "node:util";
 import { Predicate, Schema } from "effect";
+import * as ArrowRows from "./arrow.ts";
 import type * as Messages from "./messages.ts";
 
 type Media = typeof Messages.Media.Type;
 
 type Json = typeof Schema.Json.Type;
+const isArrowTable = Schema.is(Schema.instanceOf(Arrow.Table));
 
 const brand: unique symbol = Symbol("html");
 
@@ -249,7 +253,13 @@ function table(rows: ReadonlyArray<Row>): string {
         shown
           .map((column) => {
             const value = row[column];
-            const text = isHtml(value) ? markup(value) : escape(cellText(value));
+            const raw = cellText(value);
+            const text =
+              raw.length > 1024
+                ? escape(raw.slice(0, 1024)) + "…"
+                : isHtml(value)
+                  ? raw
+                  : escape(raw);
 
             return '<td style="' + cellStyle + align(column) + '">' + text + "</td>";
           })
@@ -287,7 +297,7 @@ const isRows = (value: unknown): value is ReadonlyArray<Row> =>
   value.every((row: unknown) => isPlain(row));
 
 /** The media a cell's output value shows as, or null for `undefined`. */
-export function media(value: unknown): Media | null {
+function media(value: unknown): Media | null {
   if (value === undefined) {
     return null;
   }
@@ -298,10 +308,6 @@ export function media(value: unknown): Media | null {
 
   if (Predicate.isString(value)) {
     return { mimetype: "text/plain", data: value };
-  }
-
-  if (isRows(value)) {
-    return { mimetype: "text/html", data: table(value) };
   }
 
   if (Array.isArray(value) || isPlain(value)) {
@@ -315,4 +321,34 @@ export function media(value: unknown): Media | null {
     mimetype: "text/plain",
     data: Util.inspect(value, { depth: 4, breakLength: 88, maxArrayLength: 100 }),
   };
+}
+
+interface Display {
+  readonly output: Media | null;
+  readonly rows?: Rows.Snapshot;
+}
+
+/** Snapshot the displayed value while it still belongs to the evaluating worker. */
+export function display(value: unknown): Display {
+  const arrow = isArrowTable(value);
+  const records = !arrow && isRows(value);
+  const output = arrow
+    ? {
+        mimetype: "text/plain",
+        data: `Arrow table with ${value.numRows} rows and ${value.numCols} columns`,
+      }
+    : records
+      ? { mimetype: "text/html", data: table(value) }
+      : media(value);
+  try {
+    const rows =
+      arrow && value.numRows <= Rows.maxRows && value.numCols <= Rows.maxColumns
+        ? ArrowRows.capture(value)
+        : records && value.length <= Rows.maxRows
+          ? Rows.fromRecords(value)
+          : null;
+    return rows && rows.columns.length > 0 ? { output, rows } : { output };
+  } catch {
+    return { output };
+  }
 }

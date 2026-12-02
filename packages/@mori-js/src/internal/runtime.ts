@@ -19,6 +19,8 @@
  *
  * @module
  */
+import type * as Rows from "@mori/relations";
+import * as RelationQuery from "@mori/relations/Query";
 import * as NodeCrypto from "node:crypto";
 import * as Backend from "@mori/core/Backend";
 import type * as Document from "@mori/core/Document";
@@ -134,6 +136,30 @@ export const make = (options: Options): Backend.Make =>
     const owners = new Map<string, Protocol.CellId>();
     const revisions = new Map<string, Protocol.Revision>();
     const results = new Map<string, Result>();
+    const relations = new Map<string, { runId: string; rows: Rows.Snapshot }>();
+
+    const display = (
+      runId: Protocol.RunId,
+      executionId: Protocol.ExecutionId,
+      result: Extract<Messages.Result, { status: "succeeded" }>,
+    ) => {
+      if (result.rows) {
+        relations.set(executionId, { runId, rows: result.rows });
+      }
+      if (result.output !== null || result.rows) {
+        report(
+          Backend.Event.OutputDisplayed({
+            executionId,
+            media: result.output,
+            relation: result.rows && {
+              revision: executionId,
+              columns: result.rows.columns,
+              rows: result.rows.data.length,
+            },
+          }),
+        );
+      }
+    };
     let engine: Engine.Engine | null = null;
     /** The runtime the worker serves, whose namespace variable reports describe. */
     let current: Protocol.RuntimeId | null = null;
@@ -477,11 +503,7 @@ export const make = (options: Options): Backend.Make =>
 
       switch (result.status) {
         case "succeeded": {
-          if (result.output !== null) {
-            report(
-              Backend.Event.OutputDisplayed({ executionId, media: result.output }),
-            );
-          }
+          display(state.runId, executionId, result);
 
           for (const variable of result.variables) {
             owners.set(variable.name, cell.id);
@@ -723,8 +745,8 @@ export const make = (options: Options): Backend.Make =>
         }
       }
 
-      if (result.status === "succeeded" && result.output !== null) {
-        report(Backend.Event.OutputDisplayed({ executionId, media: result.output }));
+      if (result.status === "succeeded") {
+        display(run.runId, executionId, result);
       }
 
       report(
@@ -798,9 +820,24 @@ export const make = (options: Options): Backend.Make =>
       await stopping?.stop();
     });
 
-    yield* Effect.addFinalizer(() => shutdown);
+    yield* Effect.addFinalizer(() =>
+      shutdown.pipe(Effect.ensuring(Effect.sync(() => relations.clear()))),
+    );
 
     const backend: Backend.Backend = {
+      queryRelation: (executionId, revision, query) =>
+        Effect.try({
+          try: () => {
+            const held = relations.get(executionId);
+            return held && revision === executionId
+              ? RelationQuery.query(held.rows, query)
+              : null;
+          },
+          catch: (error) =>
+            new Backend.BackendError({
+              message: error instanceof Error ? error.message : String(error),
+            }),
+        }),
       prepare: () => Effect.void,
       start: (runtimeId) =>
         Effect.sync(() => {
@@ -858,7 +895,14 @@ export const make = (options: Options): Backend.Make =>
         Effect.fail(
           new Protocol.Problems.NotFoundProblem({ detail: `No input ${inputId}` }),
         ),
-      forget: () => Effect.void,
+      forget: (runId) =>
+        Effect.sync(() => {
+          for (const [executionId, held] of relations) {
+            if (held.runId === runId) {
+              relations.delete(executionId);
+            }
+          }
+        }),
       analyze: (document) =>
         Effect.sync(() => {
           const graph = Analysis.analyze(document, {

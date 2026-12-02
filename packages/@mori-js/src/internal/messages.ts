@@ -5,6 +5,7 @@
  *
  * @module
  */
+import * as Rows from "@mori/relations";
 import { Schema } from "effect";
 
 /** Protocol media, as the worker renders it. */
@@ -106,6 +107,7 @@ export const Result = Schema.Union([
   Schema.Struct({
     status: Schema.Literal("succeeded"),
     output: Schema.NullOr(Media),
+    rows: Schema.optionalKey(Rows.Snapshot),
     variables: Schema.Array(Variable),
     /** The JSON an export serialized. */
     json: Schema.optionalKey(Schema.String),

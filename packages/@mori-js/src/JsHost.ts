@@ -54,7 +54,12 @@ export interface Options {
 
 /** The operations a JavaScript host offers. */
 const operations = [
-  ...Host.operations.filter((operation) => operation !== "notebook.open"),
+  ...Host.operations.filter(
+    (operation) =>
+      !["notebook.open", "mori.relation.export", "mori.sql.catalog"].includes(
+        operation,
+      ),
+  ),
   "mori.value.read",
 ];
 

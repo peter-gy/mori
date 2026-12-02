@@ -42,7 +42,15 @@ Running a cell also runs every cell that reads from it, and first runs any ances
 
 ## Values and outputs
 
-Each execution receives the values of the names it reads and binds the names it defines, with their type and a short preview. Top-level `await` works, and a final expression that is a promise shows its resolved value. The final expression shows as plain text for strings and other primitives, as an HTML table of the first 50 rows for an array of plain objects, and as JSON for other plain objects and arrays.
+Each execution receives the values of the names it reads and binds the names it defines, with their type and a short preview. Top-level `await` works, and a final expression that is a promise shows its resolved value. Strings and other primitives display as plain text. Plain objects and arrays display as JSON unless the result is an array of records.
+
+A result containing records or an Apache Arrow table opens in the notebook’s table viewer. The viewer can page, sort, filter, and profile the snapshot recorded when the cell ran. Plain records infer types across all rows. Apache Arrow stores column types with the data. The `Arrow` global exposes its [JavaScript API](https://arrow.apache.org/js/main/).
+
+```js
+Arrow.tableFromArrays({ quantity: new BigInt64Array([9007199254740993n, 2n]) });
+```
+
+The viewer keeps exact integer text when it sorts and filters these rows. Snapshots can hold up to one million rows, two million cells, and 32 MiB of text. Larger results use the media preview.
 
 Every cell can use `md`, `html`, and `svg` template tags, which render as HTML and nest inside each other. Each tag shows interpolated values as text, so only the template's own Markdown or markup renders, and values made by the tags and `chart` render as markup. `chart.bar`, `chart.line`, and `chart.scatter` take rows and `{ x, y, title }` and draw an SVG chart, where `y` may name several columns. `console` and `print` write to the console of the execution whose code calls them, so a function one cell defines logs to the cell that calls it, and work an execution leaves running, such as a timer, keeps writing to that execution. A thrown error fails the execution with its name, message, the line it came from, and a traceback of cell frames, and an error thrown later by background work appears on its execution's console.
 

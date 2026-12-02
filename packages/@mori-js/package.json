@@ -7,8 +7,10 @@
   },
   "dependencies": {
     "@mori/core": "workspace:*",
+    "@mori/relations": "workspace:*",
     "acorn": "8.19.0",
     "acorn-walk": "8.3.5",
+    "apache-arrow": "^21.2.0",
     "effect": "4.1.7",
     "eslint-scope": "9.1.2",
     "marked": "18.3.0"

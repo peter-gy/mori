@@ -108,7 +108,7 @@ const error = (
 const isPrivate = (name: string) => name.startsWith("_");
 
 /** Names the worker defines for every cell, besides the JavaScript globals. */
-const helpers = new Set(["md", "html", "svg", "chart", "print"]);
+const helpers = new Set(["md", "html", "svg", "chart", "print", "Arrow"]);
 
 /** Whether the runtime provides `name`, so a cell reading it refers to no other cell. */
 const provided = (name: string) => helpers.has(name) || name in globalThis;

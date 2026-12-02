@@ -15,7 +15,7 @@
  * interrupt also abandons an execution that is awaiting. Values a successful cell
  * execution returns are bound in the namespace by name.
  *
- * Every cell sees `md`, `html`, `svg`, and `chart` as globals, and `print` and
+ * Every cell sees `md`, `html`, `svg`, `chart`, and `Arrow` as globals, and `print` and
  * `console` write to the console of the execution they run in.
  *
  * Import and export cells reach the namespace without running code: `load` binds a
@@ -35,6 +35,7 @@ import * as NodeWorker from "node:worker_threads";
 import * as Value from "@mori/core/Value";
 import * as Table from "@mori/core/Table";
 import * as Transfer from "@mori/core/Transfer";
+import * as Arrow from "apache-arrow";
 import { Predicate, Result, Schema } from "effect";
 import { marked } from "marked";
 import * as Charts from "./charts.ts";
@@ -164,6 +165,7 @@ function markdown(strings: TemplateStringsArray, values: ReadonlyArray<unknown>)
 }
 
 Object.assign(globalThis, {
+  Arrow,
   md: (strings: TemplateStringsArray, ...values: Array<unknown>) =>
     markdown(strings, values),
   html: (strings: TemplateStringsArray, ...values: Array<unknown>) =>
@@ -288,6 +290,7 @@ async function evaluate(
       value = await Promise.race([value, abandoned]);
     }
 
+    const display = Render.display(value);
     if (stopped(context)) {
       return { status: "cancelled" };
     }
@@ -301,7 +304,7 @@ async function evaluate(
       return { name, type: Render.typeName(bound), preview: Render.preview(bound) };
     });
 
-    return { status: "succeeded", output: Render.media(value), variables };
+    return { status: "succeeded", ...display, variables };
   } catch (error) {
     return stopped(context)
       ? { status: "cancelled" }
