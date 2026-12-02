@@ -168,6 +168,24 @@
   color: var(--ink-muted);
 }
 
+.relation-tool[data-popup-open] {
+  background: var(--selected-wash);
+  color: var(--ink);
+}
+
+/* The caption's tools recede until a pointer or focus reaches the table. */
+@media (hover: hover) and (pointer: fine) {
+  .relation-tool {
+    opacity: 0.55;
+    transition: opacity var(--duration-fast) var(--ease);
+  }
+
+  .relation-table:is(:hover, :focus-within) .relation-tool,
+  .relation-tool[data-popup-open] {
+    opacity: 1;
+  }
+}
+
 .relation-search {
   width: clamp(9rem, 32cqi, 16rem);
 }
