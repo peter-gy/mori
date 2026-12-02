@@ -1,9 +1,72 @@
+/*
+ * The output fills the pane. A table's grid shrinks to make room for its row
+ * inspector, which docks beside the grid when the pane is wide enough.
+ */
 .results-view {
   --relation-grid-height: max(320px, calc(100dvh - 230px));
-  display: grid;
+  container: results / inline-size;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  height: 100%;
   min-width: 0;
   gap: 12px;
   padding: 12px;
+}
+
+.results-view > * {
+  flex: none;
+}
+
+.results-view > .relation-table {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.results-view .relation-table > * {
+  flex: none;
+}
+
+.results-view .relation-table > .relation-scroll {
+  flex: 0 1 auto;
+  min-height: calc(var(--relation-head) + 3 * 28px);
+}
+
+.results-view .relation-table > .relation-inspector {
+  max-height: 45%;
+}
+
+@container results (min-width: 760px) {
+  .results-view > .relation-table:has(> .relation-inspector) {
+    display: grid;
+    flex: 1 1 auto;
+    grid-template-rows: auto auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) minmax(18rem, 34%);
+  }
+
+  .results-view
+    .relation-table:has(> .relation-inspector)
+    > :not(.relation-scroll, .relation-inspector) {
+    grid-column: 1 / -1;
+  }
+
+  .results-view .relation-table:has(> .relation-inspector) > .relation-scroll {
+    grid-row: 3;
+    max-height: none;
+  }
+
+  .results-view .relation-table > .relation-inspector {
+    grid-row: 3;
+    max-height: none;
+    border-top: 0;
+    border-inline-start: 1px solid var(--hairline);
+  }
+
+  .results-view .relation-inspector dl > div {
+    grid-template-columns: 1fr;
+  }
 }
 
 .results-view > label {
