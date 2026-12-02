@@ -2208,7 +2208,7 @@ it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
     const page = await browser.newPage();
     try {
       const { parameters, bindings } = await openInputs(page, /^carbon_budget/);
-      for (const name of ["start_year", "horizon", "emissions_now", "emissions_cut"]) {
+      for (const name of ["start_year", "emissions_now", "net_zero_year", "tcre"]) {
         await parameters.getByRole("spinbutton", { name }).waitFor();
       }
       expect(await bindings.count()).toBe(0);

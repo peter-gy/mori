@@ -988,9 +988,9 @@ describe("mori demo", () => {
                   o.media?.mimetype === "text/html" &&
                   o.media.data.includes("p95 checkout wait"),
               )?.media?.data;
-              expect(html).toContain("<strong>713</strong> high-value customers");
-              expect(html).toContain("<strong>$24919</strong> of monthly revenue");
-              expect(html).toContain("<strong>34.1 min</strong>");
+              expect(html).toContain("<strong>8020</strong> high-value customers");
+              expect(html).toContain("<strong>$419045</strong> of monthly revenue");
+              expect(html).toContain("<strong>6.9 min</strong>");
             }
           } finally {
             notebook.close();
