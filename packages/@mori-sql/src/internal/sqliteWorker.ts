@@ -25,7 +25,6 @@ export type Request =
   | { op: "read"; name: string }
   | { op: "selection-sources" }
   | { op: "temporary-catalog" }
-  | { op: "replica"; since: string | null }
   | { op: "catalog-query"; relation: CatalogRelation; query: Relations.Query }
   | { op: "execute"; sql: string; snapshot: boolean; destination?: Destination }
   | {
@@ -55,12 +54,10 @@ export interface Reply {
   hashes?: Record<string, string>;
   views?: Array<string>;
   image?: string;
-  replica?: { token: string | null; image?: string };
 }
 
 let db: DatabaseSync;
 let schemas = ["main", "temp"];
-const session = Crypto.randomUUID();
 
 const view = (name: string, sql: string) =>
   db.exec("CREATE TEMP VIEW " + quote(name) + " AS " + sql);
@@ -106,23 +103,6 @@ async function handle(request: Request): Promise<Reply> {
     }
     case "temporary-catalog":
       return { temporaryCatalog: inspect(db, "temp") };
-    case "replica": {
-      // A rollback keeps the change count, so an open transaction always sends its image.
-      const changes = db
-        .prepare(
-          "SELECT total_changes() AS rows, schema_version FROM pragma_schema_version",
-        )
-        .get();
-      const token = db.isTransaction
-        ? null
-        : session + ":" + String(changes?.rows) + ":" + String(changes?.schema_version);
-      return {
-        replica:
-          token !== null && token === request.since
-            ? { token }
-            : { token, image: Buffer.from(db.serialize()).toString("base64") },
-      };
-    }
     case "selection-sources":
       return {
         selectionSources: schemas.flatMap((schema) =>

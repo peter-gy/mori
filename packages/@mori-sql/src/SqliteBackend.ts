@@ -40,13 +40,29 @@ export function checkSqliteNode(): void {
   }
 }
 
-/** Each channel accepts one outstanding request, serialized by the notebook permit. */
+/**
+ * Each channel answers one request at a time. The session worker relies on the
+ * notebook permit, and reader channels queue their callers with `exclusive`.
+ */
 class Worker {
   child: Child.ChildProcess | undefined;
   closed: Promise<void> = Promise.resolve();
   views: Array<string> = [];
   image: string | undefined;
   pending: { resolve: (reply: Reply) => void; reject: (e: Error) => void } | undefined;
+  #queue: Promise<void> = Promise.resolve();
+  /** Runs `work` after the channel's earlier callers finish. */
+  async exclusive<A>(work: () => Promise<A>) {
+    const previous = this.#queue;
+    const done = Promise.withResolvers<void>();
+    this.#queue = done.promise;
+    try {
+      await previous;
+      return await work();
+    } finally {
+      done.resolve();
+    }
+  }
   async request(request: Request) {
     const child = this.child;
 
@@ -144,6 +160,36 @@ class Worker {
   }
 }
 
+/** Runs a read on its own channel, and stops the channel's process when the read is cancelled. */
+function readOn(
+  channel: Worker,
+  connection: Parameters<Worker["call"]>[0],
+  request: Request,
+  signal: AbortSignal,
+) {
+  const abort = () => {
+    void channel.stop();
+  };
+  return channel.exclusive(async () => {
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      return await channel.call(connection, request, signal);
+    } finally {
+      signal.removeEventListener("abort", abort);
+      if (signal.aborted) {
+        await channel.stop();
+      }
+    }
+  });
+}
+
+function catalogResult(result: Reply["queryResult"]) {
+  if (!result) {
+    throw new Error("Missing SQLite catalog query result");
+  }
+  return result;
+}
+
 /**
  * Opens a scoped SQLite database with an independent read-only analysis connection. A
  * retained result keeps the leading rows within `retain`.
@@ -179,6 +225,7 @@ export const open = Effect.fnUntraced(function* (
   const worker = new Worker(),
     watcher = new Worker(),
     reader = new Worker(),
+    exporter = new Worker(),
     catalogReader = new Worker();
 
   yield* Effect.addFinalizer(() =>
@@ -187,6 +234,7 @@ export const open = Effect.fnUntraced(function* (
         worker.stop(),
         watcher.stop(),
         reader.stop(),
+        exporter.stop(),
         catalogReader.stop(),
       ]);
     }),
@@ -249,41 +297,10 @@ export const open = Effect.fnUntraced(function* (
 
   db.setAuthorizer(authorize);
 
-  const abortRead = () => {
-    void reader.stop();
-  };
-  async function readSnapshot(
-    request: Extract<Request, { op: "query" | "export" }>,
-    signal: AbortSignal,
-  ) {
-    signal.addEventListener("abort", abortRead, { once: true });
-    try {
-      return await reader.call({ path: ":memory:", readWrite: false }, request, signal);
-    } finally {
-      signal.removeEventListener("abort", abortRead);
-      if (signal.aborted) {
-        await reader.stop();
-      }
-    }
-  }
-
-  // The catalog reader holds a copy of the in-memory main database so a cancelled read can stop it.
-  let replica: string | null = null;
-  async function replicate(signal: AbortSignal) {
-    const reply = await worker.call(
-      connection,
-      { op: "replica", since: replica },
-      signal,
-    );
-    if (!reply.replica) {
-      throw new Error("Missing SQLite replica reply");
-    }
-    if (reply.replica.image !== undefined) {
-      await catalogReader.stop();
-      catalogReader.image = reply.replica.image;
-    }
-    replica = reply.replica.token;
-  }
+  // The catalog reader of an in-memory database opens the session's last committed image.
+  let committed: string | undefined;
+  let replica: string | undefined;
+  const catalogConnection = { path, readWrite: false, attachments };
 
   const driver: Driver = {
     catalog: { engine: "sqlite", path, version, relations },
@@ -339,6 +356,7 @@ export const open = Effect.fnUntraced(function* (
           } finally {
             db.setAuthorizer(authorize);
           }
+          committed = reply.image;
         }
         if (!reply.result) {
           throw new Error("Missing SQLite execution result");
@@ -357,37 +375,33 @@ export const open = Effect.fnUntraced(function* (
       });
     },
     async queryCatalog(relation, query, signal) {
-      const shared = relation.schema === "temp";
-      const channel = shared ? worker : catalogReader;
-      if (memory && relation.schema === "main") {
-        await replicate(signal);
+      const request: Request = { op: "catalog-query", relation, query };
+      if (relation.schema === "temp") {
+        // A cancelled temp read drains on the session worker so it keeps its temp tables.
+        const { queryResult } = await worker.call(connection, request, signal);
+        return catalogResult(queryResult);
       }
-      const abort = () => {
-        void channel.stop();
-      };
-      // A cancelled temp read drains on the session worker so it can keep its temp tables.
-      if (!shared) {
-        signal.addEventListener("abort", abort, { once: true });
+      if (memory && replica !== committed) {
+        await catalogReader.exclusive(async () => {
+          if (replica !== committed) {
+            await catalogReader.stop();
+            catalogReader.image = committed;
+            replica = committed;
+          }
+        });
       }
-      try {
-        const { queryResult } = await channel.call(
-          { ...connection, readWrite: shared && readWrite },
-          { op: "catalog-query", relation, query },
-          signal,
-        );
-        if (!queryResult) {
-          throw new Error("Missing SQLite catalog query result");
-        }
-        return queryResult;
-      } finally {
-        signal.removeEventListener("abort", abort);
-        if (!shared && signal.aborted) {
-          await channel.stop();
-        }
-      }
+      const { queryResult } = await readOn(
+        catalogReader,
+        catalogConnection,
+        request,
+        signal,
+      );
+      return catalogResult(queryResult);
     },
     async queryRelation(relation, query, signal) {
-      const { queryResult } = await readSnapshot(
+      const { queryResult } = await readOn(
+        reader,
+        { path: ":memory:", readWrite: false },
         { op: "query", path: files.path(relation.revision), relation, query },
         signal,
       );
@@ -397,7 +411,9 @@ export const open = Effect.fnUntraced(function* (
       return queryResult;
     },
     async exportRelation(relation, selection, destination, signal) {
-      await readSnapshot(
+      await readOn(
+        exporter,
+        { path: ":memory:", readWrite: false },
         {
           op: "export",
           path: files.path(relation.revision),

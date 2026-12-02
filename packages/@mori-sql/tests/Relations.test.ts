@@ -392,6 +392,76 @@ describe.each(["duckdb", "sqlite"] as const)("%s retained results", (engine) => 
     }
   }, 30_000);
 
+  it("browses the catalog and pages a retained result while a cell runs", async () => {
+    const s = await setup(engine);
+    const stream = s.notebook.events({ kinds: ["execution"] });
+    try {
+      await s.add("done", "SELECT 42 AS answer");
+      expect(await s.run("done")).toMatchObject({ outcome: { kind: "succeeded" } });
+      const completed = await forCell(s, "done");
+
+      await s.add(
+        "slow",
+        engine === "duckdb"
+          ? "SELECT sum(a.i * b.i) FROM range(1000000) a(i), range(1000000) b(i)"
+          : "WITH RECURSIVE items(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM items WHERE i<10000000000) SELECT sum(i) FROM items",
+      );
+      const running = Promise.withResolvers<void>();
+      let finished = false;
+      stream.subscribe((event) => {
+        if (event.event !== "execution" || event.data.execution.cell_id !== "slow") {
+          return;
+        }
+        if (event.data.execution.state.status === "running") {
+          running.resolve();
+        }
+        if (event.data.execution.state.status === "completed") {
+          finished = true;
+        }
+      }, running.reject);
+      const submitted = data(await s.notebook.run({ cells: [{ id: "slow" }] }));
+      await running.promise;
+
+      const endpoint = `${s.url}/notebooks/${s.handle.id}/sql/catalog`;
+      const listed = await fetch(endpoint, { headers: auth });
+      expect(listed.status).toBe(200);
+      const table = Schema.decodeUnknownSync(Catalog)(
+        await listed.json(),
+      ).relations.find(
+        ({ name }) => name === (engine === "duckdb" ? "orders" : "papers"),
+      );
+      if (!table?.revision) {
+        throw new Error("Expected a queryable catalog table");
+      }
+      const browsed = await fetch(endpoint + "/query", {
+        method: "POST",
+        headers: { ...auth, "content-type": "application/json" },
+        body: JSON.stringify({
+          reference: table.reference,
+          revision: table.revision,
+          query: { kind: "page", offset: 0, limit: 5 },
+        }),
+      });
+      const page = Schema.decodeUnknownSync(Result)(await browsed.json());
+      expect(browsed.status).toBe(200);
+      expect(page).toMatchObject({ kind: "page", offset: 0 });
+      expect(page.kind === "page" && page.rows.length).toBeGreaterThan(0);
+      expect(await read(s, completed, { kind: "profile", column: 0 })).toMatchObject({
+        total: 1,
+        min: "42",
+      });
+      expect(finished).toBe(false);
+
+      data(await s.notebook.cancel({ runId: submitted.id }));
+      expect((await s.finish(submitted.id))?.state).toMatchObject({
+        outcome: { kind: "cancelled" },
+      });
+    } finally {
+      stream.close();
+      await s.close();
+    }
+  }, 30_000);
+
   it("keeps a completed relation readable after cancelling an execution", async () => {
     const s = await setup(engine);
     try {

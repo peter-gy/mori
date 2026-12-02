@@ -1,3 +1,5 @@
+import * as Child from "node:child_process";
+import * as Fs2 from "node:fs";
 import * as Fs from "node:fs/promises";
 import * as Path from "node:path";
 import * as Os from "node:os";
@@ -184,7 +186,7 @@ it("stops a cancelled in-memory SQLite catalog read and keeps the session's temp
   );
 }, 15_000);
 
-it("reads the in-memory SQLite session's current rows through the catalog", async () => {
+it("reads the in-memory SQLite session's committed rows through the catalog", async () => {
   await Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
@@ -209,11 +211,15 @@ it("reads the in-memory SQLite session's current rows through the catalog", asyn
           expect(await total()).toBe(2);
           await db.execute("BEGIN", signal);
           await db.execute("INSERT INTO items VALUES (3)", signal);
-          expect(await total()).toBe(3);
-          await db.execute("ROLLBACK", signal);
           expect(await total()).toBe(2);
+          await db.execute("COMMIT", signal);
+          expect(await total()).toBe(3);
+          await db.execute("BEGIN", signal);
+          await db.execute("INSERT INTO items VALUES (4)", signal);
+          await db.execute("ROLLBACK", signal);
+          expect(await total()).toBe(3);
           await db.execute("DELETE FROM items WHERE n = 1", signal);
-          expect(await total()).toBe(1);
+          expect(await total()).toBe(2);
         });
       }),
     ),
@@ -606,4 +612,134 @@ describe.each([
       expect(result.truncated).toBeUndefined();
     });
   });
+});
+
+describe.each([
+  { engine: "duckdb", open: DuckDb.open },
+  { engine: "sqlite", open: Sqlite.open },
+] as const)("$engine retained reads", ({ open }) => {
+  it("pages retained results while another export is still writing", async () => {
+    const dir = await Fs.mkdtemp(Path.join(Os.tmpdir(), "mori-sql-export-"));
+    // Opening a FIFO for writing blocks until a reader opens it, so the export stays in flight.
+    const fifo = Path.join(dir, "held.parquet");
+    Child.execFileSync("mkfifo", [fifo]);
+    const scope = Scope.makeUnsafe();
+    let drained: Promise<Buffer> | undefined;
+    const drain = () => {
+      drained ??= new Promise<Buffer>((resolve, reject) => {
+        const chunks: Array<Buffer> = [];
+        Fs2.createReadStream(fifo)
+          .on("data", (chunk) => chunks.push(Buffer.from(chunk)))
+          .on("error", reject)
+          .on("close", () => resolve(Buffer.concat(chunks)));
+      });
+      return drained;
+    };
+    try {
+      const driver = await Effect.runPromise(
+        open(":memory:", true).pipe(Scope.provide(scope)),
+      );
+      const exportRelation = driver.exportRelation;
+      if (!exportRelation) {
+        throw new Error("Expected retained exports");
+      }
+      const held: Driver = {
+        ...driver,
+        exportRelation: (relation, selection, _destination, abort) =>
+          exportRelation(relation, selection, fifo, abort),
+      };
+      const doc = Document.make({
+        notebookId: Protocol.Schemas.NotebookId.make("db"),
+        cells: [
+          { id: Protocol.Schemas.CellId.make("a"), code: "SELECT 1 AS n" },
+          { id: Protocol.Schemas.CellId.make("b"), code: "SELECT 2 AS n" },
+        ],
+      });
+      const shown: Array<{ executionId: Protocol.ExecutionId; revision: string }> = [];
+      const done = Promise.withResolvers<void>();
+      const { backend } = await Effect.runPromise(
+        makeRuntime(
+          held,
+          {
+            notebookId: doc.notebookId,
+            document: doc,
+            report: (event) =>
+              Effect.sync(() => {
+                if (event._tag === "OutputDisplayed" && event.relation) {
+                  shown.push({
+                    executionId: event.executionId,
+                    revision: event.relation.revision,
+                  });
+                }
+                if (event._tag === "RunDone") {
+                  done.resolve();
+                }
+              }),
+          },
+          new Map(),
+          {},
+          undefined,
+        ).pipe(Scope.provide(scope)),
+      );
+      const runId = Protocol.Schemas.RunId.make("r");
+      await Effect.runPromise(
+        backend.runCells({
+          runId,
+          document: doc,
+          cellIds: [
+            Protocol.Schemas.CellId.make("a"),
+            Protocol.Schemas.CellId.make("b"),
+          ],
+        }),
+      );
+      await done.promise;
+      const [first, second] = shown;
+      const page = { kind: "page", offset: 0, limit: 10 } as const;
+      if (!first || !second || !backend.exportRelation || !backend.queryRelation) {
+        throw new Error("Expected two retained results");
+      }
+
+      let exported = false;
+      const exporting = Effect.runPromise(
+        backend.exportRelation(first.executionId, first.revision, {}, "unused"),
+      ).then((written) => {
+        exported = true;
+        return written;
+      });
+      expect(
+        await Effect.runPromise(
+          backend.queryRelation(second.executionId, second.revision, page),
+        ),
+      ).toMatchObject({ total: 1, rows: [["2"]] });
+      expect(
+        await Effect.runPromise(
+          backend.queryRelation(first.executionId, first.revision, page),
+        ),
+      ).toMatchObject({ total: 1, rows: [["1"]] });
+      expect(exported).toBe(false);
+
+      let forgotten = false;
+      const forgetting = Effect.runPromise(backend.forget(runId)).then(() => {
+        forgotten = true;
+      });
+      await new Promise((resolve) => {
+        setTimeout(resolve, 100);
+      });
+      // The export still reads the retained file, so forgetting it waits.
+      expect(forgotten).toBe(false);
+
+      expect((await drain()).subarray(0, 4).toString()).toBe("PAR1");
+      expect(await exporting).toBe(true);
+      await forgetting;
+      expect(
+        await Effect.runPromise(
+          backend.queryRelation(second.executionId, second.revision, page),
+        ),
+      ).toBeNull();
+    } finally {
+      void drain();
+      await Effect.runPromise(Scope.close(scope, Exit.void));
+      await Fs.rm(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
 });

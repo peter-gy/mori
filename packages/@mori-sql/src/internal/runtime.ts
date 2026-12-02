@@ -10,7 +10,7 @@ import * as Relations from "@mori/protocol/Relations";
 import type * as Sql from "@mori/protocol/Sql";
 import * as SelectionSource from "./selectionSource.ts";
 import { selectionSql } from "./relationQuery.ts";
-import { Effect, Result, Scope, Semaphore } from "effect";
+import { Effect, Option, Result, Scope, Semaphore } from "effect";
 import * as Analysis from "../SqlAnalysis.ts";
 import * as Cell from "../SqlCell.ts";
 import * as Render from "../Render.ts";
@@ -129,6 +129,15 @@ export function seed(catalog: Render.Catalog, format: Cell.CellFormat = "mo-sql"
 
 const snapshot = (reason: string): Sql.SelectionQuery => ({ kind: "snapshot", reason });
 
+/** More concurrent reads of one retained result than any client issues. */
+const sharedReads = 1024;
+
+/** The temp relations an inspection found, and the session generation it saw. */
+interface TemporaryCatalog {
+  generation: number;
+  relations: ReadonlyArray<Render.CatalogRelation>;
+}
+
 export const makeRuntime = Effect.fnUntraced(function* (
   driver: Driver,
   ctx: Backend.Context,
@@ -139,9 +148,14 @@ export const makeRuntime = Effect.fnUntraced(function* (
   const scope = yield* Scope.Scope;
   // This child scope closes after the interrupt finalizer has settled native work.
   const runs = yield* Scope.fork(scope);
+  /** The execution connection: cell runs, temp relations, bindings, and the session's own reads. */
   const permit = yield* Semaphore.make(1);
   const watcher = yield* Semaphore.make(1);
-  const readers = yield* Semaphore.make(1);
+  /**
+   * Each retained result's files are immutable, so any number of reads share them. A
+   * read takes one of its entry's permits and `forget` takes them all, after removing
+   * the entry so that no new read can find it.
+   */
   const retained = new Map<
     Protocol.ExecutionId,
     {
@@ -150,8 +164,11 @@ export const makeRuntime = Effect.fnUntraced(function* (
       source?: { source: SelectionSource.Source; identity: string } | undefined;
       cell?: { id: Protocol.CellId; fingerprint: string } | undefined;
       generation: number;
+      reads: Semaphore.Semaphore;
     }
   >();
+  /** The temp relations listed while the execution connection was last free. */
+  let temporaryCatalog: TemporaryCatalog = { generation: -1, relations: [] };
   const revisions = new Map<string, Protocol.Revision>();
   const owners = new Map<string, string>();
   const parameters = new Map<string, Cell.Literal>();
@@ -191,7 +208,14 @@ export const makeRuntime = Effect.fnUntraced(function* (
   ) =>
     Effect.suspend(() => {
       if (relation) {
-        retained.set(executionId, { runId, relation, source, cell, generation });
+        retained.set(executionId, {
+          runId,
+          relation,
+          source,
+          cell,
+          generation,
+          reads: Semaphore.makeUnsafe(sharedReads),
+        });
       }
       return report(Backend.Event.OutputDisplayed({ executionId, media, relation }));
     });
@@ -963,22 +987,88 @@ export const makeRuntime = Effect.fnUntraced(function* (
     revision: string,
     read: (relation: Relations.Descriptor, signal: AbortSignal) => Promise<A>,
   ) {
-    return readers.withPermits(1)(
-      Effect.callback<A | null, Backend.BackendError>((resume, signal) => {
-        const relation = retained.get(executionId)?.relation;
-        if (relation?.revision !== revision) {
-          resume(Effect.succeed(null));
-          return;
-        }
-        const running = read(relation, signal).then(
-          (result) => resume(Effect.succeed(result)),
+    return Effect.suspend(() => {
+      const entry = retained.get(executionId);
+      if (entry?.relation.revision !== revision) {
+        return Effect.succeed(null);
+      }
+      return entry.reads.withPermits(1)(
+        Effect.callback<A | null, Backend.BackendError>((resume, signal) => {
+          if (retained.get(executionId) !== entry) {
+            resume(Effect.succeed(null));
+            return;
+          }
+          const running = read(entry.relation, signal).then(
+            (result) => resume(Effect.succeed(result)),
+            (error: unknown) => resume(Effect.fail(backendError(error))),
+          );
+          // Cancellation closes the native read before `forget` removes its files.
+          return Effect.promise(() => running);
+        }),
+      );
+    });
+  }
+
+  const inspectTemporary = Effect.uninterruptible(
+    attempt(driver.inspectTemporary),
+  ).pipe(
+    Effect.tap((relations) =>
+      Effect.sync(() => {
+        const listed: TemporaryCatalog = { generation, relations };
+        temporaryCatalog = listed;
+      }),
+    ),
+  );
+
+  /** Reads a catalog relation, answering for the revision current before and after it. */
+  const readCatalog = Effect.fnUntraced(function* (
+    relation: Render.CatalogRelation,
+    request: Sql.CatalogQuery,
+    find: Effect.Effect<Render.CatalogRelation | undefined, Backend.BackendError>,
+  ) {
+    const revision = catalogRevision(relation);
+    if (revision !== request.revision) {
+      return yield* new Relations.StaleRelationProblem({ revision });
+    }
+    if (
+      relation.columns.length === 0 ||
+      !Relations.admits(relation.columns.length, request.query)
+    ) {
+      return yield* new Protocol.Problems.InvalidRequestProblem({
+        detail: "Expected a catalog relation and valid column ordinals.",
+      });
+    }
+    const query = queryCatalog;
+    if (!query) {
+      return yield* new Protocol.Problems.NotFoundProblem({
+        detail: "The catalog relation is unavailable.",
+      });
+    }
+    const result = yield* Effect.callback<Relations.Result, Backend.BackendError>(
+      (resume, signal) => {
+        const running = query(relation, request.query, signal).then(
+          (value) => resume(Effect.succeed(value)),
           (error: unknown) => resume(Effect.fail(backendError(error))),
         );
-        // Cancellation closes the native read before the next read or destination cleanup.
         return Effect.promise(() => running);
-      }),
-    );
-  }
+      },
+    ).pipe(Effect.result);
+    const after = yield* find;
+    if (after === undefined) {
+      return yield* new Protocol.Problems.NotFoundProblem({
+        detail: "The catalog relation is unavailable.",
+      });
+    }
+    if (catalogRevision(after) !== revision) {
+      return yield* new Relations.StaleRelationProblem({
+        revision: catalogRevision(after),
+      });
+    }
+    if (Result.isFailure(result)) {
+      return yield* Effect.fail(result.failure);
+    }
+    return result.success;
+  });
 
   const catalogRevision = (relation: Render.CatalogRelation) =>
     Crypto.createHash("sha256")
@@ -1062,59 +1152,52 @@ export const makeRuntime = Effect.fnUntraced(function* (
           }).pipe(Effect.map((written) => written === true))
       : undefined,
     querySqlCatalog: queryCatalog
-      ? (request) =>
-          permit.withPermits(1)(
-            Effect.gen(function* () {
-              const { relations } = yield* attempt(driver.inspect);
-              const matches = (item: Render.CatalogRelation) =>
-                catalogReference(item) === request.reference;
-              let relation = relations.find(matches);
-              if (relation === undefined && live) {
-                const temporary = yield* Effect.uninterruptible(
-                  attempt(driver.inspectTemporary),
-                );
-                relation = temporary.find(matches);
-              }
-              if (relation === undefined) {
-                return yield* new Protocol.Problems.NotFoundProblem({
-                  detail: "The catalog relation is unavailable.",
-                });
-              }
-              const revision = catalogRevision(relation);
-              if (revision !== request.revision) {
-                return yield* new Relations.StaleRelationProblem({ revision });
-              }
-              if (
-                relation.columns.length === 0 ||
-                !Relations.admits(relation.columns.length, request.query)
-              ) {
-                return yield* new Protocol.Problems.InvalidRequestProblem({
-                  detail: "Expected a catalog relation and valid column ordinals.",
-                });
-              }
-              return yield* Effect.callback<Relations.Result, Backend.BackendError>(
-                (resume, signal) => {
-                  const running = queryCatalog(relation, request.query, signal).then(
-                    (result) => resume(Effect.succeed(result)),
-                    (error: unknown) => resume(Effect.fail(backendError(error))),
-                  );
-                  return Effect.promise(() => running);
-                },
-              );
-            }),
-          )
+      ? (request) => {
+          const matches = (item: Render.CatalogRelation) =>
+            catalogReference(item) === request.reference;
+          const persistent = attempt(driver.inspect).pipe(
+            Effect.map(({ relations }) => relations.find(matches)),
+          );
+          // A temp relation exists only on the execution connection, so it waits for the run.
+          const temporary = Effect.suspend(() =>
+            live
+              ? inspectTemporary.pipe(Effect.map((found) => found.find(matches)))
+              : Effect.succeed(undefined),
+          );
+          return Effect.gen(function* () {
+            const relation = yield* persistent;
+            if (relation !== undefined) {
+              return yield* readCatalog(relation, request, persistent);
+            }
+            return yield* permit.withPermits(1)(
+              Effect.gen(function* () {
+                const session = yield* temporary;
+                if (session === undefined) {
+                  return yield* new Protocol.Problems.NotFoundProblem({
+                    detail: "The catalog relation is unavailable.",
+                  });
+                }
+                return yield* readCatalog(session, request, temporary);
+              }),
+            );
+          });
+        }
       : undefined,
     sqlCatalog: (document) =>
       Effect.gen(function* () {
         const { relations: fresh, schemas } = yield* attempt(driver.inspect);
         const session = generation;
+        // While a cell runs, list the temp relations from before the run.
         const sessionRelations = live
-          ? yield* permit.withPermits(1)(
-              Effect.suspend(() =>
-                live
-                  ? Effect.uninterruptible(attempt(driver.inspectTemporary))
-                  : Effect.succeed([]),
-              ),
+          ? Option.getOrElse(
+              yield* Semaphore.withPermitsIfAvailable(
+                permit,
+                1,
+              )(Effect.suspend(() => (live ? inspectTemporary : Effect.succeed([])))),
+              () =>
+                temporaryCatalog.generation === session
+                  ? temporaryCatalog.relations
+                  : [],
             )
           : [];
         const temporary = live && generation === session ? sessionRelations : [];
@@ -1215,16 +1298,16 @@ export const makeRuntime = Effect.fnUntraced(function* (
         new Protocol.Problems.NotFoundProblem({ detail: `No input ${inputId}` }),
       ),
     forget: (runId) =>
-      readers.withPermits(1)(
-        Effect.gen(function* () {
-          for (const [executionId, result] of retained) {
-            if (result.runId === runId) {
-              retained.delete(executionId);
-              yield* release(result.relation.revision);
-            }
+      Effect.gen(function* () {
+        for (const [executionId, result] of retained) {
+          if (result.runId === runId) {
+            retained.delete(executionId);
+            yield* result.reads.withPermits(sharedReads)(
+              release(result.relation.revision),
+            );
           }
-        }),
-      ),
+        }
+      }),
     analyze,
     save,
   };

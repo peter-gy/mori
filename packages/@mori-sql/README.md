@@ -27,7 +27,7 @@ Open a listed database notebook to query that database and save the document to 
 
 The catalog includes temporary tables and views from the active SQL execution connection under the `temp` schema. Stop or restart the notebook runtime to clear them. If SQLite interrupts a query by closing its worker, the next execution on a fresh worker restores committed temporary view definitions. Temporary tables live for the lifetime of the worker that created them.
 
-**Explore full relation** reads rows and column profiles through the catalog. In SQLite, reads of a database file, a join notebook's attachments, or an in-memory notebook's `main` schema run in a separate reader process, and cancelling one stops that process at once. The reader copies an in-memory database when the session has changed it since the last read. A `temp` relation exists only on the session connection, so its reads run there. Node.js cannot interrupt a running SQLite statement, so a cancelled read of a `temp` relation finishes before the notebook's next query starts.
+**Explore full relation** reads rows and column profiles through the catalog. Reads of persistent relations run beside a running cell on their own connection and see the database's committed state. A DuckDB read opens a new connection in a read transaction. In SQLite, reads of a database file, a join notebook's attachments, or an in-memory notebook's `main` schema run in a separate reader process, and cancelling one stops that process at once. An in-memory notebook's reader opens the state of its last committed statement. A `temp` relation exists only on the session connection, so its reads wait for the running cell and then run there. While a cell runs, the Database pane lists the temp relations from before the run. Node.js cannot interrupt a running SQLite statement, so a cancelled read of a `temp` relation finishes before the notebook's next query starts.
 
 ## Data sources
 
@@ -50,6 +50,8 @@ The attachments have fixed aliases for the notebook's lifetime. The notebook sur
 ## Retained results
 
 A SQL host retains each displayed result so the viewer can page, sort, filter, profile, and export it without rerunning the query. A result keeps its first 1,000,000 rows and stops growing once its stored copy passes about 256 MiB. When a longer result stops early, its `mori.relation` record carries `truncated: true` and `rows` counts the retained rows. The cell then reads **First 1,000,000 rows of a larger result**, or the retained count for a byte-bound result. Sorts, filters, profiles, and exports cover the retained rows. Selection SQL replays the source query, so it covers every row. A read of an older revision returns 412.
+
+Pages, profiles, and exports of retained results run beside a running cell and beside each other, because each result's stored copy never changes. SQLite serves pages and profiles from one reader process and exports from another, so a long export leaves scrolling responsive. Selection SQL checks the source against the session's definitions, so it waits for the running cell.
 
 ## Parquet export
 
