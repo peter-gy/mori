@@ -2,7 +2,6 @@ import * as NodeFs from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
-import * as NodeTimers from "node:timers/promises";
 import { Client } from "@marimo-team/client";
 import type { NotebookClient, Result } from "@marimo-team/client";
 import * as Host from "@mori/core/Host";
@@ -11,26 +10,13 @@ import * as Protocol from "@mori/core/Protocol";
 import { Effect, Exit, Layer, Schema, Scope } from "effect";
 import { MalloyHost } from "../src/index.ts";
 
-export function data<A, E>(reply: Result<A, E>): A {
+function data<A, E>(reply: Result<A, E>): A {
   if (!reply.ok) {
     throw new Error(JSON.stringify(reply.problem));
   }
 
   return reply.data;
 }
-
-/** Waits until `check` holds, polling for up to five seconds. */
-export const until = async (check: () => Promise<boolean>): Promise<void> => {
-  for (let attempt = 0; attempt < 200; attempt++) {
-    if (await check()) {
-      return;
-    }
-
-    await NodeTimers.setTimeout(25);
-  }
-
-  throw new Error("Timed out");
-};
 
 /** The records a notebook stream's snapshot holds. */
 export interface State {
