@@ -43,6 +43,8 @@ export default Vite.defineConfig({
             "./src/logos/LICENSE-marimo",
           ],
           ["Lua logo", "./src/logos/NOTICE-lua"],
+          ["Malloy mark", "./src/logos/LICENSE-malloy"],
+          ["Malloy syntax grammar", "@malloydata/syntax-highlight/LICENSE"],
           ["Inter", "@fontsource-variable/inter/LICENSE"],
           ["JetBrains Mono", "@fontsource-variable/jetbrains-mono/LICENSE"],
         ] as const;

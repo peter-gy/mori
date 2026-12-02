@@ -37,6 +37,7 @@ import type * as Highlighter from "./highlighter.ts";
 export const Language = Schema.Literals([
   "javascript",
   "lua",
+  "malloy",
   "markdown",
   "python",
   "sql",
@@ -56,6 +57,7 @@ export function languageOf(language: string): Language {
     case "typescriptreact":
       return "javascript";
     case "lua":
+    case "malloy":
     case "markdown":
     case "python":
     case "sql":

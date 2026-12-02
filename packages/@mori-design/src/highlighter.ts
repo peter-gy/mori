@@ -5,7 +5,9 @@
  * and loads each grammar from `@shikijs/langs` the first time code of its language
  * mounts. Python loads SQL and Markdown too, because marimo cells hold SQL in
  * `mo.sql(f"""...""")` and Markdown in `mo.md(r"""...""")`, and those bodies are
- * colored in their own language.
+ * colored in their own language. Malloy loads SQL for the same reason, for its
+ * `duckdb.sql("""...""")` sources. Malloy's grammar comes from
+ * `@malloydata/syntax-highlight`.
  *
  * The theme names each token's kind as a `--code-*` custom property, such as
  * `var(--code-keyword)`, and {@link tokenize} reports that kind, so `style.css` decides
@@ -136,6 +138,7 @@ type Grammar = Exclude<Language, "text">;
 const grammars: Record<Grammar, () => LanguageInput> = {
   javascript: () => import("@shikijs/langs/javascript"),
   lua: () => import("@shikijs/langs/lua"),
+  malloy: () => import("./malloyGrammar.ts"),
   markdown: () => import("@shikijs/langs/markdown"),
   python: () => import("@shikijs/langs/python"),
   sql: () => import("@shikijs/langs/sql"),
@@ -145,6 +148,7 @@ const grammars: Record<Grammar, () => LanguageInput> = {
 const needs: Record<Language, ReadonlyArray<Grammar>> = {
   javascript: ["javascript"],
   lua: ["lua"],
+  malloy: ["malloy", "sql"],
   text: [],
   markdown: ["markdown"],
   python: ["python", "sql", "markdown"],

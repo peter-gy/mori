@@ -64,11 +64,27 @@ describe("CodeTokens", () => {
       yield* play.expect(keywords).toHaveText("select");
     }).pipe(Effect.scoped, Effect.provide(TestHost.layer())),
   );
+
+  it.effect("colors Malloy statements and the SQL of a duckdb.sql source", () =>
+    Effect.gen(function* () {
+      yield* Effect.promise(async () =>
+        (await import("../src/highlighter.ts")).load("malloy"),
+      );
+      const play = yield* HtmlPlay.make(CodeTokens, {
+        code: 'source: recent is duckdb.sql("""select 1""")',
+        language: "malloy",
+      });
+
+      // source, is, sql, and the embedded select
+      yield* play.expect(keywords).toHaveCount(4);
+    }).pipe(Effect.scoped, Effect.provide(TestHost.layer())),
+  );
 });
 
 describe("languageOf", () => {
   it("colors the languages a host declares by their LSP identifiers", () => {
     assert.strictEqual(languageOf("lua"), "lua");
+    assert.strictEqual(languageOf("malloy"), "malloy");
     assert.strictEqual(languageOf("typescript"), "javascript");
     assert.strictEqual(languageOf("sql"), "sql");
   });

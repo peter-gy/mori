@@ -89,7 +89,7 @@ export const Label = <Msg>(h: Pick<Html.H<Msg>, "span">) => h.span.class("md-lab
 
 /** How the design names and draws an engine. */
 export interface Engine {
-  readonly id: "sql" | "js" | "python" | "lua" | "compose" | "other";
+  readonly id: "sql" | "js" | "python" | "lua" | "malloy" | "compose" | "other";
   readonly label: string;
   /**
    * The logos of what runs the engine's cells, such as its databases or its host.
@@ -116,6 +116,8 @@ export function engineOf(engine: string): Engine {
       return { id: "python", label: "Python", logos: ["python", "marimo"] };
     case "lua":
       return { id: "lua", label: "Lua", logos: ["lua"] };
+    case "malloy":
+      return { id: "malloy", label: "Malloy", logos: ["malloy", "duckdb"] };
     case "compose":
       return { id: "compose", label: "Composite", logos: [] };
     default:
