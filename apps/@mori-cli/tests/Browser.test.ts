@@ -1306,13 +1306,27 @@ it("queries and exports a retained table in the normal notebook output", async (
       throw new Error("Expected a visible result grid");
     }
     const previousTop = await grid.evaluate((node) => node.scrollTop);
-    await touch.send("Input.synthesizeScrollGesture", {
-      x: Math.round(box.x + box.width / 2),
-      y: Math.round(box.y + box.height / 2),
-      yDistance: -160,
-      gestureSourceType: "touch",
-      preventFling: true,
-    });
+    // Linux Chromium turns `Input.synthesizeScrollGesture` into a touch without
+    // moves, so drag with touch events. The finger rests for a second before it
+    // lifts, which leaves no velocity for a fling to scroll past the next search.
+    const x = Math.round(box.x + box.width / 2);
+    const y = Math.round(box.y + box.height / 2);
+    const start = Date.now() / 1000;
+    const drag = (
+      type: "touchStart" | "touchMove" | "touchEnd",
+      distance: number,
+      timestamp: number,
+    ) =>
+      touch.send("Input.dispatchTouchEvent", {
+        type,
+        touchPoints: type === "touchEnd" ? [] : [{ x, y: y - distance }],
+        timestamp: start + timestamp,
+      });
+    await drag("touchStart", 0, 0);
+    for (let step = 1; step <= 8; step++) {
+      await drag("touchMove", step * 20, step * 0.016);
+    }
+    await drag("touchEnd", 160, 1);
     await expect
       .poll(() => grid.evaluate((node) => node.scrollTop))
       .toBeGreaterThan(previousTop);
