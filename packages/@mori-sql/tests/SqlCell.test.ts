@@ -71,3 +71,45 @@ it("includes output visibility and active interpolations in the cell fingerprint
     Cell.fingerprint('mo.sql(f"SELECT {{x}}, {x}")'),
   );
 });
+
+describe("describeSqlCell", () => {
+  it("declares the SQL of a raw query cell as the whole cell", () => {
+    expect(Cell.describeSqlCell("SELECT 1\nFROM t")).toEqual({
+      language: "sql",
+      parameters: [],
+      sql: {
+        range: { start: { line: 0, character: 0 }, end: { line: 1, character: 6 } },
+        quoted: null,
+      },
+    });
+  });
+
+  it("declares the string literal a mo.sql cell holds its SQL in", () => {
+    expect(
+      Cell.describeSqlCell(Cell.formatSqlCell("SELECT 1", "orders")),
+    ).toMatchObject({
+      language: "python",
+      sql: { quoted: { quote: '"""', escapes: true, braces: true } },
+    });
+  });
+
+  it("declares the literal of a parameter cell, unless it is None", () => {
+    expect(Cell.describeSqlCell("threshold = 0.5  # share")).toEqual({
+      language: "python",
+      parameters: [
+        {
+          name: "threshold",
+          range: { start: { line: 0, character: 12 }, end: { line: 0, character: 15 } },
+          literal: { kind: "number", value: 0.5, integer: false },
+        },
+      ],
+      sql: null,
+    });
+    expect(Cell.describeSqlCell("region = 'EU'").parameters[0]?.literal).toEqual({
+      kind: "text",
+      value: "EU",
+      quote: "'",
+    });
+    expect(Cell.describeSqlCell("limit = None").parameters).toEqual([]);
+  });
+});

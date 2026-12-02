@@ -3,6 +3,7 @@
  * @module
  */
 import * as Crypto from "node:crypto";
+import * as Syntax from "@mori/protocol/Syntax";
 import { readName, tokenize } from "./internal/lexer.ts";
 import type { Dialect } from "./internal/lexer.ts";
 
@@ -364,3 +365,114 @@ export function fingerprint(code: string, dialect?: Dialect) {
       .digest("hex")
   );
 }
+
+const wrapper =
+  /^\s*(?:#[^\n]*\n\s*)*(?:[a-zA-Z_]\w*\s*=\s*)?mo\.sql\s*\(\s*([rf]{0,2})("""|'''|"|')/i;
+
+/** The span of a parameter cell's literal, unless its value is `None`. */
+function parameterOf(
+  code: string,
+  cell: Extract<ParsedCell, { kind: "parameter" }>,
+): Syntax.Parameter | undefined {
+  const { type, preview } = cell.literal;
+  const equals = code.indexOf("=") + 1;
+  const start =
+    equals + (code.slice(equals).length - code.slice(equals).trimStart().length);
+  let literal: Syntax.Literal;
+  let end: number;
+
+  switch (type) {
+    case "NoneType":
+      return undefined;
+    case "bool":
+      literal = {
+        kind: "boolean",
+        value: preview === "True",
+        spelling: ["False", "True"],
+      };
+      end = start + preview.length;
+      break;
+    case "str": {
+      const quote = code[start] === "'" ? "'" : '"';
+      let at = start + 1;
+
+      while (at < code.length && code[at] !== quote) {
+        at += code[at] === "\\" ? 2 : 1;
+      }
+      literal = { kind: "text", value: preview, quote };
+      end = at + 1;
+      break;
+    }
+    case "int":
+    case "float": {
+      const value = Number(preview);
+
+      if (!Number.isFinite(value) || (type === "int" && !Number.isSafeInteger(value))) {
+        return undefined;
+      }
+      literal = { kind: "number", value, integer: type === "int" };
+      end = start + preview.length;
+      break;
+    }
+  }
+
+  return { name: cell.name, range: Syntax.range(code, start, end), literal };
+}
+
+/**
+ * Describes a cell the way the SQL host reads it: a parameter cell's literal, the SQL
+ * of a query cell, and the string literal a `mo.sql` call holds it in.
+ */
+export function describeSqlCell(code: string): Syntax.Description {
+  const cell = parseSqlCell(code);
+
+  switch (cell.kind) {
+    case "parameter": {
+      const parameter = parameterOf(code, cell);
+
+      return {
+        language: "python",
+        parameters: parameter ? [parameter] : [],
+        sql: null,
+      };
+    }
+    case "sql": {
+      const head = wrapper.exec(code);
+
+      if (head === null) {
+        return {
+          language: "sql",
+          parameters: [],
+          sql: { range: Syntax.range(code, 0, code.length), quoted: null },
+        };
+      }
+      const [, prefix, quote] = head;
+      const start = head[0].length;
+      let end = start;
+
+      while (end < code.length && !code.startsWith(quote, end)) {
+        end += code[end] === "\\" ? 2 : 1;
+      }
+
+      return {
+        language: "python",
+        parameters: [],
+        sql: {
+          range: Syntax.range(code, start, Math.min(end, code.length)),
+          quoted: {
+            quote,
+            escapes: !prefix.toLowerCase().includes("r"),
+            braces: prefix.toLowerCase().includes("f"),
+          },
+        },
+      };
+    }
+    case "markdown":
+    case "import":
+    case "export":
+      return { language: "python", parameters: [], sql: null };
+  }
+}
+
+/** The syntax a SQL notebook declares, whose new cells hold SQL. */
+export const syntax = { language: "sql", describe: describeSqlCell };

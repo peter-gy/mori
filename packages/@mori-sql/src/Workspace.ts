@@ -13,7 +13,7 @@ import type * as Sql from "@mori/protocol/Sql";
 import { Context, Effect, Exit, Layer, Predicate, Scope, Semaphore } from "effect";
 import * as DuckDb from "./DuckDbBackend.ts";
 import * as Sqlite from "./SqliteBackend.ts";
-import { fingerprint, formatMarkdownCell, formatSqlCell } from "./SqlCell.ts";
+import { fingerprint, formatMarkdownCell, formatSqlCell, syntax } from "./SqlCell.ts";
 import { markdownLiteral, reference } from "./Render.ts";
 import { fileIdentity, sameFile } from "./internal/attachment.ts";
 import type { Attachment } from "./internal/attachment.ts";
@@ -252,7 +252,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         }),
       );
 
-      return runtime.backend;
+      return { ...runtime.backend, syntax };
     });
 
   const scratch = options.scratchEngine ?? "duckdb";

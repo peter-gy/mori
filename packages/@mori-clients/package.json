@@ -10,7 +10,8 @@
     "./Graph": "./src/Graph.ts",
     "./Session": "./src/Session.ts",
     "./SqlDisplay": "./src/SqlDisplay.ts",
-    "./Client": "./src/Client.ts"
+    "./Client": "./src/Client.ts",
+    "./MarimoSyntax": "./src/MarimoSyntax.ts"
   },
   "dependencies": {
     "@mori/protocol": "workspace:*",

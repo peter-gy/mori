@@ -7,6 +7,7 @@ export { createEcommerceDuckDb, createResearchGraphSqlite } from "./Fixtures.ts"
 
 export {
   cellName,
+  describeSqlCell,
   fingerprint,
   formatMarkdownCell,
   formatSqlCell,
