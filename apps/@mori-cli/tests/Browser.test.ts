@@ -90,6 +90,7 @@ beforeAll(async () => {
       if (engine === "duckdb") {
         await NodeFs.writeFile(NodePath.join(sources, "scroll.csv"), "id\n1\n");
         await NodeFs.writeFile(NodePath.join(sources, "scroll-cap.csv"), "id\n1\n");
+        await NodeFs.writeFile(NodePath.join(sources, "truncated.csv"), "id\n1\n");
       }
       await NodeFs.writeFile(
         NodePath.join(sources, engine + "-inventory.csv"),
@@ -1934,6 +1935,26 @@ it("jumps to an exact row when a result exceeds the browser scroll range", async
     await jump.press("Enter");
     await table.getByText(/^250,005–\d+,\d+ of 300,000 rows$/).waitFor();
     await table.getByRole("gridcell", { name: "250004", exact: true }).waitFor();
+  } finally {
+    await page.close();
+  }
+}, 30_000);
+
+it("labels a result that kept only its first million rows", async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(15_000);
+  try {
+    await page.goto(selectionOpen);
+    await page.getByRole("link", { name: /^truncated[.]csv/ }).click();
+    const pane = page.getByRole("region", { name: "Notebook view" });
+    const editor = pane.getByRole("textbox", { name: /Code of/ }).first();
+    await editor.fill("SELECT i AS id FROM range(10000000000) AS t(i)");
+    await editor.press("ControlOrMeta+Enter");
+    const table = pane.getByRole("region", { name: /Table output/ }).first();
+    await table.getByRole("gridcell", { name: "0", exact: true }).waitFor();
+    await table
+      .getByText(/of 1,000,000 rows · first rows of a larger result/)
+      .waitFor();
   } finally {
     await page.close();
   }
