@@ -14,6 +14,9 @@ import * as App from "./App.ts";
 import { AppRoute } from "./routes.ts";
 import {
   notebook,
+  inputs,
+  results,
+  database,
   graph,
   flow,
   lineage,
@@ -24,7 +27,18 @@ import {
 
 const launchKey = App.takeLaunchKey();
 
-const views = [notebook, graph, flow, lineage, runs, variables, freshness] as const;
+const views = [
+  notebook,
+  inputs,
+  results,
+  database,
+  graph,
+  flow,
+  lineage,
+  runs,
+  variables,
+  freshness,
+] as const;
 const Web = App.make<View.Requirements<(typeof views)[number]>>(views);
 
 const root = document.getElementById("root");

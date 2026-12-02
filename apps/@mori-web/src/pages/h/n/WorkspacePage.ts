@@ -1,5 +1,5 @@
 /**
- * `/h/:host/n/:notebook`: one notebook in side-by-side panes.
+ * One open notebook in side-by-side panes.
  *
  * The route holds the layout and the selection: `panes` lists each pane's view and
  * `cell` is the cell every pane highlights. Switching notebooks or hosts keeps
@@ -22,16 +22,17 @@ import {
   Icon,
   Logo,
   Wordmark,
-  databaseLogo,
+  notebookFileLogo,
   engineOf,
 } from "@mori/design";
 import * as Gateway from "@mori/view/Gateway";
 import * as Host from "@mori/view/Host";
 import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
-import type * as View from "@mori/view/View";
+import * as View from "@mori/view/View";
 import { Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
+import { NotebookMenu } from "../../../components/NotebookMenu.ts";
 import { failure, notice } from "../../../components/Notice.ts";
 import * as Pane from "../../../components/Pane.ts";
 import {
@@ -40,29 +41,15 @@ import {
   decide,
 } from "../../../components/SaveDecision.ts";
 import { Presence, RuntimeBadge } from "../../../components/Status.ts";
-import { AppRoute, defaultPanes, workspace } from "../../../routes.ts";
+import { AppRoute, WorkspaceRoute, workspace } from "../../../routes.ts";
 
-const WorkspaceRoute = AppRoute.subset(["Workspace"]);
-type WorkspaceRoute = typeof WorkspaceRoute.Type;
+const WorkspaceProps = Schema.Struct({
+  route: WorkspaceRoute,
+  target: Notebook.Target,
+});
 
 /** The most panes a workspace shows side by side. */
 const maxPanes = 3;
-
-/** The views a `panes` search names, keeping known ids and at most {@link maxPanes}. */
-function panesOf(panes: string, known: ReadonlyArray<string>): ReadonlyArray<string> {
-  const listed = panes
-    .split(",")
-    .map((id) => id.trim())
-    .filter((id) => known.includes(id))
-    .slice(0, maxPanes);
-
-  if (listed.length > 0) {
-    return listed;
-  }
-  const fallback = defaultPanes.split(",").filter((id) => known.includes(id));
-
-  return fallback.length > 0 ? fallback : known.slice(0, 1);
-}
 
 const WorkspacePageMessage = UiSchema.TaggedEnum({
   SelectedCell: { cell: Schema.NullOr(Schema.String) },
@@ -122,24 +109,69 @@ const runtimeActions = [
   { value: "stop", label: "Stop runtime", icon: "stop", operation: "runtime.stop" },
 ] as const;
 
-/** The logo of the database a SQL notebook reads, such as DuckDB for `.duckdb`. */
+/** The file mark beside a notebook in the picker. */
 const NotebookLogo = <M>(
   h: Pick<Html.H<M>, "img">,
   notebook: Pick<Snapshot.Snapshot, "path" | "name">,
 ) => {
-  const logo = databaseLogo(notebook.path ?? notebook.name ?? "");
+  const logo = notebookFileLogo(notebook.path ?? notebook.name ?? "");
 
   return logo === undefined ? null : Logo(h, logo, 16);
 };
 
+const setPanes = (route: WorkspaceRoute, panes: ReadonlyArray<string>) =>
+  Router.patchSearch(
+    AppRoute,
+    route,
+    { panes: panes.join(",") },
+    { history: "push" },
+  ).pipe(Command.asNoop);
+
+const go = (route: WorkspaceRoute, host: string, notebook: string) =>
+  Router.push(AppRoute, workspace(host, notebook, route.search.panes)).pipe(
+    Command.asNoop,
+  );
+
 /** Builds the workspace page around the views its panes offer. */
 export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
   const PaneOf = Pane.make(views);
-  const known = views.map((view) => view.id);
+  const layout = (
+    route: WorkspaceRoute,
+    result: AsyncResult.AsyncResult<Snapshot.Snapshot, Notebook.Disconnected>,
+  ) => {
+    const notebook =
+      AsyncResult.isSuccess(result) && !result.waiting && result.value.phase === "live"
+        ? result.value
+        : undefined;
+    const choices = views
+      .values()
+      .filter((view) => View.available(view, notebook))
+      .map((view) => view.id)
+      .toArray();
+    const requested = (route.search.panes ?? "")
+      .split(",")
+      .map((id) => id.trim())
+      .filter((id) => id !== "")
+      .slice(0, maxPanes);
+
+    return {
+      choices,
+      panes:
+        requested.length > 0
+          ? requested
+          : View.defaults(views, notebook).map((view) => view.id),
+      capabilities:
+        notebook !== undefined
+          ? ("ready" as const)
+          : AsyncResult.isFailure(result)
+            ? ("failed" as const)
+            : ("loading" as const),
+    };
+  };
 
   const WorkspacePageDef = Html.component({
     name: "WorkspacePage",
-    props: Schema.Struct({ route: WorkspaceRoute }),
+    props: WorkspaceProps,
     model: Schema.Struct({
       popup: Schema.NullOr(Popup),
       hintDismissed: Schema.Boolean,
@@ -150,35 +182,28 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
     queries: {
       notebook: {
         query: Notebook.Live,
-        args: ({ props }) => ({
-          host: props.route.params.host,
-          notebook: props.route.params.notebook,
-        }),
+        args: ({ props }) => props.target,
         restore: false,
+        dropPrevious: true,
       },
       hosts: { query: Gateway.Hosts, args: () => ({}) },
       identity: { query: Gateway.Identity, args: () => ({}) },
       catalogs: {
         queryMany: Host.Notebooks,
-        args: ({ queries, model }) =>
+        args: ({ queries, model, props }) =>
           (model.popup === "host" || model.popup === "notebook") &&
           AsyncResult.isSuccess(queries.hosts)
             ? queries.hosts.value.map((host) => ({ host: host.id }))
-            : [],
+            : [{ host: props.target.host }],
       },
     },
-  });
-
-  const targetOf = (route: WorkspaceRoute): Notebook.Target => ({
-    host: route.params.host,
-    notebook: route.params.notebook,
   });
 
   const failed = (error: Notebook.OperationFailed) =>
     WorkspacePageMessage.FailedOperation({ error });
 
-  const save = (route: WorkspaceRoute, etag: string) =>
-    Notebook.Save.make({ target: targetOf(route), etag }).pipe(
+  const save = (target: Notebook.Target, etag: string) =>
+    Notebook.Save.make({ target, etag }).pipe(
       Command.match({
         onSuccess: (saved) => WorkspacePageMessage.SucceededSave({ etag: saved }),
         onFailure: (error) => WorkspacePageMessage.FailedSave({ etag, error }),
@@ -194,40 +219,27 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
     nudge.cell === cell.id &&
     (!nudge.sent || cell.etag === nudge.base);
 
-  const setPanes = (route: WorkspaceRoute, panes: ReadonlyArray<string>) =>
-    Router.patchSearch(
-      AppRoute,
-      route,
-      { panes: panes.join(",") },
-      { history: "push" },
-    ).pipe(Command.asNoop);
-
-  const go = (route: WorkspaceRoute, host: string, notebook: string) =>
-    Router.push(AppRoute, workspace(host, notebook, route.search.panes)).pipe(
-      Command.asNoop,
-    );
-
   const HostSwitcher = WorkspacePageDef.fragment(
     (
       h,
       model: typeof WorkspacePageDef.model.Type,
       hosts: ReadonlyArray<Gateway.HostSummary>,
     ) => {
-      const current = hosts.find((host) => host.id === h.props.route.params.host);
+      const current = hosts.find((host) => host.id === h.props.target.host);
       const items = hosts.map((host) => ({ value: host.id, label: host.name }));
 
       return Select(h, {
         key: "host",
         props: {
           open: model.popup === "host",
-          value: h.props.route.params.host,
+          value: h.props.target.host,
           items:
             items.length > 0
               ? items
               : [
                   {
-                    value: h.props.route.params.host,
-                    label: h.props.route.params.host,
+                    value: h.props.target.host,
+                    label: h.props.target.host,
                   },
                 ],
           alignItemWithTrigger: false,
@@ -303,7 +315,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       hosts: ReadonlyArray<Gateway.HostSummary>,
       snapshot: Snapshot.Snapshot,
     ) => {
-      const { host, notebook } = h.props.route.params;
+      const { host, notebook } = h.props.target;
       const rows = hosts.flatMap((summary) => {
         const entry = h.queries.catalogs.get({ host: summary.id });
         const catalog =
@@ -426,7 +438,6 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
     (h, model: typeof WorkspacePageDef.model.Type, snapshot: Snapshot.Snapshot) => {
       const runtime = snapshot.runtime;
       const live = runtime !== null && runtime.status !== "ended";
-      const permits = (operation: string) => snapshot.operations.includes(operation);
       // Interrupt also stops work without a run, such as a cell's background thread,
       // so it is offered whenever the runtime is ready.
       const enabled = {
@@ -435,12 +446,18 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
         restart: live,
         stop: live,
       };
-      const items = runtimeActions.map((action) => ({
+      const actions = runtimeActions.filter((action) =>
+        View.permits(snapshot, action.operation),
+      );
+      const items = actions.map((action) => ({
         value: action.value,
         label: action.label,
-        disabled: !enabled[action.value] || !permits(action.operation),
+        disabled: !enabled[action.value],
       }));
 
+      if (actions.length === 0) {
+        return runtime === null ? null : RuntimeBadge(h, runtime);
+      }
       return Menu(h, {
         key: "runtime",
         props: {
@@ -473,7 +490,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                 runtime !== null &&
                   runtime.message !== null &&
                   h.p.class("runtime-message md-caption").children(runtime.message),
-                runtimeActions.map((action) =>
+                actions.map((action) =>
                   menu
                     .item({ element: h.div.class("md-option"), value: action.value })
                     .children(
@@ -598,27 +615,6 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
         ),
   );
 
-  const Tip = WorkspacePageDef.fragment((h) =>
-    h.aside
-      .class("hint")
-      .attr("aria-label", "Tip")
-      .children(
-        h.span.class("hint-mark").children(Icon(h, "sliders", 16)),
-        h.p
-          .class("hint-text")
-          .children(
-            "A cell that only binds a number, such as ",
-            h.code.class("hint-name").children("limit = 10"),
-            ", becomes a parameter you can nudge here. Read it from another cell and every pane follows the change.",
-          ),
-        h.button
-          .class("md-icon-button")
-          .attrs({ type: "button", "aria-label": "Dismiss" })
-          .on("click", WorkspacePageMessage.ClickedDismissHint())
-          .children(Icon(h, "close", 14)),
-      ),
-  );
-
   const Page = WorkspacePageDef.make({
     init: () => ({ popup: null, hintDismissed: false, nudge: null }),
     update: {
@@ -629,25 +625,26 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
           ),
         ),
       RequestedPaneView: ($, { index, view }) => {
-        const panes = [...panesOf($.props.route.search.panes, known)];
-        panes[index] = view;
-
-        return $.run(setPanes($.props.route, panes));
-      },
-      RequestedSplitPane: ($, { index }) => {
-        const panes = [...panesOf($.props.route.search.panes, known)];
-
-        if (panes.length >= maxPanes) {
+        const { choices, panes } = layout($.props.route, $.queries.notebook);
+        if (!choices.includes(view) || panes[index] === undefined) {
           return $.model;
         }
-        const unused =
-          known.find((id) => !panes.includes(id)) ?? panes[index] ?? known[0] ?? "";
-        panes.splice(index + 1, 0, unused);
-
-        return $.run(setPanes($.props.route, panes));
+        return $.run(setPanes($.props.route, panes.with(index, view)));
+      },
+      RequestedSplitPane: ($, { index }) => {
+        const { choices, panes } = layout($.props.route, $.queries.notebook);
+        const next = choices.find((id) => !panes.includes(id)) ?? choices[0];
+        if (
+          panes.length >= maxPanes ||
+          panes[index] === undefined ||
+          next === undefined
+        ) {
+          return $.model;
+        }
+        return $.run(setPanes($.props.route, panes.toSpliced(index + 1, 0, next)));
       },
       RequestedClosePane: ($, { index }) => {
-        const panes = panesOf($.props.route.search.panes, known).filter(
+        const panes = layout($.props.route, $.queries.notebook).panes.filter(
           (_, at) => at !== index,
         );
 
@@ -662,7 +659,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
             ? catalog.value.result.value.notebooks[0]
             : undefined;
 
-        return first === undefined || host === $.props.route.params.host
+        return first === undefined || host === $.props.target.host
           ? $.evolve({ popup: null })
           : $.evolve({ popup: null }).run(go($.props.route, host, first.id));
       },
@@ -678,18 +675,21 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       RequestedOpenRuntimeMenu: ($) => $.evolve({ popup: "runtime" }),
       RequestedCloseRuntimeMenu: ($) => $.evolve({ popup: null }),
       PickedRuntimeAction: ($, { action }) => {
-        const decoded = Schema.decodeUnknownOption(Notebook.Action)(action);
+        const choice = runtimeActions.find((entry) => entry.value === action);
+        const notebook = Notebook.ready($.queries.notebook);
 
-        return decoded._tag === "None"
+        return choice === undefined ||
+          notebook === undefined ||
+          !View.permits(notebook, choice.operation)
           ? $.evolve({ popup: null })
           : $.evolve({ popup: null }).run(
               Notebook.Control.make({
-                target: targetOf($.props.route),
-                action: decoded.value,
+                target: $.props.target,
+                action: choice.value,
               }).pipe(
                 Command.match({
                   onSuccess: () =>
-                    WorkspacePageMessage.SucceededControl({ action: decoded.value }),
+                    WorkspacePageMessage.SucceededControl({ action: choice.value }),
                   onFailure: failed,
                 }),
               ),
@@ -699,11 +699,11 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
         const live = Notebook.ready($.queries.notebook);
         const stale = live === undefined ? [] : Snapshot.stale(live);
 
-        return stale.length === 0
+        return stale.length === 0 || live === undefined || !Snapshot.canRun(live)
           ? $.model
           : $.run(
               Notebook.Run.make({
-                target: targetOf($.props.route),
+                target: $.props.target,
                 cells: stale.map((cell) => ({ id: cell.id, etag: cell.etag })),
               }).pipe(
                 Command.match({
@@ -721,9 +721,12 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
         );
 
         if (
+          live === undefined ||
+          !View.permits(live, "notebook.edit") ||
           found === undefined ||
           found.code === null ||
           parameter === undefined ||
+          !("integer" in parameter) ||
           nudging($.model.nudge, found)
         ) {
           return $.model;
@@ -736,7 +739,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
 
         return $.evolve({ nudge: { cell, base: found.etag, sent: false } }).run(
           Notebook.Edit.make({
-            target: targetOf($.props.route),
+            target: $.props.target,
             changes: [Notebook.replace(found, code)],
           }).pipe(
             Command.match({
@@ -749,21 +752,25 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       },
       ClickedDismissHint: ($) => $.evolve({ hintDismissed: true }),
       ClickedSave: ($) => {
-        const document = snapshotOf($.queries.notebook).document;
+        const notebook = Notebook.ready($.queries.notebook);
+        if (notebook === undefined || !View.permits(notebook, "notebook.save")) {
+          return $.model;
+        }
 
+        const document = notebook.document;
         return document === null || document.saved
           ? $.model
-          : $.run(save($.props.route, document.etag));
+          : $.run(save($.props.target, document.etag));
       },
       SucceededEditNudge: ($, { cell, accepted }) => {
         const etag = Notebook.acceptedEtag(accepted, cell);
-        const saving = snapshotOf($.queries.notebook).operations.includes(
-          "notebook.save",
-        )
-          ? [save($.props.route, accepted.document)]
-          : [];
+        const live = Notebook.ready($.queries.notebook);
+        const saving =
+          live !== undefined && View.permits(live, "notebook.save")
+            ? [save($.props.target, accepted.document)]
+            : [];
 
-        if (etag === undefined) {
+        if (etag === undefined || live === undefined || !Snapshot.canRun(live)) {
           return $.evolve({ nudge: null }).run(...saving);
         }
 
@@ -771,7 +778,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
           nudge: (nudge) => (nudge === null ? null : { ...nudge, sent: true }),
         }).run(
           Notebook.Run.make({
-            target: targetOf($.props.route),
+            target: $.props.target,
             cells: [{ id: cell, etag }],
           }).pipe(
             Command.match({
@@ -786,7 +793,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       SucceededSave: ($) => $.model,
       SucceededControl: ($) => $.model,
       FailedSave: ($, { etag, error }) =>
-        $.send(SaveDecisionProvider, decide(targetOf($.props.route), etag, error)),
+        $.send(SaveDecisionProvider, decide($.props.target, etag, error)),
       FailedEditNudge: ($, { error }) =>
         $.evolve({ nudge: null }).send(ToastProvider, notice(failure(error))),
       FailedOperation: ($, { error }) => $.send(ToastProvider, notice(failure(error))),
@@ -799,7 +806,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       ),
     ],
     view: (h, model) => {
-      const route = h.props.route;
+      const { route, target } = h.props;
       const result = h.queries.notebook;
       const snapshot = snapshotOf(result);
       // Hosts whose catalog can't be read, such as a stale discovery record, can't be
@@ -810,16 +817,29 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
         const entry = h.queries.catalogs.get({ host: host.id });
 
         return (
-          host.id === route.params.host ||
+          host.id === target.host ||
           (entry._tag === "Some" && AsyncResult.isSuccess(entry.value.result))
         );
       });
-      const panes = panesOf(route.search.panes, known);
+      const { choices, panes, capabilities } = layout(route, result);
+      const showsSourceParameters = views.some(
+        (view) =>
+          view.showsSourceParameters &&
+          panes.includes(view.id) &&
+          choices.includes(view.id),
+      );
       const selected = route.search.cell ?? null;
       const live = Notebook.ready(result);
+      const hostCatalog = h.queries.catalogs.get({ host: target.host });
+      const catalog =
+        hostCatalog._tag === "Some" && AsyncResult.isSuccess(hostCatalog.value.result)
+          ? hostCatalog.value.result.value
+          : undefined;
+      const notebook = catalog?.notebooks.find(({ id }) => id === target.notebook);
       const stale = live === undefined ? [] : Snapshot.stale(live);
       const featured = Snapshot.featured(snapshot);
-      const editable = snapshot.operations.includes("notebook.edit");
+      const editable = View.permits(snapshot, "notebook.edit");
+      const canSave = View.permits(snapshot, "notebook.save");
       const counts = {
         cells: snapshot.cells.length,
         outdated: snapshot.cells.filter((cell) => cell.status === "outdated").length,
@@ -864,7 +884,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                       AsyncResult.isFailure(result)
                         ? "Lost the notebook's stream"
                         : snapshot.phase === "live"
-                          ? `Live · ${counts.cells} cells`
+                          ? `Live · ${counts.cells} ${counts.cells === 1 ? "cell" : "cells"}`
                           : "Connecting…",
                     ),
                   counts.outdated > 0 &&
@@ -888,37 +908,63 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                 : null,
             ),
             snapshot.document !== null &&
-              SaveState(
-                h,
-                snapshot.document,
-                snapshot.operations.includes("notebook.save"),
-              ),
+              (editable || canSave) &&
+              SaveState(h, snapshot.document, canSave),
+            NotebookMenu(h, {
+              key: target.notebook,
+              props: {
+                host: target.host,
+                projects: catalog === undefined ? [] : Host.creatable(catalog),
+                operations: catalog?.operations ?? [],
+                panes: route.search.panes,
+                inWorkspace: true,
+                notebook:
+                  notebook === undefined || live === undefined
+                    ? undefined
+                    : {
+                        ...notebook,
+                        name: live.name ?? notebook.name,
+                        path: live.path,
+                        operations: notebook.operations.filter((operation) =>
+                          live.operations.includes(operation),
+                        ),
+                        sourceVisible:
+                          live.document !== null &&
+                          live.cells.every((cell) => cell.code !== null),
+                      },
+              },
+            }),
             RuntimeMenu(h, model, snapshot),
-            Button(h, { variant: stale.length > 0 ? "primary" : "quiet" })
-              .class("run-stale")
-              .attr("data-stale", stale.length > 0 ? "" : undefined)
-              .disabled(
-                stale.length === 0 || !snapshot.operations.includes("runtime.run"),
-              )
-              .on("click", WorkspacePageMessage.ClickedRunStale())
-              .children(
-                Icon(h, "play", 13),
-                `Run stale`,
-                h.span.class("run-stale-count").children(String(stale.length)),
-              ),
+            View.permits(snapshot, "runtime.run") &&
+              Button(h, { variant: stale.length > 0 ? "primary" : "quiet" })
+                .class("run-stale")
+                .attr("data-stale", stale.length > 0 ? "" : undefined)
+                .disabled(
+                  stale.length === 0 ||
+                    h.isRunning(Notebook.Run) ||
+                    !Snapshot.canRun(snapshot),
+                )
+                .on("click", WorkspacePageMessage.ClickedRunStale())
+                .children(
+                  Icon(h, "play", 13),
+                  snapshot.cells.every((cell) => cell.status === "unexecuted")
+                    ? "Run notebook"
+                    : "Run stale",
+                  h.span.class("run-stale-count").children(String(stale.length)),
+                ),
           ),
         ),
         !model.hintDismissed &&
           snapshot.phase === "live" &&
           editable &&
-          (featured === undefined
-            ? Tip(h)
-            : Hint(
-                h,
-                featured.cell,
-                featured.parameter,
-                live === undefined || nudging(model.nudge, featured.cell),
-              )),
+          !showsSourceParameters &&
+          featured !== undefined &&
+          Hint(
+            h,
+            featured.cell,
+            featured.parameter,
+            live === undefined || nudging(model.nudge, featured.cell),
+          ),
         h.div
           .class("ws-panes")
           .attr("data-count", String(panes.length))
@@ -928,10 +974,12 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                 key: `${index}`,
                 props: {
                   view,
-                  host: route.params.host,
-                  notebook: route.params.notebook,
+                  host: target.host,
+                  notebook: target.notebook,
                   selected,
-                  canSplit: panes.length < maxPanes,
+                  choices,
+                  capabilities,
+                  canSplit: choices.length > 0 && panes.length < maxPanes,
                   canClose: panes.length > 1,
                 },
                 onEmit: {
@@ -954,7 +1002,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
   // finish them in one dialog.
   return Html.component({
     name: "Workspace",
-    props: Schema.Struct({ route: WorkspaceRoute }),
+    props: WorkspaceProps,
     model: Schema.Null,
     message: Schema.Never,
   }).make({
@@ -966,10 +1014,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
         view: () =>
           h.div
             .class("workspace-frame")
-            .children(
-              Page(h, { props: { route: h.props.route } }),
-              SaveDecisionDialog(h, {}),
-            ),
+            .children(Page(h, { props: h.props }), SaveDecisionDialog(h, {})),
       }),
   });
 };

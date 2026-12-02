@@ -4,10 +4,12 @@
  * @module
  */
 import { Route } from "@effect/ui";
-import { Effect, Schema } from "effect";
+import { Schema } from "effect";
 
-/** The views a workspace opens with. */
-export const defaultPanes = "notebook,graph";
+const selection = {
+  panes: Schema.optional(Schema.String),
+  cell: Schema.optional(Schema.String),
+};
 
 export const AppRoute = Route.union({
   Launcher: Route.make("/"),
@@ -17,20 +19,23 @@ export const AppRoute = Route.union({
    */
   Workspace: Route.make("/h/:host/n/:notebook", {
     params: { host: Schema.String, notebook: Schema.String },
-    search: {
-      panes: Schema.String.pipe(
-        Schema.withDecodingDefaultKey(Effect.succeed(defaultPanes)),
-      ),
-      cell: Schema.optional(Schema.String),
-    },
+    search: selection,
+  }),
+  SavedWorkspace: Route.make("/source/:source", {
+    params: { source: Schema.String },
+    search: selection,
   }),
   NotFound: Route.make("/*"),
 });
 export type AppRoute = typeof AppRoute.Type;
 
+/** A workspace address and its pane selection. */
+export const WorkspaceRoute = AppRoute.subset(["Workspace", "SavedWorkspace"]);
+export type WorkspaceRoute = typeof WorkspaceRoute.Type;
+
 /** A workspace route, the pane layout of `from` carried over when given. */
 export const workspace = (host: string, notebook: string, panes?: string): AppRoute =>
   AppRoute.Workspace({
     params: { host, notebook },
-    search: { panes: panes ?? defaultPanes },
+    search: { panes },
   });

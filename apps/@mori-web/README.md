@@ -1,52 +1,105 @@
 # @mori/web
 
-mori's browser app: every host on this machine in one launcher, and side-by-side panes that show one live notebook through different views.
-
-```sh
-bun setup
-bun run --cwd apps/@mori-web build
-bun apps/@mori-cli/src/main.ts demo --port 0 --print-launch-link
-```
-
-Run the commands at the repository root. The build writes `apps/@mori-web/dist/index.html` and its assets. Open the printed launch link, choose **pricing.js** on the JavaScript host, and select **Run stale** to see the subscription forecast. Press **+** beside a parameter to recalculate the chart.
-
-For **tier.mori** and **revenue.mori**, install [uv](https://docs.astral.sh/uv/) and run the demo with the pinned marimo checkout prepared by `bun setup`:
-
-```sh
-bun apps/@mori-cli/src/main.ts demo --port 0 --print-launch-link --marimo ".cache/marimo/$(bun -p 'require("./package.json").marimo.revision')"
-```
-
-Run **threshold** in **tier.mori** to pass a DuckDB value through Python to JavaScript. Use `mori web --print-launch-link` for hosts that are already running. [Setup requirements](../../README.md#getting-started)
+The browser app opens notebooks from connected hosts and shows each notebook in up to three linked panes. Start the [local demo](../../README.md#getting-started), or run `mori web --print-launch-link` to open hosts that are already running. [CLI commands](../@mori-cli/README.md#commands)
 
 The app reads the launch key from the link's fragment, trades it for a session token with the gateway, and removes it from the address bar. Every request sends the token as `Authorization: Bearer <token>`, and the tab keeps it in `sessionStorage`, so a reload keeps the session and a new tab needs the launch link. A tab without a session shows how to open the link.
 
+## Query the demo data
+
+1. Open the demo link and choose **ecommerce_analytics.duckdb** under **DuckDB + SQLite**. In **Database**, choose **customer_ltv_segments** in the `analytics` schema. **Definition** shows the view's SQL, and **Preview rows** runs a query limited to 100 rows.
+2. Choose **Insert query**, then **Open query cell**. Use **Run cell** to run the generated SQL against the same DuckDB database.
+
+   ```sql
+   SELECT * FROM "analytics"."customer_ltv_segments"
+   LIMIT 100;
+   ```
+
+3. Switch the Database pane to **Results** using its view picker, then select the query under **Cell output**. Use **Search rows** to find text across the result. Choose the `segment` column name to see its summary, then select **high** among its frequent values to filter the result. Choose **Export**, then **Parquet**, and save the file. The file contains the matching rows across all pages.
+4. Return to **All hosts** and open **research_graph.sqlite**. In **Database**, choose **venue_impact** in `main` and select **Preview rows**. This query runs in SQLite and shows 12 venues with their paper counts and mean citation counts. Use **Insert query** to keep the SQL in that notebook.
+
+To start an independent query notebook, choose **New notebook** on the **DuckDB + SQLite** host card. Choose **DuckDB scratch notebooks**, enter `query-practice.sql` in **Path**, and choose **New notebook**. Scratch notebooks start with their own in-memory database. Choose **Add a cell**, paste this query with its own rows, and select **Run cell**.
+
+```sql
+SELECT *
+FROM (VALUES ('standard', 42), ('high', 84)) AS segments(segment, revenue);
+```
+
+The result shows both segments. To change the displayed name, choose **Notebook actions**, then **Rename notebook**, and edit **Name**.
+
+Open a database's own notebook when you want to query its existing tables. [Open your own data](../@mori-cli/README.md#open-data)
+
+## Use Inputs
+
+Choose **Inputs** in a pane's view picker. Each section appears when the notebook has an input of that kind.
+
+| Section               | What changes                                                                                                                                                                                                       |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Source parameters** | Release a dragged number or confirm a typed value to edit the cell's source. The client runs the accepted revision and saves it when the host allows saving.                                                       |
+| **Live bindings**     | Release a number, toggle a switch, or choose **Apply** for text or JSON. The accepted value belongs to the running engine and appears in other attached clients. A runtime restart initializes its bindings again. |
+| **Pending prompts**   | Enter a reply and choose **Send** to answer a waiting execution, such as a Python cell calling `input()`. The host accepts one reply per prompt. Password prompts mask the field.                                  |
+
+Open **pricing.js** in the demo and select **Run stale** if results are missing. Increase `growth` under **Source parameters** to recalculate the subscription forecast. To try **Live bindings**, open the [Lua playground](../../examples/hosts/lua/README.md) and change the ball's radius while its runtime is running.
+
+For a prompt, [start the demo with Python](../../README.md#add-python) and open **tier.mori** in **Composite**. Choose **Inputs** in a pane and run the **greeting** cell. Enter `Ada` under **Pending prompts** and choose **Send**. The cell prints `Welcome, Ada`.
+
 ## Pages
 
-| Route                                                 | Shows                                                                                                                                                         |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `/`                                                   | Every host the gateway reaches, grouped by engine, with each notebook's runtime and attached clients. **Add host** registers a host by its API URL and token. |
-| `/h/:host/n/:notebook?panes=notebook,graph&cell=<id>` | One notebook in one to three panes. `panes` lists each pane's view and `cell` is the selection every pane highlights.                                         |
+| Route                                               | Shows                                                                                                                                                 |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/`                                                 | The connected hosts with their notebooks, runtime state and attached clients. On the gateway machine, **Add host** registers a host by URL and token. |
+| `/source/:source?panes=database,notebook&cell=<id>` | A file-backed notebook on a discovered host, with both panes and the selected cell.                                                                   |
+| `/h/:host/n/:notebook`                              | A notebook on the current host connection.                                                                                                            |
 
-The workspace header switches hosts and notebooks while keeping `panes`, so a Graph pane follows the swap from a DuckDB pipeline to a JavaScript model to a marimo notebook. The header says whether the document has reached storage and offers **Save** when the host permits `notebook.save`. The runtime menu starts, interrupts, restarts, and stops the runtime, and Interrupt is available whenever the runtime is ready. **Run stale** runs every outdated or unexecuted cell once the notebook's snapshot is live, and starts a runtime first when the notebook has none. Avatars list the attached browsers, CLIs, and agents, and the header shows the latest custom events once a client sends any.
+Open a file-backed notebook on a discovered host, then bookmark the `/source/…` address. The bookmark restores the pane order and cell selection when the host restarts at the same API URL. The tab needs a gateway session. JavaScript, SQL scratch, and Compose notebooks served by `mori serve` keep their bookmarks through the host's atomic saves when the host and gateway share the discovery state directory.
 
-The launcher shows the engines each composite notebook publishes in its catalog.
+If the notebook is moved, deleted, or replaced outside its host, the bookmark reports **Notebook unavailable**, even when the replacement has the same text. Hosts that publish the standard catalog alone, including marimo, also need a fresh bookmark after a save that replaces the file. [How the gateway resolves a bookmark](../../packages/@mori-gateway/README.md#http-api) Choose **All hosts** and open the current notebook to get its address. If the host still shows the previous file, restart it so it indexes the replacement. A `/h/…` link identifies one host connection and can expire when that host stops.
+
+Open a notebook by name, or choose a specific view from its row menu. The default layout pairs Notebook with Database when a notebook offers a database catalog, with Inputs when it exposes runtime bindings or a pending prompt, and with Graph otherwise. An explicit `panes` selection follows a switch to another notebook when those views apply. The header says whether the document has reached storage and offers **Save** when the host permits `notebook.save`. The runtime menu starts, interrupts, restarts, and stops the runtime, and Interrupt is available whenever the runtime is ready. **Run notebook** starts the initial run. **Run stale** reruns the remaining outdated or unexecuted cells. Both use the live snapshot, and start the runtime when the host permits it. Avatars list the attached browsers, CLIs, and agents, and the header shows the latest custom events once a client sends any.
+
+The launcher lists connected hosts and their notebooks. Filter by host, notebook name, or path. A Lua host carries the Lua mark, and a composite notebook shows the engines it publishes in its catalog.
+
+### Manage notebooks
+
+Choose **Import data** on an import-enabled SQL host card to open a data file as a notebook. Select **File** for a local file or **URL** for a file the browser can fetch. The source server must allow cross-origin reads from this page. Each import accepts up to 16 MiB. [Enable imports on a SQL host](../@mori-cli/README.md#enable-browser-imports)
+
+Choose **Join data** on a SQL host card to query two project data sources in one notebook. Select two sources served by the same engine. The Database pane shows their read-only tables, and the notebook includes an editable join query. [Join two data sources](../@mori-cli/README.md#join-project-data)
+
+Choose **New notebook** on a host card or in the workspace’s **Notebook actions** menu. Choose a project, then enter a path relative to the project root. A project with no root asks for a name. The host opens the new notebook once it accepts the request.
+
+The notebook menu offers **Rename notebook** when the host allows it. **Name** changes the displayed label. For a file-backed notebook, change **Path** to rename or move the file under the same project. The host refuses an existing destination. A file-backed notebook may take its label from the filename when the host rediscovers it. **Close notebook** returns to the launcher and leaves the notebook in the host catalog. **Delete notebook** asks for confirmation before sending the host’s delete operation.
+
+**Duplicate notebook** copies the host’s current document into the same project, preserving cell order, source and settings. The new notebook starts with its own runtime. A host must expose every cell’s source, and app settings must be empty because the standard host protocol has no app settings write operation. File-backed copies are saved before opening. If the host creates the destination and then refuses an edit or save, the dialog links to the destination so you can inspect it.
 
 ## Views
 
-| Id          | View                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `notebook`  | The notebook as a document, outputs first, with each cell's code highlighted by Shiki and edited in place. Prose, tables, charts, and images show their code while their cell is selected. A thin gutter carries each cell's state, and hovering a cell shows its run button and menu. ⌘↵ or ⇧↵ saves a draft and runs the cell, and Esc discards it. A cell that only binds numbers gets − and + controls, and a cell waiting at `input()` shows a field to answer it. |
-| `graph`     | Cells in dependency layers, colored by state. Selecting a cell lights the cells it reads in navy and the cells that read it in seafoam.                                                                                                                                                                                                                                                                                                                                 |
-| `flow`      | Cells in document order with dependencies as arcs.                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `lineage`   | The variable revisions the selected cell read or wrote, with links to the cells that produced them. A read that crossed engines in a composite notebook names the bytes that carried it.                                                                                                                                                                                                                                                                                |
-| `runs`      | Recent runs as timelines of their executions. A composite run shows one lane per engine segment the host reports, with the values each engine received and how long each took. Active runs can be cancelled.                                                                                                                                                                                                                                                            |
-| `variables` | Bound names with types, previews, and revisions. Select the cell in Bound by to highlight it across panes. A row flashes when a run replaces its value.                                                                                                                                                                                                                                                                                                                 |
-| `freshness` | Stale cells grouped by reason, each with the change that started it and the cells it passed through.                                                                                                                                                                                                                                                                                                                                                                    |
+| Id          | View                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `notebook`  | The notebook as a document, outputs first, with each cell's code highlighted by Shiki and edited in place. Select a cell to reveal its source when its author sets `hide_code` or it displays prose, a table, a chart, or an image. A thin gutter carries each cell's state, and hovering a cell shows its run button and menu. ⌘↵ or ⇧↵ saves a draft and runs the cell, and Esc discards it. A cell that only binds numbers gets − and + controls, and a waiting cell shows its prompt. |
+| `graph`     | Cells in dependency layers, colored by state. Selecting a cell lights the cells it reads in navy and the cells that read it in seafoam.                                                                                                                                                                                                                                                                                                                                                   |
+| `flow`      | Cells in document order with dependencies as arcs.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `lineage`   | The variable revisions the selected cell read or wrote, with links to the cells that produced them. A read that crossed engines in a composite notebook names the bytes that carried it.                                                                                                                                                                                                                                                                                                  |
+| `runs`      | Recent runs as timelines of their executions. A composite run shows one lane per engine segment the host reports, with the values each engine received and how long each took. Active runs can be cancelled.                                                                                                                                                                                                                                                                              |
+| `database`  | The database's schemas, relations, columns, constraints, definitions, and row previews.                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `results`   | Cell outputs, including tables with paging, search, column summaries, filters, sorting, and export.                                                                                                                                                                                                                                                                                                                                                                                       |
+| `inputs`    | Source parameters, live bindings, and pending execution prompts.                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `variables` | Bound names with types, previews, and revisions. Select the cell in Bound by to highlight it across panes. A row flashes when a run replaces its value.                                                                                                                                                                                                                                                                                                                                   |
+| `freshness` | Stale cells grouped by reason, each with the change that started it and the cells it passed through.                                                                                                                                                                                                                                                                                                                                                                                      |
 
 A view is a component built on [`@mori/view`](../../packages/@mori-view/README.md). [main.ts](src/main.ts) registers the views the panes offer:
 
 ```ts
-const views = [notebook, graph, flow, lineage, runs, variables, freshness] as const;
+const views = [
+  notebook,
+  inputs,
+  results,
+  database,
+  graph,
+  flow,
+  lineage,
+  runs,
+  variables,
+  freshness,
+] as const;
 const Web = App.make<View.Requirements<(typeof views)[number]>>(views);
 ```
 
@@ -58,7 +111,128 @@ A draft in the Notebook view keeps the etag of the cell it started from. If anot
 
 HTML outputs, including the HTML marimo sends for `mo.md`, render in an iframe whose sandbox gives the document an opaque origin, so it can't read the page or call the gateway as the tab. A content security policy lets only the frame's own sizing script run, and loads images and fonts only from `data:` and `blob:` URLs. Links in an output open in a new tab, and marimo's interactive elements show a placeholder. SVG and other images render as `<img>`.
 
+Drag a number horizontally to preview it. Release to commit, or press **Escape** to cancel. Click the number to type an exact value and press **Enter**, or focus it and use the arrow keys. The commit uses the source version or binding revision observed when you started, so a competing change can invalidate the gesture.
+
+Drag a cell name onto the upper or lower half of another cell to place it before or after that cell. With the name focused, press **Alt+↑** or **Alt+↓** to move one position. The cell menu also offers **Move up** and **Move down**. A move changes reading order and saves it when the host offers `notebook.save`. If someone else changes the order during a drag, repeat the move in the updated notebook.
+
 In mori hosts, the Notebook view shows a preview of plain-text output above 16 KiB. Select **Download full text** to save the retained result.
+
+### Complete SQL names
+
+In a DuckDB or SQLite cell, type a prefix or press **Ctrl+Space** to open completions. Use the arrow keys to choose a match, **Tab** or **Enter** to insert it, and **Escape** to dismiss the list.
+
+```sql
+WITH totals("net amount") AS (SELECT 42)
+SELECT result."net amount"
+FROM (SELECT * FROM totals) AS result;
+```
+
+After typing `result.`, the editor offers `"net amount"`. It reads column lists and projection names in the current query, and expands wildcards when their columns are known. Give computed output columns an `AS` alias to make their names available for completion. The editor also uses the database catalog, which refreshes after a run and includes temporary views in the current SQL session. [Temporary relation lifetime](../../packages/@mori-sql/README.md#temporary-relations)
+
+### Browse a table result
+
+Scroll inside the grid to read more rows. The header stays visible and the grid
+loads nearby rows on demand. Use **First**, **Previous**, **Next**, or **Last**,
+or enter a one-based position in **Jump to row** and choose **Go**. Changing the
+search, filters, sort, or visible columns returns to the first row. Row numbers
+refer to the current filtered order. A cell shows each line break in its value as
+↵, and hovering the cell shows the full text. Copy and export keep the original
+value.
+
+Focus the grid to move between cells with the arrow keys. **Page Up** and
+**Page Down** scroll by one viewport. **Ctrl** or **Command** with **Home** or
+**End** moves to the first or last cell. Use **Space** to select the focused row,
+or **Ctrl+A** or **Command+A** to select loaded rows in view. **Copy rows** copies
+those rows as TSV, or the focused cell when no rows are selected.
+
+### Preview a DuckDB draft as you type
+
+In a DuckDB SQL editor, select **Live preview** or press **Ctrl/Cmd+Shift+Period**.
+Try `SELECT 42 AS answer`. The preview updates after you pause typing. The draft
+stays in the editor and the cell keeps its last run result. Press the same shortcut
+again or **Ctrl/Cmd+Period** to stop. Running a cell through the editor also turns
+live preview off.
+
+Live preview evaluates a single query in a separate read-only DuckDB connection. It
+reads committed database tables and views, including attached relations. Run the
+cell to use notebook parameters or temporary relations from its execution session.
+If a temporary relation shadows a catalog name, the preview reads the catalog
+relation. The preview shows up to 100 rows and 32 columns. DuckDB can scan more rows
+to answer the query, so the host requests interruption after two seconds.
+
+### Turn a table selection into SQL
+
+Set the visible columns, search, column filters, and sort in a DuckDB or SQLite
+result. Choose **Selection SQL** to see the SQL for all matching rows. **Copy SQL**
+copies the displayed statement. **Add query cell** inserts that statement into the
+notebook, where you can edit and run it.
+
+The statement reads the live source in the same notebook. SQLite statements
+can use Mori's text matching functions. A changed source can produce different
+rows or a different order for ties. For a fixed result, choose **Export**.
+Results such as `INSERT … RETURNING`, queries with volatile expressions, and
+queries whose source Mori cannot verify offer **Export snapshot**. The export
+reads the rows retained by the original execution.
+
+### Export table results
+
+Choose **Export** for CSV, TSV, or JSON. DuckDB and SQLite results retained by the host also offer Parquet. The file
+contains every row matching the current search and filters, in the displayed sort
+and column order. An empty selection produces a file with the selected columns and
+zero rows. Choose **Cancel export** to stop a pending download.
+
+Browsers with a save picker stream the export to your chosen local file. When the
+app shows a download link, select it to save the finished file. The download link
+supports exports up to 64 MiB. [Parquet column types](../../packages/@mori-sql/README.md#parquet-export)
+
+#### JSON file format
+
+A JSON export contains ordered `columns` and positional `rows`. Each cell keeps
+its JSON type: numbers stay numbers, nulls stay `null`, and structs and lists become
+objects and arrays. Pair each cell with its column by index so duplicate or empty
+column names survive. For example, two columns named `value` can contain an
+integer and an empty string.
+
+```json
+{
+  "columns": [
+    { "name": "value", "type": "INTEGER" },
+    { "name": "value", "type": "VARCHAR" }
+  ],
+  "rows": [[42, ""]]
+}
+```
+
+When the column names are unique, build one object per row:
+
+```js
+const records = rows.map((row) =>
+  Object.fromEntries(columns.map(({ name }, i) => [name, row[i]])),
+);
+```
+
+| Source value                                                       | JSON representation                                                                                                                                                                                                                                                         |
+| ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| SQL NULL or a missing record field                                 | `null`                                                                                                                                                                                                                                                                      |
+| Text, including the empty string                                   | JSON string                                                                                                                                                                                                                                                                 |
+| Boolean, safe integer, or finite float                             | JSON boolean or number. SQLite stores boolean expressions as integers.                                                                                                                                                                                                      |
+| Native integer outside ±9,007,199,254,740,991                      | `{"$mori":"integer","value":"9007199254740993"}`                                                                                                                                                                                                                            |
+| DuckDB exact decimal                                               | `{"$mori":"decimal","value":"123.4500"}`. Interpret the string at the scale in the column type.                                                                                                                                                                             |
+| SQLite REAL with an integer value                                  | `{"$mori":"real","value":1}`. This distinguishes REAL `1.0` from INTEGER `1` even when a column mixes storage classes.                                                                                                                                                      |
+| Nonfinite float                                                    | `{"$mori":"float","value":"Infinity"}`, with `"-Infinity"` and `"NaN"` for the other values                                                                                                                                                                                 |
+| SQL binary data or an in-memory byte array                         | `{"$mori":"bytes","value":"00ff"}`, with lowercase hexadecimal bytes                                                                                                                                                                                                        |
+| DuckDB struct, list, or array                                      | JSON object for a struct and JSON array for a list or array. The same encodings apply to nested native values.                                                                                                                                                              |
+| DuckDB map, union, or variant                                      | Map entries are ordered `[key,value]` pairs. A union carries `tag` and `value`. A variant with a reported native type carries `type` and `value`.                                                                                                                           |
+| DuckDB dates, times, timestamps, intervals, UUIDs, and bit strings | Strings in the source type's text representation, such as `"2026-01-01"` for a DATE and `"2026-01-01 00:00:05"` for a TIMESTAMP                                                                                                                                             |
+| DuckDB JSON column                                                 | Embedded JSON with the source number tokens preserved. Use a parser that retains number precision when reading large numbers inside a JSON column. A JSON literal null or an object with its own `$mori` field is wrapped with tag `json` and the original JSON in `value`. |
+
+For SQLite, the schema shows the declared type when one exists. The exported
+cell comes from its actual storage class. For Arrow results, decimal and
+temporal values use strings and binary values use hexadecimal strings, with
+the Arrow type in the schema. Inline CSV and TSV supply strings and nulls.
+In a JavaScript record or inline JSON object, an own `$mori` field is escaped
+as `{"$mori":"object","value":[[key,value],…]}`. Decode each pair to recover
+the original field.
 
 ## Develop
 

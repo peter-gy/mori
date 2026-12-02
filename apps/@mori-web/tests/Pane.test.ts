@@ -46,6 +46,8 @@ const props = {
   host: "sql",
   notebook: "n1",
   selected: null,
+  choices: ["table", "chart"],
+  capabilities: "ready" as const,
   canSplit: true,
   canClose: false,
 };

@@ -34,6 +34,8 @@ const PaneProps = Schema.Struct({
   host: Schema.String,
   notebook: Schema.String,
   selected: Schema.NullOr(Schema.String),
+  choices: Schema.Array(Schema.String),
+  capabilities: Schema.Literals(["loading", "ready", "failed"]),
   canSplit: Schema.Boolean,
   canClose: Schema.Boolean,
 });
@@ -46,6 +48,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
     model: Schema.Struct({ picking: Schema.Boolean }),
     message: PaneMessage,
     events: PaneEvents,
+    restore: (model) => ({ ...model, picking: false }),
   }).make({
     init: () => ({ picking: false }),
     update: {
@@ -59,12 +62,24 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
     },
     view: (h, model) => {
       const current = views.find((view) => view.id === h.props.view);
-      const items = views.map((view) => ({ value: view.id, label: view.title }));
+      const choices = views.filter((view) => h.props.choices.includes(view.id));
+      const items = choices.map((view) => ({ value: view.id, label: view.title }));
+      const available = h.props.choices.includes(h.props.view);
+      const title = current?.title ?? h.props.view;
+      const unavailable =
+        current === undefined
+          ? `No view is registered as "${h.props.view}".`
+          : h.props.capabilities === "loading"
+            ? `Checking whether ${title} is available…`
+            : h.props.capabilities === "failed"
+              ? `Could not check whether ${title} is available.`
+              : `${title} is unavailable for this notebook. Choose another view above.`;
 
       return h.section
         .class("pane")
         .attrs({
           "data-view": h.props.view,
+          "data-width": current?.width,
           "aria-label": `${current?.title ?? "Unknown"} view`,
         })
         .children(
@@ -72,7 +87,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
             Select(h, {
               props: {
                 open: model.picking,
-                value: h.props.view,
+                value: available ? h.props.view : null,
                 items,
                 alignItemWithTrigger: false,
                 side: "bottom",
@@ -94,21 +109,23 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
                     .trigger(
                       h.button
                         .class("pane-picker-trigger")
-                        .attr("aria-label", `View: ${current?.title ?? h.props.view}`),
+                        .attrs({ type: "button", "aria-label": `View: ${title}` }),
                     )
                     .children(
                       current !== undefined && isIconName(current.icon)
                         ? Icon(h, current.icon)
                         : null,
-                      select.value(h.span.class("pane-picker-value")),
+                      available
+                        ? select.value(h.span.class("pane-picker-value"))
+                        : h.span.class("pane-picker-value").children(title),
                       select
                         .icon(h.span.class("pane-picker-chevron"))
                         .children(Icon(h, "chevron-down", 14)),
                     ),
                   select.positioner(h.div.class("md-positioner")).children(
-                    select.popup(h.div.class("md-popup pane-picker-popup")).children(
+                    select.popup(h.div.class("md-popup view-menu")).children(
                       model.picking &&
-                        views.map((view) =>
+                        choices.map((view) =>
                           select
                             .item({
                               element: h.div.class("md-option"),
@@ -138,8 +155,6 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
                   ),
                 ),
             }),
-            current !== undefined &&
-              h.p.class("pane-description").children(current.description),
             h.div.class("pane-actions").children(
               h.props.canSplit &&
                 TipButton(h, {
@@ -156,10 +171,11 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
             ),
           ),
           h.div.class("pane-body").children(
-            current === undefined
+            current === undefined || !available
               ? h.p
                   .class("pane-missing md-caption")
-                  .children(`No view is registered as "${h.props.view}".`)
+                  .attr("role", "status")
+                  .children(unavailable)
               : current.component(h, {
                   key: current.id,
                   props: {

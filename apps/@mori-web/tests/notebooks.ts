@@ -76,7 +76,13 @@ export const forecast = (
       "runtime.interrupt",
       "input.reply",
     ],
-    document: { etag: "doc-1", orderEtag: "order-1", savedEtag: "doc-1", saved: true },
+    document: {
+      etag: "doc-1",
+      order: ["growth", "forecast", "summary"],
+      orderEtag: "order-1",
+      savedEtag: "doc-1",
+      saved: true,
+    },
     cells: [
       cell(
         "growth",

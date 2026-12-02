@@ -2,9 +2,9 @@
  * The notebook as a document: what each cell produced, with its code to read, edit
  * and run in place.
  *
- * A cell's output reads first. Prose, tables, charts and images show their code below
- * them only while the cell is selected or edited. Every other cell shows its code,
- * since a definition or a bare value needs it to say what it is. The code is
+ * A cell's output reads first. Cells with hidden source and cells displaying prose,
+ * tables, charts or images reveal their available code on selection or edit. A cell
+ * showing a bare value ordinarily keeps its definition beside it. The code is
  * highlighted in its language as it is typed. A thin gutter beside each cell carries
  * its state, and the cell's actions, run and a menu, appear beside it on hover and
  * focus.
@@ -14,11 +14,11 @@
  * `412` instead of being overwritten. The draft is kept, rebased on the etag the host
  * reported, and marked, so running it again replaces theirs on purpose.
  *
- * An accepted edit runs exactly the revision it wrote, by the etag the host gave it,
- * and saves exactly that document on hosts that offer `notebook.save`. The draft
- * stays on screen until the stream reports a newer etag, so a run never flickers back
- * to old code, and a second press while the edit is in flight does nothing. Parameter
- * cells have controls that edit a numeric literal and run the accepted revision.
+ * An edited cell submits its run with the cell etag the edit returned. The host
+ * admits the run before the view requests a save, which can change cell revisions.
+ * The draft stays visible until the stream catches up. While the edit or run request
+ * is pending, the view keeps the Run control disabled. Parameter cells have
+ * controls that edit a scalar literal and can run the accepted revision.
  *
  * A cell waiting at Python's `input()` shows its prompt where the console reached it,
  * with a field to answer when the notebook permits `input.reply`.
@@ -30,14 +30,13 @@
  */
 import { LinkedSource } from "../../components/LinkedSource.ts";
 import { Command, Component, Mount, UiSchema } from "@effect/ui";
-import { Menu, ToastProvider } from "@effect/ui-kit";
+import { Dialog, Menu, ToastProvider } from "@effect/ui-kit";
 import { Html } from "@effect/ui/html";
 import {
   Button,
   Icon,
   Kbd,
   Logo,
-  Tag,
   TipButton,
   cellEngineLabel,
   cellLogo,
@@ -45,6 +44,7 @@ import {
 import type { IconName } from "@mori/design";
 import { CodeTokens, editorSize, languageOf } from "@mori/design/Code";
 import type { Language } from "@mori/design/Code";
+import type * as Sql from "@mori/protocol/Sql";
 import * as Composite from "@mori/view/Composite";
 import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
@@ -61,21 +61,33 @@ import {
   resultsOf,
 } from "../../components/Afterglow.ts";
 import { TrackNear } from "../../components/Approach.ts";
-import { ConsoleEntryView, MediaView } from "../../components/Media.ts";
+import { CellOutputView, ConsoleEntryView } from "../../components/Media.ts";
 import { failure, notice } from "../../components/Notice.ts";
 import { SaveDecisionProvider, decide } from "../../components/SaveDecision.ts";
 import { Reveal } from "../../components/Reveal.ts";
 import { duration, explain, statusText } from "../../components/Result.ts";
-import { InputPrompt } from "./InputPrompt.ts";
+import * as CellOrder from "./CellOrder.ts";
+import { BindingEditor } from "../inputs/BindingEditor.ts";
+import { InputPrompt } from "../inputs/InputPrompt.ts";
+import { SourceParameter } from "../inputs/SourceParameter.ts";
+import {
+  ScratchRequest,
+  ScratchResult,
+  scratchObservation,
+} from "../database/ScratchResult.ts";
+import { SqlEditor } from "./SqlEditor.ts";
 import "./notebook.css";
+import "./sql-editor.css";
+
+const cellDragType = "application/x-mori-cell";
 
 const Draft = Schema.Struct({
   code: Schema.String,
   /** The cell's etag when the draft began, which its edit names as the precondition. */
   base: Schema.String,
-  /** Set while its edit is in flight, and for a nudge until its run is sent. */
+  /** Set until the edit or its run request settles. */
   sending: Schema.Boolean,
-  /** The etag the host gave the accepted edit, kept until the stream moves past `base`. */
+  /** The accepted cell etag, used until the stream catches up. */
   accepted: Schema.NullOr(Schema.String),
   /** Set when another client's change made the draft's edit fail. */
   conflict: Schema.Boolean,
@@ -85,32 +97,61 @@ type Draft = typeof Draft.Type;
 /** Drafts by cell id. A `Map`, so an id such as `constructor` is just a key. */
 type Drafts = ReadonlyMap<string, Draft>;
 
+const LivePreview = Schema.Struct({
+  cell: Schema.String,
+  code: Schema.String,
+  revision: Schema.Number,
+  output: Schema.NullOr(Snapshot.Media),
+  error: Schema.NullOr(Schema.String),
+});
+type LivePreview = typeof LivePreview.Type;
+
 const NotebookViewMessage = UiSchema.TaggedEnum({
   ClickedCell: { cell: Schema.String },
   SelectedProducer: { cell: Schema.String },
   UpdatedDraft: { cell: Schema.String, code: Schema.String },
   PressedRunShortcut: { cell: Schema.String },
+  RanSql: { cell: Schema.String, selection: Schema.String },
+  ToggledLivePreview: { cell: Schema.String },
+  ResolvedLivePreview: { revision: Schema.Number, output: Snapshot.Media },
+  RejectedLivePreview: { revision: Schema.Number, error: Notebook.OperationFailed },
+  AcceptedSelection: { cell: Schema.String, run: Schema.String },
+  RejectedSelection: { cell: Schema.String, error: Notebook.OperationFailed },
+  DismissedSelection: { cell: Schema.String },
+  CancelledRun: { run: Schema.String },
+  CollapsedCell: {},
   PressedDiscardShortcut: { cell: Schema.String },
   PressedRun: { cell: Schema.String },
   RequestedOpenCellMenu: { cell: Schema.String },
   RequestedCloseCellMenu: {},
   PickedCellMenuAction: { cell: Schema.String, action: Schema.String },
+  StartedCellDrag: { cell: Schema.String },
+  EndedCellDrag: {},
+  HoveredPlacement: {
+    anchor: Schema.String,
+    side: Schema.Literals(["before", "after"]),
+  },
+  LeftPlacement: { anchor: Schema.String },
+  DroppedCell: { cell: Schema.String, anchor: Schema.String, after: Schema.Boolean },
+  MovedByKey: { cell: Schema.String, down: Schema.Boolean },
+  FailedMove: { error: Notebook.OperationFailed },
   ClickedAddCell: {},
   ApproachedCells: { cells: Schema.Array(Schema.String) },
-  ClickedNudge: {
-    cell: Schema.String,
-    name: Schema.String,
-    direction: Schema.Literals([1, -1]),
-  },
   SucceededEdit: { cell: Schema.String, accepted: Notebook.Accepted },
-  SucceededDelete: { accepted: Notebook.Accepted },
+  AcceptedStructure: {
+    accepted: Notebook.Accepted,
+    announcement: Schema.optional(Schema.String),
+  },
   SucceededCreate: { cell: Schema.String, accepted: Notebook.Accepted },
   ChangedNotebook,
-  SucceededRun: { run: Schema.String },
+  FinishedEditRun: {
+    cell: Schema.String,
+    accepted: Notebook.Accepted,
+    error: Schema.NullOr(Notebook.OperationFailed),
+  },
   SucceededSave: { etag: Schema.String },
   ClickedDownloadOutput: { id: Schema.String, revision: Schema.String },
   FailedEdit: { cell: Schema.String, error: Notebook.OperationFailed },
-  FailedEditNudge: { cell: Schema.String, error: Notebook.OperationFailed },
   FailedSave: { etag: Schema.String, error: Notebook.OperationFailed },
   FailedOperation: { error: Notebook.OperationFailed },
 });
@@ -125,12 +166,25 @@ const eagerCells = 24;
 const NotebookViewDef = Html.component({
   name: "NotebookView",
   props: View.Props,
+  restore: (model) => ({ ...model, livePreview: null }),
   model: Schema.Struct({
     drafts: Schema.ReadonlyMap(Schema.String, Draft),
+    selections: Schema.ReadonlyMap(Schema.String, ScratchRequest),
+    livePreview: Schema.NullOr(LivePreview),
+    previewRevision: Schema.Number,
+    expanded: Schema.NullOr(Schema.String),
     /** The cell whose action menu is open. */
     menu: Schema.NullOr(Schema.String),
     /** Cells past the first {@link eagerCells} that came near enough to edit. */
     near: Schema.ReadonlySet(Schema.String),
+    drag: Schema.NullOr(CellOrder.Move),
+    moveAnnouncement: Schema.String,
+    placement: Schema.NullOr(
+      Schema.Struct({
+        anchor: Schema.String,
+        side: Schema.Literals(["before", "after"]),
+      }),
+    ),
     ...AfterglowFields,
   }),
   message: NotebookViewMessage,
@@ -140,8 +194,15 @@ const NotebookViewDef = Html.component({
       query: Notebook.Live,
       args: ({ props }) => View.target(props),
       restore: false,
+      dropPrevious: true,
       onChange: (result) =>
         NotebookViewMessage.ChangedNotebook({ results: resultsOf(result) }),
+    },
+    catalog: {
+      query: Notebook.SqlCatalog,
+      args: ({ props, queries }) =>
+        Notebook.catalogArgs(View.target(props), Notebook.ready(queries.notebook)),
+      restore: false,
     },
   },
 });
@@ -150,16 +211,16 @@ const snapshotOf = (
   result: AsyncResult.AsyncResult<Snapshot.Snapshot, Notebook.Disconnected>,
 ) => (AsyncResult.isSuccess(result) ? result.value : Snapshot.empty);
 
-/** Whether the stream has moved past an accepted draft, so its copy of the cell shows. */
+/** Whether the stream has caught up with or passed an accepted draft. */
 const superseded = (cell: Snapshot.Cell, draft: Draft) =>
-  draft.accepted !== null && cell.etag !== draft.base;
+  draft.accepted !== null && (cell.etag === draft.accepted || cell.etag !== draft.base);
 
 /** The code the editor shows: the draft while it is still ahead of the stream. */
 const shownCode = (cell: Snapshot.Cell, draft: Draft | undefined) =>
   draft === undefined || superseded(cell, draft) ? (cell.code ?? "") : draft.code;
 
-/** Whether a nudge must wait: the cell's edit is in flight or not on the stream yet. */
-const nudgeBlocked = (cell: Snapshot.Cell, draft: Draft | undefined) =>
+/** A source parameter waits while the code editor holds a draft of its cell. */
+const hasDraft = (cell: Snapshot.Cell, draft: Draft | undefined) =>
   draft !== undefined && !superseded(cell, draft);
 
 const withDraft = (drafts: Drafts, cell: string, draft: Draft): Drafts =>
@@ -195,15 +256,43 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
   const failed = (error: Notebook.OperationFailed) =>
     NotebookViewMessage.FailedOperation({ error });
 
-  const runCell = (id: string, etag: string) =>
-    Notebook.Run.make({ target, cells: [{ id, etag }] }).pipe(
+  const nextPreview = (cell: string, code: string): LivePreview => ({
+    cell,
+    code,
+    revision: $.model.previewRevision + 1,
+    output: null,
+    error: null,
+  });
+
+  const previewDraft = ({ code, revision }: LivePreview) =>
+    code.trim() === ""
+      ? Command.interrupt(Notebook.PreviewSqlDraft)
+      : Notebook.PreviewSqlDraft.make({ target, code }).pipe(
+          Command.match({
+            onSuccess: (output) =>
+              NotebookViewMessage.ResolvedLivePreview({ revision, output }),
+            onFailure: (error) =>
+              NotebookViewMessage.RejectedLivePreview({ revision, error }),
+          }),
+        );
+
+  const stoppedPreview = () =>
+    $.evolve({ livePreview: null }).run(Command.interrupt(Notebook.PreviewSqlDraft));
+
+  const runCell = (cell: string, etag: string, accepted?: Notebook.Accepted) =>
+    Notebook.Run.make({ target, cells: [{ id: cell, etag }] }).pipe(
       Command.match({
-        onSuccess: (run) => NotebookViewMessage.SucceededRun({ run }),
-        onFailure: failed,
+        onSuccess: () =>
+          accepted === undefined
+            ? Component.noop
+            : NotebookViewMessage.FinishedEditRun({ cell, accepted, error: null }),
+        onFailure: (error) =>
+          accepted === undefined
+            ? failed(error)
+            : NotebookViewMessage.FinishedEditRun({ cell, accepted, error }),
       }),
     );
 
-  // Every accepted edit is saved on a host that offers it, as that exact document.
   const save = (accepted: Notebook.Accepted) =>
     Notebook.Save.make({ target, etag: accepted.document }).pipe(
       Command.match({
@@ -219,12 +308,13 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
     const cell = Snapshot.cell(snapshot, id);
     const draft = $.model.drafts.get(id);
 
-    if (cell === undefined || draft?.sending === true) {
+    if (!permits("runtime.run") || cell === undefined || draft?.sending === true) {
       return $.model;
     }
 
+    const step = $.model.livePreview === null ? $ : stoppedPreview();
     if (draft === undefined || draft.accepted !== null) {
-      return $.run(
+      return step.run(
         runCell(
           id,
           draft !== undefined && draft.accepted !== null && !superseded(cell, draft)
@@ -234,19 +324,55 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
       );
     }
 
-    return $.evolve({
-      drafts: (drafts) => withDraft(drafts, id, { ...draft, sending: true }),
-    }).run(
-      Notebook.Edit.make({
-        target,
-        changes: [Notebook.replace(cell, draft.code, draft.base)],
-      }).pipe(
-        Command.match({
-          onSuccess: (accepted) =>
-            NotebookViewMessage.SucceededEdit({ cell: id, accepted }),
-          onFailure: (error) => NotebookViewMessage.FailedEdit({ cell: id, error }),
-        }),
-      ),
+    return step
+      .evolve({
+        drafts: (drafts) => withDraft(drafts, id, { ...draft, sending: true }),
+      })
+      .run(
+        Notebook.Edit.make({
+          target,
+          changes: [Notebook.replace(cell, draft.code, draft.base)],
+        }).pipe(
+          Command.match({
+            onSuccess: (accepted) =>
+              NotebookViewMessage.SucceededEdit({ cell: id, accepted }),
+            onFailure: (error) => NotebookViewMessage.FailedEdit({ cell: id, error }),
+          }),
+        ),
+      );
+  };
+
+  const move = (
+    gesture: CellOrder.Move | undefined,
+    anchor: string | undefined,
+    after: boolean,
+  ) => {
+    const step = $.evolve({ drag: null, placement: null });
+    if (!permits("notebook.edit") || gesture === undefined || anchor === undefined) {
+      return step;
+    }
+    const change = CellOrder.place(gesture, anchor, after);
+    return change === undefined
+      ? step
+      : step.run(
+          Notebook.Edit.make({ target, changes: [change] }).pipe(
+            Command.match({
+              onSuccess: (accepted) =>
+                NotebookViewMessage.AcceptedStructure({
+                  accepted,
+                  announcement: `Moved ${Snapshot.cell(snapshot, gesture.cell)?.label ?? gesture.cell} to position ${change.order.indexOf(gesture.cell) + 1} of ${change.order.length}.`,
+                }),
+              onFailure: (error) => NotebookViewMessage.FailedMove({ error }),
+            }),
+          ),
+        );
+  };
+  const moveOne = (cell: string, down: boolean) => {
+    const gesture = CellOrder.capture(snapshot, cell);
+    return move(
+      gesture,
+      gesture?.order[gesture.order.indexOf(cell) + (down ? 1 : -1)],
+      down,
     );
   };
 
@@ -259,7 +385,7 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
           Notebook.Edit.make({ target, changes: [Notebook.remove(found)] }).pipe(
             Command.match({
               onSuccess: (accepted) =>
-                NotebookViewMessage.SucceededDelete({ accepted }),
+                NotebookViewMessage.AcceptedStructure({ accepted }),
               onFailure: failed,
             }),
           ),
@@ -292,7 +418,7 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
               : draft.accepted;
       const conflict = draft !== undefined && draft.accepted === null && draft.conflict;
 
-      return $.evolve({
+      const step = $.evolve({
         drafts: (drafts) =>
           code === (found.code ?? "") && base === found.etag && !conflict
             ? withoutDraft(drafts, cell)
@@ -304,8 +430,106 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
                 conflict,
               }),
       });
+      const active = $.model.livePreview;
+      if (active?.cell !== cell || active.code === code) {
+        return step;
+      }
+      const livePreview = nextPreview(cell, code);
+      return step
+        .evolve({ livePreview, previewRevision: livePreview.revision })
+        .run(previewDraft(livePreview));
+    },
+    ToggledLivePreview: ({ cell }) => {
+      if ($.model.livePreview?.cell === cell) {
+        return stoppedPreview();
+      }
+      const found = Snapshot.cell(snapshot, cell);
+      const draft = $.model.drafts.get(cell);
+      if (
+        !Notebook.ready($.queries.notebook) ||
+        !permits("mori.sql.preview") ||
+        !permits("notebook.edit") ||
+        found === undefined ||
+        found.code === null ||
+        draft?.sending === true
+      ) {
+        return $.model;
+      }
+      const livePreview = nextPreview(cell, shownCode(found, draft));
+      return $.evolve({ livePreview, previewRevision: livePreview.revision }).run(
+        previewDraft(livePreview),
+      );
+    },
+    ResolvedLivePreview: ({ revision, output }) => {
+      const preview = $.model.livePreview;
+      return preview?.revision === revision
+        ? $.evolve({ livePreview: { ...preview, output } })
+        : $.model;
+    },
+    RejectedLivePreview: ({ revision, error }) => {
+      const preview = $.model.livePreview;
+      return preview?.revision === revision
+        ? $.evolve({ livePreview: { ...preview, error: error.detail ?? error.title } })
+        : $.model;
     },
     PressedRunShortcut: ({ cell }) => run(cell),
+    RanSql: ({ cell, selection }) => {
+      if (!selection) {
+        return run(cell);
+      }
+      if (
+        !Notebook.ready($.queries.notebook) ||
+        !permits("runtime.execute") ||
+        $.model.selections.get(cell)?.kind === "submitting"
+      ) {
+        return $.model;
+      }
+      return $.evolve({
+        selections: (selections) =>
+          new Map(selections).set(cell, { kind: "submitting" }),
+      }).run(
+        Notebook.Execute.make({ target, code: selection }).pipe(
+          Command.match({
+            onSuccess: (run) => NotebookViewMessage.AcceptedSelection({ cell, run }),
+            onFailure: (error) =>
+              NotebookViewMessage.RejectedSelection({ cell, error }),
+          }),
+        ),
+      );
+    },
+    AcceptedSelection: ({ cell, run }) =>
+      $.evolve({
+        selections: (selections) =>
+          new Map(selections).set(cell, { kind: "accepted", run }),
+      }),
+    RejectedSelection: ({ cell, error }) =>
+      $.evolve({
+        selections: (selections) =>
+          new Map(selections).set(cell, {
+            kind: "rejected",
+            message: error.detail ?? error.title,
+          }),
+      }),
+    DismissedSelection: ({ cell }) =>
+      $.evolve({
+        selections: (selections) => {
+          const next = new Map(selections);
+          next.delete(cell);
+          return next;
+        },
+      }),
+    CancelledRun: ({ run }) =>
+      permits("runtime.cancel")
+        ? $.run(
+            Notebook.Cancel.make({ target, run }).pipe(
+              Command.match({
+                onSuccess: () => Component.noop,
+                onFailure: failed,
+              }),
+            ),
+          )
+        : $.model,
+    CollapsedCell: () => $.evolve({ expanded: null }),
     PressedRun: ({ cell }) => run(cell),
     PressedDiscardShortcut: ({ cell }) =>
       $.model.drafts.get(cell)?.sending === true
@@ -313,15 +537,53 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
         : $.evolve({ drafts: (drafts) => withoutDraft(drafts, cell) }),
     RequestedOpenCellMenu: ({ cell }) => $.evolve({ menu: cell }),
     RequestedCloseCellMenu: () => $.evolve({ menu: null }),
+    StartedCellDrag: ({ cell }) =>
+      $.evolve({ drag: CellOrder.capture(snapshot, cell) ?? null, placement: null }),
+    EndedCellDrag: () => $.evolve({ drag: null, placement: null }),
+    HoveredPlacement: ({ anchor, side }) =>
+      $.model.drag === null ||
+      $.model.drag.cell === anchor ||
+      ($.model.placement?.anchor === anchor && $.model.placement.side === side)
+        ? $.model
+        : $.evolve({ placement: { anchor, side } }),
+    LeftPlacement: ({ anchor }) =>
+      $.model.placement?.anchor === anchor ? $.evolve({ placement: null }) : $.model,
+    DroppedCell: ({ cell, anchor, after }) =>
+      move($.model.drag?.cell === cell ? $.model.drag : undefined, anchor, after),
+    MovedByKey: ({ cell, down }) => moveOne(cell, down),
+    FailedMove: ({ error }) =>
+      $.send(
+        ToastProvider,
+        notice(
+          error.status === 412
+            ? {
+                id: "cell-order-conflict",
+                title: "Cell order changed",
+                description:
+                  "Another edit changed the order. Move the cell again in the current order.",
+                type: "error",
+              }
+            : failure(error),
+        ),
+      ),
     // The menu asks to close as it reports the pick, so the pick only acts.
-    PickedCellMenuAction: ({ cell, action }) =>
-      action === "code"
-        ? toggle(cell)
-        : action === "run"
-          ? run(cell)
-          : action === "delete"
-            ? remove(cell)
-            : $.model,
+    PickedCellMenuAction: ({ cell, action }) => {
+      switch (action) {
+        case "up":
+        case "down":
+          return moveOne(cell, action === "down");
+        case "code":
+          return toggle(cell);
+        case "run":
+          return run(cell);
+        case "expand":
+          return $.evolve({ expanded: cell, menu: null });
+        case "delete":
+          return remove(cell);
+        default:
+          return $.model;
+      }
+    },
     ClickedAddCell: () => {
       const created = Notebook.create(snapshot, "", $.props.selected);
 
@@ -331,43 +593,6 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
             onSuccess: (accepted) =>
               NotebookViewMessage.SucceededCreate({ cell: created.id, accepted }),
             onFailure: failed,
-          }),
-        ),
-      );
-    },
-    ClickedNudge: ({ cell, name, direction }) => {
-      const found = Snapshot.cell(snapshot, cell);
-      const parameter = found?.parameters.find((candidate) => candidate.name === name);
-
-      if (
-        found === undefined ||
-        found.code === null ||
-        parameter === undefined ||
-        nudgeBlocked(found, $.model.drafts.get(cell))
-      ) {
-        return $.model;
-      }
-      const code = Snapshot.withParameter(
-        found.code,
-        name,
-        Snapshot.step(parameter, direction),
-      );
-
-      return $.evolve({
-        drafts: (drafts) =>
-          withDraft(drafts, cell, {
-            code,
-            base: found.etag,
-            sending: true,
-            accepted: null,
-            conflict: false,
-          }),
-      }).run(
-        Notebook.Edit.make({ target, changes: [Notebook.replace(found, code)] }).pipe(
-          Command.match({
-            onSuccess: (accepted) =>
-              NotebookViewMessage.SucceededEdit({ cell, accepted }),
-            onFailure: (error) => NotebookViewMessage.FailedEditNudge({ cell, error }),
           }),
         ),
       );
@@ -382,7 +607,6 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
             ? withoutDraft(drafts, cell)
             : withDraft(drafts, cell, {
                 ...draft,
-                sending: false,
                 accepted: etag,
                 conflict: false,
               });
@@ -391,19 +615,44 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
 
       return etag === undefined
         ? step.run(...saving(accepted))
-        : step.run(runCell(cell, etag), ...saving(accepted));
+        : step.run(runCell(cell, etag, accepted));
     },
-    SucceededDelete: ({ accepted }) => $.run(...saving(accepted)),
+    FinishedEditRun: ({ cell, accepted, error }) => {
+      const next = $.evolve({
+        drafts: (drafts) => {
+          const draft = drafts.get(cell);
+          return draft === undefined
+            ? drafts
+            : settled(withDraft(drafts, cell, { ...draft, sending: false }), snapshot);
+        },
+      });
+      const step =
+        error === null ? next : next.send(ToastProvider, notice(failure(error)));
+      // Runtime startup can reload a saved document. The host captures the source
+      // at run admission, before a save can rewrite it.
+      return error?.status === 412 ? step : step.run(...saving(accepted));
+    },
+    AcceptedStructure: ({ accepted, announcement }) =>
+      $.evolve({ moveAnnouncement: announcement ?? "" }).run(...saving(accepted)),
     SucceededCreate: ({ cell, accepted }) =>
       $.emit(View.Events.Selected({ cell })).run(...saving(accepted)),
-    ChangedNotebook: ({ results }) =>
-      $.evolve({
+    ChangedNotebook: ({ results }) => {
+      const preview = $.model.livePreview;
+      const stop =
+        preview !== null &&
+        (!Notebook.ready($.queries.notebook) ||
+          !permits("mori.sql.preview") ||
+          !permits("notebook.edit") ||
+          (Snapshot.cell(snapshot, preview.cell)?.code ?? null) === null);
+      const step = stop ? stoppedPreview() : $;
+      return step.evolve({
         ...observe($.model, results),
         drafts: (drafts) => settled(drafts, snapshot),
-      }),
+        expanded: (id) => (Snapshot.cell(snapshot, id) === undefined ? null : id),
+      });
+    },
     ApproachedCells: ({ cells }) =>
       $.evolve({ near: (near) => new Set([...near, ...cells]) }),
-    SucceededRun: () => $.model,
     SucceededSave: () => $.model,
     ClickedDownloadOutput: ({ id, revision }) =>
       $.run(
@@ -437,11 +686,6 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
           );
         },
       }).send(ToastProvider, notice(failure(error))),
-    FailedEditNudge: ({ cell, error }) =>
-      $.evolve({ drafts: (drafts) => withoutDraft(drafts, cell) }).send(
-        ToastProvider,
-        notice(failure(error)),
-      ),
     FailedSave: ({ etag, error }) =>
       $.send(SaveDecisionProvider, decide(target, etag, error)),
     FailedOperation: ({ error }) => $.send(ToastProvider, notice(failure(error))),
@@ -461,7 +705,7 @@ const EngineBadge = NotebookViewDef.fragment(
 );
 
 interface CellAction {
-  readonly value: "code" | "run" | "delete";
+  readonly value: "code" | "run" | "delete" | "up" | "down" | "expand";
   readonly label: string;
   readonly icon: IconName;
   readonly disabled: boolean;
@@ -527,66 +771,6 @@ const CellMenu = NotebookViewDef.fragment(
     }),
 );
 
-/** An input the latest execution asked for, answerable while it is pending. */
-const InputView = NotebookViewDef.fragment(
-  (h, input: Snapshot.Input, answerable: boolean) =>
-    input.status === "pending" && answerable
-      ? InputPrompt(h, {
-          key: input.id,
-          props: { target: View.target(h.props), input },
-        })
-      : h.p
-          .key(input.id)
-          .class("nb-input")
-          .attr("data-status", input.status)
-          .children(
-            h.span.class("nb-input-prompt md-mono").children(input.prompt),
-            input.status === "pending"
-              ? Tag(h, "running").children("waiting for an answer")
-              : Tag(h).children(input.status),
-          ),
-);
-
-/** A parameter's literal with buttons that step it down and up. */
-const Nudge = NotebookViewDef.fragment(
-  (h, cell: Snapshot.Cell, parameter: Snapshot.Parameter, blocked: boolean) =>
-    h.div
-      .key(parameter.name)
-      .class("nb-param")
-      .children(
-        h.code.class("nb-param-name").children(parameter.name),
-        h.span.class("nudge-group").children(
-          h.button
-            .class("nudge")
-            .attrs({ type: "button", "aria-label": `Decrease ${parameter.name}` })
-            .disabled(blocked)
-            .on(
-              "click",
-              NotebookViewMessage.ClickedNudge({
-                cell: cell.id,
-                name: parameter.name,
-                direction: -1,
-              }),
-            )
-            .children("−"),
-          h.code.class("nudge-value").children(parameter.literal),
-          h.button
-            .class("nudge")
-            .attrs({ type: "button", "aria-label": `Increase ${parameter.name}` })
-            .disabled(blocked)
-            .on(
-              "click",
-              NotebookViewMessage.ClickedNudge({
-                cell: cell.id,
-                name: parameter.name,
-                direction: 1,
-              }),
-            )
-            .children("+"),
-        ),
-      ),
-);
-
 /** A cell's state in a word or two, with an outdated cell's reason. */
 const stateText = (cell: Snapshot.Cell) =>
   cell.status === "outdated" && cell.reason !== null
@@ -600,16 +784,46 @@ const CellView = NotebookViewDef.fragment(
     draft: Draft | undefined,
     editable: boolean,
     runnable: boolean,
-    answerable: boolean,
+    inputActions: {
+      readonly answer: ReadonlySet<string>;
+      readonly edit: boolean;
+      readonly run: boolean;
+      readonly save: boolean;
+    },
     glowing: boolean,
     menu: boolean,
     language: Language,
     link: Snapshot.Snapshot["links"][string] | undefined,
     handoffs: ReadonlyArray<Composite.Handoff>,
     near: boolean,
+    snapshot: Snapshot.Snapshot,
+    catalog: Sql.Catalog | undefined,
+    selection: ScratchRequest | undefined,
+    livePreview: LivePreview | null,
+    expanded: boolean,
+    order:
+      | { readonly count: number; readonly placement: "before" | "after" | undefined }
+      | undefined,
   ) => {
+    const operations = snapshot.operations;
     const selected = h.props.selected === cell.id;
     const code = shownCode(cell, draft);
+    const wrappedSql = /(?:^|\s)mo\.sql\s*\(/m.test(code);
+    const sql =
+      operations.includes("mori.sql.catalog") &&
+      (wrappedSql || (!cell.parameters.length && !/(?:^|\s)mo\.md\s*\(/m.test(code)));
+    const active = snapshot.runs.find(
+      (run) =>
+        run.status !== "completed" &&
+        ((selection?.kind === "accepted" && run.id === selection.run) ||
+          run.cells.includes(cell.id) ||
+          snapshot.executions.some(
+            (execution) => execution.run === run.id && execution.cell === cell.id,
+          )),
+    );
+    const connected = snapshot.phase === "live" && snapshot.connection === "connected";
+    const cancel =
+      connected && operations.includes("runtime.cancel") ? active?.id : undefined;
     const dirty = draft !== undefined && draft.accepted === null;
     const conflict = dirty && draft.conflict;
     const sending = draft?.sending === true;
@@ -624,17 +838,26 @@ const CellView = NotebookViewDef.fragment(
       ...cell.inputs.map((input) => ({ seq: input.seq, entry: null, input })),
     ].sort((a, b) => a.seq - b.seq);
     const output = cell.output !== null || io.length > 0 || cell.error !== null;
-    // Prose, tables, charts and images speak for their code, which shows once someone
-    // works on the cell. A bare value needs its code beside it to say what it is.
-    const presented =
-      cell.output !== null &&
-      cell.error === null &&
-      io.length === 0 &&
-      /^(text\/html|text\/markdown|image\/)/.test(cell.output.mimetype);
+    const collapsed =
+      cell.config.hideCode ||
+      (cell.output !== null &&
+        cell.error === null &&
+        io.length === 0 &&
+        /^(text\/html|text\/markdown|image\/)/.test(cell.output.mimetype));
     const showsCode =
-      cell.code !== null && (!presented || selected || draft !== undefined);
+      cell.code !== null && (!collapsed || selected || draft !== undefined || expanded);
     const actions: ReadonlyArray<CellAction> = [
-      ...(presented && cell.code !== null
+      ...(sql && cell.code !== null && !expanded
+        ? [
+            {
+              value: "expand" as const,
+              label: "Expand cell",
+              icon: "split" as const,
+              disabled: false,
+            },
+          ]
+        : []),
+      ...(collapsed && cell.code !== null
         ? [
             {
               value: "code" as const,
@@ -654,6 +877,22 @@ const CellView = NotebookViewDef.fragment(
             },
           ]
         : []),
+      ...(order === undefined
+        ? []
+        : [
+            {
+              value: "up" as const,
+              label: "Move up",
+              icon: "arrow-up" as const,
+              disabled: cell.index === 0,
+            },
+            {
+              value: "down" as const,
+              label: "Move down",
+              icon: "arrow-down" as const,
+              disabled: cell.index === order.count - 1,
+            },
+          ]),
       ...(editable
         ? [
             {
@@ -665,11 +904,13 @@ const CellView = NotebookViewDef.fragment(
           ]
         : []),
     ];
-    const article = h.article
+    let article = h.article
       .key(cell.id)
       .class("nb-cell")
       .attrs({
         "data-status": cell.status,
+        "data-collapsed": !showsCode && !output && cell.code !== null ? "" : undefined,
+        "data-placement": order?.placement,
         "data-engine": cell.engine ?? undefined,
         "data-selected": selected ? "" : undefined,
         "data-dirty": dirty ? "" : undefined,
@@ -677,7 +918,55 @@ const CellView = NotebookViewDef.fragment(
         "aria-label": `Cell ${cell.index + 1}: ${cell.label}`,
       });
 
-    return (selected ? article.onMount(Reveal({ id: cell.id })) : article).children(
+    let label = h.button
+      .class("nb-label md-mono")
+      .attrs({
+        type: "button",
+        "aria-pressed": selected ? "true" : "false",
+        title: selected ? "Clear the selection" : "Select this cell",
+      })
+      .on("click", NotebookViewMessage.ClickedCell({ cell: cell.id }));
+    if (order !== undefined) {
+      label = label
+        .attrs({
+          title:
+            "Drag to reorder. Use Alt and the up or down arrow keys to move one position.",
+          "aria-keyshortcuts": "Alt+ArrowUp Alt+ArrowDown",
+        })
+        .draggable({ [cellDragType]: cell.id }, { effectAllowed: "move" })
+        .on("dragstart", NotebookViewMessage.StartedCellDrag({ cell: cell.id }))
+        .on("dragend", NotebookViewMessage.EndedCellDrag())
+        .on(
+          "keydown",
+          ({ alt, key }) =>
+            alt && (key === "ArrowUp" || key === "ArrowDown")
+              ? NotebookViewMessage.MovedByKey({
+                  cell: cell.id,
+                  down: key === "ArrowDown",
+                })
+              : undefined,
+          { preventDefault: true },
+        );
+      article = article
+        .dropTarget({ accepts: [cellDragType], dropEffect: "move" })
+        .on("dragover", ({ y, height }) =>
+          NotebookViewMessage.HoveredPlacement({
+            anchor: cell.id,
+            side: y >= height / 2 ? "after" : "before",
+          }),
+        )
+        .on("dragleave", NotebookViewMessage.LeftPlacement({ anchor: cell.id }))
+        .on("drop", ({ data, y, height }) =>
+          NotebookViewMessage.DroppedCell({
+            cell: data[cellDragType] ?? "",
+            anchor: cell.id,
+            after: y >= height / 2,
+          }),
+        );
+    }
+    return (
+      selected && !expanded ? article.onMount(Reveal({ id: cell.id })) : article
+    ).children(
       h.span
         .class("nb-state")
         .attrs({ "aria-hidden": "true", title: cell.detail ?? stateText(cell) }),
@@ -689,15 +978,7 @@ const CellView = NotebookViewDef.fragment(
           .style({ animationDelay: delayOf(cell.layer) }),
       h.header.class("nb-caption").children(
         cell.engine !== null && EngineBadge(h, cell.engine, cell.code),
-        h.button
-          .class("nb-label md-mono")
-          .attrs({
-            type: "button",
-            "aria-pressed": selected ? "true" : "false",
-            title: selected ? "Clear the selection" : "Select this cell",
-          })
-          .on("click", NotebookViewMessage.ClickedCell({ cell: cell.id }))
-          .children(cell.label),
+        label.children(order !== undefined && Icon(h, "grip", 12), cell.label),
         cell.status !== "current" &&
           h.span
             .class("nb-status")
@@ -715,26 +996,42 @@ const CellView = NotebookViewDef.fragment(
         showsCode &&
           runnable &&
           editable &&
-          h.span.class("nb-keys").children(Kbd(h).children("⇧↵"), "runs"),
+          h.span
+            .class("nb-keys")
+            .attr(
+              "title",
+              sql
+                ? "Ctrl or Command+Enter runs selected SQL. Shift+Enter runs the cell."
+                : undefined,
+            )
+            .children(Kbd(h).children("⇧↵"), "runs"),
       ),
       h.div.class("nb-tools").children(
-        runnable &&
-          TipButton(h, {
-            key: `run-${cell.id}`,
-            props: {
-              label: conflict
-                ? "Replace theirs and run"
-                : dirty
-                  ? "Save and run"
-                  : "Run cell",
-              icon: "play",
-              disabled: sending,
-            },
-            onEmit: {
-              Pressed: () => NotebookViewMessage.PressedRun({ cell: cell.id }),
-            },
-          }),
-        actions.length > 0 && CellMenu(h, cell, menu, actions),
+        cancel !== undefined && sql
+          ? TipButton(h, {
+              key: `cancel-${cell.id}`,
+              props: { label: "Cancel run", icon: "stop" },
+              onEmit: {
+                Pressed: () => NotebookViewMessage.CancelledRun({ run: cancel }),
+              },
+            })
+          : runnable &&
+              TipButton(h, {
+                key: `run-${cell.id}`,
+                props: {
+                  label: conflict
+                    ? "Replace theirs and run"
+                    : dirty
+                      ? "Save and run"
+                      : "Run cell",
+                  icon: "play",
+                  disabled: sending,
+                },
+                onEmit: {
+                  Pressed: () => NotebookViewMessage.PressedRun({ cell: cell.id }),
+                },
+              }),
+        !expanded && actions.length > 0 && CellMenu(h, cell, menu, actions),
       ),
       link && LinkedSource(h, link),
       handoffs.length > 0 &&
@@ -779,7 +1076,14 @@ const CellView = NotebookViewDef.fragment(
                 h.strong.children(cell.error.name ?? "Error"),
                 h.pre.children(cell.error.message),
               ),
-          cell.output !== null && MediaView(h, cell.output),
+          CellOutputView(
+            h,
+            View.target(h.props),
+            cell,
+            operations,
+            ({ cell, accepted }) =>
+              NotebookViewMessage.SucceededCreate({ cell, accepted }),
+          ),
           cell.output?.preview !== undefined &&
             Button(h, { variant: "secondary", size: "sm" })
               .disabled(h.isRunning(Notebook.DownloadOutput))
@@ -792,31 +1096,45 @@ const CellView = NotebookViewDef.fragment(
               )
               .children("Download full text"),
           io.length > 0 &&
-            h.div
-              .class("console")
-              .children(
-                io.map(({ entry, input }) =>
-                  input === null
-                    ? entry === null
-                      ? null
-                      : ConsoleEntryView(h, entry)
-                    : InputView(h, input, answerable),
-                ),
+            h.div.class("console").children(
+              io.map(({ entry, input }) =>
+                input === null
+                  ? entry === null
+                    ? null
+                    : ConsoleEntryView(h, entry)
+                  : InputPrompt(h, {
+                      key: JSON.stringify([expanded, input.id]),
+                      props: {
+                        target: View.target(h.props),
+                        input,
+                        writable: inputActions.answer.has(input.id),
+                      },
+                    }),
               ),
-        ),
-      cell.parameters.length > 0 &&
-        editable &&
-        h.div
-          .class("nb-params")
-          .children(
-            cell.parameters.map((parameter) =>
-              Nudge(h, cell, parameter, nudgeBlocked(cell, draft)),
             ),
+        ),
+      cell.code !== null &&
+        cell.parameters.length > 0 &&
+        h.div.class("nb-params").children(
+          cell.parameters.map((parameter) =>
+            SourceParameter(h, {
+              key: JSON.stringify([expanded, cell.id, parameter.name]),
+              props: {
+                target: View.target(h.props),
+                cell,
+                parameter,
+                writable: inputActions.edit && !hasDraft(cell, draft),
+                run: inputActions.run && !cell.config.disabled,
+                save: inputActions.save,
+              },
+            }),
           ),
+        ),
       showsCode &&
         !near &&
         draft === undefined &&
         !selected &&
+        !expanded &&
         h.div
           .class("md-code nb-code")
           .attr("data-near", cell.id)
@@ -830,6 +1148,46 @@ const CellView = NotebookViewDef.fragment(
               ),
           ),
       showsCode &&
+        sql &&
+        (near || draft !== undefined || selected || expanded) &&
+        SqlEditor(h, {
+          key: cell.id,
+          props: {
+            id: expanded ? `expanded-${cell.id}` : cell.id,
+            label: cell.label,
+            code,
+            language: wrappedSql ? "python" : "sql",
+            catalog,
+            bindings: snapshot.variables.map((variable) => variable.name),
+            editable: editable && !sending,
+            runnable: runnable && !sending && active === undefined,
+            selectable: operations.includes("runtime.execute"),
+            livePreview:
+              connected &&
+              editable &&
+              !sending &&
+              operations.includes("mori.sql.preview")
+                ? livePreview !== null
+                : undefined,
+            cancellable: cancel !== undefined,
+            expanded,
+          },
+          onEmit: {
+            Edited: ({ code }) =>
+              NotebookViewMessage.UpdatedDraft({ cell: cell.id, code }),
+            Ran: ({ selection }) =>
+              NotebookViewMessage.RanSql({ cell: cell.id, selection }),
+            Cancelled: () =>
+              cancel === undefined
+                ? undefined
+                : NotebookViewMessage.CancelledRun({ run: cancel }),
+            Escaped: () => NotebookViewMessage.CollapsedCell(),
+            ToggledLivePreview: () =>
+              NotebookViewMessage.ToggledLivePreview({ cell: cell.id }),
+          },
+        }),
+      showsCode &&
+        !sql &&
         (near || draft !== undefined || selected) &&
         h.div
           .class("md-code nb-code")
@@ -867,6 +1225,54 @@ const CellView = NotebookViewDef.fragment(
                 ),
             ),
           ),
+      livePreview !== null &&
+        livePreview.code === code &&
+        h.section
+          .class("sql-scratch")
+          .attr("aria-label", "Live SQL preview")
+          .children(
+            h.header.children(h.strong.children("Live SQL preview")),
+            livePreview.output === null
+              ? h.p
+                  .attr("role", "status")
+                  .children(
+                    livePreview.error ??
+                      (code.trim() === ""
+                        ? "Enter a query to preview."
+                        : "Previewing draft…"),
+                  )
+              : CellOutputView(
+                  h,
+                  View.target(h.props),
+                  {
+                    id: cell.id,
+                    output: livePreview.output,
+                    label: "Live SQL preview",
+                  },
+                  [],
+                ),
+          ),
+      selection !== undefined &&
+        ScratchResult(h, {
+          key:
+            selection.kind === "accepted"
+              ? selection.run
+              : cell.id + "-" + selection.kind,
+          props: {
+            target: View.target(h.props),
+            request: selection,
+            observation: scratchObservation(snapshot, selection),
+            connected,
+            operations,
+            label: "Selected SQL result",
+            after: cell.id,
+          },
+          onEmit: {
+            Dismissed: () => NotebookViewMessage.DismissedSelection({ cell: cell.id }),
+            AddedQuery: ({ cell, accepted }) =>
+              NotebookViewMessage.SucceededCreate({ cell, accepted }),
+          },
+        }),
       cell.code === null &&
         !output &&
         h.p
@@ -892,8 +1298,15 @@ const CellView = NotebookViewDef.fragment(
 export const NotebookView = NotebookViewDef.make({
   init: () => ({
     drafts: new Map<string, Draft>(),
+    selections: new Map<string, ScratchRequest>(),
+    livePreview: null,
+    previewRevision: 0,
+    expanded: null,
     menu: null,
     near: new Set<string>(),
+    drag: null,
+    placement: null,
+    moveAnnouncement: "",
     ...initial,
   }),
   update: NotebookViewUpdate,
@@ -905,10 +1318,69 @@ export const NotebookView = NotebookViewDef.make({
       onSuccess: ({ value: snapshot }) => {
         const editable = snapshot.operations.includes("notebook.edit");
         const runnable = snapshot.operations.includes("runtime.run");
-        const answerable = snapshot.operations.includes("input.reply");
+        const connected = Notebook.ready(h.queries.notebook) !== undefined;
+        const target = View.target(h.props);
+        const inputActions = {
+          edit: connected && editable,
+          run: connected && Snapshot.canRun(snapshot),
+          answer: new Set(
+            connected && Snapshot.canReply(snapshot)
+              ? snapshot.prompts.map(({ input }) => input.id)
+              : [],
+          ),
+          save: connected && snapshot.operations.includes("notebook.save"),
+        };
+        const scratch = snapshot.prompts.filter(({ cell }) => cell === null);
+        const canCommit = connected && Snapshot.canCommitBinding(snapshot);
         const handoffs = snapshot.composite ? Composite.handoffs(snapshot) : undefined;
 
+        const reorderable =
+          editable &&
+          snapshot.phase === "live" &&
+          snapshot.cells.length > 1 &&
+          snapshot.document?.order.length === snapshot.cells.length;
         const notebook = h.div.class("nb");
+        const catalog = AsyncResult.isSuccess(h.queries.catalog)
+          ? h.queries.catalog.value
+          : undefined;
+        const expanded = Snapshot.cell(snapshot, model.expanded);
+        const renderCell = (cell: Snapshot.Cell, fullscreen = false) => {
+          const draft = model.drafts.get(cell.id);
+          return CellView(
+            h,
+            cell,
+            draft,
+            editable && cell.code !== null,
+            runnable,
+            inputActions,
+            !fullscreen && glows(model.glowing, cell),
+            !fullscreen && model.menu === cell.id,
+            languageOf(
+              cell.engine,
+              snapshot.path ?? snapshot.name,
+              shownCode(cell, draft),
+            ),
+            Object.hasOwn(snapshot.links, cell.id)
+              ? snapshot.links[cell.id]
+              : undefined,
+            handoffs?.get(cell.id) ?? [],
+            fullscreen || cell.index < eagerCells || model.near.has(cell.id),
+            snapshot,
+            catalog,
+            model.selections.get(cell.id),
+            model.livePreview?.cell === cell.id ? model.livePreview : null,
+            fullscreen,
+            reorderable && !fullscreen
+              ? {
+                  count: snapshot.cells.length,
+                  placement:
+                    model.placement?.anchor === cell.id
+                      ? model.placement.side
+                      : undefined,
+                }
+              : undefined,
+          );
+        };
 
         return (
           snapshot.cells.length > eagerCells
@@ -919,28 +1391,67 @@ export const NotebookView = NotebookViewDef.make({
               )
             : notebook
         ).children(
+          h.span
+            .class("nb-announcement")
+            .attr("role", "status")
+            .children(model.moveAnnouncement),
           snapshot.cells.length === 0 &&
             snapshot.phase === "live" &&
             h.p.class("view-empty").children("This notebook has no cells yet."),
-          snapshot.cells.map((cell) => {
-            const draft = model.drafts.get(cell.id);
-
-            return CellView(
-              h,
-              cell,
-              draft,
-              editable && cell.code !== null,
-              runnable,
-              answerable,
-              glows(model.glowing, cell),
-              model.menu === cell.id,
-              languageOf(cell.engine, snapshot.path, shownCode(cell, draft)),
-              Object.hasOwn(snapshot.links, cell.id)
-                ? snapshot.links[cell.id]
-                : undefined,
-              handoffs?.get(cell.id) ?? [],
-              cell.index < eagerCells || model.near.has(cell.id),
-            );
+          snapshot.bindings.length > 0 &&
+            h.section
+              .class("input-group")
+              .attr("aria-label", "Live inputs")
+              .children(
+                h.h2.children("Live bindings"),
+                snapshot.bindings.map((binding) =>
+                  BindingEditor(h, {
+                    key: JSON.stringify([binding.runtime_id, binding.id]),
+                    props: { target, binding, writable: canCommit },
+                  }),
+                ),
+              ),
+          scratch.length > 0 &&
+            h.section
+              .class("input-group")
+              .attr("aria-label", "Scratch prompts")
+              .children(
+                h.h2.children("Scratch prompts"),
+                scratch.map(({ input }) =>
+                  InputPrompt(h, {
+                    key: input.id,
+                    props: {
+                      target,
+                      input,
+                      writable: inputActions.answer.has(input.id),
+                    },
+                  }),
+                ),
+              ),
+          snapshot.cells.map((cell) => renderCell(cell)),
+          Dialog(h, {
+            props: { open: expanded !== undefined },
+            onEmit: {
+              RequestedOpen: () => undefined,
+              RequestedClose: () => NotebookViewMessage.CollapsedCell(),
+              Settled: () => undefined,
+            },
+            view: (dialog) =>
+              h.div.children(
+                dialog.portal(h.dialog.class("md-dialog-portal"))?.children(
+                  dialog.backdrop(h.div.class("md-dialog-backdrop")),
+                  expanded &&
+                    dialog.popup(h.div.class("md-dialog nb-expanded")).children(
+                      h.header.class("nb-expanded-head").children(
+                        dialog.title(h.h2.class("md-heading")).children(expanded.label),
+                        Button(h, { variant: "secondary", size: "sm" })
+                          .on("click", NotebookViewMessage.CollapsedCell())
+                          .children(Icon(h, "close", 14), "Close expanded cell"),
+                      ),
+                      renderCell(expanded, true),
+                    ),
+                ),
+              ),
           }),
           editable &&
             h.div.class("nb-add").children(

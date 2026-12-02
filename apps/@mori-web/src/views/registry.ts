@@ -8,8 +8,10 @@ import * as View from "@mori/view/View";
 export const notebook = View.define({
   id: "notebook",
   title: "Notebook",
-  description: "Cells to read, edit and run, with their outputs.",
+  description: "Notebook cells and their outputs.",
   icon: "notebook",
+  defaultPane: { slot: "primary" },
+  showsSourceParameters: true,
   component: Component.lazy("NotebookView", () =>
     import("./notebook/NotebookView.ts").then((module) => module.NotebookView),
   ),
@@ -20,6 +22,7 @@ export const graph = View.define({
   title: "Graph",
   description: "Cell dependencies, engine handoffs, and result freshness.",
   icon: "graph",
+  defaultPane: { slot: "companion" },
   component: Component.lazy("GraphView", () =>
     import("./graph/GraphView.ts").then((module) => module.GraphView),
   ),
@@ -68,9 +71,55 @@ export const variables = View.define({
 export const freshness = View.define({
   id: "freshness",
   title: "Freshness",
-  description: "Stale results with the reason for each, and a way to rerun them.",
+  description: "Stale results and why they need rerunning.",
   icon: "freshness",
   component: Component.lazy("FreshnessView", () =>
     import("./freshness/FreshnessView.ts").then((module) => module.FreshnessView),
+  ),
+});
+
+/** Source literals, runtime bindings, and execution prompts. */
+export const inputs = View.define({
+  id: "inputs",
+  title: "Inputs",
+  description: "Source literals, runtime bindings, and execution prompts.",
+  icon: "sliders",
+  defaultPane: {
+    slot: "companion",
+    priority: 10,
+    when: [
+      { operation: "mori.binding.commit" },
+      { retained: "bindings" },
+      { retained: "prompts" },
+    ],
+  },
+  width: "compact",
+  showsSourceParameters: true,
+  component: Component.lazy("InputsView", () =>
+    import("./inputs/InputsView.ts").then((module) => module.InputsView),
+  ),
+});
+
+/** Retained output from notebook executions. */
+export const results = View.define({
+  id: "results",
+  title: "Results",
+  description: "Browse the outputs and tables produced by notebook cells.",
+  icon: "results",
+  component: Component.lazy("ResultsView", () =>
+    import("./results/ResultsView.ts").then((module) => module.ResultsView),
+  ),
+});
+
+/** Schema and relation inspection for notebooks that expose a database catalog. */
+export const database = View.define({
+  id: "database",
+  title: "Database",
+  description: "Inspect database schemas, tables, views, and their definitions.",
+  icon: "database",
+  readOperations: ["mori.sql.catalog"],
+  defaultPane: { slot: "companion", priority: 20 },
+  component: Component.lazy("DatabaseView", () =>
+    import("./database/DatabaseView.ts").then((module) => module.DatabaseView),
   ),
 });

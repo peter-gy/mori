@@ -13,14 +13,14 @@ import { Html, HtmlHead } from "@effect/ui/html";
 import { Button, Icon, Wordmark } from "@mori/design";
 import * as Gateway from "@mori/view/Gateway";
 import * as Host from "@mori/view/Host";
+import * as Notebook from "@mori/view/Notebook";
 import type * as View from "@mori/view/View";
 import { Effect, Layer, Schema, Stream } from "effect";
-import { AppRoute } from "./routes.ts";
-import type { ViewInfo } from "./components/ViewInfo.ts";
+import { AppRoute, WorkspaceRoute } from "./routes.ts";
 
 export const AppMessage = UiSchema.TaggedEnum({
   ChangedRoute: { route: AppRoute },
-  SucceededAuthenticate: {},
+  SucceededAuthenticate: { canRegisterHosts: Schema.Boolean },
   FailedAuthenticate: { reason: Schema.String, session: Schema.Boolean },
   RequestedAuthentication: {},
 });
@@ -76,9 +76,9 @@ export class Authenticate extends Command.Service<Authenticate>()("web/Authentic
           return Gateway.authenticate(pending).pipe(
             Effect.provideService(Gateway.Service, gateway),
             Effect.match({
-              onSuccess: () => {
+              onSuccess: (access) => {
                 pending = null;
-                return AppMessage.SucceededAuthenticate();
+                return AppMessage.SucceededAuthenticate(access);
               },
               onFailure: (error) => {
                 const session = error._tag === "SessionRequired";
@@ -104,22 +104,93 @@ const LauncherPage = Component.lazy("LauncherPage", () =>
 
 const Session = Schema.Literals(["checking", "ready", "required", "unreachable"]);
 
+const WorkspaceLinkMessage = UiSchema.TaggedEnum({
+  SucceededResolve: { link: Gateway.NotebookLink },
+  FailedResolve: { reason: Schema.String },
+  ClickedRetry: {},
+});
+const resolve = (route: WorkspaceRoute) =>
+  Gateway.ResolveNotebook.make({ address: route.params }).pipe(
+    Command.match({
+      onSuccess: (link) => WorkspaceLinkMessage.SucceededResolve({ link }),
+      onFailure: (error) =>
+        WorkspaceLinkMessage.FailedResolve({ reason: error.message }),
+    }),
+  );
+
 const root = <R, Services>(
   views: ReadonlyArray<View.View<R>>,
   Workspace: Component.Lazy<
-    { readonly route: Extract<AppRoute, { _tag: "Workspace" }> },
+    { readonly route: WorkspaceRoute; readonly target: Notebook.Target },
     never,
     Services
   >,
 ) => {
-  const infos: ReadonlyArray<ViewInfo> = views.map(
-    ({ id, title, description, icon }) => ({
-      id,
-      title,
-      description,
-      icon,
+  const infos = views.map(({ component: _component, ...info }) => info);
+  const WorkspaceLink = Html.component({
+    name: "WorkspaceLink",
+    props: Schema.Struct({ route: WorkspaceRoute }),
+    model: Schema.Struct({
+      target: Schema.NullOr(Notebook.Target),
+      reason: Schema.NullOr(Schema.String),
     }),
-  );
+    message: WorkspaceLinkMessage,
+  }).make({
+    init: ($) => $.set({ target: null, reason: null }).run(resolve($.props.route)),
+    update: {
+      SucceededResolve: ($, { link }) => {
+        const route = $.props.route;
+
+        if (route._tag === "Workspace" && link.source !== null) {
+          return $.run(
+            Router.replace(
+              AppRoute,
+              AppRoute.SavedWorkspace({
+                params: { source: link.source },
+                search: route.search,
+              }),
+            ).pipe(Command.asNoop),
+          );
+        }
+
+        return $.evolve({ target: { host: link.host, notebook: link.notebook } });
+      },
+      FailedResolve: ($, { reason }) => $.evolve({ reason }),
+      ClickedRetry: ($) => $.evolve({ reason: null }).run(resolve($.props.route)),
+    },
+    view: (h, model) =>
+      model.target === null
+        ? h.main.class("gate").children(
+            h.div.class("gate-card md-card").children(
+              Wordmark(h),
+              model.reason === null
+                ? h.p.class("md-caption").children("Opening notebook…")
+                : h.div.class("gate-body").children(
+                    h.h1.class("md-heading").children("Notebook unavailable"),
+                    h.p.class("md-body").children(model.reason),
+                    Button(h, { variant: "secondary" })
+                      .on("click", WorkspaceLinkMessage.ClickedRetry())
+                      .children(Icon(h, "restart"), "Try again"),
+                    h.a
+                      .class("md-button")
+                      .attrs({
+                        href: AppRoute.print(AppRoute.Launcher()),
+                        "data-variant": "secondary",
+                      })
+                      .children("All hosts"),
+                  ),
+            ),
+          )
+        : Workspace(h, {
+            props: { route: h.props.route, target: model.target },
+            fallback: (result) =>
+              result._tag === "Initial"
+                ? h.text("")
+                : h.p
+                    .class("page-failure")
+                    .children("This workspace stopped. Reload to try again."),
+          }),
+  });
 
   return Html.component({
     name: "App",
@@ -128,16 +199,25 @@ const root = <R, Services>(
       /** The key from the launch link's fragment, traded for a session once. */
       initialLaunchKey: Schema.NullOr(Schema.String),
     }),
-    model: Schema.Struct({ route: AppRoute, session: Session, reason: Schema.String }),
+    model: Schema.Struct({
+      route: AppRoute,
+      session: Session,
+      reason: Schema.String,
+      canRegisterHosts: Schema.Boolean,
+    }),
     message: AppMessage,
   }).make({
     init: ($) =>
-      $.set({ route: $.props.route, session: "checking", reason: "" }).run(
-        Authenticate.make({ key: $.props.initialLaunchKey }),
-      ),
+      $.set({
+        route: $.props.route,
+        session: "checking",
+        reason: "",
+        canRegisterHosts: false,
+      }).run(Authenticate.make({ key: $.props.initialLaunchKey })),
     update: {
       ChangedRoute: ($, { route }) => $.evolve({ route }),
-      SucceededAuthenticate: ($) => $.evolve({ session: "ready", reason: "" }),
+      SucceededAuthenticate: ($, { canRegisterHosts }) =>
+        $.evolve({ session: "ready", reason: "", canRegisterHosts }),
       FailedAuthenticate: ($, { reason, session }) =>
         $.evolve({ session: session ? "required" : "unreachable", reason }),
       RequestedAuthentication: ($) =>
@@ -192,6 +272,9 @@ const root = <R, Services>(
           );
       }
 
+      const showWorkspace = (route: WorkspaceRoute) =>
+        WorkspaceLink(h, { key: AppRoute.printPath(route), props: { route } });
+
       return ToastProvider(h, {
         key: "toasts",
         props: { timeout: 6000, limit: 3 },
@@ -201,19 +284,10 @@ const root = <R, Services>(
               Launcher: (route) =>
                 LauncherPage(h, {
                   key: AppRoute.printPath(route),
-                  props: { views: infos },
+                  props: { views: infos, canRegisterHosts: model.canRegisterHosts },
                 }),
-              Workspace: (route) =>
-                Workspace(h, {
-                  key: AppRoute.printPath(route),
-                  props: { route },
-                  fallback: (result) =>
-                    result._tag === "Initial"
-                      ? h.text("")
-                      : h.p
-                          .class("page-failure")
-                          .children("This workspace stopped. Reload to try again."),
-                }),
+              Workspace: showWorkspace,
+              SavedWorkspace: showWorkspace,
               NotFound: () =>
                 h.main.class("gate").children(
                   h.div.class("gate-card md-card").children(
@@ -287,9 +361,14 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
       Layer.mergeAll(
         Authenticate.layer,
         Gateway.Hosts.layer,
+        Gateway.ResolveNotebook.layer,
         Gateway.Identity.layer,
         Gateway.AddHost.layer,
         Host.Notebooks.layer,
+        Host.ImportFile.layer,
+        Host.SqlSources.layer,
+        Host.JoinSources.layer,
+        Host.ManageNotebook.layer,
       ),
     ),
   );

@@ -2,16 +2,27 @@ import { Router } from "@effect/ui";
 import { Html } from "@effect/ui/html";
 import { HtmlLocator, HtmlPlay } from "@effect/ui/html/testing";
 import { Locator, TestHost } from "@effect/ui/testing";
+import * as Relations from "@mori/protocol/Relations";
 import * as Gateway from "@mori/view/Gateway";
 import * as Host from "@mori/view/Host";
 import * as Notebook from "@mori/view/Notebook";
 import type * as Snapshot from "@mori/view/Snapshot";
-import type * as View from "@mori/view/View";
+import * as View from "@mori/view/View";
 import { assert, it } from "@effect/vitest";
-import { Effect, Layer, Stream } from "effect";
+import { Effect, Layer, Schema, Stream } from "effect";
 import * as App from "../src/App.ts";
 import { AppRoute } from "../src/routes.ts";
-import { flow, freshness, graph, lineage, runs } from "../src/views/registry.ts";
+import {
+  database,
+  flow,
+  freshness,
+  graph,
+  inputs,
+  lineage,
+  notebook,
+  results,
+  runs,
+} from "../src/views/registry.ts";
 import { forecast, tier } from "./notebooks.ts";
 
 const views = [graph, flow, lineage, runs, freshness] as const;
@@ -36,37 +47,46 @@ const NoopHtmlHost = Layer.succeed(Html.Host, {
   showPicker: () => false,
 });
 
-/**
- * The app on a Python host whose one notebook is `forecast`, or `notebook`, recording
- * what it sends.
- */
+/** The app on a host with one notebook, recording notebook subscriptions and commands. */
 const host = (
   url: string,
   notebook: Snapshot.Snapshot = forecast(["current", "current", "current"]),
+  engine = "python",
+  catalogOperations = notebook.operations,
+  secondHost = false,
 ) => {
   const sent: Array<string> = [];
+  const opened: Array<Notebook.Target> = [];
+  const primary: Gateway.HostSummary = {
+    id: "py",
+    name: engine,
+    url: "http://127.0.0.1:2718/api/marimo/v1",
+    source: "local",
+    engine,
+    description: null,
+    pid: 1,
+  };
 
   const layer = Layer.mergeAll(
     Router.memory({ routes: AppRoute, url }),
     App.Authenticate.toLayer(() =>
-      Effect.succeed(App.AppMessage.SucceededAuthenticate()),
+      Effect.succeed(App.AppMessage.SucceededAuthenticate({ canRegisterHosts: true })),
     ),
     Gateway.Hosts.toLayer(() =>
-      Effect.succeed([
-        {
-          id: "py",
-          name: "marimo",
-          url: "http://127.0.0.1:2718/api/marimo/v1",
-          source: "local",
-          engine: "python",
-          description: null,
-          pid: 1,
-        },
-      ]),
+      Effect.succeed(
+        secondHost
+          ? [primary, { ...primary, id: "other", name: "Other host" }]
+          : [primary],
+      ),
+    ),
+    Gateway.ResolveNotebook.toLayer(({ address }) =>
+      "host" in address
+        ? Effect.succeed({ ...address, source: null })
+        : Effect.fail(new Gateway.Rejected({ message: "Notebook unavailable" })),
     ),
     Gateway.Identity.toLayer(() => Effect.succeed("tab")),
     Gateway.AddHost.toLayer(() => Effect.die("This test adds no hosts")),
-    Host.Notebooks.toLayer(() =>
+    Host.Notebooks.toLayer(({ host }) =>
       Effect.succeed({
         phase: "live" as const,
         connection: "connected" as const,
@@ -75,18 +95,28 @@ const host = (
         notebooks: [
           {
             id: "n1",
-            name: "forecast",
+            name: host === "py" ? "forecast" : "ledger",
             path: "forecast.py",
             project: "p",
             runtime: null,
             attachments: [],
+            operations: host === "py" ? catalogOperations : [],
             modifiedAt: null,
             engines: [],
           },
         ],
       }),
     ),
-    Notebook.Live.toLayer(() => Stream.concat(Stream.make(notebook), Stream.never)),
+    Host.ManageNotebook.toLayer(() => Effect.die("This test manages no notebooks")),
+    Host.ImportFile.toLayer(() => Effect.die("This test imports no notebooks")),
+    Host.JoinSources.toLayer(() => Effect.die("This test joins no sources")),
+    Host.SqlSources.toLayer(() => Effect.succeed([])),
+    Notebook.Live.toLayer((target) =>
+      Stream.suspend(() => {
+        opened.push(target);
+        return Stream.concat(Stream.make(notebook), Stream.never);
+      }),
+    ),
     Notebook.Edit.toLayer(({ changes }) =>
       Effect.sync(() => {
         sent.push(
@@ -153,7 +183,7 @@ const host = (
     NoopHtmlHost,
   ).pipe(Layer.provideMerge(TestHost.layer()));
 
-  return { sent, layer };
+  return { sent, opened, layer };
 };
 
 const props = Effect.map(Router.currentRoute(AppRoute), (route) => ({
@@ -164,6 +194,247 @@ const props = Effect.map(Router.currentRoute(AppRoute), (route) => ({
 const currentUrl = Effect.map(Router.Router, (router) => router.location().url);
 
 const region = (name: string) => HtmlLocator.role("region", { name });
+
+const ViewProbe = Html.component({
+  name: "ViewProbe",
+  props: View.Props,
+  model: Schema.Null,
+  message: Schema.Never,
+  events: View.Events,
+}).make({
+  init: () => null,
+  update: ($) => $.model,
+  view: (h) => h.p(`Mounted for ${h.props.notebook}`),
+});
+
+const ViewWeb = App.makeNoDeps(
+  [notebook, graph, inputs, results, database].map((view) =>
+    View.define({ ...view, component: ViewProbe }),
+  ),
+);
+const readOnly = { ...forecast(["current", "current", "current"]), operations: [] };
+const sql = { ...readOnly, operations: ["mori.sql.catalog"] };
+const liveBinding = {
+  ...readOnly,
+  bindings: [
+    {
+      id: "armed",
+      runtime_id: "runtime",
+      revision: 1,
+      control: { kind: "boolean" as const },
+      value: true,
+    },
+  ],
+};
+const viewHosts = [
+  { engine: "python", snapshot: readOnly, companion: "Graph" },
+  { engine: "javascript", snapshot: readOnly, companion: "Graph" },
+  {
+    engine: "lua",
+    snapshot: { ...readOnly, operations: ["mori.binding.commit"] },
+    companion: "Inputs",
+  },
+  { engine: "lua", snapshot: liveBinding, companion: "Inputs" },
+  { engine: "duckdb", snapshot: sql, companion: "Database" },
+  { engine: "sqlite", snapshot: sql, companion: "Database" },
+  { engine: "sqlite", snapshot: readOnly, companion: "Graph" },
+] as const;
+
+for (const { engine, snapshot, companion } of viewHosts) {
+  const notebookHost = host("/h/py/n/n1", snapshot, engine);
+  it.layer(notebookHost.layer, { buildPerTest: true })(
+    `${engine} with ${companion}`,
+    (it) => {
+      it.effect(
+        "opens the declared default panes and offers the standard read views",
+        () =>
+          Effect.gen(function* () {
+            const play = yield* HtmlPlay.make(ViewWeb, props);
+
+            yield* play.expect(region("Notebook view")).toExist();
+            yield* play.expect(region(`${companion} view`)).toExist();
+            yield* play.keydown(
+              HtmlLocator.role("combobox", { name: "View: Notebook" }),
+              "ArrowDown",
+            );
+            yield* play
+              .expect(HtmlLocator.role("option", { name: /^Inputs/ }))
+              .toExist();
+            yield* play
+              .expect(HtmlLocator.role("option", { name: /^Results/ }))
+              .toExist();
+            if (companion === "Database") {
+              yield* play
+                .expect(HtmlLocator.role("option", { name: /^Database/ }))
+                .toExist();
+            } else {
+              yield* play
+                .expect(HtmlLocator.role("option", { name: /^Database/ }))
+                .toBeAbsent();
+            }
+          }),
+      );
+    },
+  );
+}
+
+const cold = host("/", sql, "sqlite", sql.operations, true);
+it.layer(cold.layer, { buildPerTest: true })("Cold catalog", (it) => {
+  it.effect(
+    "opens view links from advertised operations with no notebook subscription",
+    () =>
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(ViewWeb, props);
+        yield* play
+          .expect(HtmlLocator.role("button", { name: "Notebook actions for ledger" }))
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("link", { name: /^forecast/ }))
+          .toHaveAttribute("href", "/h/py/n/n1");
+        yield* play
+          .expect(HtmlLocator.role("link", { name: /^ledger/ }))
+          .toHaveAttribute("href", "/h/other/n/n1");
+        yield* play.keydown(
+          HtmlLocator.role("button", { name: "Notebook actions for forecast" }),
+          "ArrowDown",
+        );
+        yield* play
+          .expect(HtmlLocator.role("menuitem", { name: /^Database/ }))
+          .toHaveAttribute("href", "/h/py/n/n1?panes=database");
+        yield* play
+          .expect(HtmlLocator.role("menuitem", { name: /^Inputs/ }))
+          .toHaveAttribute("href", "/h/py/n/n1?panes=inputs");
+        yield* play
+          .expect(HtmlLocator.role("menuitem", { name: /^Results/ }))
+          .toHaveAttribute("href", "/h/py/n/n1?panes=results");
+        yield* play.keydown(
+          HtmlLocator.role("menuitem", { name: /^Notebook/ }),
+          "Escape",
+        );
+        yield* play.keydown(
+          HtmlLocator.role("button", { name: "Notebook actions for ledger" }),
+          "ArrowDown",
+        );
+        yield* play
+          .expect(HtmlLocator.role("menuitem", { name: /^Database/ }))
+          .toBeAbsent();
+        yield* play
+          .expect(HtmlLocator.role("menuitem", { name: /^Results/ }))
+          .toHaveAttribute("href", "/h/other/n/n1?panes=results");
+        assert.deepStrictEqual(cold.opened, []);
+      }),
+  );
+});
+
+const restricted = host(
+  "/h/py/n/n1?panes=database,results",
+  readOnly,
+  "sqlite",
+  sql.operations,
+);
+it.layer(restricted.layer, { buildPerTest: true })("Unavailable view link", (it) => {
+  it.effect("preserves the requested pane and allows selecting an available view", () =>
+    Effect.gen(function* () {
+      const play = yield* HtmlPlay.make(ViewWeb, props);
+      yield* play
+        .expect(
+          Locator.inside(
+            region("Database view"),
+            Locator.text(
+              "Database is unavailable for this notebook. Choose another view above.",
+            ),
+          ),
+        )
+        .toExist();
+      yield* play
+        .expect(Locator.inside(region("Database view"), Locator.text("Mounted for n1")))
+        .toBeAbsent();
+      yield* play
+        .expect(Locator.inside(region("Results view"), Locator.text("Mounted for n1")))
+        .toExist();
+      yield* play.click(HtmlLocator.role("combobox", { name: "View: Database" }));
+      yield* play.click(HtmlLocator.role("option", { name: /^Inputs/ }));
+      assert.include(yield* currentUrl, "panes=inputs%2Cresults");
+    }),
+  );
+});
+
+const relationSnapshot = {
+  ...readOnly,
+  operations: ["mori.relation.query"],
+  cells: readOnly.cells.map((cell) =>
+    cell.id === "forecast"
+      ? {
+          ...cell,
+          output: {
+            mimetype: "text/plain",
+            data: "",
+            relation: Schema.decodeUnknownSync(Relations.Relation)({
+              id: "out",
+              execution_id: "a-forecast",
+              revision: "same-revision",
+              columns: [{ name: "value", type: "VARCHAR" }],
+              rows: 1,
+            }),
+          },
+        }
+      : cell,
+  ),
+};
+const relationWorkspace = host(
+  "/h/py/n/n1?panes=results&cell=forecast",
+  relationSnapshot,
+  "sqlite",
+  relationSnapshot.operations,
+  true,
+);
+const ResultsWeb = App.makeNoDeps([results]);
+const relationGateway = Gateway.layer({
+  origin: "http://example.test",
+  fetch: (input, init) => {
+    const request = new Request(input, init);
+    const path = new URL(request.url).pathname;
+    assert.match(
+      path,
+      /^\/api\/hosts\/(py|other)\/marimo\/notebooks\/n1\/executions\/a-forecast\/relation\/query$/,
+    );
+    return Promise.resolve(
+      Response.json({
+        kind: "page",
+        offset: 0,
+        total: 1,
+        rows: [[path.startsWith("/api/hosts/py/") ? "forecast row" : "ledger row"]],
+      }),
+    );
+  },
+});
+
+it.layer(Layer.merge(relationWorkspace.layer, relationGateway), { buildPerTest: true })(
+  "Results deep links",
+  (it) => {
+    it.effect("loads the result from the host named in the route", () =>
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(ResultsWeb, props);
+        yield* play
+          .expect(HtmlLocator.role("gridcell", { name: "forecast row" }))
+          .toExist();
+
+        const router = yield* Router.Router;
+        yield* router.navigate("/h/other/n/n1?panes=results&cell=forecast");
+        yield* play
+          .expect(HtmlLocator.role("gridcell", { name: "ledger row" }))
+          .toExist();
+        yield* play
+          .expect(HtmlLocator.role("gridcell", { name: "forecast row" }))
+          .toBeAbsent();
+        assert.deepStrictEqual(relationWorkspace.opened, [
+          { host: "py", notebook: "n1" },
+          { host: "other", notebook: "n1" },
+        ]);
+      }),
+    );
+  },
+);
 
 const workspace = host("/h/py/n/n1?panes=graph,flow");
 
@@ -271,7 +542,7 @@ it.layer(streaming.layer, { buildPerTest: true })(
         const play = yield* HtmlPlay.make(Web, props);
 
         yield* play
-          .expect(HtmlLocator.role("button", { name: /^Run stale/ }))
+          .expect(HtmlLocator.role("button", { name: /^Run (notebook|stale)/ }))
           .toBeDisabled();
         assert.deepStrictEqual(streaming.sent, []);
       }),
@@ -282,7 +553,13 @@ it.layer(streaming.layer, { buildPerTest: true })(
 const unsavedIdle = (): Snapshot.Snapshot => ({
   ...forecast(["current", "current", "current"]),
   runtime: { id: "rt1", status: "ready", message: null, failed: false },
-  document: { etag: "doc-3", orderEtag: "order-1", savedEtag: "doc-1", saved: false },
+  document: {
+    etag: "doc-3",
+    order: ["growth", "forecast", "summary"],
+    orderEtag: "order-1",
+    savedEtag: "doc-1",
+    saved: false,
+  },
 });
 
 const idle = host("/h/py/n/n1?panes=graph", unsavedIdle());
@@ -317,6 +594,7 @@ const conflicted = host("/h/py/n/n1?panes=graph", {
   ...unsavedIdle(),
   document: {
     etag: "doc-disk",
+    order: ["growth", "forecast", "summary"],
     orderEtag: "order-1",
     savedEtag: "doc-1",
     saved: false,

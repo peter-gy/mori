@@ -11,6 +11,7 @@ import { TrackNear } from "../src/components/Approach.ts";
 import { RenderFrame } from "../src/components/Media.ts";
 import { failure, notice } from "../src/components/Notice.ts";
 import { Reveal } from "../src/components/Reveal.ts";
+import { SaveDecisionProvider, decide } from "../src/components/SaveDecision.ts";
 import { NotebookView } from "../src/views/notebook/NotebookView.ts";
 import { LineageView } from "../src/views/lineage/LineageView.ts";
 import { forecast, tier } from "./notebooks.ts";
@@ -44,9 +45,9 @@ const edit = (base: string) => ({
   ],
 });
 
-const stale = (current: string) =>
+const stale = (current: string, operation = "notebook.edit") =>
   new Notebook.OperationFailed({
-    operation: "notebook.edit",
+    operation,
     status: 412,
     title: "Precondition failed",
     detail: null,
@@ -120,7 +121,7 @@ describe("NotebookView", () => {
       }),
   );
 
-  it.effect("shows the engine a composite cell names and nudges its literal", () =>
+  it.effect("shows the engine a composite cell names", () =>
     Effect.gen(function* () {
       const s = yield* HtmlScene.make(NotebookView, props);
 
@@ -129,8 +130,6 @@ describe("NotebookView", () => {
         forecast(["current", "current", "current"], "a", "%%sql\ngrowth = 0.08"),
       )
         .expect(Locator.text("%%sql"))
-        .toExist()
-        .expect(HtmlLocator.role("button", { name: "Increase growth" }))
         .toExist();
     }),
   );
@@ -146,7 +145,7 @@ describe("NotebookView", () => {
     }),
   );
 
-  it.effect("runs and saves exactly the revision its edit wrote", () =>
+  it.effect("admits the exact edited revision before a save can format it", () =>
     Effect.gen(function* () {
       const s = yield* HtmlScene.make(NotebookView, props);
 
@@ -165,23 +164,27 @@ describe("NotebookView", () => {
         ],
       });
 
-      s.resolve(Notebook.Edit, accepted("etag-2")).expectExact(
-        Notebook.Run,
-        Notebook.Save,
-      );
+      s.resolve(Notebook.Edit, accepted("etag-2")).expectExact(Notebook.Run);
       assert.deepStrictEqual(s.pending[0]?.command.args, {
         target,
         cells: [{ id: "growth", etag: "etag-2" }],
       });
-      assert.deepStrictEqual(s.pending[1]?.command.args, { target, etag: "doc-2" });
-      s.resolve(Notebook.Run, "r1")
-        .resolve(Notebook.Save, "doc-2")
+      s.resolve(Notebook.Run, "r1").expectExact(Notebook.Save);
+      assert.deepStrictEqual(s.pending[0]?.command.args, { target, etag: "doc-2" });
+      s.expect(code("growth"))
+        .toHaveValue("growth = 0.12")
+        .loaded(
+          "notebook",
+          forecast(["outdated", "outdated", "outdated"], "a", "growth = 0.120"),
+        )
+        .resolve(Notebook.Save, "doc-3")
+        .expectExact()
         .expect(code("growth"))
-        .toHaveValue("growth = 0.12");
+        .toHaveValue("growth = 0.120");
     }),
   );
 
-  it.effect("sends one edit however often a pending draft is run", () =>
+  it.effect("sends one edit and one run while submission is pending", () =>
     Effect.gen(function* () {
       const s = yield* HtmlScene.make(NotebookView, props);
 
@@ -193,8 +196,16 @@ describe("NotebookView", () => {
         .childEmit(TipButton, "run-growth", TipButtonEvents.Pressed())
         .expectExact(Notebook.Edit)
         .resolve(Notebook.Edit, accepted("etag-2"))
-        .expectExact(Notebook.Run, Notebook.Save)
+        .keepPending(Notebook.Run)
+        .loaded(
+          "notebook",
+          forecast(["outdated", "outdated", "outdated"], "a", "growth = 0.12"),
+        )
+        .keydown(code("growth"), "Enter", { meta: true })
+        .childEmit(TipButton, "run-growth", TipButtonEvents.Pressed())
+        .expectExact(Notebook.Run)
         .resolve(Notebook.Run, "r1")
+        .expectExact(Notebook.Save)
         .resolve(Notebook.Save, "doc-2");
     }),
   );
@@ -227,46 +238,64 @@ describe("NotebookView", () => {
           .expectExact(Notebook.Edit);
         assert.deepStrictEqual(s.pending[0]?.command.args, edit("etag-growth = 0.1"));
         s.resolve(Notebook.Edit, accepted("etag-3"))
-          .expectExact(Notebook.Run, Notebook.Save)
+          .expectExact(Notebook.Run)
           .resolve(Notebook.Run, "r2")
           .resolve(Notebook.Save, "doc-2");
       }),
   );
 
-  it.effect("runs the accepted parameter revision as soon as its edit succeeds", () =>
+  it.effect("reports a changed cell before admission and keeps the peer's source", () =>
     Effect.gen(function* () {
       const s = yield* HtmlScene.make(NotebookView, props);
-      const increase = HtmlLocator.role("button", { name: "Increase growth" });
+      const error = stale("etag-growth = 0.1", "runtime.run");
 
       s.loaded("notebook", forecast(["current", "current", "current"]))
-        .click(increase)
-        .expectExact(Notebook.Edit)
-        .expect(increase)
-        .toBeDisabled();
-      assert.deepStrictEqual(s.pending[0]?.command.args, {
-        target,
-        changes: [
+        .type(code("growth"), "growth = 0.12")
+        .keydown(code("growth"), "Enter", { shift: true })
+        .resolve(Notebook.Edit, accepted("etag-2"))
+        .loaded(
+          "notebook",
+          forecast(["outdated", "outdated", "outdated"], "a", "growth = 0.1"),
+        )
+        .fail(Notebook.Run, error)
+        .expectExact()
+        .sent(ToastProvider, notice(failure(error)))
+        .expect(code("growth"))
+        .toHaveValue("growth = 0.1");
+    }),
+  );
+
+  it.effect("asks for a save decision after the run was admitted", () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(NotebookView, props);
+      const error = new Notebook.OperationFailed({
+        operation: "notebook.save",
+        status: 409,
+        title: "The file changed outside the host",
+        detail: null,
+        cell: null,
+        current: null,
+        decisions: [
           {
-            kind: "replace_cell",
-            base_etag: "etag-growth = 0.08",
-            cell: {
-              id: "growth",
-              code: "growth = 0.088",
-              name: "_",
-              config: settings,
-            },
+            id: "file-changed",
+            prompt: "The file changed",
+            options: [
+              { id: "reload", label: "Reload" },
+              { id: "overwrite", label: "Overwrite" },
+            ],
           },
         ],
       });
 
-      s.resolve(Notebook.Edit, accepted("etag-2"))
-        .expectExact(Notebook.Run, Notebook.Save)
-        .resolve(Notebook.Save, "doc-2");
-      assert.deepStrictEqual(s.pending[0]?.command.args, {
-        target,
-        cells: [{ id: "growth", etag: "etag-2" }],
-      });
-      s.resolve(Notebook.Run, "r2");
+      s.loaded("notebook", forecast(["current", "current", "current"]))
+        .type(code("growth"), "growth = 0.12")
+        .keydown(code("growth"), "Enter", { shift: true })
+        .resolve(Notebook.Edit, accepted("etag-2"))
+        .expectExact(Notebook.Run)
+        .resolve(Notebook.Run, "r1")
+        .fail(Notebook.Save, error)
+        .expectExact()
+        .sent(SaveDecisionProvider, decide(target, "doc-2", error));
     }),
   );
 
@@ -362,38 +391,52 @@ describe("NotebookView", () => {
     }),
   );
 
-  it.effect("shows a pending input as waiting when the notebook permits no reply", () =>
+  it.effect("honors the author's hidden-code setting before a cell has run", () =>
     Effect.gen(function* () {
-      const s = yield* HtmlScene.make(NotebookView, props);
-      const base = forecast(["running", "queued", "queued"]);
-      const asking: Snapshot.Snapshot = {
+      const base = forecast(["unexecuted", "unexecuted", "unexecuted"]);
+      const snapshot = {
         ...base,
-        operations: base.operations.filter((operation) => operation !== "input.reply"),
-        cells: base.cells.map((cell) =>
-          cell.id === "growth"
-            ? {
-                ...cell,
-                inputs: [
-                  {
-                    id: "i1",
-                    seq: 0,
-                    prompt: "Rate? ",
-                    password: false,
-                    status: "pending" as const,
-                  },
-                ],
-              }
-            : cell,
-        ),
+        cells: base.cells.map((cell) => ({
+          ...cell,
+          config: { ...cell.config, hideCode: cell.id === "summary" },
+        })),
       };
+      const reading = yield* HtmlScene.make(NotebookView, props);
+      reading.loaded("notebook", snapshot).expect(code("summary")).toBeAbsent();
+      const selected = yield* HtmlScene.make(NotebookView, {
+        ...props,
+        selected: "summary",
+      });
+      selected
+        .loaded("notebook", snapshot)
+        .expectMount(Reveal({ id: "summary" }))
+        .expect(code("summary"))
+        .toHaveValue("summary = max(forecast)");
+    }),
+  );
 
-      s.loaded("notebook", asking)
-        .expect(Locator.text("Rate?"))
-        .toExist()
-        .expect(Locator.text("waiting for an answer"))
+  it.effect("selection keeps withheld source unavailable", () =>
+    Effect.gen(function* () {
+      const base = forecast(["unexecuted", "unexecuted", "unexecuted"]);
+      const selected = yield* HtmlScene.make(NotebookView, {
+        ...props,
+        selected: "summary",
+      });
+      selected
+        .loaded("notebook", {
+          ...base,
+          cells: base.cells.map((cell) =>
+            cell.id === "summary" ? { ...cell, code: null, body: null } : cell,
+          ),
+        })
+        .expectMount(Reveal({ id: "summary" }))
+        .expect(code("summary"))
+        .toBeAbsent()
+        .expect(Locator.text("The host withholds this cell's source."))
         .toExist();
     }),
   );
+
   it.effect(
     "reads a rendered output first and shows its code once the cell is selected",
     () =>
@@ -456,6 +499,34 @@ describe("NotebookView", () => {
           .click(name)
           .emitted(View.Events.Selected({ cell: null }));
       }),
+  );
+
+  it.effect("moves a cell with withheld source using only the observed order", () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(NotebookView, props);
+      const base = forecast(["current", "current", "current"]);
+      s.loaded("notebook", {
+        ...base,
+        cells: base.cells.map((cell) => ({ ...cell, code: null })),
+      })
+        .keydown(HtmlLocator.role("button", { name: "forecast" }), "ArrowUp", {
+          alt: true,
+        })
+        .expectExact(Notebook.Edit);
+      assert.deepStrictEqual(s.pending[0]?.command.args, {
+        target,
+        changes: [
+          {
+            kind: "set_order",
+            base_etag: "order-1",
+            order: ["forecast", "growth", "summary"],
+          },
+        ],
+      });
+      s.resolve(Notebook.Edit, { document: "doc-moved", cells: [] })
+        .expectExact(Notebook.Save)
+        .resolve(Notebook.Save, "doc-moved");
+    }),
   );
 
   it.effect("deletes a cell from its menu and saves the document", () =>
