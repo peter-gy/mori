@@ -1,0 +1,186 @@
+/** A column's distribution as bars that filter the rows they count. @module */
+import { Mount } from "@effect/ui";
+import type { Html } from "@effect/ui/html";
+import type * as Relations from "@mori/protocol/Relations";
+import { Effect, Queue, Stream } from "effect";
+import { applied } from "./filters.ts";
+import type { Kind } from "./format.ts";
+import { count, numeric, summaryValue } from "./format.ts";
+
+/** Reports the columns whose header cells are on screen, so only they load summaries. */
+export const ObserveColumns = Mount.makeStream(
+  "ObserveRelationColumns",
+  {},
+  (node: HTMLElement) =>
+    Stream.callback<ReadonlyArray<number>>((queue) =>
+      Effect.acquireRelease(
+        Effect.sync(() => {
+          const visible = new Set<number>();
+          const observer = new IntersectionObserver(
+            (entries) => {
+              for (const entry of entries) {
+                const column = Number(entry.target.getAttribute("data-profile-column"));
+                if (entry.isIntersecting) {
+                  visible.add(column);
+                } else {
+                  visible.delete(column);
+                }
+              }
+              Queue.offerUnsafe(
+                queue,
+                [...visible].sort((a, b) => a - b),
+              );
+            },
+            { threshold: 0.1 },
+          );
+          for (const cell of node.querySelectorAll("[data-profile-column]")) {
+            observer.observe(cell);
+          }
+          return observer;
+        }),
+        (observer) => Effect.sync(() => observer.disconnect()),
+      ),
+    ),
+);
+
+type Bar = {
+  readonly key: string;
+  readonly label: string;
+  readonly count: number;
+  readonly filters: ReadonlyArray<Relations.Filter>;
+};
+
+/** The bars of a profile: its numeric bins, or else its most frequent values. */
+export function bars(
+  profile: Relations.Profile,
+  column: number,
+  kind: Kind,
+  name: string,
+  limit: number,
+): ReadonlyArray<Bar> {
+  const bins = profile.bins ?? [];
+  if (bins.length > 0) {
+    return bins.map(({ low, high, count: frequency }, index) => {
+      const last = index === bins.length - 1;
+      return {
+        key: String(index),
+        label: `${summaryValue(low, kind, name)} – ${summaryValue(high, kind, name)}`,
+        count: frequency,
+        filters: [
+          { column, op: "gte", value: low },
+          { column, op: last ? "lte" : "lt", value: high },
+        ],
+      };
+    });
+  }
+  return profile.top.slice(0, limit).map(({ value, count: frequency }) => ({
+    key: value,
+    label: value === "" ? '""' : summaryValue(value, kind, name),
+    count: frequency,
+    filters: [{ column, op: "eq", value }],
+  }));
+}
+
+const compact = new Intl.NumberFormat("en-US", {
+  notation: "compact",
+  maximumFractionDigits: 1,
+});
+
+/** A bound of a header's range, short enough for a narrow column. */
+function bound(value: string, kind: Kind, name: string) {
+  const number = Number(value);
+  if (numeric(kind) && Number.isFinite(number) && Math.abs(number) >= 10_000) {
+    return compact.format(number);
+  }
+  return kind === "time" ? value.slice(0, 10) : summaryValue(value, kind, name);
+}
+
+/** A date range as short as its span allows: `2024-03-01 – 03-31` or `2023-01 – 2025-12`. */
+function dates(min: string, max: string) {
+  const [low, high] = [min.slice(0, 10), max.slice(0, 10)];
+  if (low === high) {
+    return low;
+  }
+  return low.slice(0, 4) === high.slice(0, 4)
+    ? `${low} – ${high.slice(5)}`
+    : `${low.slice(0, 7)} – ${high.slice(0, 7)}`;
+}
+
+/** The muted line under a header's bars: the range, the distinct count, the nulls. */
+export function caption(profile: Relations.Profile, kind: Kind, name: string) {
+  const { min, max } = profile;
+  const range =
+    min === null ||
+    max === null ||
+    !(numeric(kind) || kind === "date" || kind === "time")
+      ? `${count(profile.distinct)} ${profile.distinct === 1 ? "value" : "values"}`
+      : kind === "date" || kind === "time"
+        ? dates(min, max)
+        : min === max
+          ? bound(min, kind, name)
+          : `${bound(min, kind, name)} – ${bound(max, kind, name)}`;
+  const share = profile.total === 0 ? 0 : profile.nulls / profile.total;
+  return share === 0
+    ? range
+    : `${range} · ${share < 0.01 ? "<1" : Math.round(share * 100)}% null`;
+}
+
+/**
+ * Bars that each filter the rows they count. Hovering one shows its value and
+ * count in place of `rest`, the caption, without a message reaching the Model.
+ */
+export const Bars = <M>(
+  h: Html.H<M>,
+  options: {
+    readonly name: string;
+    readonly bars: ReadonlyArray<Bar>;
+    readonly filters: ReadonlyArray<Relations.Filter>;
+    readonly rest: string;
+    readonly pick: (filters: ReadonlyArray<Relations.Filter>) => M;
+    readonly focusable: boolean;
+  },
+) => {
+  const { name, filters, rest, pick, focusable } = options;
+  const maximum = Math.max(1, ...options.bars.map((bar) => bar.count));
+  const active = options.bars.some((bar) => applied(filters, bar.filters));
+  return h.div
+    .class("relation-bars")
+    .attrs({
+      role: "group",
+      "aria-label": `Distribution of ${name}`,
+      "aria-description": rest,
+      "data-active": active ? "" : undefined,
+    })
+    .children(
+      h.div.class("relation-bars-plot").children(
+        options.bars.map((bar) => {
+          const on = applied(filters, bar.filters);
+          const label = `${bar.label}, ${count(bar.count)} ${bar.count === 1 ? "row" : "rows"}`;
+          return h.button
+            .key(bar.key)
+            .attrs({
+              type: "button",
+              tabindex: focusable ? undefined : "-1",
+              "aria-label": `${on ? "Remove filter" : "Filter"} ${name}: ${label}`,
+              "aria-pressed": on ? "true" : "false",
+              "data-on": on ? "" : undefined,
+            })
+            .disabled(bar.count === 0 || bar.label.length > 4096)
+            .on("click", pick(bar.filters))
+            .children(
+              h.i.style({
+                height: `${Math.max(bar.count === 0 ? 0 : 6, (100 * bar.count) / maximum)}%`,
+              }),
+              h.span
+                .class("relation-bars-tip")
+                .attr("aria-hidden", "true")
+                .children(
+                  h.span.children(bar.label),
+                  h.span.children(count(bar.count)),
+                ),
+            );
+        }),
+      ),
+      h.span.class("relation-bars-caption").attr("title", rest).children(rest),
+    );
+};

@@ -1376,24 +1376,31 @@ it("queries and exports a retained table in the normal notebook output", async (
     await table.getByText(/^1–\d+ of 680 rows$/).waitFor();
     expect(await grid.getByRole("row").count()).toBeLessThan(25);
     expect(await grid.getAttribute("aria-rowcount")).toBe("681");
-    expect(await grid.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(
-      true,
-    );
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(420);
 
+    // A tap opens the row inspector, which reads a wide row on a phone.
     await grid.getByRole("gridcell", { name: "even", exact: true }).first().tap();
+    const inspector = table.getByRole("region", { name: "Row 1" });
+    await inspector.getByText("sample", { exact: true }).waitFor();
     await grid.press("ArrowRight");
     await grid.press("ControlOrMeta+C");
-    await table.getByText("Copied to clipboard.").waitFor();
+    await table.getByText("Copied", { exact: true }).waitFor();
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("0");
+    await grid.press("Escape");
+    await expect.poll(() => inspector.count()).toBe(0);
 
-    await grid.getByRole("checkbox", { name: "Select row 1", exact: true }).check();
+    await grid.getByRole("rowheader", { name: "1", exact: true }).tap();
+    await table.getByText("1 selected", { exact: true }).waitFor();
     await table.getByRole("button", { name: "Copy rows", exact: true }).click();
     await expect
       .poll(() => page.evaluate(() => navigator.clipboard.readText()))
       .toBe("group\tscore\tnote\r\neven\t0\tsample");
+    await table.getByRole("button", { name: "Clear", exact: true }).click();
 
-    await table.getByRole("button", { name: "Next", exact: true }).click();
+    await table.getByRole("button", { name: "Jump to row", exact: true }).click();
+    const jump = table.getByRole("spinbutton", { name: "Jump to row" });
+    await jump.fill("51");
+    await jump.press("Enter");
     await table.getByText(/^51–\d+ of 680 rows$/).waitFor();
     await grid
       .locator('[aria-rowindex="52"]')
@@ -1432,6 +1439,7 @@ it("queries and exports a retained table in the normal notebook output", async (
       .toBeGreaterThan(previousTop);
     await touch.detach();
 
+    await table.getByRole("button", { name: "Search rows" }).click();
     const search = table.getByRole("searchbox", { name: "Search rows" });
     const [superseded] = await Promise.all([
       page.waitForRequest(
@@ -1447,9 +1455,10 @@ it("queries and exports a retained table in the normal notebook output", async (
     await aborted;
     pending.resolve();
     await table.getByText(/^1–\d+ of 340 rows · 680 total$/).waitFor();
-    await grid.getByRole("button", { name: "Summary and filters for score" }).click();
-    const summary = table.getByRole("region", { name: "Summary of score" });
-    await summary.getByRole("group", { name: "score histogram" }).waitFor();
+    // On a touch screen a tap on a column's name opens its panel.
+    await grid.getByRole("button", { name: "Sort by score" }).tap();
+    const summary = table.getByRole("dialog", { name: "Column score" });
+    await summary.getByRole("group", { name: "Distribution of score" }).waitFor();
     expect(await summary.getByText("340", { exact: true }).count()).toBe(2);
     await summary
       .getByRole("combobox", { name: "Filter operator for score" })
@@ -1457,24 +1466,28 @@ it("queries and exports a retained table in the normal notebook output", async (
     await summary.getByRole("textbox", { name: "Filter value for score" }).fill("3");
     await summary.getByRole("button", { name: "Add filter" }).click();
     await table.getByText(/^1–\d+ of 339 rows · 680 total$/).waitFor();
-    await summary.getByRole("button", { name: "Close" }).click();
+    await page.keyboard.press("Escape");
+    await expect.poll(() => summary.count()).toBe(0);
 
-    await grid.getByRole("button", { name: "Sort group ascending" }).click();
-    await grid.getByRole("button", { name: "Sort score ascending" }).click();
-    await grid.getByRole("button", { name: "Sort score descending" }).click();
-    await table.getByRole("button", { name: "Columns", exact: true }).click();
-    await table.getByRole("checkbox", { name: "note", exact: true }).uncheck();
+    await grid.getByRole("button", { name: "Sort by group" }).click();
+    await grid.getByRole("button", { name: "Sort by score" }).click();
+    await grid.getByRole("button", { name: "Sort by score descending" }).click();
+    await grid.getByRole("button", { name: "Sort by note" }).tap();
+    await table
+      .getByRole("dialog", { name: "Column note" })
+      .getByRole("button", { name: "Hide column" })
+      .click();
+    await table.getByRole("button", { name: "Show all columns" }).waitFor();
     await table.getByText(/^1–\d+ of 339 rows · 680 total$/).waitFor();
     await expect
       .poll(() => grid.getByRole("gridcell").nth(1).textContent())
       .toBe("679");
     expect(await grid.getByRole("columnheader").count()).toBe(3);
-    await table.getByRole("button", { name: "Columns", exact: true }).click();
-    await table.getByRole("button", { name: "Export", exact: true }).click();
 
     for (const format of ["CSV", "TSV", "JSON"]) {
       const filename = "records." + format.toLowerCase();
-      await table.getByRole("button", { name: format, exact: true }).click();
+      await table.getByRole("button", { name: "Table actions" }).click();
+      await page.getByRole("menuitem", { name: "Download " + format }).click();
       const [download] = await Promise.all([
         page.waitForEvent("download", { timeout: 5000 }),
         table.getByRole("link", { name: "Download " + filename, exact: true }).click(),
@@ -1511,9 +1524,7 @@ it("queries and exports a retained table in the normal notebook output", async (
     await article.hover();
     await article.getByRole("button", { name: "Run cell", exact: true }).click();
     await table.getByText(/^1–\d+ of 680 rows$/).waitFor();
-    expect(
-      await table.getByRole("searchbox", { name: "Search rows" }).inputValue(),
-    ).toBe("");
+    expect(await table.getByRole("searchbox", { name: "Search rows" }).count()).toBe(0);
     const results = new URL(page.url());
     results.searchParams.set("panes", "results");
     await page.goto(results.toString());
@@ -1682,8 +1693,8 @@ it.each(["duckdb", "sqlite"] as const)(
       const grid = notebook.getByRole("grid").first();
       await grid.getByRole("gridcell").first().waitFor();
       const table = notebook.getByRole("region", { name: /Table output/ }).first();
-      await table.getByRole("button", { name: "Export", exact: true }).click();
-      await table.getByRole("button", { name: "JSON", exact: true }).click();
+      await table.getByRole("button", { name: "Table actions" }).click();
+      await page.getByRole("menuitem", { name: "Download JSON" }).click();
       const [download] = await Promise.all([
         page.waitForEvent("download"),
         table.getByRole("link", { name: /Download .*\.json/ }).click(),
@@ -1798,22 +1809,23 @@ it.each(["duckdb", "sqlite"] as const)(
       const table = notebook.getByRole("region", { name: /Table output/ }).first();
       await table.getByText(/^1–\d+ of 1,200 rows$/).waitFor();
 
-      await table.getByRole("button", { name: "Summary and filters for id" }).click();
-      const summary = table.getByRole("region", { name: "Summary of id" });
+      await table
+        .getByRole("button", { name: "Column id: summary and filters" })
+        .click();
+      const summary = table.getByRole("dialog", { name: "Column id" });
       await summary
         .getByRole("combobox", { name: "Filter operator for id" })
         .selectOption("gte");
       await summary.getByRole("textbox", { name: "Filter value for id" }).fill("100");
       await summary.getByRole("button", { name: "Add filter" }).click();
-      await summary.getByRole("button", { name: "Close" }).click();
-      await table.getByRole("button", { name: "Sort id ascending" }).click();
-      await table.getByRole("button", { name: "Sort id descending" }).click();
+      await summary.getByRole("button", { name: "Descending" }).click();
       await table.getByText(/^1–\d+ of 1,100 rows · 1,200 total$/).waitFor();
       await table.getByRole("gridcell", { name: "1199", exact: true }).waitFor();
 
-      await table.getByRole("button", { name: "Export", exact: true }).click();
+      await page.keyboard.press("Escape");
       const download = async (format: "JSON" | "CSV") => {
-        await table.getByRole("button", { name: format, exact: true }).click();
+        await table.getByRole("button", { name: "Table actions" }).click();
+        await page.getByRole("menuitem", { name: "Download " + format }).click();
         const [file] = await Promise.all([
           page.waitForEvent("download"),
           table
@@ -1927,7 +1939,12 @@ it("scrolls a 12,000-row result through bounded pages and resets after selection
   page.setDefaultTimeout(8000);
   const transfers: Array<Promise<number>> = [];
   page.on("response", (response) => {
-    if (response.ok() && response.url().endsWith("/relation/query")) {
+    // Column summaries share the endpoint, so count the row pages alone.
+    if (
+      response.ok() &&
+      response.url().endsWith("/relation/query") &&
+      response.request().postData()?.includes('"kind":"page"') === true
+    ) {
       transfers.push(response.body().then((bytes) => bytes.length));
     }
   });
@@ -1961,8 +1978,12 @@ it("scrolls a 12,000-row result through bounded pages and resets after selection
     expect(deepBytes).toBeLessThan(10_000);
 
     const jump = table.getByRole("spinbutton", { name: "Jump to row" });
-    await jump.fill("10001");
-    await jump.press("Enter");
+    const jumpTo = async (row: string) => {
+      await table.getByRole("button", { name: "Jump to row", exact: true }).click();
+      await jump.fill(row);
+      await jump.press("Enter");
+    };
+    await jumpTo("10001");
     await grid.getByRole("gridcell", { name: "10000", exact: true }).waitFor();
     await grid.focus();
     await grid.press("PageDown");
@@ -1972,13 +1993,13 @@ it("scrolls a 12,000-row result through bounded pages and resets after selection
     await grid.press("ControlOrMeta+End");
     await grid.getByRole("gridcell", { name: "11999", exact: true }).waitFor();
 
-    await grid.getByRole("button", { name: "Sort id ascending" }).click();
+    await grid.getByRole("button", { name: "Sort by id", exact: true }).click();
     await grid.getByRole("gridcell", { name: "0", exact: true }).waitFor();
-    await grid.getByRole("button", { name: "Sort id descending" }).click();
+    await grid.getByRole("button", { name: "Sort by id descending" }).click();
     await grid.getByRole("gridcell", { name: "11999", exact: true }).waitFor();
-    await jump.fill("10001");
-    await jump.press("Enter");
+    await jumpTo("10001");
     await grid.getByRole("gridcell", { name: "1999", exact: true }).waitFor();
+    await table.getByRole("button", { name: "Search rows" }).click();
     await table.getByRole("searchbox", { name: "Search rows" }).fill("even");
     await grid.getByRole("gridcell", { name: "11998", exact: true }).waitFor();
     expect(await grid.getAttribute("aria-rowcount")).toBe("6001");
@@ -2000,6 +2021,7 @@ it("jumps to an exact row when a result exceeds the browser scroll range", async
     await editor.press("ControlOrMeta+Enter");
     const table = pane.getByRole("region", { name: /Table output/ }).first();
     await table.getByRole("gridcell", { name: "0", exact: true }).waitFor();
+    await table.getByRole("button", { name: "Jump to row", exact: true }).click();
     const jump = table.getByRole("spinbutton", { name: "Jump to row" });
     await jump.fill("250005");
     await jump.press("Enter");
@@ -2051,22 +2073,27 @@ it.each(["duckdb", "sqlite"] as const)(
         .first()
         .waitFor();
 
+      await table.getByRole("button", { name: "Search rows" }).click();
       await table.getByRole("searchbox", { name: "Search rows" }).fill("MATCH");
       await table
-        .getByRole("button", { name: 'Summary and filters for record"id' })
+        .getByRole("button", { name: 'Column record"id: summary and filters' })
         .click();
-      const summary = table.getByRole("region", { name: 'Summary of record"id' });
+      const summary = table.getByRole("dialog", { name: 'Column record"id' });
       await summary
         .getByRole("combobox", { name: /Filter operator/ })
         .selectOption("gte");
       await summary.getByRole("textbox", { name: /Filter value/ }).fill("4");
       await summary.getByRole("button", { name: "Add filter" }).click();
-      await summary.getByRole("button", { name: "Close" }).click();
-      await table.getByRole("button", { name: "Sort Sort by ascending" }).click();
-      await table.getByRole("button", { name: "Columns", exact: true }).click();
-      await table.getByRole("checkbox", { name: "Sort by", exact: true }).uncheck();
-      await table.getByRole("button", { name: "Columns", exact: true }).click();
-      await table.getByText("1–4 of 4 rows · 6 total", { exact: true }).waitFor();
+      await page.keyboard.press("Escape");
+      await table.getByRole("button", { name: "Sort by Sort by", exact: true }).click();
+      await table
+        .getByRole("button", { name: "Column Sort by: summary and filters" })
+        .click();
+      await table
+        .getByRole("dialog", { name: "Column Sort by" })
+        .getByRole("button", { name: "Hide column" })
+        .click();
+      await table.getByText("4 of 6 rows", { exact: true }).waitFor();
       const selected = await table.getByRole("gridcell").allTextContents();
       expect(selected).toEqual([
         "7",
@@ -2079,7 +2106,8 @@ it.each(["duckdb", "sqlite"] as const)(
         "match",
       ]);
 
-      await table.getByRole("button", { name: "Selection SQL" }).click();
+      await table.getByRole("button", { name: "Table actions" }).click();
+      await page.getByRole("menuitem", { name: "Selection SQL" }).click();
       await table.getByRole("button", { name: "Copy SQL" }).click();
       const sql = await table.locator(".relation-sql code").innerText();
       expect(sql).toContain('FROM "main"."data" AS source');

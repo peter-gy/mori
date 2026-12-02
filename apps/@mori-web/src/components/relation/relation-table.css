@@ -1,218 +1,864 @@
 .relation-table {
+  container: relation / inline-size;
   min-width: 0;
   max-width: 100%;
   color: var(--ink-body);
   font-size: var(--text-caption);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-sm);
+  background: var(--surface);
   overflow: clip;
 }
 
-.relation-toolbar,
-.relation-footer,
-.relation-profile-title,
-.relation-filter,
-.relation-error,
-.relation-pager {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.relation-toolbar,
-.relation-footer,
-.relation-error,
-.relation-profile {
-  padding: 8px 10px;
-}
-
-.relation-toolbar input[type="search"] {
-  flex: 1 1 10rem;
-  min-width: 0;
-}
-
-.relation-table :is(input:not([type="checkbox"]), select) {
-  min-height: 32px;
-  max-width: 100%;
-  padding: 3px 8px;
-  border: 1px solid var(--hairline-strong);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  color: var(--ink-body);
-  font: inherit;
-}
-
-.relation-table input[type="checkbox"] {
-  accent-color: var(--data);
-  margin: 0;
-}
-
-.relation-table :is(button, input, select, summary, [tabindex]):focus-visible {
+.relation-table :is(button, input, select, a, [tabindex]):focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 
-.relation-export {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 0 10px 8px;
-}
-
-.relation-sql {
-  padding: 8px 10px;
-  border-top: 1px solid var(--hairline);
-}
-
-.relation-sql p {
-  margin: 0 0 6px;
-}
-
-.relation-sql pre {
-  max-height: 16rem;
-  overflow: auto;
-  padding: 8px;
-  border: 1px solid var(--hairline);
-}
-
-.relation-sql .relation-toolbar {
-  padding: 0;
-}
-
-.relation-columns {
-  display: flex;
+.relation-table :is(input, select),
+.relation-panel :is(input, select) {
+  height: 28px;
   min-width: 0;
-  max-height: 9rem;
-  overflow: auto;
-  flex-wrap: wrap;
-  align-content: start;
-  gap: 0 12px;
-  margin: 0 10px 8px;
-  border: 1px solid var(--hairline);
+  padding: 0 8px;
+  border: 0;
   border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: var(--shadow-control);
+  color: var(--ink-body);
+  font: inherit;
 }
 
-.relation-columns label {
+/* Caption bar */
+
+.relation-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  padding: 3px 4px 3px 10px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.relation-bar-start {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+}
+
+.relation-bar-end {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-inline-start: auto;
+}
+
+.relation-status,
+.relation-notice {
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.relation-notice {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  min-height: 32px;
-  min-width: 0;
-  cursor: pointer;
-  overflow-wrap: anywhere;
+  gap: 6px;
 }
 
-.relation-filters {
+.relation-range {
+  padding: 2px 3px;
+  margin: -2px -3px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: var(--ink-body);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.relation-jump {
+  display: inline-flex;
+  align-items: center;
+}
+
+.relation-jump input {
+  width: 9ch;
+  height: 24px;
+}
+
+.relation-truncated {
+  color: var(--signal-ink);
+}
+
+.relation-selection {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.relation-selection strong {
+  margin-inline-end: 4px;
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.relation-chips {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-  margin: 0 10px 8px;
+  min-width: 0;
+  margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.relation-filters li {
+.relation-chips li {
   min-width: 0;
 }
 
-.relation-filters span:first-child,
-.relation-column > *,
-.relation-stats dd {
+.relation-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  height: 22px;
+  padding: 0 6px 0 8px;
+  border: 0;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--data) 11%, transparent);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+.relation-chip span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.relation-profile {
-  display: grid;
-  gap: 8px;
-  background: var(--surface-sunken);
-  border-top: 1px solid var(--hairline);
+.relation-chip .md-icon {
+  flex: none;
+  color: var(--ink-muted);
 }
 
-.relation-profile-title {
+.relation-clear,
+.relation-download {
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  color: var(--ink-muted);
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--hairline-strong);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.relation-download {
   color: var(--ink);
 }
 
-.relation-profile-title strong {
-  overflow-wrap: anywhere;
-}
-
-.relation-profile-title span {
+.relation-tool {
   color: var(--ink-muted);
-  font-family: var(--font-mono);
 }
 
-.relation-profile-title button {
-  margin-inline-start: auto;
+.relation-search {
+  width: clamp(9rem, 32cqi, 16rem);
 }
 
-.relation-profile p,
-.relation-error p {
-  margin: 0;
+.relation-menu-popup {
+  min-width: 190px;
 }
 
-.relation-stats {
+.relation-menu-separator {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--hairline);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .relation-range:hover,
+  .relation-chip:hover {
+    background: var(--hover-wash);
+  }
+
+  .relation-chip:hover {
+    background: color-mix(in srgb, var(--data) 18%, transparent);
+  }
+
+  .relation-clear:hover {
+    color: var(--ink);
+  }
+}
+
+/* Selection SQL */
+
+.relation-sql {
+  display: grid;
+  gap: 8px;
+  padding: 8px 10px 10px;
+  border-bottom: 1px solid var(--hairline);
+  background: var(--surface-sunken);
+}
+
+.relation-sql header,
+.relation-sql footer {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px 20px;
+  align-items: center;
+  gap: 6px;
+}
+
+.relation-sql header {
+  justify-content: space-between;
+  color: var(--ink);
+}
+
+.relation-sql strong {
+  font-weight: 500;
+}
+
+.relation-sql p {
+  flex: 1 1 14rem;
   margin: 0;
-}
-
-.relation-stats > div {
-  min-width: 0;
-  max-width: 100%;
-}
-
-.relation-stats dt {
   color: var(--ink-muted);
 }
 
-.relation-stats dd {
+.relation-sql pre {
+  max-height: 14rem;
   margin: 0;
+  padding: 8px 10px;
+  overflow: auto;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--hairline);
+  color: var(--code-plain);
   font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.55;
 }
 
-.relation-histogram {
+/* Grid */
+
+.relation-scroll {
+  max-width: 100%;
+  max-height: var(--relation-grid-height, min(60vh, 360px));
+  overflow: auto;
+  overflow-anchor: none;
+  overscroll-behavior-x: contain;
+}
+
+.relation-scroll:focus-visible {
+  outline: none;
+}
+
+.relation-scroll table {
+  min-width: 100%;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.relation-index-col {
+  width: calc(var(--row-digits, 1) * 1ch + 18px);
+}
+
+.relation-scroll thead {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+.relation-scroll thead th {
+  position: relative;
+  padding: 6px 8px 5px;
+  border-bottom: 1px solid var(--hairline-strong);
+  background: var(--surface);
+  font-weight: 500;
+  text-align: start;
+  vertical-align: bottom;
+}
+
+.relation-head {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.relation-name {
+  display: inline-flex;
+  flex: 1;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+th[data-numeric] .relation-name {
+  justify-content: flex-end;
+}
+
+.relation-name-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.relation-glyph {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 400;
+  letter-spacing: -0.02em;
+  opacity: 0.8;
+}
+
+.relation-sort-arrow {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--ink);
+  visibility: hidden;
+}
+
+.relation-sort-arrow small {
+  font-size: 9.5px;
+}
+
+.relation-sort-arrow[data-direction] {
+  visibility: visible;
+}
+
+.relation-head-menu {
+  position: absolute;
+  top: 5px;
+  inset-inline-end: 2px;
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  color: var(--ink-muted);
+  cursor: pointer;
+  opacity: 0;
+}
+
+th[data-numeric] .relation-head-menu {
+  inset-inline: 2px auto;
+}
+
+th[data-open] .relation-head-menu,
+.relation-head-menu:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  thead th:hover .relation-head-menu {
+    opacity: 1;
+  }
+
+  thead th:hover .relation-sort-arrow:not([data-direction]) {
+    visibility: visible;
+    opacity: 0.3;
+  }
+
+  .relation-head-menu:hover {
+    background: var(--surface-sunken);
+    color: var(--ink);
+  }
+}
+
+@media (hover: none) {
+  .relation-head-menu {
+    display: none;
+  }
+}
+
+/* A column's distribution */
+
+.relation-bars {
+  position: relative;
+  display: grid;
+  gap: 3px;
+  margin-top: 4px;
+}
+
+.relation-bars-plot {
   display: flex;
   align-items: stretch;
-  gap: 2px;
-  width: min(100%, 25rem);
-  height: 56px;
-  border-bottom: 1px solid var(--hairline-strong);
+  gap: 1px;
+  height: 20px;
 }
 
-.relation-histogram button {
+.relation-bars-pending .relation-bars-plot {
+  border-bottom: 1px solid var(--hairline-faint);
+}
+
+.relation-bars-plot button {
   display: flex;
   flex: 1;
   align-items: end;
-  min-width: 0;
+  min-width: 2px;
   padding: 0;
   border: 0;
   background: none;
   cursor: pointer;
 }
 
-.relation-histogram button span {
+.relation-bars-plot button:disabled {
+  cursor: default;
+}
+
+.relation-bars-plot i {
   width: 100%;
-  min-height: 1px;
+  border-radius: 1px 1px 0 0;
+  background: color-mix(in srgb, var(--data) 42%, var(--surface));
+}
+
+.relation-bars[data-active] .relation-bars-plot i {
+  background: color-mix(in srgb, var(--data) 18%, var(--surface));
+}
+
+.relation-bars .relation-bars-plot button[data-on] i {
   background: var(--data);
 }
 
-.relation-histogram button:disabled span {
-  background: var(--hairline-strong);
+.relation-bars-caption,
+.relation-bars-tip {
+  height: 14px;
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: 10.5px;
+  font-weight: 400;
+  line-height: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.relation-histogram button:not(:disabled):hover {
-  background: var(--hover-wash);
+th[data-numeric] .relation-bars-caption {
+  text-align: end;
+}
+
+.relation-bars-tip {
+  position: absolute;
+  inset: auto 0 0;
+  display: none;
+  justify-content: space-between;
+  gap: 6px;
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.relation-bars-tip span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.relation-bars-plot button:is(:hover, :focus-visible) .relation-bars-tip {
+  display: flex;
+}
+
+.relation-bars:has(button:is(:hover, :focus-visible)) .relation-bars-caption {
+  visibility: hidden;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .relation-bars-plot button:not(:disabled):hover i {
+    background: var(--data);
+  }
+}
+
+/* Rows */
+
+.relation-scroll tbody :is(td, th) {
+  height: 28px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--hairline-faint);
+  overflow: hidden;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.relation-scroll td {
+  color: var(--ink-body);
+  cursor: default;
+}
+
+.relation-scroll td[data-numeric] {
+  text-align: end;
+}
+
+.relation-scroll td > span {
+  color: var(--ink-muted);
+}
+
+.relation-scroll td[data-tone] {
+  color: var(--ink-muted);
+}
+
+.relation-scroll td[data-tone="null"] {
+  font-style: italic;
+}
+
+.relation-scroll .relation-row-index {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 1;
+  padding: 0 8px 0 4px;
+  background: var(--surface);
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 400;
+  text-align: end;
+  cursor: pointer;
+}
+
+.relation-scroll thead .relation-row-index {
+  z-index: 3;
+}
+
+.relation-scroll .relation-row-index {
+  box-shadow: inset -1px 0 0 var(--hairline-faint);
+}
+
+.relation-select-all {
+  padding: 2px 4px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: var(--ink-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.relation-scroll tr[aria-selected="true"] > * {
+  background: var(--selected-wash);
+}
+
+.relation-scroll tr[aria-selected="true"] > .relation-row-index {
+  color: var(--data);
+  font-weight: 600;
+}
+
+.relation-scroll tr[data-inspected] > * {
+  background: var(--tone-current-wash);
+}
+
+.relation-scroll td[data-active] {
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ink) 55%, transparent);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .relation-scroll .relation-data-row:hover > * {
+    background: var(--surface-sunken);
+  }
+
+  .relation-scroll .relation-data-row:hover > .relation-row-index {
+    color: var(--ink);
+  }
+}
+
+.relation-scroll .relation-spacer td {
+  height: auto;
+  padding: 0;
+  border: 0;
+  pointer-events: none;
+}
+
+.relation-loading i {
+  display: block;
+  width: 60%;
+  height: 7px;
+  border-radius: 2px;
+  background: var(--hairline-faint);
+}
+
+.relation-loading td[data-numeric] i {
+  margin-inline-start: auto;
+}
+
+.relation-scroll .relation-message td {
+  height: auto;
+  padding: 28px 12px;
+  border: 0;
+  white-space: normal;
+}
+
+.relation-message div {
+  position: sticky;
+  inset-inline-start: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  max-width: min(100cqi, 40rem);
+  color: var(--ink-muted);
+}
+
+.relation-message p {
+  margin: 0;
+}
+
+/* Row inspector */
+
+.relation-inspector {
+  max-height: 22rem;
+  overflow: auto;
+  border-top: 1px solid var(--hairline);
+  background: var(--surface-sunken);
+}
+
+.relation-inspector header {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 4px 4px 12px;
+  background: var(--surface-sunken);
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.relation-inspector header strong {
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.relation-inspector-steps {
+  display: flex;
+  gap: 2px;
+  margin-inline-start: auto;
+}
+
+.relation-inspector > p {
+  margin: 0;
+  padding: 8px 12px;
+}
+
+.relation-inspector dl {
+  display: grid;
+  margin: 0;
+  padding: 0 6px 8px;
+}
+
+.relation-inspector dl > div {
+  display: grid;
+  grid-template-columns: minmax(7rem, 28%) 1fr;
+  gap: 2px 12px;
+  align-items: baseline;
+  padding: 4px 6px;
+  border-radius: var(--radius-xs);
+}
+
+.relation-inspector dl > div[data-active] {
+  background: var(--surface);
+  box-shadow: var(--shadow-control);
+}
+
+.relation-inspector dt {
+  min-width: 0;
+}
+
+.relation-inspector-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink-muted);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.relation-inspector-name span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.relation-inspector dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-width: 0;
+  margin: 0;
+}
+
+.relation-inspector-value {
+  max-height: 12rem;
+  overflow: auto;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.relation-inspector-value[data-null] {
+  color: var(--ink-muted);
+  font-style: italic;
+}
+
+.relation-inspector-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+/* Column panel */
+
+.relation-panel {
+  width: min(340px, calc(100vw - 16px));
+  max-height: min(var(--available-height, 560px), 560px);
+  padding: 10px 12px 6px;
+  overflow: auto;
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-popup);
+  color: var(--ink-body);
+  font-size: var(--text-caption);
+  transform-origin: var(--transform-origin);
+  transition:
+    opacity 150ms cubic-bezier(0.23, 1, 0.32, 1),
+    transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.relation-panel[data-starting-style],
+.relation-panel[data-ending-style] {
+  opacity: 0;
+  transform: scale(0.97);
+}
+
+.relation-panel[data-instant] {
+  transition: none;
+}
+
+.relation-panel-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+
+.relation-panel-body > header {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.relation-panel-body > header strong {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.relation-panel-body > header code {
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.relation-segments {
+  display: flex;
+  gap: 4px;
+}
+
+.relation-segment {
+  display: inline-flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: var(--shadow-control);
+  color: var(--ink-body);
+  font: inherit;
+  cursor: pointer;
+}
+
+.relation-segment[aria-pressed="true"] {
+  background: var(--tone-current-wash);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 35%, transparent);
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.relation-panel-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-muted);
+}
+
+.relation-stats {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  justify-content: space-between;
+  gap: 2px 10px;
+  margin: 0;
+}
+
+.relation-stats > div {
+  min-width: 0;
+}
+
+.relation-stats dt {
+  color: var(--ink-muted);
+  font-size: 10.5px;
+}
+
+.relation-stats dd {
+  margin: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.relation-panel-histogram .relation-bars-plot {
+  height: 64px;
+  border-bottom: 1px solid var(--hairline-strong);
 }
 
 .relation-values {
   display: grid;
-  gap: 3px;
-  width: min(100%, 25rem);
-  max-height: 10rem;
+  gap: 2px;
+  max-height: 13rem;
   margin: 0;
   padding: 0;
   overflow-y: auto;
@@ -225,30 +871,28 @@
   align-items: center;
   gap: 8px;
   width: 100%;
-  min-height: 28px;
+  min-height: 26px;
   padding: 2px 6px;
   overflow: hidden;
-  border: 1px solid var(--hairline);
-  background: var(--surface);
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
   color: var(--ink-body);
   font: inherit;
   text-align: start;
   cursor: pointer;
 }
 
-.relation-values button:disabled {
-  cursor: default;
-}
-
 .relation-value-bar {
   position: absolute;
-  inset-block: 0;
+  inset-block: 2px;
   inset-inline-start: 0;
-  background: color-mix(in srgb, var(--data) 14%, transparent);
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--data) 12%, transparent);
 }
 
-.relation-values button:not(:disabled):hover .relation-value-bar {
-  background: color-mix(in srgb, var(--data) 24%, transparent);
+.relation-values button[aria-pressed="true"] .relation-value-bar {
+  background: color-mix(in srgb, var(--data) 30%, transparent);
 }
 
 .relation-value,
@@ -265,248 +909,73 @@
 }
 
 .relation-frequency {
+  color: var(--ink-muted);
   font-variant-numeric: tabular-nums;
 }
 
-.relation-scroll {
-  max-width: 100%;
-  max-height: min(52vh, 350px);
-  overflow: auto;
-  overflow-anchor: none;
-  scrollbar-gutter: stable;
-  border-block: 1px solid var(--hairline);
+@media (hover: hover) and (pointer: fine) {
+  .relation-values button:not(:disabled):hover .relation-value-bar {
+    background: color-mix(in srgb, var(--data) 22%, transparent);
+  }
+
+  .relation-segment:hover {
+    background: var(--surface-sunken);
+  }
 }
 
-.relation-scroll table {
-  width: max-content;
-  min-width: 100%;
-  border-collapse: separate;
-  border-spacing: 0;
-  background: var(--surface);
-  font-variant-numeric: tabular-nums;
-}
-
-.relation-scroll thead {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-}
-
-.relation-scroll :is(th, td) {
-  border-inline-end: 1px solid var(--hairline);
-  border-block-end: 1px solid var(--hairline);
-  text-align: start;
-}
-
-.relation-scroll thead th {
-  padding: 0;
-  background: var(--surface-sunken);
-}
-
-.relation-column-heading {
+.relation-filter {
   display: flex;
-  width: 11rem;
-  min-height: 43px;
-}
-
-.relation-column,
-.relation-sort {
-  border: 0;
-  background: transparent;
-  color: var(--ink);
-  font: inherit;
-  cursor: pointer;
-}
-
-.relation-column:hover,
-.relation-sort:hover {
-  background: var(--hover-wash);
-}
-
-.relation-column {
-  display: grid;
-  flex: 1;
-  align-content: center;
-  min-width: 0;
-  padding: 5px 8px;
-  text-align: start;
-}
-
-.relation-column > span {
-  font-weight: 600;
-}
-
-.relation-column > small {
-  color: var(--ink-muted);
-  font-family: var(--font-mono);
-  font-size: var(--text-micro);
-  font-weight: 400;
-}
-
-.relation-sort {
-  min-width: 32px;
-  color: var(--ink-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.relation-scroll .relation-row-index {
-  position: sticky;
-  inset-inline-start: 0;
-  /* Fits the last row number, so columns stay put while scrolling. */
-  min-width: max(3.8rem, calc(var(--row-digits, 1) * 1ch + 2.25rem));
-  padding: 0 6px;
-  background: var(--surface-sunken);
-  color: var(--ink-muted);
-  font-weight: 400;
-  z-index: 1;
-}
-
-.relation-row-index label {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
   gap: 6px;
-  min-height: 30px;
-  cursor: pointer;
 }
 
-.relation-scroll td {
-  max-width: 11rem;
-  padding: 3px 8px;
-  overflow: hidden;
-  color: var(--code-ink);
-  font-family: var(--font-mono);
-  text-overflow: ellipsis;
-  white-space: pre;
-  cursor: cell;
-}
-
-.relation-scroll td[data-null] {
-  color: var(--ink-muted);
-  font-style: italic;
-}
-
-.relation-scroll tr[aria-selected="true"] > *,
-.relation-scroll td[data-active] {
-  background: var(--tone-current-wash);
-}
-
-.relation-scroll td[data-active] {
-  box-shadow: inset 0 0 0 2px var(--focus-ring);
-}
-
-.relation-footer {
-  row-gap: 4px;
-}
-
-.relation-pager {
-  margin-inline-start: auto;
-  gap: 3px;
-}
-
-.relation-notice:not(:empty),
-.relation-empty {
-  margin: 0;
-  padding: 4px 10px 8px;
-  color: var(--ink-muted);
-}
-
-.relation-error {
-  color: var(--tone-failed);
-}
-
-/* Grid rows keep the 32px height that relationViewport.ts uses to place them. */
-@media (pointer: coarse) {
-  .relation-table :is(button, summary, select, input:not([type="checkbox"])) {
-    min-height: 44px;
-  }
-
-  .relation-sort {
-    min-width: 44px;
-  }
-}
-
-.relation-overview {
-  border-top: 1px solid var(--hairline);
-  border-bottom: 1px solid var(--hairline);
-}
-
-.relation-overview p {
-  margin: 0;
-  padding: 7px 10px 0;
-  color: var(--ink-muted);
-}
-
-.relation-overview-strip {
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: minmax(9.5rem, max-content);
-  gap: 5px;
-  overflow-x: auto;
-  padding: 7px 10px;
-}
-
-.relation-overview-card {
-  display: grid;
-  grid-template-rows: auto auto 1.6rem auto;
-  gap: 3px;
-  min-width: 0;
-  max-width: 12rem;
-  color: var(--ink-body);
-  padding: 6px 8px;
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-xs);
-  background: var(--surface);
-  font: inherit;
-  text-align: start;
-  cursor: pointer;
-}
-
-.relation-overview-card[aria-pressed="true"] {
-  border-color: var(--data);
-}
-
-.relation-overview-card :is(strong, small, .relation-overview-detail) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.relation-overview-card :is(strong, small) {
-  font-family: var(--font-mono);
-}
-
-.relation-overview-detail {
-  grid-row: 4;
-  color: var(--ink-muted);
-}
-
-.relation-overview-bars {
-  display: flex;
-  align-items: end;
-  gap: 2px;
-}
-
-.relation-overview-bars i {
+.relation-filter input {
   flex: 1;
-  background: var(--data);
 }
 
-.relation-scroll .relation-data-row {
-  height: 32px;
-}
-
-.relation-scroll .relation-spacer td {
-  padding: 0;
-  border: 0;
-  pointer-events: none;
-}
-
-.relation-jump {
+.relation-panel-body > footer {
   display: flex;
-  gap: 3px;
+  justify-content: space-between;
+  padding-top: 4px;
+  border-top: 1px solid var(--hairline);
 }
 
-.relation-jump input {
-  width: 5.5rem;
+/* A phone holds the panel as a sheet along the bottom edge. */
+@media (max-width: 520px) {
+  .relation-panel-positioner {
+    position: fixed !important;
+    inset: auto 0 0 !important;
+    padding: 0 !important;
+  }
+
+  .relation-panel {
+    width: 100%;
+    max-height: 72vh;
+    padding-bottom: max(10px, env(safe-area-inset-bottom));
+    border-radius: var(--radius) var(--radius) 0 0;
+  }
+}
+
+@container relation (max-width: 520px) {
+  .relation-bars-plot {
+    height: 16px;
+  }
+
+  .relation-inspector dl > div {
+    grid-template-columns: 1fr;
+  }
+
+  .relation-search {
+    width: 8.5rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .relation-panel {
+    transition: opacity 120ms linear;
+  }
+
+  .relation-panel[data-starting-style],
+  .relation-panel[data-ending-style] {
+    transform: none;
+  }
 }
