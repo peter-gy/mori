@@ -779,7 +779,7 @@ it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
         `"${saved.document?.etag}"`,
       );
 
-      const prompt = cell.getByRole("textbox", { name: "Name?" });
+      const prompt = cell.getByRole("textbox", { name: "Name?", exact: true });
       await prompt.fill("Ada");
       await cell.getByRole("button", { name: "Send" }).click();
       await cell.getByText("Hello, Ada").waitFor();
