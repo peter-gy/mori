@@ -538,10 +538,22 @@
 
 .nb-output {
   display: grid;
+  /* A wide console line scrolls in its own box rather than widening a table beside it. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   min-width: 0;
   overflow-x: auto;
   transition: opacity var(--duration) var(--ease);
+}
+
+/* In a document the table reads as a ledger on the page, with rules above and below. */
+.nb-output .relation-table {
+  border-inline: 0;
+  border-radius: 0;
+}
+
+.nb-output .relation-table .relation-bar {
+  padding-inline-start: 4px;
 }
 
 .nb-cell[data-status="outdated"] .nb-output {
