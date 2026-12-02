@@ -1904,9 +1904,9 @@ it.each(["duckdb", "sqlite"] as const)(
       await database.getByRole("button", { name: /^data/ }).click();
       await database.getByRole("button", { name: "Preview rows", exact: true }).click();
       const preview = database.getByRole("region", {
-        name: "Preview · up to 100 rows",
+        name: "Preview · first 100 rows",
       });
-      await preview.getByText("1–3 of 3 rows", { exact: true }).waitFor();
+      await preview.getByText("3 rows", { exact: true }).waitFor();
 
       const notebook = page.getByRole("region", { name: "Notebook view" });
       const editor = notebook.getByRole("textbox", { name: "Code of data" });
@@ -1922,9 +1922,7 @@ it.each(["duckdb", "sqlite"] as const)(
         .waitFor();
 
       await preview.getByRole("gridcell", { name: "Vienna", exact: true }).waitFor();
-      expect(await preview.getByRole("status").first().textContent()).toBe(
-        "1–3 of 3 rows",
-      );
+      expect(await preview.getByRole("status").first().textContent()).toBe("3 rows");
       expect(await preview.getByRole("button", { name: "Cancel" }).count()).toBe(0);
       expect(await preview.getByRole("button", { name: "Dismiss" }).count()).toBe(1);
     } finally {
@@ -1964,7 +1962,8 @@ it("scrolls a 12,000-row result through bounded pages and resets after selection
     const initialRows = await grid.getByRole("row").count();
     await grid.hover();
     const before = transfers.length;
-    await page.mouse.wheel(0, 288_000);
+    // 9,000 rows of 28px.
+    await page.mouse.wheel(0, 252_000);
     await grid.getByRole("gridcell", { name: "9000", exact: true }).waitFor();
     const deepRows = await grid.getByRole("row").count();
     const deepBytes = (await Promise.all(transfers.slice(before))).reduce(
@@ -2109,7 +2108,10 @@ it.each(["duckdb", "sqlite"] as const)(
       await table.getByRole("button", { name: "Table actions" }).click();
       await page.getByRole("menuitem", { name: "Selection SQL" }).click();
       await table.getByRole("button", { name: "Copy SQL" }).click();
-      const sql = await table.locator(".relation-sql code").innerText();
+      const sql = await table
+        .getByRole("region", { name: "Selection SQL" })
+        .locator(".md-code")
+        .innerText();
       expect(sql).toContain('FROM "main"."data" AS source');
       await expect
         .poll(() => page.evaluate(() => navigator.clipboard.readText()))

@@ -232,7 +232,7 @@ it.each(engines)(
       const canCancel = result.getByRole("button", { name: "Cancel", exact: true });
 
       await selectSql(editor, "SELECT 12345 AS picked_value");
-      await result.getByText("12345", { exact: true }).waitFor();
+      await result.getByText("12,345", { exact: true }).waitFor();
       expect(await canCancel.count()).toBe(0);
 
       await selectSql(editor, "CREATE TABLE denied_selection(i INTEGER)");
