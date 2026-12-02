@@ -148,7 +148,7 @@ it("lifts a cell under a resting finger and drags it", async () => {
     const cdp = await context.newCDPSession(page);
     const start = await centerOf(pane.getByRole("button", { name: "Move delta" }));
     const by = await distance(pane, "delta", "beta");
-    const touch = (type: string, y: number) =>
+    const touch = (type: "touchStart" | "touchMove" | "touchEnd", y: number) =>
       cdp.send("Input.dispatchTouchEvent", {
         type,
         touchPoints: type === "touchEnd" ? [] : [{ x: start.x, y }],

@@ -36,7 +36,7 @@ export const holdDelay = 250;
 export const holdTolerance = 8;
 
 /** A lifted cell taller than this shows a preview this tall while it moves. */
-export const previewHeight = 160;
+const previewHeight = 160;
 
 /** How long cells take to settle into place, in milliseconds. */
 const settleTime = 220;

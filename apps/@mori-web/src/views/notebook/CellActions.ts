@@ -37,7 +37,7 @@ export const isCellAction = (value: string): value is CellActionValue =>
   (values as ReadonlyArray<string>).includes(value);
 
 /** One action, as a menu item draws it. */
-export interface CellAction {
+interface CellAction {
   readonly value: CellActionValue;
   readonly label: string;
   readonly icon: IconName;
