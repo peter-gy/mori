@@ -16,11 +16,15 @@ const Cell = Schema.NullOr(Schema.String);
 export const Column = Schema.Struct({ name: Schema.String, type: Schema.String });
 export type Column = typeof Column.Type;
 
-/** The table retained by a backend at one immutable revision. */
+/**
+ * The table retained by a backend at one immutable revision. `truncated` marks a
+ * retained prefix of a larger result, and `rows` then counts the retained rows.
+ */
 export const Descriptor = Schema.Struct({
   revision: Revision,
   columns: Schema.Array(Column),
   rows: Count,
+  truncated: Schema.optionalKey(Schema.Literal(true)),
 });
 export type Descriptor = typeof Descriptor.Type;
 

@@ -148,11 +148,13 @@ export function resultTable(
   const n = result.count.toLocaleString("en-US");
   parts.push(
     "<p>" +
-      (result.truncated
-        ? n + "+ rows"
-        : result.count > result.rows.length
-          ? "Showing " + result.rows.length + " of " + n + " rows"
-          : n + " rows") +
+      (result.relation?.truncated
+        ? "First " + n + " rows of a larger result"
+        : result.truncated
+          ? n + "+ rows"
+          : result.count > result.rows.length
+            ? "Showing " + result.rows.length + " of " + n + " rows"
+            : n + " rows") +
       " · " +
       duration.toFixed(1) +
       " ms</p>",

@@ -228,11 +228,15 @@ async function inspect(
   };
 }
 
-/** Opens a database in the current scope. Existing files default to read-only. */
+/**
+ * Opens a database in the current scope. Existing files default to read-only. A
+ * retained result keeps the leading rows within `retain`.
+ */
 export const open = Effect.fnUntraced(function* (
   path: string,
   readWrite = false,
   attachments: ReadonlyArray<Attachment> = [],
+  retain: RelationFiles.Retention = RelationFiles.retention,
 ) {
   const names = attachments.map(({ alias }) => alias);
   const instance = yield* Effect.acquireRelease(
@@ -349,7 +353,7 @@ export const open = Effect.fnUntraced(function* (
       const result = await stream(sql, signal);
       if (revision && result.returnType === ResultReturnType.QUERY_RESULT) {
         return files.capture(revision, (path) =>
-          Relations.capture(path, revision, result, signal),
+          Relations.capture(path, revision, result, signal, retain),
         );
       }
       return Relations.consume(result, signal);

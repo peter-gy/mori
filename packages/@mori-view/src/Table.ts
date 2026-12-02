@@ -53,6 +53,7 @@ export function source(
       revision: relation.revision,
       columns: relation.columns,
       rows: relation.rows,
+      ...(relation.truncated && { truncated: relation.truncated }),
       source: operations.includes("mori.relation.export")
         ? { ...address, parquet: true }
         : address,

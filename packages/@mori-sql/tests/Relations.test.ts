@@ -355,6 +355,43 @@ describe.each(["duckdb", "sqlite"] as const)("%s retained results", (engine) => 
     }
   });
 
+  it("retains the first million rows of an endless result and labels it truncated", async () => {
+    const s = await setup(engine);
+    try {
+      await s.add(
+        "endless",
+        engine === "duckdb"
+          ? "SELECT i FROM range(10000000000) AS items(i)"
+          : "WITH RECURSIVE items(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM items) SELECT i FROM items",
+      );
+      expect(await s.run("endless")).toMatchObject({ outcome: { kind: "succeeded" } });
+      const relation = await forCell(s, "endless");
+      expect(relation).toMatchObject({ rows: 1_000_000, truncated: true });
+      expect(
+        await read(s, relation, {
+          kind: "page",
+          offset: 999_999,
+          limit: 10,
+          filters: [{ column: 0, op: "gte", value: "0" }],
+        }),
+      ).toEqual({
+        kind: "page",
+        offset: 999_999,
+        total: 1_000_000,
+        rows: [["999999"]],
+      });
+      const state = await snapshot(s.notebook);
+      const execution = state.executions.find((item) => item.cell_id === "endless");
+      expect(
+        JSON.stringify(
+          state.outputs.find((item) => item.execution_id === execution?.id),
+        ),
+      ).toContain("First 1,000,000 rows of a larger result");
+    } finally {
+      await s.close();
+    }
+  }, 30_000);
+
   it("keeps a completed relation readable after cancelling an execution", async () => {
     const s = await setup(engine);
     try {
@@ -364,8 +401,8 @@ describe.each(["duckdb", "sqlite"] as const)("%s retained results", (engine) => 
       await interrupted(
         s,
         engine === "duckdb"
-          ? "SELECT i FROM range(10000000000) AS items(i)"
-          : "WITH RECURSIVE items(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM items WHERE i<10000000000) SELECT i FROM items",
+          ? "SELECT sum(a.i * b.i) FROM range(1000000) a(i), range(1000000) b(i)"
+          : "WITH RECURSIVE items(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM items WHERE i<10000000000) SELECT sum(i) FROM items",
         "cancel",
       );
       expect(

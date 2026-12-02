@@ -7,7 +7,8 @@ import * as Backend from "@mori/core/Backend";
 import * as Document from "@mori/core/Document";
 import * as Protocol from "@mori/core/Protocol";
 import { Effect, Exit, Fiber, Scope } from "effect";
-import { expect, it, vi } from "@effect/vitest";
+import { describe, expect, it, vi } from "@effect/vitest";
+import type * as Relations from "@mori/protocol/Relations";
 import * as DuckDb from "../src/DuckDbBackend.ts";
 import * as Sqlite from "../src/SqliteBackend.ts";
 import { makeRuntime, seed } from "../src/internal/runtime.ts";
@@ -512,3 +513,97 @@ it.live(
       ).toEqual([]);
     }).pipe(Effect.scoped),
 );
+
+async function total(db: Driver, relation: Relations.Descriptor) {
+  const page = await db.queryRelation?.(
+    relation,
+    { kind: "page", offset: 0, limit: 1 },
+    signal,
+  );
+  return page?.kind === "page" ? page.total : undefined;
+}
+
+describe.each([
+  {
+    engine: "duckdb",
+    open: DuckDb.open,
+    endless: "SELECT i FROM range(10000000000) AS items(i)",
+    wide: "SELECT i, md5(i::VARCHAR) || repeat('x', 4000) AS cell FROM range(10000000000) AS items(i)",
+    exact: "SELECT i FROM range(5000) AS items(i)",
+  },
+  {
+    engine: "sqlite",
+    open: Sqlite.open,
+    endless:
+      "WITH RECURSIVE items(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM items) SELECT i FROM items",
+    wide: "WITH RECURSIVE items(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM items) SELECT i, hex(randomblob(2000)) AS cell FROM items",
+    exact:
+      "WITH RECURSIVE items(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM items WHERE i<4999) SELECT i FROM items",
+  },
+] as const)("$engine retained result budget", ({ open, endless, wide, exact }) => {
+  const retained = (
+    sql: string,
+    retain: { rows: number; bytes: number },
+    check: (
+      result: Awaited<ReturnType<Driver["execute"]>>,
+      db: Driver,
+    ) => Promise<void>,
+  ) =>
+    Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const db = yield* open(":memory:", true, [], retain);
+          yield* Effect.promise(async () => {
+            const result = await db.execute(sql, signal, "budget");
+            try {
+              await check(result, db);
+            } finally {
+              await db.releaseRelation?.("budget");
+            }
+          });
+        }),
+      ),
+    );
+
+  it("keeps the first rows of an endless result and marks it truncated", async () => {
+    await retained(
+      endless,
+      { rows: 5000, bytes: 64 * 1024 * 1024 },
+      async (result, db) => {
+        expect(result.relation).toMatchObject({ rows: 5000, truncated: true });
+        expect(result.truncated).toBe(true);
+        expect(result.rows[0]).toEqual(["0"]);
+        if (!result.relation) {
+          throw new Error("Expected a retained relation");
+        }
+        expect(await total(db, result.relation)).toBe(5000);
+      },
+    );
+  }, 20_000);
+
+  it("stops an endless wide result near the byte budget", async () => {
+    const bytes = 8 * 1024 * 1024;
+    await retained(wide, { rows: 1_000_000, bytes }, async (result, db) => {
+      const relation = result.relation;
+      if (!relation) {
+        throw new Error("Expected a retained relation");
+      }
+      expect(relation.truncated).toBe(true);
+      // Each row holds about 4 KB, so the budget admits a few thousand rows.
+      expect(relation.rows).toBeGreaterThan(1000);
+      expect(relation.rows).toBeLessThan(10_000);
+      expect(await total(db, relation)).toBe(relation.rows);
+    });
+  }, 20_000);
+
+  it("retains a result that ends exactly at the row budget in full", async () => {
+    await retained(exact, { rows: 5000, bytes: 64 * 1024 * 1024 }, async (result) => {
+      expect(result.relation).toEqual({
+        revision: "budget",
+        columns: [expect.objectContaining({ name: "i" })],
+        rows: 5000,
+      });
+      expect(result.truncated).toBeUndefined();
+    });
+  });
+});

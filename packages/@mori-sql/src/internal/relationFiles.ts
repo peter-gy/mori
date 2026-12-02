@@ -5,6 +5,15 @@ import * as Path from "node:path";
 import { Effect } from "effect";
 import { attempt } from "./session.ts";
 
+/** How much of a result a SQL host retains for the viewer. */
+export interface Retention {
+  rows: number;
+  bytes: number;
+}
+
+/** A result keeps its first million rows and stops growing past 256 MiB of stored data. */
+export const retention: Retention = { rows: 1_000_000, bytes: 256 * 1024 * 1024 };
+
 export const open = Effect.fnUntraced(function* () {
   const root = yield* Effect.acquireRelease(
     attempt(() => Fs.mkdtemp(Path.join(Os.tmpdir(), "mori-sql-results-"))),

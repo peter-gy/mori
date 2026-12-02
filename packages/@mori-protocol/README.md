@@ -33,7 +33,9 @@ API base path. The response is a JSON string. A replaced or expired output retur
 `404`.
 
 A table output carries a `mori.relation` record with the base output's `id`, its
-`execution_id`, and the table's `revision`, `columns`, and `rows`. Select
+`execution_id`, and the table's `revision`, `columns`, and `rows`. A host that
+retained only the leading rows of a larger result adds `truncated: true`, and `rows`
+counts the retained rows. Select
 `execution` and `mori.relation` when following table results. A replacement table
 for the same execution keeps the output ID and publishes its revision. The stream
 sends `mori.relation.removed` when the display clears, switches to media, or the

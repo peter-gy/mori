@@ -47,6 +47,10 @@ The attachments have fixed aliases for the notebook's lifetime. The notebook sur
 
 `GET /api/marimo/v1/projects/{project_id}/sql/sources` lists eligible source notebook IDs, their engines, and their storage modes. Send the selected IDs as `{ "left": "...", "right": "..." }` with an `Idempotency-Key` to `POST /api/marimo/v1/projects/{project_id}/sql/join`.
 
+## Retained results
+
+A SQL host retains each displayed result so the viewer can page, sort, filter, profile, and export it without rerunning the query. A result keeps its first 1,000,000 rows and stops growing once its stored copy passes about 256 MiB. When a longer result stops early, its `mori.relation` record carries `truncated: true` and `rows` counts the retained rows. The cell then reads **First 1,000,000 rows of a larger result**, or the retained count for a byte-bound result. Sorts, filters, profiles, and exports cover the retained rows. Selection SQL replays the source query, so it covers every row. A read of an older revision returns 412.
+
 ## Parquet export
 
 Choose **Export → Parquet** in a DuckDB or SQLite result. The export reads the

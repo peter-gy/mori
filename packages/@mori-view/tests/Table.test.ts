@@ -70,6 +70,14 @@ it("uses a retained descriptor only for the displayed execution and advertised o
     source: { kind: "host", execution: "previous", revision: "previous-table" },
   });
   assert.isNull(Table.source(visible, []));
+  const truncated = { ...descriptor, truncated: true as const };
+  assert.isTrue(
+    Table.source(
+      projected({ ...results, relations: new Map([[truncated.id, truncated]]) })
+        .cells[0].output,
+      tableActions,
+    )?.truncated,
+  );
   const recycledId = Schema.decodeUnknownSync(Schemas.Output)({
     ...output,
     execution_id: next.id,

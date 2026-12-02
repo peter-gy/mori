@@ -144,11 +144,15 @@ class Worker {
   }
 }
 
-/** Opens a scoped SQLite database with an independent read-only analysis connection. */
+/**
+ * Opens a scoped SQLite database with an independent read-only analysis connection. A
+ * retained result keeps the leading rows within `retain`.
+ */
 export const open = Effect.fnUntraced(function* (
   path: string,
   readWrite: boolean = false,
   attachments: ReadonlyArray<Attachment> = [],
+  retain: RelationFiles.Retention = RelationFiles.retention,
 ) {
   yield* Effect.try({ try: checkSqliteNode, catch: backendError });
   const memory = path === ":memory:";
@@ -345,7 +349,7 @@ export const open = Effect.fnUntraced(function* (
         return execute();
       }
       return files.capture(revision, async (path) => {
-        const result = await execute({ path, revision });
+        const result = await execute({ path, revision, ...retain });
         if (!result.relation) {
           await files.release(revision);
         }

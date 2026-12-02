@@ -8,10 +8,19 @@ import { PREVIEW_LIMIT, previewValue } from "../Render.ts";
 import type { Result } from "../Render.ts";
 import { field, query } from "./relationQuery.ts";
 import type { Read } from "./relationQuery.ts";
+import type { Retention } from "./relationFiles.ts";
 
-export interface Destination {
+/** Where a retained result goes, and the rows and stored bytes it may keep. */
+export interface Destination extends Retention {
   path: string;
   revision: string;
+}
+
+function storedBytes(value: SQLOutputValue) {
+  if (typeof value === "string") {
+    return Buffer.byteLength(value);
+  }
+  return isUint8Array(value) ? value.byteLength : 8;
 }
 
 function typeOf(value: SQLOutputValue) {
@@ -37,6 +46,8 @@ export function consume(statement: StatementSync, destination?: Destination): Re
     destination && columns.length ? new DatabaseSync(destination.path) : undefined;
   const rows: Array<Array<unknown>> = [];
   let count = 0;
+  let bytes = 0;
+  let truncated = false;
 
   try {
     let insert: StatementSync | undefined;
@@ -52,7 +63,16 @@ export function consume(statement: StatementSync, destination?: Destination): Re
     const undeclared = columns.flatMap((column, i) => (column.type ? [] : [i]));
     for (const row of statement.iterate()) {
       const values = Object.values(row);
-      insert?.run(...values);
+      if (insert && destination) {
+        if (count >= destination.rows || bytes >= destination.bytes) {
+          truncated = true;
+          break;
+        }
+        insert.run(...values);
+        for (const value of values) {
+          bytes += storedBytes(value);
+        }
+      }
       if (rows.length < PREVIEW_LIMIT) {
         rows.push(values.map((value) => (value === null ? null : previewValue(value))));
       }
@@ -77,7 +97,13 @@ export function consume(statement: StatementSync, destination?: Destination): Re
       columns,
       rows,
       count,
-      relation: { revision: destination.revision, columns, rows: count },
+      ...(truncated && { truncated }),
+      relation: {
+        revision: destination.revision,
+        columns,
+        rows: count,
+        ...(truncated && { truncated: true as const }),
+      },
     };
   }
   return { columns, rows, count };

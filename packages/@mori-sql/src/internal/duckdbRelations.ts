@@ -1,4 +1,5 @@
 /** Writes and reads DuckDB result vectors in an independent disk-backed database. @module */
+import * as Fs from "node:fs/promises";
 import { DuckDBInstance, DuckDBTypeId } from "@duckdb/node-api";
 import type {
   DuckDBConnection,
@@ -13,6 +14,7 @@ import { PREVIEW_LIMIT, previewValue } from "../Render.ts";
 import type { Result } from "../Render.ts";
 import { field, query } from "./relationQuery.ts";
 import type { Read } from "./relationQuery.ts";
+import type { Retention } from "./relationFiles.ts";
 
 const options = {
   enable_external_access: "false",
@@ -52,41 +54,53 @@ function typeName(type: DuckDBType): string {
   }
 }
 
-export async function consume(
-  result: DuckDBResult,
-  signal: AbortSignal,
-  append?: (chunk: DuckDBDataChunk) => void,
-): Promise<Result> {
+function describe(result: DuckDBResult) {
   const types = result.columnTypes();
   const columns = result
     .columnNames()
     .map((name, i) => ({ name, type: typeName(types[i]) }));
+  return { types, columns };
+}
+
+/** Appends a chunk's leading rows to the preview until it holds PREVIEW_LIMIT rows. */
+function preview(
+  chunk: DuckDBDataChunk,
+  types: ReadonlyArray<DuckDBType>,
+  rows: Array<Array<unknown>>,
+) {
+  const shown = Math.min(chunk.rowCount, PREVIEW_LIMIT - rows.length);
+  for (let i = 0; i < shown; i++) {
+    rows.push(
+      chunk.getRowValues(i).map((value, index) => {
+        if (value === null) {
+          return null;
+        }
+        if (
+          typeof value === "object" &&
+          "bytes" in value &&
+          types[index].typeId === DuckDBTypeId.BLOB
+        ) {
+          return previewValue(value.bytes);
+        }
+        return previewValue(value);
+      }),
+    );
+  }
+}
+
+export async function consume(
+  result: DuckDBResult,
+  signal: AbortSignal,
+): Promise<Result> {
+  const { types, columns } = describe(result);
   const rows: Array<Array<unknown>> = [];
   let count = 0;
 
   for await (const chunk of result) {
     signal.throwIfAborted();
-    append?.(chunk);
-    const shown = Math.min(chunk.rowCount, PREVIEW_LIMIT - rows.length);
-    for (let i = 0; i < shown; i++) {
-      rows.push(
-        chunk.getRowValues(i).map((value, index) => {
-          if (value === null) {
-            return null;
-          }
-          if (
-            typeof value === "object" &&
-            "bytes" in value &&
-            types[index].typeId === DuckDBTypeId.BLOB
-          ) {
-            return previewValue(value.bytes);
-          }
-          return previewValue(value);
-        }),
-      );
-    }
+    preview(chunk, types, rows);
     count += chunk.rowCount;
-    if (!append && count > PREVIEW_LIMIT) {
+    if (count > PREVIEW_LIMIT) {
       return { columns, count: PREVIEW_LIMIT, rows, truncated: true };
     }
   }
@@ -94,36 +108,89 @@ export async function consume(
   return { columns, count, rows };
 }
 
+async function stored(path: string) {
+  const sizes = await Promise.all(
+    [path, path + ".wal"].map((file) =>
+      Fs.stat(file).then(
+        (stat) => stat.size,
+        () => 0,
+      ),
+    ),
+  );
+  return sizes[0] + sizes[1];
+}
+
+/**
+ * Copies the leading rows of a result into a private database until the result ends
+ * or passes the retention budget. Each flush commits the appended chunks, and the
+ * flush interval keeps the file's growth between size checks near 1/64 of the budget.
+ */
 export async function capture(
   path: string,
   revision: string,
   result: DuckDBResult,
   signal: AbortSignal,
+  retain: Retention,
 ): Promise<Result> {
   const instance = await DuckDBInstance.create(path, options);
   try {
     const db = await instance.connect();
     try {
       signal.throwIfAborted();
-      const fields = result
-        .columnTypes()
-        .map((type, i) => field(i) + " " + typeName(type));
+      const { types, columns } = describe(result);
+      const fields = types.map((type, i) => field(i) + " " + typeName(type));
       await db.run("CREATE TABLE data(" + fields.join(", ") + ")");
-      await db.run("BEGIN");
       const appender = await db.createAppender("data");
-      let preview: Result;
+      const rows: Array<Array<unknown>> = [];
+      let count = 0;
+      let size = 0;
+      let pending = 0;
+      let interval = 1;
+      let truncated = false;
       try {
-        preview = await consume(result, signal, (chunk) =>
-          appender.appendDataChunk(chunk),
-        );
+        for await (const chunk of result) {
+          signal.throwIfAborted();
+          if (count >= retain.rows || size >= retain.bytes) {
+            truncated = true;
+            break;
+          }
+          if (count + chunk.rowCount > retain.rows) {
+            chunk.rowCount = retain.rows - count;
+            truncated = true;
+          }
+          preview(chunk, types, rows);
+          appender.appendDataChunk(chunk);
+          count += chunk.rowCount;
+          if (truncated) {
+            break;
+          }
+          pending += 1;
+          if (pending >= interval) {
+            appender.flushSync();
+            size = await stored(path);
+            pending = 0;
+            const chunkBytes = (size / count) * chunk.rowCount;
+            interval = Math.max(
+              1,
+              Math.min(64, Math.floor(retain.bytes / 64 / Math.max(chunkBytes, 1))),
+            );
+          }
+        }
       } finally {
         appender.closeSync();
       }
       signal.throwIfAborted();
-      await db.run("COMMIT");
       return {
-        ...preview,
-        relation: { revision, columns: preview.columns, rows: preview.count },
+        columns,
+        count,
+        rows,
+        ...(truncated && { truncated }),
+        relation: {
+          revision,
+          columns,
+          rows: count,
+          ...(truncated && { truncated: true as const }),
+        },
       };
     } finally {
       db.closeSync();
