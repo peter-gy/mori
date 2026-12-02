@@ -9,6 +9,9 @@ import type { Html } from "@effect/ui/html";
 
 const icons = {
   "chevron-down": "M6 9l6 6 6-6",
+  "arrow-up": "M12 19V5M5.5 11.5L12 5l6.5 6.5",
+  "arrow-down": "M12 5v14M5.5 12.5L12 19l6.5-6.5",
+  grip: "M8.5 5h.1M15.5 5h.1M8.5 12h.1M15.5 12h.1M8.5 19h.1M15.5 19h.1",
   "arrow-right": "M5 12h14M13 6l6 6-6 6",
   play: "M8 5.5v13l10.5-6.5z",
   stop: "M7 7h10v10H7z",
@@ -22,6 +25,9 @@ const icons = {
     "M12 8.5v4.5M12 16.5v.01M10.3 4.1L2.9 17a2 2 0 0 0 1.7 3h14.8a2 2 0 0 0 1.7-3L13.7 4.1a2 2 0 0 0-3.4 0z",
   split: "M4 5h16v14H4zM12 5v14",
   notebook: "M6 4h11.5a.5.5 0 0 1 .5.5v15a.5.5 0 0 1-.5.5H6zM9 8.5h6M9 12h6M9 15.5h3.5",
+  results: "M4 5h16v14H4zM4 10h16M4 14.5h16M10 10v9",
+  database:
+    "M4.5 6a7.5 2.5 0 1 0 15 0 7.5 2.5 0 1 0-15 0zM4.5 6v12a7.5 2.5 0 0 0 15 0V6M4.5 12a7.5 2.5 0 0 0 15 0",
   graph:
     "M5 3.5h5v4H5zM14 10h5v4h-5zM5 16.5h5v4H5zM10 5.5h1.5a2.5 2.5 0 0 1 2.5 2.5v2M10 18.5h1.5a2.5 2.5 0 0 0 2.5-2.5v-2",
   flow: "M6 4v16M6 6.5h12M6 12h9M6 17.5h6",

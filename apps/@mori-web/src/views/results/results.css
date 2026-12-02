@@ -1,0 +1,35 @@
+.results-view {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  padding: 12px;
+}
+
+.results-view > label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink-muted);
+  font-size: var(--text-caption);
+}
+
+.results-view > label select {
+  min-height: 32px;
+  max-width: 100%;
+  padding: 4px 8px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-sm);
+  color: var(--ink-body);
+  background: var(--surface);
+  font: inherit;
+}
+
+.results-error {
+  margin: 0;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  color: var(--tone-failed);
+  background: var(--tone-failed-wash);
+  white-space: pre-wrap;
+}

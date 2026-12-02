@@ -15,9 +15,12 @@
 import { Component, Mount } from "@effect/ui";
 import type { Html } from "@effect/ui/html";
 import { Markdown, MarkdownParser } from "@effect/ui/html";
+import type { Accepted, Target } from "@mori/view/Notebook";
 import type * as Snapshot from "@mori/view/Snapshot";
+import * as Table from "@mori/view/Table";
 import { Effect, Option, Schema, Stream } from "effect";
 import { near } from "./Approach.ts";
+import { RelationTable } from "./RelationTable.ts";
 
 const blocked =
   "script, iframe, object, embed, frame, frameset, base, meta, link, noscript, template";
@@ -241,6 +244,66 @@ export const RenderFrame = Mount.make(
 
 const isBase64 = (data: string) => /^[A-Za-z0-9+/=\s]+$/.test(data.slice(0, 200));
 
+// Read the header even for large plots, leaving the drawing in its image context.
+// A template parses character references while its contents stay in an inert document.
+const svgHeaderLimit = 16 * 1024;
+type SvgImage = {
+  src: string;
+  alt: string;
+  "aria-description"?: string;
+};
+const svgImages = new WeakMap<Snapshot.Media, SvgImage>();
+
+function svgImage(media: Snapshot.Media) {
+  const cached = svgImages.get(media);
+  if (cached) {
+    return cached;
+  }
+  const encoded = isBase64(media.data) && !media.data.trimStart().startsWith("<");
+  const payload = encoded ? media.data.replaceAll(/\s/g, "") : media.data;
+  const src = encoded
+    ? `data:image/svg+xml;base64,${payload}`
+    : `data:image/svg+xml;charset=utf-8,${encodeURIComponent(payload.toWellFormed())}`;
+  const attributes: SvgImage = { src, alt: "SVG output" };
+  if (typeof document !== "undefined") {
+    let header = payload.slice(0, svgHeaderLimit);
+    if (encoded) {
+      try {
+        const bytes = Uint8Array.from(atob(header), (c) => c.charCodeAt(0));
+        header = new TextDecoder().decode(bytes);
+      } catch {
+        header = "";
+      }
+    }
+    if (header.includes("</title>") || header.includes("</desc>")) {
+      const template = document.createElement("template");
+      template.innerHTML = header;
+      const root = template.content.firstElementChild;
+      if (
+        root?.namespaceURI === "http://www.w3.org/2000/svg" &&
+        root.localName === "svg"
+      ) {
+        const label = (tag: "title" | "desc") =>
+          header.includes(`</${tag}>`) &&
+          root
+            .querySelector(`:scope > ${tag}`)
+            ?.textContent?.trim()
+            .replaceAll(/\s+/g, " ");
+        const title = label("title");
+        const description = label("desc");
+        if (title) {
+          attributes.alt = title;
+        }
+        if (description) {
+          attributes["aria-description"] = description;
+        }
+      }
+    }
+  }
+  svgImages.set(media, attributes);
+  return attributes;
+}
+
 const pretty = (data: string) => {
   try {
     return JSON.stringify(JSON.parse(data), null, 2);
@@ -250,7 +313,7 @@ const pretty = (data: string) => {
 };
 
 /** A cell's output or console media. */
-export const MediaView = <M>(h: Html.H<M>, media: Snapshot.Media) => {
+const MediaView = <M>(h: Html.H<M>, media: Snapshot.Media) => {
   const { data, mimetype } = media;
 
   // marimo sends `mo.md` already rendered, as HTML under `text/markdown`.
@@ -262,12 +325,7 @@ export const MediaView = <M>(h: Html.H<M>, media: Snapshot.Media) => {
   }
 
   if (mimetype === "image/svg+xml") {
-    const source =
-      isBase64(data) && !data.trimStart().startsWith("<")
-        ? `data:image/svg+xml;base64,${data.replaceAll(/\s/g, "")}`
-        : `data:image/svg+xml;charset=utf-8,${encodeURIComponent(data)}`;
-
-    return h.img.class("media media-image").attrs({ src: source, alt: "SVG output" });
+    return h.img.class("media media-image").attrs(svgImage(media));
   }
 
   if (mimetype.startsWith("image/")) {
@@ -297,6 +355,46 @@ export const MediaView = <M>(h: Html.H<M>, media: Snapshot.Media) => {
   return h.p
     .class("media media-other md-caption")
     .children(`${mimetype} output, ${data.length} bytes`);
+};
+
+/** Renders a cell's current relation or its ordinary media output. */
+export const CellOutputView = <M>(
+  h: Html.H<M>,
+  target: typeof Target.Type,
+  cell: Pick<Snapshot.Cell, "id" | "output" | "label">,
+  operations: ReadonlyArray<string>,
+  addQuery?: (event: { cell: string; accepted: Accepted }) => M,
+  after: string | null = cell.id,
+) => {
+  if (cell.output === null) {
+    return null;
+  }
+  const data = Table.source(cell.output, operations);
+  if (data === null) {
+    return MediaView(h, cell.output);
+  }
+  const props = { target, data, label: cell.label };
+  return RelationTable(h, {
+    key: JSON.stringify([
+      cell.id,
+      target.host,
+      target.notebook,
+      data.source.kind,
+      data.source.kind === "host" ? data.source.execution : null,
+      data.revision,
+    ]),
+    props:
+      data.source.kind === "host" && operations.includes("mori.sql.selection")
+        ? {
+            ...props,
+            sqlSelection: {
+              after,
+              editable: addQuery !== undefined && operations.includes("notebook.edit"),
+            },
+          }
+        : props,
+    onEmit: { AddedQueryCell: (event) => addQuery?.(event) },
+  });
 };
 
 /** One entry an execution wrote: a line of stdout or stderr, or media. */
