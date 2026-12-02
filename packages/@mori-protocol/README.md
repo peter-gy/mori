@@ -80,8 +80,9 @@ const response =
 
 When a SQL notebook permits `mori.sql.selection`, send
 `POST /notebooks/<notebook_id>/executions/<execution_id>/relation/sql` with the
-same `revision` and `selection`. The response is `{ kind: "sql", sql }` for a
-live query that can run in the notebook, or `{ kind: "snapshot", reason }` when
+same `revision` and `selection`. The response is `{ kind: "sql", sql, code }` for
+a live query that can run in the notebook, where `code` is the source of a new cell
+that runs it, or `{ kind: "snapshot", reason }` when
 the execution's retained rows are the reproducible source. Use the export
 operation to save those rows. Generating SQL leaves the notebook unchanged.
 
@@ -105,3 +106,13 @@ A backend may expose writable values in a running notebook. Clients discover the
 controls and current revisions on its event stream, preview edits locally, and submit
 a value when the user commits. The [runtime binding contract](features/bindings/spec.md)
 defines the commit request, concurrent edits, retries, and snapshot recovery.
+
+Notebook streams also carry `mori.syntax`, which says how to read and edit each
+cell: its language, the literals a client may rewrite in place, and the span of SQL
+it evaluates. A host's own parser produces it with each document revision. The
+[cell syntax spec](features/syntax/spec.md) defines the record, the rewrite rules,
+and the marimo convention clients follow when a host publishes none.
+
+A project that offers `mori.file.import` also answers
+`GET /projects/<project_id>/files/formats` with the extensions it imports, a name
+for each, and `max_bytes`, the largest file it accepts.

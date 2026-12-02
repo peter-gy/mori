@@ -36,9 +36,25 @@ const tier = threshold > 400 ? "premium" : "standard";
 
 `%%sql` cells are `@mori/sql` cells evaluated by DuckDB, `%%js` cells are `@mori/js` cells evaluated in a worker, `%%python` cells are marimo cells, and `%%md` cells render their Markdown. A cell without a marker is Python, so the same code computes the same thing on every composite host, and it fails with `engine-unavailable` on a host without a Python engine. A marker the host does not know fails with `unknown-engine`. A Python cell that calls `input()` publishes an input that any client answers with `input.reply`.
 
-SQL and JavaScript table results support paging, filtering, sorting, and column profiles through the composite notebook. Each result keeps the snapshot from the child execution that produced it. Python outputs that carry inline records or a typed [Data Resource](https://specs.frictionlessdata.io/data-resource/) can use the same table viewer.
+SQL and JavaScript table results support paging, filtering, sorting, column profiles, and Parquet export through the composite notebook. Each result keeps the snapshot from the child execution that produced it. A SQL result also answers `mori.sql.selection`, and the generated query arrives as a new `%%sql` cell. Python outputs that carry inline records or a typed [Data Resource](https://specs.frictionlessdata.io/data-resource/) can use the same table viewer.
 
 A composite notebook has one namespace. Its analysis gives each cell the `parents` its own engine reports, with names another engine defines resolved to the cell that defines them, so a client draws one graph across engines. A name two engines define is a `multiple-definitions` error on both cells, and a cycle across engines is `cycle-dependencies`. Cells with such an error fail without running, and the cells that read them skip.
+
+## Inputs
+
+The composite publishes `mori.syntax` with each cell read by its engine's own parser, after the marker line: a `%%sql` body as the SQL host reads it, a `%%js` body as the JavaScript host reads it, and Python by the marimo convention. In this notebook, `threshold` and `speed` are source parameters, and `%%sql` cells open in the SQL editor:
+
+```text
+%%sql
+threshold = 500
+```
+
+```text
+%%js
+const speed = 3;
+```
+
+A runtime declares the runtime bindings of its engines when it becomes ready, such as a `%%js` cell's `const rate = mori.live(0.5, { min: 0, max: 1, step: 0.1 })`. An engine whose cells declare a binding starts with every cell of its kind, so its runtime sees each declaration. A commit reaches the engine at its own runtime and revision, then the composite runs the cells that read the binding across engines, without running the declaring cell. [Live values](../@mori-js/README.md#live-values)
 
 ## Runs and values
 

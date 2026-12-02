@@ -82,7 +82,7 @@ h.div.class("md-code").children(
 
 `md-code-tokens` and `md-code-input` share every metric, so the textarea's caret and selection land on the glyphs the tokens draw. Keep both layers on those classes. `editorSize` sizes the textarea to its code where `field-sizing` isn't supported, and the `md-code` surface scrolls both layers together.
 
-`languageOf` picks SQL, JavaScript, Lua, Python, or Markdown from a cell's `%%` marker, then from the notebook's file. Python colors the SQL in marimo's `mo.sql(f"""...""")` and the Markdown in `mo.md(r"""...""")` as SQL and Markdown. The theme names each token's kind, and the `--code-*` custom properties in `style.css` color them: navy keywords, seafoam strings and numbers, and muted comments.
+`languageOf` maps the [LSP language identifier](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem) a host declares for a cell, such as `sql` or `lua`, to the language mori colors, and any other identifier to plain text. Python colors the SQL in marimo's `mo.sql(f"""...""")` and the Markdown in `mo.md(r"""...""")` as SQL and Markdown. The theme names each token's kind, and the `--code-*` custom properties in `style.css` color them: navy keywords, seafoam strings and numbers, and muted comments.
 
 ## Prose
 

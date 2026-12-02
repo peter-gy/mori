@@ -32,15 +32,27 @@ Open a database's own notebook when you want to query its existing tables. [Open
 
 Choose **Inputs** in a pane's view picker. Each section appears when the notebook has an input of that kind.
 
-| Section               | What changes                                                                                                                                                                                                       |
-| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Source parameters** | Release a dragged number or confirm a typed value to edit the cell's source. The client runs the accepted revision and saves it when the host allows saving.                                                       |
-| **Live bindings**     | Release a number, toggle a switch, or choose **Apply** for text or JSON. The accepted value belongs to the running engine and appears in other attached clients. A runtime restart initializes its bindings again. |
-| **Pending prompts**   | Enter a reply and choose **Send** to answer a waiting execution, such as a Python cell calling `input()`. The host accepts one reply per prompt. Password prompts mask the field.                                  |
+| Section               | What changes                                                                                                                                                                                                                      |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Source parameters** | Release a dragged number, toggle a switch, or confirm a typed value to rewrite the literal in the cell's source. The client runs the accepted revision and saves it when the host allows saving.                                  |
+| **Live bindings**     | Release a number, toggle a switch, or choose **Apply** for text or JSON. The accepted value belongs to the running engine and appears in other attached clients. The source stays as it is, and a runtime restart starts from it. |
+| **Pending prompts**   | Enter a reply and choose **Send** to answer a waiting execution, such as a Python cell calling `input()`. The host accepts one reply per prompt. Password prompts mask the field.                                                 |
 
-Open **pricing.js** in the demo and select **Run stale** if results are missing. Increase `growth` under **Source parameters** to recalculate the subscription forecast. To try **Live bindings**, open the [Lua playground](../../examples/hosts/lua/README.md) and change the ball's radius while its runtime is running.
+Open **pricing.js** in the demo and select **Run stale** if results are missing. Increase `growth` under **Source parameters** to recalculate the subscription forecast, and the cell's code changes to the new value. Raise `churn` under **Live bindings**, and the forecast follows while the `churn` cell keeps its source. The [Lua playground](../../examples/hosts/lua/README.md) exposes the ball's gravity and radius as live bindings and the shaft's `floor` as a source parameter.
 
 For a prompt, [start the demo with Python](../../README.md#add-python) and open **tier.mori** in **Composite**. Choose **Inputs** in a pane and run the **greeting** cell. Enter `Ada` under **Pending prompts** and choose **Send**. The cell prints `Welcome, Ada`.
+
+Each host declares its source parameters, cell languages, and SQL spans in [`mori.syntax`](../../packages/@mori-protocol/features/syntax/spec.md), and the app reads every host through that record.
+
+| Host       | Source parameters                                            | Live bindings         | Prompts          |
+| ---------- | ------------------------------------------------------------ | --------------------- | ---------------- |
+| SQL        | A parameter cell, such as `growth = 0.08`                    | None                  | None             |
+| JavaScript | Each literal of a cell that only assigns literals            | `mori.live` cells     | None             |
+| Composite  | Each cell as its engine reads it                             | Its engines' bindings | Python `input()` |
+| Lua        | Top-level `local` literals that are not the scene's controls | The scene's controls  | None             |
+| marimo     | By the marimo convention, a cell that only assigns literals  | None                  | Python `input()` |
+
+Stock marimo keeps the values of its UI elements, such as `mo.ui.slider`, in its own kernel. The host protocol at the pinned revision carries their rendered HTML in outputs and an `update` to a variable's revision when one changes, and has no object that lists the elements and no operation that sets a value. Change a marimo UI element in marimo's own editor, and the Notebook pane shows the dependent results it reran.
 
 ## Pages
 
@@ -60,7 +72,7 @@ The launcher lists connected hosts and their notebooks. Filter by host, notebook
 
 ### Manage notebooks
 
-Choose **Import data** on an import-enabled SQL host card to open a data file as a notebook. Select **File** for a local file or **URL** for a file the browser can fetch. The source server must allow cross-origin reads from this page. Each import accepts up to 16 MiB. [Enable imports on a SQL host](../@mori-cli/README.md#enable-browser-imports)
+Choose **Import data** on an import-enabled SQL host card to open a data file as a notebook. Select **File** for a local file or **URL** for a file the browser can fetch. The source server must allow cross-origin reads from this page. The dialog lists the file types and the size limit the selected project declares, up to 16 MiB for a SQL host. [Enable imports on a SQL host](../@mori-cli/README.md#enable-browser-imports)
 
 Choose **Join data** on a SQL host card to query two project data sources in one notebook. Select two sources served by the same engine. The Database pane shows their read-only tables, and the notebook includes an editable join query. [Join two data sources](../@mori-cli/README.md#join-project-data)
 
@@ -105,7 +117,7 @@ const Web = App.make<View.Requirements<(typeof views)[number]>>(views);
 
 Each parameter button submits a run with the cell revision the host accepted. The Notebook, Graph, and Flow views mark a cell with a short seafoam glow when it gets a new result, staggered by dependency layer. The Variables view flashes a row whose revision changed. The Runs view draws each run's executions as a timeline, and the Freshness view groups stale cells by reason as their state changes.
 
-A cell whose first line names its engine, as the cells of a composite notebook do with `%%sql`, `%%python`, and `%%js`, shows that engine's logo beside its name in the Notebook view, and its parameter nudges edit the literal below the marker.
+A cell whose first line names its engine, as the cells of a composite notebook do with `%%sql`, `%%python`, and `%%js`, shows that engine's logo beside its name in the Notebook view. A cell with SQL in its declared syntax opens in the SQL editor, which completes names, toggles comments, and runs a selection inside that SQL when the notebook's scratch code is SQL.
 
 A draft in the Notebook view keeps the etag of the cell it started from. If another client changes the cell first, the edit fails, the cell shows **changed elsewhere**, and running the draft again replaces their version. An accepted edit runs the revision it wrote and saves that document on hosts that permit `notebook.save`.
 
@@ -164,8 +176,9 @@ to answer the query, so the host requests interruption after two seconds.
 
 Set the visible columns, search, column filters, and sort in a DuckDB or SQLite
 result. Choose **Selection SQL** to see the SQL for all matching rows. **Copy SQL**
-copies the displayed statement. **Add query cell** inserts that statement into the
-notebook, where you can edit and run it.
+copies the displayed statement. **Add query cell** inserts the cell the host
+writes for that statement into the notebook, where you can edit and run it. In a
+composite notebook the new cell is a `%%sql` cell.
 
 The statement reads the live source in the same notebook. SQLite statements
 can use Mori's text matching functions. A changed source can produce different

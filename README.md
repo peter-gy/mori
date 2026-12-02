@@ -102,7 +102,7 @@ bun apps/@mori-cli/src/main.ts web --port 0 --print-launch-link
 
 Open the printed link and choose **Order** on the arithmetic host. The cells define `price = 120`, `tax = price * 0.25`, and `total = price + tax`. Change the price to 200 and run it. The graph shows which cells read the price, and the notebook reports a tax of 50 and a total of 250.
 
-The host provides a catalog and registers the order with a backend. The backend’s `analyze` hook reports the names and parents of each cell. Its `runCells` evaluates the requested cells and their dependents, then reports each result to [core](packages/@mori-core/README.md). For example, after evaluating a cell the arithmetic backend reports its output and the name it bound:
+The host provides a catalog and registers the order with a backend. The backend’s `analyze` hook reports the names and parents of each cell, and its `syntax` hook declares `price = 120` as a source parameter that Inputs can change. Its `runCells` evaluates the requested cells and their dependents, then reports each result to [core](packages/@mori-core/README.md). For example, after evaluating a cell the arithmetic backend reports its output and the name it bound:
 
 ```ts
 const preview = String(value);

@@ -1,0 +1,81 @@
+# Cell syntax
+
+A host publishes `mori.syntax` on the notebook stream to tell clients how to read and edit each cell: the language to edit and highlight it in, the literals a client may rewrite in place, and the span of SQL the cell evaluates. Each host's own parser produces the record, so a client edits a Lua literal, a JavaScript literal, and a Python literal through the same rules.
+
+```json
+{
+  "notebook_id": "n1",
+  "document_etag": "d7",
+  "language": "sql",
+  "cells": {
+    "growth": {
+      "etag": "c3",
+      "language": "python",
+      "parameters": [
+        {
+          "name": "growth",
+          "range": {
+            "start": { "line": 0, "character": 9 },
+            "end": { "line": 0, "character": 13 }
+          },
+          "literal": { "kind": "number", "value": 0.08, "integer": false }
+        }
+      ],
+      "sql": null
+    },
+    "orders": {
+      "etag": "c4",
+      "language": "python",
+      "parameters": [],
+      "sql": {
+        "range": {
+          "start": { "line": 1, "character": 7 },
+          "end": { "line": 3, "character": 4 }
+        },
+        "quoted": { "quote": "\"\"\"", "escapes": true, "braces": true }
+      }
+    }
+  }
+}
+```
+
+The [Effect module](../../src/features/syntax.ts) defines the schema and the rewrite and decoding rules.
+
+## Record
+
+| Field           | Meaning                                                                                                                   |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `document_etag` | The document revision the record describes.                                                                               |
+| `language`      | The language of a cell the record does not describe, such as a client's new cell, and of the code `runtime.execute` runs. |
+| `cells`         | Each described cell by id.                                                                                                |
+
+Each cell entry carries the cell `etag` it describes. A client applies an entry while the cell's current etag matches it. A cell without a matching entry reads as code in the record's `language` with no parameters, and as SQL throughout when that language is `sql`.
+
+Languages are [LSP language identifiers](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem), such as `python`, `sql`, `javascript`, `lua`, `markdown`, and `plaintext`. A client that has no grammar for a language shows the code as plain text.
+
+Ranges use the protocol's `Range`: zero-based lines and UTF-16 characters within the cell's code, with an exclusive end.
+
+## Parameters
+
+A parameter is a literal the source sets, such as `growth = 0.08` or `local floor = 160`. `name` is the name the literal initializes and `range` covers the literal, quotes included. A client rewrites a parameter by replacing that range with a new literal of the same kind and then submits the edited code through `notebook.edit`.
+
+| Kind      | Value           | The client writes                                                                                                                                                                  |
+| --------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `number`  | A finite number | The decimal JSON spelling. A whole value keeps the literal's form: an `integer` literal takes a safe integer as written, and a fractional literal adds `.0`, so `1` becomes `1.0`. |
+| `boolean` | A boolean       | `spelling[1]` for true and `spelling[0]` for false, such as `["False", "True"]`.                                                                                                   |
+| `text`    | A string        | The string between `quote` characters, with backslash escapes for backslash, the quote, line feed, carriage return, and tab.                                                       |
+
+A host declares only literals whose language accepts these spellings. A runtime binding is the live counterpart of a parameter: committing a binding changes the running engine and leaves the source as it is. [Runtime bindings](../bindings/spec.md)
+
+## Embedded SQL
+
+`sql` is the span of the SQL the cell evaluates, or null. When `quoted` is null the span holds SQL as written. Otherwise the SQL is the content of a string literal closed by `quote`:
+
+- With `escapes`, a backslash followed by a backslash, a quote character, `n`, `r`, or `t` stands for that character.
+- With `braces`, `{{` and `}}` stand for one brace each, as in a Python f-string.
+
+A client decodes a selection inside the span by these rules before running it as SQL, and encodes inserted text the reverse way. While a draft keeps the code before and after the span, the span is the code between them.
+
+## Lifetime
+
+The host publishes a new record in full with each document revision, after the document, and includes the latest record in every notebook snapshot. A host that publishes none leaves clients to read cells by the marimo convention: every cell is Python, a cell whose every statement assigns a literal to a name declares those literals, and a `mo.sql` call on a string literal embeds SQL. [`MarimoSyntax`](../../../@mori-clients/src/MarimoSyntax.ts) implements that convention.

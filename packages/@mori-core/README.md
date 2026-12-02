@@ -119,7 +119,8 @@ Reports apply in order, after the command that caused them.
 
 Omit `execute` and leave `runtime.execute` out of the host's operations when the
 engine has no scratch execution. Add `analyze` to publish each cell's definitions,
-references, and parents, and `save` to write revisions to a store. A backend
+references, and parents, `syntax` to declare each cell's language, source
+parameters, and SQL span as `mori.syntax`, and `save` to write revisions to a store. A backend
 reports `DocumentChanged` when the store changes outside the host, and
 `VariableUpdated` when a value changes without a run, which outdates the results
 that read it.
