@@ -189,7 +189,7 @@ describe("SQLite host", () => {
     );
 
     expect(record.path).toBeNull();
-    expect(record.operations).not.toContain("runtime.execute");
+    expect(record.operations).toContain("runtime.execute");
     const scratch = s.client.notebook(record);
     const handle = await Effect.runPromise(s.sql.host.notebook(record.id));
     const start = data(await scratch.start());

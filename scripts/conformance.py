@@ -35,8 +35,8 @@ def main():
                 raise RuntimeError("Timed out waiting for the discovery record")
             suite = protocol / "conformance"
             profile = []
-            if engine == "js":
-                profile = ["-p", "js_workloads", "--require-operation", "runtime.execute"]
+            if engine in ("js", "sql"):
+                profile = ["-p", engine + "_workloads", "--require-operation", "runtime.execute"]
                 env["PYTHONPATH"] = os.pathsep.join(filter(None, (
                     str(Path(__file__).resolve().parent), env.get("PYTHONPATH"),
                 )))

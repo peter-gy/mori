@@ -1,11 +1,17 @@
 /** SQLite's synchronous stepping runs in a disposable Node process. @module */
-import * as Table from "@mori/core/Table";
-import { DatabaseSync, constants } from "node:sqlite";
+import { DatabaseSync } from "node:sqlite";
 import { isUint8Array } from "node:util/types";
 import * as Crypto from "node:crypto";
-import { PREVIEW_LIMIT, previewValue } from "../Render.ts";
-import type { Result } from "../Render.ts";
+import type * as Relations from "@mori/protocol/Relations";
+import * as Snapshots from "./sqliteRelations.ts";
+import type { Destination } from "./sqliteRelations.ts";
+import type { CatalogRelation, Result } from "../Render.ts";
+import type { Definition } from "./selectionSource.ts";
+import { attach, authorize, inspect, objects } from "./sqliteCatalog.ts";
+import { decodeAttachment } from "./attachment.ts";
+import type { EncodedAttachment } from "./attachment.ts";
 import { quote } from "./lexer.ts";
+import { queryCatalog } from "./relationQuery.ts";
 
 export type Request =
   | {
@@ -13,10 +19,28 @@ export type Request =
       path: string;
       readWrite: boolean;
       views: Array<string>;
+      attachments?: ReadonlyArray<EncodedAttachment>;
       image?: string;
     }
   | { op: "read"; name: string }
-  | { op: "execute"; sql: string; snapshot: boolean }
+  | { op: "selection-sources" }
+  | { op: "temporary-catalog" }
+  | { op: "replica"; since: string | null }
+  | { op: "catalog-query"; relation: CatalogRelation; query: Relations.Query }
+  | { op: "execute"; sql: string; snapshot: boolean; destination?: Destination }
+  | {
+      op: "query";
+      path: string;
+      relation: Relations.Descriptor;
+      query: Relations.Query;
+    }
+  | {
+      op: "export";
+      path: string;
+      relation: Relations.Descriptor;
+      selection: Relations.ExportSelection;
+      destination: string;
+    }
   | { op: "bind"; name: string; sql: string }
   | { op: "discard"; name: string }
   | { op: "hash"; names: Array<string> };
@@ -25,12 +49,18 @@ export interface Reply {
   error?: string;
   arrow?: { chunks: ReadonlyArray<string>; capturedAt: string };
   result?: Result;
+  queryResult?: Relations.Result;
+  selectionSources?: Array<Definition>;
+  temporaryCatalog?: Array<CatalogRelation>;
   hashes?: Record<string, string>;
   views?: Array<string>;
   image?: string;
+  replica?: { token: string | null; image?: string };
 }
 
 let db: DatabaseSync;
+let schemas = ["main", "temp"];
+const session = Crypto.randomUUID();
 
 const view = (name: string, sql: string) =>
   db.exec("CREATE TEMP VIEW " + quote(name) + " AS " + sql);
@@ -51,9 +81,9 @@ function committedViews(): Reply {
   };
 }
 
-function handle(request: Request): Reply {
+async function handle(request: Request): Promise<Reply> {
   switch (request.op) {
-    case "open":
+    case "open": {
       db = new DatabaseSync(request.path, {
         readOnly: request.path !== ":memory:" && !request.readWrite,
       });
@@ -61,18 +91,50 @@ function handle(request: Request): Reply {
       if (request.image) {
         db.deserialize(Buffer.from(request.image, "base64"));
       }
-      db.setAuthorizer((action) =>
-        action === constants.SQLITE_ATTACH || action === constants.SQLITE_DETACH
-          ? constants.SQLITE_DENY
-          : constants.SQLITE_OK,
-      );
+      const attachments = (request.attachments ?? []).map(decodeAttachment);
+      await attach(db, attachments);
+      schemas = ["main", "temp", ...attachments.map(({ alias }) => alias)];
+      db.setAuthorizer(authorize);
+
+      Snapshots.registerSelectionFunctions(db);
 
       for (const sql of request.views) {
         db.exec(sql);
       }
 
       return {};
+    }
+    case "temporary-catalog":
+      return { temporaryCatalog: inspect(db, "temp") };
+    case "replica": {
+      // A rollback keeps the change count, so an open transaction always sends its image.
+      const changes = db
+        .prepare(
+          "SELECT total_changes() AS rows, schema_version FROM pragma_schema_version",
+        )
+        .get();
+      const token = db.isTransaction
+        ? null
+        : session + ":" + String(changes?.rows) + ":" + String(changes?.schema_version);
+      return {
+        replica:
+          token !== null && token === request.since
+            ? { token }
+            : { token, image: Buffer.from(db.serialize()).toString("base64") },
+      };
+    }
+    case "selection-sources":
+      return {
+        selectionSources: schemas.flatMap((schema) =>
+          objects(db, schema).map((object) => ({
+            reference: [schema, String(object.name)],
+            kind: object.type === "view" ? "view" : "table",
+            sql: String(object.sql),
+          })),
+        ),
+      };
     case "read": {
+      const Table = await import("@mori/core/Table");
       const statement = db.prepare("SELECT * FROM " + quote(request.name));
       statement.setReadBigInts(true);
       statement.setReturnArrays(true);
@@ -132,36 +194,8 @@ function handle(request: Request): Reply {
         }
       }
 
-      const stmt = db.prepare(request.sql);
-      stmt.setReadBigInts(true);
-      stmt.setReturnArrays(true);
-      const columns = stmt.columns().map((c) => ({ name: c.name, type: c.type ?? "" }));
-      let count = 0;
-      const rows: Array<Array<unknown>> = [];
-
-      for (const row of stmt.iterate()) {
-        if (rows.length < PREVIEW_LIMIT) {
-          const values = Object.values(row);
-          rows.push(values.map((v) => (v === null ? null : previewValue(v))));
-
-          for (const [i, v] of values.entries()) {
-            if (!columns[i].type && v !== null) {
-              columns[i].type =
-                typeof v === "bigint"
-                  ? "INTEGER"
-                  : typeof v === "number"
-                    ? "REAL"
-                    : typeof v === "string"
-                      ? "TEXT"
-                      : "BLOB";
-            }
-          }
-        }
-
-        count++;
-      }
-
-      const reply: Reply = { result: { columns, rows, count } };
+      const result = Snapshots.consume(db.prepare(request.sql), request.destination);
+      const reply: Reply = { result };
       if (request.snapshot) {
         Object.assign(reply, committedViews());
         if (db.location() === null && !db.isTransaction) {
@@ -171,6 +205,38 @@ function handle(request: Request): Reply {
       return reply;
     }
 
+    case "catalog-query": {
+      db.exec("SAVEPOINT mori_catalog_read");
+      try {
+        const queryResult = await queryCatalog(
+          "sqlite",
+          request.relation,
+          request.query,
+          Snapshots.reader(db),
+        );
+        return { queryResult };
+      } finally {
+        db.exec("RELEASE mori_catalog_read");
+      }
+    }
+    case "query":
+      return {
+        queryResult: await Snapshots.read(
+          request.path,
+          request.relation,
+          request.query,
+        ),
+      };
+    case "export": {
+      const { exportSqlite } = await import("./sqliteParquet.ts");
+      await exportSqlite(
+        request.path,
+        request.relation,
+        request.selection,
+        request.destination,
+      );
+      return {};
+    }
     case "hash": {
       const rowBudget = 4096;
       const hashes: Record<string, string> = {};
@@ -270,18 +336,21 @@ function handle(request: Request): Reply {
 }
 
 process.on("message", (request: Request) => {
-  try {
-    process.send?.(handle(request));
-  } catch (error) {
-    process.send?.(
-      { error: error instanceof Error ? error.message : String(error) },
-      () => {
-        if (request.op === "open") {
-          process.disconnect();
-        }
-      },
-    );
-  }
+  void handle(request).then(
+    (reply) => {
+      process.send?.(reply);
+    },
+    (error: unknown) => {
+      process.send?.(
+        { error: error instanceof Error ? error.message : String(error) },
+        () => {
+          if (request.op === "open") {
+            process.disconnect();
+          }
+        },
+      );
+    },
+  );
 });
 
 process.on("disconnect", () => process.exit());

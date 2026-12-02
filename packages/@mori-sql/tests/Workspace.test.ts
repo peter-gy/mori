@@ -1,6 +1,7 @@
 import * as Fs from "node:fs/promises";
 import * as Path from "node:path";
 import * as Os from "node:os";
+import { DuckDBInstance } from "@duckdb/node-api";
 import { expect, it } from "@effect/vitest";
 import { Effect, Schema, Stream } from "effect";
 import { Protocol } from "@mori/core";
@@ -48,6 +49,7 @@ it("creates a rooted notebook exclusively, saves its cells, reopens it, and dele
 
   const root = Path.dirname(s.path),
     path = "scratch.py";
+  const moved = Path.join("reports", "report.sql");
 
   try {
     const create = () => s.client.createNotebook({ project_id: s.sql.projectId, path });
@@ -60,10 +62,13 @@ it("creates a rooted notebook exclusively, saves its cells, reopens it, and dele
       name: "Report",
       path,
     });
-    expect(await notebook.update({ path: "moved.py" })).toMatchObject({
+    expect(await notebook.update({ path: Path.basename(s.path) })).toMatchObject({
       ok: false,
       status: 409,
     });
+    await Fs.mkdir(Path.join(root, "reports"));
+    expect(data(await notebook.update({ path: moved }))).toMatchObject({ path: moved });
+    expect(await Fs.readdir(root)).not.toContain(path);
     data(
       await notebook.edit([
         { kind: "create_cell", cell: { id: "limit", code: "limit = 5" } },
@@ -71,7 +76,7 @@ it("creates a rooted notebook exclusively, saves its cells, reopens it, and dele
     );
     const { document: saved } = data(await notebook.save());
     expect(saved.saved_etag).toBe(saved.etag);
-    expect(await Fs.readFile(Path.join(root, path), "utf8")).toContain("limit = 5");
+    expect(await Fs.readFile(Path.join(root, moved), "utf8")).toContain("limit = 5");
     await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
@@ -83,7 +88,7 @@ it("creates a rooted notebook exclusively, saves its cells, reopens it, and dele
             Stream.map((ev) =>
               Schema.decodeUnknownSync(Protocol.Schemas.Notebook)(ev.data.notebook),
             ),
-            Stream.filter((notebook) => notebook.path === path),
+            Stream.filter((notebook) => notebook.path === moved),
             Stream.runHead,
           );
 
@@ -98,7 +103,10 @@ it("creates a rooted notebook exclusively, saves its cells, reopens it, and dele
       ),
     );
     data(await notebook.delete());
-    expect(await Fs.readdir(root)).toEqual([Path.basename(s.path)]);
+    expect(await Fs.readdir(Path.join(root, "reports"))).toEqual([]);
+    expect(await Fs.readdir(root)).toEqual(
+      [Path.basename(s.path), "reports"].toSorted(),
+    );
   } finally {
     await s.close();
   }
@@ -150,6 +158,57 @@ it("identifies databases by header and lists readable notebooks when other files
     expect(
       (await catalog({ files: [duck, sqlite] })).notebooks.map((n) => n.path),
     ).toEqual([null, null]);
+  } finally {
+    await Fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+it("opens tabular paths and indexes supported files in a directory", async () => {
+  const dir = await Fs.mkdtemp(Path.join(Os.tmpdir(), "mori-data-index-"));
+  const inputs = {
+    "a[1].csv": "city,population\nVienna,2000000\n",
+    "b.tsv": "city\tpopulation\nBudapest\t1700000\n",
+    "c.json": '[{"city":"Zurich","population":430000}]',
+    "d.ndjson": '{"city":"Linz","population":210000}\n',
+  };
+  try {
+    await Promise.all(
+      Object.entries(inputs).map(([name, bytes]) =>
+        Fs.writeFile(Path.join(dir, name), bytes),
+      ),
+    );
+    const database = await DuckDBInstance.create(":memory:");
+    try {
+      const connection = await database.connect();
+      try {
+        await connection.run(
+          "COPY (SELECT 'Salzburg' AS city, 159000 AS population) TO '" +
+            Path.join(dir, "e.parquet").replaceAll("'", "''") +
+            "'",
+        );
+      } finally {
+        connection.closeSync();
+      }
+    } finally {
+      database.closeSync();
+    }
+    await Fs.writeFile(Path.join(dir, "broken.ndjson"), "{broken json");
+    await Fs.writeFile(Path.join(dir, "README.txt"), "Project notes");
+
+    const opened = await catalog({ files: [Path.join(dir, "a[1].csv")] });
+    expect(opened.notebooks.map(({ name, path }) => ({ name, path }))).toEqual([
+      { name: "a[1].csv", path: null },
+    ]);
+
+    const discovered = await catalog({ directory: dir });
+    expect(discovered.notebooks.map(({ path }) => path)).toEqual([
+      ...Object.keys(inputs),
+      "e.parquet",
+    ]);
+    expect(discovered.project).toMatchObject({
+      status: "partial",
+      message: expect.stringContaining("broken.ndjson"),
+    });
   } finally {
     await Fs.rm(dir, { recursive: true, force: true });
   }

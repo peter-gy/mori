@@ -1,0 +1,200 @@
+/** Writes and reads DuckDB result vectors in an independent disk-backed database. @module */
+import { DuckDBInstance, DuckDBTypeId } from "@duckdb/node-api";
+import type {
+  DuckDBConnection,
+  DuckDBDataChunk,
+  DuckDBResult,
+  DuckDBType,
+} from "@duckdb/node-api";
+import type * as Relations from "@mori/protocol/Relations";
+import { jsonColumn } from "./duckdbJson.ts";
+import { quote } from "./lexer.ts";
+import { PREVIEW_LIMIT, previewValue } from "../Render.ts";
+import type { Result } from "../Render.ts";
+import { field, query } from "./relationQuery.ts";
+import type { Read } from "./relationQuery.ts";
+
+const options = {
+  enable_external_access: "false",
+  memory_limit: "128MB",
+  threads: "2",
+};
+
+function typeName(type: DuckDBType): string {
+  if (type.alias === "JSON") {
+    return "JSON";
+  }
+  switch (type.typeId) {
+    case DuckDBTypeId.LIST:
+      return typeName(type.valueType) + "[]";
+    case DuckDBTypeId.ARRAY:
+      return typeName(type.valueType) + "[" + String(type.length) + "]";
+    case DuckDBTypeId.MAP:
+      return "MAP(" + typeName(type.keyType) + ", " + typeName(type.valueType) + ")";
+    case DuckDBTypeId.STRUCT:
+      return (
+        "STRUCT(" +
+        type.entryNames
+          .map((name, i) => quote(name) + " " + typeName(type.entryTypes[i]))
+          .join(", ") +
+        ")"
+      );
+    case DuckDBTypeId.UNION:
+      return (
+        "UNION(" +
+        type.memberTags
+          .map((name, i) => quote(name) + " " + typeName(type.memberTypes[i]))
+          .join(", ") +
+        ")"
+      );
+    default:
+      return type.toString();
+  }
+}
+
+export async function consume(
+  result: DuckDBResult,
+  signal: AbortSignal,
+  append?: (chunk: DuckDBDataChunk) => void,
+): Promise<Result> {
+  const types = result.columnTypes();
+  const columns = result
+    .columnNames()
+    .map((name, i) => ({ name, type: typeName(types[i]) }));
+  const rows: Array<Array<unknown>> = [];
+  let count = 0;
+
+  for await (const chunk of result) {
+    signal.throwIfAborted();
+    append?.(chunk);
+    const shown = Math.min(chunk.rowCount, PREVIEW_LIMIT - rows.length);
+    for (let i = 0; i < shown; i++) {
+      rows.push(
+        chunk.getRowValues(i).map((value, index) => {
+          if (value === null) {
+            return null;
+          }
+          if (
+            typeof value === "object" &&
+            "bytes" in value &&
+            types[index].typeId === DuckDBTypeId.BLOB
+          ) {
+            return previewValue(value.bytes);
+          }
+          return previewValue(value);
+        }),
+      );
+    }
+    count += chunk.rowCount;
+    if (!append && count > PREVIEW_LIMIT) {
+      return { columns, count: PREVIEW_LIMIT, rows, truncated: true };
+    }
+  }
+  signal.throwIfAborted();
+  return { columns, count, rows };
+}
+
+export async function capture(
+  path: string,
+  revision: string,
+  result: DuckDBResult,
+  signal: AbortSignal,
+): Promise<Result> {
+  const instance = await DuckDBInstance.create(path, options);
+  try {
+    const db = await instance.connect();
+    try {
+      signal.throwIfAborted();
+      const fields = result
+        .columnTypes()
+        .map((type, i) => field(i) + " " + typeName(type));
+      await db.run("CREATE TABLE data(" + fields.join(", ") + ")");
+      await db.run("BEGIN");
+      const appender = await db.createAppender("data");
+      let preview: Result;
+      try {
+        preview = await consume(result, signal, (chunk) =>
+          appender.appendDataChunk(chunk),
+        );
+      } finally {
+        appender.closeSync();
+      }
+      signal.throwIfAborted();
+      await db.run("COMMIT");
+      return {
+        ...preview,
+        relation: { revision, columns: preview.columns, rows: preview.count },
+      };
+    } finally {
+      db.closeSync();
+    }
+  } finally {
+    instance.closeSync();
+  }
+}
+
+export async function read(
+  path: string,
+  relation: Relations.Descriptor,
+  request: Relations.Query,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted();
+  const instance = await DuckDBInstance.create(path, {
+    ...options,
+    access_mode: "READ_ONLY",
+  });
+  try {
+    const db = await instance.connect();
+    try {
+      return await withRead(db, signal, (read) =>
+        query("duckdb", relation, request, read),
+      );
+    } finally {
+      db.closeSync();
+    }
+  } finally {
+    instance.closeSync();
+  }
+}
+
+/** Binds aggregate and page parameters and interrupts native reads on disconnect. */
+export async function withRead<A>(
+  db: DuckDBConnection,
+  signal: AbortSignal,
+  work: (read: Read) => Promise<A>,
+) {
+  signal.throwIfAborted();
+  const interrupt = () => db.interrupt();
+  signal.addEventListener("abort", interrupt, { once: true });
+  try {
+    return await work(async (sql, parameters, encoding) => {
+      signal.throwIfAborted();
+      const statement = await db.prepare(sql);
+      try {
+        statement.bind(parameters);
+        signal.throwIfAborted();
+        const result = await statement.start().getResult();
+        if (encoding === undefined) {
+          return await result.getRows();
+        }
+        const rows: Array<Array<string | null>> = [];
+        const types = result.columnTypes();
+        for await (const chunk of result) {
+          signal.throwIfAborted();
+          const readers = Array.from({ length: chunk.columnCount }, (_, i) =>
+            jsonColumn(chunk.getColumnVector(i), types[i]),
+          );
+          for (let row = 0; row < chunk.rowCount; row++) {
+            rows.push(readers.map((read) => read(row)));
+          }
+        }
+        return rows;
+      } finally {
+        statement.destroySync();
+      }
+    });
+  } finally {
+    signal.removeEventListener("abort", interrupt);
+  }
+}

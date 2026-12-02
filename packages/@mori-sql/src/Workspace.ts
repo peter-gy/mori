@@ -6,27 +6,38 @@ import type * as Backend from "@mori/core/Backend";
 import * as Document from "@mori/core/Document";
 import * as DocumentFile from "@mori/core/DocumentFile";
 import * as Files from "@mori/core/Files";
+import * as FileStore from "@mori/core/FileStore";
 import * as Host from "@mori/core/Host";
 import * as Protocol from "@mori/core/Protocol";
-import { Context, Effect, Exit, Layer, Scope, Semaphore } from "effect";
+import type * as Sql from "@mori/protocol/Sql";
+import { Context, Effect, Exit, Layer, Predicate, Scope, Semaphore } from "effect";
 import * as DuckDb from "./DuckDbBackend.ts";
 import * as Sqlite from "./SqliteBackend.ts";
-import { fingerprint, formatMarkdownCell } from "./SqlCell.ts";
+import { fingerprint, formatMarkdownCell, formatSqlCell } from "./SqlCell.ts";
+import { markdownLiteral, reference } from "./Render.ts";
+import { fileIdentity, sameFile } from "./internal/attachment.ts";
+import type { Attachment } from "./internal/attachment.ts";
+import { quote } from "./internal/lexer.ts";
 import { attempt } from "./internal/session.ts";
 import type { Options as RuntimeOptions, Driver } from "./internal/session.ts";
 import { makeRuntime, seed } from "./internal/runtime.ts";
+import * as DataFile from "./internal/dataFile.ts";
 import * as Scratch from "./internal/scratch.ts";
 import * as Sidecar from "./internal/sidecar.ts";
 import type { Dialect } from "./internal/lexer.ts";
 
 /** Paths and execution settings for a SQL host. */
 export interface Options extends RuntimeOptions {
-  /** Existing database files to register. */
+  /** Local database and tabular files to register. */
   files?: ReadonlyArray<string>;
-  /** Discover databases directly inside this directory. */
+  /** Discovers databases and tabular files directly inside this directory. */
   directory?: string;
-  /** Engine used by notebook.create. Defaults to DuckDB. */
-  scratchEngine?: Dialect;
+  /** Engine for new scratch notebooks, each with its own database. Defaults to DuckDB. */
+  scratchEngine?: Dialect | undefined;
+  /** Engine that serves tabular files. Defaults to the scratch engine. */
+  dataEngine?: Dialect | undefined;
+  /** Accepts browser uploads into the project's directory. Defaults to false. */
+  allowImport?: boolean | undefined;
 }
 
 /** Operations available through the core HTTP service. */
@@ -41,23 +52,113 @@ const operations = [
   "runtime.stop",
   "runtime.restart",
   "runtime.run",
+  "runtime.execute",
+  "mori.sql.catalog",
+  "mori.sql.preview",
+  "mori.sql.catalog.query",
+  "mori.sql.selection",
   "runtime.interrupt",
   "runtime.cancel",
   "mori.value.read",
+  "mori.relation.query",
+  "mori.relation.export",
   "mori.output.read",
 ] as const;
 
 const supported = /\.(sqlite3?|db|duckdb)$/i;
+const uploads = ".mori-imports";
+const indexedDirectory = (name: string) =>
+  name !== "node_modules" && !name.startsWith(".");
 
-const open = (engine: Dialect, path: string, readWrite: boolean) =>
-  engine === "sqlite" ? Sqlite.open(path, readWrite) : DuckDb.open(path, readWrite);
+const codeOf = (cause: unknown) =>
+  Predicate.hasProperty(cause, "code") ? cause.code : undefined;
+const storageError = () =>
+  new Protocol.Problems.InternalProblem({
+    detail: "Could not store the file in the SQL project.",
+  });
+const writeUpload = <A>(work: () => Promise<A>) =>
+  Effect.tryPromise({ try: work, catch: storageError });
 
-async function fileKind(path: string) {
-  const file = await Fs.open(path, "r");
+async function uploadDirectory(root: string, create: boolean) {
+  const path = Path.join(root, uploads);
+  if (create) {
+    await Fs.mkdir(path, { mode: 0o700 }).catch((error: unknown) => {
+      if (codeOf(error) !== "EEXIST") {
+        throw error;
+      }
+    });
+  }
+  const stat = await Fs.lstat(path).catch((error: unknown) => {
+    if (codeOf(error) === "ENOENT") {
+      return null;
+    }
+    throw error;
+  });
+  if (stat !== null && !stat.isDirectory()) {
+    throw new Error("The project's import directory must be a directory");
+  }
+  return stat === null ? null : path;
+}
+
+const uploadName = (name: string) =>
+  Buffer.byteLength(name) <= 200 &&
+  !name.startsWith(".") &&
+  !name.toLowerCase().endsWith(".mori.json") &&
+  name.trim() === name &&
+  !Array.from(name).some(
+    (char) =>
+      char.charCodeAt(0) < 32 ||
+      char.charCodeAt(0) === 127 ||
+      String.raw`/\:*?"<>|`.includes(char),
+  ) &&
+  !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(name) &&
+  (supported.test(name) || DataFile.format(name) !== undefined);
+
+async function publishUpload(source: string, path: string) {
+  for (const suffix of [".mori.json", ".wal", "-wal", "-shm", "-journal"]) {
+    const existing = await Fs.lstat(path + suffix).catch((error: unknown) => {
+      if (codeOf(error) === "ENOENT") {
+        return null;
+      }
+      throw error;
+    });
+    if (existing !== null) {
+      throw Object.assign(new Error("A companion file already exists"), {
+        code: "EEXIST",
+      });
+    }
+  }
+  await Fs.link(source, path);
+}
+
+const open = (
+  engine: Dialect,
+  path: string,
+  readWrite: boolean,
+  attachments?: ReadonlyArray<Attachment>,
+) =>
+  engine === "sqlite"
+    ? Sqlite.open(path, readWrite, attachments)
+    : DuckDb.open(path, readWrite, attachments);
+
+async function fileKind(path: string, scratchOnly = false) {
+  const { O_RDONLY, O_NONBLOCK, O_NOFOLLOW } = Fs.constants;
+  const file = await Fs.open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
 
   try {
+    if (!(await file.stat()).isFile()) {
+      throw new Error("Expected a regular data file");
+    }
     const header = Buffer.alloc(32);
     const { bytesRead } = await file.read(header, 0, header.length, 0);
+
+    if (DocumentFile.isSigned(Scratch.signature, header.toString("utf8"))) {
+      return "scratch";
+    }
+
+    if (scratchOnly) {
+      return undefined;
+    }
 
     if (header.subarray(0, 16).toString("latin1") === "SQLite format 3\0") {
       return "sqlite";
@@ -65,10 +166,6 @@ async function fileKind(path: string) {
 
     if (header.subarray(8, 12).toString("latin1") === "DUCK") {
       return "duckdb";
-    }
-
-    if (DocumentFile.isSigned(Scratch.signature, header.toString("utf8"))) {
-      return "scratch";
     }
 
     if (bytesRead === 0 && supported.test(path)) {
@@ -88,15 +185,42 @@ async function fileKind(path: string) {
 /** Builds a SQL catalog and owns its notebooks until the enclosing scope closes. */
 export const make = Effect.fnUntraced(function* (options: Options = {}) {
   const owner = yield* Scope.Scope;
-  const host = yield* Host.make({ operations });
+  const { directory } = options;
+  const root = directory ? yield* attempt(() => Fs.realpath(directory)) : null;
+  const importRoot = options.allowImport === true ? root : null;
+  if (options.allowImport === true && importRoot === null) {
+    return yield* new Protocol.Problems.InvalidRequestProblem({
+      detail: "File import requires a SQL project directory.",
+    });
+  }
+  const sqlOperations = ["mori.sql.sources", "mori.sql.join"];
+  const projectOperations = [
+    ...sqlOperations,
+    "notebook.create",
+    ...(importRoot === null ? [] : ["mori.file.import"]),
+  ];
+  const host = yield* Host.make({
+    operations: [
+      ...operations,
+      ...projectOperations.filter((op) => op !== "notebook.create"),
+    ],
+  });
   const projectId = Protocol.Schemas.ProjectId.make("sql");
 
   const controls = new Map<
     string,
     {
       check: () => Effect.Effect<void, Backend.BackendError>;
-      copy: (path: string) => Effect.Effect<void, Backend.BackendError>;
+      copy: ((path: string) => Effect.Effect<void, Backend.BackendError>) | undefined;
       engine: Dialect;
+    }
+  >();
+
+  const sources = new Map<
+    string,
+    {
+      record: Sql.Source;
+      file: Omit<Attachment, "alias">;
     }
   >();
 
@@ -104,6 +228,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
     driver: Driver,
     access: boolean,
     save?: Backend.Backend["save"],
+    joined = false,
   ): Backend.Make =>
     Effect.fnUntraced(function* (ctx) {
       const { relations } = seed(driver.catalog, options.cellFormat);
@@ -118,7 +243,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
 
       controls.set(ctx.notebookId, {
         check: runtime.checkExternalChanges,
-        copy: runtime.copy,
+        copy: joined ? undefined : runtime.copy,
         engine: driver.catalog.engine,
       });
       yield* Effect.addFinalizer(() =>
@@ -131,65 +256,213 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
     });
 
   const scratch = options.scratchEngine ?? "duckdb";
-  const { directory } = options;
-  const root = directory ? yield* attempt(() => Fs.realpath(directory)) : null;
+  const dataEngine = options.dataEngine ?? scratch;
+  const scratchName = scratch === "sqlite" ? "SQLite" : "DuckDB";
+  const ephemeralOperations = operations.filter(
+    (operation) => operation !== "notebook.create" && operation !== "notebook.save",
+  );
 
   const project: Protocol.Project = {
     id: projectId,
-    name: "SQL",
+    name: scratchName + " scratch notebooks",
     root,
     status: "indexed",
     message: null,
-    operations: ["notebook.create"],
+    operations: projectOperations,
   };
 
-  /** Orders the creation and deletion of scratch files. */
   const changes = yield* Semaphore.make(1);
-  /** The scratch file the store gave each notebook, and the deletions it still owes. */
-  const ledger = Files.ledger();
+  const cells = [
+    {
+      id: Protocol.Schemas.CellId.make("overview"),
+      name: "overview",
+      code: formatMarkdownCell("# " + scratchName + " scratch database"),
+    },
+  ];
+  const store =
+    root === null
+      ? undefined
+      : yield* FileStore.make({
+          host,
+          root,
+          cells,
+          format: {
+            encode: (content) => DocumentFile.encode(Scratch.signature, content),
+            decode: (text) => DocumentFile.decode(Scratch.signature, text),
+          },
+        });
 
   const scratchBackend: Backend.Make = Effect.fnUntraced(function* (ctx) {
     const db = yield* open(scratch, ":memory:", true);
 
-    return yield* backend(db, true, (doc) =>
-      attempt(async () => {
-        const path = host.record(ctx.notebookId)?.path;
-
-        if (path && root) {
-          const file = await Files.replace(
-            root,
-            path,
-            DocumentFile.encode(Scratch.signature, {
-              cells: [...doc.cells.values()].map(Document.cellInput),
-              appConfig: doc.appConfig,
-            }),
-          );
-          // The save replaces the file, so the store records the new one.
-          ledger.refresh(path, file);
-        }
-      }).pipe(changes.withPermits(1)),
-    )(ctx);
+    return yield* backend(db, true, store?.save(ctx.notebookId))(ctx);
   });
 
+  const scratchPath = Effect.fnUntraced(function* (path: string) {
+    if (root === null) {
+      return yield* new Protocol.Problems.InvalidRequestProblem({
+        detail: "Provide a name for an in-memory SQL notebook.",
+      });
+    }
+
+    const full = yield* Effect.tryPromise({
+      try: () => Files.target(root, path),
+      catch: (cause) =>
+        new Protocol.Problems.InvalidRequestProblem({ detail: String(cause) }),
+    });
+    const relative = Path.relative(root, full);
+
+    if (relative === uploads || relative.startsWith(uploads + Path.sep)) {
+      return yield* new Protocol.Problems.InvalidRequestProblem({
+        detail: "The import directory is reserved for data files.",
+      });
+    }
+
+    if (
+      relative.endsWith(".mori.json") ||
+      !relative.split(Path.sep).slice(0, -1).every(indexedDirectory)
+    ) {
+      return yield* new Protocol.Problems.InvalidRequestProblem({
+        detail:
+          "Choose a notebook path in an indexed directory outside notebook sidecars.",
+      });
+    }
+
+    return relative;
+  });
+
+  const sourceOf = (id: string) =>
+    host.record(id)?.project_id === projectId ? sources.get(id) : undefined;
+
+  const joinSources = Effect.fnUntraced(
+    function* (selection: Sql.Join, key: string) {
+      const left = sourceOf(selection.left);
+      const right = sourceOf(selection.right);
+      if (!left || !right) {
+        return yield* new Protocol.Problems.ForbiddenProblem({
+          detail: "Choose data notebooks from this project's SQL sources.",
+        });
+      }
+      if (sameFile(left.file.identity, right.file.identity)) {
+        return yield* new Protocol.Problems.InvalidRequestProblem({
+          detail: "Choose two different data files.",
+        });
+      }
+      const engine = left.record.dialect;
+      if (right.record.dialect !== engine) {
+        return yield* new Protocol.Problems.InvalidRequestProblem({
+          detail: "Choose two sources served by the same SQL engine.",
+        });
+      }
+      const attachments = [
+        { alias: "source_1", ...left.file },
+        { alias: "source_2", ...right.file },
+      ];
+      const lifetime = yield* Scope.fork(owner);
+      return yield* Effect.gen(function* () {
+        const driver = yield* open(engine, ":memory:", true, attachments);
+        const { relations } = yield* attempt(driver.inspect);
+        const examples = attachments.map(({ alias }) =>
+          relations.find(
+            (relation) => (relation.database ?? relation.schema) === alias,
+          ),
+        );
+        const [a, b] = examples;
+        if (!a || !b) {
+          return yield* new Protocol.Problems.InvalidRequestProblem({
+            detail: "Each source needs a table or view for the join notebook.",
+          });
+        }
+        const column = a.columns.find(
+          ({ name, type }) =>
+            name !== "" &&
+            b.columns.some((field) => field.name === name && field.type === type),
+        );
+        const format = (relation: typeof a) => reference(relation).map(quote).join(".");
+        const query = [
+          "SELECT *",
+          "FROM " + format(a) + " AS l",
+          (column ? "JOIN " : "CROSS JOIN ") + format(b) + " AS r",
+          ...(column ? ["  USING (" + quote(column.name) + ")"] : []),
+          "LIMIT 100;",
+        ].join("\n");
+        const overview = [
+          "# Join data",
+          ...[left.record, right.record].map((source, i) => {
+            const name = markdownLiteral(source.name);
+            const mode = source.mode === "snapshot" ? "tabular snapshot" : "database";
+            return (
+              "- `" + attachments[i].alias + "` · " + name + " (read-only " + mode + ")"
+            );
+          }),
+          "Open the Database pane to browse tables. Run the example and edit the join to match your data.",
+        ].join("\n\n");
+        const notebook = yield* host.registerNotebook({
+          projectId,
+          requestId: key,
+          name: left.record.name + " + " + right.record.name,
+          saved: false,
+          operations: ephemeralOperations,
+          fingerprint: (code) => fingerprint(code, engine),
+          cells: [
+            {
+              id: Protocol.Schemas.CellId.make("overview"),
+              name: "overview",
+              code: formatMarkdownCell(overview),
+            },
+            {
+              id: Protocol.Schemas.CellId.make("join"),
+              name: "joined",
+              code: formatSqlCell(query, "joined", options.cellFormat),
+            },
+          ],
+          backend: Effect.fnUntraced(function* (ctx) {
+            yield* Effect.addFinalizer(() => Scope.close(lifetime, Exit.void));
+            return yield* backend(driver, true, undefined, true)(ctx);
+          }),
+        });
+        const record = host.record(notebook.id);
+        if (!record) {
+          return yield* new Protocol.Problems.InternalProblem({
+            detail: "Could not register the join notebook.",
+          });
+        }
+        return record;
+      }).pipe(
+        Scope.provide(lifetime),
+        Effect.onError(() => Scope.close(lifetime, Exit.void)),
+        Effect.catchTag("BackendError", (error) =>
+          Effect.fail(new Protocol.Problems.ConflictProblem({ detail: error.message })),
+        ),
+      );
+    },
+    Effect.uninterruptible,
+    changes.withPermits(1),
+  );
+
   const projectOptions: Host.ProjectOptions = {
+    sql: {
+      sources: Effect.sync(() =>
+        [...sources.keys()].flatMap((id) => {
+          const source = sourceOf(id);
+          return source ? [source.record] : [];
+        }),
+      ),
+      join: joinSources,
+    },
     fingerprint: (code) => fingerprint(code, scratch),
     backend: scratchBackend,
     create: Effect.fnUntraced(function* ({ name, path }) {
-      const cells = [
-        {
-          id: Protocol.Schemas.CellId.make("overview"),
-          name: "overview",
-          code: formatMarkdownCell(
-            "# " + (scratch === "sqlite" ? "SQLite" : "DuckDB") + " scratch database",
-          ),
-        },
-      ];
-
       if (path === undefined && name) {
-        return { path: null, name, cells };
+        return {
+          path: null,
+          name,
+          cells,
+          saved: false,
+          operations: ephemeralOperations,
+        };
       }
-
-      if (path === undefined || !root) {
+      if (path === undefined || store === undefined) {
         return yield* new Protocol.Problems.InvalidRequestProblem({
           detail: root
             ? "Provide a notebook path or name."
@@ -197,47 +470,26 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         });
       }
 
-      const full = yield* Effect.tryPromise({
-        try: () => Files.target(root, path),
-        catch: (cause) =>
-          new Protocol.Problems.InvalidRequestProblem({ detail: String(cause) }),
-      });
-
-      const relative = Path.relative(root, full);
-
-      yield* Effect.tryPromise({
-        try: () =>
-          Files.create(
-            root,
-            relative,
-            DocumentFile.encode(Scratch.signature, { cells }),
-          ),
-        catch: (cause) =>
-          cause instanceof Error && "code" in cause && cause.code === "EEXIST"
-            ? new Protocol.Problems.ConflictProblem({
-                detail: "Notebook path already exists: " + path,
-              })
-            : new Protocol.Problems.InternalProblem({ detail: String(cause) }),
-      }).pipe(
-        Effect.map((file) => ledger.own(relative, file)),
-        changes.withPermits(1),
-      );
-
-      return { path: relative, name: name ?? Path.basename(path), cells };
+      return yield* store.create({ path: yield* scratchPath(path), name });
     }),
-    delete: ({ id, path }) =>
-      Effect.tryPromise({
-        try: async () => {
-          if (root) {
-            await ledger.delete(root, id, host.record(id) === undefined ? null : path);
-          }
-        },
-        catch: (cause) =>
-          new Protocol.Problems.InternalProblem({ detail: String(cause) }),
-      }).pipe(changes.withPermits(1)),
-  };
+    update: (notebook, { name, path }) =>
+      Effect.gen(function* () {
+        if (path === undefined) {
+          return { path: notebook.path, name: name ?? notebook.name };
+        }
 
-  yield* host.addProject(project, projectOptions);
+        if (store === undefined || notebook.path === null) {
+          return yield* new Protocol.Problems.ConflictProblem({
+            detail: "This notebook has no file to move.",
+          });
+        }
+
+        return yield* store.update(notebook, { path: yield* scratchPath(path), name });
+      }),
+    delete: store?.delete,
+    importFile:
+      importRoot === null ? undefined : (file) => importFile(importRoot, file),
+  };
 
   const register = Effect.fnUntraced(function* (
     path: string,
@@ -246,9 +498,13 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
       access,
       name,
       copy,
+      format,
+      requestId,
     }: {
       access: boolean;
       name: string;
+      format?: ReturnType<typeof DataFile.format>;
+      requestId?: string;
       copy?: {
         doc: Document.State;
         from: (target: string) => Effect.Effect<void, Backend.BackendError>;
@@ -268,50 +524,206 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
 
         actual = Path.join(dir, Path.basename(path));
         yield* copy.from(actual);
+      } else if (format !== undefined) {
+        const dir = yield* Effect.acquireRelease(
+          attempt(() => Fs.mkdtemp(Path.join(Os.tmpdir(), "mori-sql-data-"))),
+          (d) => Effect.promise(() => Fs.rm(d, { recursive: true, force: true })),
+        );
+        actual = yield* attempt(() =>
+          DataFile.materialize(path, format, dir, engine),
+        ).pipe(Effect.uninterruptible);
       }
 
-      const db = yield* open(engine, actual, access);
+      const sourcePath = copy
+        ? null
+        : format
+          ? yield* attempt(() => Fs.realpath(actual))
+          : actual;
+      const identity =
+        sourcePath === null ? null : yield* attempt(() => fileIdentity(sourcePath));
+      const driver = yield* open(engine, actual, access);
+      const db = format ? { ...driver, catalog: { ...driver.catalog, path } } : driver;
       const original = seed(db.catalog, options.cellFormat);
 
-      const store = copy
+      const documentStore = copy
         ? {
             cells: [...copy.doc.cells.values()].map(Document.cellInput),
             appConfig: copy.doc.appConfig,
             save: undefined,
           }
-        : yield* Sidecar.open(actual + ".mori.json", original.cells);
+        : yield* Sidecar.open(path + ".mori.json", original.cells);
 
-      return yield* host.registerNotebook({
+      const relative = root && !copy ? Path.relative(root, path) : null;
+
+      const notebook = yield* host.registerNotebook({
         projectId,
+        requestId,
         name,
-        path: root && !copy ? Path.relative(root, path) : null,
+        path:
+          relative === ".." || relative?.startsWith(".." + Path.sep) ? null : relative,
         saved: !copy,
-        cells: store.cells,
-        appConfig: store.appConfig,
+        operations: copy
+          ? ephemeralOperations
+          : operations.filter(
+              (operation) =>
+                operation !== "notebook.create" &&
+                operation !== "notebook.update" &&
+                operation !== "notebook.delete",
+            ),
+        cells: documentStore.cells,
+        appConfig: documentStore.appConfig,
         fingerprint: (code) => fingerprint(code, engine),
         backend: Effect.fnUntraced(function* (ctx) {
           yield* Effect.addFinalizer(() => Scope.close(lifetime, Exit.void));
 
-          return yield* backend(db, access, store.save)(ctx);
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              sources.delete(ctx.notebookId);
+            }),
+          );
+          return yield* backend(db, access, documentStore.save)(ctx);
         }),
       });
+      const record = host.record(notebook.id);
+      if (sourcePath && identity && record) {
+        sources.set(notebook.id, {
+          record: {
+            id: notebook.id,
+            name,
+            path: record.path,
+            dialect: engine,
+            mode: format ? "snapshot" : "database",
+          },
+          file: { path: sourcePath, identity },
+        });
+      }
+      return notebook;
     }).pipe(
       Scope.provide(lifetime),
       Effect.onError(() => Scope.close(lifetime, Exit.void)),
     );
   });
 
+  const importFile = Effect.fnUntraced(
+    function* (root: string, file: Host.FileImport) {
+      if (!uploadName(file.filename)) {
+        return yield* new Protocol.Problems.InvalidRequestProblem({
+          detail: "Enter a filename with a supported data extension and no path.",
+        });
+      }
+      const parent = yield* writeUpload(() => uploadDirectory(root, true));
+      if (parent === null) {
+        return yield* storageError();
+      }
+      const format = DataFile.format(file.filename);
+
+      return yield* Effect.acquireUseRelease(
+        writeUpload(() => Fs.mkdtemp(Path.join(parent, ".staging-"))),
+        (stage) =>
+          Effect.gen(function* () {
+            const staged = Path.join(stage, file.filename);
+            const identity = yield* writeUpload(async () => {
+              const handle = await Fs.open(staged, "wx", 0o600);
+              try {
+                await handle.writeFile(file.bytes);
+                await handle.sync();
+                return await Files.identity(handle);
+              } finally {
+                await handle.close();
+              }
+            });
+
+            let engine = dataEngine;
+            if (format === undefined) {
+              const kind = yield* attempt(() => fileKind(staged)).pipe(
+                Effect.orElseSucceed(() => undefined),
+              );
+              if (
+                (kind !== "duckdb" && kind !== "sqlite") ||
+                (/\.duckdb$/i.test(file.filename) && kind !== "duckdb") ||
+                (/\.sqlite3?$/i.test(file.filename) && kind !== "sqlite")
+              ) {
+                return yield* new Protocol.Problems.InvalidRequestProblem({
+                  detail: "The file's database header does not match its extension.",
+                });
+              }
+              engine = kind;
+            }
+
+            const path = Path.join(parent, file.filename);
+            yield* Effect.tryPromise({
+              try: () => publishUpload(staged, path),
+              catch: (cause) =>
+                codeOf(cause) === "EEXIST"
+                  ? new Protocol.Problems.ConflictProblem({
+                      detail:
+                        "A file named " +
+                        file.filename +
+                        " already exists in this project.",
+                    })
+                  : storageError(),
+            });
+
+            const notebook = yield* register(path, engine, {
+              access: false,
+              name: file.filename,
+              format,
+              requestId: file.key,
+            }).pipe(
+              Effect.onError(() =>
+                writeUpload(() =>
+                  Files.remove(root, Path.relative(root, path), identity),
+                ).pipe(Effect.catch((error) => Effect.logWarning(error.detail))),
+              ),
+              Effect.catchTag("BackendError", (error) =>
+                Effect.fail(
+                  new Protocol.Problems.InvalidRequestProblem({
+                    detail: "Could not open " + file.filename + ": " + error.message,
+                  }),
+                ),
+              ),
+            );
+            const record = host.record(notebook.id);
+            if (record === undefined) {
+              return yield* storageError();
+            }
+            return record;
+          }),
+        (stage) =>
+          writeUpload(() => Fs.rm(stage, { recursive: true, force: true })).pipe(
+            Effect.catch((error) => Effect.logWarning(error.detail)),
+          ),
+      );
+    },
+    Effect.uninterruptible,
+    changes.withPermits(1),
+  );
+
+  yield* host.addProject(project, projectOptions);
+
   const registered = new Set<string>();
 
-  const load = Effect.fnUntraced(function* (file: string, discovered: boolean) {
+  const load = Effect.fnUntraced(function* (
+    file: string,
+    discovered: boolean,
+    fromImportDirectory: boolean = false,
+    scratchOnly: boolean = false,
+  ) {
     const path = yield* attempt(() => Fs.realpath(file));
+    const uploaded =
+      fromImportDirectory ||
+      (root !== null && Path.dirname(path) === Path.join(root, uploads));
 
     if (registered.has(path)) {
       return;
     }
-    const kind = yield* attempt(() => fileKind(path));
+    const kind = yield* attempt(() => fileKind(path, scratchOnly));
+    if (scratchOnly && kind !== "scratch") {
+      return;
+    }
+    const format = DataFile.format(path);
 
-    if (kind === "scratch" && root) {
+    if (kind === "scratch" && root && store && !uploaded) {
       const relative = Path.relative(root, path);
       const found = yield* attempt(async () => {
         const read = await Files.read(root, relative);
@@ -335,10 +747,16 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         fingerprint: projectOptions.fingerprint,
         backend: scratchBackend,
       });
-      ledger.own(relative, found.file);
+      store.own(relative, found.text, found.file);
+    } else if (format !== undefined && (kind === undefined || uploaded)) {
+      yield* register(path, dataEngine, {
+        access: false,
+        name: Path.basename(path),
+        format,
+      });
     } else if (kind === "sqlite" || kind === "duckdb") {
       yield* register(path, kind, {
-        access: options.readWrite === true,
+        access: options.readWrite === true && !uploaded,
         name: Path.basename(path),
       });
     } else if (!discovered) {
@@ -355,17 +773,47 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
 
   if (root) {
     const errors: Array<string> = [];
-    const entries = yield* attempt(() => Fs.readdir(root, { withFileTypes: true }));
+    const scan = (
+      directory: string,
+      uploaded: boolean,
+      nested = false,
+    ): Effect.Effect<void, Backend.BackendError> =>
+      Effect.gen(function* () {
+        const entries = yield* attempt(() =>
+          Fs.readdir(directory, { withFileTypes: true }),
+        );
+        for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+          const path = Path.join(directory, entry.name);
 
-    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-      if (!entry.isFile() || entry.name.endsWith(".mori.json")) {
-        continue;
-      }
-      const result = yield* load(Path.join(root, entry.name), true).pipe(Effect.result);
+          if (entry.isDirectory() && !uploaded && indexedDirectory(entry.name)) {
+            const scanned = yield* scan(path, false, true).pipe(Effect.result);
+            if (scanned._tag === "Failure") {
+              errors.push(path + ": " + scanned.failure.message);
+            }
+            continue;
+          }
+          if (
+            !entry.isFile() ||
+            entry.name.endsWith(".mori.json") ||
+            (uploaded && !uploadName(entry.name))
+          ) {
+            continue;
+          }
+          const result = yield* load(path, true, uploaded, nested).pipe(Effect.result);
 
-      if (result._tag === "Failure") {
-        errors.push(entry.name + ": " + result.failure.message);
-      }
+          if (result._tag === "Failure") {
+            errors.push(path + ": " + result.failure.message);
+          }
+        }
+      });
+    yield* scan(root, false);
+    const imported = yield* attempt(() => uploadDirectory(root, false)).pipe(
+      Effect.result,
+    );
+    if (imported._tag === "Failure") {
+      errors.push(imported.failure.message);
+    } else if (imported.success !== null) {
+      yield* scan(imported.success, true);
     }
 
     if (errors.length) {
@@ -385,6 +833,11 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
     if (!record || !control) {
       return yield* new Protocol.Problems.NotFoundProblem({
         detail: "No SQL notebook " + notebookId,
+      });
+    }
+    if (!control.copy) {
+      return yield* new Protocol.Problems.ConflictProblem({
+        detail: "Open a new join notebook using the project sources.",
       });
     }
     const doc = yield* source.document;

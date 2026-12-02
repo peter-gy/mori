@@ -17,7 +17,60 @@ A SQL cell can bind a result for another cell to read. For example, running `tot
 
 Set `onCellChange: "lazy"` to run only the requested cells and the stale cells they read from, leaving the readers' results outdated. A composite host passes a `spool`, through which two cell forms exchange scalars and relations. `rate = mori.load("<handle>")` binds a staged JSON scalar as a parameter or an Arrow table as a relation. `mori.export(threshold)` captures the binding with its native encoding. Without a spool, those forms fail with `spool-unavailable`. [Composite notebooks](../@mori-compose/README.md)
 
-Files open read-only by default. Saving writes notebook edits to `<database>.mori.json`. Set `readWrite: true` to let SQL change the database itself. For an isolated writable copy, use `forkDatabase(notebookId)` on the workspace returned by `SqlHost.make`. Deleting a catalog notebook unregisters it.
+Files open read-only by default. Saving writes notebook edits to `<database>.mori.json`. Set `readWrite: true` to let SQL change the database itself. For an isolated writable copy of a database, use `forkDatabase(notebookId)` on the workspace returned by `SqlHost.make`.
+
+Choose **New notebook** to write queries in a scratch notebook with its own in-memory database. Set `scratchEngine: "sqlite"` to use SQLite for scratch notebooks. The default is DuckDB, regardless of which databases the workspace serves. In a project directory the scratch notebook’s path stores its cells and settings. Restart the host with the same scratch engine to reopen those documents. Each scratch database starts empty after a host restart. A workspace serving a single database accepts named scratch notebooks in memory for the lifetime of the host.
+
+Open a listed database notebook to query that database and save the document to its sidecar. Rename and delete apply to scratch documents. Database and imported data files keep their paths.
+
+## Temporary relations
+
+The catalog includes temporary tables and views from the active SQL execution connection under the `temp` schema. Stop or restart the notebook runtime to clear them. If SQLite interrupts a query by closing its worker, the next execution on a fresh worker restores committed temporary view definitions. Temporary tables live for the lifetime of the worker that created them.
+
+**Explore full relation** reads rows and column profiles through the catalog. In SQLite, reads of a database file, a join notebook's attachments, or an in-memory notebook's `main` schema run in a separate reader process, and cancelling one stops that process at once. The reader copies an in-memory database when the session has changed it since the last read. A `temp` relation exists only on the session connection, so its reads run there. Node.js cannot interrupt a running SQLite statement, so a cancelled read of a `temp` relation finishes before the notebook's next query starts.
+
+## Data sources
+
+Pass a CSV, TSV, JSON, NDJSON, or Parquet path in `files`, or let `directory` discover sources directly inside a directory. Each tabular file becomes a notebook with a read-only table named `data`. The host materializes a new database when it opens the source and saves notebook edits beside the source as `<filename>.mori.json`.
+
+Set `dataEngine: "sqlite"` to query tabular data in SQLite. SQLite stores integers, floating-point values, and binary data in native columns. Dates, decimals, nested values, and integers wider than signed 64 bits are stored as text. `dataEngine` defaults to the scratch engine, which is DuckDB by default. Database files open in their original engines.
+
+Set `allowImport: true` on a rooted SQL project to expose `mori.file.import`. Send up to 16 MiB as `application/octet-stream` to `POST /api/marimo/v1/projects/{project_id}/files?filename={filename}`. The response contains the registered notebook. Send the same filename, bytes, and `Idempotency-Key` to retry within the host's receipt window. Uploads stay in `.mori-imports` under the project root and open read-only. When exporting a database for upload, checkpoint and close it to include changes that may be in its write-ahead log. [Browser walkthrough](../../apps/@mori-cli/README.md#open-data)
+
+## Join notebooks
+
+**Join data** creates a scratch notebook with two read-only attachments from one SQL project. The picker lists database and tabular notebooks registered by `files`, directory discovery, or browser import. Choose two different sources served by the same engine. The Database pane shows each source's relations and their quoted SQL names. DuckDB names include the catalog alias and native schema, such as `"source_1"."main"."orders"`. SQLite uses the database alias as its schema, such as `"source_1"."orders"`. [Workbench example](../../apps/@mori-cli/README.md#join-project-data)
+
+Native database files attach directly under the engine's normal transaction and file-locking rules. An uploaded database attaches the copy stored in the project's `.mori-imports` directory. Each tabular source attaches its existing `data` snapshot, materialized when Mori opened the source. Restart the SQL host to materialize changes to the original tabular file. Each SQL result captures rows at execution time. Rerun a query to read current rows from the attached databases.
+
+The attachments have fixed aliases for the notebook's lifetime. The notebook survives browser reconnection and runtime restart while the host is running. Stop the runtime, then delete the scratch notebook to close its attachments. Host restart ends the scratch notebook and its attachments.
+
+`GET /api/marimo/v1/projects/{project_id}/sql/sources` lists eligible source notebook IDs, their engines, and their storage modes. Send the selected IDs as `{ "left": "...", "right": "..." }` with an `Idempotency-Key` to `POST /api/marimo/v1/projects/{project_id}/sql/join`.
+
+## Parquet export
+
+Choose **Export → Parquet** in a DuckDB or SQLite result. The export reads the
+retained execution and applies the viewer's search, filters, sort, and visible
+columns. DuckDB writes the completed file before the host starts streaming it. A
+quoted column label retains its characters. For duplicate labels, DuckDB assigns
+suffixes such as `_1` so Parquet readers can address each column.
+
+DuckDB uses native Parquet types where they preserve the value. It writes
+`HUGEINT`, `UHUGEINT`, `INTERVAL`, and `TIME WITH TIME ZONE` as text to
+preserve all digits, components, or the original offset. A compound column
+containing one of those types is written as DuckDB's text representation.
+`BIGNUM`, `BIT`, and `ENUM` also read back as text. Decimal and nanosecond
+timestamp columns retain their precision.
+
+SQLite chooses a Parquet type for each column from the selected rows. Integer,
+real, text, and blob values become `BIGINT`, `DOUBLE`, `VARCHAR`, and `BLOB`,
+respectively. A column with multiple storage classes becomes a struct with
+`integer`, `real`, `text`, and `blob` fields. Each non-null cell populates
+its matching field. A SQL null remains null. For an empty or all-null column,
+the SQL result's declared or inferred type supplies the schema. Other empty or
+all-null columns use `VARCHAR`.
+
+## SQLite execution
 
 SQLite runs queries in a Node.js child process so cancellation can interrupt synchronous queries. Use Node.js 24.16 or a newer release with `node:sqlite` database serialization for in-memory SQLite notebooks. The host checks SQLite's data version every second and compares table contents after a commit. Set `pollIntervalMs: 0` to drive checks explicitly with `checkExternalChanges()`. [Node.js SQLite API](https://nodejs.org/api/sqlite.html)
 

@@ -1,13 +1,17 @@
 /** Opens SQLite notebooks with interruptible execution and table-level change detection. @module */
 import * as Child from "node:child_process";
-import { DatabaseSync, backup, constants } from "node:sqlite";
+import { DatabaseSync, backup } from "node:sqlite";
 import { Effect, Semaphore } from "effect";
-import type { CatalogRelation, Column } from "./Render.ts";
 import type { Reply, Request } from "./internal/sqliteWorker.ts";
+import type { Destination } from "./internal/sqliteRelations.ts";
 import { attempt, backendError } from "./internal/session.ts";
 import type { Driver } from "./internal/session.ts";
 import { analyzeCell } from "./SqlAnalysis.ts";
 import { tokenize } from "./internal/lexer.ts";
+import * as RelationFiles from "./internal/relationFiles.ts";
+import { attach, authorize, inspect } from "./internal/sqliteCatalog.ts";
+import { encodeAttachment } from "./internal/attachment.ts";
+import type { Attachment } from "./internal/attachment.ts";
 
 const node = process.versions.bun ? "node" : process.execPath;
 
@@ -36,60 +40,6 @@ export function checkSqliteNode(): void {
   }
 }
 
-function inspect(db: DatabaseSync): Array<CatalogRelation> {
-  return db
-    .prepare(
-      "SELECT name,type,sql FROM sqlite_schema WHERE type IN ('table','view') AND name NOT GLOB 'sqlite_*' ORDER BY type,name",
-    )
-    .all()
-    .map((o) => {
-      const name = String(o.name);
-
-      const indexes = db
-        .prepare("SELECT name,origin FROM pragma_index_list(?)")
-        .all(name);
-
-      const pk = indexes.find((i) => i.origin === "pk");
-
-      const primary = new Set(
-        pk
-          ? db
-              .prepare("SELECT name FROM pragma_index_info(?)")
-              .all(pk.name)
-              .map((r) => r.name)
-          : [],
-      );
-
-      const foreign = db.prepare("SELECT * FROM pragma_foreign_key_list(?)").all(name);
-
-      const columns: Array<Column> = db
-        .prepare("SELECT * FROM pragma_table_xinfo(?) ORDER BY cid")
-        .all(name)
-        .map((c) => {
-          const fk = foreign.find((f) => f.from === c.name);
-
-          const column: Column = {
-            name: String(c.name),
-            type: String(c.type),
-            primary: Boolean(c.pk) || primary.has(c.name),
-            required: Boolean(c.notnull),
-          };
-          if (fk) {
-            column.foreign = [fk.table, fk.to].filter((v) => v !== null).join(".");
-          }
-          return column;
-        });
-
-      return {
-        schema: "main",
-        name,
-        kind: o.type === "view" ? "view" : "table",
-        sql: String(o.sql),
-        columns,
-      };
-    });
-}
-
 /** Each channel accepts one outstanding request, serialized by the notebook permit. */
 class Worker {
   child: Child.ChildProcess | undefined;
@@ -114,7 +64,11 @@ class Worker {
     });
   }
   async call(
-    { path, readWrite }: { path: string; readWrite: boolean },
+    connection: {
+      path: string;
+      readWrite: boolean;
+      attachments?: ReadonlyArray<Attachment>;
+    },
     request: Request,
     signal?: AbortSignal,
   ) {
@@ -127,6 +81,7 @@ class Worker {
         {
           execPath: node,
           execArgv: [],
+          // Bun and Node.js share only the JSON wire format.
           serialization: "json",
           stdio: ["ignore", "ignore", "inherit", "ipc"],
         },
@@ -156,8 +111,8 @@ class Worker {
       try {
         const open: Extract<Request, { op: "open" }> = {
           op: "open",
-          path,
-          readWrite,
+          ...connection,
+          attachments: (connection.attachments ?? []).map(encodeAttachment),
           views: this.views,
         };
         if (this.image) {
@@ -189,15 +144,11 @@ class Worker {
   }
 }
 
-const authorize = (action: number) =>
-  action === constants.SQLITE_ATTACH || action === constants.SQLITE_DETACH
-    ? constants.SQLITE_DENY
-    : constants.SQLITE_OK;
-
 /** Opens a scoped SQLite database with an independent read-only analysis connection. */
 export const open = Effect.fnUntraced(function* (
   path: string,
   readWrite: boolean = false,
+  attachments: ReadonlyArray<Attachment> = [],
 ) {
   yield* Effect.try({ try: checkSqliteNode, catch: backendError });
   const memory = path === ":memory:";
@@ -210,6 +161,8 @@ export const open = Effect.fnUntraced(function* (
     (db) => Effect.sync(() => db.close()),
   );
 
+  yield* attempt(() => attach(db, attachments));
+  const schemas = ["main", ...attachments.map(({ alias }) => alias)];
   const relations = yield* Effect.try({ try: () => inspect(db), catch: backendError });
 
   const row = db.prepare("SELECT sqlite_version() AS version").get();
@@ -218,12 +171,20 @@ export const open = Effect.fnUntraced(function* (
   }
   const version = String(row.version);
 
+  const files = yield* RelationFiles.open();
   const worker = new Worker(),
-    watcher = new Worker();
+    watcher = new Worker(),
+    reader = new Worker(),
+    catalogReader = new Worker();
 
   yield* Effect.addFinalizer(() =>
     Effect.promise(async () => {
-      await Promise.all([worker.stop(), watcher.stop()]);
+      await Promise.all([
+        worker.stop(),
+        watcher.stop(),
+        reader.stop(),
+        catalogReader.stop(),
+      ]);
     }),
   );
   const names = relations.filter((r) => r.kind === "table").map((r) => r.name);
@@ -242,7 +203,7 @@ export const open = Effect.fnUntraced(function* (
   const sample = <A>(work: () => Promise<A>) =>
     Effect.runPromise(sampling.withPermits(1)(attempt(work)));
 
-  const connection = { path, readWrite };
+  const connection = { path, readWrite, attachments };
 
   const hash = async (tables: Array<string>) => {
     const reply = await watcher.call(
@@ -284,8 +245,63 @@ export const open = Effect.fnUntraced(function* (
 
   db.setAuthorizer(authorize);
 
+  const abortRead = () => {
+    void reader.stop();
+  };
+  async function readSnapshot(
+    request: Extract<Request, { op: "query" | "export" }>,
+    signal: AbortSignal,
+  ) {
+    signal.addEventListener("abort", abortRead, { once: true });
+    try {
+      return await reader.call({ path: ":memory:", readWrite: false }, request, signal);
+    } finally {
+      signal.removeEventListener("abort", abortRead);
+      if (signal.aborted) {
+        await reader.stop();
+      }
+    }
+  }
+
+  // The catalog reader holds a copy of the in-memory main database so a cancelled read can stop it.
+  let replica: string | null = null;
+  async function replicate(signal: AbortSignal) {
+    const reply = await worker.call(
+      connection,
+      { op: "replica", since: replica },
+      signal,
+    );
+    if (!reply.replica) {
+      throw new Error("Missing SQLite replica reply");
+    }
+    if (reply.replica.image !== undefined) {
+      await catalogReader.stop();
+      catalogReader.image = reply.replica.image;
+    }
+    replica = reply.replica.token;
+  }
+
   const driver: Driver = {
     catalog: { engine: "sqlite", path, version, relations },
+    async inspect() {
+      db.exec("BEGIN");
+      try {
+        return { relations: schemas.flatMap((schema) => inspect(db, schema)), schemas };
+      } finally {
+        db.exec("ROLLBACK");
+      }
+    },
+    async inspectTemporary() {
+      if (!worker.child?.connected) {
+        return [];
+      }
+      const reply = await worker.call(connection, { op: "temporary-catalog" });
+      return reply.temporaryCatalog ?? [];
+    },
+    async selectionSources(signal) {
+      const reply = await worker.call(connection, { op: "selection-sources" }, signal);
+      return reply.selectionSources ?? [];
+    },
     async readTable(name, signal) {
       const { arrow } = await worker.call(connection, { op: "read", name }, signal);
       if (!arrow) {
@@ -298,31 +314,97 @@ export const open = Effect.fnUntraced(function* (
         chunks: arrow.chunks.map((chunk) => Buffer.from(chunk, "base64")),
       };
     },
-    async execute(sql, signal) {
+    async execute(sql, signal, revision) {
       const snapshot = analyzeCell(sql, "sqlite").statementKind !== "select";
-
-      const reply = await worker.call(
-        connection,
-        { op: "execute", sql, snapshot },
-        signal,
-      );
-
-      if (reply.image) {
-        // SQLite implements deserialization by attaching the supplied in-memory image.
-        db.setAuthorizer(null);
-
-        try {
-          db.deserialize(Buffer.from(reply.image, "base64"));
-        } finally {
-          db.setAuthorizer(authorize);
+      const execute = async (destination?: Destination) => {
+        const reply = await worker.call(
+          connection,
+          {
+            op: "execute",
+            sql,
+            snapshot,
+            ...(destination && { destination }),
+          },
+          signal,
+        );
+        if (reply.image) {
+          // SQLite implements deserialization by attaching the supplied in-memory image.
+          db.setAuthorizer(null);
+          try {
+            db.deserialize(Buffer.from(reply.image, "base64"));
+          } finally {
+            db.setAuthorizer(authorize);
+          }
+        }
+        if (!reply.result) {
+          throw new Error("Missing SQLite execution result");
+        }
+        return reply.result;
+      };
+      if (revision === undefined) {
+        return execute();
+      }
+      return files.capture(revision, async (path) => {
+        const result = await execute({ path, revision });
+        if (!result.relation) {
+          await files.release(revision);
+        }
+        return result;
+      });
+    },
+    async queryCatalog(relation, query, signal) {
+      const shared = relation.schema === "temp";
+      const channel = shared ? worker : catalogReader;
+      if (memory && relation.schema === "main") {
+        await replicate(signal);
+      }
+      const abort = () => {
+        void channel.stop();
+      };
+      // A cancelled temp read drains on the session worker so it can keep its temp tables.
+      if (!shared) {
+        signal.addEventListener("abort", abort, { once: true });
+      }
+      try {
+        const { queryResult } = await channel.call(
+          { ...connection, readWrite: shared && readWrite },
+          { op: "catalog-query", relation, query },
+          signal,
+        );
+        if (!queryResult) {
+          throw new Error("Missing SQLite catalog query result");
+        }
+        return queryResult;
+      } finally {
+        signal.removeEventListener("abort", abort);
+        if (!shared && signal.aborted) {
+          await channel.stop();
         }
       }
-
-      if (!reply.result) {
-        throw new Error("Missing SQLite execution result");
-      }
-      return reply.result;
     },
+    async queryRelation(relation, query, signal) {
+      const { queryResult } = await readSnapshot(
+        { op: "query", path: files.path(relation.revision), relation, query },
+        signal,
+      );
+      if (!queryResult) {
+        throw new Error("Missing SQLite relation result");
+      }
+      return queryResult;
+    },
+    async exportRelation(relation, selection, destination, signal) {
+      await readSnapshot(
+        {
+          op: "export",
+          path: files.path(relation.revision),
+          relation,
+          selection,
+          destination,
+        },
+        signal,
+      );
+    },
+    releaseRelation: files.release,
     async bind(name, sql, signal) {
       await worker.call(connection, { op: "bind", name, sql }, signal);
     },

@@ -3,6 +3,9 @@ import * as Backend from "@mori/core/Backend";
 import type * as Protocol from "@mori/core/Protocol";
 import type { Capture } from "@mori/core/Value";
 import type * as Transfer from "@mori/core/Transfer";
+import type * as Relations from "@mori/protocol/Relations";
+import * as Selection from "./selectionSource.ts";
+import type { Definition } from "./selectionSource.ts";
 import { Data, Effect } from "effect";
 import * as Analysis from "../SqlAnalysis.ts";
 import * as Cell from "../SqlCell.ts";
@@ -22,8 +25,38 @@ export const attempt = <A>(work: () => Promise<A>) =>
  */
 export interface Driver {
   catalog: Render.Catalog;
+  inspect: () => Promise<{
+    relations: ReadonlyArray<Render.CatalogRelation>;
+    schemas: ReadonlyArray<string>;
+  }>;
+  /** Reads temporary relation metadata while holding the execution connection's permit. */
+  inspectTemporary: () => Promise<ReadonlyArray<Render.CatalogRelation>>;
+  selectionSources?: (signal: AbortSignal) => Promise<ReadonlyArray<Definition>>;
   readTable?: (name: string, signal?: AbortSignal) => Promise<Capture>;
-  execute: (sql: string, signal: AbortSignal) => Promise<Render.Result>;
+  /** Executes one statement and retains its rows when a revision is supplied. */
+  execute: (
+    sql: string,
+    signal: AbortSignal,
+    revision?: string,
+  ) => Promise<Render.Result>;
+  queryCatalog?: (
+    relation: Render.CatalogRelation,
+    query: Relations.Query,
+    signal: AbortSignal,
+  ) => Promise<Relations.Result>;
+  previewSqlDraft?: Backend.Backend["previewSqlDraft"];
+  queryRelation?: (
+    relation: Relations.Descriptor,
+    query: Relations.Query,
+    signal: AbortSignal,
+  ) => Promise<Relations.Result>;
+  exportRelation?: (
+    relation: Relations.Descriptor,
+    selection: Relations.ExportSelection,
+    destination: string,
+    signal: AbortSignal,
+  ) => Promise<void>;
+  releaseRelation?: (revision: string) => Promise<void>;
   /** Creates or replaces a session view over the supplied query. */
   bind: (name: string, sql: string, signal: AbortSignal) => Promise<void>;
   /** Materializes the rows of a staged relation in the execution connection. */
@@ -84,6 +117,7 @@ export function evaluate(
     parameters: ReadonlyMap<string, Cell.Literal>;
     readWrite: boolean;
     signal: AbortSignal;
+    revision: string;
   },
 ) {
   const {
@@ -95,6 +129,7 @@ export function evaluate(
     parameters,
     readWrite,
     signal,
+    revision,
   } = options;
 
   let statement = parsed.text;
@@ -142,8 +177,9 @@ export function evaluate(
       }
       let result: Render.Result = { columns: [], rows: [], count: 0 };
 
-      const sql = relation
-        ? "SELECT * FROM " + [relation.schema, relation.name].map(quote).join(".")
+      const reference = relation && Render.reference(relation);
+      const sql = reference
+        ? "SELECT * FROM " + reference.map(quote).join(".")
         : Cell.interpolate(parsed, (name) => {
             const literal = parameters.get(name);
 
@@ -171,6 +207,7 @@ export function evaluate(
       }
       let opened = transaction;
 
+      let source: Selection.Source | undefined;
       try {
         let query: string | undefined;
 
@@ -178,24 +215,20 @@ export function evaluate(
           statement = stmt.sql;
           signal.throwIfAborted();
           const part = Analysis.analyzeCell(statement, driver.catalog.engine);
+          const last = stmt === statements.at(-1);
+          const retain = last && parsed.output ? revision : undefined;
 
           if (part.tempView) {
             await driver.bind(part.tempView.name, part.tempView.sql, signal);
             views.add(part.tempView.name);
             query = "SELECT * FROM " + quote(part.tempView.name);
-            result = await driver.execute(query, signal);
+            result = await driver.execute(query, signal, retain);
           } else {
-            result = await driver.execute(statement, signal);
-
-            if (result.truncated && relation?.kind === "table") {
-              const total = await driver.execute(
-                "SELECT count(*) FROM " +
-                  [relation.schema, relation.name].map(quote).join("."),
-                signal,
-              );
-
-              result = { ...result, count: Number(total.rows[0][0]), truncated: false };
-            }
+            result = await driver.execute(
+              statement,
+              signal,
+              part.target ? undefined : retain,
+            );
 
             const command = keyword(stmt.tokens[0]);
 
@@ -212,9 +245,9 @@ export function evaluate(
             }
             query = part.statementKind === "select" ? statement : undefined;
 
-            if (part.target && stmt === statements.at(-1)) {
+            if (part.target && last) {
               query = "SELECT * FROM " + part.target;
-              result = await driver.execute(query, signal);
+              result = await driver.execute(query, signal, retain);
             }
           }
         }
@@ -232,6 +265,21 @@ export function evaluate(
           views.add(binding);
         }
 
+        if (reference) {
+          source = { kind: "catalog", reference };
+        } else if (
+          statements.length === 1 &&
+          !info.mutating &&
+          query &&
+          !info.tempView
+        ) {
+          source = {
+            kind: "select",
+            sql: query,
+            binding: binding && views.has(binding) ? binding : undefined,
+          };
+        }
+
         if (transaction) {
           await driver.execute("COMMIT", signal);
         }
@@ -243,6 +291,12 @@ export function evaluate(
         ) {
           await driver
             .execute("ROLLBACK", new AbortController().signal)
+            .catch(() => undefined);
+        }
+
+        if (result.relation) {
+          await driver
+            .releaseRelation?.(result.relation.revision)
             .catch(() => undefined);
         }
 
@@ -260,11 +314,26 @@ export function evaluate(
         throw error_;
       }
 
+      const candidate = source;
+      const replay =
+        candidate && result.relation && driver.selectionSources
+          ? await driver
+              .selectionSources(signal)
+              .then((definitions) =>
+                Selection.liveSource(driver.catalog.engine, candidate, definitions),
+              )
+              .catch(() => undefined)
+          : undefined;
       return {
         media: parsed.output
           ? Render.resultTable(result, performance.now() - start, relation)
           : null,
         truncated: result.truncated,
+        relation: result.relation,
+        source:
+          candidate && replay
+            ? { source: candidate, identity: replay.identity }
+            : undefined,
         count: result.count,
         views: [...views],
       };

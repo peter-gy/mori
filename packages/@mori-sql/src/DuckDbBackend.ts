@@ -2,14 +2,25 @@
 import * as Arrow from "apache-arrow";
 import * as Table from "@mori/core/Table";
 import * as Fs from "node:fs/promises";
-import { DuckDBInstance, DuckDBTypeId } from "@duckdb/node-api";
+import {
+  DuckDBInstance,
+  DuckDBTypeId,
+  ResultReturnType,
+  StatementType,
+} from "@duckdb/node-api";
 import type { DuckDBConnection, DuckDBValue, DuckDBType } from "@duckdb/node-api";
 import { Effect, Predicate, Schema } from "effect";
-import { PREVIEW_LIMIT, previewValue } from "./Render.ts";
 import type { CatalogRelation, Column } from "./Render.ts";
 import { quote } from "./internal/lexer.ts";
+import { attachmentPath } from "./internal/attachment.ts";
+import type { Attachment } from "./internal/attachment.ts";
 import { attempt } from "./internal/session.ts";
 import type { Driver } from "./internal/session.ts";
+import * as RelationFiles from "./internal/relationFiles.ts";
+import * as Relations from "./internal/duckdbRelations.ts";
+import * as Preview from "./internal/duckdbPreview.ts";
+import * as Parquet from "./internal/parquet.ts";
+import { queryCatalog } from "./internal/relationQuery.ts";
 
 /** Preserves exact integers and binary buffers supplied by DuckDB. */
 function arrowType(type: DuckDBType): Arrow.DataType {
@@ -100,25 +111,50 @@ function text(value: unknown): string {
   return value;
 }
 
-async function inspect(connection: DuckDBConnection) {
+const literal = (value: string) => "'" + value.replaceAll("'", "''") + "'";
+const databaseFilter = (names: ReadonlyArray<string>, temporary = false) =>
+  "database_name IN (" +
+  [
+    ...(names.length ? ["'memory'", ...names.map(literal)] : ["current_database()"]),
+    ...(temporary ? ["'temp'"] : []),
+  ].join(", ") +
+  ")";
+
+function definitions(connection: DuckDBConnection, databases: string) {
+  return connection.runAndReadAll(
+    `SELECT database_name, schema_name, table_name AS name, 'table' AS kind, sql FROM duckdb_tables() WHERE NOT internal AND ${databases} UNION ALL SELECT database_name,schema_name,view_name,'view',sql FROM duckdb_views() WHERE NOT internal AND ${databases} ORDER BY kind,schema_name,name`,
+  );
+}
+
+async function inspectRelations(
+  connection: DuckDBConnection,
+  names: ReadonlyArray<string>,
+  temporary = false,
+) {
+  const databases = temporary ? "database_name = 'temp'" : databaseFilter(names);
   const rows = async (sql: string) =>
     (await connection.runAndReadAll(sql)).getRowObjectsJson();
 
-  const objects = await rows(
-    "SELECT schema_name, table_name AS name, 'table' AS kind, sql FROM duckdb_tables() WHERE NOT internal UNION ALL SELECT schema_name,view_name,'view',sql FROM duckdb_views() WHERE NOT internal ORDER BY kind,schema_name,name",
-  );
+  const objects = (await definitions(connection, databases)).getRowObjectsJson();
 
   const columns = await rows(
-    "SELECT schema_name,table_name,column_name,data_type,is_nullable FROM duckdb_columns() WHERE NOT internal ORDER BY column_index",
+    `SELECT database_name,schema_name,table_name,column_name,data_type,is_nullable FROM duckdb_columns() WHERE NOT internal AND ${databases} ORDER BY column_index`,
   );
 
   const keys = await rows(
-    "SELECT schema_name,table_name,constraint_type,constraint_column_names,referenced_table,referenced_column_names FROM duckdb_constraints() WHERE constraint_type IN ('PRIMARY KEY','FOREIGN KEY')",
+    `SELECT database_name,schema_name,table_name,constraint_type,constraint_column_names,referenced_table,referenced_column_names FROM duckdb_constraints() WHERE ${databases} AND constraint_type IN ('PRIMARY KEY','FOREIGN KEY')`,
   );
 
   const relations: Array<CatalogRelation> = objects.map((o) => {
+    const alias = text(o.database_name);
+    const qualified = names.length !== 0;
     const fields: Array<Column> = columns
-      .filter((c) => c.schema_name === o.schema_name && c.table_name === o.name)
+      .filter(
+        (c) =>
+          c.database_name === alias &&
+          c.schema_name === o.schema_name &&
+          c.table_name === o.name,
+      )
       .map((c) => ({
         name: text(c.column_name),
         type: text(c.data_type),
@@ -126,7 +162,10 @@ async function inspect(connection: DuckDBConnection) {
       }));
 
     for (const k of keys.filter(
-      (k) => k.schema_name === o.schema_name && k.table_name === o.name,
+      (k) =>
+        k.database_name === alias &&
+        k.schema_name === o.schema_name &&
+        k.table_name === o.name,
     )) {
       if (!Array.isArray(k.constraint_column_names)) {
         continue;
@@ -143,7 +182,8 @@ async function inspect(connection: DuckDBConnection) {
           col.primary = true;
         } else if (Array.isArray(k.referenced_column_names)) {
           col.foreign = [
-            o.schema_name,
+            ...(qualified ? [alias] : []),
+            temporary ? "temp" : o.schema_name,
             k.referenced_table,
             k.referenced_column_names[i],
           ]
@@ -154,7 +194,8 @@ async function inspect(connection: DuckDBConnection) {
     }
 
     return {
-      schema: text(o.schema_name),
+      schema: temporary ? "temp" : text(o.schema_name),
+      ...(qualified && { database: alias }),
       name: text(o.name),
       sql: text(o.sql),
       kind: o.kind === "view" ? "view" : "table",
@@ -162,19 +203,46 @@ async function inspect(connection: DuckDBConnection) {
     };
   });
 
+  return relations;
+}
+
+async function inspect(
+  connection: DuckDBConnection,
+  names: ReadonlyArray<string> = [],
+) {
+  const rows = async (sql: string) =>
+    (await connection.runAndReadAll(sql)).getRowObjectsJson();
+
   return {
-    relations,
+    relations: await inspectRelations(connection, names),
+    schemas: (
+      await rows(
+        `SELECT database_name,schema_name FROM duckdb_schemas() WHERE ${databaseFilter(names)} AND (schema_name = 'main' OR NOT internal) ORDER BY database_name,schema_name`,
+      )
+    ).map((row) => {
+      const database = text(row.database_name);
+      const schema = text(row.schema_name);
+      return names.length ? database + "." + schema : schema;
+    }),
     version: text((await rows("SELECT version() AS version"))[0].version),
   };
 }
 
 /** Opens a database in the current scope. Existing files default to read-only. */
-export const open = Effect.fnUntraced(function* (path: string, readWrite = false) {
+export const open = Effect.fnUntraced(function* (
+  path: string,
+  readWrite = false,
+  attachments: ReadonlyArray<Attachment> = [],
+) {
+  const names = attachments.map(({ alias }) => alias);
   const instance = yield* Effect.acquireRelease(
     attempt(() =>
       DuckDBInstance.create(path, {
         access_mode: path === ":memory:" || readWrite ? "READ_WRITE" : "READ_ONLY",
-        enable_external_access: "false",
+        allow_persistent_secrets: "false",
+        autoload_known_extensions: "false",
+        autoinstall_known_extensions: "false",
+        ...(attachments.length === 0 && { enable_external_access: "false" }),
       }),
     ),
     (i) => Effect.sync(() => i.closeSync()),
@@ -185,9 +253,27 @@ export const open = Effect.fnUntraced(function* (path: string, readWrite = false
     (c) => Effect.sync(() => c.closeSync()),
   );
 
+  if (attachments.length) {
+    yield* attempt(async () => {
+      // The private instance admits trusted paths before disabling and locking file access.
+      for (const source of attachments) {
+        await analysis.run(
+          "ATTACH " +
+            literal(await attachmentPath(source)) +
+            " AS " +
+            quote(source.alias) +
+            " (READ_ONLY)",
+        );
+      }
+      await analysis.run("SET enable_external_access = false");
+      await analysis.run("SET lock_configuration = true");
+    });
+  }
+
   let execution = yield* attempt(() => instance.connect());
   yield* Effect.addFinalizer(() => Effect.sync(() => execution.closeSync()));
   const meta = yield* attempt(() => inspect(analysis));
+  const files = yield* RelationFiles.open();
 
   const stream = async (sql: string, signal?: AbortSignal) => {
     signal?.throwIfAborted();
@@ -196,6 +282,12 @@ export const open = Effect.fnUntraced(function* (path: string, readWrite = false
       signal?.throwIfAborted();
       // startStream registers the query on this connection synchronously, so an
       // interrupt can reach it even while getResult is queued on a native worker.
+      if (
+        attachments.length &&
+        [StatementType.ATTACH, StatementType.DETACH].includes(prepared.statementType)
+      ) {
+        throw new Error("The joined notebook's attachments are fixed.");
+      }
       return await prepared.startStream().getResult();
     } finally {
       prepared.destroySync();
@@ -210,6 +302,26 @@ export const open = Effect.fnUntraced(function* (path: string, readWrite = false
   };
   const driver: Driver = {
     catalog: { engine: "duckdb", path, ...meta },
+    async inspect() {
+      const connection = await instance.connect();
+      try {
+        await connection.run("BEGIN TRANSACTION");
+        return await inspect(connection, names);
+      } finally {
+        connection.closeSync();
+      }
+    },
+    inspectTemporary: () => inspectRelations(execution, [], true),
+    async selectionSources(signal) {
+      signal.throwIfAborted();
+      return (await definitions(execution, databaseFilter(names, true)))
+        .getRowObjectsJson()
+        .map((object) => ({
+          reference: [object.database_name, object.schema_name, object.name].map(text),
+          kind: object.kind === "view" ? "view" : "table",
+          sql: text(object.sql),
+        }));
+    },
     async readTable(name, signal) {
       const result = await stream("SELECT * FROM " + quote(name), signal);
       const columns = result
@@ -233,45 +345,43 @@ export const open = Effect.fnUntraced(function* (path: string, readWrite = false
       }
       return table.finish();
     },
-    async execute(sql, signal) {
+    async execute(sql, signal, revision) {
       const result = await stream(sql, signal);
-      const columns = result
-        .columnNames()
-        .map((name, i) => ({ name, type: result.columnType(i).toString() }));
-
-      let count = 0;
-      const rows: Array<Array<unknown>> = [];
-
-      for await (const chunk of result) {
-        signal.throwIfAborted();
-        const shown = Math.min(chunk.rowCount, PREVIEW_LIMIT - rows.length);
-
-        for (let i = 0; i < shown; i++) {
-          rows.push(
-            chunk.getRowValues(i).map((value, index) => {
-              if (value === null) {
-                return null;
-              }
-              if (
-                typeof value === "object" &&
-                "bytes" in value &&
-                result.columnTypeId(index) === DuckDBTypeId.BLOB
-              ) {
-                return previewValue(value.bytes);
-              }
-              return previewValue(value);
-            }),
-          );
+      if (revision && result.returnType === ResultReturnType.QUERY_RESULT) {
+        return files.capture(revision, (path) =>
+          Relations.capture(path, revision, result, signal),
+        );
+      }
+      return Relations.consume(result, signal);
+    },
+    async queryCatalog(relation, request, signal) {
+      const temporary = relation.schema === "temp" && relation.database === undefined;
+      const db = temporary ? execution : await instance.connect();
+      try {
+        if (!temporary) {
+          await db.run("BEGIN TRANSACTION");
         }
-        count += chunk.rowCount;
-
-        if (count > PREVIEW_LIMIT) {
-          return { columns, count: PREVIEW_LIMIT, rows, truncated: true };
+        return await Relations.withRead(db, signal, (read) =>
+          queryCatalog("duckdb", relation, request, read),
+        );
+      } finally {
+        if (!temporary) {
+          db.closeSync();
         }
       }
-
-      return { columns, count, rows };
     },
+    previewSqlDraft: Preview.preview(instance),
+    queryRelation: (relation, request, signal) =>
+      Relations.read(files.path(relation.revision), relation, request, signal),
+    exportRelation: (relation, request, destination, signal) =>
+      Parquet.exportDuckDb(
+        files.path(relation.revision),
+        relation,
+        request,
+        destination,
+        signal,
+      ),
+    releaseRelation: files.release,
     async bind(name, sql, signal) {
       if (tables.has(name)) {
         await discard(name, signal);

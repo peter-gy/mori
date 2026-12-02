@@ -17,6 +17,7 @@ interface Issue {
 export function tokenize(sql: string, dialect?: Dialect) {
   const tokens: Array<Token> = [];
   const issues: Array<Issue> = [];
+  const comments: Array<{ start: number; end: number }> = [];
   const word = /[\p{L}\p{N}_$]/u;
   let i = 0;
 
@@ -31,6 +32,7 @@ export function tokenize(sql: string, dialect?: Dialect) {
     if (sql.startsWith("--", start)) {
       const end = sql.indexOf("\n", i);
       i = end < 0 ? sql.length : end;
+      comments.push({ start, end: i });
       continue;
     }
 
@@ -53,6 +55,7 @@ export function tokenize(sql: string, dialect?: Dialect) {
       if (depth) {
         issues.push({ message: "Unterminated block comment", start, end: i });
       }
+      comments.push({ start, end: i });
       continue;
     }
 
@@ -157,7 +160,7 @@ export function tokenize(sql: string, dialect?: Dialect) {
     tokens.push({ kind, value, start, end: i });
   }
 
-  return { tokens, issues };
+  return { tokens, issues, comments };
 }
 
 export const keyword = (t: Token | undefined) =>

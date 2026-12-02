@@ -144,6 +144,8 @@
       "dependencies": {
         "@duckdb/node-api": "1.5.6-r.1",
         "@mori/core": "workspace:*",
+        "@mori/protocol": "workspace:*",
+        "@mori/relations": "workspace:*",
         "apache-arrow": "^21.2.0",
         "effect": "4.1.7",
       },

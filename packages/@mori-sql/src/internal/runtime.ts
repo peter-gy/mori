@@ -1,17 +1,22 @@
 /** Runs database sessions behind the core notebook event interface. @module */
+import * as Crypto from "node:crypto";
 import * as Backend from "@mori/core/Backend";
 import * as Document from "@mori/core/Document";
 import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
 import * as Value from "@mori/core/Value";
 import * as Transfer from "@mori/core/Transfer";
+import * as Relations from "@mori/protocol/Relations";
+import type * as Sql from "@mori/protocol/Sql";
+import * as SelectionSource from "./selectionSource.ts";
+import { selectionSql } from "./relationQuery.ts";
 import { Effect, Result, Scope, Semaphore } from "effect";
 import * as Analysis from "../SqlAnalysis.ts";
 import * as Cell from "../SqlCell.ts";
 import * as Render from "../Render.ts";
 import { qualified, quote } from "./lexer.ts";
 
-import { attempt, evaluate, SqlFailure } from "./session.ts";
+import { attempt, backendError, evaluate, SqlFailure } from "./session.ts";
 import type { Driver, Source, Options } from "./session.ts";
 
 /** The SQL literal of a scalar another engine captured, or undefined for a table or a list. */
@@ -62,6 +67,11 @@ function cellById(document: Document.State, id: string) {
   }
   return cell;
 }
+
+const catalogReference = (relation: Render.CatalogRelation) =>
+  Render.reference(relation).map(quote).join(".");
+const temporaryRelation = (relation: Render.CatalogRelation) =>
+  relation.schema === "temp" && relation.database === undefined;
 
 /** Builds the overview and dependency-ordered relation cells for a catalog.
  * Relation IDs derive from schema and name so saved edits match reopened databases.
@@ -117,6 +127,8 @@ export function seed(catalog: Render.Catalog, format: Cell.CellFormat = "mo-sql"
   };
 }
 
+const snapshot = (reason: string): Sql.SelectionQuery => ({ kind: "snapshot", reason });
+
 export const makeRuntime = Effect.fnUntraced(function* (
   driver: Driver,
   ctx: Backend.Context,
@@ -129,6 +141,17 @@ export const makeRuntime = Effect.fnUntraced(function* (
   const runs = yield* Scope.fork(scope);
   const permit = yield* Semaphore.make(1);
   const watcher = yield* Semaphore.make(1);
+  const readers = yield* Semaphore.make(1);
+  const retained = new Map<
+    Protocol.ExecutionId,
+    {
+      runId: Protocol.RunId;
+      relation: Relations.Descriptor;
+      source?: { source: SelectionSource.Source; identity: string } | undefined;
+      cell?: { id: Protocol.CellId; fingerprint: string } | undefined;
+      generation: number;
+    }
+  >();
   const revisions = new Map<string, Protocol.Revision>();
   const owners = new Map<string, string>();
   const parameters = new Map<string, Cell.Literal>();
@@ -151,6 +174,27 @@ export const makeRuntime = Effect.fnUntraced(function* (
   /** The runtime the engine serves, whose namespace variable reports describe. */
   let current: Protocol.RuntimeId | null = null;
   const report = ctx.report;
+  const release = (revision: string) =>
+    attempt(async () => driver.releaseRelation?.(revision)).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Could not release SQL result", error.message),
+      ),
+    );
+
+  const display = (
+    runId: Protocol.RunId,
+    executionId: Protocol.ExecutionId,
+    media: Protocol.Media | null,
+    relation?: Relations.Descriptor,
+    source?: Effect.Success<ReturnType<typeof evaluate>>["source"],
+    cell?: { id: Protocol.CellId; fingerprint: string },
+  ) =>
+    Effect.suspend(() => {
+      if (relation) {
+        retained.set(executionId, { runId, relation, source, cell, generation });
+      }
+      return report(Backend.Event.OutputDisplayed({ executionId, media, relation }));
+    });
 
   const interrupt = Effect.sync(() => {
     if (active) {
@@ -630,6 +674,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
                 readWrite: options.readWrite === true,
                 parameters,
                 signal,
+                revision: executionId,
               }).pipe(
                 Effect.map((done) => ({
                   ...done,
@@ -639,6 +684,13 @@ export const makeRuntime = Effect.fnUntraced(function* (
               );
 
       if (signal.aborted) {
+        if (
+          executed._tag === "Success" &&
+          "relation" in executed.success &&
+          executed.success.relation
+        ) {
+          yield* release(executed.success.relation.revision);
+        }
         outcome = "cancelled";
         break;
       }
@@ -675,7 +727,14 @@ export const makeRuntime = Effect.fnUntraced(function* (
       for (const name of executed.success.views) {
         views.set(name, cell.id);
       }
-      yield* report(Backend.Event.OutputDisplayed({ executionId, media }));
+      yield* display(
+        run.runId,
+        executionId,
+        media,
+        "relation" in executed.success ? executed.success.relation : undefined,
+        "source" in executed.success ? executed.success.source : undefined,
+        { id: cell.id, fingerprint: cell.code_fingerprint },
+      );
 
       if (literal !== undefined && binding) {
         parameters.set(binding, literal);
@@ -752,21 +811,142 @@ export const makeRuntime = Effect.fnUntraced(function* (
     yield* report(Backend.Event.RunDone({ runId: run.runId, outcome }));
   });
 
-  const runCells = Effect.fnUntraced(function* (run: Backend.CellRun) {
-    const controller = new AbortController();
-    active = { id: run.runId, controller };
-    yield* execute(run, controller.signal, plan(run)).pipe(
-      permit.withPermits(1),
-      Effect.ensuring(
-        Effect.sync(() => {
-          if (active?.id === run.runId) {
-            active = undefined;
-          }
-        }),
-      ),
-      Effect.forkIn(runs),
+  const executeCode = Effect.fnUntraced(function* (
+    run: Backend.CodeRun,
+    signal: AbortSignal,
+  ) {
+    const executionId = Ids.execution();
+    yield* report(
+      Backend.Event.Planned({
+        runId: run.runId,
+        executions: [
+          {
+            id: executionId,
+            cellId: null,
+            codeFingerprint: Protocol.Schemas.CodeFingerprint.make(
+              Cell.fingerprint(run.code, catalog.engine),
+            ),
+          },
+        ],
+      }),
     );
+    if (signal.aborted) {
+      return yield* report(
+        Backend.Event.RunDone({ runId: run.runId, outcome: "cancelled" }),
+      );
+    }
+    yield* report(Backend.Event.Started({ executionId }));
+
+    const info = Analysis.analyzeCell(run.code, catalog.engine);
+    const readWrite = options.readWrite === true;
+    const result = yield* evaluate(driver, {
+      parsed: {
+        kind: "sql",
+        text: run.code,
+        output: true,
+        name: null,
+        placeholders: [],
+        offset: (i) => i,
+      },
+      binding: null,
+      info,
+      relation: undefined,
+      diagnostics:
+        !readWrite && info.mutating
+          ? [
+              Analysis.diagnostic(
+                run.code,
+                "Persistent changes require a read-write workspace.",
+                "read-only",
+              ),
+            ]
+          : info.diagnostics,
+      readWrite,
+      parameters,
+      signal,
+      revision: executionId,
+    }).pipe(Effect.result);
+
+    if (signal.aborted) {
+      if (result._tag === "Success" && result.success.relation) {
+        yield* release(result.success.relation.revision);
+      }
+      return yield* report(
+        Backend.Event.RunDone({ runId: run.runId, outcome: "cancelled" }),
+      );
+    }
+    if (result._tag === "Failure") {
+      const { message, statement } = result.failure;
+      yield* report(
+        Backend.Event.Completed({
+          executionId,
+          dependsOn: {},
+          outcome: {
+            kind: "failed",
+            error: {
+              ...Analysis.diagnostic(statement, message, "sql"),
+              name: "SQLError",
+              traceback: null,
+            },
+          },
+        }),
+      );
+      return yield* report(
+        Backend.Event.RunDone({ runId: run.runId, outcome: "failed" }),
+      );
+    }
+
+    yield* display(
+      run.runId,
+      executionId,
+      result.success.media,
+      result.success.relation,
+      result.success.source,
+    );
+    if (info.mutating) {
+      if (driver.changes) {
+        yield* refresh().pipe(Effect.catch(() => Effect.void));
+      } else {
+        for (const name of revisions.keys()) {
+          if (
+            info.writes.some((target) => target.toLowerCase() === name.toLowerCase())
+          ) {
+            yield* update(name);
+          }
+        }
+      }
+    }
+    yield* report(
+      Backend.Event.Completed({
+        executionId,
+        dependsOn: Object.fromEntries(
+          info.refs.map((name) => [name, revisions.get(name) ?? null]),
+        ),
+        outcome: { kind: "succeeded" },
+      }),
+    );
+    yield* report(Backend.Event.RunDone({ runId: run.runId, outcome: "succeeded" }));
   });
+
+  const activate = (
+    id: Protocol.RunId,
+    work: (signal: AbortSignal) => Effect.Effect<void>,
+  ) =>
+    Effect.gen(function* () {
+      const controller = new AbortController();
+      active = { id, controller };
+      yield* work(controller.signal).pipe(
+        permit.withPermits(1),
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (active?.id === id) {
+              active = undefined;
+            }
+          }),
+        ),
+        Effect.forkIn(runs),
+      );
+    });
 
   yield* Effect.addFinalizer(() =>
     interrupt.pipe(
@@ -778,8 +958,196 @@ export const makeRuntime = Effect.fnUntraced(function* (
     ),
   );
 
+  function readRetained<A>(
+    executionId: Protocol.ExecutionId,
+    revision: string,
+    read: (relation: Relations.Descriptor, signal: AbortSignal) => Promise<A>,
+  ) {
+    return readers.withPermits(1)(
+      Effect.callback<A | null, Backend.BackendError>((resume, signal) => {
+        const relation = retained.get(executionId)?.relation;
+        if (relation?.revision !== revision) {
+          resume(Effect.succeed(null));
+          return;
+        }
+        const running = read(relation, signal).then(
+          (result) => resume(Effect.succeed(result)),
+          (error: unknown) => resume(Effect.fail(backendError(error))),
+        );
+        // Cancellation closes the native read before the next read or destination cleanup.
+        return Effect.promise(() => running);
+      }),
+    );
+  }
+
+  const catalogRevision = (relation: Render.CatalogRelation) =>
+    Crypto.createHash("sha256")
+      .update(
+        JSON.stringify([
+          catalogReference(relation),
+          relation.kind,
+          relation.sql,
+          relation.columns,
+          temporaryRelation(relation) ? generation : null,
+        ]),
+      )
+      .digest("hex");
+
+  const { queryCatalog, queryRelation, exportRelation, selectionSources } = driver;
+  const sqlSelectionQuery: Backend.Backend["sqlSelectionQuery"] =
+    selectionSources &&
+    ((document, executionId, revision, selection) =>
+      permit.withPermits(1)(
+        readRetained(executionId, revision, async (relation, signal) => {
+          const result = retained.get(executionId);
+          const source = result?.source?.source;
+          if (!source) {
+            return snapshot(
+              "Mori could not verify a reusable SQL source for this result.",
+            );
+          }
+          if (!live || result.generation !== generation) {
+            return snapshot("This result belongs to a previous SQL session.");
+          }
+          const labels = relation.columns.map(({ name }) => name.toLowerCase());
+          if (labels.includes("") || new Set(labels).size !== labels.length) {
+            return snapshot("This result has empty or duplicate column names.");
+          }
+          if (source.kind === "select" && source.binding !== undefined) {
+            const cell = result.cell;
+            if (
+              !cell ||
+              views.get(source.binding) !== cell.id ||
+              results.get(cell.id)?.fingerprint !== cell.fingerprint ||
+              document.cells.get(cell.id)?.code_fingerprint !== cell.fingerprint
+            ) {
+              return snapshot("The source query binding has changed.");
+            }
+          }
+          const definitions = await selectionSources(signal);
+          const replay = SelectionSource.liveSource(
+            catalog.engine,
+            source,
+            definitions,
+          );
+          if (replay === undefined || replay.identity !== result.source?.identity) {
+            return snapshot(
+              "Mori could not verify the current SQL source for this result.",
+            );
+          }
+          return {
+            kind: "sql",
+            sql: selectionSql(catalog.engine, relation, selection, replay.from),
+          };
+        }),
+      ));
   const backend: Backend.Backend = {
     prepare: () => Effect.void,
+    sqlSelectionQuery,
+    previewSqlDraft: driver.previewSqlDraft,
+    queryRelation: queryRelation
+      ? (executionId, revision, query) =>
+          readRetained(executionId, revision, async (relation, signal) => {
+            if (!Relations.admits(relation.columns.length, query)) {
+              throw new Error("Column is outside the relation");
+            }
+            return await queryRelation(relation, query, signal);
+          })
+      : undefined,
+    exportRelation: exportRelation
+      ? (executionId, revision, selection, destination) =>
+          readRetained(executionId, revision, async (relation, signal) => {
+            await exportRelation(relation, selection, destination, signal);
+            return true;
+          }).pipe(Effect.map((written) => written === true))
+      : undefined,
+    querySqlCatalog: queryCatalog
+      ? (request) =>
+          permit.withPermits(1)(
+            Effect.gen(function* () {
+              const { relations } = yield* attempt(driver.inspect);
+              const matches = (item: Render.CatalogRelation) =>
+                catalogReference(item) === request.reference;
+              let relation = relations.find(matches);
+              if (relation === undefined && live) {
+                const temporary = yield* Effect.uninterruptible(
+                  attempt(driver.inspectTemporary),
+                );
+                relation = temporary.find(matches);
+              }
+              if (relation === undefined) {
+                return yield* new Protocol.Problems.NotFoundProblem({
+                  detail: "The catalog relation is unavailable.",
+                });
+              }
+              const revision = catalogRevision(relation);
+              if (revision !== request.revision) {
+                return yield* new Relations.StaleRelationProblem({ revision });
+              }
+              if (
+                relation.columns.length === 0 ||
+                !Relations.admits(relation.columns.length, request.query)
+              ) {
+                return yield* new Protocol.Problems.InvalidRequestProblem({
+                  detail: "Expected a catalog relation and valid column ordinals.",
+                });
+              }
+              return yield* Effect.callback<Relations.Result, Backend.BackendError>(
+                (resume, signal) => {
+                  const running = queryCatalog(relation, request.query, signal).then(
+                    (result) => resume(Effect.succeed(result)),
+                    (error: unknown) => resume(Effect.fail(backendError(error))),
+                  );
+                  return Effect.promise(() => running);
+                },
+              );
+            }),
+          )
+      : undefined,
+    sqlCatalog: (document) =>
+      Effect.gen(function* () {
+        const { relations: fresh, schemas } = yield* attempt(driver.inspect);
+        const session = generation;
+        const sessionRelations = live
+          ? yield* permit.withPermits(1)(
+              Effect.suspend(() =>
+                live
+                  ? Effect.uninterruptible(attempt(driver.inspectTemporary))
+                  : Effect.succeed([]),
+              ),
+            )
+          : [];
+        const temporary = live && generation === session ? sessionRelations : [];
+        return {
+          dialect: catalog.engine,
+          version: catalog.version,
+          schemas: temporary.length ? [...schemas, "temp"] : schemas,
+          relations: [...fresh, ...temporary].map((relation) => {
+            const schema = qualified(Render.reference(relation));
+            const cell = document.cells.get("rel-" + encodeURIComponent(schema));
+            const source = cell && relations.get(cell.id);
+            return {
+              schema: Render.schemaLabel(relation),
+              name: relation.name,
+              kind: relation.kind,
+              reference: catalogReference(relation),
+              ...(queryCatalog && { revision: catalogRevision(relation) }),
+              definition: relation.sql,
+              columns: relation.columns,
+              cell:
+                cell &&
+                source &&
+                Analysis.catalogSource(
+                  source,
+                  Cell.parseSqlCell(cell.code).text,
+                  catalog.engine,
+                )
+                  ? { id: cell.id, etag: cell.etag }
+                  : null,
+            };
+          }),
+        };
+      }),
     readValue: (name, revision, accept) =>
       permit.withPermits(1)(
         attempt(async () => {
@@ -838,14 +1206,25 @@ export const makeRuntime = Effect.fnUntraced(function* (
             }),
           );
       }),
-    runCells,
+    runCells: (run) => activate(run.runId, (signal) => execute(run, signal, plan(run))),
+    execute: (run) => activate(run.runId, (signal) => executeCode(run, signal)),
     interrupt,
     cancel: (id) => Effect.suspend(() => (active?.id === id ? interrupt : Effect.void)),
     replyInput: (inputId) =>
       Effect.fail(
         new Protocol.Problems.NotFoundProblem({ detail: `No input ${inputId}` }),
       ),
-    forget: () => Effect.void,
+    forget: (runId) =>
+      readers.withPermits(1)(
+        Effect.gen(function* () {
+          for (const [executionId, result] of retained) {
+            if (result.runId === runId) {
+              retained.delete(executionId);
+              yield* release(result.relation.revision);
+            }
+          }
+        }),
+      ),
     analyze,
     save,
   };

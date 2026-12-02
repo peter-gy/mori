@@ -147,11 +147,85 @@ it("permits SQLite schema changes after a temporary view loses its source", asyn
   );
 });
 
+it("stops a cancelled in-memory SQLite catalog read and keeps the session's temporary tables", async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const db = yield* Sqlite.open(":memory:");
+        yield* Effect.promise(async () => {
+          await db.execute("CREATE TEMP TABLE kept(n)", signal);
+          await db.execute("INSERT INTO kept VALUES (1)", signal);
+          await db.execute(
+            "CREATE VIEW endless AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n",
+            signal,
+          );
+          const endless = (await db.inspect()).relations.find(
+            ({ name }) => name === "endless",
+          );
+          if (!endless || !db.queryCatalog) {
+            throw new Error("Expected an in-memory SQLite catalog view");
+          }
+          const controller = new AbortController();
+          const read = db.queryCatalog(
+            endless,
+            { kind: "profile", column: 0 },
+            controller.signal,
+          );
+          setTimeout(() => controller.abort(), 200);
+          await expect(read).rejects.toThrow();
+          // A read left on the session worker would hold it for as long as the view runs.
+          expect((await db.execute("SELECT n FROM kept", signal)).rows).toEqual([
+            ["1"],
+          ]);
+        });
+      }),
+    ),
+  );
+}, 15_000);
+
+it("reads the in-memory SQLite session's current rows through the catalog", async () => {
+  await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const db = yield* Sqlite.open(":memory:");
+        yield* Effect.promise(async () => {
+          await db.execute("CREATE TABLE items(n)", signal);
+          await db.execute("INSERT INTO items VALUES (1), (2)", signal);
+          const items = (await db.inspect()).relations.find(
+            ({ name }) => name === "items",
+          );
+          if (!items || !db.queryCatalog) {
+            throw new Error("Expected an in-memory SQLite catalog table");
+          }
+          const total = async () => {
+            const result = await db.queryCatalog?.(
+              items,
+              { kind: "page", offset: 0, limit: 10 },
+              signal,
+            );
+            return result?.total;
+          };
+          expect(await total()).toBe(2);
+          await db.execute("BEGIN", signal);
+          await db.execute("INSERT INTO items VALUES (3)", signal);
+          expect(await total()).toBe(3);
+          await db.execute("ROLLBACK", signal);
+          expect(await total()).toBe(2);
+          await db.execute("DELETE FROM items WHERE n = 1", signal);
+          expect(await total()).toBe(1);
+        });
+      }),
+    ),
+  );
+});
+
 it("closes a runtime whose driver never settles the interrupted query", async () => {
   const started = Promise.withResolvers<void>();
 
   const driver: Driver = {
     catalog: { engine: "duckdb", version: "test", path: ":memory:", relations: [] },
+    inspect: async () => ({ relations: [], schemas: [] }),
+    inspectTemporary: async () => [],
     execute: () => {
       started.resolve();
 

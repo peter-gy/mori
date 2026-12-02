@@ -3,6 +3,7 @@ import { isUint8Array } from "node:util/types";
 import * as Path from "node:path";
 import { escapeHtml as escape, markdown } from "./internal/markdown.ts";
 import type * as Protocol from "@mori/core/Protocol";
+import type { Descriptor } from "@mori/protocol/Relations";
 
 /** A result column and its database constraints. */
 export interface Column {
@@ -19,16 +20,31 @@ export interface Result {
   rows: Array<Array<unknown>>;
   count: number;
   truncated?: boolean;
+  relation?: Descriptor;
 }
 
 /** A relation as recorded by the database catalog. */
 export interface CatalogRelation {
   name: string;
   schema: string;
+  /** The database qualifier when a DuckDB notebook shows multiple catalogs. */
+  database?: string;
   kind: "table" | "view";
   columns: Array<Column>;
   sql: string;
 }
+
+/** SQL identifier components for a relation in the execution connection. */
+export const reference = (relation: CatalogRelation) =>
+  relation.database === undefined
+    ? [relation.schema, relation.name]
+    : [relation.database, relation.schema, relation.name];
+
+/** Schema label used to group relations in the database pane. */
+export const schemaLabel = (relation: CatalogRelation) =>
+  relation.database === undefined
+    ? relation.schema
+    : relation.database + "." + relation.schema;
 
 /** The catalog used to build the initial notebook. */
 export interface Catalog {
@@ -162,7 +178,8 @@ export const sqlError = (message: string, sql: string): Protocol.Media => ({
     "</pre>",
 });
 
-const literal = (s: string) => {
+/** Quotes text for an inline Markdown code span. */
+export const markdownLiteral = (s: string) => {
   const fence = "`".repeat(
     Math.max(0, ...(s.match(/`+/g) ?? []).map((x) => x.length)) + 1,
   );
@@ -178,7 +195,9 @@ export function overview(catalog: Catalog) {
   const lines = [
     "# " + (catalog.engine === "duckdb" ? "DuckDB" : "SQLite") + " database",
     "",
-    literal(Path.basename(catalog.path)) + " · " + literal(catalog.version),
+    markdownLiteral(Path.basename(catalog.path)) +
+      " · " +
+      markdownLiteral(catalog.version),
     "",
     new Set(relations.map((r) => r.schema)).size +
       " schemas · " +
@@ -193,9 +212,9 @@ export function overview(catalog: Catalog) {
       if (c.foreign) {
         lines.push(
           "- " +
-            literal(t.schema + "." + t.name + "." + c.name) +
+            markdownLiteral(t.schema + "." + t.name + "." + c.name) +
             " → " +
-            literal(c.foreign),
+            markdownLiteral(c.foreign),
         );
       }
     }
