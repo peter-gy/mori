@@ -36,7 +36,8 @@ import * as Backend from "@mori/core/Backend";
 import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
 import type * as Bindings from "@mori/protocol/Bindings";
-import { Deferred, Effect, Exit, Result, Scope, Semaphore } from "effect";
+import { Features } from "@mori/sql";
+import { Context, Deferred, Effect, Exit, Result, Scope, Semaphore } from "effect";
 import { marked } from "marked";
 import * as Analysis from "./Analysis.ts";
 import * as Child from "./Child.ts";
@@ -1395,31 +1396,33 @@ export const make =
                 ),
               );
           }),
-        sqlSelectionQuery: (_document, executionId, revision, selection) =>
-          Effect.suspend(() => {
-            const held = relations.get(executionId);
-            if (
-              !held ||
-              held.descriptor.revision !== revision ||
-              !held.child.sqlSelectionQuery ||
-              held.child.lost()
-            ) {
-              return Effect.succeed(null);
-            }
-            return held.child
-              .sqlSelectionQuery(held.execution, revision, selection)
-              .pipe(
-                // The query runs in the SQL engine, so a new cell names it.
-                Effect.map((query) =>
-                  query?.kind === "sql"
-                    ? { ...query, code: `%%sql\n${query.code}` }
-                    : query,
-                ),
-                Effect.mapError(
-                  (error) => new Backend.BackendError({ message: error.message }),
-                ),
-              );
-          }),
+        services: Context.make(Features.SqlEngine, {
+          selection: (_document, executionId, revision, selection) =>
+            Effect.suspend(() => {
+              const held = relations.get(executionId);
+              if (
+                !held ||
+                held.descriptor.revision !== revision ||
+                !held.child.sqlSelectionQuery ||
+                held.child.lost()
+              ) {
+                return Effect.succeed(null);
+              }
+              return held.child
+                .sqlSelectionQuery(held.execution, revision, selection)
+                .pipe(
+                  // The query runs in the SQL engine, so a new cell names it.
+                  Effect.map((query) =>
+                    query?.kind === "sql"
+                      ? { ...query, code: `%%sql\n${query.code}` }
+                      : query,
+                  ),
+                  Effect.mapError(
+                    (error) => new Backend.BackendError({ message: error.message }),
+                  ),
+                );
+            }),
+        }),
         commitBinding: (id, value) =>
           Effect.gen(function* () {
             const current = runtime;

@@ -28,15 +28,12 @@
  *
  * @module
  */
-import * as NodeCrypto from "node:crypto";
-import type * as Files from "@mori/protocol/Files";
-import { maxUploadBytes } from "@mori/protocol/Files";
 import type { Duration, Stream } from "effect";
-import { Context, Effect, Exit, Layer, Scope, Semaphore } from "effect";
+import { Context, Effect, Exit, Layer, Option, Scope, Semaphore } from "effect";
 import type * as Bindings from "@mori/protocol/Bindings";
 import type * as Relations from "@mori/protocol/Relations";
-import type * as Sql from "@mori/protocol/Sql";
 import type * as Backend from "./Backend.ts";
+import type * as Feature from "./Feature.ts";
 import * as Document from "./Document.ts";
 import * as Idempotency from "./Idempotency.ts";
 import * as Ids from "./Ids.ts";
@@ -66,10 +63,6 @@ export const operations = [
   "mori.output.read",
   "mori.relation.query",
   "mori.relation.export",
-  "mori.sql.catalog",
-  "mori.sql.preview",
-  "mori.sql.catalog.query",
-  "mori.sql.selection",
 ] as const;
 
 /** A failure a host operation answers with. */
@@ -132,33 +125,12 @@ export interface ProjectOptions {
   readonly open?:
     | ((notebook: Protocol.NotebookRecord) => Effect.Effect<string, Problem>)
     | undefined;
-  /** Lists the project's SQL sources and opens a notebook over two of them. */
-  readonly sql?:
-    | {
-        readonly sources: Effect.Effect<ReadonlyArray<Sql.Source>, Problem>;
-        readonly join: (
-          selection: Sql.Join,
-          key: string,
-        ) => Effect.Effect<Protocol.NotebookRecord, Problem>;
-      }
-    | undefined;
-  /** The file types the project imports, and how it imports one. */
-  readonly files?:
-    | {
-        readonly formats: ReadonlyArray<Files.Format>;
-        /** Imports a file and publishes its notebook. */
-        readonly import: (
-          file: FileImport,
-        ) => Effect.Effect<Protocol.NotebookRecord, Problem>;
-      }
-    | undefined;
-}
-
-/** A file a project has agreed to import. */
-export interface FileImport {
-  readonly filename: string;
-  readonly bytes: Uint8Array;
-  readonly key: string;
+  /**
+   * Services the project offers to host features, such as the sources a SQL join
+   * reads. A feature's handlers reach them through {@link Interface.project}.
+   * Defaults to none.
+   */
+  readonly services?: Context.Context<never> | undefined;
 }
 
 /** A notebook to place in the catalog. */
@@ -210,6 +182,8 @@ interface Call<Body = NonNullable<unknown>> {
 export interface Interface {
   /** The operations the host offers. */
   readonly operations: ReadonlyArray<string>;
+  /** The features the host serves beside the core routes. */
+  readonly features: ReadonlyArray<Feature.Feature>;
   /** The lock every change to the log takes. */
   readonly lock: Semaphore.Semaphore;
   readonly log: StreamLog.Log;
@@ -295,6 +269,33 @@ export interface Interface {
     notebookId: string,
     deliver: (entry: StreamLog.Entry) => void,
   ) => Effect.Effect<void, Protocol.Problems.NotFoundProblem, Scope.Scope>;
+  /**
+   * Answers the service under `key` of a project whose record lists `operation`.
+   *
+   * Fails with `NotFoundProblem` for an unknown project, and with `ForbiddenProblem`
+   * when the project does not list `operation` or offers no such service.
+   */
+  readonly project: <I, S>(
+    id: string,
+    operation: string,
+    key: Context.Key<I, S>,
+  ) => Effect.Effect<S, Problems.NotFoundProblem | Problems.ForbiddenProblem>;
+  /**
+   * Runs a feature's mutation under the host's receipts, as the core mutations run.
+   *
+   * The operation must be offered, and permitted by the notebook when it names one. A
+   * retry with the same key and payload answers the first outcome, and a reused key
+   * with another payload is refused. A null key runs `work` once without a receipt.
+   */
+  readonly mutate: <A, E>(
+    request: {
+      readonly operation: string;
+      readonly notebookId: string | null;
+      readonly key: string | null;
+      readonly payload: unknown;
+    },
+    work: Effect.Effect<A, E>,
+  ) => Effect.Effect<A, E | Idempotency.Rejection>;
   /** Answers `501` or `403` for a mutation before its request is decoded. */
   readonly check: (
     operation: string,
@@ -305,24 +306,6 @@ export interface Interface {
     readonly key: string | null;
     readonly body: Protocol.Of<typeof Schemas.CreateNotebookRequest>;
   }) => Effect.Effect<Protocol.NotebookRecord, Problem>;
-  /** Lists data notebooks available to the project for SQL joins. */
-  readonly sqlSources: (
-    projectId: string,
-  ) => Effect.Effect<ReadonlyArray<Sql.Source>, Problem>;
-  /** Creates a SQL notebook over two sources admitted by the project. */
-  readonly sqlJoin: (
-    projectId: string,
-    selection: Sql.Join,
-    key: string,
-  ) => Effect.Effect<Protocol.NotebookRecord, Problem>;
-  /** The file types a project that permits file import accepts. */
-  readonly fileFormats: (projectId: string) => Effect.Effect<Files.Formats, Problem>;
-  /** Checks the project's import permission before reading an upload. */
-  readonly checkImport: (projectId: string) => Effect.Effect<void, Problem>;
-  /** Registers an upload in a project that permits file import. */
-  readonly importFile: (
-    file: FileImport & { readonly projectId: string },
-  ) => Effect.Effect<Protocol.NotebookRecord, Problem>;
   readonly delete: (call: Call) => Effect.Effect<void, Problem>;
   readonly update: (
     call: Call<Protocol.Of<typeof Schemas.UpdateNotebookRequest>>,
@@ -381,6 +364,8 @@ export class Service extends Context.Service<Service, Interface>()("@mori/core/H
 export interface Options {
   /** Defaults to every operation in {@link operations}. */
   readonly operations?: ReadonlyArray<string> | undefined;
+  /** The features the host serves beside the core routes. Defaults to none. */
+  readonly features?: ReadonlyArray<Feature.Feature> | undefined;
   /** How many events replay retains. Defaults to 1000. */
   readonly history?: number | undefined;
   /**
@@ -416,13 +401,6 @@ const suspended = <Args extends ReadonlyArray<unknown>, A, E>(
     ? undefined
     : (...args: Args) => Effect.suspend(() => handler(...args));
 
-const guardedFiles = (
-  files: NonNullable<ProjectOptions["files"]>,
-): NonNullable<ProjectOptions["files"]> => ({
-  formats: files.formats,
-  import: (file) => Effect.suspend(() => files.import(file)),
-});
-
 /**
  * A project's store handlers, each called inside its effect. A store that throws
  * while it builds an effect then fails as one whose effect died, so a reservation the
@@ -434,7 +412,6 @@ const guarded = (options: ProjectOptions): ProjectOptions => ({
   delete: suspended(options.delete),
   update: suspended(options.update),
   open: suspended(options.open),
-  files: options.files && guardedFiles(options.files),
 });
 
 /** Builds a host whose notebooks live in the current scope. */
@@ -448,6 +425,15 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
   });
 
   const offered: ReadonlyArray<string> = options.operations ?? operations;
+  const features = options.features ?? [];
+  // Routes that address no notebook, such as `notebook.create`, belong to projects.
+  const projectOperations = new Set(
+    [Protocol.Api, ...features.map((feature) => feature.api)]
+      .flatMap(Protocol.routes)
+      .flatMap((route) =>
+        route.path.includes("/:notebook_id") ? [] : [route.operation],
+      ),
+  );
   const hostObject: Protocol.HostObject = { operations: [...offered] };
 
   const projects = new Map<
@@ -517,31 +503,6 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
     return found;
   });
 
-  const sqlProject = Effect.fnUntraced(function* (
-    id: string,
-    operation: "mori.sql.sources" | "mori.sql.join",
-  ) {
-    const { project: target, options: projectOptions } = yield* project(id);
-    if (!target.operations.includes(operation) || !projectOptions.sql) {
-      return yield* new Problems.ForbiddenProblem({
-        detail: `Project ${id} does not allow ${operation}`,
-      });
-    }
-    return projectOptions.sql;
-  });
-
-  const importer = Effect.fnUntraced(function* (id: string) {
-    const { project: target, options: projectOptions } = yield* project(id);
-
-    if (!target.operations.includes("mori.file.import") || !projectOptions.files) {
-      return yield* new Problems.ForbiddenProblem({
-        detail: `Project ${id} does not allow file import`,
-      });
-    }
-
-    return projectOptions.files;
-  });
-
   const register = Effect.fnUntraced(function* (
     registration: Registration,
     requestId: string | null,
@@ -555,14 +516,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
       name: registration.name,
       operations: [
         ...(registration.operations ??
-          offered.filter(
-            (operation) =>
-              operation !== "notebook.create" &&
-              operation !== "mori.file.import" &&
-              operation !== "mori.file.formats" &&
-              operation !== "mori.sql.sources" &&
-              operation !== "mori.sql.join",
-          )),
+          offered.filter((operation) => !projectOperations.has(operation))),
       ],
       modified_at: registration.modifiedAt ?? null,
     };
@@ -613,79 +567,26 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
             }).pipe(Scope.provide(notebookScope)),
           ).pipe(Effect.onError(() => Scope.close(notebookScope, Exit.void)));
 
-          if (
-            record.operations.includes("mori.relation.query") &&
-            (!offered.includes("mori.relation.query") || !handle.acceptsRelationQueries)
-          ) {
-            record = {
-              ...record,
-              operations: record.operations.filter(
-                (op) => op !== "mori.relation.query",
+          // An operation the engine cannot serve leaves the record, as does one the
+          // host does not offer among those that depend on the engine.
+          const served = new Map([
+            ["mori.relation.query", handle.acceptsRelationQueries],
+            ["mori.relation.export", handle.acceptsRelationExports],
+            ["mori.binding.commit", handle.acceptsBindings],
+            ...features.flatMap((feature) =>
+              Object.entries(feature.operations).map(
+                ([operation, serves]) => [operation, serves(handle.services)] as const,
               ),
-            };
-          }
-          if (
-            record.operations.includes("mori.relation.export") &&
-            (!offered.includes("mori.relation.export") ||
-              !handle.acceptsRelationExports)
-          ) {
-            record = {
-              ...record,
-              operations: record.operations.filter(
-                (op) => op !== "mori.relation.export",
-              ),
-            };
-          }
-          if (
-            record.operations.includes("mori.sql.selection") &&
-            (!offered.includes("mori.sql.selection") || !handle.acceptsSqlSelections)
-          ) {
-            record = {
-              ...record,
-              operations: record.operations.filter((op) => op !== "mori.sql.selection"),
-            };
-          }
-          if (
-            record.operations.includes("mori.sql.preview") &&
-            (!offered.includes("mori.sql.preview") || !handle.acceptsSqlDrafts)
-          ) {
-            record = {
-              ...record,
-              operations: record.operations.filter((op) => op !== "mori.sql.preview"),
-            };
-          }
-          if (
-            record.operations.includes("mori.sql.catalog") &&
-            (!offered.includes("mori.sql.catalog") || !handle.hasSqlCatalog)
-          ) {
-            record = {
-              ...record,
-              operations: record.operations.filter((op) => op !== "mori.sql.catalog"),
-            };
-          }
-          if (
-            record.operations.includes("mori.sql.catalog.query") &&
-            (!offered.includes("mori.sql.catalog.query") ||
-              !handle.acceptsSqlCatalogQueries)
-          ) {
-            record = {
-              ...record,
-              operations: record.operations.filter(
-                (op) => op !== "mori.sql.catalog.query",
-              ),
-            };
-          }
-          if (
-            record.operations.includes("mori.binding.commit") &&
-            (!offered.includes("mori.binding.commit") || !handle.acceptsBindings)
-          ) {
-            record = {
-              ...record,
-              operations: record.operations.filter(
-                (op) => op !== "mori.binding.commit",
-              ),
-            };
-          }
+            ),
+          ]);
+          record = {
+            ...record,
+            operations: record.operations.filter(
+              (operation) =>
+                (served.get(operation) ?? true) &&
+                (!served.has(operation) || offered.includes(operation)),
+            ),
+          };
 
           yield* locked(
             Effect.sync(() => {
@@ -924,6 +825,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
 
   const host: Interface = {
     operations: offered,
+    features,
     lock,
     log,
     addProject: (added, projectOptions) =>
@@ -996,6 +898,22 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
       }),
     check: (operation, notebookId) =>
       Idempotency.check(capabilities, { operation, notebookId }),
+    project: (id, operation, key) =>
+      Effect.flatMap(project(id), ({ project: target, options: projectOptions }) => {
+        const service = Context.getOption(
+          projectOptions.services ?? Context.empty(),
+          key,
+        );
+        return target.operations.includes(operation) && Option.isSome(service)
+          ? Effect.succeed(service.value)
+          : Effect.fail(
+              new Problems.ForbiddenProblem({
+                detail: `Project ${id} does not allow ${operation}`,
+              }),
+            );
+      }),
+    mutate: ({ operation, notebookId, key, payload }, work) =>
+      mutate(operation, notebookId, key, payload, work),
     queryRelation: (notebookId, executionId, revision, query) =>
       Effect.andThen(
         Idempotency.check(capabilities, {
@@ -1017,48 +935,6 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
           handle.exportRelation(executionId, revision, selection, destination),
         ),
       ),
-
-    sqlSources: (projectId) =>
-      Effect.flatMap(sqlProject(projectId, "mori.sql.sources"), (sql) => sql.sources),
-    sqlJoin: (projectId, selection, key) =>
-      mutate(
-        "mori.sql.join",
-        null,
-        key,
-        { projectId, selection },
-        Effect.flatMap(sqlProject(projectId, "mori.sql.join"), (sql) =>
-          sql.join(selection, key),
-        ),
-      ),
-
-    fileFormats: (projectId) =>
-      Effect.map(importer(projectId), (files) => ({
-        formats: files.formats,
-        max_bytes: maxUploadBytes,
-      })),
-    checkImport: (projectId) => importer(projectId).pipe(Effect.asVoid),
-
-    importFile: (file) =>
-      Effect.suspend(() => {
-        if (file.bytes.byteLength === 0 || file.bytes.byteLength > maxUploadBytes) {
-          return Effect.fail(
-            new Problems.InvalidRequestProblem({
-              detail: `The file must contain between 1 and ${maxUploadBytes} bytes`,
-            }),
-          );
-        }
-        return mutate(
-          "mori.file.import",
-          null,
-          file.key,
-          {
-            projectId: file.projectId,
-            filename: file.filename,
-            digest: NodeCrypto.createHash("sha256").update(file.bytes).digest("hex"),
-          },
-          Effect.flatMap(importer(file.projectId), (files) => files.import(file)),
-        );
-      }),
 
     create: ({ key, body }) =>
       mutate(

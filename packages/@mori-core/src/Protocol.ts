@@ -14,13 +14,48 @@ import type {
 } from "@mori/protocol/Composite";
 import type { OutputPreview } from "@mori/protocol/Output";
 import { events } from "@mori/protocol";
+import { Context, Option } from "effect";
 import type { Schema } from "effect";
+import type { HttpApiEndpoint } from "effect/http-api";
+import { OpenApi } from "effect/http-api";
 
 export { Host, Notebook, Schemas };
 
 export * as Problems from "@marimo-team/host-protocol/Problems";
 
 export { Api, basePath, events } from "@mori/protocol";
+
+/** One route of an API and the operation it performs. */
+export interface Route {
+  readonly method: string;
+  /** The path with parameters such as `:notebook_id`. */
+  readonly path: string;
+  /** The operation name, such as `notebook.edit`. */
+  readonly operation: string;
+}
+
+/** An API whose routes {@link routes} lists, such as {@link Api}. */
+export interface Routes {
+  readonly groups: Readonly<
+    Record<
+      string,
+      { readonly endpoints: Readonly<Record<string, HttpApiEndpoint.Top>> }
+    >
+  >;
+}
+
+/** The routes of an API, each named by its operation. */
+export const routes = (api: Routes): ReadonlyArray<Route> =>
+  Object.values(api.groups).flatMap((group) =>
+    Object.values(group.endpoints).map((endpoint) => ({
+      method: endpoint.method,
+      path: endpoint.path,
+      operation: Option.getOrElse(
+        Context.getOption(endpoint.annotations, OpenApi.Identifier),
+        () => endpoint.identifier,
+      ),
+    })),
+  );
 
 /** Any event the catalog stream carries. */
 export const CatalogEvent = events.CatalogStreamEvent;

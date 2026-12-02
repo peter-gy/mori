@@ -194,3 +194,49 @@ increments the revision of a same-named variable, and answers retries. A backend
 can use `schedule` to request a dependent evaluation. The
 [wire contract](../@mori-protocol/features/bindings/spec.md) describes the
 operations a client sees.
+
+## Serve a feature beside the core routes
+
+Core serves the routes in `Protocol.Api`. A host package that offers another
+feature supplies its handlers as a `Feature` and passes it to `Host.make` or
+`Host.layer`, and `Http` mounts it beside the core routes behind the same token,
+loopback, and permission checks. A host that mounts no handler for a route answers
+`404` for it.
+
+```ts
+import { Context, Effect, Option } from "effect";
+import { HttpApiBuilder } from "effect/http-api";
+import * as Feature from "@mori/core/Feature";
+import * as Host from "@mori/core/Host";
+
+const greeting = Feature.make(GreetApi, {
+  handlers: HttpApiBuilder.group(GreetApi, "Greet", (handlers) =>
+    Effect.gen(function* () {
+      const host = yield* Host.Service;
+      return handlers.handle("greet", ({ params }) =>
+        Effect.flatMap(host.notebook(params.notebookId), (notebook) =>
+          notebook.use(Greeter, (greeter) => greeter.greet),
+        ),
+      );
+    }),
+  ),
+  operations: {
+    "example.greet": (services) => Option.isSome(Context.getOption(services, Greeter)),
+  },
+});
+
+const host = Host.layer({
+  operations: [...Host.operations, "example.greet"],
+  features: [greeting],
+});
+```
+
+A backend offers the feature its engine services in `Backend.services`, here
+`Context.make(Greeter, { greet })`. `notebook.use` calls a service as one backend
+command, so a notebook's teardown waits for it, and a failure the handler did not
+expect answers `500`. A notebook lists one of the feature's `operations` only when
+its engine serves it. `notebook.relation` runs a read against an execution's table
+with the revision checks of `mori.relation.query`. A project offers services to its
+features in `ProjectOptions.services`, which handlers read with `host.project`, and
+`host.mutate` gives a feature's mutations the core receipts. `@mori/sql` serves the
+`sql` and `files` features this way.

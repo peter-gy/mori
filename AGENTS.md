@@ -59,7 +59,10 @@ of that complexity, rethink the design before extracting it.
 
 A custom host belongs in its own package that depends on
 [@mori/core](packages/@mori-core/README.md) and implements a backend. Keep protocol
-state, ordering, and HTTP behavior in the core so every host shares them.
+state, ordering, and HTTP behavior in the core so every host shares them. A protocol
+feature that only some hosts serve, such as `sql`, belongs to the host package that
+offers it, which passes its handlers to the core as a
+[feature](packages/@mori-core/README.md#serve-a-feature-beside-the-core-routes).
 
 A custom view is an [Effect UI](https://github.com/Effect-TS/ui) component registered
 with `View.define` from [@mori/view](packages/@mori-view/README.md). Views read the

@@ -4,6 +4,7 @@ import type * as Protocol from "@mori/core/Protocol";
 import type { Capture } from "@mori/core/Value";
 import type * as Transfer from "@mori/core/Transfer";
 import type * as Relations from "@mori/protocol/Relations";
+import type * as Features from "../Features.ts";
 import * as Selection from "./selectionSource.ts";
 import type { Definition } from "./selectionSource.ts";
 import { Data, Effect } from "effect";
@@ -44,7 +45,7 @@ export interface Driver {
     query: Relations.Query,
     signal: AbortSignal,
   ) => Promise<Relations.Result>;
-  previewSqlDraft?: Backend.Backend["previewSqlDraft"];
+  previewSqlDraft?: Features.SqlEngine["Service"]["preview"];
   queryRelation?: (
     relation: Relations.Descriptor,
     query: Relations.Query,

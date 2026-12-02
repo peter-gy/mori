@@ -44,6 +44,7 @@ import * as Host from "@mori/core/Host";
 import * as Http from "@mori/core/Http";
 import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
+import { Features } from "@mori/sql";
 import { Effect, Layer, Predicate, Schema } from "effect";
 import type { Grant } from "./Sources.ts";
 import type * as Sources from "./Sources.ts";
@@ -82,14 +83,9 @@ export interface Options {
 /** The operations a composite host offers. */
 export const operations = [
   ...Host.operations.filter(
-    (operation) =>
-      ![
-        "runtime.execute",
-        "notebook.open",
-        "mori.sql.catalog",
-        "mori.sql.catalog.query",
-      ].includes(operation),
+    (operation) => operation !== "runtime.execute" && operation !== "notebook.open",
   ),
+  "mori.sql.selection",
   "mori.binding.commit",
   "mori.value.read",
 ];
@@ -257,7 +253,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       (connection) => ({ engine, connection }),
     ),
   );
-  const host = yield* Host.make({ operations });
+  const host = yield* Host.make({ operations, features: [Features.sql] });
   const root = yield* Effect.tryPromise({
     try: () => NodeFs.realpath(options.root),
     catch: internal,

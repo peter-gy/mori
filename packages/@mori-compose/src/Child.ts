@@ -22,6 +22,7 @@ import * as Protocol from "@mori/core/Protocol";
 import type * as Bindings from "@mori/protocol/Bindings";
 import * as Relations from "@mori/protocol/Relations";
 import type * as Sql from "@mori/protocol/Sql";
+import { Features } from "@mori/sql";
 import { Deferred, Effect, Exit, Queue, Schema } from "effect";
 import type * as Engines from "./Engines.ts";
 
@@ -501,7 +502,7 @@ const embedded = Effect.fnUntraced(function* (
     }),
     ...(operations.includes("mori.sql.selection") && {
       sqlSelectionQuery: (executionId, revision, selection) =>
-        handle.sqlSelectionQuery(executionId, revision, selection).pipe(
+        Features.selectionQuery(handle, executionId, revision, selection).pipe(
           Effect.catchTags({
             NotFoundProblem: () => Effect.succeed(null),
             StaleRelationProblem: () => Effect.succeed(null),

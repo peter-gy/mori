@@ -7,7 +7,7 @@
 import { defineFeature, Schemas } from "@marimo-team/host-protocol/experimental";
 import * as Problems from "@marimo-team/host-protocol/Problems";
 import { Schema } from "effect";
-import { HttpApiEndpoint, HttpApiSchema, OpenApi } from "effect/http-api";
+import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api";
 
 /** The largest supported browser upload, in bytes. */
 export const maxUploadBytes = 16 * 1024 * 1024;
@@ -56,5 +56,8 @@ const importFile = HttpApiEndpoint.post("importFile", "/projects/:project_id/fil
 })
   .annotate(OpenApi.Identifier, "mori.file.import")
   .annotate(OpenApi.Summary, "Import a data file and register its notebook");
+
+/** The feature's routes, which a host that imports files serves in a group of their own. */
+export const group = HttpApiGroup.make("Files").add(formats, importFile);
 
 export default defineFeature({ catalog: { endpoints: [formats, importFile] } });

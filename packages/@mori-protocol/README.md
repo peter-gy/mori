@@ -7,6 +7,10 @@ bun run --cwd packages/@mori-protocol openapi
 ```
 
 The command prints an OpenAPI document with routes under `/api/marimo/v1`.
+Every mori host serves `Api`. The `sql` and `files` features are `SqlApi` and
+`FilesApi`, which the host that offers them mounts beside it. The Effect client
+from `@mori/protocol/Client` reaches every operation through its `Host` and
+`Notebook` groups.
 The catalog and notebook streams carry a `mori.composite` record for each composite
 notebook, which names its document revision and engines. Notebook streams also carry
 `mori.links`, the notebook's link cells with their samples and each sample's

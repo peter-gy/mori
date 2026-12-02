@@ -1,7 +1,8 @@
 import * as MockBackend from "../../@mori-core/tests/MockBackend.ts";
 import * as Relations from "@mori/protocol/Relations";
 import { Catalog } from "@mori/protocol/Sql";
-import { Effect, Schema } from "effect";
+import { Context, Effect, Schema } from "effect";
+import * as Features from "../src/Features.ts";
 import { describe, expect, it } from "vite-plus/test";
 import { data, setup, snapshot } from "./host.ts";
 
@@ -194,8 +195,10 @@ describe.each(["duckdb", "sqlite"] as const)("%s SQL catalog", (engine) => {
             backend(context).pipe(
               Effect.map((base) => ({
                 ...base,
-                sqlCatalog: () =>
-                  Effect.die("The catalog reader ran before permission was checked"),
+                services: Context.make(Features.SqlEngine, {
+                  catalog: () =>
+                    Effect.die("The catalog reader ran before permission was checked"),
+                }),
               })),
             ),
         }),

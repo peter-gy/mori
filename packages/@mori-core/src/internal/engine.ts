@@ -11,9 +11,17 @@
  * @module
  */
 import type * as Relations from "@mori/protocol/Relations";
-import type * as Sql from "@mori/protocol/Sql";
 import type { ReadResult } from "../Value.ts";
-import { Cause, Data, Deferred, Effect, Exit, Option, Predicate } from "effect";
+import {
+  Cause,
+  Context as Services,
+  Data,
+  Deferred,
+  Effect,
+  Exit,
+  Option,
+  Predicate,
+} from "effect";
 import type * as Scope from "effect/Scope";
 import * as Backend from "../Backend.ts";
 import type * as Document from "../Document.ts";
@@ -24,6 +32,10 @@ export class Fault extends Data.TaggedError("Fault")<{
   readonly operation: string;
   readonly message: string;
 }> {}
+
+/** Whether a failure is a {@link Fault}. */
+export const isFault = (error: unknown): error is Fault =>
+  Predicate.isTagged(error, "Fault");
 
 /** A backend's commands, each answering what went wrong as a {@link Fault}. */
 export interface Engine {
@@ -42,38 +54,17 @@ export interface Engine {
         destination: string,
       ) => Effect.Effect<boolean, Fault>)
     | undefined;
-  readonly sqlSelectionQuery?:
-    | ((
-        document: Document.State,
-        executionId: Protocol.ExecutionId,
-        revision: string,
-        selection: Relations.ExportSelection,
-      ) => Effect.Effect<Sql.SelectionQuery | null, Fault>)
-    | undefined;
-  readonly querySqlCatalog?:
-    | ((
-        request: Sql.CatalogQuery,
-      ) => Effect.Effect<
-        Relations.Result,
-        | Fault
-        | Protocol.Problems.NotFoundProblem
-        | Protocol.Problems.InvalidRequestProblem
-        | Relations.StaleRelationProblem
-      >)
-    | undefined;
-  readonly previewSqlDraft?:
-    | ((
-        code: string,
-      ) => Effect.Effect<
-        Protocol.Media,
-        | Fault
-        | Protocol.Problems.InvalidRequestProblem
-        | Protocol.Problems.ConflictProblem
-      >)
-    | undefined;
-  readonly sqlCatalog?:
-    | ((document: Document.State) => Effect.Effect<Sql.Catalog, Fault>)
-    | undefined;
+  /** The services the backend offers to host features. */
+  readonly services: Services.Context<never>;
+  /**
+   * Calls `f` with the service under `key`, as one backend call. Its failures pass
+   * through as they are, and a defect or an exception becomes a {@link Fault}.
+   * Answers undefined when the backend offers no such service.
+   */
+  readonly use: <I, S, A, E>(
+    key: Services.Key<I, S>,
+    f: (service: S) => Effect.Effect<A, E>,
+  ) => Effect.Effect<A, E | Fault> | undefined;
   readonly commitBinding?:
     | ((
         id: string,
@@ -219,18 +210,30 @@ export const make = (
 
     const queryRelation = backend.queryRelation;
     const exportRelation = backend.exportRelation;
-    const sqlCatalog = backend.sqlCatalog;
-    const previewSqlDraft = backend.previewSqlDraft;
-    const querySqlCatalog = backend.querySqlCatalog;
-    const sqlSelectionQuery = backend.sqlSelectionQuery;
     const commitBinding = backend.commitBinding;
     const readValue = backend.readValue;
     const execute = backend.execute;
     const analyze = backend.analyze;
     const save = backend.save;
 
+    const services = backend.services ?? Services.empty();
+
     return {
       syntax: backend.syntax,
+      services,
+      use: <I, S, A, E>(
+        key: Services.Key<I, S>,
+        f: (service: S) => Effect.Effect<A, E>,
+      ) =>
+        Option.match(Services.getOption(services, key), {
+          onNone: () => undefined,
+          onSome: (service) =>
+            call<A, E, E>(
+              key.key,
+              () => f(service),
+              (_error): _error is E => true,
+            ),
+        }),
       queryRelation:
         queryRelation &&
         ((executionId, revision, query) =>
@@ -241,36 +244,6 @@ export const make = (
           call("exportRelation", () =>
             exportRelation(executionId, revision, selection, destination),
           )),
-      sqlSelectionQuery:
-        sqlSelectionQuery &&
-        ((document, executionId, revision, selection) =>
-          call("sqlSelectionQuery", () =>
-            sqlSelectionQuery(document, executionId, revision, selection),
-          )),
-      querySqlCatalog:
-        querySqlCatalog &&
-        ((request) =>
-          call(
-            "querySqlCatalog",
-            () => querySqlCatalog(request),
-            (error) => error._tag !== "BackendError",
-          )),
-      previewSqlDraft:
-        previewSqlDraft &&
-        ((code) =>
-          call(
-            "previewSqlDraft",
-            () => previewSqlDraft(code),
-            (
-              error,
-            ): error is
-              | Protocol.Problems.InvalidRequestProblem
-              | Protocol.Problems.ConflictProblem =>
-              Predicate.isTagged(error, "InvalidRequestProblem") ||
-              Predicate.isTagged(error, "ConflictProblem"),
-          )),
-      sqlCatalog:
-        sqlCatalog && ((document) => call("sqlCatalog", () => sqlCatalog(document))),
       commitBinding:
         commitBinding &&
         ((id, value) =>

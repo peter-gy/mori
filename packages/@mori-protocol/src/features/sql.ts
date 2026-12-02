@@ -9,7 +9,7 @@ import {
   ProjectId,
 } from "@marimo-team/host-protocol/Schemas";
 import { Schema } from "effect";
-import { HttpApiEndpoint, HttpApiSchema, OpenApi } from "effect/http-api";
+import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api";
 import * as Relations from "./relations.ts";
 import { ExportSelection, StaleRelationProblem } from "./relations.ts";
 
@@ -184,6 +184,16 @@ const join = HttpApiEndpoint.post("sqlJoin", "/projects/:project_id/sql/join", {
 })
   .annotate(OpenApi.Identifier, "mori.sql.join")
   .annotate(OpenApi.Summary, "Create a SQL notebook with two read-only attachments");
+
+/** The feature's routes, which a SQL host serves in a group of their own. */
+export const group = HttpApiGroup.make("Sql").add(
+  sources,
+  join,
+  catalog,
+  preview,
+  catalogQuery,
+  selectionQuery,
+);
 
 export default defineFeature({
   catalog: { endpoints: [sources, join] },

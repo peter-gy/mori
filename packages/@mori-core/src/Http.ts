@@ -32,7 +32,6 @@
  * @module
  */
 import type * as Bindings from "@mori/protocol/Bindings";
-import { maxUploadBytes } from "@mori/protocol/Files";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs";
 import * as NodeOs from "node:os";
@@ -47,8 +46,7 @@ import {
   HttpServerRequest,
   HttpServerResponse,
 } from "effect/http";
-import type { HttpApiEndpoint } from "effect/http-api";
-import { HttpApiBuilder, OpenApi } from "effect/http-api";
+import { HttpApiBuilder } from "effect/http-api";
 import * as Value from "./Value.ts";
 import * as Host from "./Host.ts";
 import * as Protocol from "./Protocol.ts";
@@ -113,9 +111,10 @@ const mutationTags = [
  * Keeps the problems an endpoint declares and reports any other as `internal`.
  *
  * Host operations share one failure type, while each endpoint lists the problems it
- * can answer with.
+ * can answer with. Every endpoint declares the problems of a mutation, and `tags`
+ * name the others it declares.
  */
-const declared = <const Tags extends ReadonlyArray<MutationProblem["_tag"]>>(
+export const declared = <const Tags extends ReadonlyArray<MutationProblem["_tag"]>>(
   ...tags: Tags
 ) => {
   type Declared = Extract<
@@ -137,28 +136,21 @@ const declared = <const Tags extends ReadonlyArray<MutationProblem["_tag"]>>(
 
 // ---- routes -----------------------------------------------------------
 
-interface Route {
-  readonly method: string;
+interface Route extends Protocol.Route {
   readonly pattern: RegExp;
-  readonly operation: string;
 }
 
-const routes: ReadonlyArray<Route> = Object.values(Protocol.Api.groups).flatMap(
-  (group) =>
-    Object.values<HttpApiEndpoint.Top>(group.endpoints).map((endpoint) => ({
-      method: endpoint.method,
-      pattern: new RegExp(
-        `^${endpoint.path.replaceAll(/:([a-z_]+)/g, (_match: string, name: string) => `(?<${name}>[^/]+)`)}$`,
-      ),
-      operation: Option.getOrElse(
-        Context.getOption(endpoint.annotations, OpenApi.Identifier),
-        () => endpoint.identifier,
-      ),
-    })),
-);
+/** The routes of an API, matched by their path patterns. */
+const compile = (api: Protocol.Routes): ReadonlyArray<Route> =>
+  Protocol.routes(api).map((route) => ({
+    ...route,
+    pattern: new RegExp(
+      `^${route.path.replaceAll(/:([a-z_]+)/g, (_match: string, name: string) => `(?<${name}>[^/]+)`)}$`,
+    ),
+  }));
 
 /** The route a path and method name, or why none does. */
-function route(method: string, pathname: string) {
+function route(routes: ReadonlyArray<Route>, method: string, pathname: string) {
   const candidates = routes.flatMap((candidate) => {
     const match = candidate.pattern.exec(pathname);
 
@@ -259,6 +251,10 @@ const security = (options: Options) =>
   HttpRouter.middleware(
     Effect.gen(function* () {
       const host = yield* Host.Service;
+      const routes = [
+        Protocol.Api,
+        ...host.features.map((feature) => feature.api),
+      ].flatMap(compile);
 
       const token = Redacted.isRedacted(options.token)
         ? Redacted.value(options.token)
@@ -309,6 +305,7 @@ const security = (options: Options) =>
           const pathname = new URL(request.url, "http://localhost").pathname;
 
           const found = route(
+            routes,
             request.method === "OPTIONS"
               ? (headers["access-control-request-method"] ?? "OPTIONS")
               : request.method,
@@ -345,7 +342,7 @@ const security = (options: Options) =>
           }
 
           const matched =
-            request.method === "OPTIONS" ? route("OPTIONS", pathname) : found;
+            request.method === "OPTIONS" ? route(routes, "OPTIONS", pathname) : found;
 
           if (matched._tag === "NotFound") {
             return reply(
@@ -416,25 +413,6 @@ const events = (stream: Stream.Stream<StreamLog.Entry>, options: Options) =>
     },
   );
 
-const readUpload = (request: HttpServerRequest.HttpServerRequest) =>
-  Stream.runFoldEffect(
-    request.stream.pipe(
-      Stream.mapError(
-        () =>
-          new Problems.InvalidRequestProblem({ detail: "Could not read the upload" }),
-      ),
-    ),
-    () => ({ size: 0, chunks: new Array<Uint8Array>() }),
-    (upload, chunk) => {
-      upload.size += chunk.byteLength;
-      if (upload.size > maxUploadBytes) {
-        return Effect.fail("too-large" as const);
-      }
-      upload.chunks.push(chunk);
-      return Effect.succeed(upload);
-    },
-  );
-
 const hostGroup = (options: Options) =>
   HttpApiBuilder.group(Protocol.Api, "Host", (handlers) =>
     Effect.gen(function* () {
@@ -443,50 +421,6 @@ const hostGroup = (options: Options) =>
       return handlers
         .handle("create", ({ headers, payload }) =>
           host.create({ key: headers.idempotencyKey, body: payload }).pipe(declared()),
-        )
-        .handle("sqlSources", ({ params }) =>
-          host.sqlSources(params.projectId).pipe(declared()),
-        )
-        .handle("fileFormats", ({ params }) =>
-          host.fileFormats(params.projectId).pipe(declared()),
-        )
-        .handle("sqlJoin", ({ params, payload, headers }) =>
-          host
-            .sqlJoin(params.projectId, payload, headers.idempotencyKey)
-            .pipe(declared()),
-        )
-        .handleRaw("importFile", ({ params, query, headers, request }) =>
-          Effect.gen(function* () {
-            yield* host.checkImport(params.projectId).pipe(declared());
-
-            if (
-              request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !==
-              "application/octet-stream"
-            ) {
-              return yield* new Problems.InvalidRequestProblem({
-                detail: "Send the file as application/octet-stream",
-              });
-            }
-            if (Number(request.headers["content-length"]) > maxUploadBytes) {
-              return HttpServerResponse.fromWeb(tooLarge(maxUploadBytes));
-            }
-            const upload = yield* readUpload(request).pipe(Effect.result);
-            if (upload._tag === "Failure") {
-              if (upload.failure === "too-large") {
-                return HttpServerResponse.fromWeb(tooLarge(maxUploadBytes));
-              }
-              return yield* upload.failure;
-            }
-
-            return yield* host
-              .importFile({
-                projectId: params.projectId,
-                filename: query.filename,
-                bytes: Buffer.concat(upload.success.chunks, upload.success.size),
-                key: headers.idempotencyKey,
-              })
-              .pipe(declared());
-          }),
         )
         .handle("events", ({ query, headers }) =>
           host
@@ -563,27 +497,6 @@ const notebookGroup = (options: Options) =>
               },
             );
           }),
-        previewSqlDraft: ({ params, payload }) =>
-          Effect.flatMap(host.notebook(params.notebookId), (notebook) =>
-            notebook.previewSqlDraft(payload.code),
-          ).pipe(Effect.interruptible),
-        sqlSelectionQuery: ({ params, payload }) =>
-          Effect.flatMap(host.notebook(params.notebookId), (notebook) =>
-            notebook.sqlSelectionQuery(
-              params.executionId,
-              payload.revision,
-              payload.selection,
-            ),
-          ),
-        querySqlCatalog: ({ params, payload }) =>
-          Effect.flatMap(host.notebook(params.notebookId), (notebook) =>
-            notebook.querySqlCatalog(payload),
-          ),
-        sqlCatalog: ({ params }) =>
-          Effect.flatMap(
-            host.notebook(params.notebookId),
-            (notebook) => notebook.sqlCatalog,
-          ),
         readOutput: ({ params, query }) =>
           Effect.flatMap(host.notebook(params.notebookId), (notebook) =>
             notebook.readOutput(params.outputId, query.revision),
@@ -759,19 +672,31 @@ const admitted = Layer.succeed(
   Protocol.Host.HostToken.of({ hostToken: (httpEffect) => httpEffect }),
 );
 
-/** Routes for the host API and the guard in front of them. Requires {@link Host.Service}. */
+/** What a group of handlers needs beside the host. */
+const handlerServices = Layer.merge(admitted, Protocol.Host.RequestValidation.layer);
+
+/**
+ * Routes for the host API, the routes of the host's features, and the guard in front
+ * of them. Requires {@link Host.Service}.
+ */
 export const layer = (options: Options) =>
-  HttpApiBuilder.layer(Protocol.Api).pipe(
-    Layer.provide(
-      Layer.mergeAll(hostGroup(options), notebookGroup(options)).pipe(
-        Layer.provideMerge(
-          Layer.merge(admitted, Protocol.Host.RequestValidation.layer),
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const host = yield* Host.Service;
+      return Layer.mergeAll(
+        HttpApiBuilder.layer(Protocol.Api).pipe(
+          Layer.provide(
+            Layer.mergeAll(hostGroup(options), notebookGroup(options)).pipe(
+              Layer.provideMerge(handlerServices),
+            ),
+          ),
         ),
-      ),
-    ),
-    Layer.merge(security(options)),
-    Layer.provide(HttpServer.layerServices),
-  );
+        ...host.features.map((feature) =>
+          feature.routes.pipe(Layer.provide(handlerServices)),
+        ),
+      );
+    }),
+  ).pipe(Layer.merge(security(options)), Layer.provide(HttpServer.layerServices));
 
 /** A `fetch`-style handler and the function that releases the host behind it. */
 export interface WebHandler {

@@ -148,14 +148,17 @@ export const Result = Schema.Union([Page, Profile]).annotate({
 });
 export type Result = typeof Result.Type;
 
-/** Validates references to the particular relation, including uniqueness of projections and sort keys. */
-export function admits(columns: number, query: Query) {
+/**
+ * Whether a query or an export selection addresses only columns of a relation with
+ * `columns` columns, and names each projected column and sort key once.
+ */
+export function admits(columns: number, query: Query | ExportSelection) {
   const valid = (index: number) =>
     Number.isInteger(index) && index >= 0 && index < columns;
   if (query.filters?.some((filter) => !valid(filter.column))) {
     return false;
   }
-  if (query.kind === "profile") {
+  if ("kind" in query && query.kind === "profile") {
     return valid(query.column);
   }
   const projection = query.columns ?? [];

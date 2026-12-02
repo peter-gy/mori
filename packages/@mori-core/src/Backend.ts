@@ -45,11 +45,10 @@
  */
 import type { Binding } from "@mori/protocol/Bindings";
 import type * as Relations from "@mori/protocol/Relations";
-import type * as Sql from "@mori/protocol/Sql";
 import type * as Syntax from "@mori/protocol/Syntax";
 import type { ReadResult } from "./Value.ts";
 import { Data, Schema } from "effect";
-import type { Effect, Scope } from "effect";
+import type { Context as Services, Effect, Scope } from "effect";
 import type * as Document from "./Document.ts";
 import type * as Protocol from "./Protocol.ts";
 
@@ -337,40 +336,14 @@ export interface Backend<Prepared = void> {
         destination: string,
       ) => Effect.Effect<boolean, BackendError>)
     | undefined;
-  /** Compiles a selection against its source in the document and runtime. */
-  readonly sqlSelectionQuery?:
-    | ((
-        document: Document.State,
-        executionId: Protocol.ExecutionId,
-        revision: string,
-        selection: Relations.ExportSelection,
-      ) => Effect.Effect<Sql.SelectionQuery | null, BackendError>)
-    | undefined;
-  /** Reads a bounded page or a column profile from a named live relation. */
-  readonly querySqlCatalog?:
-    | ((
-        request: Sql.CatalogQuery,
-      ) => Effect.Effect<
-        Relations.Result,
-        | BackendError
-        | Protocol.Problems.NotFoundProblem
-        | Protocol.Problems.InvalidRequestProblem
-        | Relations.StaleRelationProblem
-      >)
-    | undefined;
-  /** Evaluates an editor draft in a protected session without updating the notebook. */
-  readonly previewSqlDraft?:
-    | ((
-        code: string,
-      ) => Effect.Effect<
-        Protocol.Media,
-        Protocol.Problems.InvalidRequestProblem | Protocol.Problems.ConflictProblem
-      >)
-    | undefined;
-  /** Reads catalog metadata from the current connection, including before a runtime starts. */
-  readonly sqlCatalog?:
-    | ((document: Document.State) => Effect.Effect<Sql.Catalog, BackendError>)
-    | undefined;
+  /**
+   * Services the engine offers to host features, such as a SQL catalog reader.
+   *
+   * A feature's handlers reach them through `Notebook.Interface.use`, which calls them
+   * like any other backend command, and a feature's notebook operations are listed
+   * for this notebook only when these services serve them. Defaults to none.
+   */
+  readonly services?: Services.Context<never> | undefined;
   /**
    * Applies a value to the named live binding. A successful return acknowledges the
    * mutation. An InvalidRequestProblem leaves the previous value intact. Core advances

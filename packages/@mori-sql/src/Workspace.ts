@@ -12,6 +12,7 @@ import * as Protocol from "@mori/core/Protocol";
 import type * as Sql from "@mori/protocol/Sql";
 import { Context, Effect, Exit, Layer, Predicate, Scope, Semaphore } from "effect";
 import * as DuckDb from "./DuckDbBackend.ts";
+import * as Features from "./Features.ts";
 import * as Sqlite from "./SqliteBackend.ts";
 import { fingerprint, formatMarkdownCell, formatSqlCell, syntax } from "./SqlCell.ts";
 import { markdownLiteral, reference } from "./Render.ts";
@@ -214,6 +215,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
     ...(importRoot === null ? [] : ["mori.file.import", "mori.file.formats"]),
   ];
   const host = yield* Host.make({
+    features: [Features.sql, Features.files],
     operations: [
       ...operations,
       ...projectOperations.filter((op) => op !== "notebook.create"),
@@ -454,16 +456,23 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
     changes.withPermits(1),
   );
 
+  const joins = Context.make(Features.SqlProject, {
+    sources: Effect.sync(() =>
+      [...sources.keys()].flatMap((id) => {
+        const source = sourceOf(id);
+        return source ? [source.record] : [];
+      }),
+    ),
+    join: joinSources,
+  });
   const projectOptions: Host.ProjectOptions = {
-    sql: {
-      sources: Effect.sync(() =>
-        [...sources.keys()].flatMap((id) => {
-          const source = sourceOf(id);
-          return source ? [source.record] : [];
-        }),
-      ),
-      join: joinSources,
-    },
+    services:
+      importRoot === null
+        ? joins
+        : Context.add(joins, Features.FileImport, {
+            formats: importFormats,
+            import: (file) => importFile(importRoot, file),
+          }),
     fingerprint: (code) => fingerprint(code, scratch),
     backend: scratchBackend,
     create: Effect.fnUntraced(function* ({ name, path }) {
@@ -501,10 +510,6 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         return yield* store.update(notebook, { path: yield* scratchPath(path), name });
       }),
     delete: store?.delete,
-    files:
-      importRoot === null
-        ? undefined
-        : { formats: importFormats, import: (file) => importFile(importRoot, file) },
   };
 
   const register = Effect.fnUntraced(function* (
@@ -622,7 +627,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
   });
 
   const importFile = Effect.fnUntraced(
-    function* (root: string, file: Host.FileImport) {
+    function* (root: string, file: Features.Upload) {
       if (!uploadName(file.filename)) {
         return yield* new Protocol.Problems.InvalidRequestProblem({
           detail: "Enter a filename with a supported data extension and no path.",

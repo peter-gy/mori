@@ -11,8 +11,8 @@
  *
  * @module
  */
-import type * as Sql from "@mori/protocol/Sql";
 import type * as Syntax from "@mori/protocol/Syntax";
+import type { Context } from "effect";
 import {
   Clock,
   Deferred,
@@ -90,36 +90,39 @@ export interface Interface {
     commit: Bindings.Commit,
     requestId: string | null,
   ) => Effect.Effect<Bindings.Binding, Problem | Bindings.StaleBindingProblem>;
-  /** Compiles a selection from the current execution revision into notebook SQL. */
-  readonly sqlSelectionQuery: (
+  /**
+   * Runs `read` against the table the execution displays at `revision`.
+   *
+   * The revision is checked under the notebook lock before `read` starts and again
+   * once it returns, so a reply never describes rows the execution replaced meanwhile.
+   * A changed revision fails with `StaleRelationProblem`, and an execution without a
+   * table, or a `read` that answers null, with `NotFoundProblem`.
+   */
+  readonly relation: <A, E>(
     executionId: Protocol.ExecutionId,
     revision: string,
-    selection: Relations.ExportSelection,
+    read: (relation: Relations.Descriptor) => Effect.Effect<A | null, E>,
   ) => Effect.Effect<
-    Sql.SelectionQuery,
-    Effect.Error<ReturnType<Interface["queryRelation"]>>
-  >;
-  /** Reads live catalog rows or a profile when offered by the backend. */
-  readonly querySqlCatalog: (
-    request: Sql.CatalogQuery,
-  ) => Effect.Effect<
-    Relations.Result,
-    Effect.Error<ReturnType<Interface["queryRelation"]>>
-  >;
-  /** Previews a draft without changing the notebook or its runtime bindings. */
-  readonly previewSqlDraft: (
-    code: string,
-  ) => Effect.Effect<
-    Protocol.Media,
-    | Problems.InvalidRequestProblem
-    | Problems.ConflictProblem
-    | Problems.InternalProblem
+    A,
+    | E
+    | Problems.NotFoundProblem
     | Problems.UnsupportedOperationProblem
+    | Problems.InternalProblem
+    | Relations.StaleRelationProblem
   >;
-  /** Reads the current SQL schema when offered by the backend. */
-  readonly sqlCatalog: Effect.Effect<
-    Sql.Catalog,
-    Problems.InternalProblem | Problems.UnsupportedOperationProblem
+  /**
+   * Calls `f` with a service the engine offers to host features under `key`, as one
+   * backend command.
+   *
+   * Answers `UnsupportedOperationProblem` when the engine offers no such service,
+   * and `InternalProblem` when the engine was released or `f` dies or throws.
+   */
+  readonly use: <I, S, A, E>(
+    key: Context.Key<I, S>,
+    f: (service: S) => Effect.Effect<A, E>,
+  ) => Effect.Effect<
+    A,
+    E | Problems.UnsupportedOperationProblem | Problems.InternalProblem
   >;
   /** Reads the full text identified by an output preview. */
   readonly readOutput: (
@@ -261,15 +264,12 @@ export interface Interface {
 export interface Handle extends Interface {
   /** Whether the engine serves queries of its retained display tables. */
   readonly acceptsRelationQueries: boolean;
-  /** Whether the engine can generate SQL for a retained result. */
-  readonly acceptsSqlSelections: boolean;
   /** Whether the engine exports its retained tables as Parquet. */
   readonly acceptsRelationExports: boolean;
   /** Whether this notebook has an engine that accepts commits to live bindings. */
   readonly acceptsBindings: boolean;
-  readonly hasSqlCatalog: boolean;
-  readonly acceptsSqlDrafts: boolean;
-  readonly acceptsSqlCatalogQueries: boolean;
+  /** The services the engine offers to host features. */
+  readonly services: Context.Context<never>;
   /** The notebook snapshot in protocol order, or its runtime and attachments for the catalog. */
   readonly snapshot: (scope?: "catalog" | "notebook") => ReadonlyArray<StreamLog.Entry>;
   /**
@@ -332,6 +332,8 @@ interface Runner {
 /** How many analyzed sources a notebook remembers the references of. */
 const rememberedSources = 512;
 const isRelationQuery = Schema.is(Relations.Query);
+const internal = (fault: Engine.Fault) =>
+  new Problems.InternalProblem({ detail: fault.message });
 const isExportSelection = Schema.is(Relations.ExportSelection);
 
 type RecordKind =
@@ -1677,12 +1679,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     return run;
   });
 
-  const readRelation = Effect.fnUntraced(function* <A>(
+  const relation = Effect.fnUntraced(function* <A, E>(
     executionId: Protocol.ExecutionId,
     revision: string,
-    read: (
-      relation: Relations.Descriptor,
-    ) => Effect.Effect<A | null, Engine.Fault | Problems.InvalidRequestProblem>,
+    read: (relation: Relations.Descriptor) => Effect.Effect<A | null, E>,
   ) {
     const missing = new Problems.NotFoundProblem({
       detail: `Execution ${executionId} has no retained table`,
@@ -1691,24 +1691,22 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       Effect.gen(function* () {
         yield* absorb;
         yield* require();
-        const relation = executions.relation(executionId);
-        if (relation === null) {
+        const retained = executions.relation(executionId);
+        if (retained === null) {
           return yield* missing;
         }
-        if (relation.revision !== revision) {
+        if (retained.revision !== revision) {
           return yield* new Relations.StaleRelationProblem({
-            revision: relation.revision,
+            revision: retained.revision,
           });
         }
-        return relation;
+        return retained;
       }),
     );
     const result = yield* Effect.result(read(yield* current));
     yield* current;
     if (Result.isFailure(result)) {
-      return yield* result.failure._tag === "InvalidRequestProblem"
-        ? result.failure
-        : new Problems.InternalProblem({ detail: result.failure.message });
+      return yield* Effect.fail(result.failure);
     }
     if (result.success === null) {
       return yield* missing;
@@ -1725,9 +1723,12 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         }),
       );
     }
-    return readRelation(executionId, revision, (relation) =>
-      isRelationQuery(query) && Relations.admits(relation.columns.length, query)
-        ? read(executionId, revision, query)
+    return relation<
+      Relations.Result,
+      Problems.InvalidRequestProblem | Problems.InternalProblem
+    >(executionId, revision, (retained) =>
+      isRelationQuery(query) && Relations.admits(retained.columns.length, query)
+        ? read(executionId, revision, query).pipe(Effect.mapError(internal))
         : Effect.fail(
             new Problems.InvalidRequestProblem({
               detail: "Expected a bounded table query with valid column ordinals",
@@ -1750,54 +1751,33 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         }),
       );
     }
-    return readRelation(executionId, revision, (relation) =>
-      isExportSelection(selection) &&
-      Relations.admits(relation.columns.length, {
-        ...selection,
-        kind: "page",
-        offset: 0,
-        limit: 1,
-      })
-        ? write(executionId, revision, selection, destination).pipe(
-            Effect.map((written) => (written ? true : null)),
-          )
-        : Effect.fail(
-            new Problems.InvalidRequestProblem({
-              detail: "Expected an export selection with valid column ordinals",
-            }),
-          ),
+    return relation<true, Problems.InvalidRequestProblem | Problems.InternalProblem>(
+      executionId,
+      revision,
+      (retained) =>
+        isExportSelection(selection) &&
+        Relations.admits(retained.columns.length, selection)
+          ? write(executionId, revision, selection, destination).pipe(
+              Effect.map((written) => (written ? true : null)),
+              Effect.mapError(internal),
+            )
+          : Effect.fail(
+              new Problems.InvalidRequestProblem({
+                detail: "Expected an export selection with valid column ordinals",
+              }),
+            ),
     ).pipe(Effect.asVoid);
   };
 
-  const sqlSelectionQuery: Interface["sqlSelectionQuery"] = (
-    executionId,
-    revision,
-    selection,
-  ) => {
-    const compile = engine.sqlSelectionQuery;
-    if (!compile) {
-      return Effect.fail(
-        new Problems.UnsupportedOperationProblem({
-          detail: "This engine cannot generate SQL for retained tables",
-        }),
-      );
-    }
-    return readRelation(executionId, revision, (relation) =>
-      isExportSelection(selection) &&
-      Relations.admits(relation.columns.length, {
-        ...selection,
-        kind: "page",
-        offset: 0,
-        limit: 1,
-      })
-        ? compile(Ref.getUnsafe(document), executionId, revision, selection)
-        : Effect.fail(
-            new Problems.InvalidRequestProblem({
-              detail: "Expected a SQL selection with valid column ordinals",
-            }),
-          ),
+  const use: Interface["use"] = (key, f) =>
+    engine
+      .use(key, f)
+      ?.pipe(Effect.catchIf(Engine.isFault, (fault) => Effect.fail(internal(fault)))) ??
+    Effect.fail(
+      new Problems.UnsupportedOperationProblem({
+        detail: `This engine offers no ${key.key}`,
+      }),
     );
-  };
 
   const readValue: Interface["readValue"] = Effect.fnUntraced(
     function* (name, revision, accept) {
@@ -1859,57 +1839,13 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
   const handle: Handle = {
     acceptsRelationQueries: engine.queryRelation !== undefined,
-    acceptsSqlSelections: engine.sqlSelectionQuery !== undefined,
-    sqlSelectionQuery,
     queryRelation,
     acceptsRelationExports: engine.exportRelation !== undefined,
     exportRelation,
     acceptsBindings: engine.commitBinding !== undefined,
-    hasSqlCatalog: engine.sqlCatalog !== undefined,
-    acceptsSqlCatalogQueries: engine.querySqlCatalog !== undefined,
-    querySqlCatalog: (request) => {
-      const read = engine.querySqlCatalog;
-      return read
-        ? read(request).pipe(
-            Effect.catchTag("Fault", (fault) =>
-              Effect.fail(new Problems.InternalProblem({ detail: fault.message })),
-            ),
-          )
-        : Effect.fail(
-            new Problems.UnsupportedOperationProblem({
-              detail: "This engine cannot query live catalog relations",
-            }),
-          );
-    },
-    acceptsSqlDrafts: engine.previewSqlDraft !== undefined,
-    previewSqlDraft: (code) =>
-      engine.previewSqlDraft
-        ? engine
-            .previewSqlDraft(code)
-            .pipe(
-              Effect.catchTag("Fault", (error) =>
-                Effect.fail(new Problems.InternalProblem({ detail: error.message })),
-              ),
-            )
-        : Effect.fail(
-            new Problems.UnsupportedOperationProblem({
-              detail: "This engine has no protected SQL draft preview.",
-            }),
-          ),
-    sqlCatalog: Effect.gen(function* () {
-      const inspect = engine.sqlCatalog;
-      if (!inspect) {
-        return yield* new Problems.UnsupportedOperationProblem({
-          detail: "The notebook has no SQL catalog",
-        });
-      }
-      const current = yield* Ref.get(document);
-      return yield* inspect(current).pipe(
-        Effect.mapError(
-          (fault) => new Problems.InternalProblem({ detail: fault.message }),
-        ),
-      );
-    }),
+    services: engine.services,
+    relation,
+    use,
 
     readOutput: (id, revision) =>
       Effect.suspend(() => {

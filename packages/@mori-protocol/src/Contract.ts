@@ -10,27 +10,28 @@ import {
 import { objects } from "@marimo-team/host-protocol/Objects";
 import { Schema } from "effect";
 import { HttpApi } from "effect/http-api";
+import type { HttpApiGroup } from "effect/http-api";
 import bindings from "./features/bindings.ts";
 import composite from "./features/composite.ts";
-import files from "./features/files.ts";
+import files, { group as filesGroup } from "./features/files.ts";
 import output from "./features/output.ts";
 import relations from "./features/relations.ts";
-import sql from "./features/sql.ts";
+import sql, { group as sqlGroup } from "./features/sql.ts";
 import syntax from "./features/syntax.ts";
 import values from "./features/values.ts";
 
-const extensions = [
+/** The features every mori host serves through `@mori/core`. */
+const core = [
   ...features,
-  sql,
   values,
   relations,
   composite,
   output,
   bindings,
-  files,
   syntax,
 ] as const;
-const contract = makeHostContract(extensions);
+const extensions = [...core, sql, files] as const;
+const contract = makeHostContract(core);
 
 /** The stream event schemas, including mori's experimental objects. */
 export const events = contract.events;
@@ -41,9 +42,29 @@ export const objectDefinitions = [
 ];
 /** The versioned HTTP mount shared with marimo. */
 export const basePath = "/api/marimo/v1";
-/** The API with the paths a host serves. */
-export const HostApi = contract.Api;
-export const Api = HostApi.prefix(basePath);
+/** The routes every host serves, mounted under {@link basePath}. */
+export const Api = contract.Api.prefix(basePath);
+
+/**
+ * Mounts a feature's group under {@link basePath}.
+ *
+ * The group carries the request validation, bearer security, and strict payload
+ * parsing of the core routes, so a host package that serves it answers its requests
+ * the way the core routes answer theirs.
+ */
+const mount = <Group extends HttpApiGroup.Constraint>(group: Group) =>
+  HttpApi.make("Host")
+    .add(group)
+    .middleware(Host.RequestValidation)
+    .middleware(Host.HostToken)
+    .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: "error" })
+    .prefix(basePath);
+
+/** The `sql` feature's routes, which a SQL host serves beside {@link Api}. */
+export const SqlApi = mount(sqlGroup);
+
+/** The `files` feature's routes, which a host that imports files serves beside {@link Api}. */
+export const FilesApi = mount(filesGroup);
 
 const openEvent = (stream: "catalog" | "notebook") => {
   const names = new Set([

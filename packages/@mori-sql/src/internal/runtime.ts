@@ -1,6 +1,7 @@
 /** Runs database sessions behind the core notebook event interface. @module */
 import * as Crypto from "node:crypto";
 import * as Backend from "@mori/core/Backend";
+import * as Features from "../Features.ts";
 import * as Document from "@mori/core/Document";
 import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
@@ -10,7 +11,7 @@ import * as Relations from "@mori/protocol/Relations";
 import type * as Sql from "@mori/protocol/Sql";
 import * as SelectionSource from "./selectionSource.ts";
 import { selectionSql } from "./relationQuery.ts";
-import { Effect, Option, Result, Scope, Semaphore } from "effect";
+import { Context, Effect, Option, Result, Scope, Semaphore } from "effect";
 import * as Analysis from "../SqlAnalysis.ts";
 import * as Cell from "../SqlCell.ts";
 import * as Render from "../Render.ts";
@@ -1084,7 +1085,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
       .digest("hex");
 
   const { queryCatalog, queryRelation, exportRelation, selectionSources } = driver;
-  const sqlSelectionQuery: Backend.Backend["sqlSelectionQuery"] =
+  const selection: Features.SqlEngine["Service"]["selection"] =
     selectionSources &&
     ((document, executionId, revision, selection) =>
       permit.withPermits(1)(
@@ -1130,10 +1131,86 @@ export const makeRuntime = Effect.fnUntraced(function* (
           return { kind: "sql", sql, code: sql };
         }),
       ));
+  const catalogQuery: Features.SqlEngine["Service"]["queryCatalog"] = queryCatalog
+    ? (request) => {
+        const matches = (item: Render.CatalogRelation) =>
+          catalogReference(item) === request.reference;
+        const persistent = attempt(driver.inspect).pipe(
+          Effect.map(({ relations }) => relations.find(matches)),
+        );
+        // A temp relation exists only on the execution connection, so it waits for the run.
+        const temporary = Effect.suspend(() =>
+          live
+            ? inspectTemporary.pipe(Effect.map((found) => found.find(matches)))
+            : Effect.succeed(undefined),
+        );
+        return Effect.gen(function* () {
+          const relation = yield* persistent;
+          if (relation !== undefined) {
+            return yield* readCatalog(relation, request, persistent);
+          }
+          return yield* permit.withPermits(1)(
+            Effect.gen(function* () {
+              const session = yield* temporary;
+              if (session === undefined) {
+                return yield* new Protocol.Problems.NotFoundProblem({
+                  detail: "The catalog relation is unavailable.",
+                });
+              }
+              return yield* readCatalog(session, request, temporary);
+            }),
+          );
+        });
+      }
+    : undefined;
+  const readCatalogMetadata: Features.SqlEngine["Service"]["catalog"] = (document) =>
+    Effect.gen(function* () {
+      const { relations: fresh, schemas } = yield* attempt(driver.inspect);
+      const session = generation;
+      // While a cell runs, list the temp relations from before the run.
+      const sessionRelations = live
+        ? Option.getOrElse(
+            yield* Semaphore.withPermitsIfAvailable(
+              permit,
+              1,
+            )(Effect.suspend(() => (live ? inspectTemporary : Effect.succeed([])))),
+            () =>
+              temporaryCatalog.generation === session ? temporaryCatalog.relations : [],
+          )
+        : [];
+      const temporary = live && generation === session ? sessionRelations : [];
+      return {
+        dialect: catalog.engine,
+        version: catalog.version,
+        schemas: temporary.length ? [...schemas, "temp"] : schemas,
+        relations: [...fresh, ...temporary].map((relation) => {
+          const schema = qualified(Render.reference(relation));
+          const cell = document.cells.get("rel-" + encodeURIComponent(schema));
+          const source = cell && relations.get(cell.id);
+          return {
+            schema: Render.schemaLabel(relation),
+            name: relation.name,
+            kind: relation.kind,
+            reference: catalogReference(relation),
+            ...(queryCatalog && { revision: catalogRevision(relation) }),
+            definition: relation.sql,
+            columns: relation.columns,
+            cell:
+              cell &&
+              source &&
+              Analysis.catalogSource(
+                source,
+                Cell.parseSqlCell(cell.code).text,
+                catalog.engine,
+              )
+                ? { id: cell.id, etag: cell.etag }
+                : null,
+          };
+        }),
+      };
+    });
   const backend: Backend.Backend = {
     prepare: () => Effect.void,
-    sqlSelectionQuery,
-    previewSqlDraft: driver.previewSqlDraft,
     queryRelation: queryRelation
       ? (executionId, revision, query) =>
           readRetained(executionId, revision, async (relation, signal) => {
@@ -1150,86 +1227,12 @@ export const makeRuntime = Effect.fnUntraced(function* (
             return true;
           }).pipe(Effect.map((written) => written === true))
       : undefined,
-    querySqlCatalog: queryCatalog
-      ? (request) => {
-          const matches = (item: Render.CatalogRelation) =>
-            catalogReference(item) === request.reference;
-          const persistent = attempt(driver.inspect).pipe(
-            Effect.map(({ relations }) => relations.find(matches)),
-          );
-          // A temp relation exists only on the execution connection, so it waits for the run.
-          const temporary = Effect.suspend(() =>
-            live
-              ? inspectTemporary.pipe(Effect.map((found) => found.find(matches)))
-              : Effect.succeed(undefined),
-          );
-          return Effect.gen(function* () {
-            const relation = yield* persistent;
-            if (relation !== undefined) {
-              return yield* readCatalog(relation, request, persistent);
-            }
-            return yield* permit.withPermits(1)(
-              Effect.gen(function* () {
-                const session = yield* temporary;
-                if (session === undefined) {
-                  return yield* new Protocol.Problems.NotFoundProblem({
-                    detail: "The catalog relation is unavailable.",
-                  });
-                }
-                return yield* readCatalog(session, request, temporary);
-              }),
-            );
-          });
-        }
-      : undefined,
-    sqlCatalog: (document) =>
-      Effect.gen(function* () {
-        const { relations: fresh, schemas } = yield* attempt(driver.inspect);
-        const session = generation;
-        // While a cell runs, list the temp relations from before the run.
-        const sessionRelations = live
-          ? Option.getOrElse(
-              yield* Semaphore.withPermitsIfAvailable(
-                permit,
-                1,
-              )(Effect.suspend(() => (live ? inspectTemporary : Effect.succeed([])))),
-              () =>
-                temporaryCatalog.generation === session
-                  ? temporaryCatalog.relations
-                  : [],
-            )
-          : [];
-        const temporary = live && generation === session ? sessionRelations : [];
-        return {
-          dialect: catalog.engine,
-          version: catalog.version,
-          schemas: temporary.length ? [...schemas, "temp"] : schemas,
-          relations: [...fresh, ...temporary].map((relation) => {
-            const schema = qualified(Render.reference(relation));
-            const cell = document.cells.get("rel-" + encodeURIComponent(schema));
-            const source = cell && relations.get(cell.id);
-            return {
-              schema: Render.schemaLabel(relation),
-              name: relation.name,
-              kind: relation.kind,
-              reference: catalogReference(relation),
-              ...(queryCatalog && { revision: catalogRevision(relation) }),
-              definition: relation.sql,
-              columns: relation.columns,
-              cell:
-                cell &&
-                source &&
-                Analysis.catalogSource(
-                  source,
-                  Cell.parseSqlCell(cell.code).text,
-                  catalog.engine,
-                )
-                  ? { id: cell.id, etag: cell.etag }
-                  : null,
-            };
-          }),
-        };
-      }),
+    services: Context.make(Features.SqlEngine, {
+      selection,
+      preview: driver.previewSqlDraft,
+      catalog: readCatalogMetadata,
+      queryCatalog: catalogQuery,
+    }),
     readValue: (name, revision, accept) =>
       permit.withPermits(1)(
         attempt(async () => {
