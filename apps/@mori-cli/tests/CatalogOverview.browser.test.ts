@@ -2,6 +2,7 @@ import * as Child from "node:child_process";
 import * as Fs from "node:fs/promises";
 import * as Os from "node:os";
 import * as Path from "node:path";
+import * as Timers from "node:timers/promises";
 import * as Util from "node:util";
 import { Client } from "@mori/clients/Client";
 import * as Host from "@mori/core/Host";
@@ -137,8 +138,12 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
-  await browser?.close();
-  await Effect.runPromise(Scope.close(scope, Exit.void));
+  // The browser and the hosts close independently, and the hook stops waiting for them
+  // within its budget. Chromium and the SQLite workers exit with this test process.
+  await Promise.race([
+    Promise.all([browser?.close(), Effect.runPromise(Scope.close(scope, Exit.void))]),
+    Timers.setTimeout(5000, undefined, { ref: false }),
+  ]);
   if (directory) {
     await Fs.rm(directory, { recursive: true, force: true });
   }
