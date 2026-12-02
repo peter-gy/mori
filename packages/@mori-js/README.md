@@ -10,7 +10,7 @@ await writeExamples("notebooks");
 const app = Http.toWebHandler(JsHost.layer({ root: "notebooks" }), { token: "secret" });
 ```
 
-Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes. The catalog has one project for the root, with a notebook for each file the host finds there. `writeExamples` creates the directory if needed and writes `pricing.js`, `epidemic.js`, and `pipeline.js`, which forecast subscription revenue, simulate an outbreak, and clean and aggregate an order dataset.
+Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes. The catalog has one project for the root, with a notebook for each file the host finds there. `writeExamples` creates the directory if needed and writes `pricing.js`, `epidemic.js`, and `pipeline.js`, which forecast subscription revenue with a live churn rate, simulate an outbreak, and clean and aggregate an order dataset.
 
 ## Notebook files
 
@@ -59,6 +59,22 @@ Every cell can use `md`, `html`, and `svg` template tags, which render as HTML a
 A composite host supplies a spool for cross-engine values. The cell form `const plan = await mori.load("<handle>");` binds a fresh copy of a staged value. The form `mori.export(plan);` captures its binding as JSON or, for an array of plain records, as an Arrow table. Both forms require a spool. [Composite notebooks](../@mori-compose/README.md)
 
 Notebook code runs in the worker with the privileges of the user running the host, so serve only notebooks you trust.
+
+## Live values
+
+A cell of the form `const name = mori.live(value, control)` declares a runtime binding that clients adjust while the runtime runs. The runtime declares every live value in the document when it starts, and running the cell binds the binding's current value.
+
+```js
+// @cell churn
+const churn = mori.live(0.025, { min: 0, max: 0.2, step: 0.005 });
+
+// @cell retained
+const retained = Math.round(1200 * (1 - churn) ** 12);
+```
+
+A number takes `{ min, max, step }`, and a boolean, string, or other JSON literal takes no control. A commit through `mori.binding.commit` replaces the value in the worker and advances the variable's update, and under `autorun` the host runs `retained` and the other cells that read `churn`. The `churn` cell keeps its execution. Edits to the declaring cell apply when the runtime restarts, which also returns each live value to its source value.
+
+The host publishes `mori.syntax` from its own parser. Each literal of a cell whose every statement assigns a number, string, or boolean literal, such as `const growth = 0.08;`, is a source parameter that clients rewrite in the source. [Cell syntax](../@mori-protocol/features/syntax/spec.md)
 
 ## Interrupting
 

@@ -1,10 +1,11 @@
 /**
  * Writes example notebooks that show reactive JavaScript computation graphs.
  *
- * `pricing.js` forecasts subscription revenue from literal parameters, `epidemic.js`
- * simulates an SIR outbreak, and `pipeline.js` cleans, enriches, and aggregates an
- * inline order dataset. Each has parameter cells that feed computed tables, SVG
- * charts, and a Markdown summary, so editing a parameter reruns its descendants.
+ * `pricing.js` forecasts subscription revenue from literal parameters and a live
+ * churn rate, `epidemic.js` simulates an SIR outbreak, and `pipeline.js` cleans,
+ * enriches, and aggregates an inline order dataset. Each has parameter cells that feed
+ * computed tables, SVG charts, and a Markdown summary, so editing a parameter reruns
+ * its descendants.
  *
  * @module
  */
@@ -29,7 +30,10 @@ recurring revenue with costs.\``,
     "growth",
     "// Monthly growth of new signups, as a share of current customers.\nconst growth = 0.08;",
   ],
-  ["churn", "const churn = 0.025;"],
+  [
+    "churn",
+    "// Monthly churn, adjustable while the runtime runs.\nconst churn = mori.live(0.025, { min: 0, max: 0.2, step: 0.005 });",
+  ],
   ["price", "const price = 49;"],
   ["months", "const months = 24;"],
   [
