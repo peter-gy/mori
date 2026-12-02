@@ -1,16 +1,14 @@
 /** Opens a DuckDB catalog and scoped native execution connections. @module */
-import * as Arrow from "apache-arrow";
-import * as Table from "@mori/core/Table";
 import * as Fs from "node:fs/promises";
 import {
   DuckDBInstance,
-  DuckDBTypeId,
   ResultReturnType,
   StatementType,
   listValue,
 } from "@duckdb/node-api";
-import type { DuckDBConnection, DuckDBValue, DuckDBType } from "@duckdb/node-api";
+import type { DuckDBConnection } from "@duckdb/node-api";
 import { Effect, Predicate, Schema } from "effect";
+import * as Results from "./DuckDbResults.ts";
 import type { CatalogRelation, Column } from "./Render.ts";
 import { quote } from "@mori/sql-language/Lexer";
 import { attachmentPath } from "./internal/attachment.ts";
@@ -22,87 +20,6 @@ import * as Relations from "./internal/duckdbRelations.ts";
 import * as Preview from "./internal/duckdbPreview.ts";
 import * as Parquet from "./internal/parquet.ts";
 import { queryCatalog } from "./internal/relationQuery.ts";
-
-/** Preserves exact integers and binary buffers supplied by DuckDB. */
-function arrowType(type: DuckDBType): Arrow.DataType {
-  switch (type.typeId) {
-    case DuckDBTypeId.ARRAY:
-    case DuckDBTypeId.LIST:
-      return new Arrow.List(new Arrow.Field("item", arrowType(type.valueType), true));
-    case DuckDBTypeId.STRUCT:
-      return new Arrow.Struct(
-        type.entryNames.map(
-          (name, i) => new Arrow.Field(name, arrowType(type.entryTypes[i]), true),
-        ),
-      );
-    case DuckDBTypeId.ENUM:
-      return new Arrow.Utf8();
-    case DuckDBTypeId.UBIGINT:
-      return new Arrow.Uint64();
-    default:
-      return Table.dataType(type.toString());
-  }
-}
-
-type ArrowField =
-  | null
-  | string
-  | number
-  | boolean
-  | bigint
-  | Uint8Array
-  | Uint32Array
-  | ReadonlyArray<ArrowField>
-  | { readonly [name: string]: ArrowField };
-function sqlValue(value: DuckDBValue, type: DuckDBType): ArrowField {
-  if (value === null) {
-    return null;
-  }
-  if (typeof value === "number" && Table.sqlType(type.toString()) === "integer") {
-    return BigInt(value);
-  }
-  if (typeof value !== "object") {
-    return value;
-  }
-  if (
-    "items" in value &&
-    (type.typeId === DuckDBTypeId.ARRAY || type.typeId === DuckDBTypeId.LIST)
-  ) {
-    return value.items.map((item) => sqlValue(item, type.valueType));
-  }
-  if (
-    "entries" in value &&
-    type.typeId === DuckDBTypeId.STRUCT &&
-    !Array.isArray(value.entries)
-  ) {
-    const entries = value.entries;
-    return Object.fromEntries(
-      type.entryNames.map((name, i) => [
-        name,
-        sqlValue(entries[name], type.entryTypes[i]),
-      ]),
-    );
-  }
-  if ("bytes" in value && Predicate.isUint8Array(value.bytes)) {
-    return value.bytes;
-  }
-  if ("days" in value) {
-    return value.days * 86_400_000;
-  }
-  if ("micros" in value) {
-    return value.micros;
-  }
-  if ("value" in value && "scale" in value && typeof value.value === "bigint") {
-    const words = new Uint32Array(4);
-    for (let i = 0; i < words.length; i++) {
-      words[i] = Number(BigInt.asUintN(32, value.value >> BigInt(i * 32)));
-    }
-    return words;
-  }
-  throw new Error(
-    `Cast SQL type ${type.toString()} to VARCHAR in the query to transfer it as text.`,
-  );
-}
 
 function text(value: unknown): string {
   if (typeof value !== "string") {
@@ -342,27 +259,10 @@ export const open = Effect.fnUntraced(function* (
         .map((row) => text(row.function_name).toLowerCase());
     },
     async readTable(name, signal) {
-      const result = await stream("SELECT * FROM " + quote(name), signal);
-      const columns = result
-        .columnNames()
-        .map((label, i) => ({ name: label, type: result.columnType(i) }));
-      const table = new Table.Builder(
-        columns.map(({ name: label, type }) => ({
-          name: label,
-          type: arrowType(type),
-        })),
+      return Results.table(
+        await stream("SELECT * FROM " + quote(name), signal),
+        signal,
       );
-      for await (const chunk of result) {
-        signal?.throwIfAborted();
-        for (let i = 0; i < chunk.rowCount; i++) {
-          table.append(
-            chunk
-              .getRowValues(i)
-              .map((value, index) => sqlValue(value, columns[index].type)),
-          );
-        }
-      }
-      return table.finish();
     },
     async execute(sql, signal, revision) {
       const result = await stream(sql, signal);

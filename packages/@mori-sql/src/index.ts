@@ -20,3 +20,5 @@ export {
 export * as SqlAnalysis from "./SqlAnalysis.ts";
 
 export * as Render from "./Render.ts";
+
+export * as DuckDbResults from "./DuckDbResults.ts";
