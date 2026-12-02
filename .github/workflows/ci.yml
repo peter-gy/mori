@@ -122,6 +122,9 @@ jobs:
       - name: Run Lua host conformance
         run: python3 scripts/conformance.py lua
 
+      - name: Run Malloy host conformance
+        run: python3 scripts/conformance.py malloy
+
       - name: Coverage summary
         if: ${{ !cancelled() && hashFiles('coverage/coverage-summary.json') != '' }}
         run: |
