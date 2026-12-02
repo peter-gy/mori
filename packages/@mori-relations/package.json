@@ -1,0 +1,14 @@
+{
+  "name": "@mori/relations",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/Rows.ts",
+    "./Query": "./src/Query.ts",
+    "./Inline": "./src/Inline.ts"
+  },
+  "dependencies": {
+    "@mori/protocol": "workspace:*",
+    "effect": "4.1.7"
+  }
+}

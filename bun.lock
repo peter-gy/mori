@@ -132,6 +132,13 @@
         "effect": "4.1.7",
       },
     },
+    "packages/@mori-relations": {
+      "name": "@mori/relations",
+      "dependencies": {
+        "@mori/protocol": "workspace:*",
+        "effect": "4.1.7",
+      },
+    },
     "packages/@mori-sql": {
       "name": "@mori/sql",
       "dependencies": {
@@ -239,6 +246,8 @@
     "@mori/js": ["@mori/js@workspace:packages/@mori-js"],
 
     "@mori/protocol": ["@mori/protocol@workspace:packages/@mori-protocol"],
+
+    "@mori/relations": ["@mori/relations@workspace:packages/@mori-relations"],
 
     "@mori/sql": ["@mori/sql@workspace:packages/@mori-sql"],
 
