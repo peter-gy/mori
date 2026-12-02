@@ -51,7 +51,7 @@ code, pre, kbd { font-family: "JetBrains Mono Variable", "JetBrains Mono", ui-mo
 code { padding: 0.1em 0.3em; border-radius: 4px; background: #f7f8fa; color: #167e6c; font-size: 0.86em; }
 pre { margin: 0.6em 0; padding: 10px 14px; border-radius: 6px; background: #f7f8fa; font-size: 13px; line-height: 20px; overflow-x: auto; }
 pre code { padding: 0; background: none; color: #353a46; font-size: inherit; }
-table { border-collapse: collapse; font-variant-numeric: tabular-nums; margin: 2px 0; font-size: 12.5px; line-height: 1.4; }
+table { display: block; width: max-content; overflow-x: auto; border-collapse: collapse; font-variant-numeric: tabular-nums; margin: 2px 0; font-size: 12.5px; line-height: 1.4; }
 th, td { padding: 6px 16px 6px 0; border-bottom: 1px solid #eef0f3; text-align: left; white-space: nowrap; }
 th:last-child, td:last-child { padding-right: 0; }
 thead th { border-bottom-color: #d8dae0; color: #6f737d; font-size: 11.5px; font-weight: 500; }
