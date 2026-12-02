@@ -1,0 +1,84 @@
+.nb-sql-editor {
+  position: relative;
+  min-width: 0;
+}
+.nb-sql-completions {
+  position: absolute;
+  z-index: 3;
+  left: 0;
+  top: calc(100% + 3px);
+  width: min(24rem, 100%);
+  max-height: 13rem;
+  overflow: auto;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-xs);
+  box-shadow: 0 6px 16px rgb(0 0 0 / 0.12);
+}
+.nb-sql-completions button {
+  display: flex;
+  width: 100%;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 7px;
+  text-align: left;
+  color: var(--ink);
+  font: inherit;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  cursor: pointer;
+}
+.nb-sql-completions button:is(:hover, [aria-selected="true"]) {
+  border-color: var(--hairline);
+  background: var(--surface-raised, var(--paper));
+}
+.nb-sql-completions small {
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+}
+.nb-sql-editor + .sql-scratch {
+  margin-top: 4px;
+}
+.md-dialog.nb-expanded {
+  inset: 1rem;
+  transform: none;
+  width: auto;
+  max-width: none;
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+  margin: 0;
+  padding: 20px 22px 34px 34px;
+  align-content: start;
+}
+.md-dialog.nb-expanded:is([data-starting-style], [data-ending-style]) {
+  transform: none;
+}
+.nb-expanded-head {
+  position: sticky;
+  top: -20px;
+  z-index: 4;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0;
+  background: var(--surface);
+}
+.nb-expanded .nb-tools {
+  position: static;
+  visibility: visible;
+  opacity: 1;
+}
+.nb-expanded .nb-code {
+  max-height: 55dvh;
+}
+
+.nb-sql-tools {
+  display: flex;
+  justify-content: flex-end;
+}
