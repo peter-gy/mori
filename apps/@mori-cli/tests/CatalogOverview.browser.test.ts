@@ -5,7 +5,7 @@ import * as Path from "node:path";
 import * as Util from "node:util";
 import { Client } from "@mori/clients/Client";
 import * as Host from "@mori/core/Host";
-import { createEcommerceDuckDb, createResearchGraphSqlite, SqlHost } from "@mori/sql";
+import { SqlHost, writeExamples } from "@mori/sql";
 import { Effect, Exit, Layer, Scope } from "effect";
 import * as Playwright from "playwright";
 import { afterAll, beforeAll, expect, it } from "vite-plus/test";
@@ -13,8 +13,8 @@ import { serveHost } from "../src/Serve.ts";
 import * as Web from "../src/Web.ts";
 
 const scenarios = [
-  { engine: "duckdb", width: 1440, height: 900 },
-  { engine: "sqlite", width: 390, height: 844 },
+  { engine: "duckdb", database: "ecommerce_analytics", width: 1440, height: 900 },
+  { engine: "sqlite", database: "research_graph", width: 390, height: 844 },
 ] as const;
 const root = Path.resolve(import.meta.dirname, "../../..");
 const scope = Scope.makeUnsafe();
@@ -38,12 +38,11 @@ const fixture = `
 beforeAll(async () => {
   directory = await Fs.mkdtemp(Path.join(Os.tmpdir(), "mori-catalog-browser-"));
   const web = Path.join(directory, "web");
-  const paths = scenarios.map(({ engine }) =>
-    Path.join(directory, `catalog.${engine}`),
+  const paths = scenarios.map(({ engine, database }) =>
+    Path.join(directory, `${database}.${engine}`),
   );
   await Promise.all([
-    createEcommerceDuckDb(paths[0]),
-    createResearchGraphSqlite(paths[1]),
+    writeExamples(directory),
     Util.promisify(Child.execFile)(
       Path.join(root, "node_modules/.bin/vp"),
       ["build", "--outDir", web],
@@ -154,7 +153,7 @@ function isCatalogRead(request: Playwright.Request) {
 
 it.each(scenarios)(
   "summarizes the full $engine view and browses its columns at $width px",
-  async ({ engine, width, height }) => {
+  async ({ engine, database: file, width, height }) => {
     const page = await browser.newPage({ viewport: { width, height } });
     const reads: Array<Playwright.Request> = [];
     page.on("request", (request) => {
@@ -166,7 +165,7 @@ it.each(scenarios)(
     try {
       await page.goto(launch);
       await page
-        .getByRole("link", { name: new RegExp(`^catalog\\.${engine}`) })
+        .getByRole("link", { name: new RegExp(`^${file}\\.${engine}`) })
         .click();
       const workspace = new URL(page.url());
       workspace.searchParams.set("panes", "database");
@@ -188,6 +187,8 @@ it.each(scenarios)(
       await full.getByText(/of 150 rows/).waitFor();
 
       const metric = full.getByRole("button", { name: "Inspect metric", exact: true });
+      // Visible summaries load as their columns scroll into view.
+      await metric.scrollIntoViewIfNeeded();
       await metric.getByText(/102 distinct/).waitFor();
       const profileReads = reads.filter((request) =>
         request.postData()?.includes('"kind":"profile"'),

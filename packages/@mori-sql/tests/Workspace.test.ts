@@ -5,11 +5,8 @@ import { DuckDBInstance } from "@duckdb/node-api";
 import { expect, it } from "@effect/vitest";
 import { Effect, Schema, Stream } from "effect";
 import { Protocol } from "@mori/core";
-import {
-  SqlHost,
-  createEcommerceDuckDb,
-  createResearchGraphSqlite,
-} from "../src/index.ts";
+import { SqlHost } from "../src/index.ts";
+import { createEcommerceDuckDb, createResearchGraphSqlite } from "./fixtures.ts";
 import { data, setup } from "./host.ts";
 
 const catalog = (options: SqlHost.Options) =>

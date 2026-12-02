@@ -14,8 +14,8 @@ import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeUrl from "node:url";
 import * as Compose from "@mori/compose";
-import { writeExamples } from "@mori/js";
-import { createEcommerceDuckDb, createResearchGraphSqlite } from "@mori/sql";
+import * as Js from "@mori/js";
+import * as Sql from "@mori/sql";
 
 /** The marimo notebooks in the repository's `examples/python`. */
 const pythonExamples = NodeUrl.fileURLToPath(
@@ -49,12 +49,11 @@ export async function write(root: string): Promise<Layout> {
   const paths = layout(await NodeFs.realpath(root));
 
   if (await isEmpty(paths.sql)) {
-    await createEcommerceDuckDb(NodePath.join(paths.sql, "ecommerce_analytics.duckdb"));
-    await createResearchGraphSqlite(NodePath.join(paths.sql, "research_graph.sqlite"));
+    await Sql.writeExamples(paths.sql);
   }
 
   if (await isEmpty(paths.js)) {
-    await writeExamples(paths.js);
+    await Js.writeExamples(paths.js);
   }
 
   if (await isEmpty(paths.python)) {

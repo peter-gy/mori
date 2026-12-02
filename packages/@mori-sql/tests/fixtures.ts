@@ -1,4 +1,4 @@
-/** Deterministic databases for testing host clients and exploring SQL notebooks. @module */
+/** Small deterministic databases whose schemas the SQL host tests pin. @module */
 import { DuckDBInstance } from "@duckdb/node-api";
 import { DatabaseSync } from "node:sqlite";
 

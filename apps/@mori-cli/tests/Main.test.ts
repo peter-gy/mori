@@ -3,6 +3,7 @@ import * as NodeFs from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
+import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
 import * as NodeUrl from "node:url";
 import * as Session from "@mori/clients/Session";
@@ -11,7 +12,6 @@ import { writeExamples as writeLuaExamples } from "@mori/lua";
 import { Schemas } from "@mori/protocol/Schemas";
 import { discoverHosts } from "@mori/protocol/Discovery";
 import { Effect, Schema } from "effect";
-import { createResearchGraphSqlite } from "@mori/sql";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 const main = NodeUrl.fileURLToPath(new URL("../src/main.ts", import.meta.url));
@@ -154,7 +154,9 @@ describe("mori serve", () => {
     async (engine) => {
       const directory = await temporary("mori-sql-documents-");
       const database = NodePath.join(directory, "research.sqlite");
-      await createResearchGraphSqlite(database);
+      const sqlite = new NodeSqlite.DatabaseSync(database);
+      sqlite.exec("CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT)");
+      sqlite.close();
       const token = "sql-documents-test";
       const tokenFile = await credential("sql-documents", token);
       const rooted = engine === "duckdb";

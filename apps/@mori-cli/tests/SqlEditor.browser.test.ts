@@ -3,7 +3,7 @@ import * as Fs from "node:fs/promises";
 import * as Os from "node:os";
 import * as Path from "node:path";
 import * as Util from "node:util";
-import { createEcommerceDuckDb, createResearchGraphSqlite, SqlHost } from "@mori/sql";
+import { SqlHost, writeExamples } from "@mori/sql";
 import { Effect, Exit, Scope } from "effect";
 import * as Playwright from "playwright";
 import { afterAll, beforeAll, expect, it } from "vite-plus/test";
@@ -11,6 +11,9 @@ import { serveHost } from "../src/Serve.ts";
 import * as Web from "../src/Web.ts";
 
 const engines = ["duckdb", "sqlite"] as const;
+const databases = { duckdb: "ecommerce_analytics", sqlite: "research_graph" } as const;
+/** A relation cell of each example database, which the tests edit as a SQL cell. */
+const relations = { duckdb: "Code of shop__orders", sqlite: "Code of papers" } as const;
 const root = Path.resolve(import.meta.dirname, "../../..");
 const scope = Scope.makeUnsafe();
 let browser: Playwright.Browser;
@@ -31,10 +34,11 @@ const wrap = (sql: string) => `${around.head}\n${sql}\n${around.tail}`;
 beforeAll(async () => {
   directory = await Fs.mkdtemp(Path.join(Os.tmpdir(), "mori-sql-browser-"));
   const web = Path.join(directory, "web");
-  const paths = engines.map((engine) => Path.join(directory, `authoring.${engine}`));
+  const paths = engines.map((engine) =>
+    Path.join(directory, `${databases[engine]}.${engine}`),
+  );
   await Promise.all([
-    createEcommerceDuckDb(paths[0]),
-    createResearchGraphSqlite(paths[1]),
+    writeExamples(directory),
     Util.promisify(Child.execFile)(
       Path.join(root, "node_modules/.bin/vp"),
       ["build", "--outDir", web],
@@ -99,12 +103,12 @@ it.each(engines)(
         (response) => response.url().endsWith("/sql/catalog") && response.ok(),
       );
       await page
-        .getByRole("link", { name: new RegExp(`^authoring\\.${engine}`) })
+        .getByRole("link", { name: new RegExp(`^${databases[engine]}\\.${engine}`) })
         .click();
       await metadata;
       const pane = page.getByRole("region", { name: "Notebook view" });
       const editor = pane.getByRole("textbox", {
-        name: engine === "duckdb" ? "Code of raw__orders" : "Code of papers",
+        name: relations[engine],
         exact: true,
       });
       const original = await editor.inputValue();
@@ -189,10 +193,12 @@ const selectSql = async (editor: Playwright.Locator, sql: string) => {
 
 const openEditor = async (page: Playwright.Page, engine: (typeof engines)[number]) => {
   await page.goto(launch);
-  await page.getByRole("link", { name: new RegExp(`^authoring\\.${engine}`) }).click();
+  await page
+    .getByRole("link", { name: new RegExp(`^${databases[engine]}\\.${engine}`) })
+    .click();
   const pane = page.getByRole("region", { name: "Notebook view" });
   const editor = pane.getByRole("textbox", {
-    name: engine === "duckdb" ? "Code of raw__orders" : "Code of papers",
+    name: relations[engine],
     exact: true,
   });
   await editor.waitFor();
@@ -342,7 +348,7 @@ it("previews the latest opted-in DuckDB draft and keeps edits out of the noteboo
     const toggle = pane
       .locator(".nb-sql-editor")
       .filter({
-        has: page.getByRole("textbox", { name: "Code of raw__orders", exact: true }),
+        has: page.getByRole("textbox", { name: relations.duckdb, exact: true }),
       })
       .getByRole("button", { name: "Live preview", exact: true });
     const panel = pane.getByRole("region", { name: "Live SQL preview" });

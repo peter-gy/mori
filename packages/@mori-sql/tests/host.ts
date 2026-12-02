@@ -7,11 +7,8 @@ import type { NotebookClient, Result } from "@marimo-team/client";
 import { Host, Http, Protocol } from "@mori/core";
 import { Effect, Exit, Layer, Scope, Schema } from "effect";
 import { expect } from "vite-plus/test";
-import {
-  SqlHost,
-  createEcommerceDuckDb,
-  createResearchGraphSqlite,
-} from "../src/index.ts";
+import { SqlHost } from "../src/index.ts";
+import { createEcommerceDuckDb, createResearchGraphSqlite } from "./fixtures.ts";
 
 export function data<A, E>(reply: Result<A, E>) {
   if (!reply.ok) {

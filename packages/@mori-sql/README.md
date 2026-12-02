@@ -25,6 +25,8 @@ Choose **New notebook** to write queries in a scratch notebook with its own in-m
 
 Open a listed database notebook to query that database and save the document to its sidecar. Rename and delete apply to scratch documents. Database and imported data files keep their paths.
 
+`writeExamples(directory)` writes the databases that `mori demo` serves: `ecommerce_analytics.duckdb`, `city_bikes.duckdb`, and `research_graph.sqlite`. Each comes with a sidecar whose Markdown, parameter, and query cells explore it, so opening one shows a notebook ready to run.
+
 ## Temporary relations
 
 The catalog includes temporary tables and views from the active SQL execution connection under the `temp` schema. Stop or restart the notebook runtime to clear them. If SQLite interrupts a query by closing its worker, the next execution on a fresh worker restores committed temporary view definitions. Temporary tables live for the lifetime of the worker that created them.

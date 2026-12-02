@@ -5,7 +5,8 @@ import { Effect, Layer, Schema, Stream } from "effect";
 import { expect, it } from "@effect/vitest";
 import { Host, Http, Protocol } from "@mori/core";
 import { maxUploadBytes } from "@mori/protocol/Files";
-import { SqlHost, createResearchGraphSqlite } from "../src/index.ts";
+import { SqlHost } from "../src/index.ts";
+import { createResearchGraphSqlite } from "./fixtures.ts";
 import { data, setup, snapshot } from "./host.ts";
 
 type Sql = Awaited<ReturnType<typeof setup>>;

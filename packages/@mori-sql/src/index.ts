@@ -5,7 +5,7 @@ export * as Features from "./Features.ts";
 
 export { checkSqliteNode } from "./SqliteBackend.ts";
 
-export { createEcommerceDuckDb, createResearchGraphSqlite } from "./Fixtures.ts";
+export { writeExamples } from "./Examples.ts";
 
 export {
   cellName,
