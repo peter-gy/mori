@@ -6,7 +6,7 @@ The app reads the launch key from the link's fragment, trades it for a session t
 
 ## Query the demo data
 
-1. Open the demo link and choose **ecommerce_analytics.duckdb** under **DuckDB + SQLite**. In **Database**, choose **customer_ltv_segments** in the `analytics` schema. Its rows appear at once, with each column's distribution in the header. **Definition** shows the view's SQL, and **Preview rows** runs a query limited to 100 rows.
+1. Open the demo link and choose **ecommerce_analytics.duckdb** under **DuckDB + SQLite**. In **Database**, choose **customer_ltv_segments** in the `analytics` schema. Its rows appear at once under the **Data** tab, with each column's distribution in the header. **Columns** lists each column's type and constraints, **Definition** shows the view's SQL, and **Preview rows** runs a query limited to 100 rows.
 2. Choose **Insert query**, then **Open query cell**. Use **Run cell** to run the generated SQL against the same DuckDB database.
 
    ```sql
@@ -92,8 +92,8 @@ The notebook menu offers **Rename notebook** when the host allows it. **Name** c
 | `flow`      | Cells in document order with dependencies as arcs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `lineage`   | The variable revisions the selected cell read or wrote, with links to the cells that produced them. A read that crossed engines in a composite notebook names the bytes that carried it.                                                                                                                                                                                                                                                                                                                                    |
 | `runs`      | Recent runs as timelines of their executions. A composite run shows one lane per engine segment the host reports, with the values each engine received and how long each took. Active runs can be cancelled.                                                                                                                                                                                                                                                                                                                |
-| `database`  | The database's schemas and relations. Choosing a relation shows its live rows, columns, constraints, and definition, and **Preview rows** runs a 100-row query.                                                                                                                                                                                                                                                                                                                                                             |
-| `results`   | Cell outputs, with tables that fill the pane. Tables scroll continuously and offer search, column distributions, filters, sorting, a row inspector, and downloads.                                                                                                                                                                                                                                                                                                                                                          |
+| `database`  | The database's schemas and relations. Choosing a relation shows its live rows under **Data**, with **Columns** and **Definition** one tab away, and **Preview rows** runs a 100-row query.                                                                                                                                                                                                                                                                                                                                  |
+| `results`   | Cell outputs, with tables that fill the pane. Tables scroll continuously and offer search, column distributions, filters, sorting, resizable columns, a row inspector beside or under the grid, and downloads.                                                                                                                                                                                                                                                                                                              |
 | `inputs`    | Source parameters, live bindings, and pending execution prompts.                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `variables` | Bound names with types, previews, and revisions. Select the cell in Bound by to highlight it across panes. A row flashes when a run replaces its value.                                                                                                                                                                                                                                                                                                                                                                     |
 | `freshness` | Stale cells grouped by reason, each with the change that started it and the cells it passed through.                                                                                                                                                                                                                                                                                                                                                                                                                        |
@@ -166,33 +166,43 @@ filtered order.
 | Type glyph              | `123` integers, `1.2` decimals and floats, `Aa` text, `T/F` booleans, a calendar for dates, and a clock for times. Hover the name for the exact type.                                                                                                                                               |
 | Bars                    | When the result has more rows than the grid shows, the bars draw the column's distribution over the filtered rows, with its range or count of values under them. Hover a bar to read its value and row count, and select it to filter by that value or range. Select it again to remove the filter. |
 | Chevron                 | Opens the column panel: sort, the column's rows, distinct values, nulls, minimum and maximum, its full histogram or most frequent values, a filter with an operator and a value, and **Hide column**. On a touch screen, a tap on the name opens the panel.                                         |
+| Trailing edge           | Drag it to resize the column, or double-click it to fit the widest value in view. Widths last until the table reloads.                                                                                                                                                                              |
 
 Each filter shows as a chip in the caption, and a hidden column adds a
 `1 column hidden` chip. Choose a chip to remove it, or **Clear all** to reset the
 search, filters, and columns.
 
 Numbers align right with digit grouping. Integer columns named like `id`, `*_id`,
-or `year` keep their digits ungrouped, and floats show up to three decimals. Null
+or `year` keep their digits ungrouped, and floats show up to three decimals. A
+`number` column from the JavaScript, Lua, Malloy, or Python host reads as integers
+when its loaded values are whole, and as floats otherwise. Null
 shows as a muted _null_, and an empty string as `""`. A timestamp column whose
 loaded values all fall at midnight shows dates. A cell shows each line break in
 its value as ↵. Copy and export keep the original value.
 
 Double-click a cell, or press **Enter** in the grid, to open the row inspector
-under the grid. It lists every column of the row with its full value, and offers
-**Copy value**, **Only this value**, and **Exclude** for the active column. On a
-touch screen, a tap on a cell opens the inspector.
+under the grid. In the Results pane it docks beside the grid when the pane is wide.
+It lists every column of the row with its full value, and offers **Copy value**,
+**Only this value**, and **Exclude** for the active column. On a touch screen, a
+tap on a cell opens the inspector.
 
-| Keys in the grid              | Action                                                                                                |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------- |
-| Arrow keys, **Home**, **End** | Move between cells. **Ctrl** or **Command** with **Home** or **End** moves to the first or last cell. |
-| **Page Up**, **Page Down**    | Scroll by one viewport.                                                                               |
-| **Enter**, **Escape**         | Open or close the row inspector. **Escape** then clears the row selection.                            |
-| **Space**                     | Select the focused row. Choosing a row number does the same.                                          |
-| **Ctrl+A** or **Command+A**   | Select the loaded rows in view.                                                                       |
-| **Ctrl+C** or **Command+C**   | Copy the selected rows as TSV, or the focused cell when no rows are selected.                         |
-| **S**, **Shift+S**            | Sort by the focused column, or add it as a further sort key.                                          |
-| **F**                         | Open the focused column's panel.                                                                      |
-| **/**, **G**                  | Search rows, or jump to a row.                                                                        |
+**Tab** reaches the visible range, **Search rows**, **Table actions**, and then
+the grid as one stop. In the grid the arrow keys move an active cell across the
+column headers and the rows, and a screen reader reads each header's name, type,
+sort, and filter.
+
+| Keys in the grid                 | Action                                                                                                                |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| Arrow keys, **Home**, **End**    | Move between the headers and cells. **Ctrl** or **Command** with **Home** or **End** moves to the first or last cell. |
+| **Page Up**, **Page Down**       | Scroll by one viewport.                                                                                               |
+| **Enter**, **Space** on a header | Sort ascending, then descending, then unsorted. **Shift** adds the column as a further sort key.                      |
+| **Enter**, **Escape** on a row   | Open or close the row inspector. **Escape** then clears the row selection and closes **Selection SQL**.               |
+| **Space** on a row               | Select the row. Choosing a row number does the same.                                                                  |
+| **Ctrl+A** or **Command+A**      | Select the loaded rows in view.                                                                                       |
+| **Ctrl+C** or **Command+C**      | Copy the selected rows as TSV, or the active cell when no rows are selected.                                          |
+| **S**, **Shift+S**               | Sort by the active column, or add it as a further sort key.                                                           |
+| **F**, **Alt+↓**                 | Open the active column's panel. **Escape** closes it and returns to the grid.                                         |
+| **/**, **G**                     | Search rows, or jump to a row.                                                                                        |
 
 With rows selected, the caption shows their count with **Copy rows** and
 **Clear**.
