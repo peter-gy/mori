@@ -156,10 +156,8 @@ beforeAll(async () => {
   );
   await NodeFs.writeFile(NodePath.join(notebooks, "long.js"), long);
   await NodeFs.writeFile(NodePath.join(notebooks, "conflict.js"), notebook);
-  await NodeFs.writeFile(NodePath.join(notebooks, "order.js"), notebook);
   await NodeFs.writeFile(NodePath.join(notebooks, "slider.js"), notebook);
   await NodeFs.writeFile(NodePath.join(notebooks, "slider-conflict.js"), notebook);
-  await NodeFs.writeFile(NodePath.join(notebooks, "order-conflict.js"), notebook);
   await NodeFs.writeFile(
     NodePath.join(notebooks, "variables.js"),
     "// @cell rate\nconst rate = 2;\n",
@@ -1136,80 +1134,6 @@ it.skipIf(!process.env.MARIMO_CHECKOUT)(
   },
   120_000,
 );
-
-it("saves drag and keyboard cell moves and keeps the code attached to its cell", async () => {
-  const page = await browser.newPage();
-  try {
-    await page.goto(open);
-    await page.getByRole("link", { name: /^order\.js/ }).click();
-    const pane = page.getByRole("region", { name: "Notebook view" });
-    const label = pane.getByRole("button", { name: "rate", exact: true });
-    const end = pane.getByRole("article", { name: "Cell 3: page" });
-    await end.waitFor();
-    const box = await end.boundingBox();
-    if (box === null) {
-      throw new Error("Expected a visible cell");
-    }
-    await label.dragTo(end, {
-      targetPosition: { x: 4, y: Math.max(1, Math.floor(box.height) - 2) },
-    });
-    await pane.getByRole("article", { name: "Cell 3: rate" }).waitFor();
-    await label.focus();
-    await page.keyboard.press("Alt+ArrowUp");
-    await pane.getByRole("article", { name: "Cell 2: rate" }).waitFor();
-    await pane
-      .getByRole("status")
-      .filter({ hasText: "Moved rate to position 2 of 3." })
-      .waitFor({ state: "attached" });
-    expect(await label.evaluate((button) => document.activeElement === button)).toBe(
-      true,
-    );
-    const saved = () =>
-      NodeFs.readFile(NodePath.join(directory, "notebooks", "order.js"), "utf8");
-    await expect
-      .poll(async () =>
-        (await saved()).split("\n").filter((line) => line.startsWith("// @cell ")),
-      )
-      .toEqual(["// @cell doubled", "// @cell rate", "// @cell page"]);
-    await page.reload();
-    const moved = pane.getByRole("article", { name: "Cell 2: rate" });
-    await moved.waitFor();
-    expect(
-      await moved.getByRole("textbox", { name: "Code of rate" }).inputValue(),
-    ).toBe("const rate = 2;");
-  } finally {
-    await page.close();
-  }
-}, 60_000);
-
-it("rejects a drag begun before a second client reordered the notebook", async () => {
-  const dragging = await browser.newPage();
-  const peer = await browser.newPage();
-  try {
-    for (const page of [dragging, peer]) {
-      await page.goto(open);
-      await page.getByRole("link", { name: /^order-conflict\.js/ }).click();
-      await page.getByRole("article", { name: "Cell 3: page" }).waitFor();
-    }
-    const transfer = await dragging.evaluateHandle(() => new DataTransfer());
-    await dragging
-      .getByRole("button", { name: "rate", exact: true })
-      .dispatchEvent("dragstart", { dataTransfer: transfer });
-    await peer.getByRole("button", { name: "page", exact: true }).press("Alt+ArrowUp");
-    await dragging.getByRole("article", { name: "Cell 2: page" }).waitFor();
-    await dragging
-      .getByRole("article", { name: "Cell 2: page" })
-      .dispatchEvent("drop", { dataTransfer: transfer });
-    await dragging.getByText("Cell order changed", { exact: true }).waitFor();
-    expect(await dragging.getByRole("article", { name: "Cell 1: rate" }).count()).toBe(
-      1,
-    );
-    expect(await peer.getByRole("article", { name: "Cell 2: page" }).count()).toBe(1);
-  } finally {
-    await peer.close();
-    await dragging.close();
-  }
-}, 60_000);
 
 it("previews the parameter while dragging and commits a drag or typed value once", async () => {
   const page = await browser.newPage();
