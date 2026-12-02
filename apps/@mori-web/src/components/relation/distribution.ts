@@ -129,6 +129,9 @@ function dates(min: string, max: string) {
 /** The muted line under a header's bars: the range, the distinct count, the nulls. */
 export function caption(profile: Relations.Profile, kind: Kind, name: string) {
   const { min, max } = profile;
+  if (profile.total === 0) {
+    return "";
+  }
   const range =
     min === null ||
     max === null ||
