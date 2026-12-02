@@ -1,0 +1,20 @@
+{
+  "name": "@mori/lua",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@mori/core": "workspace:*",
+    "@mori/protocol": "workspace:*",
+    "@mori/relations": "workspace:*",
+    "effect": "4.1.7",
+    "luaparse": "0.3.1",
+    "wasmoon": "1.16.0"
+  },
+  "devDependencies": {
+    "@marimo-team/client": "file:../../vendor/client",
+    "@types/luaparse": "0.2.13"
+  }
+}
