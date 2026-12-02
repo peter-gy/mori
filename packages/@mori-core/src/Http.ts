@@ -447,6 +447,9 @@ const hostGroup = (options: Options) =>
         .handle("sqlSources", ({ params }) =>
           host.sqlSources(params.projectId).pipe(declared()),
         )
+        .handle("fileFormats", ({ params }) =>
+          host.fileFormats(params.projectId).pipe(declared()),
+        )
         .handle("sqlJoin", ({ params, payload, headers }) =>
           host
             .sqlJoin(params.projectId, payload, headers.idempotencyKey)

@@ -110,6 +110,7 @@ const host = (
     Host.ManageNotebook.toLayer(() => Effect.die("This test manages no notebooks")),
     Host.ImportFile.toLayer(() => Effect.die("This test imports no notebooks")),
     Host.JoinSources.toLayer(() => Effect.die("This test joins no sources")),
+    Host.FileFormats.toLayer(() => Effect.succeed({ formats: [], max_bytes: 0 })),
     Host.SqlSources.toLayer(() => Effect.succeed([])),
     Notebook.Live.toLayer((target) =>
       Stream.suspend(() => {

@@ -366,6 +366,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
         Gateway.AddHost.layer,
         Host.Notebooks.layer,
         Host.ImportFile.layer,
+        Host.FileFormats.layer,
         Host.SqlSources.layer,
         Host.JoinSources.layer,
         Host.ManageNotebook.layer,

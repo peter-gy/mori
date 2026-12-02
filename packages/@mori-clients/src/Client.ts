@@ -223,6 +223,16 @@ export class Client {
     );
   }
   /** Lists the project data notebooks available for SQL joins. */
+  fileFormats(projectId: string, options: Mutation = {}) {
+    return this.#reply(
+      this.#api.Host.fileFormats({
+        params: { projectId: Schemas.ProjectId.make(projectId) },
+        responseMode: "decoded-and-response",
+      }),
+      options,
+    );
+  }
+
   sqlSources(projectId: string, options: Mutation = {}) {
     return this.#reply(
       this.#api.Host.sqlSources({

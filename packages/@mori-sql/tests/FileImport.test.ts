@@ -256,3 +256,25 @@ it("keeps the file readers disabled inside imported notebook sessions", async ()
     await s.close();
   }
 });
+
+it("lists the file types the project imports", async () => {
+  const s = await setup("duckdb", { allowImport: true });
+  try {
+    const response = await fetch(`${s.url}/projects/${s.sql.projectId}/files/formats`, {
+      headers: { authorization: "Bearer local-sql" },
+    });
+    const formats: unknown = await response.json();
+
+    expect(response.status).toBe(200);
+    expect(formats).toMatchObject({
+      max_bytes: maxUploadBytes,
+      formats: expect.arrayContaining([
+        { extension: ".csv", label: "CSV" },
+        { extension: ".parquet", label: "Parquet" },
+        { extension: ".sqlite", label: "SQLite" },
+      ]),
+    });
+  } finally {
+    await s.close();
+  }
+});

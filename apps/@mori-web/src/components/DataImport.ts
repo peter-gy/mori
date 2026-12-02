@@ -4,7 +4,9 @@ import { Dialog } from "@effect/ui-kit";
 import { Html } from "@effect/ui/html";
 import { Button } from "@mori/design";
 import * as Host from "@mori/view/Host";
+import type * as Files from "@mori/protocol/Files";
 import { Schema } from "effect";
+import { AsyncResult } from "effect/reactivity";
 import { AppRoute, workspace } from "../routes.ts";
 
 const Mode = Schema.Literals(["file", "url"]);
@@ -12,6 +14,7 @@ const Message = UiSchema.TaggedEnum({
   Opened: {},
   Closed: {},
   ChangedMode: { mode: Mode },
+  ChangedProject: { project: Schema.String },
   ChoseFile: { file: Schema.NullOr(Schema.File) },
   Submitted: {
     project: Schema.String,
@@ -25,12 +28,24 @@ const Message = UiSchema.TaggedEnum({
 
 const initial = () => ({
   open: false,
+  project: "",
   mode: "file" as const,
   file: null,
   last: null,
   error: "",
   pending: false,
 });
+
+/** The sentence that names the formats a project imports and its size limit. */
+function accepted({ formats, max_bytes }: Files.Formats) {
+  const labels = [...new Set(formats.map(({ label }) => label))];
+  const listed =
+    labels.length > 1
+      ? labels.slice(0, -1).join(", ") + ", or " + labels.at(-1)
+      : (labels[0] ?? "data");
+
+  return `Choose a ${listed} file up to ${Math.floor(max_bytes / 1024 ** 2)} MiB.`;
+}
 
 /** Imports a local file or URL and opens the registered notebook. */
 export const DataImport = Html.component({
@@ -41,6 +56,7 @@ export const DataImport = Html.component({
   }),
   model: Schema.Struct({
     open: Schema.Boolean,
+    project: Schema.String,
     mode: Mode,
     file: Schema.NullOr(Schema.File),
     last: Schema.NullOr(Schema.Struct({ input: Schema.String, key: Schema.String })),
@@ -48,11 +64,23 @@ export const DataImport = Html.component({
     pending: Schema.Boolean,
   }),
   message: Message,
+  queries: {
+    formats: {
+      query: Host.FileFormats,
+      args: ({ model, props }) =>
+        model.open && model.project
+          ? { host: props.host, project: model.project }
+          : undefined,
+      restore: false,
+      dropPrevious: true,
+    },
+  },
   restore: false,
 }).make({
   init: initial,
   update: {
-    Opened: ($) => $.evolve({ open: true }),
+    Opened: ($) => $.evolve({ open: true, project: $.props.projects[0]?.id ?? "" }),
+    ChangedProject: ($, { project }) => $.evolve({ project, file: null, last: null }),
     Closed: ($) => ($.model.pending ? $.model : initial()),
     ChangedMode: ($, { mode }) =>
       mode === $.model.mode
@@ -93,8 +121,12 @@ export const DataImport = Html.component({
       ),
     Failed: ($, { message }) => $.evolve({ pending: false, error: message }),
   },
-  view: (h, { open, mode, error, pending }) =>
-    Dialog(h, {
+  view: (h, { open, mode, error, pending }) => {
+    const formats = AsyncResult.isSuccess(h.queries.formats)
+      ? h.queries.formats.value
+      : undefined;
+
+    return Dialog(h, {
       props: { open },
       onEmit: {
         RequestedOpen: () => Message.Opened(),
@@ -111,7 +143,9 @@ export const DataImport = Html.component({
               dialog
                 .description(h.p.class("md-caption"))
                 .children(
-                  "Choose a CSV, TSV, JSON, NDJSON, Parquet, DuckDB, or SQLite file up to 16 MiB.",
+                  formats === undefined
+                    ? "Reading the file types this project imports…"
+                    : accepted(formats),
                 ),
               h.form
                 .class("data-import-form")
@@ -131,6 +165,9 @@ export const DataImport = Html.component({
                         .class("md-input")
                         .attr("name", "project")
                         .disabled(pending)
+                        .on("change", ({ value }) =>
+                          Message.ChangedProject({ project: value }),
+                        )
                         .children(
                           h.props.projects.map((project) =>
                             h.option
@@ -165,11 +202,12 @@ export const DataImport = Html.component({
                           .class("md-input")
                           .attrs({
                             type: "file",
-                            accept:
-                              ".csv,.tsv,.json,.ndjson,.jsonl,.parquet,.duckdb,.sqlite,.sqlite3,.db",
+                            accept: (formats?.formats ?? [])
+                              .map(({ extension }) => extension)
+                              .join(","),
                             required: "",
                           })
-                          .disabled(pending)
+                          .disabled(pending || formats === undefined)
                           .on("change", ({ files }) =>
                             Message.ChoseFile({ file: files[0] ?? null }),
                           ),
@@ -220,5 +258,6 @@ export const DataImport = Html.component({
             ),
           ),
         ),
-    }),
+    });
+  },
 });

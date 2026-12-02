@@ -100,6 +100,20 @@ async function uploadDirectory(root: string, create: boolean) {
   return stat === null ? null : path;
 }
 
+/** The data files and databases a project imports. */
+const importFormats = [
+  { extension: ".csv", label: "CSV" },
+  { extension: ".tsv", label: "TSV" },
+  { extension: ".json", label: "JSON" },
+  { extension: ".ndjson", label: "NDJSON" },
+  { extension: ".jsonl", label: "JSON Lines" },
+  { extension: ".parquet", label: "Parquet" },
+  { extension: ".duckdb", label: "DuckDB" },
+  { extension: ".sqlite", label: "SQLite" },
+  { extension: ".sqlite3", label: "SQLite" },
+  { extension: ".db", label: "SQLite" },
+];
+
 const uploadName = (name: string) =>
   Buffer.byteLength(name) <= 200 &&
   !name.startsWith(".") &&
@@ -197,7 +211,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
   const projectOperations = [
     ...sqlOperations,
     "notebook.create",
-    ...(importRoot === null ? [] : ["mori.file.import"]),
+    ...(importRoot === null ? [] : ["mori.file.import", "mori.file.formats"]),
   ];
   const host = yield* Host.make({
     operations: [
@@ -487,8 +501,10 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         return yield* store.update(notebook, { path: yield* scratchPath(path), name });
       }),
     delete: store?.delete,
-    importFile:
-      importRoot === null ? undefined : (file) => importFile(importRoot, file),
+    files:
+      importRoot === null
+        ? undefined
+        : { formats: importFormats, import: (file) => importFile(importRoot, file) },
   };
 
   const register = Effect.fnUntraced(function* (

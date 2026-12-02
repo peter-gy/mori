@@ -24,7 +24,7 @@ import { Command, Query, UiSchema } from "@effect/ui";
 import { StreamRefused } from "@mori/clients/Client";
 import type { Client, NotebookClient, Result } from "@mori/clients/Client";
 import * as Session from "@mori/clients/Session";
-import { maxUploadBytes } from "@mori/protocol/Files";
+import * as Files from "@mori/protocol/Files";
 import { Schemas } from "@mori/protocol/Schemas";
 import * as Sql from "@mori/protocol/Sql";
 import { DateTime, Deferred, Effect, Option, Schema, Semaphore } from "effect";
@@ -75,12 +75,15 @@ export const creatable = (catalog: Catalog): ReadonlyArray<Project> =>
       )
     : [];
 
-/** Rooted projects that accept data files from this client. */
+const importOperations = ["mori.file.import", "mori.file.formats"];
+
+/** Rooted projects that accept data files from this client and list their file types. */
 export const importable = (catalog: Catalog): ReadonlyArray<Project> =>
-  catalog.operations.includes("mori.file.import")
+  importOperations.every((operation) => catalog.operations.includes(operation))
     ? catalog.projects.filter(
         (project) =>
-          project.root !== null && project.operations.includes("mori.file.import"),
+          project.root !== null &&
+          importOperations.every((operation) => project.operations.includes(operation)),
       )
     : [];
 
@@ -229,7 +232,7 @@ const sourceBytes = (source: typeof ImportSource.Type) =>
   Effect.tryPromise({
     try: async (signal) => {
       if (source._tag === "File") {
-        if (source.file.size > maxUploadBytes) {
+        if (source.file.size > Files.maxUploadBytes) {
           throw tooLarge();
         }
         return {
@@ -261,7 +264,7 @@ const sourceBytes = (source: typeof ImportSource.Type) =>
           message: `The URL returned HTTP ${response.status}.`,
         });
       }
-      if (Number(response.headers.get("content-length")) > maxUploadBytes) {
+      if (Number(response.headers.get("content-length")) > Files.maxUploadBytes) {
         await response.body.cancel();
         throw tooLarge();
       }
@@ -292,7 +295,7 @@ const sourceBytes = (source: typeof ImportSource.Type) =>
             break;
           }
           size += chunk.value.byteLength;
-          if (size > maxUploadBytes) {
+          if (size > Files.maxUploadBytes) {
             await reader.cancel();
             throw tooLarge();
           }
@@ -421,6 +424,25 @@ export const joinable = (catalog: Catalog): ReadonlyArray<Project> =>
         project.operations.includes(operation),
     ),
   );
+
+/** Reads the file types a project imports. */
+export class FileFormats extends Query.Service<FileFormats>()(
+  "@mori/view/Host/FileFormats",
+  {
+    args: { host: Schema.String, project: Schema.String },
+    success: Files.Formats,
+    staleTime: 0,
+    error: NotebookActionFailed,
+  },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const gateway = yield* Gateway.Service;
+      return ({ host, project }) =>
+        send((signal) => gateway.client(host).fileFormats(project, { signal }));
+    }),
+  );
+}
 
 /** Reads the data notebooks the project can attach. */
 export class SqlSources extends Query.Service<SqlSources>()(

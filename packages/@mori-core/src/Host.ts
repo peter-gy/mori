@@ -29,6 +29,7 @@
  * @module
  */
 import * as NodeCrypto from "node:crypto";
+import type * as Files from "@mori/protocol/Files";
 import { maxUploadBytes } from "@mori/protocol/Files";
 import type { Duration, Stream } from "effect";
 import { Context, Effect, Exit, Layer, Scope, Semaphore } from "effect";
@@ -141,9 +142,15 @@ export interface ProjectOptions {
         ) => Effect.Effect<Protocol.NotebookRecord, Problem>;
       }
     | undefined;
-  /** Imports a file and publishes its notebook. */
-  readonly importFile?:
-    | ((file: FileImport) => Effect.Effect<Protocol.NotebookRecord, Problem>)
+  /** The file types the project imports, and how it imports one. */
+  readonly files?:
+    | {
+        readonly formats: ReadonlyArray<Files.Format>;
+        /** Imports a file and publishes its notebook. */
+        readonly import: (
+          file: FileImport,
+        ) => Effect.Effect<Protocol.NotebookRecord, Problem>;
+      }
     | undefined;
 }
 
@@ -308,6 +315,8 @@ export interface Interface {
     selection: Sql.Join,
     key: string,
   ) => Effect.Effect<Protocol.NotebookRecord, Problem>;
+  /** The file types a project that permits file import accepts. */
+  readonly fileFormats: (projectId: string) => Effect.Effect<Files.Formats, Problem>;
   /** Checks the project's import permission before reading an upload. */
   readonly checkImport: (projectId: string) => Effect.Effect<void, Problem>;
   /** Registers an upload in a project that permits file import. */
@@ -407,6 +416,13 @@ const suspended = <Args extends ReadonlyArray<unknown>, A, E>(
     ? undefined
     : (...args: Args) => Effect.suspend(() => handler(...args));
 
+const guardedFiles = (
+  files: NonNullable<ProjectOptions["files"]>,
+): NonNullable<ProjectOptions["files"]> => ({
+  formats: files.formats,
+  import: (file) => Effect.suspend(() => files.import(file)),
+});
+
 /**
  * A project's store handlers, each called inside its effect. A store that throws
  * while it builds an effect then fails as one whose effect died, so a reservation the
@@ -418,7 +434,7 @@ const guarded = (options: ProjectOptions): ProjectOptions => ({
   delete: suspended(options.delete),
   update: suspended(options.update),
   open: suspended(options.open),
-  importFile: suspended(options.importFile),
+  files: options.files && guardedFiles(options.files),
 });
 
 /** Builds a host whose notebooks live in the current scope. */
@@ -517,13 +533,13 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
   const importer = Effect.fnUntraced(function* (id: string) {
     const { project: target, options: projectOptions } = yield* project(id);
 
-    if (!target.operations.includes("mori.file.import") || !projectOptions.importFile) {
+    if (!target.operations.includes("mori.file.import") || !projectOptions.files) {
       return yield* new Problems.ForbiddenProblem({
         detail: `Project ${id} does not allow file import`,
       });
     }
 
-    return projectOptions.importFile;
+    return projectOptions.files;
   });
 
   const register = Effect.fnUntraced(function* (
@@ -543,6 +559,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
             (operation) =>
               operation !== "notebook.create" &&
               operation !== "mori.file.import" &&
+              operation !== "mori.file.formats" &&
               operation !== "mori.sql.sources" &&
               operation !== "mori.sql.join",
           )),
@@ -1014,6 +1031,11 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         ),
       ),
 
+    fileFormats: (projectId) =>
+      Effect.map(importer(projectId), (files) => ({
+        formats: files.formats,
+        max_bytes: maxUploadBytes,
+      })),
     checkImport: (projectId) => importer(projectId).pipe(Effect.asVoid),
 
     importFile: (file) =>
@@ -1034,7 +1056,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
             filename: file.filename,
             digest: NodeCrypto.createHash("sha256").update(file.bytes).digest("hex"),
           },
-          Effect.flatMap(importer(file.projectId), (importFile) => importFile(file)),
+          Effect.flatMap(importer(file.projectId), (files) => files.import(file)),
         );
       }),
 
