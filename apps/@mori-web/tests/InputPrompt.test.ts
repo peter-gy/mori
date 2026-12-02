@@ -1,8 +1,9 @@
 import { HtmlLocator, HtmlScene } from "@effect/ui/html/testing";
+import { Locator } from "@effect/ui/testing";
 import * as Notebook from "@mori/view/Notebook";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Redacted, Schema } from "effect";
-import { InputPrompt } from "../src/views/notebook/InputPrompt.ts";
+import { InputPrompt } from "../src/views/inputs/InputPrompt.ts";
 
 const target = { host: "py", notebook: "n1" };
 const isReply = Schema.is(
@@ -11,6 +12,7 @@ const isReply = Schema.is(
 
 const props = (password: boolean) => ({
   target,
+  writable: true,
   input: {
     id: "i1",
     seq: 1,
@@ -40,7 +42,27 @@ describe("InputPrompt", () => {
       }
       assert.strictEqual(args.input, "i1");
       assert.strictEqual(Redacted.value(args.value), "Ada ");
-      s.resolve(Notebook.Reply, undefined);
+      s.resolve(Notebook.Reply, undefined)
+        .expect(field)
+        .toBeAbsent()
+        .expect(Locator.text("answered"))
+        .toExist();
+    }),
+  );
+
+  it.effect("renders a pending prompt as waiting when reply is unavailable", () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(InputPrompt, {
+        ...props(false),
+        writable: false,
+      });
+
+      s.expect(Locator.text("Name?"))
+        .toExist()
+        .expect(Locator.text("waiting for an answer"))
+        .toExist()
+        .expect(HtmlLocator.role("button", { name: "Send" }))
+        .toBeAbsent();
     }),
   );
 

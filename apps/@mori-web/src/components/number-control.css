@@ -1,0 +1,56 @@
+.number-control {
+  appearance: textfield;
+  box-sizing: border-box;
+  min-width: 5ch;
+  max-width: 100%;
+  width: 9ch;
+  field-sizing: content;
+  padding: 4px 6px;
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--data);
+  font: inherit;
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  cursor: ew-resize;
+  touch-action: pan-y pinch-zoom;
+}
+@supports (field-sizing: content) {
+  .number-control {
+    width: auto;
+  }
+}
+.number-control::-webkit-inner-spin-button,
+.number-control::-webkit-outer-spin-button {
+  appearance: none;
+  margin: 0;
+}
+.number-control:focus-visible {
+  outline: 2px solid var(--data);
+  outline-offset: -1px;
+}
+.number-control:disabled {
+  color: var(--ink-muted);
+  cursor: default;
+}
+@media (hover: hover) and (pointer: fine) {
+  .number-control:enabled:hover {
+    background: var(--hover-wash);
+  }
+}
+
+.nudge-value .number-control {
+  border-color: transparent;
+}
+.binding-row .number-control {
+  min-width: 7ch;
+  justify-self: start;
+}
+@media (pointer: coarse) {
+  .binding-row .number-control {
+    min-height: 44px;
+    min-width: 8ch;
+  }
+}

@@ -1,0 +1,140 @@
+.binding-list {
+  padding: 0 18px;
+}
+.binding-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0.5rem 1rem;
+  align-items: center;
+  padding-block: 14px;
+  border-bottom: 1px solid var(--hairline);
+}
+.binding-label {
+  display: grid;
+  gap: 4px;
+}
+.binding-range {
+  color: var(--ink-muted);
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+}
+.binding-name {
+  overflow-wrap: anywhere;
+  color: var(--ink-body);
+}
+.binding-row input[type="checkbox"] {
+  justify-self: start;
+}
+.binding-entry {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+.binding-entry :is(input, textarea) {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-xs);
+  padding: 0.3rem;
+  font: inherit;
+}
+.binding-error {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--tone-failed);
+}
+@container (max-width: 240px) {
+  .binding-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.nb-param {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  max-width: 100%;
+}
+
+.nb-param-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nb-input {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0;
+}
+
+.nb-input-prompt {
+  color: var(--ink-body);
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+
+.nb-input-field {
+  flex: 1 1 160px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong);
+  color: var(--code-ink);
+  font-size: 12px;
+}
+
+.nb-input-field:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+.nb-input-label {
+  display: flex;
+  flex: 1 1 190px;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.input-group {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding-block: 12px;
+}
+
+.input-group h2 {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--text-caption);
+  font-weight: 600;
+}
+
+.input-source,
+.input-request {
+  display: grid;
+  gap: 8px;
+  padding-block: 8px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.nb-param .binding-error,
+.nb-input .binding-error {
+  flex-basis: 100%;
+}
+
+.binding-entry textarea {
+  resize: vertical;
+}
