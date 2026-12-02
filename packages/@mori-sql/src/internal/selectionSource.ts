@@ -15,6 +15,23 @@ export interface Definition {
   readonly kind: "table" | "view";
 }
 
+/** Reads the catalog a selection replays against. */
+export interface Catalog {
+  readonly selectionSources: (
+    signal: AbortSignal,
+  ) => Promise<ReadonlyArray<Definition>>;
+  /**
+   * Answers which of the named functions the engine guarantees return the same
+   * result for the same arguments. Lowercase names in, lowercase names out.
+   */
+  readonly stableFunctions?:
+    | ((
+        names: ReadonlyArray<string>,
+        signal: AbortSignal,
+      ) => Promise<ReadonlyArray<string>>)
+    | undefined;
+}
+
 export type Source =
   | { readonly kind: "catalog"; readonly reference: ReadonlyArray<string> }
   | {
@@ -62,6 +79,7 @@ const unsafeWords = new Set([
 const groupingWords = new Set([
   "ALL",
   "AND",
+  "ANY",
   "AS",
   "BETWEEN",
   "BY",
@@ -71,17 +89,22 @@ const groupingWords = new Set([
   "ELSE",
   "EXCEPT",
   "EXISTS",
+  "FILTER",
   "FROM",
+  "GROUP",
   "HAVING",
   "IN",
   "INTERSECT",
   "JOIN",
+  "LATERAL",
   "LIMIT",
   "NOT",
   "OFFSET",
   "ON",
   "OR",
+  "OVER",
   "SELECT",
+  "SOME",
   "THEN",
   "UNION",
   "USING",
@@ -89,6 +112,20 @@ const groupingWords = new Set([
   "WHEN",
   "WHERE",
 ]);
+
+// SQLite marks its date and time functions deterministic, yet `'now'`, `'localtime'`
+// and `'utc'` make a call read the clock or the time zone, as does a call without a
+// time value. Each name maps to the arguments a call needs to carry one.
+const sqliteClock = new Map([
+  ["date", 1],
+  ["datetime", 1],
+  ["julianday", 1],
+  ["strftime", 2],
+  ["time", 1],
+  ["timediff", 2],
+  ["unixepoch", 1],
+]);
+const clockArgument = /^(?:now|localtime|utc)$/i;
 
 const symbol = (token: Token | undefined, value: string) =>
   token?.kind === "symbol" && token.value === value;
@@ -109,6 +146,17 @@ function groups(tokens: ReadonlyArray<Token>) {
     }
   }
   return closes;
+}
+
+const call = (tokens: ReadonlyArray<Token>, i: number) =>
+  identifier(tokens[i]) &&
+  symbol(tokens[i + 1], "(") &&
+  !groupingWords.has(keyword(tokens[i]));
+
+/** The names `sql` calls as functions, folded to lowercase. */
+function calls(sql: string, dialect: Dialect) {
+  const { tokens } = tokenize(sql, dialect);
+  return tokens.flatMap((token, i) => (call(tokens, i) ? [fold(token.value)] : []));
 }
 
 function ctes(tokens: ReadonlyArray<Token>) {
@@ -153,7 +201,7 @@ function ctes(tokens: ReadonlyArray<Token>) {
   return { aliases, select };
 }
 
-function readOnlySelect(sql: string, dialect: Dialect) {
+function readOnlySelect(sql: string, dialect: Dialect, stable: ReadonlySet<string>) {
   const [stmt, extra] = Analysis.splitStatements(sql, dialect);
   if (!stmt || extra || !["SELECT", "WITH"].includes(keyword(stmt.tokens[0]))) {
     return undefined;
@@ -163,7 +211,30 @@ function readOnlySelect(sql: string, dialect: Dialect) {
   if (keyword(tokens[select]) !== "SELECT") {
     return undefined;
   }
-  // Unknown calls may be volatile, extension functions, or user-defined macros.
+  const closes = groups(tokens);
+  // A call replays only when the engine vouches for it. Other calls may be volatile,
+  // read the clock, or name a user's macro or an extension function.
+  const replays = (i: number) => {
+    const name = fold(tokens[i].value);
+    if (!stable.has(name)) {
+      return false;
+    }
+    const needs = dialect === "sqlite" ? sqliteClock.get(name) : undefined;
+    if (needs === undefined) {
+      return true;
+    }
+    const close = closes.get(i + 1) ?? i + 2;
+    let count = close > i + 2 ? 1 : 0;
+    for (let at = i + 2; at < close; at += 1) {
+      const token = tokens[at];
+      if (token.kind !== "word" && clockArgument.test(token.value)) {
+        return false;
+      }
+      count += symbol(token, ",") ? 1 : 0;
+      at = closes.get(at) ?? at;
+    }
+    return count >= needs;
+  };
   for (const [i, token] of tokens.entries()) {
     const word = keyword(token);
     if (unsafeWords.has(word) || symbol(token, "?") || word.startsWith("$")) {
@@ -174,10 +245,8 @@ function readOnlySelect(sql: string, dialect: Dialect) {
       (keyword(tokens[i - 1]) === "AS" ||
         (keyword(tokens[i - 1]) === "NOT" && keyword(tokens[i - 2]) === "AS"));
     if (
-      identifier(token) &&
-      symbol(tokens[i + 1], "(") &&
-      (symbol(tokens[i - 1], ".") ||
-        (!groupingWords.has(word) && !aliases.has(i) && !materialized))
+      call(tokens, i) &&
+      (symbol(tokens[i - 1], ".") || (!aliases.has(i) && !materialized && !replays(i)))
     ) {
       return undefined;
     }
@@ -220,11 +289,28 @@ function resolve(definitions: ReadonlyArray<Definition>, name: ReadonlyArray<str
   return undefined;
 }
 
-export function liveSource(
+/**
+ * Resolves `source` against the current catalog, or answers undefined when Mori cannot
+ * verify that replaying it reads the same relation.
+ */
+export async function liveSource(
   dialect: Dialect,
   source: Source,
-  definitions: ReadonlyArray<Definition>,
+  catalog: Catalog,
+  signal: AbortSignal,
 ) {
+  const definitions = await catalog.selectionSources(signal);
+  const names = new Set(
+    [
+      source.kind === "select" ? source.sql : "",
+      ...definitions.filter((item) => item.kind === "view").map((item) => item.sql),
+    ].flatMap((sql) => calls(sql, dialect)),
+  );
+  const stable = new Set(
+    names.size > 0 && catalog.stableFunctions
+      ? await catalog.stableFunctions([...names], signal)
+      : [],
+  );
   const checked = new Map<Definition, boolean>();
   const isStable = (definition: Definition): boolean => {
     const known = checked.get(definition);
@@ -250,7 +336,7 @@ export function liveSource(
     return afterAs !== undefined && query(sql.slice(afterAs)) !== undefined;
   };
   const query = (sql: string) => {
-    const select = readOnlySelect(sql, dialect);
+    const select = readOnlySelect(sql, dialect, stable);
     return select &&
       select.refs.every((ref) => {
         const name = readName(tokenize(ref, dialect).tokens, 0)?.parts;

@@ -24,6 +24,7 @@ export type Request =
     }
   | { op: "read"; name: string }
   | { op: "selection-sources" }
+  | { op: "stable-functions"; names: Array<string> }
   | { op: "temporary-catalog" }
   | { op: "catalog-query"; relation: CatalogRelation; query: Relations.Query }
   | { op: "execute"; sql: string; snapshot: boolean; destination?: Destination }
@@ -50,6 +51,7 @@ export interface Reply {
   result?: Result;
   queryResult?: Relations.Result;
   selectionSources?: Array<Definition>;
+  stableFunctions?: Array<string>;
   temporaryCatalog?: Array<CatalogRelation>;
   hashes?: Record<string, string>;
   views?: Array<string>;
@@ -113,6 +115,21 @@ async function handle(request: Request): Promise<Reply> {
           })),
         ),
       };
+    case "stable-functions": {
+      // SQLite flags deterministic scalar functions. It never flags an aggregate or
+      // window function, whose result depends on the rows alone.
+      const names = new Set(request.names);
+      const rows = db
+        .prepare(
+          "SELECT lower(name) AS name FROM pragma_function_list GROUP BY lower(name) HAVING min(flags & 0x800 <> 0 OR type IN ('a', 'w'))",
+        )
+        .all();
+      return {
+        stableFunctions: rows
+          .map((row) => String(row.name))
+          .filter((name) => names.has(name)),
+      };
+    }
     case "read": {
       const Table = await import("@mori/core/Table");
       const statement = db.prepare("SELECT * FROM " + quote(request.name));

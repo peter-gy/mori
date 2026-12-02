@@ -192,8 +192,9 @@ composite notebook the new cell is a `%%sql` cell.
 The statement reads the live source in the same notebook. SQLite statements
 can use Mori's text matching functions. A changed source can produce different
 rows or a different order for ties. For a fixed result, choose **Export**.
-Results such as `INSERT … RETURNING`, queries with volatile expressions, and
-queries whose source Mori cannot verify offer **Export snapshot**. The export
+Results such as `INSERT … RETURNING`, queries that call a function the engine
+does not mark deterministic, such as `random()` or `now()`, and queries whose
+source Mori cannot verify offer **Export snapshot**. The export
 reads the rows retained by the original execution.
 
 ### Export table results

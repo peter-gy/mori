@@ -1131,11 +1131,11 @@ export const makeRuntime = Effect.fnUntraced(function* (
               return snapshot("The source query binding has changed.");
             }
           }
-          const definitions = await selectionSources(signal);
-          const replay = SelectionSource.liveSource(
+          const replay = await SelectionSource.liveSource(
             catalog.engine,
             source,
-            definitions,
+            { selectionSources, stableFunctions: driver.stableFunctions },
+            signal,
           );
           if (replay === undefined || replay.identity !== result.source?.identity) {
             return snapshot(

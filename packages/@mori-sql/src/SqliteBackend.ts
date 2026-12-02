@@ -323,6 +323,14 @@ export const open = Effect.fnUntraced(function* (
       const reply = await worker.call(connection, { op: "selection-sources" }, signal);
       return reply.selectionSources ?? [];
     },
+    async stableFunctions(names, signal) {
+      const reply = await worker.call(
+        connection,
+        { op: "stable-functions", names: [...names] },
+        signal,
+      );
+      return reply.stableFunctions ?? [];
+    },
     async readTable(name, signal) {
       const { arrow } = await worker.call(connection, { op: "read", name }, signal);
       if (!arrow) {

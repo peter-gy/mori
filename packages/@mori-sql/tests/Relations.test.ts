@@ -963,6 +963,75 @@ describe.each(["duckdb", "sqlite"] as const)("%s selection SQL", (engine) => {
     },
   );
 
+  const calls = {
+    duckdb: [
+      ["SELECT now() AS at", "snapshot"],
+      ["SELECT uuid() AS id", "snapshot"],
+      ["SELECT today() AS day", "snapshot"],
+      ["SELECT date_trunc('month', DATE '2024-03-05') AS month", "sql"],
+    ],
+    sqlite: [
+      ["SELECT date('now') AS day", "snapshot"],
+      ["SELECT strftime('%s') AS at", "snapshot"],
+      ["SELECT randomblob(4) AS bytes", "snapshot"],
+      ["SELECT date('2024-03-05', 'start of month') AS month", "sql"],
+    ],
+  }[engine];
+  it.each([
+    [
+      "SELECT count(*) AS n, sum(x) AS total FROM (SELECT 1 AS x UNION ALL SELECT 2 AS x)",
+      "sql",
+    ],
+    [
+      "SELECT round(x / 3.0, 2) AS share, lower('A') AS label FROM (SELECT 1 AS x)",
+      "sql",
+    ],
+    [
+      "SELECT x, row_number() OVER (ORDER BY x) AS n FROM (SELECT 1 AS x UNION ALL SELECT 2 AS x)",
+      "sql",
+    ],
+    ["SELECT random() AS value", "snapshot"],
+    ...calls,
+  ])("replays %s as %s", async (sql, kind) => {
+    const s = await setup(engine);
+    try {
+      await s.add("source", sql);
+      expect(await s.run("source")).toMatchObject({ outcome: { kind: "succeeded" } });
+      const generated = await selectionQuery(s, await forCell(s, "source"), {});
+      expect(generated).toMatchObject({ kind });
+      if (generated.kind === "sql") {
+        await s.add("replayed", generated.sql);
+        expect(await s.run("replayed")).toMatchObject({
+          outcome: { kind: "succeeded" },
+        });
+      }
+    } finally {
+      await s.close();
+    }
+  });
+
+  it.runIf(engine === "duckdb")(
+    "offers a snapshot when a macro shadows a deterministic function",
+    async () => {
+      const s = await setup(engine, { readWrite: true });
+      try {
+        const run = data(
+          await s.notebook.execute({ code: "CREATE MACRO round(x) AS random()" }),
+        );
+        expect((await s.finish(run.id))?.state).toMatchObject({
+          outcome: { kind: "succeeded" },
+        });
+        await s.add("source", "SELECT round(1.5) AS value");
+        expect(await s.run("source")).toMatchObject({ outcome: { kind: "succeeded" } });
+        expect(await selectionQuery(s, await forCell(s, "source"), {})).toMatchObject({
+          kind: "snapshot",
+        });
+      } finally {
+        await s.close();
+      }
+    },
+  );
+
   it.each(["SELECT random() AS value", 'SELECT 1 AS "label", 2 AS "LABEL"'])(
     "offers a snapshot for %s",
     async (sql) => {

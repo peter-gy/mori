@@ -7,6 +7,7 @@ import {
   DuckDBTypeId,
   ResultReturnType,
   StatementType,
+  listValue,
 } from "@duckdb/node-api";
 import type { DuckDBConnection, DuckDBValue, DuckDBType } from "@duckdb/node-api";
 import { Effect, Predicate, Schema } from "effect";
@@ -325,6 +326,20 @@ export const open = Effect.fnUntraced(function* (
           kind: object.kind === "view" ? "view" : "table",
           sql: text(object.sql),
         }));
+    },
+    // DuckDB records each overload's stability. A name replays when every overload is
+    // built in, none is volatile, and one is consistent. Names whose overloads only
+    // hold within a query, such as now() and current_date, read the clock. A user's
+    // macro can shadow a built-in name, so the catalog is read on each check.
+    async stableFunctions(names, signal) {
+      signal.throwIfAborted();
+      const result = await execution.runAndReadAll(
+        "SELECT function_name FROM duckdb_functions() WHERE lower(function_name) IN (SELECT unnest(CAST(? AS VARCHAR[]))) GROUP BY function_name HAVING bool_and(internal AND stability IS NOT NULL AND stability <> 'VOLATILE') AND bool_or(stability = 'CONSISTENT')",
+        [listValue(names)],
+      );
+      return result
+        .getRowObjectsJson()
+        .map((row) => text(row.function_name).toLowerCase());
     },
     async readTable(name, signal) {
       const result = await stream("SELECT * FROM " + quote(name), signal);

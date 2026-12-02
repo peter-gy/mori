@@ -33,6 +33,7 @@ export interface Driver {
   /** Reads temporary relation metadata while holding the execution connection's permit. */
   inspectTemporary: () => Promise<ReadonlyArray<Render.CatalogRelation>>;
   selectionSources?: (signal: AbortSignal) => Promise<ReadonlyArray<Definition>>;
+  stableFunctions?: NonNullable<Selection.Catalog["stableFunctions"]>;
   readTable?: (name: string, signal?: AbortSignal) => Promise<Capture>;
   /** Executes one statement and retains its rows when a revision is supplied. */
   execute: (
@@ -316,14 +317,15 @@ export function evaluate(
       }
 
       const candidate = source;
+      const { selectionSources, stableFunctions } = driver;
       const replay =
-        candidate && result.relation && driver.selectionSources
-          ? await driver
-              .selectionSources(signal)
-              .then((definitions) =>
-                Selection.liveSource(driver.catalog.engine, candidate, definitions),
-              )
-              .catch(() => undefined)
+        candidate && result.relation && selectionSources
+          ? await Selection.liveSource(
+              driver.catalog.engine,
+              candidate,
+              { selectionSources, stableFunctions },
+              signal,
+            ).catch(() => undefined)
           : undefined;
       return {
         media: parsed.output
