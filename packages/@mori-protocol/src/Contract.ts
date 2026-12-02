@@ -10,11 +10,24 @@ import {
 import { objects } from "@marimo-team/host-protocol/Objects";
 import { Schema } from "effect";
 import { HttpApi } from "effect/http-api";
+import bindings from "./features/bindings.ts";
 import composite from "./features/composite.ts";
+import files from "./features/files.ts";
 import output from "./features/output.ts";
+import relations from "./features/relations.ts";
+import sql from "./features/sql.ts";
 import values from "./features/values.ts";
 
-const extensions = [...features, values, composite, output] as const;
+const extensions = [
+  ...features,
+  sql,
+  values,
+  relations,
+  composite,
+  output,
+  bindings,
+  files,
+] as const;
 const contract = makeHostContract(extensions);
 
 /** The stream event schemas, including mori's experimental objects. */

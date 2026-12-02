@@ -9,7 +9,12 @@
     "./Values": "./src/features/values.ts",
     "./Composite": "./src/features/composite.ts",
     "./Schemas": "./src/Schemas.ts",
-    "./Discovery": "./src/Discovery.ts"
+    "./Discovery": "./src/Discovery.ts",
+    "./Files": "./src/features/files.ts",
+    "./Bindings": "./src/features/bindings.ts",
+    "./NumberGrid": "./src/NumberGrid.ts",
+    "./Relations": "./src/features/relations.ts",
+    "./Sql": "./src/features/sql.ts"
   },
   "scripts": {
     "openapi": "bun src/openapi.ts"

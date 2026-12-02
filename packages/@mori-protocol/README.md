@@ -31,3 +31,71 @@ its revision, and the full size in UTF-8 bytes. Read the exact retained text wit
 `GET /notebooks/<notebook_id>/outputs/<output_id>/text?revision=<revision>` under the
 API base path. The response is a JSON string. A replaced or expired output returns
 `404`.
+
+A table output carries a `mori.relation` record with the base output's `id`, its
+`execution_id`, and the table's `revision`, `columns`, and `rows`. Select
+`execution` and `mori.relation` when following table results. A replacement table
+for the same execution keeps the output ID and publishes its revision. The stream
+sends `mori.relation.removed` when the display clears, switches to media, or the
+execution leaves retention.
+
+When the notebook permits `mori.relation.query`, send
+`POST /notebooks/<notebook_id>/executions/<execution_id>/relation/query` with the
+streamed `revision` and a `query`. With the Effect client created by
+`make(apiUrl, token)`, read the first 100 rows of `relation` with
+
+```ts
+const page =
+  yield *
+  client.Notebook.queryRelation({
+    params: { notebookId, executionId: relation.execution_id },
+    payload: {
+      revision: relation.revision,
+      query: { kind: "page", offset: 0, limit: 100 },
+    },
+  });
+```
+
+When the notebook permits `mori.relation.export`, send
+`POST /notebooks/<notebook_id>/executions/<execution_id>/relation/export` with
+`revision`, `format: "parquet"`, and `selection`. The selection accepts the page
+query's `columns`, `sort`, `search`, and `filters`. The response streams a
+completed `application/vnd.apache.parquet` file with its `Content-Length`. A
+changed revision returns 412, and a missing retained table returns 404.
+
+```ts
+const response =
+  yield *
+  client.Notebook.exportRelation({
+    params: { notebookId, executionId: relation.execution_id },
+    payload: {
+      revision: relation.revision,
+      format: "parquet",
+      selection: { columns: [0], sort: [{ column: 0, direction: "asc" }] },
+    },
+  });
+```
+
+When a SQL notebook permits `mori.sql.selection`, send
+`POST /notebooks/<notebook_id>/executions/<execution_id>/relation/sql` with the
+same `revision` and `selection`. The response is `{ kind: "sql", sql }` for a
+live query that can run in the notebook, or `{ kind: "snapshot", reason }` when
+the execution's retained rows are the reproducible source. Use the export
+operation to save those rows. Generating SQL leaves the notebook unchanged.
+
+A page carries the filtered total and rows of strings and nulls. Pass
+`encoding: "json"` in the page query to request typed values. A host that supports
+the encoding echoes `encoding: "json"` on the page. Parse each non-null cell
+string as one JSON value. Use the relation descriptor and the projection
+ordinals to recover the ordered column schema. The
+[JSON file format](../../apps/@mori-web/README.md#json-file-format) defines the
+value encodings.
+
+The `profile` query returns statistics for a column by zero-based ordinal. A request
+with invalid ordinals returns `400`, an execution with no retained table returns
+`404`, and a stale revision returns `412` with the current revision.
+
+A backend may expose writable values in a running notebook. Clients discover their
+controls and current revisions on its event stream, preview edits locally, and submit
+a value when the user commits. The [runtime binding contract](features/bindings/spec.md)
+defines the commit request, concurrent edits, retries, and snapshot recovery.
