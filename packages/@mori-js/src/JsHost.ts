@@ -56,9 +56,7 @@ export interface Options {
 const operations = [
   ...Host.operations.filter(
     (operation) =>
-      !["notebook.open", "mori.relation.export", "mori.sql.catalog"].includes(
-        operation,
-      ),
+      operation !== "notebook.open" && operation !== "mori.relation.export",
   ),
   "mori.binding.commit",
   "mori.value.read",
