@@ -482,7 +482,7 @@ const update = RelationTableDef.update(($, message) => {
       }
       const { id, changes } = Notebook.create(
         snapshot,
-        query.sql,
+        query.code,
         props.sqlSelection.after,
       );
       return $.run(

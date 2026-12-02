@@ -115,7 +115,12 @@ const preview = HttpApiEndpoint.post(
 
 /** Runnable SQL in the source notebook, or the option to export the retained rows. */
 export const SelectionQuery = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("sql"), sql: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("sql"),
+    sql: Schema.String,
+    /** The code of a new cell that runs the query in this notebook. */
+    code: Schema.String,
+  }),
   Schema.Struct({ kind: Schema.Literal("snapshot"), reason: Schema.String }),
 ]);
 export type SelectionQuery = typeof SelectionQuery.Type;

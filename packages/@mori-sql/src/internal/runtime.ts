@@ -1125,10 +1125,9 @@ export const makeRuntime = Effect.fnUntraced(function* (
               "Mori could not verify the current SQL source for this result.",
             );
           }
-          return {
-            kind: "sql",
-            sql: selectionSql(catalog.engine, relation, selection, replay.from),
-          };
+          const sql = selectionSql(catalog.engine, relation, selection, replay.from);
+
+          return { kind: "sql", sql, code: sql };
         }),
       ));
   const backend: Backend.Backend = {
