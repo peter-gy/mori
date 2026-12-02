@@ -7,6 +7,7 @@ import * as NodeUtil from "node:util";
 import * as NodeUrl from "node:url";
 import * as Session from "@mori/clients/Session";
 import { Format, writeExamples } from "@mori/compose";
+import { writeExamples as writeLuaExamples } from "@mori/lua";
 import { Schemas } from "@mori/protocol/Schemas";
 import { discoverHosts } from "@mori/protocol/Discovery";
 import { Effect, Schema } from "effect";
@@ -245,6 +246,59 @@ describe("mori serve", () => {
       }
     },
   );
+
+  it("serves a directory of Lua notebooks whose live input reruns its readers", async () => {
+    const directory = await writeLuaExamples(await temporary("mori-lua-serve-"));
+    const token = "lua-serve-test";
+    const tokenFile = await credential("lua-serve", token);
+    const served = await launch(
+      [
+        "serve",
+        "lua",
+        directory,
+        "--port",
+        "0",
+        "--no-discovery",
+        "--token-file",
+        tokenFile,
+      ],
+      /api +(http:\S+)/,
+    );
+    const client = Session.connect({ url: served.match[1] ?? "", token });
+    const catalog = new Session.HostSession(client);
+
+    try {
+      const notebook = await notebookAt(catalog, "physics.lua");
+
+      try {
+        await notebook.ready;
+        const runtime = await notebook.client.start();
+
+        if (!runtime.ok) {
+          throw new Error(runtime.problem.title);
+        }
+        expect((await runCell(notebook, "gravity")).state).toMatchObject({
+          outcome: { kind: "succeeded" },
+        });
+        expect(
+          await notebook.client.commitBinding("gravity", {
+            runtime_id: runtime.data.id,
+            revision: 0,
+            value: 400,
+          }),
+        ).toMatchObject({ ok: true, data: { value: 400, revision: 1 } });
+        await notebook.waitFor((state) =>
+          [...state.outputs.values()].some((output) =>
+            output.media?.data.includes("<title>Bouncing balls at gravity 400</title>"),
+          ),
+        );
+      } finally {
+        notebook.close();
+      }
+    } finally {
+      catalog.close();
+    }
+  }, 30_000);
 
   it("grants a single catalog path on a local source host", async () => {
     const workspace = await temporary("mori-grants-");
@@ -1039,6 +1093,7 @@ describe("mori demo", () => {
     expect(await records(run.stateDir)).toEqual([
       "mori-compose",
       "mori-js",
+      "mori-lua",
       "mori-sql",
     ]);
 
@@ -1053,10 +1108,13 @@ describe("mori demo", () => {
     expect(await hosts.json()).toMatchObject([
       { id: "sql", engine: "sql", source: "managed" },
       { id: "js", engine: "js", source: "managed" },
+      { id: "lua", engine: "lua", source: "managed" },
       { id: "compose", engine: "compose", source: "managed" },
     ]);
     const files = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "js"));
     expect(files.toSorted()).toEqual(["epidemic.js", "pipeline.js", "pricing.js"]);
+    const lua = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "lua"));
+    expect(lua.toSorted()).toEqual(["automata.lua", "physics.lua"]);
     const composite = await NodeFs.readdir(
       NodePath.join(run.cwd, "examples", "compose"),
     );

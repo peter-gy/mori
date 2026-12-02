@@ -13,6 +13,7 @@ import { ComposeHost, Engines, Marimo } from "@mori/compose";
 import type * as Host from "@mori/core/Host";
 import type * as Gateway from "@mori/gateway/Gateway";
 import { JsHost } from "@mori/js";
+import { LuaHost, writeExamples as writeLuaExamples } from "@mori/lua";
 import { checkSqliteNode, SqlHost } from "@mori/sql";
 import type { CellFormat } from "@mori/sql";
 import { Cause, Effect, Exit, Fiber } from "effect";
@@ -61,6 +62,7 @@ const composeEngines = (python: string | undefined) => [
     ? []
     : [Engines.python({ checkout: NodePath.resolve(python) })]),
   Engines.js(),
+  Engines.lua(),
 ];
 
 /** The engines `mori serve` offers. */
@@ -88,10 +90,17 @@ export const engines = new Map<string, Engine>([
     },
   ],
   [
+    "lua",
+    {
+      description: "Lua notebooks with live inputs and drawings, evaluated in a worker",
+      build: (path) => LuaHost.layer({ root: NodePath.resolve(path) }),
+    },
+  ],
+  [
     "compose",
     {
       description:
-        "Composite notebooks whose cells run in DuckDB, Python, and JavaScript as one graph",
+        "Composite notebooks whose cells run in DuckDB, Python, JavaScript, and Lua as one graph",
       build: (path, options) =>
         ComposeHost.layer({
           root: NodePath.resolve(path),
@@ -108,7 +117,7 @@ const engineNames = [...engines.keys()].join("|");
 const usage = `mori serves marimo hosts and works with the notebooks they serve.
 
 Usage
-  mori demo [dir]                            serve example SQL, JavaScript, composite, and Python hosts in the browser
+  mori demo [dir]                            serve example SQL, JavaScript, Lua, composite, and Python hosts in the browser
   mori web                                   open every host on this machine in the browser
   mori serve <${engineNames}> <path>              serve a host's API and publish its record
   mori examples [dir]                        write the example databases and notebooks
@@ -323,13 +332,19 @@ async function credential(values: Values, flag: "token-file" | "key-file") {
   }
 }
 
+/** Where the Lua examples live, beside the other engines' examples. */
+const luaExamples = (paths: Examples.Layout) =>
+  writeLuaExamples(NodePath.join(NodePath.dirname(paths.js), "lua"));
+
 async function examples(target: string | undefined) {
   const paths = await Examples.write(target ?? "mori-examples");
+  const lua = await luaExamples(paths);
   process.stdout.write(
     [
       `${paint("bold", "mori")} examples`,
       `  sql     ${paths.sql}`,
       `  js      ${paths.js}`,
+      `  lua     ${lua}`,
       `  python  ${paths.python}`,
       `  compose ${paths.compose}`,
       "",
@@ -514,6 +529,7 @@ async function demo(values: Values, target: string | undefined) {
   }
 
   const paths = await Examples.write(target ?? "mori-examples");
+  const lua = await luaExamples(paths);
   const fromEnv = process.env.MARIMO_CHECKOUT;
   const checkout = values.marimo ?? (fromEnv === "" ? undefined : fromEnv);
   await untilSignal(
@@ -535,6 +551,11 @@ async function demo(values: Values, target: string | undefined) {
         host: JsHost.layer({ root: paths.js }),
         port: 0,
         name: "mori-js",
+      });
+      const luaHost = yield* serveHost({
+        host: LuaHost.layer({ root: lua }),
+        port: 0,
+        name: "mori-lua",
       });
       const marimo = python === undefined ? undefined : yield* Fiber.join(python);
       const sources: Array<{
@@ -617,6 +638,14 @@ async function demo(values: Values, target: string | undefined) {
           description: "Notebooks evaluated reactively in a worker thread",
         },
         {
+          id: "lua",
+          name: "Lua",
+          url: luaHost.api,
+          token: luaHost.token,
+          engine: "lua",
+          description: "Notebooks with live inputs and animated drawings in Lua",
+        },
+        {
           id: "compose",
           name: "Composite",
           url: compose.api,
@@ -624,8 +653,8 @@ async function demo(values: Values, target: string | undefined) {
           engine: "compose",
           description:
             checkout === undefined
-              ? "Notebooks whose DuckDB and JavaScript cells form one graph"
-              : "Notebooks whose DuckDB, Python, and JavaScript cells form one graph",
+              ? "Notebooks whose DuckDB, JavaScript, and Lua cells form one graph"
+              : "Notebooks whose DuckDB, Python, JavaScript, and Lua cells form one graph",
         },
       ];
 
