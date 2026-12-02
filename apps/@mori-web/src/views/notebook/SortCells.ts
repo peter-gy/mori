@@ -351,7 +351,7 @@ function sortable(
     }
   };
 
-  const lift = (press: Pressing, y: number) => {
+  const lift = (press: Pressing) => {
     release();
     const nodes = cells();
     const from = nodes.indexOf(press.cell);
@@ -396,9 +396,9 @@ function sortable(
       boxes,
       gap: gapOf(),
       scroller: area,
-      startY: y,
+      startY: press.y,
       startScroll: scrollOf(area),
-      y,
+      y: press.y,
       to: from,
       frame: 0,
     };
@@ -490,7 +490,7 @@ function sortable(
         handle,
         timer:
           event.pointerType === "touch"
-            ? setTimeout(() => pressing === press && lift(press, press.y), holdDelay)
+            ? setTimeout(() => pressing === press && lift(press), holdDelay)
             : undefined,
       };
       pressing = press;
@@ -515,7 +515,7 @@ function sortable(
           event.timeStamp,
         );
         if (next === "lift") {
-          lift(pressing, event.clientY);
+          lift(pressing);
         } else if (next === "abort") {
           release();
         }

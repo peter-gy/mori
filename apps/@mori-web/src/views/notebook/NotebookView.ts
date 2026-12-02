@@ -1148,23 +1148,26 @@ export const NotebookView = NotebookViewDef.make({
               ),
           }),
           model.notice !== null &&
-            h.div.class("nb-notice").children(
-              h.span.class("nb-notice-text").children(noticeText(model.notice)),
-              Button(h, { variant: "quiet", size: "sm" })
-                .disabled(h.isRunning(Notebook.Edit))
-                .on(
-                  "click",
-                  model.notice._tag === "Deleted"
-                    ? NotebookViewMessage.ClickedUndoDelete()
-                    : NotebookViewMessage.ClickedRetryMove(),
-                )
-                .children(model.notice._tag === "Deleted" ? "Undo" : "Try again"),
-              h.button
-                .class("md-icon-button")
-                .attrs({ type: "button", "aria-label": "Dismiss" })
-                .on("click", NotebookViewMessage.DismissedNotice())
-                .children(Icon(h, "close", 14)),
-            ),
+            h.div
+              .class("nb-notice")
+              .attr("role", "note")
+              .children(
+                h.span.class("nb-notice-text").children(noticeText(model.notice)),
+                Button(h, { variant: "quiet", size: "sm" })
+                  .disabled(h.isRunning(Notebook.Edit))
+                  .on(
+                    "click",
+                    model.notice._tag === "Deleted"
+                      ? NotebookViewMessage.ClickedUndoDelete()
+                      : NotebookViewMessage.ClickedRetryMove(),
+                  )
+                  .children(model.notice._tag === "Deleted" ? "Undo" : "Try again"),
+                h.button
+                  .class("md-icon-button")
+                  .attrs({ type: "button", "aria-label": "Dismiss" })
+                  .on("click", NotebookViewMessage.DismissedNotice())
+                  .children(Icon(h, "close", 14)),
+              ),
           Dialog(h, {
             props: { open: expanded !== undefined },
             onEmit: {
