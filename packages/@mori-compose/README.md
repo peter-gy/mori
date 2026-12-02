@@ -36,6 +36,8 @@ const tier = threshold > 400 ? "premium" : "standard";
 
 `%%sql` cells are `@mori/sql` cells evaluated by DuckDB, `%%js` cells are `@mori/js` cells evaluated in a worker, `%%python` cells are marimo cells, and `%%md` cells render their Markdown. A cell without a marker is Python, so the same code computes the same thing on every composite host, and it fails with `engine-unavailable` on a host without a Python engine. A marker the host does not know fails with `unknown-engine`. A Python cell that calls `input()` publishes an input that any client answers with `input.reply`.
 
+SQL and JavaScript table results support paging, filtering, sorting, and column profiles through the composite notebook. Each result keeps the snapshot from the child execution that produced it. Python outputs that carry inline records or a typed [Data Resource](https://specs.frictionlessdata.io/data-resource/) can use the same table viewer.
+
 A composite notebook has one namespace. Its analysis gives each cell the `parents` its own engine reports, with names another engine defines resolved to the cell that defines them, so a client draws one graph across engines. A name two engines define is a `multiple-definitions` error on both cells, and a cycle across engines is `cycle-dependencies`. Cells with such an error fail without running, and the cells that read them skip.
 
 ## Runs and values
@@ -44,7 +46,7 @@ A run plans against the document it was accepted in, runs one engine at a time, 
 
 An export captures a value in its producer's run. The composite makes a fresh copy for each consumer, and the consumer records the public revision it read in `depends_on`. Scalars cross as JSON. Tables cross as [Apache Arrow IPC streams](https://arrow.apache.org/docs/format/Columnar.html#ipc-streaming-format). A SQL bridge exposes a table as a relation. A JavaScript bridge reads an array of records. A Python bridge reads a list of dictionaries and accepts up to 100,000 rows within the spool's JSON byte limit (16 MiB by default). An integer outside JavaScript's safe range or a decimal must be cast to a suitable type before conversion to records.
 
-DuckDB and JavaScript run in the composite host's process, and Python runs in a `marimo edit` process the host starts when a notebook first needs it, with a host record no client discovers. Each engine keeps private notebooks of its own that no client sees, and a runtime starts the engines its notebook's cells name before it reports `ready`. The host submits each request to marimo once, so a lost answer, a request that takes longer than 30 seconds, or a stream that breaks ends the marimo process: the runtime ends `failed`, naming the Python engine, and the next runtime starts a fresh process. Composite notebooks offer every notebook operation except `runtime.execute`, so scratch code answers `501`.
+DuckDB and JavaScript run in the composite host's process, and Python runs in a `marimo edit` process the host starts when a notebook first needs it, with a host record no client discovers. Each engine keeps private notebooks of its own that no client sees, and a runtime starts the engines its notebook's cells name before it reports `ready`. The host submits each request to marimo once, so a lost answer, a request that takes longer than 30 seconds, or a stream that breaks ends the marimo process: the runtime ends `failed`, naming the Python engine, and the next runtime starts a fresh process. Run code in a cell of the appropriate engine.
 
 Use `mori.value.read` with the name and revision reported by the notebook. A cross-engine export or committed link returns its held snapshot. DuckDB and JavaScript also serve live samples. Python serves a binding once a cell in another engine reads it and its producer runs. For example, add a `%%js` cell containing `const offer = plan.tier;` and rerun the Python cell that defines `plan` to capture its new revision. Check `Mori-Capture` for the capture mode.
 
@@ -55,7 +57,7 @@ Use `mori.value.read` with the name and revision reported by the notebook. A cro
 growth = growth
 ```
 
-A link resolves its path against the composite project root. Each assignment binds the local name on the left to the source name on the right. Start the source runtime and run the cells that bind the names before running the link. The notebook in the example must appear in a host grant with the `mori.value.read` operation.
+A link resolves its path against the composite project root. The optional qualifier matches the grant’s `engine`. Custom hosts can supply any identifier beginning with a letter and containing letters, digits, underscores, periods, or hyphens. Prefix a relative filename containing a literal colon with `./`. Each assignment binds the local name on the left to the source name on the right. Start the source runtime and run the cells that bind the names before running the link. The notebook in the example must appear in a host grant with the `mori.value.read` operation.
 
 ```ts
 const grants = [

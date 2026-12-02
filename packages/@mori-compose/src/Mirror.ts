@@ -20,6 +20,7 @@ import * as Backend from "@mori/core/Backend";
 import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
 import type { ReadResult } from "@mori/core/Value";
+import type * as Relations from "@mori/protocol/Relations";
 import { Effect, Result } from "effect";
 import * as Child from "./Child.ts";
 import * as Grammar from "./Grammar.ts";
@@ -43,6 +44,7 @@ export interface Options {
   readonly runtimeId: Protocol.RuntimeId;
   readonly projections: ReadonlyMap<string, Projection.Projection>;
   readonly spool: Spool.Spool;
+  readonly relations: Map<string, RelationAddress>;
   /** The revision each public name holds, which bindings move. */
   readonly revisions: Map<string, Protocol.Revision>;
   /** The live attempt whose child run is `childRun` on `kind`. */
@@ -74,6 +76,15 @@ export interface Options {
     at: Protocol.Timestamp | null,
   ) => Effect.Effect<void>;
   readonly publishSegment: (run: RunState, segment: Segment) => Effect.Effect<void>;
+}
+
+/** The child table addressed by a public execution and relation revision. */
+export interface RelationAddress {
+  readonly child: Child.Child;
+  readonly execution: Protocol.ExecutionId;
+  readonly run: Protocol.RunId;
+  readonly descriptor: Relations.Descriptor;
+  readonly item: Protocol.ItemId;
 }
 
 /** One composite runtime's translation of its children's records. */
@@ -117,6 +128,7 @@ type Private =
       readonly kind: "cell";
       readonly attempt: Attempt;
       readonly exec: Mirrored;
+      output: Protocol.Output | null;
       /** The public item id of each child console item. */
       readonly consoles: Map<string, Protocol.ItemId>;
     }
@@ -131,6 +143,7 @@ type Private =
 interface Translation {
   /** What each child execution stands for, by child execution id. */
   readonly executions: Map<string, Private>;
+  readonly relations: Map<string, string>;
   /**
    * The public execution each child cell execution stands for, kept after the child
    * retires the execution, since a value carried forward keeps its revision.
@@ -142,7 +155,10 @@ interface Translation {
     { readonly name: string; readonly exec: Mirrored; readonly execution: string }
   >;
   /** The public input each child input stands for, by child input id. */
-  readonly inputs: Map<string, Protocol.ItemId>;
+  readonly inputs: Map<
+    string,
+    { readonly id: Protocol.ItemId; readonly execution: string }
+  >;
 }
 
 /** The milliseconds between two child timestamps, or null when either is missing. */
@@ -183,25 +199,15 @@ function dependsOf(
   );
 }
 
-/** Forgets a child execution the child retired, with its translations. */
-function retired(translation: Translation, id: string) {
-  translation.executions.delete(id);
-
-  for (const [item, bound] of translation.variables) {
-    if (bound.execution === id) {
-      translation.variables.delete(item);
-    }
-  }
-}
-
 /** Makes the mirror of one composite runtime. */
 export function make(options: Options): Mirror {
-  const { projections, revisions, report } = options;
+  const { projections, relations, revisions, report } = options;
   const translations = new Map<string, Translation>(
     [...projections.keys()].map((kind) => [
       kind,
       {
         executions: new Map(),
+        relations: new Map(),
         origins: new Map(),
         variables: new Map(),
         inputs: new Map(),
@@ -379,7 +385,7 @@ export function make(options: Options): Mirror {
           return undefined;
         }
 
-        entry = { kind: "cell", attempt, exec, consoles: new Map() };
+        entry = { kind: "cell", attempt, exec, output: null, consoles: new Map() };
         translation.origins.set(execution.id, exec.id);
       } else if (owner.kind === "bridge") {
         entry = {
@@ -676,6 +682,7 @@ export function make(options: Options): Mirror {
             return;
           }
 
+          entry.output = record.output;
           const shown = JSON.stringify(record.output.media);
 
           if (entry.exec.output !== shown) {
@@ -684,6 +691,7 @@ export function make(options: Options): Mirror {
               Backend.Event.OutputDisplayed({
                 executionId: entry.exec.id,
                 media: record.output.media,
+                relation: relations.get(entry.exec.id)?.descriptor,
               }),
             );
           }
@@ -731,7 +739,7 @@ export function make(options: Options): Mirror {
 
           const id = Ids.item();
 
-          translation.inputs.set(input.id, id);
+          translation.inputs.set(input.id, { id, execution: input.execution_id });
           inputs.set(id, { child: entry.attempt.child, input: input.id });
 
           return yield* report(
@@ -784,6 +792,77 @@ export function make(options: Options): Mirror {
       }
     });
 
+  const publishRelation = (translation: Translation, relation: Relations.Relation) =>
+    Effect.gen(function* () {
+      const { id, execution_id, revision, columns, rows } = relation;
+      const entry = translation.executions.get(execution_id);
+      if (entry?.kind !== "cell" || !entry.attempt.child.queryRelation) {
+        return;
+      }
+      if (relations.get(entry.exec.id)?.descriptor.revision === revision) {
+        return;
+      }
+
+      const descriptor = { revision, columns, rows };
+      translation.relations.set(id, execution_id);
+      relations.set(entry.exec.id, {
+        child: entry.attempt.child,
+        execution: execution_id,
+        run: entry.exec.run.id,
+        descriptor,
+        item: id,
+      });
+      yield* report(
+        Backend.Event.OutputDisplayed({
+          executionId: entry.exec.id,
+          media: entry.output?.media ?? null,
+          relation: descriptor,
+        }),
+      );
+    });
+
+  const removeRelation = (translation: Translation, id: string) =>
+    Effect.gen(function* () {
+      const execution = translation.relations.get(id);
+      translation.relations.delete(id);
+      const entry =
+        execution === undefined ? undefined : translation.executions.get(execution);
+      if (entry?.kind !== "cell" || relations.get(entry.exec.id)?.item !== id) {
+        return;
+      }
+
+      relations.delete(entry.exec.id);
+      yield* report(
+        Backend.Event.OutputDisplayed({
+          executionId: entry.exec.id,
+          media: entry.output?.media ?? null,
+        }),
+      );
+    });
+
+  const forgetExecution = (translation: Translation, id: string) => {
+    const entry = translation.executions.get(id);
+    if (entry?.kind === "cell") {
+      const address = relations.get(entry.exec.id);
+      if (address) {
+        translation.relations.delete(address.item);
+        relations.delete(entry.exec.id);
+      }
+    }
+    translation.executions.delete(id);
+    for (const [key, input] of translation.inputs) {
+      if (input.execution === id) {
+        inputs.delete(input.id);
+        translation.inputs.delete(key);
+      }
+    }
+    for (const [key, variable] of translation.variables) {
+      if (variable.execution === id) {
+        translation.variables.delete(key);
+      }
+    }
+  };
+
   return {
     observe: (kind, record) =>
       Effect.gen(function* () {
@@ -797,7 +876,16 @@ export function make(options: Options): Mirror {
           case "Execution":
             return yield* progress(kind, translation, record.execution);
           case "ExecutionRemoved":
-            return retired(translation, record.id);
+            for (const [id, variable] of translation.variables) {
+              if (variable.execution === record.id) {
+                yield* unbind(translation, id);
+              }
+            }
+            return forgetExecution(translation, record.id);
+          case "Relation":
+            return yield* publishRelation(translation, record.relation);
+          case "RelationRemoved":
+            return yield* removeRelation(translation, record.id);
           case "Output":
           case "Console":
           case "Input":
@@ -846,7 +934,7 @@ export function make(options: Options): Mirror {
       for (const translation of translations.values()) {
         for (const [id, entry] of translation.executions) {
           if (entry.attempt.run.id === runId) {
-            retired(translation, id);
+            forgetExecution(translation, id);
           }
         }
 

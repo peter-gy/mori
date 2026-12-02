@@ -4,6 +4,7 @@ import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "@effect/vitest";
 import { read } from "@mori/core/testing/ValueContract";
+import * as Inline from "../../@mori-relations/src/Inline.ts";
 import { Effect } from "effect";
 import { Engines, Marimo } from "../src/index.ts";
 import * as Python from "../src/Python.ts";
@@ -29,6 +30,64 @@ const chain = document({
 });
 
 live("a composite notebook with a Python engine", () => {
+  it("renders a typed table supplied by stock Python as an inline result", async () => {
+    const source = await open(
+      {
+        "table.mori": document({
+          table: `%%python
+class _TypedTable:
+    def _repr_mimebundle_(self):
+        return {
+            "application/vnd.dataresource+json": {
+                "schema": {"fields": [
+                    {"name": "id", "type": "integer"},
+                    {"name": "label", "type": "string"},
+                ]},
+                "data": [{"id": 9007199254740993, "label": None}, {"id": 2, "label": ""}],
+            },
+            "text/html": "<table><tr><td>fallback</td></tr></table>",
+        }
+_TypedTable()`,
+        }),
+      },
+      { engines: engines() },
+    );
+    const notebook = await source.notebook("table.mori");
+    const stream = follow(notebook.client);
+    try {
+      await until(() => stream.state.ready);
+      await notebook.start();
+      expect((await notebook.run("table")).state).toMatchObject({
+        outcome: { kind: "succeeded" },
+      });
+      await until(() => latest(stream.state, "table").output !== null);
+      const output = latest(stream.state, "table").output;
+      expect(output?.mimetype).toBe("application/vnd.marimo+mimebundle");
+      const table = output && Inline.decode(output);
+      expect(table?.columns).toEqual([
+        { name: "id", type: "integer" },
+        { name: "label", type: "string" },
+      ]);
+      expect(
+        table?.query({
+          kind: "page",
+          offset: 0,
+          limit: 10,
+          sort: [{ column: 0, direction: "asc" }],
+        }),
+      ).toMatchObject({
+        total: 2,
+        rows: [
+          ["2", ""],
+          ["9007199254740993", null],
+        ],
+      });
+    } finally {
+      stream.close();
+      await source.close();
+    }
+  }, 30_000);
+
   it("carries a DuckDB value through Python to JavaScript, outdated after an edit and current after a rerun", async () => {
     const s = await open({ "chain.mori": chain }, { engines: engines() });
 

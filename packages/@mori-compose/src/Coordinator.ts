@@ -153,6 +153,7 @@ export const make =
         }
       >();
       const mirrored = new Map<string, Mirrored>();
+      const relations = new Map<string, Mirror.RelationAddress>();
       const attempts = new Set<Attempt>();
       const runs = new Map<string, RunState>();
       /** Shutdowns under way, which end child runtimes a later runtime must not reuse. */
@@ -1325,6 +1326,25 @@ export const make =
       };
 
       const backend: Backend.Backend<Prepared> = {
+        queryRelation: (executionId, revision, query) =>
+          Effect.suspend(() => {
+            const held = relations.get(executionId);
+            if (
+              !held ||
+              held.descriptor.revision !== revision ||
+              !held.child.queryRelation ||
+              held.child.lost()
+            ) {
+              return Effect.succeed(null);
+            }
+            return held.child
+              .queryRelation(held.execution, revision, query)
+              .pipe(
+                Effect.mapError(
+                  (error) => new Backend.BackendError({ message: error.message }),
+                ),
+              );
+          }),
         readValue: (name, revision, accept) =>
           Effect.gen(function* () {
             const captured = captures.get(captureKey(name, revision));
@@ -1446,6 +1466,7 @@ export const make =
                 runtimeId,
                 projections,
                 spool: options.spool,
+                relations,
                 revisions,
                 attempt: attemptOf,
                 capture,
@@ -1604,6 +1625,12 @@ export const make =
           locked(
             Effect.gen(function* () {
               runs.delete(runId);
+
+              for (const [id, relation] of relations) {
+                if (relation.run === runId) {
+                  relations.delete(id);
+                }
+              }
 
               for (const [id, exec] of mirrored) {
                 if (exec.run.id !== runId) {

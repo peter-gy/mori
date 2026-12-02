@@ -19,6 +19,7 @@
 import type { ReadResult } from "@mori/core/Value";
 import type * as Host from "@mori/core/Host";
 import * as Protocol from "@mori/core/Protocol";
+import * as Relations from "@mori/protocol/Relations";
 import { Deferred, Effect, Exit, Queue, Schema } from "effect";
 import type * as Engines from "./Engines.ts";
 
@@ -32,12 +33,14 @@ export type Record =
   | { readonly _tag: "Runtime"; readonly runtime: Protocol.Runtime }
   | { readonly _tag: "Run"; readonly run: Protocol.Run }
   | { readonly _tag: "Execution"; readonly execution: Protocol.Execution }
-  | { readonly _tag: "ExecutionRemoved"; readonly id: string }
+  | { readonly _tag: "ExecutionRemoved"; readonly id: Protocol.ExecutionId }
   | { readonly _tag: "Output"; readonly output: Protocol.Output }
+  | { readonly _tag: "Relation"; readonly relation: Relations.Relation }
+  | { readonly _tag: "RelationRemoved"; readonly id: Protocol.ItemId }
   | { readonly _tag: "Console"; readonly console: Protocol.Console }
   | { readonly _tag: "Input"; readonly input: Protocol.Input }
   | { readonly _tag: "Variable"; readonly variable: Protocol.Variable }
-  | { readonly _tag: "VariableRemoved"; readonly id: string }
+  | { readonly _tag: "VariableRemoved"; readonly id: Protocol.ItemId }
   /** The child applied every record it held, so nothing more follows for now. */
   | { readonly _tag: "Idle" }
   /** A record that does not decode, which breaks the protocol. */
@@ -70,6 +73,11 @@ type Refusal = Protocol.Problems.ConflictProblem | Protocol.Problems.NotFoundPro
 
 /** A child notebook and the calls the owner makes on it. */
 export interface Child {
+  readonly queryRelation?: (
+    executionId: Protocol.ExecutionId,
+    revision: string,
+    query: Relations.Query,
+  ) => Effect.Effect<Relations.Result | null, ChildError>;
   readonly readValue?: (
     name: string,
     revision: Protocol.Revision,
@@ -141,6 +149,10 @@ const decoders = {
     Schema.Struct({ execution: Protocol.Schemas.Execution }),
   ),
   output: Schema.decodeUnknownSync(Schema.Struct({ output: Protocol.Schemas.Output })),
+  relation: Schema.decodeUnknownSync(
+    Schema.Struct({ "mori.relation": Relations.Relation }),
+  ),
+  itemRemoved: Schema.decodeUnknownSync(Schema.Struct({ id: Protocol.Schemas.ItemId })),
   console: Schema.decodeUnknownSync(
     Schema.Struct({ console: Protocol.Schemas.Console }),
   ),
@@ -151,7 +163,9 @@ const decoders = {
   analysis: Schema.decodeUnknownSync(
     Schema.Struct({ analysis: Protocol.Schemas.Analysis }),
   ),
-  removed: Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String })),
+  executionRemoved: Schema.decodeUnknownSync(
+    Schema.Struct({ id: Protocol.Schemas.ExecutionId }),
+  ),
 };
 
 /** One entry of a child's log, as its host appends or sends it. */
@@ -176,17 +190,21 @@ function decode(entry: Entry): Decoded | undefined {
     case "execution":
       return { _tag: "Execution", execution: decoders.execution(data).execution };
     case "execution.removed":
-      return { _tag: "ExecutionRemoved", id: decoders.removed(data).id };
+      return { _tag: "ExecutionRemoved", id: decoders.executionRemoved(data).id };
     case "output":
       return { _tag: "Output", output: decoders.output(data).output };
     case "console":
       return { _tag: "Console", console: decoders.console(data).console };
+    case "mori.relation":
+      return { _tag: "Relation", relation: decoders.relation(data)["mori.relation"] };
+    case "mori.relation.removed":
+      return { _tag: "RelationRemoved", id: decoders.itemRemoved(data).id };
     case "input":
       return { _tag: "Input", input: decoders.input(data).input };
     case "variable":
       return { _tag: "Variable", variable: decoders.variable(data).variable };
     case "variable.removed":
-      return { _tag: "VariableRemoved", id: decoders.removed(data).id };
+      return { _tag: "VariableRemoved", id: decoders.itemRemoved(data).id };
     case "analysis":
       return { _tag: "Analysis", analysis: decoders.analysis(data).analysis };
     default:
@@ -427,6 +445,16 @@ const embedded = Effect.fnUntraced(function* (
     id: notebookId,
     forms: connection.forms,
     document: handle.document,
+    ...(host.record(notebookId)?.operations.includes("mori.relation.query") && {
+      queryRelation: (executionId, revision, query) =>
+        host.queryRelation(notebookId, executionId, revision, query).pipe(
+          Effect.catchTags({
+            NotFoundProblem: () => Effect.succeed(null),
+            StaleRelationProblem: () => Effect.succeed(null),
+          }),
+          Effect.mapError(refused),
+        ),
+    }),
     readValue: (name, revision, accept) =>
       handle.readValue(name, revision, accept).pipe(
         Effect.catchTag("NotAcceptableProblem", (error) => {

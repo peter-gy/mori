@@ -79,10 +79,17 @@ export interface Options {
   readonly state?: string | undefined;
 }
 
-/** The operations a composite host offers: every one but scratch execution and `open`. */
+/** The operations a composite host offers. */
 export const operations = [
   ...Host.operations.filter(
-    (operation) => operation !== "runtime.execute" && operation !== "notebook.open",
+    (operation) =>
+      ![
+        "runtime.execute",
+        "notebook.open",
+        "mori.relation.export",
+        "mori.sql.catalog",
+        "mori.sql.catalog.query",
+      ].includes(operation),
   ),
   "mori.value.read",
 ];

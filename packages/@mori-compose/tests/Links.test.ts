@@ -6,7 +6,7 @@ import { expect, it } from "vite-plus/test";
 import { open as openJs, notebookFile } from "../../@mori-js/tests/host.ts";
 import { document, open } from "./host.ts";
 
-it("samples a granted binding and queues its reader when the source changes", async () => {
+it("samples a custom source and queues its reader when the source changes", async () => {
   const source = await openJs({
     "rates.js": notebookFile({ growth: "const growth = 2;" }),
   });
@@ -18,7 +18,7 @@ it("samples a granted binding and queues its reader when the source changes", as
     const compose = await open(
       {
         "linked.mori": document({
-          link: "%%link js:" + path + "\nrate = growth",
+          link: "%%link pricing:" + path + "\nrate = growth",
           total: "%%js\nconst total = rate * 2;",
           slow: "%%js\nawait new Promise(resolve=>setTimeout(resolve,750));",
         }),
@@ -27,7 +27,7 @@ it("samples a granted binding and queues its reader when the source changes", as
         grants: [
           {
             name: "source",
-            engine: "js",
+            engine: "pricing",
             paths: [path],
             operations: ["mori.value.read"],
             url: source.url,

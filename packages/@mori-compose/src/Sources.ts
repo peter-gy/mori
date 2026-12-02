@@ -31,8 +31,8 @@ import type * as Spool from "./Spool.ts";
 /** Explicit authority to sample named notebooks on one source host. Paths are absolute. */
 export interface Grant {
   readonly name: string;
-  /** A native SQL or JavaScript host, a composite host, or stock marimo (`python`). */
-  readonly engine: "sql" | "js" | "compose" | "python";
+  /** The source qualifier in a link, such as `js`, `lua`, or `python`. */
+  readonly engine: string;
   readonly url: URL | string;
   readonly token: string;
   readonly paths: ReadonlyArray<string>;
@@ -153,7 +153,9 @@ export class Sources {
     wake: () => void,
     signal: AbortSignal,
   ): Promise<Resolution> {
-    const qualifier = /^(sql|js|compose|python):/.exec(locator);
+    const qualifier = Path.isAbsolute(locator)
+      ? null
+      : /^([a-zA-Z][\w.-]*):/.exec(locator);
     const path = Path.resolve(this.root, locator.slice(qualifier?.[0].length ?? 0));
     const permits = (source: Source) =>
       this.#sources.includes(source) &&
@@ -335,7 +337,7 @@ export function provenance(
   const state = binding.session.state;
   const published = state.links;
 
-  if (binding.grant.engine === "compose" && published === null) {
+  if (state.composite !== null && published === null) {
     return undefined;
   }
 
