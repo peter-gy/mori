@@ -10,6 +10,8 @@
  *
  * @module
  */
+import type * as Relations from "@mori/protocol/Relations";
+import type * as Sql from "@mori/protocol/Sql";
 import type { ReadResult } from "../Value.ts";
 import { Cause, Data, Deferred, Effect, Exit, Option, Predicate } from "effect";
 import type * as Scope from "effect/Scope";
@@ -25,6 +27,59 @@ export class Fault extends Data.TaggedError("Fault")<{
 
 /** A backend's commands, each answering what went wrong as a {@link Fault}. */
 export interface Engine {
+  readonly queryRelation?:
+    | ((
+        executionId: Protocol.ExecutionId,
+        revision: string,
+        query: Relations.Query,
+      ) => Effect.Effect<Relations.Result | null, Fault>)
+    | undefined;
+  readonly exportRelation?:
+    | ((
+        executionId: Protocol.ExecutionId,
+        revision: string,
+        selection: Relations.ExportSelection,
+        destination: string,
+      ) => Effect.Effect<boolean, Fault>)
+    | undefined;
+  readonly sqlSelectionQuery?:
+    | ((
+        document: Document.State,
+        executionId: Protocol.ExecutionId,
+        revision: string,
+        selection: Relations.ExportSelection,
+      ) => Effect.Effect<Sql.SelectionQuery | null, Fault>)
+    | undefined;
+  readonly querySqlCatalog?:
+    | ((
+        request: Sql.CatalogQuery,
+      ) => Effect.Effect<
+        Relations.Result,
+        | Fault
+        | Protocol.Problems.NotFoundProblem
+        | Protocol.Problems.InvalidRequestProblem
+        | Relations.StaleRelationProblem
+      >)
+    | undefined;
+  readonly previewSqlDraft?:
+    | ((
+        code: string,
+      ) => Effect.Effect<
+        Protocol.Media,
+        | Fault
+        | Protocol.Problems.InvalidRequestProblem
+        | Protocol.Problems.ConflictProblem
+      >)
+    | undefined;
+  readonly sqlCatalog?:
+    | ((document: Document.State) => Effect.Effect<Sql.Catalog, Fault>)
+    | undefined;
+  readonly commitBinding?:
+    | ((
+        id: string,
+        value: Protocol.Json,
+      ) => Effect.Effect<void, Fault | Protocol.Problems.InvalidRequestProblem>)
+    | undefined;
   readonly readValue?:
     | ((
         name: string,
@@ -161,12 +216,68 @@ export const make = (
         );
       });
 
+    const queryRelation = backend.queryRelation;
+    const exportRelation = backend.exportRelation;
+    const sqlCatalog = backend.sqlCatalog;
+    const previewSqlDraft = backend.previewSqlDraft;
+    const querySqlCatalog = backend.querySqlCatalog;
+    const sqlSelectionQuery = backend.sqlSelectionQuery;
+    const commitBinding = backend.commitBinding;
     const readValue = backend.readValue;
     const execute = backend.execute;
     const analyze = backend.analyze;
     const save = backend.save;
 
     return {
+      queryRelation:
+        queryRelation &&
+        ((executionId, revision, query) =>
+          call("queryRelation", () => queryRelation(executionId, revision, query))),
+      exportRelation:
+        exportRelation &&
+        ((executionId, revision, selection, destination) =>
+          call("exportRelation", () =>
+            exportRelation(executionId, revision, selection, destination),
+          )),
+      sqlSelectionQuery:
+        sqlSelectionQuery &&
+        ((document, executionId, revision, selection) =>
+          call("sqlSelectionQuery", () =>
+            sqlSelectionQuery(document, executionId, revision, selection),
+          )),
+      querySqlCatalog:
+        querySqlCatalog &&
+        ((request) =>
+          call(
+            "querySqlCatalog",
+            () => querySqlCatalog(request),
+            (error) => error._tag !== "BackendError",
+          )),
+      previewSqlDraft:
+        previewSqlDraft &&
+        ((code) =>
+          call(
+            "previewSqlDraft",
+            () => previewSqlDraft(code),
+            (
+              error,
+            ): error is
+              | Protocol.Problems.InvalidRequestProblem
+              | Protocol.Problems.ConflictProblem =>
+              Predicate.isTagged(error, "InvalidRequestProblem") ||
+              Predicate.isTagged(error, "ConflictProblem"),
+          )),
+      sqlCatalog:
+        sqlCatalog && ((document) => call("sqlCatalog", () => sqlCatalog(document))),
+      commitBinding:
+        commitBinding &&
+        ((id, value) =>
+          call(
+            "commitBinding",
+            () => commitBinding(id, value),
+            (error): error is Protocol.Problems.InvalidRequestProblem =>
+              Predicate.isTagged(error, "InvalidRequestProblem"),
+          )),
       readValue:
         readValue &&
         ((name, revision, accept) =>

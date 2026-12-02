@@ -293,23 +293,15 @@ group("variable reports", () => {
 
   it.live("binds a value carried forward at the revision it keeps", () =>
     Effect.gen(function* () {
-      const { host, stream, instance } = yield* world();
-
+      const { host, stream, instance } = yield* world({
+        cells: [cell("a", "ask name?")],
+      });
       yield* host.start(call);
       yield* stream.until((entry) => describe(entry) === "runtime:ready");
       yield* host.run({ ...call, body: { cells: [{ id: cellId("a") }] } });
-      const events = yield* stream.until(
-        (entry) => describe(entry) === "run:completed:succeeded",
+      const pending = last<Protocol.Input>(
+        yield* stream.until((entry) => describe(entry) === "input:pending"),
       );
-      const execution = events
-        .filter((entry) => entry.event === "execution")
-        .map((entry) => body<Protocol.Execution>(entry))
-        .at(-1);
-
-      if (execution === undefined) {
-        return yield* Effect.die(new Error("No execution"));
-      }
-
       const carried = {
         execution_id: Schemas.ExecutionId.make("ex-earlier"),
         update: 2,
@@ -317,7 +309,7 @@ group("variable reports", () => {
 
       yield* instance.report(
         Backend.Event.VariableBound({
-          executionId: execution.id,
+          executionId: pending.execution_id,
           name: "json",
           revision: carried,
         }),
@@ -326,9 +318,11 @@ group("variable reports", () => {
 
       expect(last<Protocol.Variable>(bound)).toMatchObject({
         name: "json",
-        execution_id: execution.id,
+        execution_id: pending.execution_id,
         revision: carried,
       });
+      yield* host.reply({ ...call, body: { inputId: pending.id, value: "ok" } });
+      yield* stream.until((entry) => describe(entry) === "run:completed:succeeded");
     }).pipe(Effect.scoped),
   );
 });

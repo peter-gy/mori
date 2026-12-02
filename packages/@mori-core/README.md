@@ -151,3 +151,45 @@ A host that offers `mori.value.read` supplies `Backend.readValue`. The host
 checks the notebook's permission before resolving the name. Core checks its
 revision before sampling and again before returning the bytes. Backends also
 check the requested revision at the point where they read the binding.
+
+## Display an executing cell
+
+During a rerun, the notebook stream carries both the unfinished execution and the
+previous completed result. The old result gives up its variable bindings before the
+successor is queued. A client can keep showing its output until the successor
+displays or clears its own output. A queued attempt skipped as `superseded` leaves
+the previous result available for the following attempt.
+
+Include `execution` in stream filters that retain outputs, console entries, prompts
+or variables. An `execution.removed` discards the execution and its items together.
+On reset, rebuild the view at `ready`, resolving item references in either arrival
+order. [Upstream stream contract](https://github.com/marimo-team/marimo/blob/49d0df8d0d8a258c262a2766ce7f9ec77a68a55c/protocols/host/spec.md#following-state)
+
+To display a table, report `Backend.Event.OutputDisplayed({ executionId, relation })`
+with a revision, column names and types, and row count. The engine retains the table
+by execution and revision, serves it through `Backend.queryRelation`, and releases
+it when core calls `forget` for its run. Set `media` on the same report to provide a
+display for clients that render the base output.
+
+The host advertises `mori.relation.query` for notebooks with a table reader when
+the operation is permitted. In-process callers can use
+`host.queryRelation(notebookId, executionId, revision, query)` for the same
+permission and revision checks as HTTP.
+
+## Expose a live runtime input
+
+An engine can declare writable inputs in the first `Backend.Event.Running` for a
+runtime. For example, `bindings: [{ id: "gravity", value: 9.8, control: { kind:
+"number", min: 0, max: 20, step: 0.1 } }]` lets a client discover the current
+gravity and its bounds. The backend initializes its own state to the same value and
+implements `commitBinding(id, value)` to apply a change. Returning success
+acknowledges the submitted value. Reject an inadmissible change with
+`InvalidRequestProblem` before modifying engine state.
+
+Include `"mori.binding.commit"` in the host's operations and permit it in the
+notebook's operations. Core checks the generation, revision and control domain and
+serializes commits with other backend commands. It publishes the accepted value,
+increments the revision of a same-named variable, and answers retries. A backend
+can use `schedule` to request a dependent evaluation. The
+[wire contract](../@mori-protocol/features/bindings/spec.md) describes the
+operations a client sees.

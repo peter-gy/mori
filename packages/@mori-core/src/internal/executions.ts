@@ -2,10 +2,10 @@
  * Runs, executions, and their items for one notebook.
  *
  * Every transition returns the records to publish in order. The notebook publishes
- * them under the host lock, so this module only keeps the bookkeeping straight: a
- * cell's previous execution leaves before its next one appears, items leave before
- * their execution, and a run leaves once nothing refers to it.
+ * them under the host lock, so clients see a cell's bindings leave before the next
+ * execution is queued and its displayed result survive until the replacement settles.
  */
+import type * as Relations from "@mori/protocol/Relations";
 import * as Ids from "../Ids.ts";
 import type * as Protocol from "../Protocol.ts";
 
@@ -28,20 +28,22 @@ export type Change =
         | "console"
         | "variable"
         | "input"
-        | "mori.output.preview";
+        | "mori.output.preview"
+        | "mori.relation";
       readonly item:
         | Protocol.Output
         | Protocol.Preview
         | Protocol.Console
         | Protocol.Variable
-        | Protocol.Input;
+        | Protocol.Input
+        | Relations.Relation;
       readonly runId: Protocol.RunId | null;
       /** The run's request, or the request that answered or cancelled an input. */
       readonly requestId: string | null;
     }
   | {
       readonly _tag: "Removed";
-      readonly kind: "run" | "execution" | "output" | "console" | "variable";
+      readonly kind: "run" | "execution" | "console" | "variable" | "mori.relation";
       readonly id: string;
       readonly runId: Protocol.RunId | null;
       readonly requestId: string | null;
@@ -52,7 +54,7 @@ interface TrackedRun {
   run: Protocol.Run;
   readonly requestId: string | null;
   readonly executions: Set<string>;
-  hadExecutions: boolean;
+  readonly retired: Set<string>;
   completedAt: number | null;
   /** The worst ending of any member, including members since removed. */
   worst: "failed" | "cancelled" | null;
@@ -66,6 +68,7 @@ interface Result {
   /** The names the execution's source reads, captured when it was planned. */
   refs: ReadonlyArray<string> | undefined;
   output: Protocol.Output | null;
+  relation: Relations.Relation | null;
   fullOutput: { readonly preview: Protocol.Preview; readonly text: string } | null;
   readonly consoles: Map<string, Protocol.Console>;
   readonly variables: Map<string, Protocol.Variable>;
@@ -147,6 +150,8 @@ export class Executions {
   readonly #results = new Map<string, Result>();
   /** Each cell's latest execution. */
   readonly #cells = new Map<string, string>();
+  /** A completed result retained until its successor finishes. */
+  readonly #previous = new Map<string, string>();
   /** Each bound name and the variable item that binds it. */
   readonly #names = new Map<string, { executionId: string; itemId: string }>();
 
@@ -154,6 +159,11 @@ export class Executions {
 
   run(runId: string): Protocol.Run | undefined {
     return this.#runs.get(runId)?.run;
+  }
+
+  /** The table attached to an execution's current output. */
+  relation(executionId: string): Relations.Relation | null {
+    return this.#results.get(executionId)?.relation ?? null;
   }
 
   /** The original text for a preview revision, while its execution retains it. */
@@ -264,7 +274,7 @@ export class Executions {
       run,
       requestId,
       executions: new Set(),
-      hadExecutions: false,
+      retired: new Set(),
       completedAt: null,
       worst: null,
     });
@@ -297,15 +307,33 @@ export class Executions {
     const changes: Array<Change> = [];
 
     for (const entry of planned) {
-      if (this.#results.has(entry.id)) {
+      if (this.#results.has(entry.id) || tracked.retired.has(entry.id)) {
         continue;
       }
 
       if (entry.cellId !== null) {
-        const previous = this.#cells.get(entry.cellId);
-
-        if (previous !== undefined) {
-          changes.push(...this.#retire(previous, now));
+        const previousId = this.#cells.get(entry.cellId);
+        const previous =
+          previousId === undefined ? undefined : this.#results.get(previousId);
+        if (previous) {
+          if (previous.execution.state.status === "completed") {
+            this.#previous.set(entry.cellId, previous.execution.id);
+            changes.push(...this.#clearVariables(previous));
+          } else {
+            const queued = previous.execution.state.status === "queued";
+            const outcome: Protocol.ExecutionOutcome = queued
+              ? {
+                  kind: "skipped",
+                  reason: "superseded",
+                  message: "Replaced before evaluation",
+                  related: [],
+                }
+              : { kind: "cancelled" };
+            changes.push(...this.complete(previous.execution.id, outcome, {}, now));
+            if (!queued) {
+              changes.push(...this.#retire(previous.execution.id));
+            }
+          }
         }
       }
 
@@ -324,6 +352,7 @@ export class Executions {
         execution,
         refs: entry.cellId === null ? [] : sources(entry.codeFingerprint),
         output: null,
+        relation: null,
         fullOutput: null,
         consoles: new Map(),
         variables: new Map(),
@@ -335,7 +364,6 @@ export class Executions {
         this.#cells.set(execution.cell_id, execution.id);
       }
       tracked.executions.add(execution.id);
-      tracked.hadExecutions = true;
       changes.push({ _tag: "Execution", execution, requestId: tracked.requestId });
     }
 
@@ -417,6 +445,14 @@ export class Executions {
     );
     this.#mark(result, outcome.kind);
     changes.push(this.#execution(result));
+    const cellId = result.execution.cell_id;
+    if (cellId !== null) {
+      if (outcome.kind === "skipped" && outcome.reason === "superseded") {
+        changes.push(...this.#retire(executionId));
+      } else if (this.#cells.get(cellId) === executionId) {
+        changes.push(...this.#retirePrevious(cellId));
+      }
+    }
 
     return changes;
   }
@@ -425,6 +461,7 @@ export class Executions {
     executionId: string,
     media: Protocol.Media | null,
     preview: boolean,
+    relation: Relations.Descriptor | undefined,
   ): Array<Change> {
     const result = this.#results.get(executionId);
 
@@ -452,9 +489,14 @@ export class Executions {
       }
     }
 
-    result.output = { id, execution_id: result.execution.id, media: shown };
+    const changes = relation === undefined ? this.#clearRelation(result) : [];
+    const execution_id = result.execution.id;
+    if (relation !== undefined) {
+      result.relation = { ...structuredClone(relation), id, execution_id };
+    }
+    result.output = { id, execution_id, media: shown };
 
-    return this.#outputItems(result);
+    return [...changes, ...this.#outputItems(result)];
   }
 
   #outputItems(result: Result): Array<Change> {
@@ -470,7 +512,29 @@ export class Executions {
       );
     }
 
+    if (result.relation !== null) {
+      changes.push(this.#item("mori.relation", result, result.relation));
+    }
+
     return changes;
+  }
+
+  #clearRelation(result: Result): Array<Change> {
+    if (result.relation === null) {
+      return [];
+    }
+    const { id } = result.relation;
+    const runId = result.execution.run_id;
+    result.relation = null;
+    return [
+      {
+        _tag: "Removed",
+        kind: "mori.relation",
+        id,
+        runId,
+        requestId: this.#request(runId),
+      },
+    ];
   }
 
   appendConsole(
@@ -528,10 +592,17 @@ export class Executions {
   ): Array<Change> {
     const result = this.#results.get(executionId);
 
-    if (!result || result.execution.cell_id === null) {
+    if (
+      !result ||
+      result.execution.cell_id === null ||
+      this.#cells.get(result.execution.cell_id) !== executionId
+    ) {
       return [];
     }
     const existing = [...result.variables.values()].find((item) => item.name === name);
+    if (result.execution.state.status === "completed" && !existing) {
+      return [];
+    }
 
     const item: Protocol.Variable = {
       id: existing?.id ?? Ids.item(),
@@ -553,6 +624,7 @@ export class Executions {
     type: string | null | undefined,
     preview: string | null | undefined,
     exemptCell: Protocol.CellId | undefined,
+    requestId?: string | null,
   ): Array<Change> {
     const bound = this.#names.get(name);
     const result = bound && this.#results.get(bound.executionId);
@@ -570,7 +642,10 @@ export class Executions {
     };
 
     result.variables.set(item.id, item);
-    const changes: Array<Change> = [this.#item("variable", result, item)];
+    const changed = this.#item("variable", result, item);
+    const changes: Array<Change> = [
+      requestId === undefined ? changed : { ...changed, requestId },
+    ];
 
     if (exemptCell !== undefined) {
       changes.push(...this.#keepCurrent(exemptCell, previous.revision, item));
@@ -711,15 +786,7 @@ export class Executions {
       }
 
       if (result.execution.state.status !== "completed") {
-        changes.push(...this.#cancelInputs(result, undefined));
-        result.execution = completedExecution(
-          result.execution,
-          { kind: "cancelled" },
-          now,
-          {},
-        );
-        tracked.worst ??= "cancelled";
-        changes.push(this.#execution(result));
+        changes.push(...this.complete(id, { kind: "cancelled" }, {}, now));
       }
     }
 
@@ -753,15 +820,11 @@ export class Executions {
       if (status === "completed") {
         continue;
       }
-      changes.push(...this.#cancelInputs(result, undefined));
-
       const outcome: Protocol.ExecutionOutcome =
         failure !== null && status === "running"
           ? internalFailure(failure)
           : { kind: "cancelled" };
-
-      result.execution = completedExecution(result.execution, outcome, now, {});
-      changes.push(this.#execution(result));
+      changes.push(...this.complete(result.execution.id, outcome, {}, now));
     }
 
     for (const tracked of this.#runs.values()) {
@@ -785,21 +848,17 @@ export class Executions {
   }
 
   /** Removes a deleted cell's completed result. A running one stays until its run ends. */
-  removeCell(cellId: string, now: Protocol.Timestamp): Array<Change> {
-    const executionId = this.#cells.get(cellId);
-
-    if (executionId === undefined) {
-      return [];
-    }
-    const result = this.#results.get(executionId);
-
-    if (result?.execution.state.status === "completed") {
-      return this.#retire(executionId, now);
-    }
-
+  removeCell(cellId: string): Array<Change> {
+    const current = this.#cells.get(cellId);
     this.#cells.delete(cellId);
-
-    return [];
+    const changes = this.#retirePrevious(cellId);
+    if (
+      current !== undefined &&
+      this.#results.get(current)?.execution.state.status === "completed"
+    ) {
+      changes.push(...this.#retire(current));
+    }
+    return changes;
   }
 
   /**
@@ -831,7 +890,7 @@ export class Executions {
     return changes;
   }
 
-  /** Removes every result and run, items first. */
+  /** Removes every execution with its items, then the runs. */
   clear(): Array<Change> {
     const changes: Array<Change> = [];
 
@@ -949,34 +1008,41 @@ export class Executions {
     return [this.#execution(result)];
   }
 
-  /** Replaces a cell's latest execution, which must have completed. */
-  #retire(executionId: string, now: Protocol.Timestamp): Array<Change> {
-    const result = this.#results.get(executionId);
+  #clearVariables(result: Result): Array<Change> {
+    const changes: Array<Change> = [];
+    const runId = result.execution.run_id;
+    for (const item of result.variables.values()) {
+      if (this.#names.get(item.name)?.itemId === item.id) {
+        this.#names.delete(item.name);
+      }
+      changes.push({
+        _tag: "Removed",
+        kind: "variable",
+        id: item.id,
+        runId,
+        requestId: this.#request(runId),
+      });
+    }
+    result.variables.clear();
+    return changes;
+  }
 
+  #retirePrevious(cellId: string): Array<Change> {
+    const id = this.#previous.get(cellId);
+    this.#previous.delete(cellId);
+    return id === undefined ? [] : this.#retire(id);
+  }
+
+  #retire(executionId: string): Array<Change> {
+    const result = this.#results.get(executionId);
     if (!result) {
       return [];
     }
-    const changes: Array<Change> = [];
-
-    if (result.execution.state.status !== "completed") {
-      changes.push(...this.#cancelInputs(result, undefined));
-      result.execution = completedExecution(
-        result.execution,
-        { kind: "cancelled" },
-        now,
-        {},
-      );
-      this.#mark(result, "cancelled");
-      changes.push(this.#execution(result));
-    }
-
     const tracked = this.#tracked(result);
-    changes.push(...this.#remove(executionId));
-
+    const changes = this.#remove(executionId);
     if (tracked) {
       changes.push(...this.#close(tracked));
     }
-
     return changes;
   }
 
@@ -990,7 +1056,8 @@ export class Executions {
       if (
         execution !== undefined &&
         execution.cell_id !== null &&
-        this.#cells.get(execution.cell_id) !== id
+        this.#cells.get(execution.cell_id) !== id &&
+        this.#previous.get(execution.cell_id) !== id
       ) {
         changes.push(...this.#remove(id));
       }
@@ -1006,7 +1073,7 @@ export class Executions {
     if (
       tracked.run.state.status !== "completed" ||
       tracked.executions.size > 0 ||
-      !tracked.hadExecutions
+      tracked.retired.size === 0
     ) {
       return [];
     }
@@ -1024,49 +1091,40 @@ export class Executions {
     ];
   }
 
-  /** Removes an execution and its items, items first. Inputs leave with it. */
+  /** The execution removal also retires its output, console, variables and inputs. */
   #remove(executionId: string): Array<Change> {
     const result = this.#results.get(executionId);
-
     if (!result) {
       return [];
     }
-    const runId = result.execution.run_id;
-    const requestId = this.#request(runId);
-
-    const removed = (
-      kind: "execution" | "output" | "console" | "variable",
-      id: string,
-    ) => ({ _tag: "Removed", kind, id, runId, requestId }) as const;
-
-    const changes: Array<Change> = [];
-
-    if (result.output) {
-      changes.push(removed("output", result.output.id));
-    }
-
-    for (const id of result.consoles.keys()) {
-      changes.push(removed("console", id));
-    }
-
-    for (const [id, item] of result.variables) {
-      changes.push(removed("variable", id));
-      const bound = this.#names.get(item.name);
-
-      if (bound?.itemId === id) {
+    for (const item of result.variables.values()) {
+      if (this.#names.get(item.name)?.itemId === item.id) {
         this.#names.delete(item.name);
       }
     }
-
-    changes.push(removed("execution", executionId));
-    this.#results.delete(executionId);
     const cellId = result.execution.cell_id;
-
-    if (cellId !== null && this.#cells.get(cellId) === executionId) {
-      this.#cells.delete(cellId);
+    if (cellId !== null) {
+      if (this.#cells.get(cellId) === executionId) {
+        this.#cells.delete(cellId);
+      }
+      if (this.#previous.get(cellId) === executionId) {
+        this.#previous.delete(cellId);
+      }
     }
-    this.#tracked(result)?.executions.delete(executionId);
-
-    return changes;
+    const runId = result.execution.run_id;
+    const tracked = this.#tracked(result);
+    tracked?.executions.delete(executionId);
+    tracked?.retired.add(executionId);
+    this.#results.delete(executionId);
+    return [
+      ...this.#clearRelation(result),
+      {
+        _tag: "Removed",
+        kind: "execution",
+        id: executionId,
+        runId,
+        requestId: this.#request(runId),
+      },
+    ];
   }
 }

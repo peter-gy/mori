@@ -26,6 +26,15 @@ const open = (host: Host.Interface, request: Host.EventsRequest = { notebookId: 
 
 const names = (entries: ReadonlyArray<StreamLog.Entry>) => entries.map(describe);
 
+const executionIds = (events: ReadonlyArray<StreamLog.Entry>) =>
+  events.flatMap((entry) =>
+    entry.event === "execution" ? [body<Protocol.Execution>(entry).id] : [],
+  );
+const outputs = (events: ReadonlyArray<StreamLog.Entry>) =>
+  events.flatMap((entry) =>
+    entry.event === "output" ? [body<Protocol.Output>(entry)] : [],
+  );
+
 /** The notebook's live runtime, which a test names in the reports it makes as its backend. */
 const liveRuntime = (host: Host.Interface) =>
   Effect.flatMap(host.notebook(n1), (handle) => handle.runtime).pipe(
@@ -333,36 +342,140 @@ group("runs", () => {
       }).pipe(Effect.scoped),
   );
 
-  it.live("removes a cell's previous execution and its items before the next one", () =>
-    Effect.gen(function* () {
-      const { host } = yield* setup();
-      const stream = yield* startReady(host);
-      const cells = { cells: [{ id: cellId("a") }] };
-      yield* host.run({ key: "first", notebookId: n1, body: cells });
+  it.live(
+    "keeps the previous result until the next execution finishes and removes its bindings before that execution begins",
+    () =>
+      Effect.gen(function* () {
+        const { host } = yield* setup();
+        const stream = yield* startReady(host);
+        const cells = { cells: [{ id: cellId("a") }] };
+        yield* host.run({ key: "first", notebookId: n1, body: cells });
 
-      const first = yield* stream.until(
-        (entry) => describe(entry) === "run:completed:succeeded",
-      );
+        const first = yield* stream.until(
+          (entry) => describe(entry) === "run:completed:succeeded",
+        );
 
-      const previous = body<Protocol.Execution>(
-        first.find((entry) => entry.event === "execution")!,
-      );
+        const previous = body<Protocol.Execution>(
+          first.find((entry) => entry.event === "execution")!,
+        );
 
-      yield* host.run({ key: "second", notebookId: n1, body: cells });
+        yield* host.run({ key: "second", notebookId: n1, body: cells });
 
-      const second = yield* stream.until(
-        (entry) => describe(entry) === "execution:queued",
-      );
+        const second = yield* stream.until(
+          (entry) => describe(entry) === "execution:queued",
+        );
 
-      expect(names(second)).toEqual([
-        "run:queued",
-        "variable.removed",
-        "execution.removed",
-        "run.removed",
-        "execution:queued",
-      ]);
-      expect(second[2]?.data).toMatchObject({ id: previous.id, request_id: "first" });
-    }).pipe(Effect.scoped),
+        expect(names(second)).toEqual([
+          "run:queued",
+          "variable.removed",
+          "execution:queued",
+        ]);
+        const finished = yield* stream.until((entry) => entry.event === "run.removed");
+        expect(names(finished).slice(-3)).toEqual([
+          "execution:completed:succeeded",
+          "execution.removed",
+          "run.removed",
+        ]);
+        expect(finished.at(-2)?.data).toMatchObject({
+          id: previous.id,
+          request_id: "first",
+        });
+      }).pipe(Effect.scoped),
+  );
+
+  it.live(
+    "keeps the displayed result through superseded attempts, then retires it on completion",
+    () =>
+      Effect.gen(function* () {
+        const { host, instance } = yield* setup({ cells: [cell("a", "show 42")] });
+        const stream = yield* startReady(host);
+        yield* host.run({
+          key: "first",
+          notebookId: n1,
+          body: { cells: [{ id: cellId("a") }] },
+        });
+        const first = yield* stream.until(
+          (entry) => describe(entry) === "run:completed:succeeded",
+        );
+        const display = body<Protocol.Output>(
+          first.find((entry) => entry.event === "output")!,
+        );
+        const runId = Ids.run();
+        yield* instance.report(
+          Backend.Event.Scheduled({
+            runtimeId: yield* liveRuntime(host),
+            runId,
+            origin: { kind: "runtime" },
+          }),
+        );
+        const fingerprint = yield* fingerprintOf(host, "a");
+        const plan = (id: Protocol.ExecutionId) =>
+          instance.report(
+            Backend.Event.Planned({
+              runId,
+              executions: [{ id, cellId: cellId("a"), codeFingerprint: fingerprint }],
+            }),
+          );
+        const queued = Ids.execution();
+        yield* plan(queued);
+        yield* stream.until((entry) => describe(entry) === "execution:queued");
+        const snapshot = (cursor?: string) =>
+          Effect.flatMap(
+            open(host, { notebookId: n1, kinds: "execution,output", cursor }),
+            (watcher) => watcher.ready,
+          );
+        const pending = yield* snapshot();
+        expect(new Set(executionIds(pending))).toEqual(
+          new Set([display.execution_id, queued]),
+        );
+        expect(outputs(pending)).toEqual([display]);
+        yield* instance.report(
+          Backend.Event.Completed({
+            executionId: queued,
+            outcome: {
+              kind: "skipped",
+              reason: "superseded",
+              message: "Replaced before starting",
+              related: [],
+            },
+          }),
+        );
+        yield* stream.until(
+          (entry) => entry.event === "execution.removed" && entry.data.id === queued,
+        );
+        expect(executionIds(yield* snapshot())).toEqual([display.execution_id]);
+        const replacement = Ids.execution();
+        yield* plan(replacement);
+        yield* instance.report(Backend.Event.Started({ executionId: replacement }));
+        yield* instance.report(
+          Backend.Event.OutputDisplayed({ executionId: replacement, media: null }),
+        );
+        yield* instance.report(
+          Backend.Event.Completed({
+            executionId: replacement,
+            outcome: { kind: "succeeded" },
+          }),
+        );
+        yield* instance.report(Backend.Event.RunDone({ runId, outcome: "succeeded" }));
+        yield* stream.until((entry) => describe(entry) === "run:completed:succeeded");
+        const settled = yield* snapshot();
+        expect(executionIds(settled)).toEqual([replacement]);
+        expect(outputs(settled)).toEqual([
+          expect.objectContaining({ execution_id: replacement, media: null }),
+        ]);
+
+        const replay = yield* snapshot(pending.at(-1)?.id);
+        const skippedRemoval = replay.findIndex(
+          (entry) => entry.event === "execution.removed" && entry.data.id === queued,
+        );
+        expect(skippedRemoval).toBeGreaterThanOrEqual(0);
+        const resumed = yield* snapshot(replay[skippedRemoval]?.id);
+        expect(resumed.slice(0, -1)).toEqual(replay.slice(skippedRemoval + 1, -1));
+        expect(outputs(resumed)).toEqual(outputs(settled));
+        expect(
+          resumed.filter((entry) => entry.event === "execution.removed"),
+        ).toMatchObject([{ data: { id: display.execution_id } }]);
+      }).pipe(Effect.scoped),
   );
 
   it.live("refuses a run that names a missing or changed cell", () =>
@@ -682,7 +795,6 @@ group("runs", () => {
       ).toEqual(["run:completed:succeeded", "execution:completed:succeeded", "output"]);
       const removed = yield* stream.until((entry) => entry.event === "run.removed");
       expect(names(removed).filter((name) => name !== "attachment")).toEqual([
-        "output.removed",
         "execution.removed",
         "run.removed",
       ]);
@@ -811,7 +923,6 @@ group("documents", () => {
       const events = yield* stream.until((entry) => entry.event === "document");
       expect(names(events)).toEqual([
         "cell",
-        "output.removed",
         "execution.removed",
         "run.removed",
         "cell.removed",

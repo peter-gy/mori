@@ -11,6 +11,7 @@
  *
  * @module
  */
+import type * as Sql from "@mori/protocol/Sql";
 import {
   Clock,
   Deferred,
@@ -21,9 +22,13 @@ import {
   Queue,
   Ref,
   Result,
+  Schema,
   Scope,
   Semaphore,
 } from "effect";
+import * as Bindings from "@mori/protocol/Bindings";
+import * as Relations from "@mori/protocol/Relations";
+import * as RuntimeBindings from "./internal/bindings.ts";
 import type * as Backend from "./Backend.ts";
 import * as Document from "./Document.ts";
 import * as Ids from "./Ids.ts";
@@ -58,6 +63,63 @@ export interface AttachmentInput {
 
 /** The commands and state of one notebook. */
 export interface Interface {
+  /** Reads the retained table if the execution still displays the requested revision. */
+  readonly queryRelation: (
+    executionId: Protocol.ExecutionId,
+    revision: string,
+    query: Relations.Query,
+  ) => Effect.Effect<
+    Relations.Result,
+    | Problems.InvalidRequestProblem
+    | Problems.NotFoundProblem
+    | Problems.UnsupportedOperationProblem
+    | Problems.InternalProblem
+    | Relations.StaleRelationProblem
+  >;
+  /** Writes the selected rows of the current relation revision as Parquet. */
+  readonly exportRelation: (
+    executionId: Protocol.ExecutionId,
+    revision: string,
+    selection: Relations.ExportSelection,
+    destination: string,
+  ) => Effect.Effect<void, Effect.Error<ReturnType<Interface["queryRelation"]>>>;
+  /** Applies a revision-checked value to a binding owned by the ready runtime. */
+  readonly commitBinding: (
+    id: string,
+    commit: Bindings.Commit,
+    requestId: string | null,
+  ) => Effect.Effect<Bindings.Binding, Problem | Bindings.StaleBindingProblem>;
+  /** Compiles a selection from the current execution revision into notebook SQL. */
+  readonly sqlSelectionQuery: (
+    executionId: Protocol.ExecutionId,
+    revision: string,
+    selection: Relations.ExportSelection,
+  ) => Effect.Effect<
+    Sql.SelectionQuery,
+    Effect.Error<ReturnType<Interface["queryRelation"]>>
+  >;
+  /** Reads live catalog rows or a profile when offered by the backend. */
+  readonly querySqlCatalog: (
+    request: Sql.CatalogQuery,
+  ) => Effect.Effect<
+    Relations.Result,
+    Effect.Error<ReturnType<Interface["queryRelation"]>>
+  >;
+  /** Previews a draft without changing the notebook or its runtime bindings. */
+  readonly previewSqlDraft: (
+    code: string,
+  ) => Effect.Effect<
+    Protocol.Media,
+    | Problems.InvalidRequestProblem
+    | Problems.ConflictProblem
+    | Problems.InternalProblem
+    | Problems.UnsupportedOperationProblem
+  >;
+  /** Reads the current SQL schema when offered by the backend. */
+  readonly sqlCatalog: Effect.Effect<
+    Sql.Catalog,
+    Problems.InternalProblem | Problems.UnsupportedOperationProblem
+  >;
   /** Reads the full text identified by an output preview. */
   readonly readOutput: (
     id: string,
@@ -194,6 +256,17 @@ export interface Interface {
  * Calling these without the lock breaks the ordering guarantees of the stream.
  */
 export interface Handle extends Interface {
+  /** Whether the engine serves queries of its retained display tables. */
+  readonly acceptsRelationQueries: boolean;
+  /** Whether the engine can generate SQL for a retained result. */
+  readonly acceptsSqlSelections: boolean;
+  /** Whether the engine exports its retained tables as Parquet. */
+  readonly acceptsRelationExports: boolean;
+  /** Whether this notebook has an engine that accepts commits to live bindings. */
+  readonly acceptsBindings: boolean;
+  readonly hasSqlCatalog: boolean;
+  readonly acceptsSqlDrafts: boolean;
+  readonly acceptsSqlCatalogQueries: boolean;
   /** The notebook snapshot in protocol order, or its runtime and attachments for the catalog. */
   readonly snapshot: (scope?: "catalog" | "notebook") => ReadonlyArray<StreamLog.Entry>;
   /**
@@ -255,6 +328,8 @@ interface Runner {
 
 /** How many analyzed sources a notebook remembers the references of. */
 const rememberedSources = 512;
+const isRelationQuery = Schema.is(Relations.Query);
+const isExportSelection = Schema.is(Relations.ExportSelection);
 
 type RecordKind =
   | "cell"
@@ -262,6 +337,7 @@ type RecordKind =
   | "analysis"
   | "runtime"
   | "attachment"
+  | "mori.binding"
   | "run"
   | "execution"
   | "output"
@@ -323,6 +399,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const document = yield* Ref.make(options.document);
   let published = Document.record(options.document);
   let runtime: Protocol.Runtime | null = null;
+  let bindings = new Map<string, Bindings.Binding>();
   /** The runtime a restart reserved to replace the live one, with the restart's request. */
   let replacement: {
     readonly runtime: Protocol.Runtime;
@@ -484,7 +561,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       | "mori.composite"
       | "mori.links"
       | "mori.segment"
-      | "mori.output.preview",
+      | "mori.output.preview"
+      | "mori.relation",
     body: Protocol.Json,
     requestId: string | null,
     runId: string | null = null,
@@ -497,7 +575,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     });
 
   const remove = (
-    kind: Exclude<RecordKind, "document" | "analysis" | "input"> | "mori.segment",
+    kind:
+      | Exclude<RecordKind, "document" | "analysis" | "input" | "output">
+      | "mori.segment"
+      | "mori.relation",
     id: string,
     requestId: string | null,
     runId: string | null = null,
@@ -665,7 +746,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     }
 
     for (const id of applied.removed) {
-      yield* apply(executions.removeCell(id, now()));
+      yield* apply(executions.removeCell(id));
       remove("cell", id, requestId);
     }
 
@@ -705,7 +786,17 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     return created;
   };
 
+  const clearBindings = (requestId: string | null) => {
+    for (const id of bindings.keys()) {
+      remove("mori.binding", id, requestId);
+    }
+    bindings.clear();
+  };
+
   const setRuntime = (next: Protocol.Runtime) => {
+    if (next.state.status !== "ready") {
+      clearBindings(runtimeRequest);
+    }
     runtime = next;
     publish("runtime", next, runtimeRequest);
 
@@ -723,6 +814,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     if (runtime === null) {
       return;
     }
+    clearBindings(requestId);
     const removed = runtime;
     runtime = null;
     remove("runtime", removed.id, requestId);
@@ -910,11 +1002,30 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         return;
       case "Running":
         if (current.state.status === "starting" || current.state.status === "ready") {
+          const requestId = runtimeRequest;
+          if (current.state.status === "starting" && event.bindings?.length) {
+            const declared = RuntimeBindings.initial(current.id, event.bindings);
+            if (typeof declared === "string" || !engine.commitBinding) {
+              return yield* endRuntime(current, {
+                kind: "failed",
+                message:
+                  typeof declared === "string"
+                    ? declared
+                    : "Writable bindings require a commitBinding handler",
+              });
+            }
+            bindings = declared;
+          }
           setRuntime({
             ...current,
             marimo_version: event.version ?? null,
             state: { status: "ready" },
           });
+          if (current.state.status === "starting") {
+            for (const binding of bindings.values()) {
+              publish("mori.binding", binding, requestId);
+            }
+          }
         }
 
         return;
@@ -1031,8 +1142,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         return yield* apply(
           executions.display(
             event.executionId,
-            event.media,
+            event.media ?? null,
             options.previewOutputs === true,
+            event.relation,
           ),
         );
       case "ConsoleAppended":
@@ -1153,10 +1265,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
    * same way before the step, so no command reaches the backend ahead of it. Only the
    * holder of control runs it.
    */
-  const decide = <A, B, E>(
+  const decide = <A, B, E, E2 = never>(
     step: Effect.Effect<A, E>,
-    call: (decided: A) => Effect.Effect<B>,
-  ): Effect.Effect<readonly [A, B], E> =>
+    call: (decided: A) => Effect.Effect<B, E2>,
+  ): Effect.Effect<readonly [A, B], E | E2> =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         for (;;) {
@@ -1517,6 +1629,128 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     return run;
   });
 
+  const readRelation = Effect.fnUntraced(function* <A>(
+    executionId: Protocol.ExecutionId,
+    revision: string,
+    read: (
+      relation: Relations.Descriptor,
+    ) => Effect.Effect<A | null, Engine.Fault | Problems.InvalidRequestProblem>,
+  ) {
+    const missing = new Problems.NotFoundProblem({
+      detail: `Execution ${executionId} has no retained table`,
+    });
+    const current = locked(
+      Effect.gen(function* () {
+        yield* absorb;
+        yield* require();
+        const relation = executions.relation(executionId);
+        if (relation === null) {
+          return yield* missing;
+        }
+        if (relation.revision !== revision) {
+          return yield* new Relations.StaleRelationProblem({
+            revision: relation.revision,
+          });
+        }
+        return relation;
+      }),
+    );
+    const result = yield* Effect.result(read(yield* current));
+    yield* current;
+    if (Result.isFailure(result)) {
+      return yield* result.failure._tag === "InvalidRequestProblem"
+        ? result.failure
+        : new Problems.InternalProblem({ detail: result.failure.message });
+    }
+    if (result.success === null) {
+      return yield* missing;
+    }
+    return result.success;
+  });
+
+  const queryRelation: Interface["queryRelation"] = (executionId, revision, query) => {
+    const read = engine.queryRelation;
+    if (!read) {
+      return Effect.fail(
+        new Problems.UnsupportedOperationProblem({
+          detail: "This engine cannot query retained tables",
+        }),
+      );
+    }
+    return readRelation(executionId, revision, (relation) =>
+      isRelationQuery(query) && Relations.admits(relation.columns.length, query)
+        ? read(executionId, revision, query)
+        : Effect.fail(
+            new Problems.InvalidRequestProblem({
+              detail: "Expected a bounded table query with valid column ordinals",
+            }),
+          ),
+    );
+  };
+
+  const exportRelation: Interface["exportRelation"] = (
+    executionId,
+    revision,
+    selection,
+    destination,
+  ) => {
+    const write = engine.exportRelation;
+    if (!write) {
+      return Effect.fail(
+        new Problems.UnsupportedOperationProblem({
+          detail: "This engine cannot export retained tables",
+        }),
+      );
+    }
+    return readRelation(executionId, revision, (relation) =>
+      isExportSelection(selection) &&
+      Relations.admits(relation.columns.length, {
+        ...selection,
+        kind: "page",
+        offset: 0,
+        limit: 1,
+      })
+        ? write(executionId, revision, selection, destination).pipe(
+            Effect.map((written) => (written ? true : null)),
+          )
+        : Effect.fail(
+            new Problems.InvalidRequestProblem({
+              detail: "Expected an export selection with valid column ordinals",
+            }),
+          ),
+    ).pipe(Effect.asVoid);
+  };
+
+  const sqlSelectionQuery: Interface["sqlSelectionQuery"] = (
+    executionId,
+    revision,
+    selection,
+  ) => {
+    const compile = engine.sqlSelectionQuery;
+    if (!compile) {
+      return Effect.fail(
+        new Problems.UnsupportedOperationProblem({
+          detail: "This engine cannot generate SQL for retained tables",
+        }),
+      );
+    }
+    return readRelation(executionId, revision, (relation) =>
+      isExportSelection(selection) &&
+      Relations.admits(relation.columns.length, {
+        ...selection,
+        kind: "page",
+        offset: 0,
+        limit: 1,
+      })
+        ? compile(Ref.getUnsafe(document), executionId, revision, selection)
+        : Effect.fail(
+            new Problems.InvalidRequestProblem({
+              detail: "Expected a SQL selection with valid column ordinals",
+            }),
+          ),
+    );
+  };
+
   const readValue: Interface["readValue"] = Effect.fnUntraced(
     function* (name, revision, accept) {
       const read = engine.readValue;
@@ -1576,6 +1810,59 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   );
 
   const handle: Handle = {
+    acceptsRelationQueries: engine.queryRelation !== undefined,
+    acceptsSqlSelections: engine.sqlSelectionQuery !== undefined,
+    sqlSelectionQuery,
+    queryRelation,
+    acceptsRelationExports: engine.exportRelation !== undefined,
+    exportRelation,
+    acceptsBindings: engine.commitBinding !== undefined,
+    hasSqlCatalog: engine.sqlCatalog !== undefined,
+    acceptsSqlCatalogQueries: engine.querySqlCatalog !== undefined,
+    querySqlCatalog: (request) => {
+      const read = engine.querySqlCatalog;
+      return read
+        ? read(request).pipe(
+            Effect.catchTag("Fault", (fault) =>
+              Effect.fail(new Problems.InternalProblem({ detail: fault.message })),
+            ),
+          )
+        : Effect.fail(
+            new Problems.UnsupportedOperationProblem({
+              detail: "This engine cannot query live catalog relations",
+            }),
+          );
+    },
+    acceptsSqlDrafts: engine.previewSqlDraft !== undefined,
+    previewSqlDraft: (code) =>
+      engine.previewSqlDraft
+        ? engine
+            .previewSqlDraft(code)
+            .pipe(
+              Effect.catchTag("Fault", (error) =>
+                Effect.fail(new Problems.InternalProblem({ detail: error.message })),
+              ),
+            )
+        : Effect.fail(
+            new Problems.UnsupportedOperationProblem({
+              detail: "This engine has no protected SQL draft preview.",
+            }),
+          ),
+    sqlCatalog: Effect.gen(function* () {
+      const inspect = engine.sqlCatalog;
+      if (!inspect) {
+        return yield* new Problems.UnsupportedOperationProblem({
+          detail: "The notebook has no SQL catalog",
+        });
+      }
+      const current = yield* Ref.get(document);
+      return yield* inspect(current).pipe(
+        Effect.mapError(
+          (fault) => new Problems.InternalProblem({ detail: fault.message }),
+        ),
+      );
+    }),
+
     readOutput: (id, revision) =>
       Effect.suspend(() => {
         const text = executions.outputText(id, revision);
@@ -1995,6 +2282,69 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         ),
       ),
 
+    commitBinding: (id, commit, requestId) =>
+      controlled(
+        decide(
+          Effect.gen(function* () {
+            yield* absorb;
+            const live = yield* requireReady();
+            return yield* RuntimeBindings.prepare(
+              live.id,
+              bindings.get(id),
+              id,
+              commit,
+            );
+          }),
+          (before) =>
+            Effect.gen(function* () {
+              if (RuntimeBindings.sameValue(before.value, commit.value)) {
+                return before;
+              }
+              const write = engine.commitBinding;
+              if (!write) {
+                return yield* new Problems.UnsupportedOperationProblem({
+                  detail: "The engine does not accept binding commits",
+                });
+              }
+              const value = structuredClone(commit.value);
+              yield* write(id, structuredClone(value)).pipe(
+                Effect.catchTag("Fault", (fault) =>
+                  faulted(before.runtime_id, fault).pipe(
+                    Effect.andThen(
+                      Effect.fail(
+                        new Problems.InternalProblem({ detail: fault.message }),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+              return yield* locked(
+                Effect.gen(function* () {
+                  yield* absorb;
+                  yield* requireReady();
+                  if (bindings.get(id) !== before) {
+                    return yield* new Bindings.StaleBindingProblem({
+                      binding: bindings.get(id) ?? null,
+                    });
+                  }
+                  const next = { ...before, revision: before.revision + 1, value };
+                  bindings.set(id, next);
+                  publish("mori.binding", next, requestId);
+                  yield* apply(
+                    executions.update(
+                      id,
+                      undefined,
+                      typeof value === "string" ? value : JSON.stringify(value),
+                      undefined,
+                      requestId,
+                    ),
+                  );
+                  return next;
+                }),
+              );
+            }),
+        ),
+      ).pipe(Effect.map(([, binding]) => binding)),
     replyInput: (inputId, value, requestId) =>
       controlled(
         decide(
@@ -2142,6 +2492,12 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       if (links !== null && links.document_etag === Ref.getUnsafe(document).etag) {
         entries.push(
           StreamLog.snapshot("mori.links", { "mori.links": links }, routing),
+        );
+      }
+
+      for (const binding of bindings.values()) {
+        entries.push(
+          StreamLog.snapshot("mori.binding", { "mori.binding": binding }, routing),
         );
       }
 

@@ -31,7 +31,13 @@
  *
  * @module
  */
+import type * as Bindings from "@mori/protocol/Bindings";
+import { maxUploadBytes } from "@mori/protocol/Files";
 import * as NodeCrypto from "node:crypto";
+import * as NodeFs from "node:fs";
+import * as NodeOs from "node:os";
+import * as NodePath from "node:path";
+import { parquetMediaType } from "@mori/protocol/Relations";
 import type * as NodeHttp from "node:http";
 import type { Duration } from "effect";
 import { Context, Effect, Layer, Option, Redacted, Schema, Stream } from "effect";
@@ -92,6 +98,8 @@ const problem = (
     headers,
   });
 
+type MutationProblem = Host.Problem | Bindings.StaleBindingProblem;
+
 const mutationTags = [
   "InvalidRequestProblem",
   "ForbiddenProblem",
@@ -107,18 +115,19 @@ const mutationTags = [
  * Host operations share one failure type, while each endpoint lists the problems it
  * can answer with.
  */
-const declared = <const Tags extends ReadonlyArray<Host.Problem["_tag"]>>(
+const declared = <const Tags extends ReadonlyArray<MutationProblem["_tag"]>>(
   ...tags: Tags
 ) => {
   type Declared = Extract<
-    Host.Problem,
+    MutationProblem,
     { readonly _tag: Tags[number] | (typeof mutationTags)[number] }
   >;
 
   const names = new Set<string>([...mutationTags, ...tags]);
-  const isDeclared = (error: Host.Problem): error is Declared => names.has(error._tag);
+  const isDeclared = (error: MutationProblem): error is Declared =>
+    names.has(error._tag);
 
-  return <A>(effect: Effect.Effect<A, Host.Problem>): Effect.Effect<A, Declared> =>
+  return <A>(effect: Effect.Effect<A, MutationProblem>): Effect.Effect<A, Declared> =>
     Effect.mapError(effect, (error): Declared =>
       isDeclared(error)
         ? error
@@ -407,6 +416,25 @@ const events = (stream: Stream.Stream<StreamLog.Entry>, options: Options) =>
     },
   );
 
+const readUpload = (request: HttpServerRequest.HttpServerRequest) =>
+  Stream.runFoldEffect(
+    request.stream.pipe(
+      Stream.mapError(
+        () =>
+          new Problems.InvalidRequestProblem({ detail: "Could not read the upload" }),
+      ),
+    ),
+    () => ({ size: 0, chunks: new Array<Uint8Array>() }),
+    (upload, chunk) => {
+      upload.size += chunk.byteLength;
+      if (upload.size > maxUploadBytes) {
+        return Effect.fail("too-large" as const);
+      }
+      upload.chunks.push(chunk);
+      return Effect.succeed(upload);
+    },
+  );
+
 const hostGroup = (options: Options) =>
   HttpApiBuilder.group(Protocol.Api, "Host", (handlers) =>
     Effect.gen(function* () {
@@ -416,6 +444,47 @@ const hostGroup = (options: Options) =>
         .handle("create", ({ headers, payload }) =>
           host.create({ key: headers.idempotencyKey, body: payload }).pipe(declared()),
         )
+        .handle("sqlSources", ({ params }) =>
+          host.sqlSources(params.projectId).pipe(declared()),
+        )
+        .handle("sqlJoin", ({ params, payload, headers }) =>
+          host
+            .sqlJoin(params.projectId, payload, headers.idempotencyKey)
+            .pipe(declared()),
+        )
+        .handleRaw("importFile", ({ params, query, headers, request }) =>
+          Effect.gen(function* () {
+            yield* host.checkImport(params.projectId).pipe(declared());
+
+            if (
+              request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !==
+              "application/octet-stream"
+            ) {
+              return yield* new Problems.InvalidRequestProblem({
+                detail: "Send the file as application/octet-stream",
+              });
+            }
+            if (Number(request.headers["content-length"]) > maxUploadBytes) {
+              return HttpServerResponse.fromWeb(tooLarge(maxUploadBytes));
+            }
+            const upload = yield* readUpload(request).pipe(Effect.result);
+            if (upload._tag === "Failure") {
+              if (upload.failure === "too-large") {
+                return HttpServerResponse.fromWeb(tooLarge(maxUploadBytes));
+              }
+              return yield* upload.failure;
+            }
+
+            return yield* host
+              .importFile({
+                projectId: params.projectId,
+                filename: query.filename,
+                bytes: Buffer.concat(upload.success.chunks, upload.success.size),
+                key: headers.idempotencyKey,
+              })
+              .pipe(declared());
+          }),
+        )
         .handle("events", ({ query, headers }) =>
           host
             .events({ cursor: headers.cursor, kinds: query.kinds })
@@ -424,12 +493,94 @@ const hostGroup = (options: Options) =>
     }),
   );
 
+const exportFailure = () =>
+  new Problems.InternalProblem({
+    detail: "Could not open the completed table export",
+  });
+
 const notebookGroup = (options: Options) =>
   HttpApiBuilder.group(Protocol.Api, "Notebook", (handlers) =>
     Effect.gen(function* () {
       const host = yield* Host.Service;
 
       return handlers.handleAll({
+        commitBinding: ({ params, payload, headers }) =>
+          host
+            .commitBinding({
+              key: headers.idempotencyKey,
+              notebookId: params.notebookId,
+              body: { ...payload, id: params.id },
+            })
+            .pipe(declared("NoRuntimeProblem", "StaleBindingProblem")),
+        queryRelation: ({ params, payload }) =>
+          host.queryRelation(
+            params.notebookId,
+            params.executionId,
+            payload.revision,
+            payload.query,
+          ),
+        exportRelation: ({ params, payload }) =>
+          Effect.gen(function* () {
+            const directory = yield* Effect.acquireRelease(
+              Effect.tryPromise({
+                try: () =>
+                  NodeFs.promises.mkdtemp(
+                    NodePath.join(NodeOs.tmpdir(), "mori-export-"),
+                  ),
+                catch: exportFailure,
+              }),
+              (path) =>
+                Effect.promise(() =>
+                  NodeFs.promises.rm(path, { recursive: true, force: true }),
+                ),
+            );
+            const path = NodePath.join(directory, "result.parquet");
+            yield* host.exportRelation(
+              params.notebookId,
+              params.executionId,
+              payload.revision,
+              payload.selection,
+              path,
+            );
+            const file = yield* Effect.tryPromise({
+              try: () => NodeFs.promises.stat(path),
+              catch: exportFailure,
+            });
+            return HttpServerResponse.stream(
+              Stream.suspend(() =>
+                Stream.fromAsyncIterable<Uint8Array, unknown>(
+                  NodeFs.createReadStream(path),
+                  (error) => error,
+                ),
+              ),
+              {
+                contentType: parquetMediaType,
+                contentLength: file.size,
+                headers: { "cache-control": "no-store" },
+              },
+            );
+          }),
+        previewSqlDraft: ({ params, payload }) =>
+          Effect.flatMap(host.notebook(params.notebookId), (notebook) =>
+            notebook.previewSqlDraft(payload.code),
+          ).pipe(Effect.interruptible),
+        sqlSelectionQuery: ({ params, payload }) =>
+          Effect.flatMap(host.notebook(params.notebookId), (notebook) =>
+            notebook.sqlSelectionQuery(
+              params.executionId,
+              payload.revision,
+              payload.selection,
+            ),
+          ),
+        querySqlCatalog: ({ params, payload }) =>
+          Effect.flatMap(host.notebook(params.notebookId), (notebook) =>
+            notebook.querySqlCatalog(payload),
+          ),
+        sqlCatalog: ({ params }) =>
+          Effect.flatMap(
+            host.notebook(params.notebookId),
+            (notebook) => notebook.sqlCatalog,
+          ),
         readOutput: ({ params, query }) =>
           Effect.flatMap(host.notebook(params.notebookId), (notebook) =>
             notebook.readOutput(params.outputId, query.revision),

@@ -2,9 +2,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import * as NodeHttp from "node:http";
 import { afterAll, describe, expect, it } from "@effect/vitest";
 import { Effect, Layer, Schema } from "effect";
+import * as Backend from "../src/Backend.ts";
 import * as Host from "../src/Host.ts";
 import * as Http from "../src/Http.ts";
-import { Schemas } from "../src/Protocol.ts";
+import { Problems, Schemas } from "../src/Protocol.ts";
 import { cell, project, projectId } from "./fixtures.ts";
 import * as MockBackend from "./MockBackend.ts";
 
@@ -18,20 +19,19 @@ function serve(
   options: Partial<Http.Options> = {},
   host: Host.Options = {},
   permitted?: ReadonlyArray<string>,
+  backend: Backend.Make = MockBackend.make().backend,
 ) {
-  const mock = MockBackend.make();
-
   const seeded = Layer.effectDiscard(
     Effect.gen(function* () {
       const service = yield* Host.Service;
-      yield* service.addProject(project, { backend: mock.backend });
+      yield* service.addProject(project, { backend });
       yield* service.registerNotebook({
         projectId,
         id: Schemas.NotebookId.make("n1"),
         name: "Revenue",
         operations: permitted,
         cells: [cell("a", "let x = 1")],
-        backend: mock.backend,
+        backend,
       });
     }),
   );
@@ -118,6 +118,168 @@ describe("value read authority", () => {
     const response = await forbidden("/notebooks/n1/value");
     expect(response.status).toBe(403);
     expect(await problem(response)).not.toHaveProperty("variable");
+  });
+});
+
+describe("runtime binding commits", () => {
+  const operations = [...Host.operations, "mori.binding.commit"];
+  const endpoint = "/notebooks/n1/runtime/bindings/gain/commit";
+  const snapshotPath = "/notebooks/n1/events?kinds=mori.binding";
+  function withBindings(
+    applyValue: (
+      value: unknown,
+    ) => Effect.Effect<void, Problems.InvalidRequestProblem> = () => Effect.void,
+  ) {
+    const calls: Array<readonly [string, unknown]> = [];
+    const request = serve({}, { operations }, operations, ({ report }) =>
+      Effect.succeed({
+        prepare: () => Effect.void,
+        start: (runtimeId) =>
+          report(
+            Backend.Event.Running({
+              runtimeId,
+              bindings: [
+                {
+                  id: "gain",
+                  control: { kind: "number", min: -0.1, max: 1, step: 0.1 },
+                  value: 0,
+                },
+                { id: "label", control: { kind: "text" }, value: "original" },
+                { id: "enabled", control: { kind: "boolean" }, value: true },
+                { id: "data", control: { kind: "json" }, value: {} },
+              ],
+            }),
+          ),
+        commitBinding: (id, value) =>
+          Effect.andThen(
+            applyValue(value),
+            Effect.sync(() => {
+              calls.push([id, value]);
+            }),
+          ),
+        stop: (runtimeId) => report(Backend.Event.Stopped({ runtimeId })),
+        runCells: () => Effect.void,
+        cancel: () => Effect.void,
+        interrupt: Effect.void,
+        replyInput: () => Effect.void,
+        forget: () => Effect.void,
+      }),
+    );
+    return { request, calls };
+  }
+  const { request, calls } = withBindings();
+  const typed = withBindings();
+  const refusing = withBindings((value) =>
+    value === false
+      ? Effect.fail(
+          new Problems.InvalidRequestProblem({ detail: "Cannot pause this scene" }),
+        )
+      : Effect.die("Lost contact with engine"),
+  );
+
+  const absent = serve();
+  const forbidden = serve({}, { operations }, Host.operations);
+  it("checks operation and notebook permission before decoding a write", async () => {
+    expect((await absent(endpoint, { method: "POST" })).status).toBe(501);
+    expect((await forbidden(endpoint, { method: "POST" })).status).toBe(403);
+  });
+
+  it("preserves typed inputs and compares structured values by content", async () => {
+    const started = await typed.request("/notebooks/n1/runtime", {
+      ...json({}),
+      method: "PUT",
+    });
+    const runtime = Schema.decodeUnknownSync(Schemas.Runtime)(await started.json());
+    await readUntil(await typed.request(snapshotPath), "event: mori.binding");
+    const write = (id: string, value: unknown, revision = 0) =>
+      typed.request(
+        `/notebooks/n1/runtime/bindings/${id}/commit`,
+        json({ runtime_id: runtime.id, revision, value }),
+      );
+    expect((await write("enabled", "false")).status).toBe(400);
+    expect((await write("label", 9)).status).toBe(400);
+    expect(await (await write("enabled", false)).json()).toMatchObject({
+      revision: 1,
+      value: false,
+    });
+    expect(await (await write("label", "")).json()).toMatchObject({
+      revision: 1,
+      value: "",
+    });
+    expect(await (await write("data", { a: 0, b: [true, null] })).json()).toMatchObject(
+      { revision: 1 },
+    );
+    expect(
+      await (await write("data", { b: [true, null], a: 0 }, 1)).json(),
+    ).toMatchObject({ revision: 1 });
+    expect(typed.calls).toEqual([
+      ["enabled", false],
+      ["label", ""],
+      ["data", { a: 0, b: [true, null] }],
+    ]);
+  });
+
+  it("keeps a refused binding editable and retires an engine whose write outcome is unknown", async () => {
+    const response = await refusing.request("/notebooks/n1/runtime", {
+      ...json({}),
+      method: "PUT",
+    });
+    const runtime = Schema.decodeUnknownSync(Schemas.Runtime)(await response.json());
+    await readUntil(await refusing.request(snapshotPath), "event: mori.binding");
+    const commit = (id: string, value: unknown) =>
+      refusing.request(
+        `/notebooks/n1/runtime/bindings/${id}/commit`,
+        json({ runtime_id: runtime.id, revision: 0, value }),
+      );
+    expect((await commit("enabled", false)).status).toBe(400);
+    expect(await (await commit("enabled", true)).json()).toMatchObject({
+      revision: 0,
+      value: true,
+    });
+    expect((await commit("label", "changed")).status).toBe(500);
+    expect((await commit("enabled", false)).status).toBe(409);
+    expect(
+      await readUntil(await refusing.request(snapshotPath), "event: ready"),
+    ).not.toContain("event: mori.binding");
+  });
+
+  it("publishes the accepted engine value, rejects stale editors, and replays the original receipt", async () => {
+    const started = await request("/notebooks/n1/runtime", {
+      ...json({}),
+      method: "PUT",
+    });
+    expect(started.status).toBe(202);
+    const runtime = Schema.decodeUnknownSync(Schemas.Runtime)(await started.json());
+    await readUntil(await request(snapshotPath), "event: mori.binding");
+    const body = { runtime_id: runtime.id, revision: 0, value: 0.3 };
+    for (const value of [0.35, -0.2, 1.1, "0.3"]) {
+      expect((await request(endpoint, json({ ...body, value }))).status).toBe(400);
+    }
+    const receipt = json(body);
+    const accepted = await request(endpoint, receipt);
+    expect(accepted.status).toBe(200);
+    expect(await accepted.json()).toMatchObject({
+      id: "gain",
+      value: 0.3,
+      revision: 1,
+      runtime_id: runtime.id,
+    });
+    const stale = await request(endpoint, json(body));
+    expect(stale.status).toBe(412);
+    expect(await problem(stale)).toMatchObject({
+      binding: { id: "gain", revision: 1 },
+    });
+    const next = await request(endpoint, json({ ...body, revision: 1, value: 0.9 }));
+    expect(await next.json()).toMatchObject({ revision: 2, value: 0.9 });
+    const replay = await request(endpoint, receipt);
+    expect(await replay.json()).toMatchObject({ revision: 1, value: 0.3 });
+    expect(calls).toEqual([
+      ["gain", 0.3],
+      ["gain", 0.9],
+    ]);
+    const snapshot = await readUntil(await request(snapshotPath), "event: ready");
+    expect(snapshot).toContain('"value":0.9');
+    expect(snapshot).toContain('"revision":2');
   });
 });
 

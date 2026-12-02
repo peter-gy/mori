@@ -2,10 +2,9 @@
  * A host's catalog of projects and notebooks, and the protocol operations on them.
  *
  * {@link Service} owns the shared event log, the lock every change takes, and the
- * receipts that make mutations safe to retry. Each operation is named after its
- * protocol operation id and goes through the receipts, so an HTTP transport only
- * decodes requests and encodes replies. Notebooks can be registered and forked at
- * any time, so a custom host can expose ephemeral notebooks beside stored ones.
+ * receipts that make mutations safe to retry. The HTTP transport decodes requests
+ * and encodes replies for these operations. Notebooks can be registered and forked
+ * at any time, so a custom host can expose ephemeral notebooks beside stored ones.
  *
  * @example
  * ```ts
@@ -29,8 +28,13 @@
  *
  * @module
  */
+import * as NodeCrypto from "node:crypto";
+import { maxUploadBytes } from "@mori/protocol/Files";
 import type { Duration, Stream } from "effect";
 import { Context, Effect, Exit, Layer, Scope, Semaphore } from "effect";
+import type * as Bindings from "@mori/protocol/Bindings";
+import type * as Relations from "@mori/protocol/Relations";
+import type * as Sql from "@mori/protocol/Sql";
 import type * as Backend from "./Backend.ts";
 import * as Document from "./Document.ts";
 import * as Idempotency from "./Idempotency.ts";
@@ -59,6 +63,12 @@ export const operations = [
   "runtime.cancel",
   "input.reply",
   "mori.output.read",
+  "mori.relation.query",
+  "mori.relation.export",
+  "mori.sql.catalog",
+  "mori.sql.preview",
+  "mori.sql.catalog.query",
+  "mori.sql.selection",
 ] as const;
 
 /** A failure a host operation answers with. */
@@ -70,6 +80,10 @@ export interface Seed {
   readonly name: string;
   readonly cells?: ReadonlyArray<Protocol.CellInput> | undefined;
   readonly appConfig?: Readonly<Record<string, Protocol.Json>> | undefined;
+  /** Whether creation persisted the initial document. Defaults to true for a store hook. */
+  readonly saved?: boolean | undefined;
+  /** Overrides the operations the host grants to the new notebook. */
+  readonly operations?: ReadonlyArray<string> | undefined;
 }
 
 /**
@@ -117,11 +131,34 @@ export interface ProjectOptions {
   readonly open?:
     | ((notebook: Protocol.NotebookRecord) => Effect.Effect<string, Problem>)
     | undefined;
+  /** Lists the project's SQL sources and opens a notebook over two of them. */
+  readonly sql?:
+    | {
+        readonly sources: Effect.Effect<ReadonlyArray<Sql.Source>, Problem>;
+        readonly join: (
+          selection: Sql.Join,
+          key: string,
+        ) => Effect.Effect<Protocol.NotebookRecord, Problem>;
+      }
+    | undefined;
+  /** Imports a file and publishes its notebook. */
+  readonly importFile?:
+    | ((file: FileImport) => Effect.Effect<Protocol.NotebookRecord, Problem>)
+    | undefined;
+}
+
+/** A file a project has agreed to import. */
+export interface FileImport {
+  readonly filename: string;
+  readonly bytes: Uint8Array;
+  readonly key: string;
 }
 
 /** A notebook to place in the catalog. */
 export interface Registration {
   readonly projectId: Protocol.ProjectId;
+  /** The mutation key to include on the catalog event. */
+  readonly requestId?: string | undefined;
   /** Defaults to a minted id. */
   readonly id?: Protocol.NotebookId | undefined;
   readonly name: string;
@@ -208,6 +245,29 @@ export interface Interface {
   readonly notebook: (
     id: string,
   ) => Effect.Effect<Notebook.Interface, Protocol.Problems.NotFoundProblem>;
+  /** Reads a retained table after checking the notebook's relation query permission. */
+  readonly queryRelation: (
+    notebookId: Protocol.NotebookId,
+    executionId: Protocol.ExecutionId,
+    revision: string,
+    query: Relations.Query,
+  ) => Effect.Effect<
+    Relations.Result,
+    | Effect.Error<ReturnType<Notebook.Interface["queryRelation"]>>
+    | Problems.ForbiddenProblem
+  >;
+  /** Exports a retained table after checking the notebook's export permission. */
+  readonly exportRelation: (
+    notebookId: Protocol.NotebookId,
+    executionId: Protocol.ExecutionId,
+    revision: string,
+    selection: Relations.ExportSelection,
+    destination: string,
+  ) => Effect.Effect<
+    void,
+    | Effect.Error<ReturnType<Notebook.Interface["exportRelation"]>>
+    | Problems.ForbiddenProblem
+  >;
   readonly record: (id: string) => Protocol.NotebookRecord | undefined;
   /** The catalog stream or a notebook stream, after validating the request. */
   readonly events: (
@@ -238,6 +298,22 @@ export interface Interface {
     readonly key: string | null;
     readonly body: Protocol.Of<typeof Schemas.CreateNotebookRequest>;
   }) => Effect.Effect<Protocol.NotebookRecord, Problem>;
+  /** Lists data notebooks available to the project for SQL joins. */
+  readonly sqlSources: (
+    projectId: string,
+  ) => Effect.Effect<ReadonlyArray<Sql.Source>, Problem>;
+  /** Creates a SQL notebook over two sources admitted by the project. */
+  readonly sqlJoin: (
+    projectId: string,
+    selection: Sql.Join,
+    key: string,
+  ) => Effect.Effect<Protocol.NotebookRecord, Problem>;
+  /** Checks the project's import permission before reading an upload. */
+  readonly checkImport: (projectId: string) => Effect.Effect<void, Problem>;
+  /** Registers an upload in a project that permits file import. */
+  readonly importFile: (
+    file: FileImport & { readonly projectId: string },
+  ) => Effect.Effect<Protocol.NotebookRecord, Problem>;
   readonly delete: (call: Call) => Effect.Effect<void, Problem>;
   readonly update: (
     call: Call<Protocol.Of<typeof Schemas.UpdateNotebookRequest>>,
@@ -280,6 +356,10 @@ export interface Interface {
   readonly cancel: (
     call: Call<{ readonly runId: string }>,
   ) => Effect.Effect<Protocol.Run, Problem>;
+  /** Commits a value to a named binding if its runtime and revision still match. */
+  readonly commitBinding: (
+    call: Call<Bindings.Commit & { readonly id: string }>,
+  ) => Effect.Effect<Bindings.Binding, Problem | Bindings.StaleBindingProblem>;
   readonly reply: (
     call: Call<{ readonly inputId: string; readonly value: string }>,
   ) => Effect.Effect<Protocol.Input, Problem>;
@@ -338,6 +418,7 @@ const guarded = (options: ProjectOptions): ProjectOptions => ({
   delete: suspended(options.delete),
   update: suspended(options.update),
   open: suspended(options.open),
+  importFile: suspended(options.importFile),
 });
 
 /** Builds a host whose notebooks live in the current scope. */
@@ -420,20 +501,51 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
     return found;
   });
 
+  const sqlProject = Effect.fnUntraced(function* (
+    id: string,
+    operation: "mori.sql.sources" | "mori.sql.join",
+  ) {
+    const { project: target, options: projectOptions } = yield* project(id);
+    if (!target.operations.includes(operation) || !projectOptions.sql) {
+      return yield* new Problems.ForbiddenProblem({
+        detail: `Project ${id} does not allow ${operation}`,
+      });
+    }
+    return projectOptions.sql;
+  });
+
+  const importer = Effect.fnUntraced(function* (id: string) {
+    const { project: target, options: projectOptions } = yield* project(id);
+
+    if (!target.operations.includes("mori.file.import") || !projectOptions.importFile) {
+      return yield* new Problems.ForbiddenProblem({
+        detail: `Project ${id} does not allow file import`,
+      });
+    }
+
+    return projectOptions.importFile;
+  });
+
   const register = Effect.fnUntraced(function* (
     registration: Registration,
     requestId: string | null,
   ) {
     yield* project(registration.projectId);
     const id = registration.id ?? Ids.notebook();
-    const record: Protocol.NotebookRecord = {
+    let record: Protocol.NotebookRecord = {
       id,
       project_id: registration.projectId,
       path: registration.path ?? null,
       name: registration.name,
       operations: [
         ...(registration.operations ??
-          offered.filter((operation) => operation !== "notebook.create")),
+          offered.filter(
+            (operation) =>
+              operation !== "notebook.create" &&
+              operation !== "mori.file.import" &&
+              operation !== "mori.sql.sources" &&
+              operation !== "mori.sql.join",
+          )),
       ],
       modified_at: registration.modifiedAt ?? null,
     };
@@ -483,6 +595,80 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
                 record.operations.includes("mori.output.read"),
             }).pipe(Scope.provide(notebookScope)),
           ).pipe(Effect.onError(() => Scope.close(notebookScope, Exit.void)));
+
+          if (
+            record.operations.includes("mori.relation.query") &&
+            (!offered.includes("mori.relation.query") || !handle.acceptsRelationQueries)
+          ) {
+            record = {
+              ...record,
+              operations: record.operations.filter(
+                (op) => op !== "mori.relation.query",
+              ),
+            };
+          }
+          if (
+            record.operations.includes("mori.relation.export") &&
+            (!offered.includes("mori.relation.export") ||
+              !handle.acceptsRelationExports)
+          ) {
+            record = {
+              ...record,
+              operations: record.operations.filter(
+                (op) => op !== "mori.relation.export",
+              ),
+            };
+          }
+          if (
+            record.operations.includes("mori.sql.selection") &&
+            (!offered.includes("mori.sql.selection") || !handle.acceptsSqlSelections)
+          ) {
+            record = {
+              ...record,
+              operations: record.operations.filter((op) => op !== "mori.sql.selection"),
+            };
+          }
+          if (
+            record.operations.includes("mori.sql.preview") &&
+            (!offered.includes("mori.sql.preview") || !handle.acceptsSqlDrafts)
+          ) {
+            record = {
+              ...record,
+              operations: record.operations.filter((op) => op !== "mori.sql.preview"),
+            };
+          }
+          if (
+            record.operations.includes("mori.sql.catalog") &&
+            (!offered.includes("mori.sql.catalog") || !handle.hasSqlCatalog)
+          ) {
+            record = {
+              ...record,
+              operations: record.operations.filter((op) => op !== "mori.sql.catalog"),
+            };
+          }
+          if (
+            record.operations.includes("mori.sql.catalog.query") &&
+            (!offered.includes("mori.sql.catalog.query") ||
+              !handle.acceptsSqlCatalogQueries)
+          ) {
+            record = {
+              ...record,
+              operations: record.operations.filter(
+                (op) => op !== "mori.sql.catalog.query",
+              ),
+            };
+          }
+          if (
+            record.operations.includes("mori.binding.commit") &&
+            (!offered.includes("mori.binding.commit") || !handle.acceptsBindings)
+          ) {
+            record = {
+              ...record,
+              operations: record.operations.filter(
+                (op) => op !== "mori.binding.commit",
+              ),
+            };
+          }
 
           yield* locked(
             Effect.sync(() => {
@@ -734,7 +920,8 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
           }
         }),
       ),
-    registerNotebook: (registration) => register(registration, null),
+    registerNotebook: (registration) =>
+      register(registration, registration.requestId ?? null),
     forkNotebook: (sourceId, forkOptions = {}) =>
       Effect.gen(function* () {
         const source = yield* entry(sourceId);
@@ -792,6 +979,64 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
       }),
     check: (operation, notebookId) =>
       Idempotency.check(capabilities, { operation, notebookId }),
+    queryRelation: (notebookId, executionId, revision, query) =>
+      Effect.andThen(
+        Idempotency.check(capabilities, {
+          operation: "mori.relation.query",
+          notebookId,
+        }),
+        withNotebook(notebookId, (handle) =>
+          handle.queryRelation(executionId, revision, query),
+        ),
+      ),
+
+    exportRelation: (notebookId, executionId, revision, selection, destination) =>
+      Effect.andThen(
+        Idempotency.check(capabilities, {
+          operation: "mori.relation.export",
+          notebookId,
+        }),
+        withNotebook(notebookId, (handle) =>
+          handle.exportRelation(executionId, revision, selection, destination),
+        ),
+      ),
+
+    sqlSources: (projectId) =>
+      Effect.flatMap(sqlProject(projectId, "mori.sql.sources"), (sql) => sql.sources),
+    sqlJoin: (projectId, selection, key) =>
+      mutate(
+        "mori.sql.join",
+        null,
+        key,
+        { projectId, selection },
+        Effect.flatMap(sqlProject(projectId, "mori.sql.join"), (sql) =>
+          sql.join(selection, key),
+        ),
+      ),
+
+    checkImport: (projectId) => importer(projectId).pipe(Effect.asVoid),
+
+    importFile: (file) =>
+      Effect.suspend(() => {
+        if (file.bytes.byteLength === 0 || file.bytes.byteLength > maxUploadBytes) {
+          return Effect.fail(
+            new Problems.InvalidRequestProblem({
+              detail: `The file must contain between 1 and ${maxUploadBytes} bytes`,
+            }),
+          );
+        }
+        return mutate(
+          "mori.file.import",
+          null,
+          file.key,
+          {
+            projectId: file.projectId,
+            filename: file.filename,
+            digest: NodeCrypto.createHash("sha256").update(file.bytes).digest("hex"),
+          },
+          Effect.flatMap(importer(file.projectId), (importFile) => importFile(file)),
+        );
+      }),
 
     create: ({ key, body }) =>
       mutate(
@@ -837,7 +1082,8 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
               path: seed.path,
               cells: seed.cells,
               appConfig: seed.appConfig,
-              saved: projectOptions.create !== undefined,
+              saved: seed.saved ?? projectOptions.create !== undefined,
+              operations: seed.operations,
               fingerprint: projectOptions.fingerprint,
               backend: projectOptions.backend,
             },
@@ -1018,6 +1264,14 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         lifecycle(notebookId),
       ),
 
+    commitBinding: ({ key, notebookId, body }) =>
+      mutate(
+        "mori.binding.commit",
+        notebookId,
+        key,
+        body,
+        withNotebook(notebookId, (handle) => handle.commitBinding(body.id, body, key)),
+      ),
     run: ({ key, notebookId, body }) =>
       mutate(
         "runtime.run",

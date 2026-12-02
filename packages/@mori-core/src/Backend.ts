@@ -43,6 +43,9 @@
  *
  * @module
  */
+import type { Binding } from "@mori/protocol/Bindings";
+import type * as Relations from "@mori/protocol/Relations";
+import type * as Sql from "@mori/protocol/Sql";
 import type { ReadResult } from "./Value.ts";
 import { Data, Schema } from "effect";
 import type { Effect, Scope } from "effect";
@@ -91,6 +94,10 @@ export type Event = Data.TaggedEnum<{
   /** The runtime can execute code. */
   Running: {
     readonly runtimeId: Protocol.RuntimeId;
+    /** Writable values and defaults for this runtime, declared when it first becomes ready. */
+    readonly bindings?:
+      | ReadonlyArray<Pick<Binding, "id" | "value" | "control">>
+      | undefined;
     /** The engine version clients show as `marimo_version`. */
     readonly version?: string | null | undefined;
   };
@@ -115,7 +122,8 @@ export type Event = Data.TaggedEnum<{
   /**
    * The run's executions, published `queued`.
    *
-   * A cell's previous execution and its items are removed before its new one appears.
+   * The previous execution gives up its variable bindings before the new one appears.
+   * Its display stays available until a successor completes.
    */
   Planned: {
     readonly runId: Protocol.RunId;
@@ -156,10 +164,13 @@ export type Event = Data.TaggedEnum<{
     /** When it ended, as for {@link Event.Started}. */
     readonly at?: Protocol.Timestamp | undefined;
   };
-  /** Sets the execution's output, replacing the one it had. Null clears it. */
+  /** Replaces the execution's output. Null media and an absent relation clear it. */
   OutputDisplayed: {
     readonly executionId: Protocol.ExecutionId;
-    readonly media: Protocol.Media | null;
+    /** The base output for clients that render media. Defaults to null. */
+    readonly media?: Protocol.Media | null | undefined;
+    /** The immutable table to query at this output revision. */
+    readonly relation?: Relations.Descriptor | undefined;
   };
   /** Appends a console entry, or replaces the entry with the same `id`. */
   ConsoleAppended: {
@@ -297,6 +308,79 @@ export interface Saved {
  * the notebook waits for it before the next command.
  */
 export interface Backend<Prepared = void> {
+  /**
+   * Reads an execution's retained table at the supplied revision, or returns null
+   * if the table is unavailable. Within an execution, a revision always identifies
+   * the same rows and columns.
+   *
+   * Calls can overlap other backend work and are interrupted when the reader cancels.
+   * Release the table with the run in {@link Backend.forget}.
+   */
+  readonly queryRelation?:
+    | ((
+        executionId: Protocol.ExecutionId,
+        revision: string,
+        query: Relations.Query,
+      ) => Effect.Effect<Relations.Result | null, BackendError>)
+    | undefined;
+  /**
+   * Writes the selected relation as a complete Parquet file to a caller-owned path.
+   * Return false when the revision is unavailable. Cancellation must stop writing
+   * before returning control so the caller can release the destination.
+   */
+  readonly exportRelation?:
+    | ((
+        executionId: Protocol.ExecutionId,
+        revision: string,
+        selection: Relations.ExportSelection,
+        destination: string,
+      ) => Effect.Effect<boolean, BackendError>)
+    | undefined;
+  /** Compiles a selection against its source in the document and runtime. */
+  readonly sqlSelectionQuery?:
+    | ((
+        document: Document.State,
+        executionId: Protocol.ExecutionId,
+        revision: string,
+        selection: Relations.ExportSelection,
+      ) => Effect.Effect<Sql.SelectionQuery | null, BackendError>)
+    | undefined;
+  /** Reads a bounded page or a column profile from a named live relation. */
+  readonly querySqlCatalog?:
+    | ((
+        request: Sql.CatalogQuery,
+      ) => Effect.Effect<
+        Relations.Result,
+        | BackendError
+        | Protocol.Problems.NotFoundProblem
+        | Protocol.Problems.InvalidRequestProblem
+        | Relations.StaleRelationProblem
+      >)
+    | undefined;
+  /** Evaluates an editor draft in a protected session without updating the notebook. */
+  readonly previewSqlDraft?:
+    | ((
+        code: string,
+      ) => Effect.Effect<
+        Protocol.Media,
+        Protocol.Problems.InvalidRequestProblem | Protocol.Problems.ConflictProblem
+      >)
+    | undefined;
+  /** Reads catalog metadata from the current connection, including before a runtime starts. */
+  readonly sqlCatalog?:
+    | ((document: Document.State) => Effect.Effect<Sql.Catalog, BackendError>)
+    | undefined;
+  /**
+   * Applies a value to the named live binding. A successful return acknowledges the
+   * mutation. An InvalidRequestProblem leaves the previous value intact. Core advances
+   * the revision and any same-named variable. A backend owns dependent scheduling.
+   */
+  readonly commitBinding?:
+    | ((
+        id: string,
+        value: Protocol.Json,
+      ) => Effect.Effect<void, Protocol.Problems.InvalidRequestProblem>)
+    | undefined;
   /** Samples a binding while it holds the requested revision. */
   readonly readValue?:
     | ((
