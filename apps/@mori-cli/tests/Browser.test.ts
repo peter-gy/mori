@@ -33,6 +33,16 @@ const execFile = NodeUtil.promisify(NodeChild.execFile);
 const responds = (suffix: string) => (response: Playwright.Response) =>
   new URL(response.url()).pathname.endsWith(suffix);
 
+/** The gateway's answer when it can't reach a host, as during a host restart. */
+const unreachable = {
+  status: 502,
+  contentType: "application/json",
+  body: JSON.stringify({
+    code: "host-unreachable",
+    error: "Could not reach review. It may have stopped.",
+  }),
+};
+
 const notebook = [
   "// @cell rate",
   "const rate = 2;",
@@ -511,6 +521,14 @@ it.each(["unchanged", "saved", "replaced"] as const)(
 
       await host.stop();
       host = await startSqlHost(project, stateHome, host.port);
+      // While the host restarts, the gateway can answer the pane's first catalog read
+      // with 502. The pane reads it again instead of stopping at an error.
+      let reads = 0;
+      if (revision !== "replaced") {
+        await page.route("**/sql/catalog", (route) =>
+          reads++ === 0 ? route.fulfill(unreachable) : route.fallback(),
+        );
+      }
       await page.goto(bookmark.href);
 
       if (revision === "replaced") {
@@ -529,6 +547,7 @@ it.each(["unchanged", "saved", "replaced"] as const)(
 
       await cell.waitFor({ timeout: 5000 });
       await database.waitFor({ timeout: 5000 });
+      expect(reads).toBeGreaterThan(1);
       expect(
         await cell
           .getByRole("button", { name: "review", exact: true })
@@ -562,6 +581,32 @@ it.each(["unchanged", "saved", "replaced"] as const)(
   },
   30_000,
 );
+
+it("offers Retry once the database schema keeps failing to load", async () => {
+  const page = await browser.newPage();
+  let reads = 0;
+  try {
+    await page.route("**/sql/catalog", (route) => {
+      reads += 1;
+      return route.fulfill(unreachable);
+    });
+    await page.goto(selectionOpen);
+    await page.getByRole("link", { name: /^duckdb-preview[.]csv/ }).click();
+    const database = page.getByRole("region", { name: "Database view" });
+    await database
+      .getByText("Could not read the database schema.")
+      .waitFor({ timeout: 10_000 });
+    expect(reads).toBeGreaterThanOrEqual(4);
+
+    await page.unroute("**/sql/catalog");
+    await database.getByRole("button", { name: "Retry" }).click();
+    await database
+      .getByRole("searchbox", { name: "Search database" })
+      .waitFor({ timeout: 5000 });
+  } finally {
+    await page.close();
+  }
+}, 20_000);
 
 it("serves the marks' and fonts' notices with the built app", async () => {
   const response = await fetch(new URL("/THIRD-PARTY-NOTICES.txt", open));

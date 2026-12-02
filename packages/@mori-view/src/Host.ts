@@ -30,6 +30,7 @@ import * as Sql from "@mori/protocol/Sql";
 import { DateTime, Deferred, Effect, Option, Schema, Semaphore } from "effect";
 import * as Gateway from "./Gateway.ts";
 import { Attachment, Runtime } from "./Presence.ts";
+import * as Transient from "./Transient.ts";
 
 /** A notebook as the host's catalog describes it. */
 export const Notebook = Schema.Struct({
@@ -401,18 +402,24 @@ export class NotebookActionFailed extends Schema.TaggedError<NotebookActionFaile
 const refused = (message: string, status = 409, draft: string | null = null) =>
   new NotebookActionFailed({ message, status, draft });
 
+const settle = <A>(result: Result<A>) =>
+  result.ok
+    ? Effect.succeed(result.data)
+    : Effect.fail(
+        refused(result.problem.detail ?? result.problem.title, result.status),
+      );
+
 const send = <A>(request: (signal: AbortSignal) => Promise<Result<A>>) =>
   Effect.tryPromise({
     try: request,
     catch: () => refused("The host could not be reached.", 0),
-  }).pipe(
-    Effect.flatMap((result) =>
-      result.ok
-        ? Effect.succeed(result.data)
-        : Effect.fail(
-            refused(result.problem.detail ?? result.problem.title, result.status),
-          ),
-    ),
+  }).pipe(Effect.flatMap(settle));
+
+/** Sends a read that changes nothing on the host, again after a transient failure. */
+const read = <A>(request: (signal: AbortSignal) => Promise<Result<A>>) =>
+  Transient.retry(request).pipe(
+    Effect.mapError(() => refused("The host could not be reached.", 0)),
+    Effect.flatMap(settle),
   );
 
 /** Lists SQL projects offering source selection and join notebooks. */
@@ -439,7 +446,7 @@ export class FileFormats extends Query.Service<FileFormats>()(
     Effect.gen(function* () {
       const gateway = yield* Gateway.Service;
       return ({ host, project }) =>
-        send((signal) => gateway.client(host).fileFormats(project, { signal }));
+        read((signal) => gateway.client(host).fileFormats(project, { signal }));
     }),
   );
 }
@@ -458,7 +465,7 @@ export class SqlSources extends Query.Service<SqlSources>()(
     Effect.gen(function* () {
       const gateway = yield* Gateway.Service;
       return ({ host, project }) =>
-        send((signal) => gateway.client(host).sqlSources(project, { signal }));
+        read((signal) => gateway.client(host).sqlSources(project, { signal }));
     }),
   );
 }

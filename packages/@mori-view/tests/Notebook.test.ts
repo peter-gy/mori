@@ -3,6 +3,7 @@ import { NotebookSession } from "@mori/clients/Session";
 import { notebookId, serve } from "../../@mori-clients/tests/fixtures.ts";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Fiber, Layer, Redacted, Schema, Stream } from "effect";
+import { TestClock } from "effect/testing";
 import { Schemas } from "@mori/protocol/Schemas";
 import * as Gateway from "../src/Gateway.ts";
 import * as Notebook from "../src/Notebook.ts";
@@ -69,6 +70,23 @@ const run: Protocol.RunOutput = {
   state: { status: "queued" },
 };
 
+/** An answer the gateway sends itself, in its own JSON shape, not a host problem. */
+const gatewayAnswer = (status: number, code: string) =>
+  new Response(
+    JSON.stringify({ code, error: "Could not reach sql. It may have stopped." }),
+    {
+      status,
+      headers: { "content-type": "application/json" },
+    },
+  );
+
+const catalog = {
+  dialect: "duckdb",
+  version: "1.4.0",
+  schemas: ["main"],
+  relations: [],
+};
+
 /** A gateway whose host answers each request with the next scripted response. */
 const scripted = (answers: ReadonlyArray<() => Response>) => {
   const requests: Array<{
@@ -104,6 +122,7 @@ const scripted = (answers: ReadonlyArray<() => Response>) => {
       Notebook.Save.layer,
       Notebook.Reply.layer,
       Notebook.ScratchRun.layer,
+      Notebook.SqlCatalog.layer,
     ).pipe(
       Layer.provide(
         Gateway.layer({ origin: "http://127.0.0.1:2780", identity: "tab", fetch }),
@@ -453,6 +472,108 @@ describe("Notebook.Reply", () => {
       assert.deepStrictEqual(JSON.parse(host.requests[0]?.body ?? "{}"), {
         value: "Ada ",
       });
+    }).pipe(Effect.provide(host.layer));
+  });
+});
+
+describe("Notebook.SqlCatalog", () => {
+  const args = { target, revision: "", session: "rt1", refresh: 0 };
+
+  /** Reads the catalog while letting the test clock run through every backoff wait. */
+  const readCatalog = Effect.gen(function* () {
+    const read = yield* Notebook.SqlCatalog;
+    const fiber = yield* Effect.forkChild(Effect.result(read(args)));
+
+    for (let step = 0; step < 20 && fiber.pollUnsafe() === undefined; step++) {
+      yield* Effect.promise(
+        () =>
+          new Promise<void>((resolve) => {
+            setTimeout(resolve, 0);
+          }),
+      );
+      yield* TestClock.adjust("1 second");
+    }
+    return yield* Fiber.join(fiber);
+  });
+
+  it.effect(
+    "reads the catalog after the gateway answers 502 once during a restart",
+    () => {
+      const host = scripted([
+        () => gatewayAnswer(502, "host-unreachable"),
+        () => Response.json(catalog),
+      ]);
+
+      return Effect.gen(function* () {
+        const result = yield* readCatalog;
+
+        assert.strictEqual(result._tag, "Success");
+        assert.deepStrictEqual(
+          host.requests.map((request) => request.path),
+          ["/notebooks/n1/sql/catalog", "/notebooks/n1/sql/catalog"],
+        );
+      }).pipe(Effect.provide(host.layer));
+    },
+  );
+
+  it.effect(
+    "reads the catalog after the host can't be reached and the gateway fails once",
+    () => {
+      const host = scripted([
+        () => {
+          throw new TypeError("fetch failed");
+        },
+        () => gatewayAnswer(500, "gateway-failed"),
+        () => Response.json(catalog),
+      ]);
+
+      return Effect.gen(function* () {
+        const result = yield* readCatalog;
+
+        assert.strictEqual(result._tag, "Success");
+        assert.strictEqual(host.requests.length, 3);
+      }).pipe(Effect.provide(host.layer));
+    },
+  );
+
+  it.effect("fails after four tries while the gateway keeps answering 502", () => {
+    const host = scripted(
+      Array.from({ length: 6 }, () => () => gatewayAnswer(502, "host-unreachable")),
+    );
+
+    return Effect.gen(function* () {
+      const result = yield* readCatalog;
+
+      assert.strictEqual(result._tag, "Failure");
+      assert.strictEqual(host.requests.length, 4);
+    }).pipe(Effect.provide(host.layer));
+  });
+
+  it.effect("fails at once when the gateway no longer has the host", () => {
+    const host = scripted([
+      () => gatewayAnswer(404, "host-unavailable"),
+      () => Response.json(catalog),
+    ]);
+
+    return Effect.gen(function* () {
+      const result = yield* readCatalog;
+
+      assert.strictEqual(result._tag, "Failure");
+      assert.strictEqual(host.requests.length, 1);
+    }).pipe(Effect.provide(host.layer));
+  });
+
+  it.effect("fails at once when the host answers its own 500 problem", () => {
+    const host = scripted([
+      () => problem(500, "urn:marimo:problem:internal", "The catalog query failed"),
+      () => Response.json(catalog),
+    ]);
+
+    return Effect.gen(function* () {
+      const result = yield* readCatalog;
+
+      assert.strictEqual(result._tag, "Failure");
+      assert.strictEqual(host.requests.length, 1);
     }).pipe(Effect.provide(host.layer));
   });
 });

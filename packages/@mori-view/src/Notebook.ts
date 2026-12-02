@@ -53,6 +53,7 @@ import type * as Scope from "effect/Scope";
 import { AsyncResult } from "effect/reactivity";
 import * as Gateway from "./Gateway.ts";
 import * as Snapshot from "./Snapshot.ts";
+import * as Transient from "./Transient.ts";
 
 /** One notebook of one host, by the host's gateway id and the notebook's id. */
 export const Target = Schema.Struct({ host: Schema.String, notebook: Schema.String });
@@ -495,34 +496,46 @@ const failure = (operation: string, problem: NotebookProblem, status: number) =>
     : new OperationFailed(data);
 };
 
+const unreachable = (operation: string) =>
+  new OperationFailed({
+    operation,
+    status: 0,
+    title: "The host could not be reached",
+    detail: null,
+    cell: null,
+    current: null,
+    decisions: [],
+  });
+
 const attempt = <T>(
   operation: string,
   request: (signal: AbortSignal) => Promise<Result<T, NotebookProblem>>,
 ) =>
   Effect.tryPromise({
     try: (signal) => request(signal),
-    catch: () =>
-      new OperationFailed({
-        operation,
-        status: 0,
-        title: "The host could not be reached",
-        detail: null,
-        cell: null,
-        current: null,
-        decisions: [],
-      }),
+    catch: () => unreachable(operation),
   });
+
+const settle =
+  (operation: string) =>
+  <T>(result: Result<T, NotebookProblem>) =>
+    result.ok
+      ? Effect.succeed(result.data)
+      : Effect.fail(failure(operation, result.problem, result.status));
 
 const send = <T>(
   operation: string,
   request: (signal: AbortSignal) => Promise<Result<T, NotebookProblem>>,
+) => attempt(operation, request).pipe(Effect.flatMap(settle(operation)));
+
+/** Sends a read that changes nothing on the host, again after a transient failure. */
+const read = <T>(
+  operation: string,
+  request: (signal: AbortSignal) => Promise<Result<T, NotebookProblem>>,
 ) =>
-  attempt(operation, request).pipe(
-    Effect.flatMap((result) =>
-      result.ok
-        ? Effect.succeed(result.data)
-        : Effect.fail(failure(operation, result.problem, result.status)),
-    ),
+  Transient.retry(request).pipe(
+    Effect.mapError(() => unreachable(operation)),
+    Effect.flatMap(settle(operation)),
   );
 
 const start = (session: Session.NotebookSession) =>
@@ -573,7 +586,12 @@ export function catalogArgs(
   return { target, revision: last?.id ?? "", session, refresh };
 }
 
-/** Reads the latest database schema for a SQL notebook. */
+/**
+ * Reads the latest database schema for a SQL notebook.
+ *
+ * The read is sent again after a transient failure, such as the gateway answering
+ * 502 while the host restarts, and fails only once {@link Transient.retry} gives up.
+ */
 export class SqlCatalog extends Query.Service<SqlCatalog>()(
   "@mori/view/Notebook/SqlCatalog",
   {
@@ -592,7 +610,7 @@ export class SqlCatalog extends Query.Service<SqlCatalog>()(
     Effect.gen(function* () {
       const gateway = yield* Gateway.Service;
       return ({ target }) =>
-        send("mori.sql.catalog", (signal) =>
+        read("mori.sql.catalog", (signal) =>
           gateway.client(target.host).notebook(target.notebook).sqlCatalog({ signal }),
         );
     }),
