@@ -564,7 +564,56 @@ function recordValue(name: string, type: unknown, value: unknown): Schema.Json {
 
 const quoted = (name: string) => '"' + name.replaceAll('"', '""') + '"';
 const string = (text: string) => "'" + text.replaceAll("'", "''") + "'";
-/** Builds a typed SQL relation for a staged Arrow stream, retaining decimal and int64 values. */
+const integers = new Map([
+  [8, "TINYINT"],
+  [16, "SMALLINT"],
+  [32, "INTEGER"],
+  [64, "BIGINT"],
+]);
+/** The SQL type of a bridged column, or undefined for nested columns, whose values imply it. */
+function columnType(type: Arrow.DataType): string | undefined {
+  if (Arrow.DataType.isDictionary(type)) {
+    const dictionary: unknown = type.dictionary;
+    return Schema.is(Schema.instanceOf(Arrow.DataType))(dictionary)
+      ? columnType(dictionary)
+      : undefined;
+  }
+  if (Arrow.DataType.isDecimal(type)) {
+    return "DECIMAL(" + type.precision + "," + type.scale + ")";
+  }
+  const integer = Arrow.DataType.isInt(type) ? integers.get(type.bitWidth) : undefined;
+  if (Arrow.DataType.isInt(type) && integer !== undefined) {
+    return (type.isSigned ? "" : "U") + integer;
+  }
+  if (Arrow.DataType.isFloat(type)) {
+    return "DOUBLE";
+  }
+  if (Arrow.DataType.isBool(type)) {
+    return "BOOLEAN";
+  }
+  if (
+    Arrow.DataType.isUtf8(type) ||
+    Arrow.DataType.isLargeUtf8(type) ||
+    Arrow.DataType.isUtf8View(type)
+  ) {
+    return "VARCHAR";
+  }
+  if (Arrow.DataType.isDate(type)) {
+    return "DATE";
+  }
+  if (Arrow.DataType.isTimestamp(type)) {
+    return "TIMESTAMP";
+  }
+  return undefined;
+}
+/**
+ * Builds a SQL relation for a staged Arrow stream whose columns keep their Arrow types,
+ * with exact decimal and int64 values.
+ *
+ * A timestamp becomes a `TIMESTAMP` holding its UTC wall-clock time. The SQL host stages
+ * a zoneless timestamp as a UTC instant, so the relation reads back the source's own
+ * values whatever the session's time zone.
+ */
 export function sqlRelation(bytes: ReadonlyArray<Uint8Array>, limit: number) {
   const table = Arrow.tableFromIPC(bytes);
   const columns = table.schema.fields.map((field, i) => {
@@ -575,7 +624,7 @@ export function sqlRelation(bytes: ReadonlyArray<Uint8Array>, limit: number) {
     const type = Schema.decodeUnknownSync(Schema.instanceOf(Arrow.DataType))(
       vector.type,
     );
-    return { name: field.name, type, vector };
+    return { name: field.name, type, vector, sql: columnType(type) };
   });
   if (!columns.length) {
     throw new Error("A SQL relation needs at least one column");
@@ -600,15 +649,14 @@ export function sqlRelation(bytes: ReadonlyArray<Uint8Array>, limit: number) {
             const scaled = type.scale
               ? digits.slice(0, -type.scale) + "." + digits.slice(-type.scale)
               : digits;
-            return (
-              "CAST(" +
-              string((raw.startsWith("-") ? "-" : "") + scaled) +
-              " AS DECIMAL(" +
-              type.precision +
-              "," +
-              type.scale +
-              "))"
-            );
+            return string((raw.startsWith("-") ? "-" : "") + scaled);
+          }
+          if (Arrow.DataType.isTimestamp(type)) {
+            const text = recordsField(name, vector, i);
+            if (typeof text !== "string") {
+              throw new Error("Invalid timestamp in " + name);
+            }
+            return string(text.replace(/Z$/, ""));
           }
           if (typeof value === "bigint") {
             return value.toString();
@@ -633,14 +681,16 @@ export function sqlRelation(bytes: ReadonlyArray<Uint8Array>, limit: number) {
     }
     rows.push(row);
   }
+  const typed = (value: string, c: (typeof columns)[number]) =>
+    (c.sql ? "CAST(" + value + " AS " + c.sql + ")" : value) + " AS " + quoted(c.name);
   const sql = rows.length
     ? "WITH records(" +
       columns.map((c) => quoted(c.name)).join(",") +
       ") AS (VALUES " +
       rows.join(",") +
-      ") SELECT * FROM records"
-    : "SELECT " +
-      columns.map((c) => "NULL AS " + quoted(c.name)).join(",") +
-      " WHERE FALSE";
+      ") SELECT " +
+      columns.map((c) => typed(quoted(c.name), c)).join(",") +
+      " FROM records"
+    : "SELECT " + columns.map((c) => typed("NULL", c)).join(",") + " WHERE FALSE";
   return { sql, count: table.numRows };
 }

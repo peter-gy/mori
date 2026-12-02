@@ -1,3 +1,4 @@
+import * as Table from "@mori/core/Table";
 import * as Transfer from "@mori/core/Transfer";
 import { Effect } from "effect";
 import { expect, it } from "vite-plus/test";
@@ -148,6 +149,45 @@ it("runs only the requested cells and their stale parents when lazy", async () =
     expect(a?.code_fingerprint).toBe(
       second.cells.find((cell) => cell.id === "a")?.code_fingerprint,
     );
+  } finally {
+    await s.close();
+  }
+}, 60_000);
+
+it("loads a staged table with its column types and the source's wall-clock times", async () => {
+  const trips = new Table.Builder([
+    { name: "started_at", type: Table.sqlType("TIMESTAMP") },
+    { name: "minutes", type: Table.sqlType("DOUBLE") },
+  ]);
+  // 2025-04-01 00:15:20, which the SQL host stages as a UTC instant.
+  trips.append([1_743_466_520_000_000n, 16]);
+  trips.append([1_743_466_520_000_000n, 16.5]);
+  const staged = trips.finish().chunks;
+  const s = await setup("duckdb", {
+    spool: {
+      ...spool().stand,
+      loadTable: () => Effect.sync(() => Table.sqlRelation(staged, 1 << 20)),
+    },
+  });
+
+  try {
+    await s.add("trips", 'trips = mori.load("sha256-trips.arrow")');
+    await s.add(
+      "described",
+      `described = mo.sql(f"""SELECT hour(started_at) || ' ' || typeof(started_at) || ' ' || typeof(minutes) AS line FROM trips LIMIT 1""")`,
+    );
+
+    expect(await s.run("trips", "described")).toMatchObject({
+      outcome: { kind: "succeeded" },
+    });
+    const state = await snapshot(s.notebook);
+    const output = state.outputs.find(
+      (item) =>
+        state.executions.find((e) => e.id === item.execution_id)?.cell_id ===
+        "described",
+    );
+
+    expect(output?.media?.data).toContain("0 TIMESTAMP DOUBLE");
   } finally {
     await s.close();
   }
