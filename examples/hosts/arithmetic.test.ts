@@ -4,6 +4,7 @@ import { Client } from "@marimo-team/client";
 import type { NotebookClient, Result } from "@marimo-team/client";
 import type * as Protocol from "@marimo-team/client/protocol";
 import { serveHost } from "@mori/cli/Serve";
+import * as Session from "@mori/clients/Session";
 import { Effect, Exit, Scope } from "effect";
 import { layer } from "./arithmetic.ts";
 
@@ -223,4 +224,52 @@ describe("the arithmetic host", () => {
       await close();
     }
   }, 30_000);
+});
+
+it("declares each cell that sets a number as a parameter", async () => {
+  const scope = Scope.makeUnsafe();
+  try {
+    const served = await Effect.runPromise(
+      serveHost({ host: layer, port: 0, discovery: false }).pipe(Scope.provide(scope)),
+    );
+    const client = Session.connect({ url: served.api, token: served.token });
+    const host = new Session.HostSession(client);
+    try {
+      const [record] = (await host.ready).notebooks.values();
+      if (!record) {
+        throw new Error("The order is missing from the catalog");
+      }
+      const session = new Session.NotebookSession(client.notebook(record.id));
+      try {
+        const { syntax, cells } = await session.waitFor(
+          (state) => state.syntax !== null,
+        );
+        const described = [...cells.values()].map((cell) => ({
+          code: cell.code,
+          parameters: syntax?.cells[cell.id]?.parameters.map(({ name, literal }) => ({
+            name,
+            literal,
+          })),
+        }));
+
+        expect(syntax?.language).toBe("plaintext");
+        expect(described).toContainEqual({
+          code: "price = 120",
+          parameters: [
+            { name: "price", literal: { kind: "number", value: 120, integer: true } },
+          ],
+        });
+        expect(described).toContainEqual({
+          code: "tax = price * 0.25",
+          parameters: [],
+        });
+      } finally {
+        session.close();
+      }
+    } finally {
+      host.close();
+    }
+  } finally {
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+  }
 });

@@ -65,6 +65,7 @@
       "devDependencies": {
         "@marimo-team/client": "file:../../vendor/client",
         "@mori/clients": "workspace:*",
+        "@mori/protocol": "workspace:*",
       },
     },
     "packages/@mori-clients": {

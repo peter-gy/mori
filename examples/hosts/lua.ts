@@ -24,6 +24,7 @@ import type { LuaEngine } from "wasmoon";
 const directory = NodeUrl.fileURLToPath(new URL("./lua", import.meta.url));
 const sceneCell = Schemas.CellId.make("scene");
 const operations = [
+  "notebook.edit",
   "runtime.start",
   "runtime.stop",
   "runtime.restart",
@@ -44,6 +45,98 @@ const controls = Schema.decodeUnknownSync(
     }),
   ),
 );
+
+const literal =
+  /\s*(-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?|true|false|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')\s*(?:,|$)/y;
+
+/** The literal a Lua scene writes, as a parameter declares it. */
+const literalOf = (written: string) =>
+  written === "true" || written === "false"
+    ? {
+        kind: "boolean" as const,
+        value: written === "true",
+        spelling: ["false", "true"] as const,
+      }
+    : written.startsWith('"') || written.startsWith("'")
+      ? {
+          kind: "text" as const,
+          value: written
+            .slice(1, -1)
+            .replaceAll(/\\(.)/g, (_, char: string) =>
+              char === "n" ? "\n" : char === "t" ? "\t" : char,
+            ),
+          quote: written.startsWith('"') ? ('"' as const) : ("'" as const),
+        }
+      : {
+          kind: "number" as const,
+          value: Number(written),
+          integer: !/[.eE]/.test(written),
+        };
+
+/**
+ * Declares the scene's top-level `local` literals as parameters, such as
+ * `local floor = 160`. A value the scene lists in `controls()` is a live input instead,
+ * so its literal is only where the runtime starts.
+ */
+const syntax: Backend.Backend["syntax"] = {
+  language: "lua",
+  describe: (code) => {
+    const controlled = new Set(
+      [...code.matchAll(/\bid\s*=\s*"([A-Za-z_]\w*)"/g)].map(([, id]) => id),
+    );
+    const parameters = [];
+    let depth = 0;
+
+    for (const [line, text] of code.split("\n").entries()) {
+      if (/^(?:local\s+)?function\b/.test(text)) {
+        depth += /\bend\s*(?:--.*)?$/.test(text) ? 0 : 1;
+        continue;
+      }
+      if (/^end\b/.test(text)) {
+        depth = Math.max(0, depth - 1);
+        continue;
+      }
+      const head = /^local\s+([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*=/.exec(text);
+
+      if (depth > 0 || head === null) {
+        continue;
+      }
+      const names = head[1].split(",").map((name) => name.trim());
+      const values: Array<{ readonly start: number; readonly written: string }> = [];
+      const rest = text.replace(/\s*--.*$/, "");
+
+      literal.lastIndex = head[0].length;
+      for (let match = literal.exec(rest); match !== null; match = literal.exec(rest)) {
+        values.push({
+          start: match.index + match[0].indexOf(match[1]),
+          written: match[1],
+        });
+        if (literal.lastIndex >= rest.length) {
+          break;
+        }
+      }
+      if (values.length !== names.length || literal.lastIndex < rest.length) {
+        continue;
+      }
+      for (const [index, name] of names.entries()) {
+        const { start, written } = values[index];
+
+        if (!controlled.has(name)) {
+          parameters.push({
+            name,
+            range: {
+              start: { line, character: start },
+              end: { line, character: start + written.length },
+            },
+            literal: literalOf(written),
+          });
+        }
+      }
+    }
+
+    return { language: "lua", parameters, sql: null };
+  },
+};
 
 const loadError = (cause: unknown) =>
   new Backend.BackendError({ message: String(cause) });
@@ -83,6 +176,12 @@ const make: Backend.Make = ({ document, report }) =>
       return yield* new Backend.BackendError({ message: "Missing Lua scene" });
     }
     let active: LuaEngine | undefined;
+    /** The scene source `active` evaluated. */
+    let loaded = "";
+    /** A Lua state a run loaded from edited source, which the backend closes itself. */
+    let reloaded: LuaEngine | undefined;
+    /** Each live input's value, which survives a run that reloads the scene. */
+    const values = new Map<string, number>();
     let started = 0;
     let displayed: Protocol.ExecutionId | undefined;
     const captures = new Map<string, { revision: Protocol.Revision; value: number }>();
@@ -100,10 +199,16 @@ const make: Backend.Make = ({ document, report }) =>
       );
     };
     return {
+      syntax,
       prepare: () => prepare(source.code),
       start: (runtimeId, prepared: Effect.Success<ReturnType<typeof prepare>>) =>
         Effect.gen(function* () {
           active = prepared.lua;
+          loaded = source.code;
+          values.clear();
+          for (const binding of prepared.bindings) {
+            values.set(binding.id, binding.value);
+          }
           started = performance.now();
           displayed = undefined;
           captures.clear();
@@ -118,14 +223,62 @@ const make: Backend.Make = ({ document, report }) =>
       stop: (runtimeId) =>
         Effect.gen(function* () {
           active = undefined;
+          reloaded?.global.close();
+          reloaded = undefined;
           displayed = undefined;
           captures.clear();
           yield* report(Backend.Event.Stopped({ runtimeId }));
         }),
       runCells: ({ runId, document: current, cellIds }) =>
         Effect.gen(function* () {
-          const lua = active;
           const cell = current.cells.get(sceneCell);
+          if (cell && active && cell.code !== loaded) {
+            // A run evaluates the edited scene in a fresh state, which keeps the
+            // current value of each live input.
+            const fresh = yield* Effect.result(
+              Effect.acquireUseRelease(
+                Effect.tryPromise({
+                  try: () =>
+                    new LuaFactory().createEngine({
+                      injectObjects: false,
+                      enableProxy: false,
+                    }),
+                  catch: loadError,
+                }),
+                (engine) =>
+                  Effect.try({
+                    try: () => {
+                      engine.doStringSync(cell.code);
+                      for (const [name, value] of values) {
+                        engine.global.call("configure", name, value, elapsed());
+                      }
+                      return engine;
+                    },
+                    catch: loadError,
+                  }),
+                (engine, exit) =>
+                  Effect.sync(() => {
+                    if (exit._tag === "Failure") {
+                      engine.global.close();
+                    }
+                  }),
+              ),
+            );
+            if (fresh._tag === "Failure") {
+              return yield* report(
+                Backend.Event.RunDone({
+                  runId,
+                  outcome: "failed",
+                  message: fresh.failure.message,
+                }),
+              );
+            }
+            reloaded?.global.close();
+            reloaded = fresh.success;
+            active = fresh.success;
+            loaded = cell.code;
+          }
+          const lua = active;
           if (!cell || !lua || !cellIds.includes(sceneCell)) {
             return yield* report(
               Backend.Event.RunDone({
@@ -178,6 +331,7 @@ const make: Backend.Make = ({ document, report }) =>
             });
           }
           active.global.call("configure", name, value, elapsed());
+          values.set(name, value);
           const capture = captures.get(name);
           if (capture) {
             captures.set(name, {

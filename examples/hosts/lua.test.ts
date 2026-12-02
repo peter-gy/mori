@@ -3,6 +3,7 @@ import { LuaFactory } from "wasmoon";
 import { expect, it } from "@effect/vitest";
 import { serveHost } from "@mori/cli/Serve";
 import * as Session from "@mori/clients/Session";
+import * as Syntax from "@mori/protocol/Syntax";
 import { Effect, Exit, Scope } from "effect";
 import { layer } from "./lua.ts";
 
@@ -152,3 +153,84 @@ it("carries the ball's position and velocity through changes of gravity", async 
     engine.global.close();
   }
 });
+
+it("declares scene literals that are not live inputs and keeps live values when an edited scene runs", async () => {
+  const scope = Scope.makeUnsafe();
+  try {
+    const served = await Effect.runPromise(
+      serveHost({ host: layer, port: 0, discovery: false }).pipe(Scope.provide(scope)),
+    );
+    const client = Session.connect({ url: served.api, token: served.token });
+    const host = new Session.HostSession(client);
+    try {
+      const record = [...(await host.ready).notebooks.values()].find(
+        (item) => item.name === "physics.lua",
+      );
+      if (!record) {
+        throw new Error("Scene missing from catalog");
+      }
+      const notebook = client.notebook(record.id);
+      const session = new Session.NotebookSession(notebook);
+      try {
+        const ready = await session.waitFor((state) => state.syntax !== null);
+        const scene = ready.syntax?.cells.scene;
+        expect(ready.syntax?.language).toBe("lua");
+        expect(scene?.parameters).toEqual([
+          {
+            name: "floor",
+            range: {
+              start: { line: 2, character: 14 },
+              end: { line: 2, character: 17 },
+            },
+            literal: { kind: "number", value: 160, integer: true },
+          },
+        ]);
+
+        expect((await notebook.start()).ok).toBe(true);
+        const started = await session.waitFor((state) => state.bindings.has("gravity"));
+        const gravity = started.bindings.get("gravity")!;
+        expect(
+          await notebook.commitBinding("gravity", {
+            runtime_id: gravity.runtime_id,
+            revision: 0,
+            value: 500,
+          }),
+        ).toMatchObject({ ok: true });
+
+        const cell = started.cells.get("scene");
+        const parameter = scene?.parameters[0];
+        if (!cell?.code || !parameter) {
+          throw new Error("The scene cell is missing");
+        }
+        const code = Syntax.rewrite(cell.code, parameter, 200);
+        const edited = await notebook.edit([
+          {
+            kind: "replace_cell",
+            base_etag: cell.etag,
+            cell: { id: "scene", code: code! },
+          },
+        ]);
+        expect(edited.ok).toBe(true);
+        const run = await notebook.run({ cells: [{ id: "scene" }] });
+        if (!run.ok) {
+          throw new Error(run.problem.title);
+        }
+        expect((await session.settled(run.data.id)).state).toMatchObject({
+          outcome: { kind: "succeeded" },
+        });
+        const output = [...session.state.outputs.values()].at(-1);
+        expect(output?.media?.data).toContain("Bouncing ball at gravity 500");
+        expect(session.state.bindings.get("gravity")).toMatchObject({
+          value: 500,
+          revision: 1,
+        });
+      } finally {
+        session.close();
+      }
+    } finally {
+      host.close();
+    }
+  } finally {
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+  }
+}, 30_000);

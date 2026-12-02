@@ -61,6 +61,37 @@ const analyze = (document: Document.State) => {
   );
 };
 
+/** Declares a cell that sets a name to a number, such as `price = 120`, as a parameter. */
+const syntax: Backend.Backend["syntax"] = {
+  language: "plaintext",
+  describe: (code) => {
+    const [, name, equals, literal] = /^(\w+)(\s*=\s*)([\d.]+)\s*$/.exec(code) ?? [];
+    const value = Number(literal);
+
+    if (name === undefined || equals === undefined || literal === undefined) {
+      return { language: "plaintext", parameters: [], sql: null };
+    }
+    const start = name.length + equals.length;
+
+    return {
+      language: "plaintext",
+      parameters: Number.isFinite(value)
+        ? [
+            {
+              name,
+              range: {
+                start: { line: 0, character: start },
+                end: { line: 0, character: start + literal.length },
+              },
+              literal: { kind: "number", value, integer: !literal.includes(".") },
+            },
+          ]
+        : [],
+      sql: null,
+    };
+  },
+};
+
 /** A failed outcome that shows the error's message. */
 const failure = (error: unknown): Protocol.ExecutionOutcome => ({
   kind: "failed",
@@ -90,6 +121,7 @@ const make: Backend.Make = ({ report }) =>
         ),
       stop: (runtimeId) => report(Backend.Event.Stopped({ runtimeId })),
       analyze: (document) => Effect.succeed(analyze(document)),
+      syntax,
       runCells: ({ runId, document, cellIds }) =>
         Effect.gen(function* () {
           // The requested cells and every cell that reads from them, parents first.
