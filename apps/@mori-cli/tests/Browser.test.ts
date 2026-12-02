@@ -45,6 +45,9 @@ const notebook = [
   "",
 ].join("\n");
 
+/** A live value that the JavaScript and composite inputs notebooks declare. */
+const live = "const speed = mori.live(3, { min: 0, max: 10, step: 1 });";
+
 /**
  * Forty value cells, each followed by a cell that renders HTML, more than a pane
  * shows at once.
@@ -104,6 +107,20 @@ beforeAll(async () => {
 
   if (checkout) {
     await writeExamples(composite);
+    await NodeFs.writeFile(
+      NodePath.join(composite, "inputs.mori"),
+      DocumentFile.encode("# mori-compose notebook v1", {
+        cells: [
+          { id: Schemas.CellId.make("rate"), name: "rate", code: "%%sql\nrate = 2" },
+          { id: Schemas.CellId.make("speed"), name: "speed", code: `%%js\n${live}` },
+          {
+            id: Schemas.CellId.make("product"),
+            name: "product",
+            code: "%%js\n`product ${rate * speed}`",
+          },
+        ],
+      }),
+    );
     await NodeFs.mkdir(python);
     await NodeFs.copyFile(
       NodePath.join(root, "examples/python/carbon_budget.py"),
@@ -119,6 +136,20 @@ beforeAll(async () => {
     '// @app {"title":"Source"}\n\n// @cell sample\n42\n',
   );
   await NodeFs.writeFile(NodePath.join(notebooks, "model.js"), notebook);
+  await NodeFs.writeFile(
+    NodePath.join(notebooks, "live.js"),
+    [
+      "// @cell rate",
+      "const rate = 2;",
+      "",
+      "// @cell speed",
+      live,
+      "",
+      "// @cell product",
+      "`product ${rate * speed}`",
+      "",
+    ].join("\n"),
+  );
   await NodeFs.writeFile(
     NodePath.join(notebooks, "records.js"),
     '// @cell records\nconst records = Array.from({ length: 680 }, (_, score) => ({ group: score % 2 ? "odd" : "even", score, note: score === 2 ? null : "sample" }));\nrecords;\n',
@@ -745,10 +776,11 @@ it("opens the game and its inputs together, runs its scene, and navigates direct
     await page.getByRole("link", { name: /^physics\.lua/ }).click();
     const game = page.getByRole("region", { name: "Notebook view" });
     const inputs = page.getByRole("region", { name: "Inputs view" });
-    await inputs.waitFor();
     await page.getByRole("button", { name: /^Run notebook/ }).click();
     const ball = game.getByRole("img", { name: "Bouncing ball at gravity 240" });
     await ball.waitFor();
+    // Inputs opens once the runtime declares its live inputs.
+    await inputs.waitFor();
     expect(streams).toHaveLength(1);
     expect(runs).toEqual([202]);
     expect(await ball.getAttribute("aria-description")).toContain("Radius 12 units.");
@@ -2076,4 +2108,125 @@ it.each(["duckdb", "sqlite"] as const)(
     }
   },
   30_000,
+);
+
+/** Opens a notebook with Notebook and Inputs side by side. */
+async function openInputs(page: Playwright.Page, name: RegExp) {
+  await page.goto(open);
+  await page.getByRole("link", { name }).click();
+  await page.getByRole("region", { name: "Notebook view" }).waitFor();
+  const url = new URL(page.url());
+  url.searchParams.set("panes", "notebook,inputs");
+  await page.goto(url.href);
+  const inputs = page.getByRole("region", { name: "Inputs view" });
+  await inputs.waitFor();
+  return {
+    notebook: page.getByRole("region", { name: "Notebook view" }),
+    parameters: inputs.getByRole("region", { name: "Source parameters" }),
+    bindings: inputs.getByRole("region", { name: "Live bindings" }),
+  };
+}
+
+/** Changes a source parameter and a live value and follows the product they feed. */
+async function adjust(page: Playwright.Page, name: RegExp) {
+  const { notebook, parameters, bindings } = await openInputs(page, name);
+  const product = notebook
+    .getByRole("article", { name: /product/ })
+    .locator(".media-text");
+
+  await parameters.getByRole("spinbutton", { name: "rate" }).waitFor();
+  expect(await bindings.count()).toBe(0);
+  await page.getByRole("button", { name: /^Run (notebook|stale)/ }).click();
+  await product.filter({ hasText: "product 6" }).waitFor({ timeout: 30_000 });
+
+  const speed = bindings.getByRole("spinbutton", { name: "speed" });
+  await speed.focus();
+  await speed.press("ArrowUp");
+  await product.filter({ hasText: "product 8" }).waitFor();
+
+  const rate = parameters.getByRole("spinbutton", { name: "rate" });
+  await rate.press("Enter");
+  await rate.fill("5");
+  await rate.press("Enter");
+  await product.filter({ hasText: "product 20" }).waitFor({ timeout: 30_000 });
+  expect(await speed.inputValue()).toBe("4");
+}
+
+it("adjusts a JavaScript notebook's source parameter and live value from Inputs", async () => {
+  const page = await browser.newPage();
+  const errors: Array<string> = [];
+  try {
+    page.on("pageerror", (error) => errors.push(error.message));
+    await adjust(page, /^live\.js/);
+    expect(errors).toEqual([]);
+  } finally {
+    await page.close();
+  }
+}, 60_000);
+
+it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
+  "adjusts a composite notebook's SQL parameter and forwarded JavaScript live value",
+  async () => {
+    const page = await browser.newPage();
+    const errors: Array<string> = [];
+    try {
+      page.on("pageerror", (error) => errors.push(error.message));
+      await adjust(page, /^inputs\.mori/);
+      expect(errors).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  },
+  90_000,
+);
+
+it("edits a Lua scene's floor in its source and keeps the live gravity on the next run", async () => {
+  const page = await browser.newPage();
+  try {
+    const { notebook, parameters, bindings } = await openInputs(page, /^physics\.lua/);
+    const floor = parameters.getByRole("spinbutton", { name: "floor" });
+    await floor.waitFor();
+    expect(await parameters.getByRole("spinbutton").count()).toBe(1);
+
+    // An earlier case may have left the scene's runtime running.
+    const gravity = bindings.getByRole("spinbutton", { name: "gravity" });
+    const run = page.getByRole("button", { name: /^Run (notebook|stale)/ });
+    await expect
+      .poll(async () => (await gravity.count()) > 0 || (await run.isEnabled()))
+      .toBe(true);
+    if ((await gravity.count()) === 0) {
+      await run.click();
+    }
+    await gravity.press("Enter");
+    await gravity.fill("500");
+    await gravity.press("Enter");
+    const ball = notebook.getByRole("img", { name: "Bouncing ball at gravity 500" });
+    await ball.waitFor();
+
+    await floor.press("Enter");
+    await floor.fill("200");
+    await floor.press("Enter");
+    await expect.poll(() => floor.inputValue()).toBe("200");
+    await ball.waitFor();
+    expect(await gravity.inputValue()).toBe("500");
+  } finally {
+    await page.close();
+  }
+}, 60_000);
+
+it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
+  "reads a stock marimo notebook's parameters by the marimo convention",
+  async () => {
+    const page = await browser.newPage();
+    try {
+      const { parameters, bindings } = await openInputs(page, /^carbon_budget/);
+      for (const name of ["start_year", "horizon", "emissions_now", "emissions_cut"]) {
+        await parameters.getByRole("spinbutton", { name }).waitFor();
+      }
+      expect(await bindings.count()).toBe(0);
+    } finally {
+      await page.close();
+    }
+  },
+  60_000,
 );
