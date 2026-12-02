@@ -70,7 +70,7 @@ bun apps/@mori-cli/src/main.ts query "$notebook_id" \
 On a composite notebook, identified by its composite catalog record or discovered as `mori-compose`, `mori query` writes SQL under a `%%sql` marker and any other text as Python. Start the text with a marker line to pick the engine yourself:
 
 ```sh
-mori query <notebook> $'%%js\ntier.toUpperCase()'
+mori query <notebook> $'%%js\nfee * 12'
 ```
 
 ### Connect to a host
@@ -91,4 +91,4 @@ Configure a reverse proxy to point at the gateway's loopback address and pass th
 
 `mori serve compose ./notebooks --grant mori-js:pricing.js` permits value reads from `pricing.js` on the local JavaScript host. Use the exact project-relative path shown in the host catalog. Repeat `--grant` for each additional notebook. Custom hosts can participate by advertising `mori.value.read` on the notebook. The CLI uses the discovery name with a leading `mori-` stripped as the link qualifier, so `--grant mori-lua:physics.lua` admits `%%link lua:../lua/physics.lua` when those paths resolve to the same notebook. A grant on a `marimo` host, such as `--grant marimo:queueing.py`, permits `runtime.execute` instead: the composite samples that stock marimo notebook by running scratch code there, which its clients see in the notebook's runs. Each host name must resolve to one live discovery record, and each path must identify one notebook that permits the operation its grant uses. Composite notebooks served by one host link each other without a grant.
 
-`mori demo` starts the ecommerce and pricing source notebooks and grants the composite access to those two paths. Open `revenue.mori` to run the forecast: DuckDB splits the linked customers by a threshold, a Python cell turns the high segment into a plan, and JavaScript cells project it. The Python cell needs the marimo checkout. Running a changed `growth` cell in `pricing.js` updates the linked assumption and schedules the forecast cells that use it. With the marimo checkout, the demo also runs `queueing.py` on marimo's host and grants the composite `runtime.execute` on it, so `outlook.mori` can read the forecast from `revenue.mori` and the queue's `summary` once `revenue.mori` has run.
+`mori demo` runs the linked cells of `city_bikes.duckdb`, `ecommerce_analytics.duckdb`, and `pricing.js` and grants the composite access to those three paths. `rides.mori` reads the bike trips and runs without Python. `members.mori` forecasts a membership from the shop's customers and the assumptions in `pricing.js`, and its Python cell needs the marimo checkout. Changing `churn` in `pricing.js` updates the linked value and reruns the forecast cells that use it. With the marimo checkout, the demo also runs `queueing.py` on marimo's host and grants the composite `runtime.execute` on it, so `checkout.mori` can read the queue's `summary` and the `plan` from `members.mori` once `members.mori` has run.

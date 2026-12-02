@@ -21,7 +21,7 @@ const app = Http.toWebHandler(
 );
 ```
 
-Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes. `writeExamples` creates the directory when it is missing and writes `tier.mori`, where a Python cell turns a threshold that a DuckDB cell holds into a plan and a JavaScript cell labels the plan. `Engines.python` runs `marimo edit` from a [marimo](https://github.com/marimo-team/marimo) checkout with [uv](https://docs.astral.sh/uv/), so leave it out on a machine without one.
+Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes. `writeExamples` creates the directory when it is missing and writes four notebooks. `fireflies.mori` integrates coupled oscillators in JavaScript, measures the runs in DuckDB, and draws them in Lua. `rides.mori`, `members.mori`, and `checkout.mori` link notebooks on other hosts, as [Linked notebooks](#linked-notebooks) shows. `Engines.python` runs `marimo edit` from a [marimo](https://github.com/marimo-team/marimo) checkout with [uv](https://docs.astral.sh/uv/), so leave it out on a machine without one.
 
 Serve roots whose parent directories and contents you and trusted local processes control.
 
@@ -69,7 +69,7 @@ An export captures a value in its producer's run. The composite makes a fresh co
 
 DuckDB, JavaScript, and Lua run in the composite host's process, and Python runs in a `marimo edit` process the host starts when a notebook first needs it, with a host record no client discovers. Each engine keeps private notebooks of its own that no client sees, and a runtime starts the engines its notebook's cells name before it reports `ready`. The host submits each request to marimo once, so a lost answer, a request that takes longer than 30 seconds, or a stream that breaks ends the marimo process: the runtime ends `failed`, naming the Python engine, and the next runtime starts a fresh process. Run code in a cell of the appropriate engine.
 
-Use `mori.value.read` with the name and revision reported by the notebook. A cross-engine export or committed link returns its held snapshot. DuckDB, JavaScript, and Lua also serve live samples. Python serves a binding once a cell in another engine reads it and its producer runs. For example, add a `%%js` cell containing `const offer = plan.tier;` and rerun the Python cell that defines `plan` to capture its new revision. Check `Mori-Capture` for the capture mode.
+Use `mori.value.read` with the name and revision reported by the notebook. A cross-engine export or committed link returns its held snapshot. DuckDB, JavaScript, and Lua also serve live samples. Python serves a binding once a cell in another engine reads it and its producer runs. In `members.mori`, the JavaScript `pricing` cell reads `fan`, so each run of the Python `futures` cell captures the new revision of `fan`. Check `Mori-Capture` for the capture mode.
 
 ## Linked notebooks
 
@@ -78,7 +78,7 @@ Use `mori.value.read` with the name and revision reported by the notebook. A cro
 growth = growth
 ```
 
-A link resolves its path against the composite project root. The optional qualifier matches the grant’s `engine`. Custom hosts can supply any identifier beginning with a letter and containing letters, digits, underscores, periods, or hyphens. Prefix a relative filename containing a literal colon with `./`. Each assignment binds the local name on the left to the source name on the right. Start the source runtime and run the cells that bind the names before running the link. The notebook in the example must appear in a host grant with the `mori.value.read` operation.
+A link resolves its path against the composite project root. The optional qualifier matches the grant’s `engine`. Custom hosts can supply any identifier beginning with a letter and containing letters, digits, underscores, periods, or hyphens. Prefix a relative filename containing a literal colon with `./`. Each assignment binds the local name on the left to the source name on the right. Start the source runtime and run the cells that bind the names before running the link. The notebook in the example must appear in a host grant with the `mori.value.read` operation. `mori demo` grants the composite host `pricing.js`, which `members.mori` links this way, and the tables of `city_bikes.duckdb` and `ecommerce_analytics.duckdb` that `rides.mori`, `members.mori`, and `checkout.mori` link.
 
 ```ts
 const grants = [
@@ -104,12 +104,11 @@ The link publishes a sample when its source revision changes. While a source cel
 
 ### Composite and stock marimo sources
 
-A link can read another composite notebook. Composite notebooks on one host link each other without a grant, and a grant with `engine: "compose"` admits the notebooks of another composite host. `outlook.mori` in `examples/compose` links `revenue.mori` this way:
+A link can read another composite notebook. Composite notebooks on one host link each other without a grant, and a grant with `engine: "compose"` admits the notebooks of another composite host. `checkout.mori` in `examples/compose` links `members.mori` this way:
 
 ```text
-%%link ./revenue.mori
-customers = customers
-margin = margin
+%%link ./members.mori
+plan = plan
 ```
 
 Each sample in `mori.links` carries its `ancestry`, the source bindings its revision derives from across every composite it passed through, and its `depth`, the number of links it crossed. The composite traces ancestry from the execution that bound the revision through the revisions it recorded in `depends_on`, so two names imported through one link cell keep separate ancestry. An ancestor names its binding by host instance, notebook id, cell id, and variable name, with the resolved path for display. A sample that derives from this link's own binding of the name, or from a cell that reads it, would feed the notebook its own output, so the link refuses it: the link cell fails with `link-cycle`, the link reports `cyclic` with a `message` naming the cell, and the previous sample stays. Two composites may still import independent values from each other. A sample deeper than `linkDepth`, 8 by default, is refused the same way. A composite source's value reports `outdated` freshness when a linked revision it derives from is outdated in its own source, so staleness travels down a chain of composites.
@@ -118,7 +117,7 @@ A stock marimo notebook has no value endpoint. A grant with `engine: "python"` a
 
 ```text
 %%link python:../python/queueing.py
-checkout = summary
+today = summary
 ```
 
 The composite runs a generated export as a scratch run on the source, which the source's clients see in its runs, and reads the result from its spool, so the source must run on the same machine as the same user. It keeps the sample only when the source still holds the revision its stream showed when the scratch run started, and records the sample with that revision, its digest, and the time the scratch run started. Each scratch run gets a private spool directory. The sampler releases that directory when the sample succeeds, fails, or is cancelled. The grant lets the composite run code inside that notebook, so give it only for notebooks you own.
