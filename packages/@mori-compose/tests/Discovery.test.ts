@@ -196,15 +196,16 @@ describe("discovering composite notebooks", () => {
     }
   }, 60_000);
 
-  it("serves the example notebook written into a directory the helper creates", async () => {
+  it("serves the example notebooks written into a directory the helper creates", async () => {
     const parent = await temporary("mori-compose-examples-");
     const root = NodePath.join(parent, "notebooks");
 
     try {
       expect(await writeExamples(root)).toEqual([
-        NodePath.join(root, "outlook.mori"),
-        NodePath.join(root, "revenue.mori"),
-        NodePath.join(root, "tier.mori"),
+        NodePath.join(root, "checkout.mori"),
+        NodePath.join(root, "fireflies.mori"),
+        NodePath.join(root, "members.mori"),
+        NodePath.join(root, "rides.mori"),
       ]);
 
       const s = await open({}, { root, state: NodePath.join(parent, "state") });
@@ -214,7 +215,7 @@ describe("discovering composite notebooks", () => {
           s.notebooks
             .map((record) => record.path)
             .toSorted((a, b) => String(a).localeCompare(String(b))),
-        ).toEqual(["outlook.mori", "revenue.mori", "tier.mori"]);
+        ).toEqual(["checkout.mori", "fireflies.mori", "members.mori", "rides.mori"]);
       } finally {
         await s.close();
       }

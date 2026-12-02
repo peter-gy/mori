@@ -1,0 +1,165 @@
+# mori-compose notebook v1
+# {}
+# %% {"id":"intro","name":"intro","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":670}
+%%md
+# A membership for the best customers
+
+The online shop plans a monthly membership with free delivery, offered to the
+customers who already spend the most. This notebook links the shop's customer
+lifetime values from `ecommerce_analytics.duckdb` and the subscription
+assumptions from `pricing.js`. DuckDB picks who gets an invitation, Python
+simulates how the membership grows, JavaScript prices it, and Lua draws the
+outlook.
+
+Under **Inputs**, `min_revenue` is a SQL source parameter that sets who gets
+invited, and `fee` is a JavaScript live value. Drag `churn` in `pricing.js` and
+the link brings the new value here. `checkout.mori` reads this notebook's `plan`.
+# %% {"id":"shop","name":"shop","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":89}
+%%link sql:../sql/ecommerce_analytics.duckdb
+customers = analytics__customer_ltv_segments
+# %% {"id":"assumptions","name":"assumptions","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":72}
+%%link js:../js/pricing.js
+growth = growth
+churn = churn
+months = months
+# %% {"id":"invite-note","name":"invite-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":131}
+%%md
+## Who gets an invitation
+
+Every customer whose lifetime revenue reaches `min_revenue`, by segment, with how
+often they order.
+# %% {"id":"min_revenue","name":"min_revenue","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":23}
+%%sql
+min_revenue = 800
+# %% {"id":"invited","name":"invited","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":335}
+%%sql
+invited = mo.sql(f"""
+SELECT segment,
+  count(*) AS customers,
+  round(avg(lifetime_revenue), 2)::DOUBLE AS mean_revenue,
+  round(avg(orders / (date_diff('month', first_order, last_order) + 1)), 3)::DOUBLE AS orders_per_month
+FROM customers
+WHERE lifetime_revenue >= {min_revenue}
+GROUP BY segment
+ORDER BY mean_revenue DESC
+""")
+# %% {"id":"futures-note","name":"futures-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":339}
+%%md
+## How the membership could grow
+
+Each month a share `growth` of the invited customers who have not joined yet
+signs up, and a share `churn` of the members leaves. Python runs 500 futures in
+which both rates land anywhere within a fifth of their linked values, and keeps
+the 10th, 50th, and 90th percentile of members for every month.
+# %% {"id":"futures","name":"futures","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":700}
+%%python
+import random
+import statistics
+
+_pool = sum(row["customers"] for row in invited)
+_rng = random.Random(2026)
+_paths = []
+for _ in range(500):
+    _g = growth * _rng.uniform(0.8, 1.2)
+    _c = churn * _rng.uniform(0.8, 1.2)
+    _members, _path = 0.0, []
+    for _month in range(months):
+        _members += (_pool - _members) * _g - _members * _c
+        _path.append(_members)
+    _paths.append(_path)
+
+
+def _band(month):
+    cuts = statistics.quantiles([path[month] for path in _paths], n=10)
+    return {
+        "month": month + 1,
+        "low": round(cuts[0]),
+        "median": round(cuts[4]),
+        "high": round(cuts[8]),
+    }
+
+
+fan = [_band(month) for month in range(months)]
+fan
+# %% {"id":"price-note","name":"price-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":308}
+%%md
+## Pricing the fee
+
+Each delivery costs the shop $6.50, and members order a fifth more often once
+delivery is free. A higher `fee` earns more per member but persuades fewer to
+join: every dollar above $9 loses a tenth of them. JavaScript prices every fee
+from $3 to $25 and the plan at the one you pick.
+# %% {"id":"fee","name":"fee","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":60}
+%%js
+const fee = mori.live(9, { min: 3, max: 25, step: 1 });
+# %% {"id":"pricing","name":"pricing","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1291}
+%%js
+const _customers = invited.reduce((sum, row) => sum + row.customers, 0);
+const _orders = invited.reduce((sum, row) => sum + row.orders_per_month * row.customers, 0) / _customers;
+const _deliveryCost = 6.5 * _orders * 1.2;
+const _uptake = (price) => Math.exp(-(price - 9) / 10);
+const _margin = (price) => fan.reduce((sum, row) => sum + row.median * _uptake(price) * (price - _deliveryCost), 0);
+
+const curve = Array.from({ length: 23 }, (_, k) => ({ fee: k + 3, margin: Math.round(_margin(k + 3)) }));
+const plan = fan.map(({ month, low, median, high }) => ({
+  month,
+  low: Math.round(low * _uptake(fee)),
+  members: Math.round(median * _uptake(fee)),
+  high: Math.round(high * _uptake(fee)),
+  margin: Math.round(median * _uptake(fee) * (fee - _deliveryCost)),
+}));
+const _best = curve.reduce((a, b) => (b.margin > a.margin ? b : a));
+const _dollars = (value) => (value < 0 ? "−$" : "$") + Math.abs(Math.round(value)).toLocaleString("en-US");
+
+md`Delivery costs **$${_deliveryCost.toFixed(2)}** per member each month, at ${_orders.toFixed(2)} orders. At a fee of
+**$${fee}**, ${plan.at(-1).members.toLocaleString("en-US")} members after ${months} months bring
+**${_dollars(_margin(fee))}** of margin over the horizon. The best fee is **$${_best.fee}**, at ${_dollars(_best.margin)}.`
+# %% {"id":"outlook","name":"outlook","config":{"column":null,"disabled":false,"hide_code":true,"expand_output":false},"length":2579}
+%%lua
+-- Left: members by month, with the band between the 10th and 90th percentile
+-- futures at the chosen fee. Right: the margin over the horizon at every fee,
+-- with the chosen fee and the best one marked.
+local _w, _h = 640, 280
+local _c = draw.canvas(_w, _h, {
+  title = string.format("Membership outlook at $%d a month", fee),
+  description = string.format("%d members after %d months, and the margin at every fee.", plan[#plan].members, #plan),
+})
+_c:text(56, 18, "Members by month", { fill = draw.ink, size = 15, weight = 700 })
+_c:text(408, 18, "Margin by fee, $", { fill = draw.ink, size = 15, weight = 700 })
+local _top = 0
+for _, row in ipairs(plan) do _top = math.max(_top, row.high) end
+local _x = draw.scale(1, #plan, 56, 330)
+local _y = draw.scale(0, math.max(_top, 1) * 1.1, _h - 36, 40)
+_c:axes(_x, _y, { x = "month", grid = true })
+local _band = {}
+for i = 1, #plan do _band[#_band + 1] = { _x(plan[i].month), _y(plan[i].high) } end
+for i = #plan, 1, -1 do _band[#_band + 1] = { _x(plan[i].month), _y(plan[i].low) } end
+_c:path(_band, { fill = draw.palette[1], opacity = 0.18, close = true })
+local _line = {}
+for _, row in ipairs(plan) do _line[#_line + 1] = { _x(row.month), _y(row.members) } end
+_c:path(_line, { stroke = draw.palette[1], width = 2.5, round = true })
+_c:text(_x(#plan), _y(plan[#plan].members) - 10, tostring(plan[#plan].members),
+  { anchor = "end", size = 13, weight = 700, fill = draw.palette[1] })
+
+local _best, _most, _least = curve[1], 0, 0
+for _, row in ipairs(curve) do
+  _most, _least = math.max(_most, row.margin), math.min(_least, row.margin)
+  if row.margin > _best.margin then _best = row end
+end
+local _fx = draw.scale(3, 25, 408, _w - 12)
+local _fy = draw.scale(_least, math.max(_most, 1) * 1.1, _h - 36, 40)
+_c:axes(_fx, _fy, { x = "fee, $ a month", grid = true })
+_c:line(_fx(3), _fy(0), _fx(25), _fy(0), { stroke = draw.muted, width = 1 })
+local _margins = {}
+for _, row in ipairs(curve) do _margins[#_margins + 1] = { _fx(row.fee), _fy(row.margin) } end
+_c:path(_margins, { stroke = "#8a94a8", width = 2, round = true })
+_c:circle(_fx(_best.fee), _fy(_best.margin), 6, { fill = "none", stroke = draw.palette[1], width = 2 })
+_c:text(_fx(_best.fee), _fy(_best.margin) - 12, string.format("best $%d", _best.fee),
+  { anchor = "middle", size = 12, fill = draw.palette[1], weight = 700 })
+for _, row in ipairs(curve) do
+  if row.fee == fee then
+    _c:line(_fx(fee), _fy(_least), _fx(fee), _fy(row.margin), { stroke = "#d1603d", dash = "3 3" })
+    _c:circle(_fx(fee), _fy(row.margin), 5, { fill = "#d1603d" })
+  end
+end
+_c

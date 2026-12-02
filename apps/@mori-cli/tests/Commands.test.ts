@@ -103,7 +103,7 @@ async function serveCompose(root: string) {
     serveHost({
       host: ComposeHost.layer({
         root: NodePath.join(root, "notebooks"),
-        engines: [Engines.sql(), Engines.js()],
+        engines: [Engines.sql(), Engines.js(), Engines.lua()],
         state: NodePath.join(root, "state"),
       }),
       port: 0,
@@ -257,21 +257,26 @@ describe("inspect", () => {
         pid: null,
       };
       const catalog = await Connect.catalog(target);
-      const tier = [...catalog.notebooks.values()].find(
-        (notebook) => notebook.path === "tier.mori",
+      const members = [...catalog.notebooks.values()].find(
+        (notebook) => notebook.path === "members.mori",
       );
-      if (!tier) {
-        throw new Error("The demo did not publish tier.mori");
+      if (!members) {
+        throw new Error("The demo did not publish members.mori");
       }
-      await Commands.inspect(target, tier.id);
+      await Commands.inspect(target, members.id);
 
       const lines = output.join("").split("\n");
 
-      expect(lines.find((line) => line.includes(" threshold "))).toMatch(
-        /threshold\s+%%sql\s/,
+      expect(lines.find((line) => line.includes(" min_revenue "))).toMatch(
+        /min_revenue\s+%%sql\s/,
       );
-      expect(lines.find((line) => line.includes(" tier "))).toMatch(/tier\s+%%js\s/);
-      expect(lines.find((line) => line.includes(" plan "))).toMatch(/plan\s+%%python$/);
+      expect(lines.find((line) => line.includes(" fee "))).toMatch(/fee\s+%%js\s/);
+      expect(lines.find((line) => line.includes(" futures "))).toMatch(
+        /futures\s+%%python$/,
+      );
+      expect(lines.find((line) => line.includes(" outlook "))).toMatch(
+        /outlook\s+%%lua\s/,
+      );
       expect(lines.find((line) => line.includes(" intro "))).toMatch(/intro\s+%%md/);
     } finally {
       for (const scope of scopes.splice(0)) {

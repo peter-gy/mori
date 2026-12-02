@@ -1,0 +1,271 @@
+# mori-compose notebook v1
+# {}
+# %% {"id":"intro","name":"intro","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":695}
+%%md
+# Rush hour in Riverton
+
+Riverton's bike share logged 100,000 trips between April and September. This
+notebook replays one weekday hour of them on a map of the city. DuckDB finds the
+day in the record whose weather comes closest to the weather you pick, JavaScript
+fits how rain and temperature change the number of riders, and Lua draws the city
+with that day's trips in motion.
+
+Open **Inputs** beside the notebook. Drag `hour` and `rain`, two Lua live values,
+and `temperature`, a JavaScript live value, and the SQL, JavaScript, and Lua cells
+that read them run again while their code stays as it is. `start_fill` is a SQL
+source parameter, so changing it rewrites the `start_fill` cell.
+# %% {"id":"bikes","name":"bikes","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":89}
+%%link sql:../sql/city_bikes.duckdb
+trips = trips
+stations = stations
+days = daily_demand
+# %% {"id":"hour","name":"hour","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":64}
+%%lua
+local hour = mori.live(8, { min = 5, max = 23, step = 1 })
+# %% {"id":"rain","name":"rain","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":66}
+%%lua
+local rain = mori.live(0, { min = 0, max = 20, step = 0.5 })
+# %% {"id":"temperature","name":"temperature","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":69}
+%%js
+const temperature = mori.live(16, { min: 4, max: 30, step: 1 });
+# %% {"id":"weather-note","name":"weather-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":188}
+%%md
+## What the weather does
+
+A log-linear fit over the 131 weekdays in the record: each millimetre of rain
+and each degree of temperature multiplies the day's trips by a constant factor.
+# %% {"id":"weather","name":"weather","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1334}
+%%js
+// Least squares for ln(trips) = a + b·rain + c·temperature over weekdays.
+const _rows = days.filter((day) => day.weekday);
+const _x = _rows.map((day) => [1, day.rain_mm, day.temperature_c]);
+const _y = _rows.map((day) => Math.log(Number(day.trips)));
+const _m = [0, 1, 2].map((i) => [0, 1, 2].map((j) => _x.reduce((sum, row) => sum + row[i] * row[j], 0)));
+const _v = [0, 1, 2].map((i) => _x.reduce((sum, row, k) => sum + row[i] * _y[k], 0));
+for (let col = 0; col < 3; col++) {
+  for (let row = col + 1; row < 3; row++) {
+    const factor = _m[row][col] / _m[col][col];
+    for (let k = col; k < 3; k++) _m[row][k] -= factor * _m[col][k];
+    _v[row] -= factor * _v[col];
+  }
+}
+const _beta = [0, 0, 0];
+for (let row = 2; row >= 0; row--) {
+  _beta[row] = (_v[row] - _m[row].slice(row + 1).reduce((sum, value, k) => sum + value * _beta[row + 1 + k], 0)) / _m[row][row];
+}
+const weather = {
+  base: Math.exp(_beta[0]),
+  rain: _beta[1],
+  temperature: _beta[2],
+  average: _rows.reduce((sum, day) => sum + Number(day.trips), 0) / _rows.length,
+};
+
+md`| Effect | Trips per day |
+|---|---|
+| Each mm of rain | ${((Math.exp(weather.rain) - 1) * 100).toFixed(1)}% |
+| Each degree warmer | ${((Math.exp(weather.temperature) - 1) * 100).toFixed(1)}% |
+| Average weekday | ${Math.round(weather.average).toLocaleString("en-US")} trips |`
+# %% {"id":"demand","name":"demand","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":391}
+%%js
+// Expected riders in this weather as a multiple of the average weekday.
+const demand = (weather.base * Math.exp(weather.rain * rain + weather.temperature * temperature)) / weather.average;
+
+md`At **${temperature} °C** with **${rain} mm** of rain the model expects **${Math.round(demand * weather.average).toLocaleString("en-US")}** trips, **${demand.toFixed(2)}×** an average weekday.`
+# %% {"id":"legs-note","name":"legs-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":217}
+%%md
+## Every weekday trip
+
+DuckDB reads the linked trips once and keeps the weekday ones with their start
+minute and stations. The cells below read `legs`, so moving a live value never
+copies the 100,000 trips again.
+# %% {"id":"legs","name":"legs","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":379}
+%%sql
+legs = mo.sql(f"""
+SELECT started_at::DATE AS day,
+  hour(started_at) AS hour,
+  minute(started_at) + second(started_at) / 60 AS minute,
+  hour(ended_at) AS end_hour,
+  duration_min AS minutes,
+  CASE WHEN member_id IS NULL THEN 'casual' ELSE 'member' END AS rider,
+  start_station_id AS origin,
+  end_station_id AS destination
+FROM trips
+WHERE isodow(started_at) <= 5
+""")
+# %% {"id":"closest-note","name":"closest-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":171}
+%%md
+## The closest real day
+
+DuckDB picks the weekday whose rain and temperature come closest to yours, then
+pulls every trip that started in the chosen hour on that day.
+# %% {"id":"closest","name":"closest","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":219}
+%%sql
+closest = mo.sql(f"""
+SELECT day, strftime(day, '%A %-d %B') AS label, temperature_c, rain_mm, trips
+FROM days
+WHERE weekday
+ORDER BY abs(rain_mm - {rain}) / 3 + abs(temperature_c - {temperature}) / 2
+LIMIT 1
+""")
+# %% {"id":"rides","name":"rides","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":380}
+%%sql
+rides = mo.sql(f"""
+SELECT l.minute, l.minutes, l.rider,
+  s.district AS origin, e.district AS destination,
+  s.latitude AS from_lat, s.longitude AS from_lon,
+  e.latitude AS to_lat, e.longitude AS to_lon
+FROM legs l
+JOIN stations s ON s.id = l.origin
+JOIN stations e ON e.id = l.destination
+WHERE l.day = (SELECT day FROM closest) AND l.hour = {hour}
+ORDER BY l.minute
+""")
+# %% {"id":"flows","name":"flows","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":754}
+%%sql
+flows = mo.sql(f"""
+WITH weekdays AS (SELECT count(*) AS n FROM days WHERE weekday),
+moves AS (
+  SELECT origin AS station, 1 AS departures, 0 AS arrivals FROM legs WHERE hour = {hour}
+  UNION ALL
+  SELECT destination, 0, 1 FROM legs WHERE end_hour = {hour}
+),
+counts AS (
+  SELECT station, sum(departures) AS departures, sum(arrivals) AS arrivals
+  FROM moves GROUP BY station
+)
+SELECT s.id, s.name AS station, s.district, s.capacity, s.latitude, s.longitude,
+  round(coalesce(c.departures, 0) / n * {demand}, 2) AS departures,
+  round(coalesce(c.arrivals, 0) / n * {demand}, 2) AS arrivals,
+  round(coalesce(c.arrivals - c.departures, 0) / n * {demand}, 2) AS net
+FROM stations s
+LEFT JOIN counts c ON c.station = s.id, weekdays
+ORDER BY net
+""")
+# %% {"id":"city","name":"city","config":{"column":null,"disabled":false,"hide_code":true,"expand_output":false},"length":3362}
+%%lua
+-- Stations sit at their coordinates, coloured by whether the hour drains or
+-- fills them. Each dot is one trip from the closest day, riding from its start
+-- station to its end station with a faint line behind it, and the hour loops in
+-- six seconds.
+local _w, _h = 640, 470
+local _px = draw.scale(-3.6, 4.6, 20, _w - 20)
+local _py = draw.scale(-3.9, 4.8, _h - 46, 20)
+local function _project(lat, lon)
+  return _px((lon - 9.994) * 111.2 * math.cos(math.rad(53.552))), _py((lat - 53.552) * 111.2)
+end
+local _day = closest[1]
+local _c = draw.canvas(_w, _h, {
+  title = string.format("Riverton at %02d:00 on %s", hour, _day.label),
+  description = string.format("%d trips that started between %02d:00 and %02d:00, over 96 stations.", #rides, hour, hour + 1),
+  fps = 20,
+})
+_c:rect(0, 0, _w, _h, { fill = "#f4f6f8" })
+
+local _river = {}
+for _, p in ipairs({ { 4.8, 3.0 }, { 3.6, 1.8 }, { 2.4, 0.3 }, { 1.4, -1.2 }, { 0.6, -2.6 }, { -0.6, -3.5 }, { -2.2, -4.2 } }) do
+  _river[#_river + 1] = { _px(p[1]), _py(p[2]) }
+end
+_c:path(_river, { stroke = "#dde8f0", width = 22, round = true })
+
+local _drain, _fill = "#d1603d", "#2a8c82"
+local _centres = {}
+for _, s in ipairs(flows) do
+  local x, y = _project(s.latitude, s.longitude)
+  local entry = _centres[s.district] or { x = 0, y = 0, n = 0 }
+  entry.x, entry.y, entry.n = entry.x + x, entry.y + y, entry.n + 1
+  _centres[s.district] = entry
+  _c:circle(x, y, 2 + math.sqrt(s.capacity) * 0.9, {
+    fill = s.net < 0 and _drain or _fill,
+    opacity = 0.15 + 0.55 * math.min(1, math.abs(s.net) / 4),
+  })
+end
+for name, entry in pairs(_centres) do
+  local x, y = entry.x / entry.n, entry.y / entry.n
+  _c:text(x, y + 5, name, { size = 17, weight = 700, anchor = "middle", fill = "#f4f6f8", stroke = "#f4f6f8", width = 5 })
+  _c:text(x, y + 5, name, { size = 17, weight = 700, anchor = "middle", fill = "#3d4660" })
+end
+
+_c:text(20, _h - 16, string.format("%s, %g °C, %g mm rain", _day.label, _day.temperature_c, _day.rain_mm),
+  { fill = draw.ink, weight = 600, size = 16 })
+for i, key in ipairs({ { "member", "#1f3a5f" }, { "casual", "#e08a2c" }, { "drains", _drain }, { "fills", _fill } }) do
+  local x = _w - 316 + (i - 1) * 80
+  _c:circle(x, _h - 21, 5, { fill = key[2] })
+  _c:text(x + 10, _h - 16, key[1], { fill = draw.muted, size = 15 })
+end
+
+local _frames, _drops = 120, math.floor(rain * 6)
+for frame = 1, _frames do
+  _c:frame()
+  local minute = (frame - 1) / _frames * 60
+  for i = 1, _drops do
+    local x = (i * 97 + frame * 3) % (_w + 40) - 20
+    local y = (i * 53 + frame * 11) % _h
+    _c:line(x, y, x - 3, y + 9, { stroke = "#7f9bb3", opacity = 0.45 })
+  end
+  for _, r in ipairs(rides) do
+    local t = (minute - r.minute) / math.max(r.minutes, 1)
+    if t >= 0 and t <= 1 then
+      local x1, y1 = _project(r.from_lat, r.from_lon)
+      local x2, y2 = _project(r.to_lat, r.to_lon)
+      local e = t * t * (3 - 2 * t)
+      local x, y = x1 + (x2 - x1) * e, y1 + (y2 - y1) * e
+      local color = r.rider == "member" and "#1f3a5f" or "#e08a2c"
+      _c:line(x1, y1, x, y, { stroke = color, width = 1.5, opacity = 0.22, round = true })
+      _c:circle(x, y, 5, { fill = color, stroke = "#ffffff", width = 1.5 })
+    end
+  end
+  _c:text(_w - 20, 40, string.format("%02d:%02d", hour, math.floor(minute)),
+    { anchor = "end", size = 30, weight = 700, fill = draw.ink, font = "mono" })
+end
+_c
+# %% {"id":"profile","name":"profile","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":163}
+%%sql
+profile = mo.sql(f"""
+SELECT hour, round(count(*) / (SELECT count(*) FROM days WHERE weekday) * {demand}) AS trips
+FROM legs
+GROUP BY hour ORDER BY hour
+""")
+# %% {"id":"day","name":"day","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":841}
+%%lua
+local _w, _h = 640, 200
+local _c = draw.canvas(_w, _h, {
+  title = "Trips by hour on a weekday in this weather",
+  description = string.format("The selected hour, %02d:00, is highlighted.", hour),
+})
+local _most, _now = 0, 0
+for _, row in ipairs(profile) do
+  _most = math.max(_most, row.trips)
+  if row.hour == hour then _now = row.trips end
+end
+local _x = draw.scale(-0.5, 23.5, 48, _w - 8)
+local _y = draw.scale(0, _most * 1.15, _h - 36, 28)
+_c:axes(_x, _y, { x = "hour of the day", y = "trips", grid = true })
+for _, row in ipairs(profile) do
+  _c:rect(_x(row.hour - 0.4), _y(row.trips), _x(0.8) - _x(0), _y(0) - _y(row.trips),
+    { fill = row.hour == hour and "#d1603d" or "#c3ccd7", radius = 2 })
+end
+_c:text(_x(hour), _y(_now) - 6, string.format("%d", _now), { anchor = "middle", size = 13, weight = 700, fill = "#d1603d" })
+_c
+# %% {"id":"docks-note","name":"docks-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":410}
+%%md
+## Which docks run dry
+
+Average weekday flows at each station in the chosen hour, scaled to the weather.
+A station that loses bikes empties unless a van refills it. `start_fill` is the
+share of its docks a station holds when the hour starts, and `hours_to_empty` is
+how long it lasts at this hour's rate. Sort by `district` or open **Column
+overview** to see which part of town the van should visit first.
+# %% {"id":"start_fill","name":"start_fill","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":22}
+%%sql
+start_fill = 0.5
+# %% {"id":"at_risk","name":"at_risk","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":211}
+%%sql
+at_risk = mo.sql(f"""
+SELECT station, district,
+  round(capacity * {start_fill} / -net, 1) AS hours_to_empty,
+  -net AS bikes_lost_per_hour,
+  capacity
+FROM flows
+WHERE net < 0
+ORDER BY hours_to_empty
+""")

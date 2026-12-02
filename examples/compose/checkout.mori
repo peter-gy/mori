@@ -1,0 +1,228 @@
+# mori-compose notebook v1
+# {}
+# %% {"id":"intro","name":"intro","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":685}
+%%md
+# Will the tills cope?
+
+Members collect their orders at the shop's store, at the same tills as everyone
+else. This notebook reads three other notebooks: the membership `plan` from
+`members.mori`, today's checkout queue from `queueing.py` in marimo, and the
+hours at which customers place orders from `ecommerce_analytics.duckdb`. Python
+sizes the tills with queueing theory, and Lua plays the busiest hour customer by
+customer.
+
+Run `members.mori` first, so the link has a plan to read. Python asks once for
+the hourly cost of a till. Under **Inputs**, drag `tills`, a Lua live value, and
+change `walk_ins`, `service_minutes`, or `pickups_per_member`, which are source
+parameters.
+# %% {"id":"membership","name":"membership","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":33}
+%%link ./members.mori
+plan = plan
+# %% {"id":"today","name":"today","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":51}
+%%link python:../python/queueing.py
+today = summary
+# %% {"id":"shop","name":"shop","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":66}
+%%link sql:../sql/ecommerce_analytics.duckdb
+orders = shop__orders
+# %% {"id":"demand-note","name":"demand-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":227}
+%%md
+## The busiest hour
+
+Members collect at the hours customers place orders. DuckDB spreads the store's
+opening hours by the share of orders placed in each, and Python turns the share
+of the busiest hour into pickups an hour.
+# %% {"id":"pickups_per_member","name":"pickups_per_member","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":28}
+%%sql
+pickups_per_member = 2
+# %% {"id":"busiest","name":"busiest","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":272}
+%%sql
+busiest = mo.sql(f"""
+WITH by_hour AS (
+  SELECT hour(placed_at) AS hour, count(*) AS orders
+  FROM orders
+  WHERE hour(placed_at) BETWEEN 8 AND 20
+  GROUP BY hour
+)
+SELECT hour, orders, round(orders / sum(orders) OVER (), 4) AS share
+FROM by_hour
+ORDER BY hour
+""")
+# %% {"id":"walk_ins","name":"walk_ins","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":131}
+%%python
+walk_ins = 90  # shoppers an hour at the evening peak, as in queueing.py
+service_minutes = 2.4  # mean minutes at the till
+# %% {"id":"pickups","name":"pickups","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":175}
+%%python
+_members = plan[-1]["members"]
+_share = max(row["share"] for row in busiest)
+pickups_per_hour = round(_members * pickups_per_member / 30 * _share, 1)
+pickups_per_hour
+# %% {"id":"wage","name":"wage","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":75}
+%%python
+wage = float(input("Hourly cost of one till, in dollars: ") or 28)
+# %% {"id":"theory-note","name":"theory-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":526}
+%%md
+## What queueing theory says
+
+The [Erlang C formula](https://en.wikipedia.org/wiki/Erlang_(unit)#Erlang_C_formula)
+gives the chance that a customer waits, and how long, when arrivals are random
+and each till serves one customer at a time. With fewer tills than the load
+needs, the queue grows without bound and the waits have no answer. The formula
+describes a queue that has been this busy for a long time, while the simulated
+hour below starts with nobody waiting, so near full load it waits less than the
+formula says.
+# %% {"id":"staffing","name":"staffing","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1048}
+%%python
+import math
+
+
+def _erlang_c(arrivals, service, tills):
+    """The chance an arrival waits, and its mean and 95th percentile wait in minutes."""
+    load = arrivals * service
+    if load >= tills:
+        return 1.0, None, None
+    top = load**tills / math.factorial(tills) * tills / (tills - load)
+    waits = top / (sum(load**k / math.factorial(k) for k in range(tills)) + top)
+    rate = tills / service - arrivals
+    return waits, waits / rate, max(0.0, math.log(waits / 0.05) / rate)
+
+
+_arrivals = (walk_ins + pickups_per_hour) / 60
+staffing = []
+for _tills in range(1, 9):
+    _waits, _mean, _p95 = _erlang_c(_arrivals, service_minutes, _tills)
+    staffing.append(
+        {
+            "tills": _tills,
+            "busy": round(min(_arrivals * service_minutes / _tills, 1), 3),
+            "waits": round(_waits, 3),
+            "mean_wait": None if _mean is None else round(_mean, 2),
+            "p95_wait": None if _p95 is None else round(_p95, 2),
+            "cost_per_hour": round(_tills * wage, 2),
+        }
+    )
+staffing
+# %% {"id":"tills","name":"tills","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":64}
+%%lua
+local tills = mori.live(3, { min = 1, max = 8, step = 1 })
+# %% {"id":"served","name":"served","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1266}
+%%lua
+-- One busiest hour, customer by customer: random arrivals at the combined rate,
+-- each served by the first free till in arrival order. The generator is seeded,
+-- so every till count replays the same customers.
+local _seed = 17
+local function _random()
+  _seed = (_seed * 1103515245 + 12345) % 2147483648
+  return _seed / 2147483648
+end
+local _rate = (walk_ins + pickups_per_hour) / 60
+local _pickup = pickups_per_hour / (walk_ins + pickups_per_hour)
+local _free = {}
+for i = 1, tills do _free[i] = 0 end
+local served = {}
+local _clock = 0
+while true do
+  _clock = _clock - math.log(1 - _random()) / _rate
+  if _clock >= 60 then break end
+  local lane = 1
+  for i = 2, tills do
+    if _free[i] < _free[lane] then lane = i end
+  end
+  local start = math.max(_clock, _free[lane])
+  local service = -math.log(1 - _random()) * service_minutes
+  _free[lane] = start + service
+  served[#served + 1] = {
+    customer = #served + 1,
+    kind = _random() < _pickup and "pickup" or "shopper",
+    arrived = math.floor(_clock * 100 + 0.5) / 100,
+    till = lane,
+    wait = math.floor((start - _clock) * 100 + 0.5) / 100,
+    left = math.floor((start + service) * 100 + 0.5) / 100,
+  }
+end
+mori.records(served, { "customer", "kind", "arrived", "till", "wait", "left" })
+# %% {"id":"scene","name":"scene","config":{"column":null,"disabled":false,"hide_code":true,"expand_output":false},"length":2926}
+%%lua
+-- The queue at every half minute of the hour. Waiting customers line up from the
+-- right, each till holds the customer it serves, and orange marks a member pickup.
+-- The strip below draws the queue's length through the hour under a moving cursor.
+local _w, _h = 640, 330
+local _c = draw.canvas(_w, _h, {
+  title = string.format("The busiest hour with %d tills", tills),
+  description = string.format("%d customers arrive over sixty minutes.", #served),
+  fps = 12,
+})
+local _colors = { pickup = "#e08a2c", shopper = "#1f3a5f" }
+local _gap = math.min(40, 190 / tills)
+local function _tillY(i) return 130 + (i - (tills + 1) / 2) * _gap end
+_c:rect(0, 0, _w, _h, { fill = "#f4f6f8" })
+_c:circle(24, 20, 6, { fill = _colors.pickup })
+_c:text(36, 25, "member pickup", { fill = draw.muted, size = 15 })
+_c:circle(166, 20, 6, { fill = _colors.shopper })
+_c:text(178, 25, "shopper", { fill = draw.muted, size = 15 })
+
+-- Queue length at each half minute, for the strip and the counter.
+local _lengths, _longest = {}, 0
+for frame = 0, 119 do
+  local now, waiting = frame / 2, 0
+  for _, s in ipairs(served) do
+    if s.arrived <= now and now < s.arrived + s.wait then waiting = waiting + 1 end
+  end
+  _lengths[frame + 1] = waiting
+  _longest = math.max(_longest, waiting)
+end
+local _sx = draw.scale(0, 119, 24, _w - 24)
+local _sy = draw.scale(0, math.max(_longest, 5), _h - 24, _h - 84)
+local _strip = { { _sx(0), _sy(0) } }
+for i, length in ipairs(_lengths) do _strip[#_strip + 1] = { _sx(i - 1), _sy(length) } end
+_strip[#_strip + 1] = { _sx(119), _sy(0) }
+_c:path(_strip, { fill = "#c3ccd7", opacity = 0.7, close = true })
+_c:text(24, _h - 92, string.format("queue length, up to %d", _longest), { fill = draw.muted, size = 14 })
+
+for frame = 0, 119 do
+  _c:frame()
+  local now = frame / 2
+  local waiting, busy = 0, {}
+  for _, s in ipairs(served) do
+    local start = s.arrived + s.wait
+    if s.arrived <= now and now < start then
+      local row, col = waiting // 30, waiting % 30
+      _c:circle(500 - col * 15, 130 + row * 16, 5.5, { fill = _colors[s.kind] })
+      waiting = waiting + 1
+    elseif start <= now and now < s.left then
+      busy[s.till] = s.kind
+    end
+  end
+  for i = 1, tills do
+    _c:rect(528, _tillY(i) - 15, 46, 30, { fill = busy[i] and "#ffffff" or "#e6eaef", stroke = "#b9c3cf", radius = 5 })
+    if busy[i] then _c:circle(551, _tillY(i), 8, { fill = _colors[busy[i]] }) end
+    _c:text(584, _tillY(i) + 5, "till " .. i, { fill = draw.muted, size = 15 })
+  end
+  _c:line(_sx(frame), _h - 84, _sx(frame), _h - 24, { stroke = "#d1603d", width = 2 })
+  _c:text(_w - 24, 25, string.format("minute %02d", math.floor(now)),
+    { anchor = "end", fill = draw.ink, weight = 700, size = 18, font = "mono" })
+  _c:text(24, 60, waiting == 1 and "1 customer waiting" or string.format("%d customers waiting", waiting),
+    { fill = waiting > 15 and "#d1603d" or draw.ink, size = 17, weight = 600 })
+end
+_c
+# %% {"id":"verdict","name":"verdict","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1206}
+%%js
+const _waits = served.map((row) => row.wait).sort((a, b) => a - b);
+const _simulated = {
+  mean: _waits.reduce((sum, wait) => sum + wait, 0) / _waits.length,
+  p95: _waits[Math.floor(_waits.length * 0.95)],
+};
+const _theory = staffing.find((row) => row.tills === tills);
+const _enough = staffing.find((row) => row.p95_wait !== null && row.p95_wait <= 5);
+const _minutes = (value) => (value === null ? "unbounded" : `${value.toFixed(1)} min`);
+
+md`Today \`queueing.py\` puts the 95th percentile wait at **${today["p95 wait"].toFixed(1)} min** over a whole day.
+In the busiest hour the store expects **${walk_ins}** shoppers and **${pickups_per_hour}** member pickups.
+**${_enough ? _enough.tills : "More than 8"} tills** keep the 95th percentile wait under five minutes, at $${_enough ? _enough.cost_per_hour : "?"} an hour.
+
+| With ${tills} tills | Queueing theory | This simulated hour |
+|---|---|---|
+| Mean wait | ${_minutes(_theory.mean_wait)} | ${_simulated.mean.toFixed(1)} min |
+| 95th percentile wait | ${_minutes(_theory.p95_wait)} | ${_simulated.p95.toFixed(1)} min |
+| Share of time the tills are busy | ${Math.round(_theory.busy * 100)}% | |
+| Cost an hour | $${_theory.cost_per_hour} | |`

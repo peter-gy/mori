@@ -131,6 +131,18 @@ beforeAll(async () => {
         ],
       }),
     );
+    await NodeFs.writeFile(
+      NodePath.join(composite, "prompt.mori"),
+      DocumentFile.encode("# mori-compose notebook v1", {
+        cells: [
+          {
+            id: Schemas.CellId.make("greeting"),
+            name: "greeting",
+            code: '%%python\ncustomer = input("Who is this plan for? ")\nprint(f"Welcome, {customer}")',
+          },
+        ],
+      }),
+    );
     await NodeFs.mkdir(python);
     await NodeFs.copyFile(
       NodePath.join(root, "examples/python/carbon_budget.py"),
@@ -215,7 +227,12 @@ beforeAll(async () => {
             host: ComposeHost.layer({
               root: composite,
               state: NodePath.join(directory, "state"),
-              engines: [Engines.sql(), Engines.python({ checkout }), Engines.js()],
+              engines: [
+                Engines.sql(),
+                Engines.python({ checkout }),
+                Engines.js(),
+                Engines.lua(),
+              ],
             }),
             port: 0,
             discovery: false,
@@ -1156,27 +1173,61 @@ it("proxies Vite's API to the gateway named by the development environment", asy
 }, 30_000);
 
 it.skipIf(!process.env.MARIMO_CHECKOUT)(
-  "runs a DuckDB threshold through Python and JavaScript and answers Python input",
+  "answers a Python cell's input() in a composite notebook",
   async () => {
     const page = await browser.newPage();
     try {
       await page.goto(open);
-      await page.getByRole("link", { name: /tier\.mori/ }).click();
+      await page.getByRole("link", { name: /prompt\.mori/ }).click();
 
-      const notebook = page.getByRole("region", { name: "Notebook view" });
-      const cell = (name: string) =>
-        notebook.getByRole("article", { name: new RegExp(`^Cell [0-9]+: ${name}$`) });
-      await cell("threshold").getByRole("button", { name: "Run cell" }).click();
-      await cell("plan").getByText("premium, 5% off", { exact: true }).waitFor();
-      await cell("tier").getByText("premium, 5% off", { exact: true }).waitFor();
-
-      const greeting = cell("greeting");
+      const greeting = page
+        .getByRole("region", { name: "Notebook view" })
+        .getByRole("article", { name: /^Cell [0-9]+: greeting$/ });
       await greeting.getByRole("button", { name: "Run cell" }).click();
       const answer = greeting.getByRole("textbox", { name: "Who is this plan for?" });
       await answer.pressSequentially("Ada");
       expect(await answer.inputValue()).toBe("Ada");
       await greeting.getByRole("button", { name: "Send", exact: true }).click();
       await greeting.getByText("Welcome, Ada", { exact: true }).waitFor();
+    } finally {
+      await page.close();
+    }
+  },
+  120_000,
+);
+
+it.skipIf(!process.env.MARIMO_CHECKOUT)(
+  "redraws the fireflies scene in Lua when a JavaScript or a Lua live value changes",
+  async () => {
+    const page = await browser.newPage();
+    const errors: Array<string> = [];
+    try {
+      page.on("pageerror", (error) => errors.push(error.message));
+      const { notebook, bindings } = await openInputs(page, /^fireflies\.mori/);
+      await page.getByRole("button", { name: /^Run (notebook|stale)/ }).click();
+      await notebook
+        .getByRole("article", { name: /: scene$/ })
+        .scrollIntoViewIfNeeded();
+      await notebook
+        .getByRole("img", { name: "Fireflies at coupling 1.6, from second 2" })
+        .waitFor({ timeout: 60_000 });
+
+      const coupling = bindings.getByRole("spinbutton", { name: "coupling" });
+      await coupling.press("Enter");
+      await coupling.fill("0.5");
+      await coupling.press("Enter");
+      await notebook
+        .getByRole("img", { name: "Fireflies at coupling 0.5, from second 2" })
+        .waitFor();
+
+      const watch = bindings.getByRole("spinbutton", { name: "watch" });
+      await watch.press("Enter");
+      await watch.fill("20");
+      await watch.press("Enter");
+      await notebook
+        .getByRole("img", { name: "Fireflies at coupling 0.5, from second 20" })
+        .waitFor();
+      expect(errors).toEqual([]);
     } finally {
       await page.close();
     }

@@ -611,7 +611,7 @@ describe("mori query", () => {
     const catalog = new Session.HostSession(Session.connect({ url, token }));
     try {
       const notebook = [...(await catalog.ready).notebooks.values()].find(
-        (entry) => entry.path === "tier.mori",
+        (entry) => entry.path === "fireflies.mori",
       )?.id;
 
       if (notebook === undefined) {
@@ -873,18 +873,18 @@ describe("mori demo", () => {
             s.phase === "live" &&
             [...s.notebooks.values()].some(
               (nb) =>
-                nb.path === "tier.mori" &&
+                nb.path === "members.mori" &&
                 s.composites.get(nb.id)?.engines["python"] !== undefined,
             ),
         );
         expect(groupsOf(await processes())).toHaveLength(1);
-        const tier = [...catalog.notebooks.values()].find(
-          (nb) => nb.path === "tier.mori",
+        const members = [...catalog.notebooks.values()].find(
+          (nb) => nb.path === "members.mori",
         );
-        if (tier === undefined) {
-          throw new Error("Missing tier notebook");
+        if (members === undefined) {
+          throw new Error("Missing members notebook");
         }
-        const notebook = host.notebook(tier.id);
+        const notebook = host.notebook(members.id);
         try {
           await notebook.waitFor((s) => s.analysis !== null, 30_000);
         } finally {
@@ -932,7 +932,7 @@ describe("mori demo", () => {
   );
 
   it.skipIf(!process.env.MARIMO_CHECKOUT)(
-    "runs the seeded Revenue and Outlook chain through a demo directory alias",
+    "runs the seeded membership and checkout chain through a demo directory alias",
     async () => {
       const workspace = await temporary("mori-demo-alias-");
       const alias = NodePath.join(workspace, "alias");
@@ -963,8 +963,18 @@ describe("mori demo", () => {
         Session.connect({ url: record.url, token: record.token }),
       );
       try {
-        for (const path of ["revenue.mori", "outlook.mori"]) {
+        for (const path of ["members.mori", "checkout.mori"]) {
           const notebook = await notebookAt(host, path);
+          // checkout.mori asks for the hourly cost of a till once.
+          const answered = new Set<string>();
+          const answer = notebook.subscribe((state) => {
+            for (const input of state.inputs.values()) {
+              if (input.status === "pending" && !answered.has(input.id)) {
+                answered.add(input.id);
+                void notebook.client.input(input.id, { value: "31" });
+              }
+            }
+          });
           try {
             await Effect.runPromise(
               Session.readyRuntime(notebook, { timeout: 30_000 }),
@@ -982,17 +992,19 @@ describe("mori demo", () => {
             ).toMatchObject({
               outcome: { kind: "succeeded" },
             });
-            if (path === "outlook.mori") {
+            if (path === "checkout.mori") {
               const html = [...notebook.state.outputs.values()].find(
                 (o) =>
                   o.media?.mimetype === "text/html" &&
-                  o.media.data.includes("p95 checkout wait"),
+                  o.media.data.includes("member pickups"),
               )?.media?.data;
-              expect(html).toContain("<strong>8020</strong> high-value customers");
-              expect(html).toContain("<strong>$419045</strong> of monthly revenue");
               expect(html).toContain("<strong>6.9 min</strong>");
+              expect(html).toContain("<strong>6.4</strong> member pickups");
+              expect(html).toContain("<strong>5 tills</strong>");
+              expect(html).toContain("$155 an hour");
             }
           } finally {
+            answer();
             notebook.close();
           }
         }
@@ -1002,6 +1014,58 @@ describe("mori demo", () => {
     },
     120_000,
   );
+
+  it("runs the seeded bike map without a marimo checkout", async () => {
+    const run = await launch(
+      [
+        "demo",
+        await temporary("mori-demo-rides-"),
+        "--port",
+        "0",
+        "--no-discovery",
+        "--web",
+        await webBuild(),
+      ],
+      /Ctrl-C to stop/,
+    );
+    const record = (
+      await Array.fromAsync(discoverHosts({ stateDir: run.stateDir }))
+    ).find((host) => host.name === "mori-compose");
+    if (!record) {
+      throw new Error("Missing composite host record");
+    }
+    const host = new Session.HostSession(
+      Session.connect({ url: record.url, token: record.token }),
+    );
+    try {
+      const notebook = await notebookAt(host, "rides.mori");
+      try {
+        await Effect.runPromise(Session.readyRuntime(notebook, { timeout: 30_000 }));
+        const cells = Session.cells(notebook.state).map(({ id, etag }) => ({
+          id,
+          etag,
+        }));
+        const submitted = await notebook.client.run({ cells });
+        if (!submitted.ok) {
+          throw new Error(submitted.problem.title);
+        }
+        expect((await notebook.settled(submitted.data.id, 60_000)).state).toMatchObject(
+          {
+            outcome: { kind: "succeeded" },
+          },
+        );
+        const map = [...notebook.state.outputs.values()].find(
+          (o) =>
+            o.media?.mimetype === "image/svg+xml" && o.media.data.includes("Riverton"),
+        )?.media?.data;
+        expect(map).toContain("<title>Riverton at 08:00 on Monday 2 June</title>");
+      } finally {
+        notebook.close();
+      }
+    } finally {
+      host.close();
+    }
+  }, 120_000);
 
   it("reopens edited examples and identifies links that need the missing pricing notebook", async () => {
     const workspace = await temporary("mori-edited-demo-");
@@ -1016,7 +1080,9 @@ describe("mori demo", () => {
       ["demo", workspace, "--port", "0", "--no-discovery", "--web", await webBuild()],
       /Ctrl-C to stop/,
     );
-    expect(run.output()).toMatch(/Missing .*pricing\.js.*revenue\.mori.*outlook\.mori/);
+    expect(run.output()).toMatch(
+      /Missing .*pricing\.js.*members\.mori.*checkout\.mori/,
+    );
     const record = (
       await Array.fromAsync(discoverHosts({ stateDir: run.stateDir }))
     ).find((host) => host.name === "mori-js");
@@ -1120,7 +1186,12 @@ describe("mori demo", () => {
     const composite = await NodeFs.readdir(
       NodePath.join(run.cwd, "examples", "compose"),
     );
-    expect(composite.toSorted()).toEqual(["outlook.mori", "revenue.mori", "tier.mori"]);
+    expect(composite.toSorted()).toEqual([
+      "checkout.mori",
+      "fireflies.mori",
+      "members.mori",
+      "rides.mori",
+    ]);
 
     run.child.kill("SIGTERM");
     expect(await run.exited).toBe(0);

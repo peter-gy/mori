@@ -1,13 +1,14 @@
 /**
  * Writes the example composite notebooks that `mori demo` serves.
  *
- * The notebooks live in the repository's `examples/compose`. `tier.mori` holds a
- * threshold in DuckDB, a Python cell that turns it into a plan, and a JavaScript cell
- * that labels the plan, so editing the SQL literal outdates the Python and JavaScript
- * results until the threshold runs again. A second Python cell asks for its customer
- * with `input()`. `revenue.mori` forecasts revenue from linked DuckDB and JavaScript
- * notebooks, and `outlook.mori` links `revenue.mori`, another composite on the same
- * host, and the stock marimo notebook `queueing.py`.
+ * The notebooks live in the repository's `examples/compose`. `rides.mori` replays a
+ * weekday hour of a linked bike-share database on an animated Lua map, with live
+ * hour, rain, and temperature values that rerun its DuckDB and JavaScript cells.
+ * `fireflies.mori` integrates coupled oscillators in JavaScript, measures the runs in
+ * DuckDB, and draws the meadow in Lua. `members.mori` forecasts a membership from a
+ * linked DuckDB view and `pricing.js` with a Python Monte Carlo, and `checkout.mori`
+ * links `members.mori`, the stock marimo notebook `queueing.py`, and the shop's
+ * orders, asks for a till's cost with `input()`, and animates the busiest hour in Lua.
  *
  * @module
  */

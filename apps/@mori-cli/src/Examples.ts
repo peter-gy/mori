@@ -2,8 +2,8 @@
  * Writes the example workspaces that `mori demo` serves.
  *
  * One directory per engine: DuckDB and SQLite databases for the SQL host, JavaScript
- * notebooks for the JavaScript host, marimo notebooks for marimo's Python host, and a
- * composite notebook whose cells run in DuckDB, Python, and JavaScript for the
+ * notebooks for the JavaScript host, marimo notebooks for marimo's Python host, and
+ * composite notebooks whose cells run in DuckDB, Python, JavaScript, and Lua for the
  * composite host.
  * A directory that already has files is left as it is, so edits made in the browser
  * survive the next `mori demo`.

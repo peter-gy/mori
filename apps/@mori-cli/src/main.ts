@@ -583,19 +583,27 @@ async function demo(values: Values, target: string | undefined) {
         };
         sources.push({ grant, file: NodePath.basename(path), cells });
       };
+      const store = { name: "mori-sql", url: sql.api, token: sql.token };
       source(
         "sql",
-        { name: "mori-sql", url: sql.api, token: sql.token },
+        store,
+        NodePath.join(paths.sql, "city_bikes.duckdb"),
+        ["rel-main.trips", "rel-main.stations", "rel-main.daily_demand"],
+        "rides.mori",
+      );
+      source(
+        "sql",
+        store,
         NodePath.join(paths.sql, "ecommerce_analytics.duckdb"),
-        ["rel-analytics.customer_ltv_segments"],
-        "revenue.mori and its consumer outlook.mori",
+        ["rel-analytics.customer_ltv_segments", "rel-shop.orders"],
+        "members.mori and checkout.mori",
       );
       source(
         "js",
         { name: "mori-js", url: js.api, token: js.token },
         NodePath.join(paths.js, "pricing.js"),
         ["growth", "churn", "months"],
-        "revenue.mori and its consumer outlook.mori",
+        "members.mori and its consumer checkout.mori",
       );
       if (marimo !== undefined) {
         source(
@@ -603,7 +611,7 @@ async function demo(values: Values, target: string | undefined) {
           { name: "marimo", url: marimo.url, token: marimo.token },
           NodePath.join(paths.python, "queueing.py"),
           "all",
-          "outlook.mori",
+          "checkout.mori",
         );
       }
       yield* Effect.promise(() =>

@@ -1,0 +1,234 @@
+# mori-compose notebook v1
+# {}
+# %% {"id":"intro","name":"intro","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":656}
+%%md
+# Fireflies
+
+In some forests, thousands of fireflies end up flashing in unison. Nobody leads:
+each firefly runs its own clock and nudges it toward the flashes it sees nearby.
+Below a critical coupling the meadow twinkles at random, and above it the flashes
+lock together. This is the [Kuramoto model](https://en.wikipedia.org/wiki/Kuramoto_model)
+of coupled oscillators.
+
+JavaScript integrates the model, DuckDB measures the runs, and Lua draws the
+meadow. Under **Inputs**, drag `coupling` and `spread`, two JavaScript live
+values, and `watch`, a Lua live value that picks the moment the animation shows.
+`fireflies` and `seed` are source parameters.
+# %% {"id":"meadow","name":"meadow","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":43}
+%%js
+const fireflies = 120;
+const seed = 7;
+# %% {"id":"coupling","name":"coupling","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":132}
+%%js
+// How strongly each firefly pulls toward the flashes it sees.
+const coupling = mori.live(1.6, { min: 0, max: 3, step: 0.05 });
+# %% {"id":"spread","name":"spread","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":147}
+%%js
+// How much the fireflies' own flashing rates differ, in flashes per second.
+const spread = mori.live(0.08, { min: 0, max: 0.3, step: 0.01 });
+# %% {"id":"watch","name":"watch","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":65}
+%%lua
+local watch = mori.live(2, { min = 0, max = 36, step = 1 })
+# %% {"id":"flies","name":"flies","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1069}
+%%js
+// Positions in a 1.6 by 1 meadow, a natural rate near one flash a second, and a
+// random starting phase. Each firefly sees the others within 0.45 of it.
+let _state = seed;
+const _random = () => {
+  _state = (_state * 1103515245 + 12345) % 2147483648;
+  return _state / 2147483648;
+};
+const _gauss = () => Math.sqrt(-2 * Math.log(1 - _random())) * Math.cos(2 * Math.PI * _random());
+
+const flies = Array.from({ length: fireflies }, (_, fly) => ({
+  fly,
+  x: Math.round(_random() * 1600) / 1000,
+  y: Math.round(_random() * 1000) / 1000,
+  rate: _gauss(),
+  phase: _random() * 2 * Math.PI,
+}));
+const _lists = flies.map((a) =>
+  flies.filter((b) => b !== a && Math.hypot(a.x - b.x, a.y - b.y) < 0.45).map((b) => b.fly),
+);
+// Neighbour lists packed flat, so the model's inner loop reads typed arrays.
+const neighbours = { start: new Int32Array(fireflies + 1), seen: Int32Array.from(_lists.flat()) };
+_lists.forEach((list, i) => (neighbours.start[i + 1] = neighbours.start[i] + list.length));
+flies.map(({ fly, x, y }) => ({ fly, x, y, sees: _lists[fly].length }))
+# %% {"id":"model","name":"model","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1659}
+%%js
+// Steps every phase by its own rate plus the mean pull of its neighbours,
+// sin(θj − θi) summed through each phase's cosine and sine, and records the order
+// parameter r twice a second: 0 when the phases scatter, 1 in unison. From
+// `record` it also keeps four seconds of frames, each with every cosine and r.
+function simulate(strength, { seconds = 40, dt = 0.05, record } = {}) {
+  const n = flies.length;
+  const { start, seen } = neighbours;
+  const phase = Float64Array.from(flies, (f) => f.phase);
+  const omega = Float64Array.from(flies, (f) => 2 * Math.PI * (1 + spread * f.rate));
+  const cos = new Float64Array(n);
+  const sin = new Float64Array(n);
+  const sync = [];
+  const frames = [];
+  const every = Math.round(0.5 / dt);
+  for (let step = 0; step <= seconds / dt; step++) {
+    let x = 0;
+    let y = 0;
+    for (let i = 0; i < n; i++) {
+      cos[i] = Math.cos(phase[i]);
+      sin[i] = Math.sin(phase[i]);
+      x += cos[i];
+      y += sin[i];
+    }
+    const time = step * dt;
+    const r = Math.hypot(x, y) / n;
+    if (step % every === 0) sync.push({ second: Math.round(time * 10) / 10, sync: Math.round(r * 1000) / 1000 });
+    if (record !== undefined && time >= record && time < record + 4) frames.push({ cos: Array.from(cos), sync: r });
+    for (let i = 0; i < n; i++) {
+      let c = 0;
+      let s = 0;
+      for (let k = start[i]; k < start[i + 1]; k++) {
+        c += cos[seen[k]];
+        s += sin[seen[k]];
+      }
+      const count = start[i + 1] - start[i];
+      const pull = count ? (s * cos[i] - c * sin[i]) / count : 0;
+      phase[i] += (omega[i] + strength * pull) * dt;
+    }
+  }
+  return { sync, frames };
+}
+# %% {"id":"run","name":"run","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":489}
+%%js
+const _run = simulate(coupling, { record: watch });
+const rhythm = _run.sync;
+// A firefly glows for a moment as its phase passes zero, where its cosine peaks.
+const glow = _run.frames.flatMap(({ cos }, frame) =>
+  cos.flatMap((c, fly) => {
+    const level = Math.max(0, c) ** 16;
+    return level > 0.04 ? [{ frame, fly, level: Math.round(level * 100) / 100 }] : [];
+  }),
+);
+const pulse = _run.frames.map(({ sync }, frame) => ({ frame, sync: Math.round(sync * 100) / 100 }));
+rhythm
+# %% {"id":"sweep","name":"sweep","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":440}
+%%js
+// The same meadow at 31 couplings, each scored by its mean sync over its last ten
+// seconds, with a coarser step than the animated run.
+const sweep = Array.from({ length: 31 }, (_, k) => {
+  const strength = k / 10;
+  const tail = simulate(strength, { dt: 0.1 }).sync.filter((row) => row.second >= 30);
+  return { coupling: strength, sync: Math.round((tail.reduce((sum, row) => sum + row.sync, 0) / tail.length) * 1000) / 1000 };
+});
+# %% {"id":"measure-note","name":"measure-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":224}
+%%md
+## Measuring the runs
+
+DuckDB reads the sweep and this run's rhythm as tables. `critical` is the weakest
+coupling at which the meadow settles above 0.7 sync, and `onset` is the second at
+which this run first passes 0.9.
+# %% {"id":"critical","name":"critical","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":147}
+%%sql
+critical = mo.sql(f"""
+SELECT min(coupling) AS coupling, count(*) FILTER (WHERE sync >= 0.7) AS locked_runs
+FROM sweep
+WHERE sync >= 0.7
+""")
+# %% {"id":"onset","name":"onset","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":108}
+%%sql
+onset = mo.sql(f"""
+SELECT min(second) AS second, max(sync) AS best
+FROM rhythm
+WHERE sync >= 0.9
+""")
+# %% {"id":"scene","name":"scene","config":{"column":null,"disabled":false,"hide_code":true,"expand_output":false},"length":1917}
+%%lua
+-- Each firefly is a dim spot that flares as its clock passes zero. The four
+-- seconds from `watch` play at their own pace, so the flashes keep their rhythm,
+-- and the bar at the top fills with the meadow's sync.
+local _w, _h = 640, 420
+local _sx = draw.scale(0, 1.6, 24, _w - 24)
+local _sy = draw.scale(0, 1, 56, _h - 44)
+local _c = draw.canvas(_w, _h, {
+  title = string.format("Fireflies at coupling %g, from second %d", coupling, watch),
+  description = string.format("%d fireflies flashing over four seconds.", #flies),
+  fps = 20,
+})
+_c:rect(0, 0, _w, _h, { fill = "#0d1424" })
+local _seed = 3
+local function _rand()
+  _seed = (_seed * 1103515245 + 12345) % 2147483648
+  return _seed / 2147483648
+end
+for _ = 1, 150 do
+  local x = _rand() * _w
+  local tall = 18 + _rand() * 46
+  _c:line(x, _h, x + (_rand() - 0.5) * 18, _h - tall, { stroke = "#1d3326", width = 2, round = true })
+end
+for _, f in ipairs(flies) do
+  _c:circle(_sx(f.x), _sy(f.y), 1.8, { fill = "#5d6a3e" })
+end
+_c:text(24, 31, "sync", { fill = "#c9d3e6", size = 16 })
+_c:rect(70, 19, 200, 14, { fill = "#1f2a40", radius = 7 })
+
+local _byFrame = {}
+for _, g in ipairs(glow) do
+  local list = _byFrame[g.frame] or {}
+  list[#list + 1] = g
+  _byFrame[g.frame] = list
+end
+for _, p in ipairs(pulse) do
+  _c:frame()
+  for _, g in ipairs(_byFrame[p.frame] or {}) do
+    local f = flies[g.fly + 1]
+    local x, y = _sx(f.x), _sy(f.y)
+    _c:circle(x, y, 16 * g.level, { fill = "#f4d35e", opacity = 0.22 * g.level })
+    _c:circle(x, y, 2.6 + 2.4 * g.level, { fill = "#fff3b0", opacity = g.level })
+  end
+  _c:rect(70, 19, math.max(14, 200 * p.sync), 14, { fill = "#f4d35e", radius = 7 })
+  _c:text(282, 31, string.format("%.2f", p.sync), { fill = "#f4d35e", size = 16, font = "mono", weight = 700 })
+  _c:text(_w - 24, 31, string.format("%.1f s", watch + p.frame * 0.05),
+    { anchor = "end", fill = "#c9d3e6", font = "mono", size = 17 })
+end
+_c
+# %% {"id":"curves","name":"curves","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1623}
+%%lua
+-- Left: sync at every coupling of the sweep, with this run marked. Right: this
+-- run's sync over forty seconds, with the animated window shaded.
+local _w, _h = 640, 250
+local _c = draw.canvas(_w, _h, {
+  title = "Sync against coupling, and over time",
+  description = "The sweep's sync for each coupling, and this run's sync through forty seconds.",
+})
+_c:text(48, 18, "Sync after 30 s, by coupling", { fill = draw.ink, size = 15, weight = 700 })
+_c:text(380, 18, "This run, second by second", { fill = draw.ink, size = 15, weight = 700 })
+local _kx = draw.scale(0, 3, 48, 300)
+local _ky = draw.scale(0, 1, _h - 36, 40)
+_c:axes(_kx, _ky, { x = "coupling", grid = true })
+local _line = {}
+for _, row in ipairs(sweep) do _line[#_line + 1] = { _kx(row.coupling), _ky(row.sync) } end
+_c:path(_line, { stroke = "#8a94a8", width = 2, round = true })
+local _edge = critical[1] and critical[1].coupling
+if _edge then
+  _c:line(_kx(_edge), _ky(0), _kx(_edge), _ky(1), { stroke = "#d1603d", dash = "4 3" })
+  _c:text(_kx(_edge) + 5, _ky(0.08), string.format("locks from %g", _edge), { fill = "#d1603d", size = 12 })
+end
+_c:circle(_kx(coupling), _ky(rhythm[#rhythm].sync), 5.5, { fill = draw.palette[1] })
+
+local _tx = draw.scale(0, 40, 380, _w - 12)
+local _ty = draw.scale(0, 1, _h - 36, 40)
+_c:rect(_tx(watch), 40, _tx(watch + 4) - _tx(watch), _h - 76, { fill = "#f4d35e", opacity = 0.3 })
+_c:axes(_tx, _ty, { x = "seconds", grid = true })
+local _trace = {}
+for _, row in ipairs(rhythm) do _trace[#_trace + 1] = { _tx(row.second), _ty(row.sync) } end
+_c:path(_trace, { stroke = draw.palette[1], width = 2, round = true })
+_c
+# %% {"id":"summary","name":"summary","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":376}
+%%js
+const _locked = onset[0]?.second;
+const _edge = critical[0]?.coupling;
+md`| This run | |
+|---|---|
+| Coupling | ${coupling} |
+| Spread of flash rates | ${spread} per second |
+| Passes 0.9 sync | ${_locked == null ? "not within forty seconds" : `after ${_locked} s`} |
+| Weakest coupling that locks | ${_edge == null ? "none in the sweep, so narrow the spread" : _edge} |`
