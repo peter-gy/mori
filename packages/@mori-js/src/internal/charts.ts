@@ -69,7 +69,8 @@ function ticks(low: number, high: number, count = 5) {
   const values: Array<number> = [];
 
   for (let value = start; value <= end + step / 2; value += step) {
-    values.push(Math.round(value / step) * step);
+    // Adding zero turns a rounded -0 into 0, so the axis never labels it "-0".
+    values.push(Math.round(value / step) * step + 0);
   }
 
   return values;
