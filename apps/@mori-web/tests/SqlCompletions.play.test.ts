@@ -19,7 +19,20 @@ const base = forecast(["current", "current", "current"]);
 const notebook = (runs: Snapshot.Snapshot["runs"]): Snapshot.Snapshot => ({
   ...base,
   operations: [...base.operations, "mori.sql.catalog"],
-  cells: [{ ...base.cells[0], code: "SELECT 1", body: "SELECT 1", parameters: [] }],
+  language: "sql",
+  cells: [
+    {
+      ...base.cells[0],
+      code: "SELECT 1",
+      body: "SELECT 1",
+      language: "sql",
+      parameters: [],
+      sql: {
+        range: { start: { line: 0, character: 0 }, end: { line: 0, character: 8 } },
+        quoted: null,
+      },
+    },
+  ],
   edges: [],
   runs,
 });

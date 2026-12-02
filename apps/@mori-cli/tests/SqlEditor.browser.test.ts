@@ -16,7 +16,17 @@ const scope = Scope.makeUnsafe();
 let browser: Playwright.Browser;
 let directory: string;
 let launch: string;
-const wrap = (sql: string) => `result = mo.sql(f"""\n${sql}\n""")`;
+/** The code around the SQL of the cell under edit, as its host declares the cell. */
+let around = { head: 'result = mo.sql(f"""', tail: '""")' };
+/** Takes the code around the SQL from a generated `mo.sql` cell. */
+const adopt = (code: string) => {
+  around = {
+    head: code.slice(0, code.indexOf('f"""') + 4),
+    tail: code.slice(code.lastIndexOf('"""')),
+  };
+};
+/** A draft of the cell under edit with `sql` in place of its query. */
+const wrap = (sql: string) => `${around.head}\n${sql}\n${around.tail}`;
 
 beforeAll(async () => {
   directory = await Fs.mkdtemp(Path.join(Os.tmpdir(), "mori-sql-browser-"));
@@ -98,6 +108,7 @@ it.each(engines)(
         exact: true,
       });
       const original = await editor.inputValue();
+      adopt(original);
       const completions = page.getByRole("listbox", { name: "SQL completions" });
 
       const prompt = async (marked: string) => {
@@ -185,6 +196,7 @@ const openEditor = async (page: Playwright.Page, engine: (typeof engines)[number
     exact: true,
   });
   await editor.waitFor();
+  adopt(await editor.inputValue());
   return { pane, editor };
 };
 

@@ -11,7 +11,6 @@ export const notebook = View.define({
   description: "Notebook cells and their outputs.",
   icon: "notebook",
   defaultPane: { slot: "primary" },
-  showsSourceParameters: true,
   component: Component.lazy("NotebookView", () =>
     import("./notebook/NotebookView.ts").then((module) => module.NotebookView),
   ),
@@ -94,7 +93,6 @@ export const inputs = View.define({
     ],
   },
   width: "compact",
-  showsSourceParameters: true,
   component: Component.lazy("InputsView", () =>
     import("./inputs/InputsView.ts").then((module) => module.InputsView),
   ),

@@ -17,8 +17,10 @@
  * An edited cell submits its run with the cell etag the edit returned. The host
  * admits the run before the view requests a save, which can change cell revisions.
  * The draft stays visible until the stream catches up. While the edit or run request
- * is pending, the view keeps the Run control disabled. Parameter cells have
- * controls that edit a scalar literal and can run the accepted revision.
+ * is pending, the view keeps the Run control disabled. A cell whose source sets
+ * parameters, as its host declares in `mori.syntax`, has controls that edit each
+ * literal and can run the accepted revision. A cell with SQL opens in the SQL editor,
+ * which completes, comments, and runs the SQL inside the span the host declared.
  *
  * A cell waiting at Python's `input()` shows its prompt where the console reached it,
  * with a field to answer when the notebook permits `input.reply`.
@@ -808,10 +810,8 @@ const CellView = NotebookViewDef.fragment(
     const operations = snapshot.operations;
     const selected = h.props.selected === cell.id;
     const code = shownCode(cell, draft);
-    const wrappedSql = /(?:^|\s)mo\.sql\s*\(/m.test(code);
-    const sql =
-      operations.includes("mori.sql.catalog") &&
-      (wrappedSql || (!cell.parameters.length && !/(?:^|\s)mo\.md\s*\(/m.test(code)));
+    const frame = Snapshot.sqlFrame(cell);
+    const sql = frame !== undefined;
     const active = snapshot.runs.find(
       (run) =>
         run.status !== "completed" &&
@@ -1156,12 +1156,15 @@ const CellView = NotebookViewDef.fragment(
             id: expanded ? `expanded-${cell.id}` : cell.id,
             label: cell.label,
             code,
-            language: wrappedSql ? "python" : "sql",
+            language,
+            sql: frame,
             catalog,
             bindings: snapshot.variables.map((variable) => variable.name),
             editable: editable && !sending,
             runnable: runnable && !sending && active === undefined,
-            selectable: operations.includes("runtime.execute"),
+            // Scratch code is in the notebook's language.
+            selectable:
+              snapshot.language === "sql" && operations.includes("runtime.execute"),
             livePreview:
               connected &&
               editable &&
@@ -1355,11 +1358,7 @@ export const NotebookView = NotebookViewDef.make({
             inputActions,
             !fullscreen && glows(model.glowing, cell),
             !fullscreen && model.menu === cell.id,
-            languageOf(
-              cell.engine,
-              snapshot.path ?? snapshot.name,
-              shownCode(cell, draft),
-            ),
+            languageOf(cell.language),
             Object.hasOwn(snapshot.links, cell.id)
               ? snapshot.links[cell.id]
               : undefined,

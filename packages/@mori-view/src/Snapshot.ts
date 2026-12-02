@@ -25,7 +25,9 @@ import { Relation } from "@mori/protocol/Relations";
 import { OutputPreview } from "@mori/protocol/Output";
 import type { CellOutput, InputOutput, OutputOutput } from "@mori/protocol/Schemas";
 import { Schemas } from "@mori/protocol/Schemas";
+import * as Syntax from "@mori/protocol/Syntax";
 import * as Freshness from "@mori/clients/Freshness";
+import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
 import * as Graph from "@mori/clients/Graph";
 import * as Session from "@mori/clients/Session";
 import { DateTime, Option, Schema } from "effect";
@@ -110,26 +112,19 @@ export const CellError = Schema.Struct({
 });
 export type CellError = typeof CellError.Type;
 
-/** A number assigned by a parameter cell, such as `growth = 0.08`. */
-const NumberParameter = Schema.Struct({
-  name: Schema.String,
-  value: Schema.Finite,
-  /** The literal as written, such as `0.08`. */
-  literal: Schema.String,
-  integer: Schema.Boolean,
-});
-export type NumberParameter = typeof NumberParameter.Type;
-
-/** A source assignment whose value can be edited without reevaluating the expression. */
-export const Parameter = Schema.Union([
-  NumberParameter,
-  Schema.Struct({
-    name: Schema.String,
-    literal: Schema.String,
-    value: Schema.Union([Schema.Boolean, Schema.String, Schema.Null]),
-  }),
-]);
+/** A literal the source sets that a client may rewrite in place, as the host declares it. */
+export const Parameter = Schema.toEncoded(Syntax.Parameter);
 export type Parameter = typeof Parameter.Type;
+
+/** A number literal, which a nudge control steps. */
+export type NumberLiteral = Extract<Parameter["literal"], { readonly kind: "number" }>;
+
+/** A parameter whose literal is a number. */
+export type NumberParameter = Parameter & { readonly literal: NumberLiteral };
+
+/** The SQL a cell evaluates, as the host declares it. */
+export const Embedded = Schema.toEncoded(Syntax.Embedded);
+export type Embedded = typeof Embedded.Type;
 
 /** A cell, its place in the graph, and its latest result. */
 export const Cell = Schema.Struct({
@@ -173,8 +168,12 @@ export const Cell = Schema.Struct({
   error: Schema.NullOr(CellError),
   startedAt: Schema.NullOr(Schema.Number),
   completedAt: Schema.NullOr(Schema.Number),
-  /** The scalar literals a parameter cell binds. Empty for any other cell. */
+  /** The language to edit and highlight the code in, as an LSP language identifier. */
+  language: Schema.String,
+  /** The literals the source sets that a client may rewrite in place. */
   parameters: Schema.Array(Parameter),
+  /** The SQL the cell evaluates, or null when it has none. */
+  sql: Schema.NullOr(Embedded),
 });
 export type Cell = typeof Cell.Type;
 
@@ -336,6 +335,8 @@ export const Snapshot = Schema.Struct({
   document: Schema.NullOr(Document),
   /** Whether the notebook uses the composite cell grammar. */
   composite: Schema.Boolean,
+  /** The language of a new cell and of scratch code, as an LSP language identifier. */
+  language: Schema.String,
   /** Source notebooks and sampled revisions, keyed by link cell id. */
   links: Schema.toEncoded(Links.fields.links),
   bindings: Schema.Array(Binding),
@@ -391,6 +392,7 @@ export const empty: Snapshot = {
   operations: [],
   document: null,
   composite: false,
+  language: MarimoSyntax.language,
   links: {},
   bindings: [],
   prompts: [],
@@ -409,161 +411,106 @@ const millis = (iso: string | null | undefined): number | null =>
     ? null
     : DateTime.make(iso).pipe(Option.map(DateTime.toEpochMillis), Option.getOrNull);
 
-// A whole-cell match keeps a computation with a literal prefix in the code editor.
-const literalLine =
-  /^\s*(?:(const|let|var)\s+)?([A-Za-z_$][\w$]*)\s*=\s*([+-]?(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:[eE][-+]?\d(?:_?\d)*)?|true|false|True|False|null|None|"(?:[^"\\\r\n]|\\[\\'"nrt])*"|'(?:[^'\\\r\n]|\\[\\'"nrt])*')\s*(;?)\s*(?:(#|\/\/|--).*)?$/;
-const escaped = new Map([
-  ["n", "\n"],
-  ["r", "\r"],
-  ["t", "\t"],
-]);
-
 /** The code after a first-line engine marker, or all of it without one. */
 const bodyOf = (code: string) =>
   Graph.engine(code) === null
     ? code
     : code.slice(code.indexOf("\n") + 1 || code.length);
 
-const syntaxOf = (engine: string | null) => {
-  switch (engine?.trimEnd() ?? null) {
-    case "sql":
-      return "sql";
-    case "py":
-    case "python":
-      return "python";
-    case "js":
-    case "javascript":
-      return "js";
-    case null:
-      return "assignment";
-    default:
-      return "other";
-  }
-};
+/**
+ * How each cell reads, as the host's `mori.syntax` describes it, or by the marimo
+ * convention for a host that describes none.
+ *
+ * A cell the record does not describe at its current etag, such as one the host has
+ * not described yet, reads as code in the notebook's language, and as SQL throughout
+ * in a SQL notebook.
+ */
+function describe(
+  cells: State["cells"],
+  syntax: State["syntax"],
+): ReadonlyMap<string, Syntax.Description> {
+  const described = new Map<string, Syntax.Description>();
 
-/** Reads scalar assignment cells in source order. */
-export function parameters(
-  code: string | null,
-  engine: string | null = null,
-): ReadonlyArray<Parameter> {
-  const syntax = syntaxOf(Graph.engine(code) ?? engine);
-  if (code === null || syntax === "other") {
-    return [];
-  }
+  for (const cell of cells.values()) {
+    const held = syntax?.cells[cell.id];
 
-  const found: Array<Parameter> = [];
-  const names = new Set<string>();
-  for (const line of bodyOf(code).split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed) {
-      continue;
-    }
-    if (
-      syntax !== "sql" &&
-      ((syntax !== "js" && trimmed.startsWith("#")) ||
-        (syntax !== "python" && trimmed.startsWith("//")))
-    ) {
-      continue;
-    }
-    const [, declaration, name, literal, semicolon, comment] =
-      literalLine.exec(line) ?? [];
-    if (!name || !literal || names.has(name)) {
-      return [];
-    }
-    if (
-      ((syntax === "python" || syntax === "sql") &&
-        (declaration ||
-          name.includes("$") ||
-          comment === "//" ||
-          comment === "--" ||
-          /^(?:true|false|null)$/.test(literal))) ||
-      ((syntax === "js" || declaration !== undefined) &&
-        (comment === "#" ||
-          comment === "--" ||
-          /^(?:True|False|None)$/.test(literal))) ||
-      (syntax === "sql" &&
-        (found.length > 0 || semicolon || /^[+-]?[\d.][\d.eE+_-]*_/.test(literal)))
-    ) {
-      return [];
-    }
-    names.add(name);
-
-    if (literal.startsWith("'") || literal.startsWith('"')) {
-      const value = literal
-        .slice(1, -1)
-        .replaceAll(/\\(.)/g, (_, char: string) => escaped.get(char) ?? char);
-      found.push({ name, literal, value });
-    } else if (literal === "None" || literal === "null") {
-      found.push({ name, literal, value: null });
-    } else if (/^(?:true|false)$/i.test(literal)) {
-      found.push({ name, literal, value: literal.toLowerCase() === "true" });
+    if (cell.code === null) {
+      described.set(cell.id, {
+        language: syntax?.language ?? MarimoSyntax.language,
+        parameters: [],
+        sql: null,
+      });
+    } else if (syntax === null) {
+      described.set(cell.id, MarimoSyntax.describe(cell.code));
+    } else if (held?.etag === cell.etag) {
+      described.set(cell.id, held);
     } else {
-      const value = Number(literal.replaceAll("_", ""));
-      const integer = /^[+-]?[\d_]+$/.test(literal);
-      if (!Number.isFinite(value) || (integer && !Number.isSafeInteger(value))) {
-        return [];
-      }
-      found.push({ name, literal, value, integer });
+      described.set(cell.id, {
+        language: syntax.language,
+        parameters: [],
+        sql:
+          syntax.language === "sql"
+            ? { range: Syntax.range(cell.code, 0, cell.code.length), quoted: null }
+            : null,
+      });
     }
   }
-  return found;
+
+  return described;
 }
 
-/** Replaces one scalar assignment's literal, preserving its source syntax. */
-export function withParameter(
+/**
+ * The code with one parameter's literal replaced by `value`, or undefined when the
+ * parameter no longer lies in the code or the value does not fit its kind.
+ */
+export const withParameter = (
   code: string,
-  name: string,
-  value: Parameter["value"],
-): string {
-  const field = parameters(code).find((parameter) => parameter.name === name);
-  if (
-    field === undefined ||
-    Object.is(field.value, value) ||
-    (field.value !== null && typeof field.value !== typeof value)
-  ) {
-    return code;
-  }
+  parameter: Parameter,
+  value: Parameter["literal"]["value"],
+): string | undefined => Syntax.rewrite(code, parameter, value);
 
-  let literal = String(value);
-  if (typeof value === "number") {
-    if (
-      !Number.isFinite(value) ||
-      ("integer" in field &&
-        field.integer &&
-        Number.isInteger(value) &&
-        !Number.isSafeInteger(value))
-    ) {
-      return code;
-    }
-    if ("integer" in field && !field.integer && !/[.eE]/.test(literal)) {
-      literal += ".0";
-    }
-  } else if (typeof value === "string") {
-    const quote = field.value === null ? '"' : field.literal.charAt(0);
-    const content = value
-      .replaceAll("\\", String.raw`\\`)
-      .replaceAll(quote, "\\" + quote)
-      .replaceAll("\n", String.raw`\n`)
-      .replaceAll("\r", String.raw`\r`)
-      .replaceAll("\t", String.raw`\t`);
-    literal = quote + content + quote;
-  } else if (
-    typeof value === "boolean" &&
-    /^(?:True|False|None)$/.test(field.literal)
-  ) {
-    literal = value ? "True" : "False";
-  }
-  return code
-    .split("\n")
-    .map((line) => {
-      const match = literalLine.exec(line);
-      if (match?.[2] !== name) {
-        return line;
-      }
-      const at = line.indexOf(field.literal, line.indexOf("=") + 1);
-      return line.slice(0, at) + literal + line.slice(at + field.literal.length);
-    })
-    .join("\n");
+/**
+ * The code around a cell's SQL in its accepted source, which locates the SQL in a draft
+ * that keeps that code.
+ */
+export const SqlFrame = Schema.Struct({
+  head: Schema.String,
+  tail: Schema.String,
+  quoted: Schema.NullOr(Schema.toEncoded(Syntax.Quoted)),
+});
+export type SqlFrame = typeof SqlFrame.Type;
+
+/** The frame of a cell's SQL, or undefined when the cell has none. */
+export function sqlFrame(cell: Cell): SqlFrame | undefined {
+  const at =
+    cell.code === null || cell.sql === null
+      ? undefined
+      : Syntax.span(cell.code, cell.sql.range);
+
+  return at === undefined || cell.code === null || cell.sql === null
+    ? undefined
+    : {
+        head: cell.code.slice(0, at.start),
+        tail: cell.code.slice(at.end),
+        quoted: cell.sql.quoted,
+      };
+}
+
+/**
+ * Where the SQL lies in `code`, the accepted source or a draft of it, or undefined when
+ * the draft changed the code around the SQL.
+ */
+export function sqlSpan(
+  frame: SqlFrame,
+  code: string,
+): { readonly start: number; readonly end: number } | undefined {
+  const { head, tail } = frame;
+
+  return code.length >= head.length + tail.length &&
+    code.startsWith(head) &&
+    code.endsWith(tail)
+    ? { start: head.length, end: code.length - tail.length }
+    : undefined;
 }
 
 /**
@@ -572,7 +519,7 @@ export function withParameter(
  * Direction `1` always raises the value and `-1` lowers it, whatever its sign. A
  * float moves by a tenth of its magnitude, and a step back undoes a step forward.
  */
-export function step(parameter: NumberParameter, direction: 1 | -1): number {
+export function step(parameter: NumberLiteral, direction: 1 | -1): number {
   if (parameter.integer) {
     // A tenth of the value, so `customers = 400` moves by 40. Past 1000 the value is
     // more likely an identity, such as a year, than a quantity, and moves by one.
@@ -964,6 +911,7 @@ export function projector() {
     },
   );
   const bindingsOf = memoizeLast(bindings);
+  const syntaxOf = memoizeLast(describe);
   return (state: State): Snapshot => {
     const { ordered, markers, nodes, edges } = graph(
       state.cells,
@@ -996,16 +944,7 @@ export function projector() {
     const consoles = byExecution(state.consoles);
     const inputs = byExecution(state.inputs);
 
-    const path = state.notebook?.path ?? state.notebook?.name ?? "";
-    const defaultEngine = state.notebook?.operations.includes("mori.sql.catalog")
-      ? "sql"
-      : /\.(?:[cm]?[jt]s)$/i.test(path)
-        ? "js"
-        : /\.py$/i.test(path)
-          ? "python"
-          : /\.lua$/i.test(path)
-            ? "lua"
-            : null;
+    const described = syntaxOf(state.cells, state.syntax);
     const cells = ordered.map((cell, index): Cell => {
       const node = nodes.get(cell.id);
       const fresh = freshness.get(cell.id);
@@ -1087,7 +1026,11 @@ export function projector() {
             ? null
             : millis(execution.state.started_at),
         completedAt: completed === undefined ? null : millis(completed.completed_at),
-        parameters: parameters(cell.code, engines.get(cell.id) ?? defaultEngine),
+        ...(described.get(cell.id) ?? {
+          language: state.syntax?.language ?? MarimoSyntax.language,
+          parameters: [],
+          sql: null,
+        }),
       };
     });
 
@@ -1111,6 +1054,7 @@ export function projector() {
               saved: document.saved_etag === document.etag,
             },
       composite,
+      language: state.syntax?.language ?? MarimoSyntax.language,
       prompts: [...state.inputs.values()].flatMap((input) => {
         const execution = state.executions.get(input.execution_id);
         return input.status === "pending" &&
@@ -1267,11 +1211,13 @@ export function featured(
     cell.code === null
       ? []
       : cell.parameters.flatMap((parameter) =>
-          "integer" in parameter ? [{ cell, parameter }] : [],
+          parameter.literal.kind === "number"
+            ? [{ cell, parameter: { ...parameter, literal: parameter.literal } }]
+            : [],
         ),
   );
   const rank = ({ parameter }: { readonly parameter: NumberParameter }) =>
-    parameter.integer ? 2 : Math.abs(parameter.value) < 1 ? 0 : 1;
+    parameter.literal.integer ? 2 : Math.abs(parameter.literal.value) < 1 ? 0 : 1;
 
   const cells = new Map(snapshot.cells.map((cell) => [cell.id, cell]));
   const reach = (cell: Cell) => {

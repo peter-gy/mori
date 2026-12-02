@@ -4,6 +4,7 @@ import { Html, HtmlCommand } from "@effect/ui/html";
 import { Button } from "@mori/design";
 import { CodeTokens, editorSize, Language } from "@mori/design/Code";
 import { Catalog } from "@mori/protocol/Sql";
+import { SqlFrame } from "@mori/view/Snapshot";
 import { Schema } from "effect";
 import { selectedSql, suggestions, toggleComments } from "./sqlEditing.ts";
 
@@ -43,6 +44,8 @@ export const SqlEditor = Html.component({
     label: Schema.String,
     code: Schema.String,
     language: Language,
+    /** Where the SQL lies in the code. */
+    sql: SqlFrame,
     catalog: Schema.optional(Catalog),
     bindings: Schema.Array(Schema.String),
     editable: Schema.Boolean,
@@ -83,6 +86,7 @@ export const SqlEditor = Html.component({
         }
         const options = suggestions(
           code,
+          $.props.sql,
           completion.caret,
           catalog,
           bindings,
@@ -99,6 +103,7 @@ export const SqlEditor = Html.component({
         }
         const options = suggestions(
           code,
+          $.props.sql,
           completion.caret,
           catalog,
           bindings,
@@ -116,7 +121,7 @@ export const SqlEditor = Html.component({
         });
       },
       Commented: ({ start, end }) => {
-        const changed = toggleComments(code, start, end);
+        const changed = toggleComments(code, $.props.sql, start, end);
         return changed && $.props.editable ? edit(changed) : $.model;
       },
       Ran: ({ selection }) => $.set(null).emit(Events.Ran({ selection })),
@@ -133,7 +138,14 @@ export const SqlEditor = Html.component({
     const options =
       completion === null
         ? undefined
-        : suggestions(code, completion.caret, catalog, bindings, completion.explicit);
+        : suggestions(
+            code,
+            props.sql,
+            completion.caret,
+            catalog,
+            bindings,
+            completion.explicit,
+          );
     const active = completion !== null && (options?.choices.length ?? 0) > 0;
     const list = `sql-completions-${id}`;
     return h.div.class("nb-sql-editor").children(
@@ -191,7 +203,7 @@ export const SqlEditor = Html.component({
                 const end = selectionEnd ?? start;
                 if (props.runnable && key === "Enter" && (mod || shift)) {
                   if (mod && !shift && props.selectable && start !== end) {
-                    const selection = selectedSql(code, start, end);
+                    const selection = selectedSql(code, props.sql, start, end);
                     return selection ? Message.Ran({ selection }) : Message.Closed();
                   }
                   return Message.Ran({ selection: "" });

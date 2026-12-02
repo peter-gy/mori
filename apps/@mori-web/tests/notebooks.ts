@@ -50,8 +50,53 @@ const cell = (
   error: null,
   startedAt: execution === null ? null : 1000,
   completedAt: execution === null ? null : 1004,
-  parameters: Snapshot.parameters(code),
+  ...syntax(code),
 });
+
+/** The literal a host declares for `written`, a number, quoted text, or a Python boolean. */
+const literalOf = (written: string): Snapshot.Parameter["literal"] | undefined =>
+  /^-?[\d.]+$/.test(written)
+    ? { kind: "number", value: Number(written), integer: !written.includes(".") }
+    : /^(["']).*\1$/.test(written)
+      ? {
+          kind: "text",
+          value: written.slice(1, -1),
+          quote: written.startsWith("'") ? "'" : '"',
+        }
+      : written === "True" || written === "False"
+        ? { kind: "boolean", value: written === "True", spelling: ["False", "True"] }
+        : undefined;
+
+/**
+ * The parameter a cell whose last line is `name = literal` declares, after an optional
+ * engine marker, as a host would describe it.
+ */
+const syntax = (
+  code: string,
+): Pick<Snapshot.Cell, "language" | "parameters" | "sql"> => {
+  const lines = code.split("\n");
+  const line = lines.length - 1;
+  const [, name, written] = /^(\w+) = (.+)$/.exec(lines[line] ?? "") ?? [];
+  const literal = written === undefined ? undefined : literalOf(written);
+
+  return {
+    language: "python",
+    parameters:
+      name === undefined || written === undefined || literal === undefined
+        ? []
+        : [
+            {
+              name,
+              range: {
+                start: { line, character: name.length + 3 },
+                end: { line, character: name.length + 3 + written.length },
+              },
+              literal,
+            },
+          ],
+    sql: null,
+  };
+};
 
 /** The notebook with each cell in `statuses`, results from executions named `run`. */
 export const forecast = (

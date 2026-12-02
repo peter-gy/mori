@@ -1,4 +1,5 @@
 import type * as Sql from "@mori/protocol/Sql";
+import type * as Snapshot from "@mori/view/Snapshot";
 import { describe, expect, it } from "vite-plus/test";
 import {
   selectedSql,
@@ -33,10 +34,26 @@ const catalog = (dialect: Dialect): Sql.Catalog => ({
   ],
 });
 
-function complete(dialect: Dialect, marked: string) {
+/** A cell that is SQL throughout. */
+const raw: Snapshot.SqlFrame = { head: "", tail: "", quoted: null };
+
+/** The frame of SQL inside a marimo string literal from `open` to `close`. */
+const literal = (
+  code: string,
+  open: string,
+  close: string,
+  quoted: NonNullable<Snapshot.SqlFrame["quoted"]>,
+): Snapshot.SqlFrame => ({
+  head: code.slice(0, code.indexOf(open) + open.length),
+  tail: code.slice(code.lastIndexOf(close)),
+  quoted,
+});
+
+function complete(dialect: Dialect, marked: string, frame = raw) {
   const caret = marked.indexOf("¦");
   return suggestions(
     marked.replace("¦", ""),
+    frame,
     caret,
     catalog(dialect),
     ["threshold"],
@@ -194,7 +211,12 @@ describe.each(["duckdb", "sqlite"] as const)("%s SQL editing", (dialect) => {
     const marked =
       'result = mo.sql(\n    f"""\n    WITH q("net sales") AS (SELECT 42)\n    SELECT q."ne¦t" FROM q\n    """\n)';
     const code = marked.replace("¦", "");
-    const options = complete(dialect, marked);
+    const frame = literal(code, 'f"""', '"""', {
+      quote: '"""',
+      escapes: true,
+      braces: true,
+    });
+    const options = complete(dialect, marked, frame);
     expect(options?.choices).toEqual([
       { label: "net sales", detail: "q", text: '"net sales"' },
     ]);
@@ -202,11 +224,11 @@ describe.each(["duckdb", "sqlite"] as const)("%s SQL editing", (dialect) => {
       throw new Error("Expected completion");
     }
     expect(code.slice(options.from, options.to)).toBe('"net"');
-    expect(selectedSql(code, code.indexOf("WITH"), code.indexOf('\n    """\n)'))).toBe(
-      'WITH q("net sales") AS (SELECT 42)\n    SELECT q."net" FROM q',
-    );
-    expect(selectedSql(code, 0, code.length)).toBe("");
-    expect(toggleComments(code, 0, code.length)).toBeUndefined();
+    expect(
+      selectedSql(code, frame, code.indexOf("WITH"), code.indexOf('\n    """\n)')),
+    ).toBe('WITH q("net sales") AS (SELECT 42)\n    SELECT q."net" FROM q');
+    expect(selectedSql(code, frame, 0, code.length)).toBe("");
+    expect(toggleComments(code, frame, 0, code.length)).toBeUndefined();
   });
 });
 
@@ -218,7 +240,15 @@ it("recognizes SQLite bracket and escaped backtick identifiers", () => {
 
 it("escapes an inserted identifier for the generated Python string", () => {
   const marked = String.raw`result = mo.sql(f"WITH q(\"{{net}} sales\") AS (SELECT 42) SELECT q.\"{{n¦\" FROM q")`;
-  const options = complete("duckdb", marked);
+  const options = complete(
+    "duckdb",
+    marked,
+    literal(marked.replace("¦", ""), 'f"', '")', {
+      quote: '"',
+      escapes: true,
+      braces: true,
+    }),
+  );
   expect(options?.choices.map(({ text }) => text)).toEqual([
     String.raw`\"{{net}} sales\"`,
   ]);
@@ -237,6 +267,7 @@ it("resolves catalog paths with quoted database and schema names", () => {
   const suggest = (marked: string) =>
     suggestions(
       marked.replace("¦", ""),
+      raw,
       marked.indexOf("¦"),
       current,
       [],

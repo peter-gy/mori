@@ -5,19 +5,13 @@ import { ToastProvider } from "@effect/ui-kit";
 import { Button } from "@mori/design";
 import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
-import { Option, Schema } from "effect";
+import { Schema } from "effect";
 import { failure, notice } from "../../components/Notice.ts";
 import { NumberControl } from "../../components/NumberControl.ts";
 import { SaveDecisionProvider, decide } from "../../components/SaveDecision.ts";
 import "./inputs.css";
 
-const Scalar = Schema.Union([
-  Schema.Finite,
-  Schema.Boolean,
-  Schema.String,
-  Schema.Null,
-]);
-const parseScalar = Schema.decodeUnknownOption(Schema.fromJsonString(Scalar));
+const Scalar = Schema.Union([Schema.Finite, Schema.Boolean, Schema.String]);
 
 const Message = UiSchema.TaggedEnum({
   Committed: { value: Scalar, version: Schema.String },
@@ -29,7 +23,7 @@ const Message = UiSchema.TaggedEnum({
   FailedSave: { etag: Schema.String, error: Notebook.OperationFailed },
 });
 
-/** Renders a source assignment and guards its edits with the cell etag. */
+/** Renders a literal the host declared and guards its edits with the cell etag. */
 export const SourceParameter = Html.component({
   name: "SourceParameter",
   props: Schema.Struct({
@@ -54,7 +48,7 @@ export const SourceParameter = Html.component({
   init: () => ({ sending: false, awaitingStream: null, draft: null, error: null }),
   update: ($, message) => {
     const { target, cell, parameter } = $.props;
-    const commit = (value: Snapshot.Parameter["value"], version: string) => {
+    const commit = (value: typeof Scalar.Type, version: string) => {
       if (
         !$.props.writable ||
         $.model.sending ||
@@ -63,7 +57,10 @@ export const SourceParameter = Html.component({
       ) {
         return $.model;
       }
-      const code = Snapshot.withParameter(cell.code, parameter.name, value);
+      const code = Snapshot.withParameter(cell.code, parameter, value);
+      if (code === undefined) {
+        return $.evolve({ error: "This value does not fit the literal." });
+      }
       if (code === cell.code) {
         return $.evolve({ draft: null, error: null });
       }
@@ -92,13 +89,7 @@ export const SourceParameter = Html.component({
         if (draft === null) {
           return $.model;
         }
-        if (parameter.value !== null) {
-          return commit(draft.text, draft.version);
-        }
-        const parsed = parseScalar(draft.text);
-        return Option.isSome(parsed)
-          ? commit(parsed.value, draft.version)
-          : $.evolve({ error: "Enter a JSON string, number, boolean, or null." });
+        return commit(draft.text, draft.version);
       },
       SucceededEdit: ({ version, accepted }) => {
         const etag = Notebook.acceptedEtag(accepted, cell.id);
@@ -148,7 +139,7 @@ export const SourceParameter = Html.component({
   },
   view: (h, model) => {
     const { parameter, cell, writable } = h.props;
-    const { name, value } = parameter;
+    const { name, literal } = parameter;
     const version = cell.etag;
     const disabled = !writable || model.sending || model.awaitingStream === version;
     const field = () => {
@@ -156,18 +147,18 @@ export const SourceParameter = Html.component({
         return h.output
           .class("md-mono")
           .attr("aria-label", name)
-          .children(parameter.literal);
+          .children(literal.kind === "text" ? literal.value : String(literal.value));
       }
-      if ("integer" in parameter) {
+      if (literal.kind === "number") {
         const nudge = (direction: 1 | -1) => {
-          const stepped = Snapshot.step(parameter, direction);
+          const stepped = Snapshot.step(literal, direction);
           return h.button
             .class("nudge")
             .attrs({
               type: "button",
               "aria-label": (direction === 1 ? "Increase " : "Decrease ") + name,
             })
-            .disabled(disabled || stepped === parameter.value)
+            .disabled(disabled || stepped === literal.value)
             .on("click", Message.Committed({ version, value: stepped }))
             .children(direction === 1 ? "+" : "−");
         };
@@ -177,13 +168,13 @@ export const SourceParameter = Html.component({
             NumberControl(h, {
               props: {
                 label: name,
-                value: parameter.value,
+                value: literal.value,
                 version,
                 disabled: !writable,
                 pending: model.sending || model.awaitingStream === version,
-                step: parameter.integer
+                step: literal.integer
                   ? 1
-                  : Number((Math.abs(parameter.value) * 0.01 || 0.01).toPrecision(2)),
+                  : Number((Math.abs(literal.value) * 0.01 || 0.01).toPrecision(2)),
               },
               onEmit: { Committed: Message.Committed },
             }),
@@ -191,10 +182,10 @@ export const SourceParameter = Html.component({
           nudge(1),
         );
       }
-      if (typeof value === "boolean") {
+      if (literal.kind === "boolean") {
         return h.input
           .attrs({ type: "checkbox", "aria-label": name })
-          .checked(value)
+          .checked(literal.value)
           .disabled(disabled)
           .on("change", ({ checked }) =>
             Message.Committed({ value: checked, version }),
@@ -206,7 +197,7 @@ export const SourceParameter = Html.component({
         .children(
           h.textarea
             .attrs({ rows: "1", "aria-label": name })
-            .value(model.draft?.text ?? String(value))
+            .value(model.draft?.text ?? literal.value)
             .disabled(disabled)
             .on("input", ({ value: text }) => Message.EditedText({ text, version }))
             .on(

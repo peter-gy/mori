@@ -90,8 +90,6 @@ export const Info = Schema.Struct({
   defaultPane: Schema.optional(DefaultPane),
   /** A pane that can share less horizontal space in a two-pane workspace. */
   width: Schema.optional(Schema.Literal("compact")),
-  /** Whether the pane shows source parameter controls. */
-  showsSourceParameters: Schema.optional(Schema.Boolean),
 });
 export type Info = typeof Info.Type;
 

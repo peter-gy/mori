@@ -42,6 +42,7 @@ import {
 } from "../../../components/SaveDecision.ts";
 import { Presence, RuntimeBadge } from "../../../components/Status.ts";
 import { AppRoute, WorkspaceRoute, workspace } from "../../../routes.ts";
+import * as Registry from "../../../views/registry.ts";
 
 const WorkspaceProps = Schema.Struct({
   route: WorkspaceRoute,
@@ -565,7 +566,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
   );
 
   const Hint = WorkspacePageDef.fragment(
-    (h, cell: Snapshot.Cell, parameter: Snapshot.Parameter, blocked: boolean) =>
+    (h, cell: Snapshot.Cell, parameter: Snapshot.NumberParameter, blocked: boolean) =>
       h.aside
         .class("hint")
         .attr("aria-label", "Try it")
@@ -592,7 +593,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                 }),
               )
               .children("−"),
-            h.code.class("nudge-value").children(parameter.literal),
+            h.code.class("nudge-value").children(String(parameter.literal.value)),
             h.button
               .class("nudge")
               .attrs({ type: "button", "aria-label": `Increase ${parameter.name}` })
@@ -726,16 +727,20 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
           found === undefined ||
           found.code === null ||
           parameter === undefined ||
-          !("integer" in parameter) ||
+          parameter.literal.kind !== "number" ||
           nudging($.model.nudge, found)
         ) {
           return $.model;
         }
         const code = Snapshot.withParameter(
           found.code,
-          name,
-          Snapshot.step(parameter, direction),
+          parameter,
+          Snapshot.step(parameter.literal, direction),
         );
+
+        if (code === undefined) {
+          return $.model;
+        }
 
         return $.evolve({ nudge: { cell, base: found.etag, sent: false } }).run(
           Notebook.Edit.make({
@@ -822,11 +827,9 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
         );
       });
       const { choices, panes, capabilities } = layout(route, result);
-      const showsSourceParameters = views.some(
-        (view) =>
-          view.showsSourceParameters &&
-          panes.includes(view.id) &&
-          choices.includes(view.id),
+      // The notebook and Inputs panes edit source parameters themselves.
+      const showsSourceParameters = [Registry.notebook.id, Registry.inputs.id].some(
+        (id) => panes.includes(id) && choices.includes(id),
       );
       const selected = route.search.cell ?? null;
       const live = Notebook.ready(result);

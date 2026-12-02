@@ -45,60 +45,24 @@ export const Language = Schema.Literals([
 export type Language = typeof Language.Type;
 
 /**
- * The language to color a cell's code in.
- *
- * The engine a first-line marker names wins, such as `sql` for `%%sql`. Otherwise
- * the notebook's file decides: `.py` holds Python and `.js` JavaScript. A database
- * holds marimo's Python cells, such as `raw = mo.sql(...)`, unless its cells are
- * raw SQL. Unrecognized source is displayed as plain text.
+ * The language to color code in, from the LSP language identifier a host declares,
+ * such as `python` or `sql`. A language mori does not color is plain text.
  */
-export function languageOf(
-  engine: string | null,
-  path: string | null,
-  code: string,
-): Language {
-  switch (engine) {
-    case "sql":
-      return "sql";
-    case "js":
+export function languageOf(language: string): Language {
+  switch (language) {
     case "javascript":
+    case "javascriptreact":
+    case "typescript":
+    case "typescriptreact":
       return "javascript";
     case "lua":
-      return "lua";
-    case "md":
     case "markdown":
-      return "markdown";
-    case "py":
     case "python":
-      return "python";
-    case null:
-      break;
+    case "sql":
+      return language;
     default:
       return "text";
   }
-  const file = (path ?? "").toLowerCase();
-
-  if (/\.(m|c)?(j|t)s$/.test(file)) {
-    return "javascript";
-  }
-
-  if (/\.(md|markdown)$/.test(file)) {
-    return "markdown";
-  }
-
-  if (/\.sql$/.test(file)) {
-    return "sql";
-  }
-
-  if (/\.(duckdb|sqlite3?|db)$/.test(file)) {
-    return /\bmo\.\w+\(|^\s*(import|from)\s/m.test(code) ? "python" : "sql";
-  }
-
-  if (file.endsWith(".lua")) {
-    return "lua";
-  }
-
-  return file.endsWith(".py") ? "python" : "text";
 }
 
 /**

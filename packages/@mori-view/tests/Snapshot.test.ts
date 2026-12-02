@@ -356,78 +356,173 @@ describe("Snapshot.results and Snapshot.ran", () => {
   });
 });
 
-const numeric = (code: string) => {
-  const [parameter] = Snapshot.parameters(code);
-  if (parameter === undefined || !("integer" in parameter)) {
-    throw new Error("Expected a numeric parameter");
+const only = (snapshot: Snapshot.Snapshot) => {
+  const [first] = snapshot.cells;
+  if (first === undefined) {
+    throw new Error("Expected a cell");
   }
-  return parameter;
+  return first;
 };
 
-describe("parameters", () => {
-  it("reads numeric literals in Python, SQL, and JavaScript cells", () => {
-    expect(Snapshot.parameters("start_year = 2026\nhorizon = 40")).toEqual([
-      { name: "start_year", value: 2026, literal: "2026", integer: true },
-      { name: "horizon", value: 40, literal: "40", integer: true },
+const numeric = (code: string) => {
+  const [parameter] = only(
+    Snapshot.fromState(state({ cells: [cell("c", code)], graph: {} })),
+  ).parameters;
+  if (parameter?.literal.kind !== "number") {
+    throw new Error("Expected a numeric parameter");
+  }
+  return parameter.literal;
+};
+
+const at = (line: number, start: number, end: number) => ({
+  start: { line, character: start },
+  end: { line, character: end },
+});
+
+const rewrite = (
+  target: Snapshot.Cell | undefined,
+  index: number,
+  value: string | number | boolean,
+) => {
+  const parameter = target?.parameters[index];
+
+  return target?.code === null || target === undefined || parameter === undefined
+    ? undefined
+    : Snapshot.withParameter(target.code, parameter, value);
+};
+
+describe("cell syntax", () => {
+  it("reads each cell as the host's syntax record describes it at its etag", () => {
+    const scene = cell("scene", "local gravity = 9.8");
+    const snapshot = Snapshot.fromState(
+      state({
+        cells: [scene],
+        graph: {},
+        syntax: {
+          notebook_id: "n1",
+          document_etag: "doc-1",
+          language: "lua",
+          cells: {
+            scene: {
+              etag: scene.etag,
+              language: "lua",
+              parameters: [
+                {
+                  name: "gravity",
+                  range: at(0, 16, 19),
+                  literal: { kind: "number", value: 9.8, integer: false },
+                },
+              ],
+              sql: null,
+            },
+          },
+        },
+      }),
+    );
+
+    expect(snapshot.language).toBe("lua");
+    expect(only(snapshot)).toMatchObject({
+      language: "lua",
+      parameters: [{ name: "gravity", literal: { value: 9.8 } }],
+      sql: null,
+    });
+  });
+
+  it("reads a cell the host has not described at its etag in the notebook's language", () => {
+    const query = cell("query", "SELECT 1");
+    const snapshot = Snapshot.fromState(
+      state({
+        cells: [query],
+        graph: {},
+        syntax: {
+          notebook_id: "n1",
+          document_etag: "doc-0",
+          language: "sql",
+          cells: {},
+        },
+      }),
+    );
+
+    expect(only(snapshot)).toMatchObject({
+      language: "sql",
+      parameters: [],
+      sql: { range: at(0, 0, 8), quoted: null },
+    });
+  });
+
+  it("reads cells by the marimo convention when the host publishes no syntax", () => {
+    const snapshot = Snapshot.fromState(
+      state({
+        cells: [
+          cell("rate", "growth = 0.08"),
+          cell("query", 'df = mo.sql(f"SELECT {growth}")'),
+          cell("compute", "growth = 0.08\nprint(growth)"),
+        ],
+        graph: {},
+      }),
+    );
+
+    expect(snapshot.cells.map(({ language }) => language)).toEqual([
+      "python",
+      "python",
+      "python",
     ]);
-    expect(Snapshot.parameters("// Contacts per day.\nconst beta = 0.32;")).toEqual([
-      { name: "beta", value: 0.32, literal: "0.32", integer: false },
+    expect(snapshot.cells[0]?.parameters).toEqual([
+      {
+        name: "growth",
+        range: at(0, 9, 13),
+        literal: { kind: "number", value: 0.08, integer: false },
+      },
     ]);
-    expect(Snapshot.parameters("const population = 100_000;")[0]?.value).toBe(100_000);
+    expect(snapshot.cells[1]?.sql).toEqual({
+      range: at(0, 14, 29),
+      quoted: { quote: '"', escapes: true, braces: true },
+    });
+    expect(snapshot.cells[2]?.parameters).toEqual([]);
   });
 
-  it("reads the body of a cell with an engine marker and keeps the marker", () => {
-    expect(Snapshot.parameters("%%sql\nthreshold = 500")).toEqual([
-      { name: "threshold", value: 500, literal: "500", integer: true },
-    ]);
-    expect(Snapshot.withParameter("%%sql\nthreshold = 500", "threshold", 550)).toBe(
-      "%%sql\nthreshold = 550",
-    );
-  });
-
-  it("preserves SQL and JavaScript scalar syntax when editing text, booleans, and null", () => {
-    expect(Snapshot.parameters("%%sql\r\nregion = 'A' # sales")).toEqual([
-      { name: "region", literal: "'A'", value: "A" },
-    ]);
-    expect(
-      Snapshot.withParameter("%%sql\nregion = 'A' # sales", "region", "O'Brien\nEU"),
-    ).toBe("%%sql\nregion = 'O\\'Brien\\nEU' # sales");
-    expect(Snapshot.withParameter("%%sql\nlimit = None", "limit", false)).toBe(
-      "%%sql\nlimit = False",
-    );
-    expect(Snapshot.withParameter("%%js\nconst flag = null;", "flag", true)).toBe(
-      "%%js\nconst flag = true;",
-    );
-    expect(Snapshot.withParameter("const rate = 2;", "rate", 3.125)).toBe(
-      "const rate = 3.125;",
-    );
-    expect(Snapshot.withParameter("%%python\nrate = 0.5", "rate", 1)).toBe(
-      "%%python\nrate = 1.0",
-    );
-  });
-
-  it("finds none in a cell with any other statement", () => {
-    expect(Snapshot.parameters("growth = 0.08\nprint(growth)")).toEqual([]);
-    expect(Snapshot.parameters(null)).toEqual([]);
-  });
-
-  it("offers controls for unambiguous names with representable numeric literals", () => {
-    expect(Snapshot.parameters("x = 2\nx = 8")).toEqual([]);
-    expect(Snapshot.parameters("x = 9007199254740993")).toEqual([]);
-    expect(Snapshot.parameters("x = 1e999")).toEqual([]);
-  });
-
-  it("rewrites one literal and keeps the rest of the cell", () => {
-    expect(
-      Snapshot.withParameter(
-        "emissions_now = 41.6\nemissions_cut = 0.045",
-        "emissions_cut",
-        0.0495,
+  it("follows the SQL span of a draft that keeps the code around it", () => {
+    const query = only(
+      Snapshot.fromState(
+        state({ cells: [cell("q", 'df = mo.sql(f"""SELECT 1""")')], graph: {} }),
       ),
-    ).toBe("emissions_now = 41.6\nemissions_cut = 0.0495");
-    expect(
-      Snapshot.withParameter("const growth = 0.08;", "growth", 0.088000000001),
-    ).toBe("const growth = 0.088000000001;");
+    );
+    const frame = Snapshot.sqlFrame(query);
+
+    expect(frame).toEqual({
+      head: 'df = mo.sql(f"""',
+      tail: '""")',
+      quoted: { quote: '"""', escapes: true, braces: true },
+    });
+    expect(Snapshot.sqlSpan(frame!, 'df = mo.sql(f"""SELECT 1 + 2""")')).toEqual({
+      start: 16,
+      end: 28,
+    });
+    expect(Snapshot.sqlSpan(frame!, "SELECT 1")).toBeUndefined();
+  });
+
+  it("rewrites one literal in the spelling its declaration gives", () => {
+    const snapshot = Snapshot.fromState(
+      state({
+        cells: [
+          cell("cut", "emissions_now = 41.6\nemissions_cut = 0.045"),
+          cell("rate", "rate = 0.5"),
+          cell("flag", "enabled = False"),
+          cell("region", "region = 'A'  # sales"),
+        ],
+        graph: {},
+      }),
+    );
+    const [cut, rate, flag, region] = snapshot.cells;
+    expect(rewrite(cut, 1, 0.0495)).toBe(
+      "emissions_now = 41.6\nemissions_cut = 0.0495",
+    );
+    expect(rewrite(rate, 0, 1)).toBe("rate = 1.0");
+    expect(rewrite(flag, 0, true)).toBe("enabled = True");
+    expect(rewrite(region, 0, "O'Brien\nEU")).toBe(
+      String.raw`region = 'O\'Brien\nEU'  # sales`,
+    );
+    expect(rewrite(rate, 0, "fast")).toBeUndefined();
   });
 
   it("steps floats by a tenth and integers by a tenth or one", () => {

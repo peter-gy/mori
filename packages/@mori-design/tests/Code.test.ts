@@ -67,27 +67,14 @@ describe("CodeTokens", () => {
 });
 
 describe("languageOf", () => {
-  it("selects Lua for a source marker, including notebooks with a different file type", () => {
-    assert.strictEqual(languageOf("lua", "notebook.custom", "return 42"), "lua");
+  it("colors the languages a host declares by their LSP identifiers", () => {
+    assert.strictEqual(languageOf("lua"), "lua");
+    assert.strictEqual(languageOf("typescript"), "javascript");
+    assert.strictEqual(languageOf("sql"), "sql");
   });
 
-  it("prefers the engine a cell's marker names", () => {
-    assert.strictEqual(languageOf("js", "tier.mori", "%%js\ntier"), "javascript");
-    assert.strictEqual(languageOf("md", "tier.mori", "%%md\n# Tiers"), "markdown");
-  });
-
-  it("reads a database notebook's marimo cells as Python and its raw cells as SQL", () => {
-    assert.strictEqual(
-      languageOf(null, "shop.duckdb", 'orders = mo.sql(f"""select 1""")'),
-      "python",
-    );
-    assert.strictEqual(languageOf(null, "shop.duckdb", "select 1"), "sql");
-  });
-
-  it("follows the notebook's file otherwise", () => {
-    assert.strictEqual(languageOf(null, "pricing.js", "const a = 1;"), "javascript");
-    assert.strictEqual(languageOf(null, "carbon_budget.py", "a = 1"), "python");
-    assert.strictEqual(languageOf(null, "physics.lua", "local g = 320"), "lua");
-    assert.strictEqual(languageOf(null, "scene.custom", "measure 5"), "text");
+  it("draws a language mori does not color as plain text", () => {
+    assert.strictEqual(languageOf("plaintext"), "text");
+    assert.strictEqual(languageOf("rust"), "text");
   });
 });

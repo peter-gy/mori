@@ -1,5 +1,6 @@
 import { Schema } from "effect";
 import { Schemas } from "@mori/protocol/Schemas";
+import * as Syntax from "@mori/protocol/Syntax";
 /**
  * Notebook session states built by hand, as a host's stream would leave them.
  *
@@ -85,7 +86,8 @@ export function state(options: {
   readonly variables?: ReadonlyArray<Protocol.VariableOutput>;
   readonly consoles?: ReadonlyArray<Protocol.ConsoleOutput>;
   readonly inputs?: ReadonlyArray<Protocol.InputOutput>;
-  readonly syntax?: Session.NotebookState["syntax"];
+  /** The host's `mori.syntax` record, as the stream carries it. */
+  readonly syntax?: typeof Syntax.Syntax.Encoded;
 }): State {
   const etag = "doc-1";
   const analysis = Schema.decodeUnknownSync(Schemas.Analysis)({
@@ -103,7 +105,10 @@ export function state(options: {
     phase: "live",
     composite: null,
     links: null,
-    syntax: options.syntax ?? null,
+    syntax:
+      options.syntax === undefined
+        ? null
+        : Schema.decodeUnknownSync(Syntax.Syntax)(options.syntax),
     status: "connected",
     notebook: {
       id: "n1",
