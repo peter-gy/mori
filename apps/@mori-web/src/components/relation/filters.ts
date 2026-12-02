@@ -127,7 +127,7 @@ export function chips(
 }
 
 /** A filter as people read it, such as `department = Apparel`. */
-export function filterLabel(filter: Relations.Filter, name: string) {
+function filterLabel(filter: Relations.Filter, name: string) {
   return (
     `${name} ${operators[filter.op]}` +
     ("value" in filter ? ` ${filter.value === "" ? '""' : filter.value}` : "")
