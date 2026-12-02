@@ -17,8 +17,11 @@ const tables = {
   customers: `
     SELECT
       i AS id,
-      ['Ada', 'Ben', 'Chloe', 'Dev', 'Eun', 'Femi', 'Gus', 'Hana', 'Ivo', 'June'][1 + i % 10]
-        || ' ' || ['Moss', 'Reyes', 'Sato', 'Okafor', 'Lund', 'Varga', 'Costa', 'Ng'][1 + (i * 7) % 8]
+      ['Ada', 'Ben', 'Chloe', 'Dev', 'Eun', 'Femi', 'Gus', 'Hana',
+       'Ivo', 'June', 'Kofi', 'Lena', 'Mateo', 'Nia', 'Omar', 'Priya'][1 + i % 16]
+        || ' ' ||
+      ['Moss', 'Reyes', 'Sato', 'Okafor', 'Lund', 'Varga', 'Costa', 'Ng',
+       'Silva', 'Novak', 'Haddad', 'Kim', 'Bauer', 'Duarte', 'Ito'][1 + (i // 16) % 15]
         AS name,
       ['North', 'South', 'East', 'West'][1 + (i * 3) % 4] AS region,
       ['Regular', 'Office', 'Student'][1 + (i * 5) % 3] AS segment,
@@ -36,7 +39,9 @@ const tables = {
   orders: `
     SELECT
       i AS id,
-      1 + (i * 7919) % 240 AS customer_id,
+      -- A few regulars order most days, and most customers now and then.
+      1 + CAST(floor(239 * pow(((i * 2654435761) % 4294967296) / 4294967296.0, 1.6)) AS INTEGER)
+        AS customer_id,
       1 + ((i * 104729) % 97) % 12 AS product_id,
       1 + (i * 31) % 4 AS quantity,
       TIMESTAMP '2024-01-01 08:00:00'

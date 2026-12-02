@@ -8,7 +8,7 @@ import "models/orders.malloy"
 ##! experimental.givens
 given:
   region :: string is 'West'
-  min_orders :: number is 4
+  min_orders :: number is 40
 >>>malloy // @cell monthly
 run: orders -> by_month
 >>>malloy // @cell regions

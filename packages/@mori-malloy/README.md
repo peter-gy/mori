@@ -58,7 +58,7 @@ A `given:` declares a model parameter that queries read as `$name`. Malloy marks
 ##! experimental.givens
 given:
   region :: string is 'West'
-  min_orders :: number is 4
+  min_orders :: number is 40
 ```
 
 The host publishes `mori.syntax` with language `malloy`. Each given whose default is one number, string, or boolean literal is a source parameter, so a client's Inputs pane edits `'West'` in place and running the cell reruns every query that reads `$region`. A given cannot reuse the name of a Malloy function such as `floor`.
