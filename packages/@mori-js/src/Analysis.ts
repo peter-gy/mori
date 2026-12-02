@@ -25,6 +25,8 @@
  */
 import type * as Document from "@mori/core/Document";
 import type * as Protocol from "@mori/core/Protocol";
+import * as Bindings from "@mori/protocol/Bindings";
+import * as Syntax from "@mori/protocol/Syntax";
 import * as Acorn from "acorn";
 import { Option, Schema } from "effect";
 import * as Scope from "eslint-scope";
@@ -44,7 +46,25 @@ type Range = NonNullable<Diagnostic["range"]>;
  */
 export type Form =
   | { readonly kind: "load"; readonly name: string; readonly handle: string | null }
-  | { readonly kind: "export"; readonly name: string };
+  | { readonly kind: "export"; readonly name: string }
+  | Live;
+
+/**
+ * A live value: `const name = mori.live(value, control)`, which the runtime declares as
+ * a runtime binding when it starts. `problem` explains a form whose value or control
+ * the runtime cannot declare, which keeps the cell from running.
+ */
+export type Live = {
+  readonly kind: "live";
+  readonly name: string;
+} & (
+  | {
+      readonly value: Schema.Json;
+      readonly control: Bindings.Control;
+      readonly problem: null;
+    }
+  | { readonly problem: string }
+);
 
 /** What one cell declares and reads on its own. */
 export interface Cell {
@@ -131,6 +151,147 @@ const callsMori = (
   node.callee.property.type === "Identifier" &&
   node.callee.property.name === method;
 
+/** The JSON value a literal-only expression spells, or undefined for any other code. */
+function literalJson(
+  expression:
+    | Acorn.Expression
+    | Acorn.SpreadElement
+    | Acorn.Pattern
+    | Acorn.PrivateIdentifier
+    | null
+    | undefined,
+): Schema.Json | undefined {
+  if (expression === null || expression === undefined) {
+    return undefined;
+  }
+
+  switch (expression.type) {
+    case "Literal": {
+      const value = expression.value;
+
+      if (typeof value === "string" || typeof value === "boolean") {
+        return value;
+      }
+      if (typeof value === "number") {
+        return Number.isFinite(value) ? value : undefined;
+      }
+
+      return value === null && expression.raw === "null" ? null : undefined;
+    }
+    case "UnaryExpression": {
+      const operand = literalJson(expression.argument);
+
+      return expression.operator === "-" && typeof operand === "number"
+        ? -operand
+        : undefined;
+    }
+    case "ArrayExpression": {
+      const items = expression.elements.map((element) =>
+        element?.type === "SpreadElement" ? undefined : literalJson(element),
+      );
+
+      return items.every((item) => item !== undefined) ? items : undefined;
+    }
+    case "ObjectExpression": {
+      const entries: Array<[string, Schema.Json]> = [];
+
+      for (const property of expression.properties) {
+        if (
+          property.type !== "Property" ||
+          property.computed ||
+          property.kind !== "init" ||
+          property.method
+        ) {
+          return undefined;
+        }
+        const key =
+          property.key.type === "Identifier"
+            ? property.key.name
+            : property.key.type === "Literal" && typeof property.key.value === "string"
+              ? property.key.value
+              : undefined;
+        const value = literalJson(property.value);
+
+        if (key === undefined || value === undefined) {
+          return undefined;
+        }
+        entries.push([key, value]);
+      }
+
+      return Object.fromEntries(entries);
+    }
+    default:
+      return undefined;
+  }
+}
+
+/** Reads the value and control of `mori.live(value, control)`. */
+function liveOf(
+  name: string,
+  args: ReadonlyArray<Acorn.Expression | Acorn.SpreadElement>,
+): Live {
+  const [first, second, ...rest] = args;
+  const value = literalJson(first);
+  const options = second === undefined ? {} : literalJson(second);
+
+  if (value === undefined || rest.length > 0) {
+    return {
+      kind: "live",
+      name,
+      problem: "mori.live takes a literal value and its control",
+    };
+  }
+  if (options === null || typeof options !== "object" || Array.isArray(options)) {
+    return {
+      kind: "live",
+      name,
+      problem: "The control of mori.live is a literal object",
+    };
+  }
+  let control: Bindings.Control;
+
+  const field = (key: string) =>
+    Object.entries(options).find(([entry]) => entry === key)?.[1];
+
+  if (typeof value === "number") {
+    const [min, max, step] = [field("min"), field("max"), field("step")];
+
+    if (
+      typeof min !== "number" ||
+      typeof max !== "number" ||
+      typeof step !== "number" ||
+      step <= 0 ||
+      min > max
+    ) {
+      return {
+        kind: "live",
+        name,
+        problem:
+          "A numeric live value needs { min, max, step } with min ≤ max and step > 0",
+      };
+    }
+    control = { kind: "number", min, max, step };
+  } else {
+    if (Object.keys(options).length > 0) {
+      return {
+        kind: "live",
+        name,
+        problem: "Only a numeric live value takes a control",
+      };
+    }
+    control =
+      typeof value === "boolean"
+        ? { kind: "boolean" }
+        : typeof value === "string"
+          ? { kind: "text" }
+          : { kind: "json" };
+  }
+
+  return Bindings.accepts(control, value)
+    ? { kind: "live", name, value, control, problem: null }
+    : { kind: "live", name, problem: `${value} is outside the control of ${name}` };
+}
+
 /** The import or export form a program is, or null when it is ordinary code. */
 function formOf(program: Acorn.Program): Form | null {
   const [statement, ...rest] = program.body;
@@ -158,6 +319,11 @@ function formOf(program: Acorn.Program): Form | null {
 
   const [declaration] = statement.declarations;
   const init = declaration?.init;
+
+  if (declaration?.id.type === "Identifier" && callsMori(init, "live")) {
+    return liveOf(declaration.id.name, init.arguments);
+  }
+
   const call = init?.type === "AwaitExpression" ? init.argument : undefined;
   const [argument, ...others] = callsMori(call, "load") ? call.arguments : [];
 
@@ -210,12 +376,13 @@ export function parseCell(code: string): Cell {
   const form = formOf(program);
 
   if (form !== null) {
-    const name = form.kind === "load" && !isPrivate(form.name) ? [form.name] : [];
+    const binds = form.kind === "load" || form.kind === "live";
+    const name = binds && !isPrivate(form.name) ? [form.name] : [];
 
     return {
       program,
       defs: name,
-      declared: form.kind === "load" ? [form.name] : [],
+      declared: binds ? [form.name] : [],
       assigned: [],
       reads: form.kind === "export" ? [form.name] : [],
       sites: new Map(),
@@ -405,7 +572,10 @@ export function analyze(
     parents.set(id, [...from]);
     diagnostics.set(id, [
       ...(parsed?.error ? [parsed.error] : []),
-      ...(parsed?.form && options.spool !== true
+      ...(parsed?.form?.kind === "live" && parsed.form.problem !== null
+        ? [error("invalid-live-value", parsed.form.problem, null)]
+        : []),
+      ...(parsed?.form && parsed.form.kind !== "live" && options.spool !== true
         ? [
             error(
               "spool-unavailable",
@@ -555,4 +725,89 @@ export function descendants(graph: Graph, roots: Iterable<string>): Set<string> 
   }
 
   return found;
+}
+
+/** The literal a parameter assignment writes, or undefined for any other expression. */
+function parameterLiteral(
+  code: string,
+  node: Acorn.Expression,
+): Syntax.Literal | undefined {
+  const value = literalJson(node);
+  const text = code.slice(node.start, node.end);
+
+  if (typeof value === "boolean") {
+    return { kind: "boolean", value, spelling: ["false", "true"] };
+  }
+  if (typeof value === "string" && node.type === "Literal") {
+    return { kind: "text", value, quote: text.startsWith("'") ? "'" : '"' };
+  }
+  if (typeof value === "number") {
+    const integer = !/[.eE]/.test(text) || /^[-+]?0[xob]/i.test(text);
+
+    return !integer || Number.isSafeInteger(value)
+      ? { kind: "number", value, integer }
+      : undefined;
+  }
+
+  return undefined;
+}
+
+/**
+ * Describes a cell for clients: JavaScript, with a parameter for each literal of a cell
+ * whose every statement assigns a number, string, or boolean literal to a name, such as
+ * `const growth = 0.08;`.
+ */
+export function describe(code: string): Syntax.Description {
+  const description = { language: "javascript", parameters: [], sql: null };
+  let program: Acorn.Program;
+
+  try {
+    program = parseProgram(code);
+  } catch {
+    return description;
+  }
+  const parameters: Array<Syntax.Parameter> = [];
+  const names = new Set<string>();
+
+  for (const statement of program.body) {
+    const assignments =
+      statement.type === "VariableDeclaration"
+        ? statement.declarations.map((declaration) => ({
+            target: declaration.id,
+            value: declaration.init,
+          }))
+        : statement.type === "ExpressionStatement" &&
+            statement.expression.type === "AssignmentExpression" &&
+            statement.expression.operator === "="
+          ? [{ target: statement.expression.left, value: statement.expression.right }]
+          : [];
+
+    if (assignments.length === 0) {
+      return description;
+    }
+    for (const { target, value } of assignments) {
+      const literal =
+        value === null || value === undefined
+          ? undefined
+          : parameterLiteral(code, value);
+
+      if (
+        target.type !== "Identifier" ||
+        names.has(target.name) ||
+        literal === undefined ||
+        value === null ||
+        value === undefined
+      ) {
+        return description;
+      }
+      names.add(target.name);
+      parameters.push({
+        name: target.name,
+        range: Syntax.range(code, value.start, value.end),
+        literal,
+      });
+    }
+  }
+
+  return { ...description, parameters };
 }

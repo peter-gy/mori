@@ -27,6 +27,7 @@ import type * as Document from "@mori/core/Document";
 import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
 import type * as Transfer from "@mori/core/Transfer";
+import * as Bindings from "@mori/protocol/Bindings";
 import { Effect, Result, Scope, Semaphore } from "effect";
 import * as Analysis from "../Analysis.ts";
 import { compile } from "./compile.ts";
@@ -136,6 +137,8 @@ export const make = (options: Options): Backend.Make =>
     const owners = new Map<string, Protocol.CellId>();
     const revisions = new Map<string, Protocol.Revision>();
     const results = new Map<string, Result>();
+    /** The live values the runtime declared when it started, with their current values. */
+    const live = new Map<string, Pick<Bindings.Binding, "id" | "value" | "control">>();
     const relations = new Map<string, { runId: string; rows: Rows.Snapshot }>();
 
     const display = (
@@ -380,9 +383,9 @@ export const make = (options: Options): Backend.Make =>
     });
 
     /**
-     * Runs an import or export form: an import binds the JSON its spool holds for the
-     * handle, and an export captures the JSON the worker serialized, whose receipt
-     * becomes the execution's output.
+     * Runs a cell form: an import binds the JSON its spool holds for the handle, an
+     * export captures the JSON the worker serialized, whose receipt becomes the
+     * execution's output, and a live value binds the value its binding holds.
      */
     const transfer = Effect.fnUntraced(function* (
       form: Analysis.Form,
@@ -394,6 +397,23 @@ export const make = (options: Options): Backend.Make =>
 
       if (running === null) {
         return cancelledRun.result;
+      }
+
+      if (form.kind === "live") {
+        if (form.problem !== null) {
+          return refused(form.problem);
+        }
+        const { result } = yield* Effect.promise(() =>
+          running.run({
+            kind: "load",
+            executionId,
+            run: token,
+            name: form.name,
+            text: JSON.stringify(live.get(form.name)?.value ?? form.value),
+          }),
+        );
+
+        return result;
       }
 
       if (spool === undefined) {
@@ -844,6 +864,29 @@ export const make = (options: Options): Backend.Make =>
           const launch = ++generation;
 
           current = runtimeId;
+          live.clear();
+
+          const document = ctx.currentDocument?.() ?? committed;
+          const graph = Analysis.analyze(document, {
+            spool: options.spool !== undefined,
+          });
+
+          for (const [id, parsed] of graph.sources) {
+            const form = parsed.form;
+
+            if (
+              form?.kind === "live" &&
+              form.problem === null &&
+              Analysis.blocking(graph.cells[id]) === undefined
+            ) {
+              live.set(form.name, {
+                id: form.name,
+                value: form.value,
+                control: form.control,
+              });
+            }
+          }
+          const bindings = [...live.values()];
 
           launching = Engine.spawn(handlers(runtimeId, launch)).then(
             async (spawned) => {
@@ -853,7 +896,7 @@ export const make = (options: Options): Backend.Make =>
               }
 
               engine = spawned;
-              report(Backend.Event.Running({ runtimeId }));
+              report(Backend.Event.Running({ runtimeId, bindings }));
             },
             (error: unknown) => {
               if (launch === generation) {
@@ -862,6 +905,39 @@ export const make = (options: Options): Backend.Make =>
             },
           );
         }),
+      commitBinding: (id, value) =>
+        Effect.gen(function* () {
+          const binding = live.get(id);
+
+          if (binding === undefined || !Bindings.accepts(binding.control, value)) {
+            return yield* new Protocol.Problems.InvalidRequestProblem({
+              detail: `The runtime has no live value ${id} that accepts this value`,
+            });
+          }
+          live.set(id, { ...binding, value });
+          const revision = revisions.get(id);
+
+          if (engine === null || revision === undefined || current === null) {
+            return;
+          }
+          engine.assign(id, JSON.stringify(value));
+          revisions.set(id, { ...revision, update: revision.update + 1 });
+
+          // Under `lazy`, an owner such as a composite host runs the readers itself.
+          if (options.onCellChange !== "autorun" || ctx.schedule === undefined) {
+            return;
+          }
+          const document = ctx.currentDocument?.() ?? committed;
+          const graph = Analysis.analyze(document, {
+            spool: options.spool !== undefined,
+          });
+          const readers = [...document.cells.values()].flatMap((cell) =>
+            graph.cells[cell.id]?.refs.includes(id) ? [cell.id] : [],
+          );
+
+          yield* ctx.schedule(current, document.etag, readers);
+        }),
+      syntax: { language: "javascript", describe: Analysis.describe },
       readValue: (name, revision, accept) =>
         Effect.tryPromise({
           try: async () =>

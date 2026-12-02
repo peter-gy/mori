@@ -499,6 +499,16 @@ port?.on("message", (message: unknown) => {
       post({ kind: "sample", id: request.id, result });
       break;
     }
+    case "assign": {
+      const decoded = Transfer.decode(request.text);
+      const revision = revisions.get(request.name);
+
+      if (Result.isSuccess(decoded) && revision !== undefined) {
+        namespace.set(request.name, decoded.success);
+        revisions.set(request.name, { ...revision, update: revision.update + 1 });
+      }
+      break;
+    }
     case "forget":
       for (const name of request.names) {
         namespace.delete(name);

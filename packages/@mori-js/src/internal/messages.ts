@@ -62,6 +62,16 @@ export const Export = Schema.Struct({
   limit: Schema.Number,
 });
 
+/**
+ * Replaces the value of a live binding the namespace holds and advances its update, so
+ * the cells that read it run with the value a client committed.
+ */
+const Assign = Schema.Struct({
+  kind: Schema.Literal("assign"),
+  name: Schema.String,
+  text: Schema.String,
+});
+
 /** Removes names from the namespace. */
 const Forget = Schema.Struct({
   kind: Schema.Literal("forget"),
@@ -87,6 +97,7 @@ export const Request = Schema.Union([
   Run,
   Load,
   Export,
+  Assign,
   Forget,
   Interrupt,
   Cancel,

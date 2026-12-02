@@ -65,6 +65,8 @@ export interface Engine {
    */
   readonly run: (request: Execution) => Promise<Done>;
   readonly forget: (names: ReadonlyArray<string>) => void;
+  /** Replaces a bound live value with the JSON `text` and advances its update. */
+  readonly assign: (name: string, text: string) => void;
   /**
    * Stops every execution started so far, with the work they left running.
    *
@@ -274,6 +276,13 @@ export async function spawn(handlers: Handlers): Promise<Engine> {
     },
     forget: (names) => {
       current?.worker.postMessage({ kind: "forget", names });
+    },
+    assign: (name, text) => {
+      current?.worker.postMessage({
+        kind: "assign",
+        name,
+        text,
+      } satisfies Messages.Request);
     },
     interrupt: () => {
       const launched = current;

@@ -1,4 +1,5 @@
 import { expect, it } from "@effect/vitest";
+import { Analysis } from "../src/index.ts";
 import { notebookFile, open } from "./host.ts";
 
 const analyzed = async (cells: Readonly<Record<string, string>>) => {
@@ -136,4 +137,43 @@ it("fails a cell with an analysis error instead of running it", async () => {
   } finally {
     await s.close();
   }
+});
+
+it("describes each literal of a cell that only assigns literals", () => {
+  expect(
+    Analysis.describe(
+      "// Contacts per day.\nconst beta = 0.32, label = 'flu';\nready = true;",
+    ),
+  ).toEqual({
+    language: "javascript",
+    parameters: [
+      {
+        name: "beta",
+        range: { start: { line: 1, character: 13 }, end: { line: 1, character: 17 } },
+        literal: { kind: "number", value: 0.32, integer: false },
+      },
+      {
+        name: "label",
+        range: { start: { line: 1, character: 27 }, end: { line: 1, character: 32 } },
+        literal: { kind: "text", value: "flu", quote: "'" },
+      },
+      {
+        name: "ready",
+        range: { start: { line: 2, character: 8 }, end: { line: 2, character: 12 } },
+        literal: { kind: "boolean", value: true, spelling: ["false", "true"] },
+      },
+    ],
+    sql: null,
+  });
+  expect(
+    Analysis.describe("const population = -100_000;").parameters[0]?.literal,
+  ).toEqual({ kind: "number", value: -100_000, integer: true });
+});
+
+it("describes no parameters for computed values and live values", () => {
+  expect(Analysis.describe("const total = price * 2;").parameters).toEqual([]);
+  expect(
+    Analysis.describe("const g = mori.live(9.8, { min: 0, max: 20, step: 0.1 });")
+      .parameters,
+  ).toEqual([]);
 });

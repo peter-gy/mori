@@ -60,6 +60,7 @@ const operations = [
         operation,
       ),
   ),
+  "mori.binding.commit",
   "mori.value.read",
 ];
 
