@@ -272,7 +272,8 @@
   overscroll-behavior-x: contain;
 }
 
-.relation-scroll:focus-visible {
+/* The active cell's ring shows where the grid's focus is. */
+.relation-table .relation-scroll:focus-visible {
   outline: none;
 }
 
