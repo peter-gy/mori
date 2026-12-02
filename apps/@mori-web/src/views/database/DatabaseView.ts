@@ -1,6 +1,6 @@
 /** Browses the current schema and runs relation previews in a SQL notebook. @module */
 import { Command, Component, Router, UiSchema } from "@effect/ui";
-import { ToastProvider } from "@effect/ui-kit";
+import { Tabs, ToastProvider } from "@effect/ui-kit";
 import { Html } from "@effect/ui/html";
 import { Button, Icon, Logo, Tag, TipButton } from "@mori/design";
 import type { LogoName } from "@mori/design";
@@ -23,8 +23,12 @@ const dialects = new Map<string, { readonly label: string; readonly logo: LogoNa
   ["sqlite", { label: "SQLite", logo: "sqlite" }],
 ]);
 
+/** The sections of a relation: its rows, its column metadata, and its definition. */
+const Section = Schema.Literals(["data", "columns", "definition"]);
+
 const Message = UiSchema.TaggedEnum({
   Searched: { text: Schema.String },
+  ChoseSection: { section: Schema.String },
   Filtered: { schema: Schema.String },
   Selected: { relation: Schema.String },
   Refreshed: {},
@@ -47,6 +51,7 @@ const Def = Html.component({
     search: Schema.String,
     schema: Schema.String,
     selected: Schema.NullOr(Schema.String),
+    section: Section,
     refresh: Schema.Number,
     preview: Schema.NullOr(
       Schema.Struct({ relation: Schema.String, request: ScratchRequest }),
@@ -119,6 +124,7 @@ export const DatabaseView = Def.make({
     search: "",
     schema: "",
     selected: null,
+    section: "data",
     refresh: 0,
     preview: null,
     inserted: null,
@@ -134,6 +140,10 @@ export const DatabaseView = Def.make({
 
     return Message.match(message, {
       Searched: ({ text }) => $.evolve({ search: text }),
+      ChoseSection: ({ section }) => {
+        const chosen = Section.literals.find((item) => item === section);
+        return chosen === undefined ? $.model : $.evolve({ section: chosen });
+      },
       Filtered: ({ schema }) => $.evolve({ schema }),
       Selected: ({ relation }) => $.evolve({ selected: relation }),
       Refreshed: () => $.evolve({ refresh: (n) => n + 1 }),
@@ -146,7 +156,10 @@ export const DatabaseView = Def.make({
         ) {
           return $.model;
         }
-        return $.evolve({ preview: { relation, request: { kind: "submitting" } } }).run(
+        return $.evolve({
+          section: "data",
+          preview: { relation, request: { kind: "submitting" } },
+        }).run(
           Notebook.Execute.make({ target, code: query(found) }).pipe(
             Command.match({
               onSuccess: (run) => Message.AcceptedPreview({ relation, run }),
@@ -268,6 +281,11 @@ export const DatabaseView = Def.make({
       live,
       model.refresh,
     );
+    const sections: ReadonlyArray<typeof Section.Type> = selected?.definition
+      ? Section.literals
+      : ["data", "columns"];
+    // A relation without a definition shows its rows in place of that section.
+    const section = sections.includes(model.section) ? model.section : "data";
     const active =
       model.preview?.request.kind === "submitting" ||
       (request?.kind === "accepted" &&
@@ -354,84 +372,149 @@ export const DatabaseView = Def.make({
                 .class("db-relation-head")
                 .children(h.h2.children(selected.name), Tag(h).children(selected.kind)),
               h.code.class("db-reference").children(selected.reference),
-              h.div.class("db-actions").children(
-                live.operations.includes("runtime.execute") &&
-                  Button(h, { variant: "secondary", size: "sm" })
-                    .attrs({
-                      title:
-                        "Run a query for the first 100 rows, to download them or copy their SQL.",
-                    })
-                    .disabled(h.isRunning(Notebook.Execute) || active)
-                    .on("click", Message.Previewed({ relation: selected.reference }))
-                    .children(Icon(h, "play", 14), "Preview rows"),
-                live.operations.includes("notebook.edit") &&
-                  Button(h, { variant: "secondary", size: "sm" })
-                    .disabled(h.isRunning(Notebook.Edit))
-                    .on("click", Message.Inserted({ relation: selected.reference }))
-                    .children(Icon(h, "plus", 14), "Insert query"),
-                model.inserted &&
-                  Button(h, { variant: "quiet", size: "sm" })
-                    .on("click", Message.OpenedCell({ cell: model.inserted }))
-                    .children("Open query cell", Icon(h, "arrow-right", 14)),
-              ),
-              request
-                ? ScratchResult(h, {
-                    key: request.kind === "accepted" ? request.run : request.kind,
-                    props: {
-                      target: View.target(h.props),
-                      request,
-                      observation: scratchObservation(live, request),
-                      connected: true,
-                      operations: live.operations,
-                      label: "Preview · first 100 rows",
-                      after: h.props.selected,
-                    },
-                    onEmit: {
-                      Dismissed: () => Message.DismissedPreview(),
-                      AddedQuery: ({ cell, accepted }) =>
-                        Message.AcceptedInsert({ cell, accepted }),
-                    },
-                  })
-                : canExplore &&
-                    revision !== undefined &&
-                    !catalog.waiting &&
-                    RelationTable(h, {
-                      key: JSON.stringify([selected.reference, revision, catalogState]),
-                      props: {
-                        target: View.target(h.props),
-                        label: selected.name,
-                        data: {
-                          revision,
-                          columns: selected.columns,
-                          rows: null,
-                          source: {
-                            kind: "catalog",
-                            reference: selected.reference,
-                            revision,
-                          },
-                        },
-                      },
-                    }),
-              h.details
-                .class("db-section")
-                .attr("open", canExplore ? undefined : "")
-                .children(
-                  h.summary.children(
-                    "Columns",
-                    h.small.children(String(selected.columns.length)),
+              Tabs(h, {
+                props: {
+                  value: section,
+                  // The rows stay drawn while hidden, so their sort, filters and scroll survive a look at the columns.
+                  tabs: sections.map((value) => ({
+                    value,
+                    keepMounted: value === "data",
+                  })),
+                },
+                onEmit: {
+                  Selected: ({ value }) => Message.ChoseSection({ section: value }),
+                },
+                view: (tabs) =>
+                  tabs.root(h.div.class("db-sections")).children(
+                    h.div.class("db-bar").children(
+                      tabs
+                        .list(
+                          h.div
+                            .class("db-tabs")
+                            .attr("aria-label", "Relation sections"),
+                        )
+                        .children(
+                          tabs
+                            .tab({ element: h.button.class("db-tab"), value: "data" })
+                            .children("Data"),
+                          tabs
+                            .tab({
+                              element: h.button.class("db-tab"),
+                              value: "columns",
+                            })
+                            .children(
+                              "Columns",
+                              h.small.children(String(selected.columns.length)),
+                            ),
+                          selected.definition &&
+                            tabs
+                              .tab({
+                                element: h.button.class("db-tab"),
+                                value: "definition",
+                              })
+                              .children("Definition"),
+                        ),
+                      h.div.class("db-actions").children(
+                        live.operations.includes("runtime.execute") &&
+                          Button(h, { variant: "secondary", size: "sm" })
+                            .attrs({
+                              title:
+                                "Run a query for the first 100 rows, to download them or copy their SQL.",
+                            })
+                            .disabled(h.isRunning(Notebook.Execute) || active)
+                            .on(
+                              "click",
+                              Message.Previewed({ relation: selected.reference }),
+                            )
+                            .children(Icon(h, "play", 14), "Preview rows"),
+                        live.operations.includes("notebook.edit") &&
+                          Button(h, { variant: "secondary", size: "sm" })
+                            .disabled(h.isRunning(Notebook.Edit))
+                            .on(
+                              "click",
+                              Message.Inserted({ relation: selected.reference }),
+                            )
+                            .children(Icon(h, "plus", 14), "Insert query"),
+                        model.inserted &&
+                          Button(h, { variant: "quiet", size: "sm" })
+                            .on("click", Message.OpenedCell({ cell: model.inserted }))
+                            .children("Open query cell", Icon(h, "arrow-right", 14)),
+                      ),
+                    ),
+                    tabs
+                      .panel({ element: h.div.class("db-panel"), value: "data" })
+                      ?.children(
+                        request
+                          ? ScratchResult(h, {
+                              key:
+                                request.kind === "accepted"
+                                  ? request.run
+                                  : request.kind,
+                              props: {
+                                target: View.target(h.props),
+                                request,
+                                observation: scratchObservation(live, request),
+                                connected: true,
+                                operations: live.operations,
+                                label: "Preview · first 100 rows",
+                                after: h.props.selected,
+                              },
+                              onEmit: {
+                                Dismissed: () => Message.DismissedPreview(),
+                                AddedQuery: ({ cell, accepted }) =>
+                                  Message.AcceptedInsert({ cell, accepted }),
+                              },
+                            })
+                          : canExplore && revision !== undefined
+                            ? !catalog.waiting &&
+                              RelationTable(h, {
+                                key: JSON.stringify([
+                                  selected.reference,
+                                  revision,
+                                  catalogState,
+                                ]),
+                                props: {
+                                  target: View.target(h.props),
+                                  label: selected.name,
+                                  data: {
+                                    revision,
+                                    columns: selected.columns,
+                                    rows: null,
+                                    source: {
+                                      kind: "catalog",
+                                      reference: selected.reference,
+                                      revision,
+                                    },
+                                  },
+                                },
+                              })
+                            : h.p
+                                .class("db-empty")
+                                .children(
+                                  live.operations.includes("runtime.execute")
+                                    ? "Preview rows runs a query for this relation's first 100 rows."
+                                    : "This host doesn't read a relation's rows.",
+                                ),
+                      ),
+                    tabs
+                      .panel({ element: h.div.class("db-panel"), value: "columns" })
+                      ?.children(Columns(h, selected)),
+                    selected.definition &&
+                      tabs
+                        .panel({
+                          element: h.div.class("db-panel db-definition"),
+                          value: "definition",
+                        })
+                        ?.children(
+                          h.div.class("md-code").children(
+                            CodeTokens(h, {
+                              key: selected.reference,
+                              props: { code: selected.definition, language: "sql" },
+                            }),
+                          ),
+                        ),
                   ),
-                  Columns(h, selected),
-                ),
-              selected.definition &&
-                h.details.class("db-section db-definition").children(
-                  h.summary.children("Definition"),
-                  h.div.class("md-code").children(
-                    CodeTokens(h, {
-                      key: selected.reference,
-                      props: { code: selected.definition, language: "sql" },
-                    }),
-                  ),
-                ),
+              }),
             ),
       ),
     );

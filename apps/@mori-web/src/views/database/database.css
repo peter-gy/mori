@@ -9,7 +9,8 @@
 .db-engine,
 .db-filter,
 .db-relation-head,
-.db-actions {
+.db-actions,
+.db-bar {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -82,8 +83,10 @@
   background: var(--surface);
   color: var(--ink);
 }
+/* One column that never grows past the pane: a wide definition scrolls in its own box. */
 .db-detail {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   gap: 10px;
 }
@@ -123,24 +126,68 @@
   margin-inline-end: 4px;
 }
 .db-detail {
-  --relation-grid-height: min(60vh, 520px);
+  --relation-grid-height: max(280px, calc(100dvh - 330px));
 }
-.db-section summary {
-  display: flex;
+.db-sections {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  min-width: 0;
+}
+.db-bar {
+  justify-content: space-between;
+  row-gap: 6px;
+}
+.db-tabs {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-sunken);
+}
+.db-tab {
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  color: var(--ink);
-  font-weight: 500;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: none;
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: var(--text-caption);
   cursor: pointer;
 }
-.db-section summary small {
-  font-weight: 400;
+.db-tab small {
+  font-variant-numeric: tabular-nums;
 }
-.db-section > .db-columns {
-  margin-top: 8px;
+.db-tab[data-active] {
+  background: var(--surface);
+  box-shadow: var(--shadow-control);
+  color: var(--ink);
+  font-weight: 500;
+}
+.db-tab:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .db-tab:not([data-active]):hover {
+    color: var(--ink);
+  }
+}
+.db-panel {
+  min-width: 0;
 }
 .db-definition .md-code {
-  margin-top: 8px;
+  max-width: 100%;
+  overflow: auto;
+}
+/* Engines store a view's definition on one line, so it wraps to the pane. */
+.db-definition .md-code :is(pre, code) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .db-empty {
   margin: 4px;
