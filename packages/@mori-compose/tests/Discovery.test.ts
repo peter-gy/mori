@@ -203,6 +203,7 @@ describe("discovering composite notebooks", () => {
     try {
       expect(await writeExamples(root)).toEqual([
         NodePath.join(root, "checkout.mori"),
+        NodePath.join(root, "coffee.mori"),
         NodePath.join(root, "fireflies.mori"),
         NodePath.join(root, "members.mori"),
         NodePath.join(root, "rides.mori"),
@@ -215,7 +216,13 @@ describe("discovering composite notebooks", () => {
           s.notebooks
             .map((record) => record.path)
             .toSorted((a, b) => String(a).localeCompare(String(b))),
-        ).toEqual(["checkout.mori", "fireflies.mori", "members.mori", "rides.mori"]);
+        ).toEqual([
+          "checkout.mori",
+          "coffee.mori",
+          "fireflies.mori",
+          "members.mori",
+          "rides.mori",
+        ]);
       } finally {
         await s.close();
       }
