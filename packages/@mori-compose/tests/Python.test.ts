@@ -349,6 +349,39 @@ _TypedTable()`,
     }
   }, 120_000);
 
+  it("keeps a Python ancestor that reads builtins current when a reader runs again", async () => {
+    const s = await open(
+      {
+        "builtins.mori": document({
+          base: "%%python\nbase = max(2, round(3.4))",
+          total: "%%js\nconst total = base * 2;",
+        }),
+      },
+      { engines: engines() },
+    );
+
+    try {
+      const notebook = await s.notebook("builtins.mori");
+      const stream = follow(notebook.client);
+
+      await until(() => stream.state.ready);
+      await notebook.start();
+      expect((await notebook.run("base", "total")).state).toMatchObject({
+        outcome: { kind: "succeeded" },
+      });
+      const first = latest(stream.state, "base").execution?.id;
+
+      expect((await notebook.run("total")).state).toMatchObject({
+        outcome: { kind: "succeeded" },
+      });
+      await until(() => latest(stream.state, "total").variables[0]?.preview === "6");
+      expect(latest(stream.state, "base").execution?.id).toBe(first);
+      stream.close();
+    } finally {
+      await s.close();
+    }
+  }, 120_000);
+
   it("keeps a cell current past a state update its own thread made after it completed", async () => {
     const s = await open(
       {

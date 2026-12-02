@@ -114,11 +114,16 @@ function current(input: Omit<Input, "requested" | "mode">) {
       result.fingerprint === cell.code_fingerprint &&
       !cell.config.disabled &&
       Analysis.blocking(cellAnalysis) === undefined &&
-      Object.keys(result.dependsOn).length === refs.length &&
       refs.every(
         (name) =>
           Object.hasOwn(result.dependsOn, name) &&
           same(state.revisions.get(name), result.dependsOn[name]),
+      ) &&
+      // marimo also records the builtins a cell read, such as `max`, without a
+      // revision. Such a read holds while no cell binds the name.
+      Object.entries(result.dependsOn).every(
+        ([name, revision]) =>
+          refs.includes(name) || (revision === null && !state.revisions.has(name)),
       ) &&
       cellAnalysis.defs.every(
         (name) => state.revisions.get(name)?.execution_id === result.execution,
