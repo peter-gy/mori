@@ -1,4 +1,5 @@
 .results-view {
+  --relation-grid-height: max(320px, calc(100dvh - 230px));
   display: grid;
   min-width: 0;
   gap: 12px;
