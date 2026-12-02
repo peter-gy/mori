@@ -37,12 +37,12 @@ Set `MARIMO_CHECKOUT` to build the vendored packages from a marimo checkout of y
 
 ## Choose an integration
 
-| What you want to do                                                                           | Where it belongs                                                                                                                        |
-| --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| Publish an interactive explanation that a reader can use offline                              | Put the calculation and controls in the page. The [Markdown tesseract](examples/article/README.md) publishes to a standalone HTML file. |
-| Show a running notebook in a different way                                                    | Register a [view](#add-a-view). The app supplies the same live notebook and selection to each pane.                                     |
-| Drive an existing notebook from a terminal or an agent                                        | Use a [protocol client](packages/@mori-clients/README.md). It can follow state, submit an edit and run its accepted revision.           |
-| Let independent clients operate the same database, language runtime, or mixed-engine notebook | Provide a [host](#write-a-custom-host). Its backend evaluates or persists the notebook and the host publishes the accepted state.       |
+| What you want to do                                                                           | Where it belongs                                                                                                                                                                  |
+| --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Publish an interactive explanation that a reader can use offline                              | Put the calculation and controls in the page itself, for example with [vangle](https://koaning.github.io/vangle/docs/javascript.html) reactive HTML. A static page needs no host. |
+| Show a running notebook in a different way                                                    | Register a [view](#add-a-view). The app supplies the same live notebook and selection to each pane.                                                                               |
+| Drive an existing notebook from a terminal or an agent                                        | Use a [protocol client](packages/@mori-clients/README.md). It can follow state, submit an edit and run its accepted revision.                                                     |
+| Let independent clients operate the same database, language runtime, or mixed-engine notebook | Provide a [host](#write-a-custom-host). Its backend evaluates or persists the notebook and the host publishes the accepted state.                                                 |
 
 ## Add a view
 
