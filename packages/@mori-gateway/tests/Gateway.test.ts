@@ -553,6 +553,54 @@ describe("Gateway.serve", () => {
     expect(host.seen).toHaveLength(1);
   });
 
+  it("reaches a discovered host again right after one request to it fails", async () => {
+    let dropped = false;
+    const server = NodeHttp.createServer((request, response) => {
+      if (!dropped) {
+        dropped = true;
+        request.socket.destroy();
+        return;
+      }
+      response
+        .writeHead(200, { "content-type": "application/json" })
+        .end(JSON.stringify({ reached: true }));
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", () => resolve());
+    });
+    const address = server.address();
+    if (address === null || typeof address === "string") {
+      throw new Error("The upstream host has no TCP address");
+    }
+    const stateDir = await NodeFs.mkdtemp(
+      NodePath.join(NodeOs.tmpdir(), "mori-state-"),
+    );
+    try {
+      await publishRecord(
+        stateDir,
+        `http://127.0.0.1:${address.port}/api/marimo/v1`,
+        "t",
+      );
+      const served = await start({ discover: true, stateDir });
+      const headers = await session(served);
+      const listed = decodeHosts(
+        await (await fetch(`${served.origin}/api/hosts`, { headers })).json(),
+      );
+      const catalog = `${served.origin}/api/hosts/${listed[0]?.id}/marimo/notebooks/n1/sql/catalog`;
+
+      const failed = await fetch(catalog, { headers });
+      expect(failed.status).toBe(502);
+      expect(await failed.json()).toMatchObject({ code: "host-unreachable" });
+
+      const retried = await fetch(catalog, { headers });
+      expect(retried.status).toBe(200);
+      expect(await retried.json()).toEqual({ reached: true });
+    } finally {
+      await NodeFs.rm(stateDir, { recursive: true, force: true });
+    }
+  });
+
   it("scopes a saved notebook link to its discovered endpoint and a unique catalog path", async () => {
     const stateDir = await NodeFs.mkdtemp(
       NodePath.join(NodeOs.tmpdir(), "mori-links-"),

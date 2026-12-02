@@ -748,8 +748,11 @@ export function createHandler(options: Options & { readonly origin: () => string
         return;
       }
 
+      // The next request rescans before it reaches a local host again. A host that
+      // stopped drops out of that scan, and one that was briefly unreachable, such as
+      // while it restarts, stays reachable instead of answering 404 until the scan.
       if (host.summary.source === "local") {
-        local.delete(host.summary.id);
+        scannedAt = Number.NEGATIVE_INFINITY;
       }
 
       if (response.headersSent) {
