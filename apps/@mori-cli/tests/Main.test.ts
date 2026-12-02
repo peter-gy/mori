@@ -10,6 +10,7 @@ import { Format, writeExamples } from "@mori/compose";
 import { Schemas } from "@mori/protocol/Schemas";
 import { discoverHosts } from "@mori/protocol/Discovery";
 import { Effect, Schema } from "effect";
+import { createResearchGraphSqlite } from "@mori/sql";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 const main = NodeUrl.fileURLToPath(new URL("../src/main.ts", import.meta.url));
@@ -147,6 +148,104 @@ async function notebookAt(host: Session.HostSession, path: string) {
 }
 
 describe("mori serve", () => {
+  it.each(["duckdb", "sqlite"] as const)(
+    "serves distinct named %s scratch query documents",
+    async (engine) => {
+      const directory = await temporary("mori-sql-documents-");
+      const database = NodePath.join(directory, "research.sqlite");
+      await createResearchGraphSqlite(database);
+      const token = "sql-documents-test";
+      const tokenFile = await credential("sql-documents", token);
+      const rooted = engine === "duckdb";
+      const served = await launch(
+        [
+          "serve",
+          "sql",
+          rooted ? directory : database,
+          "--port",
+          "0",
+          "--scratch-engine",
+          engine,
+          "--no-discovery",
+          "--token-file",
+          tokenFile,
+        ],
+        /api +(http:\S+)/,
+      );
+      const client = Session.connect({ url: served.match[1] ?? "", token });
+      const catalog = new Session.HostSession(client);
+
+      try {
+        const state = await catalog.ready;
+        const project = [...state.projects.values()].find((record) =>
+          record.operations.includes("notebook.create"),
+        );
+
+        if (!project) {
+          throw new Error("The SQL host did not grant creation.");
+        }
+        expect(project.name).toBe(
+          engine === "duckdb" ? "DuckDB scratch notebooks" : "SQLite scratch notebooks",
+        );
+        expect(project.root).toBe(rooted ? await NodeFs.realpath(directory) : null);
+        const result = await client.createNotebook({
+          project_id: project.id,
+          ...(rooted ? { path: "named.sql" } : { name: "Named queries" }),
+        });
+        const second = await client.createNotebook({
+          project_id: project.id,
+          ...(rooted ? { path: "other.sql" } : { name: "Other queries" }),
+        });
+
+        if (!result.ok || !second.ok) {
+          throw new Error("The SQL host refused a scratch notebook.");
+        }
+        expect(result.data.id).not.toBe(second.data.id);
+        expect(result.data.path).toBe(rooted ? "named.sql" : null);
+        const first = catalog.notebook(result.data.id);
+        const other = catalog.notebook(second.data.id);
+
+        try {
+          const initial = await first.ready;
+          await other.ready;
+          if (!rooted) {
+            expect(initial.document?.saved_etag).toBeNull();
+            expect(result.data.operations).not.toContain("notebook.save");
+          }
+          const query =
+            engine === "duckdb"
+              ? "SELECT version() AS engine"
+              : "SELECT sqlite_version() AS engine";
+          const edit = await first.client.edit([
+            { kind: "create_cell", cell: { id: "query", name: "query", code: query } },
+          ]);
+          expect(edit.ok).toBe(true);
+          expect((await runCell(first, "query")).state).toMatchObject({
+            outcome: { kind: "succeeded" },
+          });
+          expect(other.state.cells.has("query")).toBe(false);
+          const renamed = await other.client.update(
+            rooted ? { path: "renamed.sql" } : { name: "Renamed queries" },
+          );
+          expect(renamed).toMatchObject({
+            ok: true,
+            data: {
+              id: second.data.id,
+              name: rooted ? "renamed.sql" : "Renamed queries",
+            },
+          });
+          expect((await other.client.delete()).ok).toBe(true);
+          expect(await NodeFs.readdir(directory)).not.toContain("renamed.sql");
+        } finally {
+          first.close();
+          other.close();
+        }
+      } finally {
+        catalog.close();
+      }
+    },
+  );
+
   it("grants a single catalog path on a local source host", async () => {
     const workspace = await temporary("mori-grants-");
     const sources = NodePath.join(workspace, "sources");

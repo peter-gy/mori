@@ -30,6 +30,9 @@ import { paint, terminalText } from "./Terminal.ts";
 export interface BuildOptions {
   readonly grants?: ReadonlyArray<ComposeHost.Grant> | undefined;
   readonly readWrite?: boolean | undefined;
+  readonly allowImport?: boolean | undefined;
+  readonly scratchEngine?: "duckdb" | "sqlite" | undefined;
+  readonly dataEngine?: "duckdb" | "sqlite" | undefined;
   readonly cellFormat?: CellFormat | undefined;
   readonly onCellChange?: "autorun" | "lazy" | undefined;
   /** A marimo checkout whose `marimo edit` runs a composite host's Python cells. */
@@ -65,11 +68,14 @@ export const engines = new Map<string, Engine>([
   [
     "sql",
     {
-      description: "DuckDB and SQLite databases as reactive computation graphs",
+      description: "SQL databases and tabular data as reactive computation graphs",
       build: (path, options) =>
         SqlHost.layer({
           ...sqlTarget(NodePath.resolve(path)),
           readWrite: options.readWrite,
+          allowImport: options.allowImport,
+          scratchEngine: options.scratchEngine,
+          dataEngine: options.dataEngine,
           cellFormat: options.cellFormat,
         }),
     },
@@ -121,6 +127,9 @@ Command flags
   audit   --no-run  --start  --no-patch
   serve   --port <n>  --token-file <path>  --print-token  --cors-origin <origin> (repeatable)  --no-discovery
           sql only: --read-write  --cell-format <mo-sql|raw>
+                    --allow-import (enable browser uploads to a directory)
+                    --scratch-engine <duckdb|sqlite> (new scratch notebooks, default duckdb)
+                    --data-engine <duckdb|sqlite> (serve tabular data, defaults to scratch engine)
           compose only: --on-cell-change <autorun|lazy>  --python <marimo checkout>
           --grant <host:project-relative-path> (repeatable)
   web     --port <n>  --key-file <path>  --print-launch-link  --public-origin <origin> (repeatable)
@@ -145,6 +154,9 @@ const options = {
   "no-patch": { type: "boolean" },
   port: { type: "string" },
   "read-write": { type: "boolean" },
+  "allow-import": { type: "boolean" },
+  "scratch-engine": { type: "string" },
+  "data-engine": { type: "string" },
   "cell-format": { type: "string" },
   "on-cell-change": { type: "string" },
   "cors-origin": { type: "string", multiple: true },
@@ -210,6 +222,9 @@ const commands = new Map<
         "cors-origin",
         "no-discovery",
         "read-write",
+        "allow-import",
+        "scratch-engine",
+        "data-engine",
         "cell-format",
         "on-cell-change",
         "python",
@@ -239,6 +254,9 @@ function validate(command: string, args: ReadonlyArray<string>, values: Values) 
   if (command === "serve") {
     for (const [flag, engine] of [
       ["read-write", "sql"],
+      ["allow-import", "sql"],
+      ["scratch-engine", "sql"],
+      ["data-engine", "sql"],
       ["cell-format", "sql"],
       ["on-cell-change", "compose"],
       ["grant", "compose"],
@@ -381,6 +399,24 @@ async function serve(
     throw new UsageError(`--cell-format must be "mo-sql" or "raw", not ${cellFormat}.`);
   }
 
+  const scratchEngine = values["scratch-engine"];
+
+  if (
+    scratchEngine !== undefined &&
+    scratchEngine !== "duckdb" &&
+    scratchEngine !== "sqlite"
+  ) {
+    throw new UsageError("--scratch-engine takes duckdb or sqlite.");
+  }
+
+  const dataEngine = values["data-engine"];
+  if (dataEngine !== undefined && dataEngine !== "duckdb" && dataEngine !== "sqlite") {
+    throw new UsageError("--data-engine takes duckdb or sqlite.");
+  }
+  if (values["allow-import"] === true && sqlTarget(path).directory === undefined) {
+    throw new UsageError("--allow-import requires a SQL project directory.");
+  }
+
   const onCellChange = values["on-cell-change"];
 
   if (
@@ -402,6 +438,9 @@ async function serve(
       const served = yield* serveHost({
         host: engine.build(path, {
           readWrite: values["read-write"],
+          allowImport: values["allow-import"],
+          scratchEngine,
+          dataEngine,
           cellFormat,
           onCellChange,
           grants,
@@ -614,7 +653,9 @@ async function demo(values: Values, target: string | undefined) {
           `${paint("bold", "mori")} demo`,
           "",
           ...missing,
-          ...hosts.map((host) => `  ${host.engine.padEnd(8)}${host.url}`),
+          ...hosts.map(
+            (host) => `  ${(host.engine ?? host.name).padEnd(8)}${host.url}`,
+          ),
           checkout === undefined
             ? paint(
                 "dim",

@@ -166,6 +166,17 @@ describe("query", () => {
     expect([...state.cells.keys()]).toEqual(["a"]);
   });
 
+  it("sends SQL-looking source verbatim to a custom host", async () => {
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const served = await serve([]);
+    await Commands.query(
+      { url: served.api, token: served.token, start: true },
+      "n1",
+      "SELECT 1",
+    );
+    expect((await read(served, "n1")).cells.get("mori_query")?.code).toBe("SELECT 1");
+  });
+
   it("writes SQL for a composite notebook under a %%sql marker", async () => {
     vi.spyOn(process.stdout, "write").mockImplementation(() => true);
 

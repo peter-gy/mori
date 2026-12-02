@@ -149,6 +149,21 @@ export async function inspect(flags: Connect.Flags, workspace?: string): Promise
     print(
       `freshness ${[...counts].map(([name, count]) => `${count} ${name}`).join(" · ") || "none"}`,
     );
+    if (state.bindings.size > 0) {
+      print();
+      print(
+        table(
+          ["RUNTIME INPUT", "TYPE", "VALUE", "REVISION"],
+          [...state.bindings.values()].map((binding) => [
+            binding.id,
+            binding.control.kind,
+            clip(JSON.stringify(binding.value), 40),
+            String(binding.revision),
+          ]),
+        ),
+      );
+    }
+
     const variables = [...state.variables.values()];
 
     if (variables.length > 0) {
@@ -226,6 +241,12 @@ function line(
       return `  ${paint("dim", "·")} ${name(execution.cell_id)} ${execution.state.status}${outcome}`;
     }
 
+    case "mori.binding": {
+      const binding = event.data["mori.binding"];
+      return `  input ${terminalLabel(binding.id)} = ${clip(JSON.stringify(binding.value), 60)} (revision ${binding.revision})`;
+    }
+    case "mori.binding.removed":
+      return `  input ${terminalLabel(event.data.id)} released`;
     case "output": {
       const { output } = event.data;
       const cellId = state.executions.get(output.execution_id)?.cell_id ?? null;
@@ -373,31 +394,20 @@ function refuseStart(state: Session.NotebookState, flags: QueryFlags) {
   }
 }
 
-/**
- * The code `query` writes for `text`.
- *
- * Text whose first line is an engine marker, such as `%%sql`, is written as typed. A
- * composite notebook, served by `mori-compose` or holding marked cells, gets SQL under
- * a `%%sql` marker and anything else as Python. JavaScript hosts run the text as typed,
- * and elsewhere SQL goes through `mo.sql`.
- */
+/** SQL gets a language wrapper on hosts that recognize it. Other engines receive the original text. */
 function queryCode(target: Connect.Target, state: Session.NotebookState, text: string) {
-  if (
-    Graph.engine(text.trimStart()) !== null ||
-    target.name === "mori-js" ||
-    !SqlDisplay.looksLikeSql(text)
-  ) {
+  if (Graph.engine(text.trimStart()) !== null || !SqlDisplay.looksLikeSql(text)) {
     return text;
   }
-
-  const composite =
-    target.name === "mori-compose" ||
-    [...state.cells.values()].some((cell) => Graph.engine(cell.code) !== null);
-
-  return composite ? `%%sql\n${text}` : SqlDisplay.sql(text);
+  if (target.name === "mori-compose" || state.composite !== null) {
+    return `%%sql\n${text}`;
+  }
+  return target.name === "marimo" || target.name === "mori-sql"
+    ? SqlDisplay.sql(text)
+    : text;
 }
 
-/** Writes SQL or Python into a query cell, runs it, and prints its result and lineage. */
+/** Writes code into a query cell, runs it, and prints its result and lineage. */
 export async function query(
   flags: QueryFlags,
   workspace: string,

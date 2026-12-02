@@ -4,21 +4,34 @@
  * the keyboard, and keeping a cell's HTML in a frame that can't reach the page.
  */
 import * as NodeChild from "node:child_process";
+import { once } from "node:events";
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUrl from "node:url";
 import * as NodeUtil from "node:util";
-import { ComposeHost, Engines, writeExamples } from "@mori/compose";
+import { Client } from "@mori/clients/Client";
+import { NotebookSession } from "@mori/clients/Session";
+import * as DocumentFile from "@mori/core/DocumentFile";
+import * as Backend from "@mori/core/Backend";
+import * as Host from "@mori/core/Host";
+import { Schemas } from "@mori/protocol/Schemas";
+import * as Fixture from "../../../packages/@mori-core/tests/fixtures.ts";
+import * as MockBackend from "../../../packages/@mori-core/tests/MockBackend.ts";
+import { ComposeHost, Engines, Marimo, writeExamples } from "@mori/compose";
 import { JsHost } from "@mori/js";
-import { Effect, Exit, Scope } from "effect";
+import { SqlHost } from "@mori/sql";
+import { Effect, Exit, Layer, Scope } from "effect";
 import * as Playwright from "playwright";
 import { afterAll, beforeAll, expect, it } from "vite-plus/test";
+import { layer as lua } from "../../../examples/hosts/lua.ts";
 import { serveHost } from "../src/Serve.ts";
 import * as Web from "../src/Web.ts";
 
 const root = NodeUrl.fileURLToPath(new URL("../../..", import.meta.url));
 const execFile = NodeUtil.promisify(NodeChild.execFile);
+const responds = (suffix: string) => (response: Playwright.Response) =>
+  new URL(response.url()).pathname.endsWith(suffix);
 
 const notebook = [
   "// @cell rate",
@@ -45,26 +58,76 @@ const long = Array.from(
 let scope: Scope.Closeable;
 let browser: Playwright.Browser;
 let open: string;
+let selectionOpen: string;
 let directory: string;
+let web: string;
 let upstream: { api: string; token: string };
+let stock: Marimo.Server | undefined;
 
 beforeAll(async () => {
   directory = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-browser-"));
-  const web = NodePath.join(directory, "web");
+  web = NodePath.join(directory, "web");
   const notebooks = NodePath.join(directory, "notebooks");
   const manual = NodePath.join(directory, "manual");
 
   await NodeFs.mkdir(notebooks);
   await NodeFs.mkdir(manual);
+  const selectionEngines = ["duckdb", "sqlite"] as const;
+  await Promise.all(
+    selectionEngines.map(async (engine) => {
+      const sources = NodePath.join(directory, engine);
+      await NodeFs.mkdir(sources);
+      await NodeFs.writeFile(
+        NodePath.join(sources, engine + "-selection.csv"),
+        '"record""id","Sort by",label\n7,2,match\n4,2,match\n9,3,MATCH\n6,,match\n3,5,match\n8,4,other\n',
+      );
+      await NodeFs.writeFile(NodePath.join(sources, engine + "-typed.csv"), "id\n1\n");
+      await NodeFs.writeFile(NodePath.join(sources, engine + "-export.csv"), "id\n1\n");
+      await NodeFs.writeFile(
+        NodePath.join(sources, engine + "-preview.csv"),
+        "city,score\nVienna,21\nBudapest,19\nGraz,17\n",
+      );
+      if (engine === "duckdb") {
+        await NodeFs.writeFile(NodePath.join(sources, "scroll.csv"), "id\n1\n");
+        await NodeFs.writeFile(NodePath.join(sources, "scroll-cap.csv"), "id\n1\n");
+      }
+      await NodeFs.writeFile(
+        NodePath.join(sources, engine + "-inventory.csv"),
+        '"record""id","stock"\n7,231\n5,789\n',
+      );
+    }),
+  );
   const checkout = process.env.MARIMO_CHECKOUT;
   const composite = NodePath.join(directory, "composite");
+  const python = NodePath.join(directory, "python");
 
   if (checkout) {
     await writeExamples(composite);
+    await NodeFs.mkdir(python);
+    await NodeFs.copyFile(
+      NodePath.join(root, "examples/python/carbon_budget.py"),
+      NodePath.join(python, "carbon_budget.py"),
+    );
   }
+  await NodeFs.writeFile(
+    NodePath.join(notebooks, "named-source.js"),
+    '// @cell second {"column":1,"disabled":true,"hide_code":true}\n"original"\n\n// @cell first\n42\n',
+  );
+  await NodeFs.writeFile(
+    NodePath.join(notebooks, "named-settings.js"),
+    '// @app {"title":"Source"}\n\n// @cell sample\n42\n',
+  );
   await NodeFs.writeFile(NodePath.join(notebooks, "model.js"), notebook);
+  await NodeFs.writeFile(
+    NodePath.join(notebooks, "records.js"),
+    '// @cell records\nconst records = Array.from({ length: 680 }, (_, score) => ({ group: score % 2 ? "odd" : "even", score, note: score === 2 ? null : "sample" }));\nrecords;\n',
+  );
   await NodeFs.writeFile(NodePath.join(notebooks, "long.js"), long);
   await NodeFs.writeFile(NodePath.join(notebooks, "conflict.js"), notebook);
+  await NodeFs.writeFile(NodePath.join(notebooks, "order.js"), notebook);
+  await NodeFs.writeFile(NodePath.join(notebooks, "slider.js"), notebook);
+  await NodeFs.writeFile(NodePath.join(notebooks, "slider-conflict.js"), notebook);
+  await NodeFs.writeFile(NodePath.join(notebooks, "order-conflict.js"), notebook);
   await NodeFs.writeFile(
     NodePath.join(notebooks, "variables.js"),
     "// @cell rate\nconst rate = 2;\n",
@@ -76,7 +139,10 @@ beforeAll(async () => {
   await execFile(
     NodePath.join(root, "node_modules/.bin/vp"),
     ["build", "--outDir", web, "--emptyOutDir"],
-    { cwd: NodePath.join(root, "apps/@mori-web") },
+    {
+      cwd: NodePath.join(root, "apps/@mori-web"),
+      env: { ...process.env, NODE_ENV: "production" },
+    },
   );
 
   scope = await Effect.runPromise(Scope.make());
@@ -96,6 +162,12 @@ beforeAll(async () => {
         name: "manual-fixture",
       });
 
+      const game = yield* serveHost({
+        host: lua,
+        port: 0,
+        discovery: false,
+        name: "mori-lua",
+      });
       const compose = checkout
         ? yield* serveHost({
             host: ComposeHost.layer({
@@ -109,6 +181,106 @@ beforeAll(async () => {
           })
         : undefined;
 
+      if (checkout !== undefined) {
+        stock = yield* Marimo.serve({
+          checkout,
+          notebooks: python,
+          state: NodePath.join(directory, "python-state"),
+        });
+      }
+
+      const samples = yield* serveHost({
+        host: Layer.effect(
+          Host.Service,
+          Effect.gen(function* () {
+            const host = yield* Host.make();
+            const mock = MockBackend.make();
+            const svg =
+              '<svg xmlns="http://www.w3.org/2000/svg"><title>Mass &amp; énergie</title><desc>Measured at 20 °C.</desc><g><title>Nested mark</title></g></svg>';
+            const images = new Map([
+              ["plain", svg],
+              ["encoded", Buffer.from(svg).toString("base64")],
+              ["invalid", "<svg><g>\ud800</g></svg>"],
+              [
+                "large",
+                '<svg xmlns="http://www.w3.org/2000/svg"><!--' +
+                  "x".repeat(24_000) +
+                  "--><title>Late title</title></svg>",
+              ],
+              [
+                "untitled",
+                '<svg xmlns="http://www.w3.org/2000/svg"><g><title>Nested mark</title></g></svg>',
+              ],
+            ]);
+            const backend: Backend.Make = (context) =>
+              mock.backend({
+                ...context,
+                report: (event) =>
+                  context.report(
+                    event._tag === "OutputDisplayed" && event.media
+                      ? Backend.Event.OutputDisplayed({
+                          ...event,
+                          media: {
+                            mimetype: "image/svg+xml",
+                            data: images.get(event.media.data) ?? "",
+                          },
+                        })
+                      : event,
+                  ),
+              });
+            yield* host.addProject(Fixture.project, { backend });
+            yield* host.addProject(
+              {
+                ...Fixture.project,
+                id: Schemas.ProjectId.make("drafts"),
+                name: "Drafts",
+              },
+              { backend },
+            );
+            yield* host.registerNotebook({
+              projectId: Fixture.projectId,
+              name: "Image samples",
+              backend,
+              cells: [...images.keys()].map((id) => Fixture.cell(id, "show " + id)),
+            });
+            return host;
+          }),
+        ),
+        port: 0,
+        discovery: false,
+        name: "images",
+      });
+
+      const selections = yield* Effect.forEach(selectionEngines, (engine) =>
+        serveHost({
+          host: SqlHost.layer({
+            directory: NodePath.join(directory, engine),
+            dataEngine: engine,
+            cellFormat: "raw",
+          }),
+          port: 0,
+          discovery: false,
+          name: engine + "-selection",
+        }).pipe(
+          Effect.map((served) => ({
+            id: engine + "-selection",
+            name: engine + " selection",
+            url: served.api,
+            token: served.token,
+            engine: "sql",
+          })),
+        ),
+      );
+
+      const selectionGateway = yield* Web.serve({
+        port: 0,
+        web,
+        launchKey: "browser-key",
+        discover: false,
+        hosts: selections,
+      });
+      selectionOpen = selectionGateway.open;
+
       return yield* Web.serve({
         port: 0,
         web,
@@ -116,12 +288,29 @@ beforeAll(async () => {
         discover: false,
         hosts: [
           {
+            id: "images",
+            name: "Images",
+            url: samples.api,
+            token: samples.token,
+            engine: "custom",
+          },
+          {
+            id: "game",
+            name: "mori-lua",
+            engine: "lua",
+            url: game.api,
+            token: game.token,
+          },
+          {
             id: "js",
             name: "JavaScript",
             url: js.api,
             token: js.token,
             engine: "js",
           },
+          ...(stock === undefined
+            ? []
+            : [{ id: "python", name: "Python", ...stock, engine: "python" }]),
           ...(compose === undefined
             ? []
             : [
@@ -147,6 +336,202 @@ afterAll(async () => {
   await Effect.runPromise(Scope.close(scope, Exit.void));
   await NodeFs.rm(directory, { recursive: true, force: true });
 });
+
+async function startSqlHost(project: string, stateHome: string, port: number) {
+  const child = NodeChild.spawn(
+    "bun",
+    [
+      NodeUrl.fileURLToPath(new URL("../src/main.ts", import.meta.url)),
+      "serve",
+      "sql",
+      project,
+      "--port",
+      String(port),
+      "--cell-format",
+      "raw",
+    ],
+    {
+      cwd: root,
+      env: { ...process.env, XDG_STATE_HOME: stateHome },
+      stdio: ["ignore", "pipe", "ignore"],
+    },
+  );
+  const stop = async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill("SIGTERM");
+      await once(child, "exit");
+    }
+  };
+
+  try {
+    const listening = await new Promise<number>((resolve, reject) => {
+      let output = "";
+      child.once("error", reject);
+      child.once("exit", () =>
+        reject(new Error("The SQL host stopped before listening.")),
+      );
+      child.stdout.on("data", (chunk: Buffer) => {
+        output += chunk.toString();
+        const address = /http:\/\/127\.0\.0\.1:(\d+)\/api\/marimo\/v1/.exec(output);
+        if (address?.[1] !== undefined) {
+          resolve(Number(address[1]));
+        }
+      });
+    });
+
+    return { port: listening, stop };
+  } catch (error) {
+    await stop();
+    throw error;
+  }
+}
+
+it.each(["unchanged", "saved", "replaced"] as const)(
+  "checks the bookmark for a %s SQL notebook after the host process restarts",
+  async (revision) => {
+    const project = NodePath.join(directory, `restart-${revision}`);
+    const stateHome = NodePath.join(directory, `restart-state-${revision}`);
+    const file = NodePath.join(project, "review.sql");
+    await NodeFs.mkdir(project);
+    await NodeFs.writeFile(
+      file,
+      DocumentFile.encode("# mori-sql notebook v1", {
+        cells: [{ ...Fixture.cell("review", "select 42"), name: "review" }],
+      }),
+    );
+
+    const gateway = await Effect.runPromise(
+      Web.serve({
+        port: 0,
+        web,
+        stateDir: NodePath.join(stateHome, "marimo"),
+      }).pipe(Scope.provide(scope)),
+    );
+    const page = await browser.newPage();
+    const streams = new Set<string>();
+    page.on("request", (request) => {
+      const path = new URL(request.url()).pathname;
+      if (/^\/api\/hosts\/[^/]+\/marimo\/notebooks\/[^/]+\/events$/.test(path)) {
+        streams.add(path);
+      }
+    });
+    let host = await startSqlHost(project, stateHome, 0);
+
+    try {
+      await page.goto(gateway.open);
+      const row = page.getByRole("link", { name: /^review\.sql/ });
+      const transient = await row.getAttribute("href", { timeout: 5000 });
+      if (transient === null) {
+        throw new Error("Expected the launcher to link to the discovered notebook");
+      }
+      expect(transient).toMatch(/^\/h\//);
+      await page.goto(
+        new URL(transient + "?panes=database,notebook&cell=review", gateway.origin)
+          .href,
+      );
+
+      const database = page
+        .getByRole("region", { name: "Database view" })
+        .getByRole("searchbox", { name: "Search database" });
+      const cell = page.getByRole("article", { name: /review/ });
+      await cell.waitFor({ timeout: 5000 });
+      await database.waitFor({ timeout: 5000 });
+      const bookmark = new URL(page.url());
+      expect(bookmark.pathname).toMatch(/^\/source\//);
+      expect(
+        await cell
+          .getByRole("button", { name: "review", exact: true })
+          .getAttribute("aria-pressed"),
+      ).toBe("true");
+
+      const editor = cell.getByRole("textbox", { name: "Code of review" });
+      const save = async (code: string) => {
+        await editor.fill(code);
+        const [response] = await Promise.all([
+          page.waitForResponse(responds("/save")),
+          cell.getByRole("button", { name: "Save and run" }).click(),
+        ]);
+        return response;
+      };
+      const code = revision === "unchanged" ? "select 42" : "select 73";
+      if (revision !== "unchanged") {
+        const before = await NodeFs.stat(file, { bigint: true });
+        expect((await save(code)).status()).toBe(200);
+        expect((await NodeFs.stat(file, { bigint: true })).ino).not.toBe(before.ino);
+        expect(
+          DocumentFile.decode(
+            "# mori-sql notebook v1",
+            await NodeFs.readFile(file, "utf8"),
+          ).cells[0]?.code,
+        ).toBe(code);
+      }
+
+      if (revision === "replaced") {
+        const replacement = file + ".tmp";
+        const stored = await NodeFs.readFile(file, "utf8");
+        await NodeFs.writeFile(replacement, stored);
+        await NodeFs.rename(replacement, file);
+        const rejected = await save("select 89");
+        expect(rejected.status()).toBe(409);
+        expect(await rejected.json()).toMatchObject({
+          type: "urn:marimo:problem:decision-required",
+        });
+        expect(await NodeFs.readFile(file, "utf8")).toBe(stored);
+      }
+
+      await host.stop();
+      host = await startSqlHost(project, stateHome, host.port);
+      await page.goto(bookmark.href);
+
+      if (revision === "replaced") {
+        await page.getByRole("heading", { name: "Notebook unavailable" }).waitFor();
+        expect(streams.size).toBe(1);
+        await page.getByRole("link", { name: "All hosts" }).click();
+        await row.click();
+        expect(await editor.inputValue()).toBe(code);
+        expect(new URL(page.url()).pathname).toMatch(/^\/source\//);
+        expect(new URL(page.url()).pathname).not.toBe(bookmark.pathname);
+        expect((await save("select 89")).status()).toBe(200);
+        await page.goto(bookmark.href);
+        await page.getByRole("heading", { name: "Notebook unavailable" }).waitFor();
+        return;
+      }
+
+      await cell.waitFor({ timeout: 5000 });
+      await database.waitFor({ timeout: 5000 });
+      expect(
+        await cell
+          .getByRole("button", { name: "review", exact: true })
+          .getAttribute("aria-pressed"),
+      ).toBe("true");
+      expect(await editor.inputValue()).toBe(code);
+      expect(
+        await page
+          .getByRole("region", { name: /^(Database|Notebook) view$/ })
+          .evaluateAll((panes) => panes.map((pane) => pane.getAttribute("aria-label"))),
+      ).toEqual(["Database view", "Notebook view"]);
+      expect(new URL(page.url()).pathname).toBe(bookmark.pathname);
+      expect(new URL(page.url()).searchParams.get("panes")).toBe("database,notebook");
+      expect(new URL(page.url()).searchParams.get("cell")).toBe("review");
+      const [before, after] = [...streams].map((path) => path.split("/"));
+      expect(after?.[3]).not.toBe(before?.[3]);
+      expect(after?.[6]).not.toBe(before?.[6]);
+
+      if (revision === "saved") {
+        expect((await save("select 89")).status()).toBe(200);
+        await page.goto(bookmark.href);
+        expect(await editor.inputValue()).toBe("select 89");
+      }
+
+      await page.goto(new URL(transient, gateway.origin).href);
+      await page.getByRole("heading", { name: "Notebook unavailable" }).waitFor();
+    } finally {
+      await page.close();
+      await host.stop();
+    }
+  },
+  30_000,
+);
 
 it("serves the marks' and fonts' notices with the built app", async () => {
   const response = await fetch(new URL("/THIRD-PARTY-NOTICES.txt", open));
@@ -233,6 +618,166 @@ it("launches, edits and runs a cell from the keyboard, and isolates HTML output"
   }
 }, 120_000);
 
+it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
+  "runs an edited stock Python cell on the first click and preserves a peer edit",
+  async () => {
+    if (stock === undefined) {
+      throw new Error("Expected a stock Python host");
+    }
+    const page = await browser.newPage();
+    const peer = await browser.newPage();
+    let stream: NotebookSession | undefined;
+    try {
+      await page.goto(open);
+      const [following] = await Promise.all([
+        page.waitForRequest((request) =>
+          /\/python\/marimo\/notebooks\/[^/]+\/events$/.test(
+            new URL(request.url()).pathname,
+          ),
+        ),
+        page.getByRole("link", { name: /^carbon_budget/ }).click(),
+      ]);
+      const path = new URL(following.url()).pathname;
+      const id = decodeURIComponent(path.split("/").at(-2) ?? "");
+      stream = new NotebookSession(
+        new Client(stock.url, { token: stock.token }).notebook(id),
+      );
+      expect((await stream.ready).runtime).toBeNull();
+      const pane = page.getByRole("region", { name: "Notebook view" });
+      const cells = pane.getByRole("article");
+      await cells.first().waitFor();
+      const count = await cells.count();
+      const [savedCreation] = await Promise.all([
+        page.waitForResponse(responds("/save")),
+        pane.getByRole("button", { name: "Add a cell", exact: true }).click(),
+      ]);
+      expect(savedCreation.status()).toBe(200);
+      await expect.poll(() => cells.count()).toBe(count + 1);
+      const cell = cells.last();
+      const editor = cell.getByRole("textbox", { name: /^Code of / });
+      const source = 'print("Hello, " + input("Name? "))';
+      await editor.fill(source);
+      const writes: Array<string> = [];
+      page.on("request", (request) => {
+        if (request.method() !== "GET") {
+          writes.push(new URL(request.url()).pathname.split("/").at(-1) ?? "");
+        }
+      });
+      const [edit, run, save] = await Promise.all([
+        page.waitForResponse(responds("/edits")),
+        page.waitForResponse(responds("/runtime/runs")),
+        page.waitForResponse(responds("/save")),
+        cell.getByRole("button", { name: "Save and run" }).click(),
+      ]);
+      expect([edit.status(), run.status(), save.status()]).toEqual([200, 202, 200]);
+      expect(writes).toEqual(["edits", "runtime", "runs", "save"]);
+      const saved = await stream.waitFor(
+        (state) =>
+          state.document?.etag === state.document?.saved_etag &&
+          [...state.cells.values()].some((cell) => cell.code === source),
+      );
+      const authored = [...saved.cells.values()].find((cell) => cell.code === source);
+      expect(saved.runtime?.state.status).toBe("ready");
+      expect(run.request().postDataJSON()).toEqual({
+        cells: [{ id: authored?.id, etag: authored?.etag }],
+      });
+      expect(await save.request().headerValue("if-match")).toBe(
+        `"${saved.document?.etag}"`,
+      );
+
+      const prompt = cell.getByRole("textbox", { name: "Name?" });
+      await prompt.fill("Ada");
+      await cell.getByRole("button", { name: "Send" }).click();
+      await cell.getByText("Hello, Ada").waitFor();
+
+      await peer.goto(open);
+      await peer.getByRole("link", { name: /^carbon_budget/ }).click();
+      const peerCell = peer
+        .getByRole("region", { name: "Notebook view" })
+        .getByRole("article")
+        .last();
+      const peerEditor = peerCell.getByRole("textbox", { name: /^Code of / });
+      await expect.poll(() => peerEditor.inputValue()).toBe(source);
+      await editor.fill('print("Stale draft")');
+      await peerEditor.fill('print("Peer edit")');
+      const [peerRun, peerSave] = await Promise.all([
+        peer.waitForResponse(responds("/runtime/runs")),
+        peer.waitForResponse(responds("/save")),
+        peerCell.getByRole("button", { name: "Save and run" }).click(),
+      ]);
+      expect([peerRun.status(), peerSave.status()]).toEqual([202, 200]);
+      await peerCell.getByText("Peer edit", { exact: true }).waitFor();
+      writes.length = 0;
+      const [rejected] = await Promise.all([
+        page.waitForResponse(responds("/edits")),
+        cell.getByRole("button", { name: "Save and run" }).click(),
+      ]);
+      expect(rejected.status()).toBe(412);
+      await cell.getByText("changed elsewhere", { exact: true }).waitFor();
+      expect(await editor.inputValue()).toBe('print("Stale draft")');
+      expect(await peerEditor.inputValue()).toBe('print("Peer edit")');
+      expect(writes).toEqual(["edits"]);
+    } finally {
+      stream?.close();
+      await peer.close();
+      await page.close();
+    }
+  },
+  60_000,
+);
+
+it("opens the game and its inputs together, runs its scene, and navigates directly to a view", async () => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const streams: Array<string> = [];
+  const runs: Array<number> = [];
+  page.on("response", (response) => {
+    const path = new URL(response.url()).pathname;
+    if (/\/notebooks\/[^/]+\/events$/.test(path)) {
+      streams.push(path);
+    }
+    if (path.endsWith("/runtime/runs")) {
+      runs.push(response.status());
+    }
+  });
+  try {
+    await page.goto(open);
+    await page.getByRole("link", { name: /^physics\.lua/ }).click();
+    const game = page.getByRole("region", { name: "Notebook view" });
+    const inputs = page.getByRole("region", { name: "Inputs view" });
+    await inputs.waitFor();
+    await page.getByRole("button", { name: /^Run notebook/ }).click();
+    const ball = game.getByRole("img", { name: "Bouncing ball at gravity 240" });
+    await ball.waitFor();
+    expect(streams).toHaveLength(1);
+    expect(runs).toEqual([202]);
+    expect(await ball.getAttribute("aria-description")).toContain("Radius 12 units.");
+    const radius = inputs.getByRole("spinbutton", { name: "radius" });
+    await radius.focus();
+    await radius.press("ArrowUp");
+    await expect
+      .poll(() => ball.getAttribute("aria-description"))
+      .toContain("Radius 13 units.");
+
+    await page.getByRole("link", { name: "All hosts" }).click();
+    await page
+      .getByRole("button", { name: "Notebook actions for physics.lua" })
+      .focus();
+    await page.keyboard.press("Enter");
+    await page.getByRole("menuitem", { name: "Inputs" }).click();
+    await inputs.waitFor();
+    expect(new URL(page.url()).searchParams.get("panes")).toBe("inputs");
+    expect(await game.count()).toBe(0);
+
+    await page.getByRole("link", { name: "All hosts" }).click();
+    await page.getByRole("button", { name: "Notebook actions for model.js" }).click();
+    await page.getByRole("menuitem", { name: "Graph" }).waitFor();
+    await page.getByRole("menuitem", { name: "Inputs" }).click();
+    await inputs.getByRole("spinbutton", { name: "rate" }).waitFor();
+  } finally {
+    await page.close();
+  }
+}, 30_000);
+
 it("mounts a long notebook's editors and output frames as they come near", async () => {
   const page = await browser.newPage();
 
@@ -242,7 +787,7 @@ it("mounts a long notebook's editors and output frames as they come near", async
 
     const notebookPane = page.getByRole("region", { name: "Notebook view" });
 
-    await page.getByRole("button", { name: /^Run stale/ }).click();
+    await page.getByRole("button", { name: /^Run (notebook|stale)/ }).click();
     await expect
       .poll(
         () =>
@@ -317,6 +862,26 @@ it("keeps edits, reloads the file, or overwrites it when a save finds an externa
   }
 }, 120_000);
 
+it("filters the notebook catalog while keeping a direct link to each match", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(open);
+    await page.getByRole("link", { name: /^model\.js/ }).waitFor();
+    const filter = page.getByRole("searchbox", { name: "Filter notebooks or hosts" });
+    await filter.fill("SLIDER-CONFLICT");
+    const match = page.getByRole("link", { name: /^slider-conflict\.js/ });
+    await match.waitFor();
+    expect(await page.getByRole("link", { name: /^model\.js/ }).count()).toBe(0);
+    await filter.fill("not-a-served-notebook");
+    await page.getByText("No notebooks match your filter.").waitFor();
+    await filter.fill("");
+    await match.click();
+    await expect.poll(() => page.title()).toBe("slider-conflict.js · mori");
+  } finally {
+    await page.close();
+  }
+}, 30_000);
+
 it("accepts a launch link in an already-open tab", async () => {
   const page = await browser.newPage();
 
@@ -364,7 +929,7 @@ it("selects the cell that bound a variable with the keyboard", async () => {
     const workspace = new URL(path, open);
     workspace.searchParams.set("panes", "variables,graph");
     await page.goto(workspace.toString());
-    await page.getByRole("button", { name: /^Run stale/ }).click();
+    await page.getByRole("button", { name: /^Run (notebook|stale)/ }).click();
 
     const boundBy = page
       .getByRole("region", { name: "Variables view" })
@@ -451,7 +1016,7 @@ it("downloads the full UTF-8 text behind a bounded preview after reload", async 
   try {
     await page.goto(open);
     await page.getByRole("link", { name: /^large-output\.js/ }).click();
-    await page.getByRole("button", { name: /^Run stale/ }).click();
+    await page.getByRole("button", { name: /^Run (notebook|stale)/ }).click();
     const downloadButton = page.getByRole("button", { name: "Download full text" });
     await downloadButton.waitFor();
     await page.reload();
@@ -537,4 +1102,957 @@ it.skipIf(!process.env.MARIMO_CHECKOUT)(
     }
   },
   120_000,
+);
+
+it("saves drag and keyboard cell moves and keeps the code attached to its cell", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(open);
+    await page.getByRole("link", { name: /^order\.js/ }).click();
+    const pane = page.getByRole("region", { name: "Notebook view" });
+    const label = pane.getByRole("button", { name: "rate", exact: true });
+    const end = pane.getByRole("article", { name: "Cell 3: page" });
+    await end.waitFor();
+    const box = await end.boundingBox();
+    if (box === null) {
+      throw new Error("Expected a visible cell");
+    }
+    await label.dragTo(end, {
+      targetPosition: { x: 4, y: Math.max(1, Math.floor(box.height) - 2) },
+    });
+    await pane.getByRole("article", { name: "Cell 3: rate" }).waitFor();
+    await label.focus();
+    await page.keyboard.press("Alt+ArrowUp");
+    await pane.getByRole("article", { name: "Cell 2: rate" }).waitFor();
+    await pane
+      .getByRole("status")
+      .filter({ hasText: "Moved rate to position 2 of 3." })
+      .waitFor({ state: "attached" });
+    expect(await label.evaluate((button) => document.activeElement === button)).toBe(
+      true,
+    );
+    const saved = () =>
+      NodeFs.readFile(NodePath.join(directory, "notebooks", "order.js"), "utf8");
+    await expect
+      .poll(async () =>
+        (await saved()).split("\n").filter((line) => line.startsWith("// @cell ")),
+      )
+      .toEqual(["// @cell doubled", "// @cell rate", "// @cell page"]);
+    await page.reload();
+    const moved = pane.getByRole("article", { name: "Cell 2: rate" });
+    await moved.waitFor();
+    expect(
+      await moved.getByRole("textbox", { name: "Code of rate" }).inputValue(),
+    ).toBe("const rate = 2;");
+  } finally {
+    await page.close();
+  }
+}, 60_000);
+
+it("rejects a drag begun before a second client reordered the notebook", async () => {
+  const dragging = await browser.newPage();
+  const peer = await browser.newPage();
+  try {
+    for (const page of [dragging, peer]) {
+      await page.goto(open);
+      await page.getByRole("link", { name: /^order-conflict\.js/ }).click();
+      await page.getByRole("article", { name: "Cell 3: page" }).waitFor();
+    }
+    const transfer = await dragging.evaluateHandle(() => new DataTransfer());
+    await dragging
+      .getByRole("button", { name: "rate", exact: true })
+      .dispatchEvent("dragstart", { dataTransfer: transfer });
+    await peer.getByRole("button", { name: "page", exact: true }).press("Alt+ArrowUp");
+    await dragging.getByRole("article", { name: "Cell 2: page" }).waitFor();
+    await dragging
+      .getByRole("article", { name: "Cell 2: page" })
+      .dispatchEvent("drop", { dataTransfer: transfer });
+    await dragging.getByText("Cell order changed", { exact: true }).waitFor();
+    expect(await dragging.getByRole("article", { name: "Cell 1: rate" }).count()).toBe(
+      1,
+    );
+    expect(await peer.getByRole("article", { name: "Cell 2: page" }).count()).toBe(1);
+  } finally {
+    await peer.close();
+    await dragging.close();
+  }
+}, 60_000);
+
+it("previews the parameter while dragging and commits a drag or typed value once", async () => {
+  const page = await browser.newPage();
+  const writes: Array<string> = [];
+  const errors: Array<string> = [];
+  try {
+    page.on("pageerror", (error) => errors.push(error.message));
+    await page.goto(open);
+    await page.getByRole("link", { name: /^slider\.js/ }).click();
+    const slider = page.getByRole("spinbutton", { name: "rate" });
+    const source = page.getByRole("textbox", { name: "Code of rate" });
+    const doubled = page
+      .getByRole("article", { name: /doubled/ })
+      .locator(".media-text");
+    await page.getByRole("button", { name: /^Run (notebook|stale)/ }).click();
+    // The first run also starts the runtime, so it can outlast a short poll.
+    await doubled.filter({ hasText: /^4$/ }).waitFor();
+    await slider.waitFor();
+    page.on("request", (req) => {
+      if (req.method() === "POST" && req.url().includes("/notebooks/")) {
+        writes.push(new URL(req.url()).pathname);
+      }
+    });
+    const box = await slider.boundingBox();
+    if (box === null) {
+      throw Error("Expected a visible rate control");
+    }
+    await page.mouse.move(box.x + 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 68, box.y + box.height / 2, { steps: 4 });
+    const preview = Number(await slider.inputValue());
+    expect(preview).toBeGreaterThan(2);
+    expect(await source.inputValue()).toBe("const rate = 2;");
+    expect(await doubled.textContent()).toBe("4");
+    expect(writes).toEqual([]);
+    await page.mouse.up();
+    await expect.poll(() => doubled.textContent()).toBe(String(preview * 2));
+    await slider.press("Enter");
+    await slider.fill("3.125");
+    await slider.press("Enter");
+    await expect.poll(() => doubled.textContent()).toBe("6.25");
+    expect(await source.inputValue()).toBe("const rate = 3.125;");
+    await slider.press("Enter");
+    await slider.fill("99");
+    await slider.press("Escape");
+    expect(await source.inputValue()).toBe("const rate = 3.125;");
+    const end = await slider.boundingBox();
+    if (!end) {
+      throw Error("Expected the rate control after committing");
+    }
+    await page.mouse.move(end.x + 2, end.y + end.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(end.x + 42, end.y + end.height / 2);
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    await expect.poll(() => slider.inputValue()).toBe("3.125");
+    expect(writes.filter((path) => path.endsWith("/runtime/runs"))).toHaveLength(2);
+    expect(errors).toEqual([]);
+  } finally {
+    await page.close();
+  }
+}, 60_000);
+
+it("rejects a parameter gesture begun before a peer edits the same cell", async () => {
+  const page = await browser.newPage();
+  const peer = await browser.newPage();
+  try {
+    for (const tab of [page, peer]) {
+      await tab.goto(open);
+      await tab.getByRole("link", { name: /^slider-conflict\.js/ }).click();
+      await tab.getByRole("spinbutton", { name: "rate" }).waitFor();
+    }
+    const slider = page.getByRole("spinbutton", { name: "rate" });
+    const button = await slider.boundingBox();
+    if (button === null) {
+      throw Error("Expected the rate field");
+    }
+    await page.mouse.move(button.x + button.width / 2, button.y + button.height / 2);
+    await page.mouse.down();
+    await peer
+      .getByRole("region", { name: "Notebook view" })
+      .getByRole("button", { name: "Increase rate" })
+      .click();
+    const source = page.getByRole("textbox", { name: "Code of rate" });
+    await expect.poll(() => source.inputValue()).toBe("const rate = 3;");
+    await page.mouse.up();
+    await slider.fill("14");
+    const rejected = page.waitForResponse((response) => response.status() === 412);
+    await slider.press("Enter");
+    await rejected;
+    await expect.poll(() => slider.inputValue()).toBe("3");
+    expect(await source.inputValue()).toBe("const rate = 3;");
+  } finally {
+    await peer.close();
+    await page.close();
+  }
+}, 60_000);
+
+it("names SVG images using their root title in text and base64 outputs", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(open);
+    await page.getByRole("link", { name: /^Image samples/ }).click();
+    await page.getByRole("button", { name: /^Run (notebook|stale)/ }).click();
+    const named = page.getByRole("img", { name: "Mass & énergie" });
+    await expect.poll(() => named.count()).toBe(2);
+    for (const image of await named.all()) {
+      expect(await image.getAttribute("aria-description")).toBe("Measured at 20 °C.");
+    }
+    await expect
+      .poll(() => page.getByRole("img", { name: "SVG output" }).count())
+      .toBe(3);
+  } finally {
+    await page.close();
+  }
+}, 120_000);
+
+it("queries and exports a retained table in the normal notebook output", async () => {
+  const page = await browser.newPage({
+    viewport: { width: 420, height: 850 },
+    permissions: ["clipboard-read", "clipboard-write"],
+    hasTouch: true,
+  });
+  await page.addInitScript(() => {
+    Object.defineProperty(window, "showSaveFilePicker", { value: undefined });
+  });
+  const pending = Promise.withResolvers<void>();
+  await page.route("**/relation/query", async (route) => {
+    if (route.request().postData()?.includes('"search":"held query"')) {
+      await pending.promise;
+    }
+    await route.continue().catch(() => undefined);
+  });
+  try {
+    await page.goto(open);
+    await page.getByRole("link", { name: /^records\.js/ }).click();
+    await page.getByRole("button", { name: /^Run notebook/ }).click();
+    const table = page.getByRole("region", { name: "Table output for records" });
+    const grid = table.getByRole("grid", { name: "Rows of records" });
+    await table.getByText(/^1–\d+ of 680 rows$/).waitFor();
+    expect(await grid.getByRole("row").count()).toBeLessThan(25);
+    expect(await grid.getAttribute("aria-rowcount")).toBe("681");
+    expect(await grid.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(
+      true,
+    );
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(420);
+
+    await grid.getByRole("gridcell", { name: "even", exact: true }).first().tap();
+    await grid.press("ArrowRight");
+    await grid.press("ControlOrMeta+C");
+    await table.getByText("Copied to clipboard.").waitFor();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("0");
+
+    await grid.getByRole("checkbox", { name: "Select row 1", exact: true }).check();
+    await table.getByRole("button", { name: "Copy rows", exact: true }).click();
+    await expect
+      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+      .toBe("group\tscore\tnote\r\neven\t0\tsample");
+
+    await table.getByRole("button", { name: "Next", exact: true }).click();
+    await table.getByText(/^51–\d+ of 680 rows$/).waitFor();
+    await grid
+      .locator('[aria-rowindex="52"]')
+      .getByRole("gridcell", { name: "50", exact: true })
+      .waitFor();
+
+    const touch = await page.context().newCDPSession(page);
+    const box = await grid.boundingBox();
+    if (!box) {
+      throw new Error("Expected a visible result grid");
+    }
+    const previousTop = await grid.evaluate((node) => node.scrollTop);
+    await touch.send("Input.synthesizeScrollGesture", {
+      x: Math.round(box.x + box.width / 2),
+      y: Math.round(box.y + box.height / 2),
+      yDistance: -160,
+      gestureSourceType: "touch",
+      preventFling: true,
+    });
+    await expect
+      .poll(() => grid.evaluate((node) => node.scrollTop))
+      .toBeGreaterThan(previousTop);
+    await touch.detach();
+
+    const search = table.getByRole("searchbox", { name: "Search rows" });
+    const [superseded] = await Promise.all([
+      page.waitForRequest(
+        (request) => request.postData()?.includes('"search":"held query"') === true,
+      ),
+      search.fill("held query"),
+    ]);
+    const aborted = page.waitForEvent("requestfailed", {
+      predicate: (request) => request === superseded,
+      timeout: 5000,
+    });
+    await search.fill("odd");
+    await aborted;
+    pending.resolve();
+    await table.getByText(/^1–\d+ of 340 rows · 680 total$/).waitFor();
+    await grid.getByRole("button", { name: "Summary and filters for score" }).click();
+    const summary = table.getByRole("region", { name: "Summary of score" });
+    await summary.getByRole("group", { name: "score histogram" }).waitFor();
+    expect(await summary.getByText("340", { exact: true }).count()).toBe(2);
+    await summary
+      .getByRole("combobox", { name: "Filter operator for score" })
+      .selectOption("gte");
+    await summary.getByRole("textbox", { name: "Filter value for score" }).fill("3");
+    await summary.getByRole("button", { name: "Add filter" }).click();
+    await table.getByText(/^1–\d+ of 339 rows · 680 total$/).waitFor();
+    await summary.getByRole("button", { name: "Close" }).click();
+
+    await grid.getByRole("button", { name: "Sort group ascending" }).click();
+    await grid.getByRole("button", { name: "Sort score ascending" }).click();
+    await grid.getByRole("button", { name: "Sort score descending" }).click();
+    await table.getByRole("button", { name: "Columns", exact: true }).click();
+    await table.getByRole("checkbox", { name: "note", exact: true }).uncheck();
+    await table.getByText(/^1–\d+ of 339 rows · 680 total$/).waitFor();
+    await expect
+      .poll(() => grid.getByRole("gridcell").nth(1).textContent())
+      .toBe("679");
+    expect(await grid.getByRole("columnheader").count()).toBe(3);
+    await table.getByRole("button", { name: "Columns", exact: true }).click();
+    await table.getByRole("button", { name: "Export", exact: true }).click();
+
+    for (const format of ["CSV", "TSV", "JSON"]) {
+      const filename = "records." + format.toLowerCase();
+      await table.getByRole("button", { name: format, exact: true }).click();
+      const [download] = await Promise.all([
+        page.waitForEvent("download", { timeout: 5000 }),
+        table.getByRole("link", { name: "Download " + filename, exact: true }).click(),
+      ]);
+      expect(download.suggestedFilename()).toBe(filename);
+      const path = await download.path();
+      expect(path).not.toBeNull();
+      if (path === null) {
+        throw new Error("Expected the export file");
+      }
+      const text = await NodeFs.readFile(path, "utf8");
+      if (format === "JSON") {
+        const value: unknown = JSON.parse(text);
+        expect(value).toEqual({
+          columns: [
+            { name: "group", type: "string" },
+            { name: "score", type: "number" },
+          ],
+          rows: Array.from({ length: 339 }, (_, i) => ["odd", 679 - 2 * i]),
+        });
+      } else {
+        const separator = format === "CSV" ? "," : "\t";
+        expect(text.split("\r\n")).toEqual([
+          ["group", "score"].join(separator),
+          ...Array.from({ length: 339 }, (_, i) =>
+            ["odd", String(679 - 2 * i)].join(separator),
+          ),
+          "",
+        ]);
+      }
+    }
+
+    const article = page.getByRole("article", { name: /records/ });
+    await article.hover();
+    await article.getByRole("button", { name: "Run cell", exact: true }).click();
+    await table.getByText(/^1–\d+ of 680 rows$/).waitFor();
+    expect(
+      await table.getByRole("searchbox", { name: "Search rows" }).inputValue(),
+    ).toBe("");
+    const results = new URL(page.url());
+    results.searchParams.set("panes", "results");
+    await page.goto(results.toString());
+    await page
+      .getByRole("region", { name: "Results view" })
+      .getByRole("grid", { name: "Rows of records" })
+      .getByRole("gridcell", { name: "even", exact: true })
+      .first()
+      .waitFor();
+  } finally {
+    pending.resolve();
+    await page.close();
+  }
+}, 60_000);
+
+it("manages a notebook from the launcher and workspace menus", async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(6000);
+  page.setDefaultNavigationTimeout(6000);
+  const files = NodePath.join(directory, "notebooks");
+  try {
+    await page.goto(open);
+    const host = page.locator(".host-card").filter({
+      has: page.getByRole("heading", { name: "JavaScript", exact: true }),
+    });
+    await host.getByRole("button", { name: "New notebook" }).click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Path").fill("named-source.js");
+    await dialog.getByRole("button", { name: "New notebook" }).click();
+    await dialog
+      .getByRole("alert")
+      .filter({ hasText: "A file already exists at named-source.js" })
+      .waitFor();
+    await dialog.getByLabel("Path").fill("named-new.js");
+    await dialog.getByRole("button", { name: "New notebook" }).click();
+    await page.waitForURL("**/h/js/n/**");
+    await page.getByRole("combobox", { name: "Notebook: named-new.js" }).waitFor();
+
+    await page.getByRole("button", { name: "Notebook actions" }).click();
+    await page.getByRole("menuitem", { name: "Close notebook" }).click();
+    await host.getByRole("link", { name: /^named-new.js/ }).waitFor();
+    expect((await NodeFs.stat(NodePath.join(files, "named-new.js"))).isFile()).toBe(
+      true,
+    );
+
+    await host
+      .getByRole("button", { name: "Notebook actions for named-settings.js" })
+      .click();
+    await page.getByRole("menuitem", { name: "Duplicate notebook" }).click();
+    await dialog.getByLabel("Path").fill("named-settings-copy.js");
+    await dialog.getByRole("button", { name: "Duplicate notebook" }).click();
+    await dialog
+      .getByRole("alert")
+      .getByText(/app settings/)
+      .waitFor();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    expect(await NodeFs.readdir(files)).not.toContain("named-settings-copy.js");
+
+    await host
+      .getByRole("button", { name: "Notebook actions for named-source.js" })
+      .click();
+    await page.getByRole("menuitem", { name: "Duplicate notebook" }).click();
+    await dialog.getByLabel("Path").fill("named-copy.js");
+    await dialog.getByRole("button", { name: "Duplicate notebook" }).click();
+    await page.waitForURL("**/h/js/n/**");
+    await page.getByRole("combobox", { name: "Notebook: named-copy.js" }).waitFor();
+    expect(await NodeFs.readFile(NodePath.join(files, "named-copy.js"), "utf8")).toBe(
+      await NodeFs.readFile(NodePath.join(files, "named-source.js"), "utf8"),
+    );
+
+    const actions = page.getByRole("button", { name: "Notebook actions" });
+    await actions.click();
+    await page.getByRole("menuitem", { name: "Rename notebook" }).click();
+    await dialog.getByLabel("Path").fill("named-new.js");
+    await dialog.getByRole("button", { name: "Rename notebook" }).click();
+    await dialog
+      .getByRole("alert")
+      .getByText(/already exists/)
+      .waitFor();
+    const before = new URL(page.url()).pathname;
+    await dialog.getByLabel("Path").fill("named-renamed.js");
+    await dialog.getByRole("button", { name: "Rename notebook" }).click();
+    await page.getByRole("combobox", { name: "Notebook: named-renamed.js" }).waitFor();
+    expect(new URL(page.url()).pathname).toBe(before);
+
+    await actions.click();
+    await page.getByRole("menuitem", { name: "Delete notebook" }).click();
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    expect(await NodeFs.readdir(files)).toContain("named-renamed.js");
+    await actions.click();
+    await page.getByRole("menuitem", { name: "Delete notebook" }).click();
+    await dialog.getByRole("button", { name: "Delete notebook" }).click();
+    await page.waitForURL((url) => url.pathname === "/");
+    await host.getByRole("link", { name: /^named-source.js/ }).waitFor();
+    await expect
+      .poll(() => host.getByRole("link", { name: /^named-renamed.js/ }).count())
+      .toBe(0);
+    expect(await NodeFs.readdir(files)).not.toContain("named-renamed.js");
+  } finally {
+    await page.close();
+  }
+}, 30_000);
+
+it("creates a named notebook in the selected memory project", async () => {
+  const page = await browser.newPage();
+
+  try {
+    await page.goto(open);
+    await page
+      .locator(".host-card")
+      .filter({
+        has: page.getByRole("heading", { name: "Images", exact: true }),
+      })
+      .getByRole("button", { name: "New notebook" })
+      .click();
+    const dialog = page.getByRole("dialog");
+    await dialog.getByLabel("Project").selectOption("drafts");
+    await dialog.getByLabel("Name").fill("Image study");
+    const created = page.waitForRequest(
+      (request) =>
+        request.method() === "POST" &&
+        new URL(request.url()).pathname.endsWith("/notebooks"),
+    );
+    await dialog.getByRole("button", { name: "New notebook" }).click();
+    expect((await created).postDataJSON()).toEqual({
+      project_id: "drafts",
+      name: "Image study",
+    });
+    await page.getByRole("combobox", { name: "Notebook: Image study" }).waitFor();
+  } finally {
+    await page.close();
+  }
+});
+
+it.each(["duckdb", "sqlite"] as const)(
+  "downloads native %s values as JSON bytes",
+  async (engine) => {
+    const sqlite = engine === "sqlite";
+    const page = await browser.newPage();
+    await page.addInitScript(() => {
+      Object.defineProperty(window, "showSaveFilePicker", { value: undefined });
+    });
+    try {
+      await page.goto(selectionOpen);
+      await page
+        .getByRole("link", { name: new RegExp("^" + engine + "-typed[.]csv") })
+        .click();
+      const notebook = page.getByRole("region", { name: "Notebook view" });
+      const editor = notebook.getByRole("textbox", { name: /Code of/ }).first();
+      await editor.fill(
+        sqlite
+          ? "WITH items(i) AS (VALUES (0),(1),(2),(3),(4),(5),(6)) " +
+              "SELECT i AS same, CASE i WHEN 0 THEN 9007199254740993 WHEN 1 THEN 1.25 " +
+              "WHEN 2 THEN '' WHEN 3 THEN X'00FF' WHEN 4 THEN NULL WHEN 5 THEN 1.0 " +
+              "ELSE '9007199254740993' END AS same FROM items"
+          : "SELECT 42 AS same, 1.25::DOUBLE AS same, true AS flag, '' AS empty, " +
+              "NULL::VARCHAR AS missing, 9007199254740993::BIGINT AS large, " +
+              "123456789012345678.000001::DECIMAL(30,6) AS exact, " +
+              "{name: 'Vienna', values: [1, 2, NULL], flag: false, " +
+              "large: 9007199254740993::BIGINT, nested: [{'__proto__': 3}], document: JSON('true')} AS record, " +
+              "'[true,{\"x\":2}]'::JSON AS document, 'null'::JSON AS json_null, " +
+              "'NaN'::DOUBLE AS nonfinite, from_hex('00ff') AS bytes, " +
+              "DATE '2026-12-02' AS day",
+      );
+      await editor.press("ControlOrMeta+Enter");
+      const grid = notebook.getByRole("grid").first();
+      await grid.getByRole("gridcell").first().waitFor();
+      const table = notebook.getByRole("region", { name: /Table output/ }).first();
+      await table.getByRole("button", { name: "Export", exact: true }).click();
+      await table.getByRole("button", { name: "JSON", exact: true }).click();
+      const [download] = await Promise.all([
+        page.waitForEvent("download"),
+        table.getByRole("link", { name: /Download .*\.json/ }).click(),
+      ]);
+      const bytes = await NodeFs.readFile(await download.path(), "utf8");
+      const exported: unknown = JSON.parse(bytes);
+      if (sqlite) {
+        expect(exported).toEqual({
+          columns: [
+            { name: "same", type: "INTEGER" },
+            { name: "same", type: "MIXED" },
+          ],
+          rows: [
+            [0, { $mori: "integer", value: "9007199254740993" }],
+            [1, 1.25],
+            [2, ""],
+            [3, { $mori: "bytes", value: "00ff" }],
+            [4, null],
+            [5, { $mori: "real", value: 1 }],
+            [6, "9007199254740993"],
+          ],
+        });
+      } else {
+        expect(exported).toEqual({
+          columns: [
+            { name: "same", type: "INTEGER" },
+            { name: "same", type: "DOUBLE" },
+            { name: "flag", type: "BOOLEAN" },
+            { name: "empty", type: "VARCHAR" },
+            { name: "missing", type: "VARCHAR" },
+            { name: "large", type: "BIGINT" },
+            { name: "exact", type: "DECIMAL(30,6)" },
+            { name: "record", type: expect.stringMatching(/^STRUCT\(/) },
+            { name: "document", type: "JSON" },
+            { name: "json_null", type: "JSON" },
+            { name: "nonfinite", type: "DOUBLE" },
+            { name: "bytes", type: "BLOB" },
+            { name: "day", type: "DATE" },
+          ],
+          rows: [
+            [
+              42,
+              1.25,
+              true,
+              "",
+              null,
+              { $mori: "integer", value: "9007199254740993" },
+              { $mori: "decimal", value: "123456789012345678.000001" },
+              {
+                name: "Vienna",
+                values: [1, 2, null],
+                flag: false,
+                large: { $mori: "integer", value: "9007199254740993" },
+                nested: [{ ["__proto__"]: 3 }],
+                document: true,
+              },
+              [true, { x: 2 }],
+              { $mori: "json", value: null },
+              { $mori: "float", value: "NaN" },
+              { $mori: "bytes", value: "00ff" },
+              "2026-12-02",
+            ],
+          ],
+        });
+      }
+    } finally {
+      await page.close();
+    }
+  },
+  30_000,
+);
+
+const exportQueries = {
+  duckdb:
+    "SELECT i AS id, (i / 2)::DOUBLE AS ratio, (i * 1.25)::DECIMAL(10,2) AS amount, " +
+    "9007199254740993 + i AS big, DATE '2026-01-01' + i::INTEGER AS day, " +
+    "TIMESTAMP '2026-01-01 00:00:00' + to_seconds(i) AS at, " +
+    "CASE WHEN i % 7 = 0 THEN NULL ELSE 'item ' || i END AS label, " +
+    "{k: i, tags: [i, i + 1]} AS record FROM range(1200) AS t(i) ORDER BY i",
+  sqlite:
+    "WITH RECURSIVE seq(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM seq WHERE i < 1199) " +
+    "SELECT i AS id, i / 2.0 AS ratio, 9007199254740993 + i AS big, " +
+    "date('2026-01-01', '+' || i || ' days') AS day, " +
+    "CASE WHEN i % 7 = 0 THEN NULL ELSE 'item ' || i END AS label FROM seq",
+} as const;
+
+const day = (i: number) =>
+  new Date(Date.UTC(2026, 0, 1 + i)).toISOString().slice(0, 10);
+const label = (i: number) => (i % 7 === 0 ? null : "item " + i);
+const big = (i: number) => ({
+  $mori: "integer",
+  value: String(9_007_199_254_740_993n + BigInt(i)),
+});
+
+it.each(["duckdb", "sqlite"] as const)(
+  "exports a filtered %s result beyond one page as typed JSON",
+  async (engine) => {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10_000);
+    await page.addInitScript(() => {
+      Object.defineProperty(window, "showSaveFilePicker", { value: undefined });
+    });
+    try {
+      await page.goto(selectionOpen);
+      await page
+        .getByRole("link", { name: new RegExp("^" + engine + "-export[.]csv") })
+        .click();
+      const notebook = page.getByRole("region", { name: "Notebook view" });
+      const editor = notebook.getByRole("textbox", { name: /Code of/ }).first();
+      await editor.fill(exportQueries[engine]);
+      await editor.press("ControlOrMeta+Enter");
+      const table = notebook.getByRole("region", { name: /Table output/ }).first();
+      await table.getByText(/^1–\d+ of 1,200 rows$/).waitFor();
+
+      await table.getByRole("button", { name: "Summary and filters for id" }).click();
+      const summary = table.getByRole("region", { name: "Summary of id" });
+      await summary
+        .getByRole("combobox", { name: "Filter operator for id" })
+        .selectOption("gte");
+      await summary.getByRole("textbox", { name: "Filter value for id" }).fill("100");
+      await summary.getByRole("button", { name: "Add filter" }).click();
+      await summary.getByRole("button", { name: "Close" }).click();
+      await table.getByRole("button", { name: "Sort id ascending" }).click();
+      await table.getByRole("button", { name: "Sort id descending" }).click();
+      await table.getByText(/^1–\d+ of 1,100 rows · 1,200 total$/).waitFor();
+      await table.getByRole("gridcell", { name: "1199", exact: true }).waitFor();
+
+      await table.getByRole("button", { name: "Export", exact: true }).click();
+      const download = async (format: "JSON" | "CSV") => {
+        await table.getByRole("button", { name: format, exact: true }).click();
+        const [file] = await Promise.all([
+          page.waitForEvent("download"),
+          table
+            .getByRole("link", {
+              name: new RegExp("^Download .*[.]" + format.toLowerCase() + "$"),
+            })
+            .click(),
+        ]);
+        return NodeFs.readFile(await file.path(), "utf8");
+      };
+      const exported: unknown = JSON.parse(await download("JSON"));
+      const ids = Array.from({ length: 1100 }, (_, i) => 1199 - i);
+      if (engine === "duckdb") {
+        expect(exported).toEqual({
+          columns: [
+            { name: "id", type: "BIGINT" },
+            { name: "ratio", type: "DOUBLE" },
+            { name: "amount", type: "DECIMAL(10,2)" },
+            { name: "big", type: "BIGINT" },
+            { name: "day", type: "DATE" },
+            { name: "at", type: "TIMESTAMP" },
+            { name: "label", type: "VARCHAR" },
+            { name: "record", type: 'STRUCT("k" BIGINT, "tags" BIGINT[])' },
+          ],
+          rows: ids.map((i) => [
+            i,
+            i / 2,
+            { $mori: "decimal", value: (i * 1.25).toFixed(2) },
+            big(i),
+            day(i),
+            `${day(0)} ${new Date(i * 1000).toISOString().slice(11, 19)}`,
+            label(i),
+            { k: i, tags: [i, i + 1] },
+          ]),
+        });
+      } else {
+        expect(exported).toEqual({
+          columns: [
+            { name: "id", type: "INTEGER" },
+            { name: "ratio", type: "REAL" },
+            { name: "big", type: "INTEGER" },
+            { name: "day", type: "TEXT" },
+            { name: "label", type: "TEXT" },
+          ],
+          rows: ids.map((i) => [
+            i,
+            i % 2 === 0 ? { $mori: "real", value: i / 2 } : i / 2,
+            big(i),
+            day(i),
+            label(i),
+          ]),
+        });
+      }
+
+      const csv = (await download("CSV")).split("\r\n");
+      expect(csv).toHaveLength(1102);
+      expect(csv.slice(1, -1).map((line) => Number(line.split(",")[0]))).toEqual(ids);
+    } finally {
+      await page.close();
+    }
+  },
+  30_000,
+);
+
+it.each(["duckdb", "sqlite"] as const)(
+  "keeps a completed %s preview completed after a later statement fails",
+  async (engine) => {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    page.setDefaultTimeout(10_000);
+    try {
+      await page.goto(selectionOpen);
+      await page
+        .getByRole("link", { name: new RegExp("^" + engine + "-preview[.]csv") })
+        .click();
+      const database = page.getByRole("region", { name: "Database view" });
+      await database.getByRole("button", { name: /^data/ }).click();
+      await database.getByRole("button", { name: "Preview rows", exact: true }).click();
+      const preview = database.getByRole("region", {
+        name: "Preview · up to 100 rows",
+      });
+      await preview.getByText("1–3 of 3 rows", { exact: true }).waitFor();
+
+      const notebook = page.getByRole("region", { name: "Notebook view" });
+      const editor = notebook.getByRole("textbox", { name: "Code of data" });
+      await editor.fill("SELECT 1 AS one;\nCREATE TABLE extra(x INTEGER);");
+      await editor.evaluate((node: HTMLTextAreaElement) => {
+        node.focus();
+        node.setSelectionRange(node.value.indexOf("CREATE"), node.value.length);
+      });
+      await editor.press("ControlOrMeta+Enter");
+      await notebook
+        .getByRole("region", { name: "Selected SQL result" })
+        .getByText("Persistent changes require a read-write workspace.")
+        .waitFor();
+
+      await preview.getByRole("gridcell", { name: "Vienna", exact: true }).waitFor();
+      expect(await preview.getByRole("status").first().textContent()).toBe(
+        "1–3 of 3 rows",
+      );
+      expect(await preview.getByRole("button", { name: "Cancel" }).count()).toBe(0);
+      expect(await preview.getByRole("button", { name: "Dismiss" }).count()).toBe(1);
+    } finally {
+      await page.close();
+    }
+  },
+  30_000,
+);
+
+it("scrolls a 12,000-row result through bounded pages and resets after selection changes", async () => {
+  const page = await browser.newPage({ viewport: { width: 1100, height: 850 } });
+  page.setDefaultTimeout(8000);
+  const transfers: Array<Promise<number>> = [];
+  page.on("response", (response) => {
+    if (response.ok() && response.url().endsWith("/relation/query")) {
+      transfers.push(response.body().then((bytes) => bytes.length));
+    }
+  });
+  try {
+    await page.goto(selectionOpen);
+    await page.getByRole("link", { name: /^scroll\.csv/ }).click();
+    const pane = page.getByRole("region", { name: "Notebook view" });
+    const editor = pane.getByRole("textbox", { name: /Code of/ }).first();
+    await editor.fill(
+      "SELECT i AS id, CASE i%2 WHEN 0 THEN 'even' ELSE 'odd' END AS group FROM range(12000) AS t(i) ORDER BY i",
+    );
+    await editor.press("ControlOrMeta+Enter");
+    const table = pane.getByRole("region", { name: /Table output/ }).first();
+    const grid = table.getByRole("grid");
+    await grid.getByRole("gridcell", { name: "0", exact: true }).waitFor();
+    expect(await grid.getAttribute("aria-rowcount")).toBe("12001");
+    const initialRows = await grid.getByRole("row").count();
+    await grid.hover();
+    const before = transfers.length;
+    await page.mouse.wheel(0, 288_000);
+    await grid.getByRole("gridcell", { name: "9000", exact: true }).waitFor();
+    const deepRows = await grid.getByRole("row").count();
+    const deepBytes = (await Promise.all(transfers.slice(before))).reduce(
+      (sum, n) => sum + n,
+      0,
+    );
+    expect(initialRows).toBeLessThan(25);
+    expect(deepRows).toBeLessThan(25);
+    expect(transfers.length - before).toBeLessThanOrEqual(4);
+    expect(deepBytes).toBeGreaterThan(0);
+    expect(deepBytes).toBeLessThan(10_000);
+
+    const jump = table.getByRole("spinbutton", { name: "Jump to row" });
+    await jump.fill("10001");
+    await jump.press("Enter");
+    await grid.getByRole("gridcell", { name: "10000", exact: true }).waitFor();
+    await grid.focus();
+    await grid.press("PageDown");
+    await expect
+      .poll(async () => (await grid.getAttribute("aria-activedescendant")) !== null)
+      .toBe(true);
+    await grid.press("ControlOrMeta+End");
+    await grid.getByRole("gridcell", { name: "11999", exact: true }).waitFor();
+
+    await grid.getByRole("button", { name: "Sort id ascending" }).click();
+    await grid.getByRole("gridcell", { name: "0", exact: true }).waitFor();
+    await grid.getByRole("button", { name: "Sort id descending" }).click();
+    await grid.getByRole("gridcell", { name: "11999", exact: true }).waitFor();
+    await jump.fill("10001");
+    await jump.press("Enter");
+    await grid.getByRole("gridcell", { name: "1999", exact: true }).waitFor();
+    await table.getByRole("searchbox", { name: "Search rows" }).fill("even");
+    await grid.getByRole("gridcell", { name: "11998", exact: true }).waitFor();
+    expect(await grid.getAttribute("aria-rowcount")).toBe("6001");
+    expect(await grid.evaluate((node) => node.scrollTop)).toBe(0);
+  } finally {
+    await page.close();
+  }
+}, 30_000);
+
+it("jumps to an exact row when a result exceeds the browser scroll range", async () => {
+  const page = await browser.newPage();
+  page.setDefaultTimeout(8000);
+  try {
+    await page.goto(selectionOpen);
+    await page.getByRole("link", { name: /^scroll-cap[.]csv/ }).click();
+    const pane = page.getByRole("region", { name: "Notebook view" });
+    const editor = pane.getByRole("textbox", { name: /Code of/ }).first();
+    await editor.fill("SELECT i AS id FROM range(300000) AS t(i) ORDER BY i");
+    await editor.press("ControlOrMeta+Enter");
+    const table = pane.getByRole("region", { name: /Table output/ }).first();
+    await table.getByRole("gridcell", { name: "0", exact: true }).waitFor();
+    const jump = table.getByRole("spinbutton", { name: "Jump to row" });
+    await jump.fill("250005");
+    await jump.press("Enter");
+    await table.getByText(/^250,005–\d+,\d+ of 300,000 rows$/).waitFor();
+    await table.getByRole("gridcell", { name: "250004", exact: true }).waitFor();
+  } finally {
+    await page.close();
+  }
+}, 30_000);
+
+it.each(["duckdb", "sqlite"] as const)(
+  "copies and runs a %s selection in an editable notebook cell",
+  async (engine) => {
+    const page = await browser.newPage({
+      permissions: ["clipboard-read", "clipboard-write"],
+    });
+    page.setDefaultTimeout(8000);
+    try {
+      await page.goto(selectionOpen);
+      await page
+        .getByRole("link", { name: new RegExp(`^${engine}-selection\\.csv`) })
+        .click();
+      const pane = page.getByRole("region", { name: "Notebook view" });
+      const source = pane.getByRole("article", { name: /: data$/ });
+      const table = source.getByRole("region", { name: "Table output for data" });
+      await source.getByRole("button", { name: "Run cell", exact: true }).click();
+      await table
+        .getByRole("gridcell", { name: "match", exact: true })
+        .first()
+        .waitFor();
+
+      await table.getByRole("searchbox", { name: "Search rows" }).fill("MATCH");
+      await table
+        .getByRole("button", { name: 'Summary and filters for record"id' })
+        .click();
+      const summary = table.getByRole("region", { name: 'Summary of record"id' });
+      await summary
+        .getByRole("combobox", { name: /Filter operator/ })
+        .selectOption("gte");
+      await summary.getByRole("textbox", { name: /Filter value/ }).fill("4");
+      await summary.getByRole("button", { name: "Add filter" }).click();
+      await summary.getByRole("button", { name: "Close" }).click();
+      await table.getByRole("button", { name: "Sort Sort by ascending" }).click();
+      await table.getByRole("button", { name: "Columns", exact: true }).click();
+      await table.getByRole("checkbox", { name: "Sort by", exact: true }).uncheck();
+      await table.getByRole("button", { name: "Columns", exact: true }).click();
+      await table.getByText("1–4 of 4 rows · 6 total", { exact: true }).waitFor();
+      const selected = await table.getByRole("gridcell").allTextContents();
+      expect(selected).toEqual([
+        "7",
+        "match",
+        "4",
+        "match",
+        "9",
+        "MATCH",
+        "6",
+        "match",
+      ]);
+
+      await table.getByRole("button", { name: "Selection SQL" }).click();
+      await table.getByRole("button", { name: "Copy SQL" }).click();
+      const sql = await table.locator(".relation-sql code").innerText();
+      expect(sql).toContain('FROM "main"."data" AS source');
+      await expect
+        .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+        .toBe(sql);
+      await table.getByRole("button", { name: "Add query cell" }).click();
+      const generated = pane.getByRole("article").last();
+      const editor = generated.getByRole("textbox", { name: /Code of/ });
+      await expect.poll(() => editor.inputValue()).toBe(sql);
+      await editor.fill(sql + "\n-- edited selection");
+      await editor.press("ControlOrMeta+Enter");
+      const rendered = generated.getByRole("grid");
+      await rendered.getByRole("gridcell").first().waitFor();
+      expect(await rendered.getByRole("gridcell").allTextContents()).toEqual(selected);
+    } finally {
+      await page.close();
+    }
+  },
+  60_000,
+);
+
+it.each(["duckdb", "sqlite"] as const)(
+  "joins two %s snapshots from the workbench",
+  async (engine) => {
+    const page = await browser.newPage();
+    page.setDefaultTimeout(8000);
+    try {
+      await page.goto(selectionOpen);
+      const host = page.getByRole("article").filter({
+        has: page.getByRole("link", {
+          name: new RegExp("^" + engine + "-selection[.]csv"),
+        }),
+      });
+      await host.getByRole("button", { name: "Join data" }).click();
+      const dialog = page.getByRole("dialog", { name: "Join data" });
+      const label = engine === "duckdb" ? "DuckDB" : "SQLite";
+      await dialog.getByLabel("Source 1").selectOption({
+        label: engine + "-selection.csv · " + label + " snapshot",
+      });
+      await dialog.getByLabel("Source 2").selectOption({
+        label: engine + "-inventory.csv · " + label + " snapshot",
+      });
+      await dialog.getByRole("button", { name: "Open join notebook" }).click();
+
+      const database = page.getByRole("region", { name: "Database view" });
+      const left = engine === "duckdb" ? "source_1.main" : "source_1";
+      const right = engine === "duckdb" ? "source_2.main" : "source_2";
+      await database.getByRole("heading", { name: left, exact: true }).waitFor();
+      await database.getByRole("heading", { name: right, exact: true }).waitFor();
+
+      const notebook = page.getByRole("region", { name: "Notebook view" });
+      const joined = notebook.getByRole("article", { name: /: joined$/ });
+      await joined.getByRole("button", { name: "Run cell", exact: true }).click();
+      const result = joined.getByRole("region", { name: "Table output for joined" });
+      await result.getByRole("gridcell", { name: "231", exact: true }).waitFor();
+      expect(
+        await result.getByRole("gridcell", { name: "789", exact: true }).count(),
+      ).toBe(0);
+      await page.reload();
+      await result.getByRole("gridcell", { name: "231", exact: true }).waitFor();
+    } finally {
+      await page.close();
+    }
+  },
+  30_000,
 );
