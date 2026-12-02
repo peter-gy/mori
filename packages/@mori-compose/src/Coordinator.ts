@@ -35,6 +35,7 @@
 import * as Backend from "@mori/core/Backend";
 import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
+import type * as Bindings from "@mori/protocol/Bindings";
 import { Deferred, Effect, Exit, Result, Scope, Semaphore } from "effect";
 import { marked } from "marked";
 import * as Analysis from "./Analysis.ts";
@@ -43,6 +44,7 @@ import type * as Engines from "./Engines.ts";
 import * as Grammar from "./Grammar.ts";
 import * as Links from "./Links.ts";
 import * as Mirror from "./Mirror.ts";
+import * as Syntax from "./Syntax.ts";
 import * as Plan from "./Plan.ts";
 import * as Projection from "./Projection.ts";
 import { failure } from "./Run.ts";
@@ -92,9 +94,18 @@ interface Runtime {
   /** The engines whose child runtime it is starting, each done once that start settles. */
   readonly starting: Map<string, Deferred.Deferred<void>>;
   readonly mirror: Mirror.Mirror;
+  /** The child that declared each binding the runtime forwards, with its runtime. */
+  readonly bindings: ReadonlyMap<
+    string,
+    { readonly child: Child.Child; readonly runtime: Protocol.RuntimeId }
+  >;
   stopping: boolean;
   ended: boolean;
 }
+
+/** Refuses a binding commit the runtime cannot forward to an engine. */
+const refuse = (detail: string) =>
+  new Protocol.Problems.InvalidRequestProblem({ detail });
 
 const captureKey = (name: string, revision: Protocol.Revision) =>
   `${name}\u0000${revision.execution_id}\u0000${revision.update}`;
@@ -1325,6 +1336,26 @@ export const make =
         );
       };
 
+      // Each cell of an engine's kind as a run writes it into the engine's projection.
+      const engineCells = (kind: string) => {
+        const document = ctx.currentDocument?.() ?? statusDocument;
+
+        return [...document.cells.values()].flatMap((cell): Array<Projection.Entry> => {
+          const parsed = Grammar.parse(cell.code);
+          const projection = projections.get(kind);
+
+          return parsed.kind === kind && projection !== undefined
+            ? [
+                {
+                  id: projection.cell(cell.id),
+                  code: parsed.body,
+                  name: cell.name,
+                  config: cell.config,
+                },
+              ]
+            : [];
+        });
+      };
       const backend: Backend.Backend<Prepared> = {
         queryRelation: (executionId, revision, query) =>
           Effect.suspend(() => {
@@ -1345,6 +1376,104 @@ export const make =
                 ),
               );
           }),
+        exportRelation: (executionId, revision, selection, destination) =>
+          Effect.suspend(() => {
+            const held = relations.get(executionId);
+            if (
+              !held ||
+              held.descriptor.revision !== revision ||
+              !held.child.exportRelation ||
+              held.child.lost()
+            ) {
+              return Effect.succeed(false);
+            }
+            return held.child
+              .exportRelation(held.execution, revision, selection, destination)
+              .pipe(
+                Effect.mapError(
+                  (error) => new Backend.BackendError({ message: error.message }),
+                ),
+              );
+          }),
+        sqlSelectionQuery: (_document, executionId, revision, selection) =>
+          Effect.suspend(() => {
+            const held = relations.get(executionId);
+            if (
+              !held ||
+              held.descriptor.revision !== revision ||
+              !held.child.sqlSelectionQuery ||
+              held.child.lost()
+            ) {
+              return Effect.succeed(null);
+            }
+            return held.child
+              .sqlSelectionQuery(held.execution, revision, selection)
+              .pipe(
+                // The query runs in the SQL engine, so a new cell names it.
+                Effect.map((query) =>
+                  query?.kind === "sql"
+                    ? { ...query, code: `%%sql\n${query.code}` }
+                    : query,
+                ),
+                Effect.mapError(
+                  (error) => new Backend.BackendError({ message: error.message }),
+                ),
+              );
+          }),
+        commitBinding: (id, value) =>
+          Effect.gen(function* () {
+            const current = runtime;
+            const target = current?.bindings.get(id);
+            if (
+              !current ||
+              current.ended ||
+              current.stopping ||
+              !target?.child.bindings ||
+              !target.child.commitBinding
+            ) {
+              return yield* refuse(`No engine of this runtime offers ${id}`);
+            }
+            const held = (yield* target.child.bindings).find(
+              (binding) => binding.id === id && binding.runtime_id === target.runtime,
+            );
+
+            if (held === undefined) {
+              return yield* refuse(`The engine's runtime no longer offers ${id}`);
+            }
+            yield* target.child
+              .commitBinding(id, {
+                runtime_id: target.runtime,
+                revision: held.revision,
+                value,
+              })
+              .pipe(
+                Effect.catchTags({
+                  InvalidRequestProblem: (problem) => Effect.fail(problem),
+                  StaleBindingProblem: () =>
+                    Effect.fail(refuse(`The engine's binding ${id} changed`)),
+                  NotFoundProblem: () =>
+                    Effect.fail(refuse(`The engine's runtime no longer offers ${id}`)),
+                  // The child may have applied the value, so the runtime ends.
+                  ChildError: (error) => Effect.die(error),
+                }),
+              );
+
+            if (options.onCellChange !== "autorun" || ctx.schedule === undefined) {
+              return;
+            }
+            const document = ctx.currentDocument?.() ?? statusDocument;
+            const analysis = yield* Effect.option(analyzer.latest(document));
+
+            if (analysis._tag === "None") {
+              return;
+            }
+            const readers = [...document.cells.values()].flatMap((cell) =>
+              analysis.value.cells[cell.id]?.refs.includes(id) ? [cell.id] : [],
+            );
+
+            yield* ctx.schedule(current.id, document.etag, readers);
+          }),
+        syntax: Syntax.syntax,
         readValue: (name, revision, accept) =>
           Effect.gen(function* () {
             const captured = captures.get(captureKey(name, revision));
@@ -1423,7 +1552,21 @@ export const make =
               // interrupted preparation stops every child runtime it started.
               yield* Effect.gen(function* () {
                 const child = yield* projection.execution;
-                const runtime = (yield* child.live) ?? (yield* child.start);
+                let runtime = yield* child.live;
+
+                if (runtime === null) {
+                  // A child's runtime declares the bindings of the cells its document
+                  // holds when it starts, so it starts with every cell of its engine.
+                  const cells = engineCells(kind);
+
+                  if (
+                    child.bindings !== undefined &&
+                    cells.some((cell) => projection.engine.forms.declares(cell.code))
+                  ) {
+                    yield* projection.write(child, cells);
+                  }
+                  runtime = yield* child.start;
+                }
 
                 children.push({ kind, child, runtime });
               }).pipe(
@@ -1455,6 +1598,25 @@ export const make =
           }),
         start: (runtimeId, prepared) =>
           Effect.gen(function* () {
+            const forwarded = new Map<
+              string,
+              { readonly child: Child.Child; readonly runtime: Protocol.RuntimeId }
+            >();
+            const declared: Array<Pick<Bindings.Binding, "id" | "value" | "control">> =
+              [];
+
+            for (const { child, runtime: started } of prepared.children) {
+              for (const binding of child.bindings ? yield* child.bindings : []) {
+                if (binding.runtime_id === started.id && !forwarded.has(binding.id)) {
+                  forwarded.set(binding.id, { child, runtime: started.id });
+                  declared.push({
+                    id: binding.id,
+                    value: binding.value,
+                    control: binding.control,
+                  });
+                }
+              }
+            }
             const current: Runtime = {
               id: runtimeId,
               scope: yield* Scope.fork(scope),
@@ -1468,6 +1630,7 @@ export const make =
                 spool: options.spool,
                 relations,
                 revisions,
+                bindings: new Set(forwarded.keys()),
                 attempt: attemptOf,
                 capture,
                 invalidate,
@@ -1477,6 +1640,7 @@ export const make =
                 completed,
                 publishSegment,
               }),
+              bindings: forwarded,
               stopping: false,
               ended: false,
             };
@@ -1498,6 +1662,7 @@ export const make =
             yield* report(
               Backend.Event.Running({
                 runtimeId,
+                bindings: declared,
                 version:
                   prepared.children.find(({ kind }) => kind === "python")?.runtime
                     .marimo_version ?? null,

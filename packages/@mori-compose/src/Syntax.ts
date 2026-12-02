@@ -1,0 +1,59 @@
+/**
+ * Describes composite cells for clients by handing each body to the parser of the
+ * engine its marker names.
+ *
+ * A `%%sql` body reads as the SQL host reads it, a `%%js` body as the JavaScript host
+ * does, and Python, marked or not, by the marimo convention. Ranges the engine's parser
+ * reports for a body move down past the marker line. Markdown and link cells have no
+ * parameters.
+ *
+ * @module
+ */
+import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
+import { Analysis } from "@mori/js";
+import type * as Syntax from "@mori/protocol/Syntax";
+import { describeSqlCell } from "@mori/sql";
+import * as Grammar from "./Grammar.ts";
+
+const plain = (language: string): Syntax.Description => ({
+  language,
+  parameters: [],
+  sql: null,
+});
+
+/** Moves a body's description into the cell's code, below the marker line. */
+function shifted(description: Syntax.Description, parsed: Grammar.Parsed) {
+  return {
+    ...description,
+    parameters: description.parameters.map((parameter) => ({
+      ...parameter,
+      range: Grammar.shift(parameter.range, parsed),
+    })),
+    sql:
+      description.sql === null
+        ? null
+        : { ...description.sql, range: Grammar.shift(description.sql.range, parsed) },
+  };
+}
+
+/** Describes one composite cell. */
+function describe(code: string): Syntax.Description {
+  const parsed = Grammar.parse(code);
+
+  switch (parsed.kind) {
+    case "python":
+      return shifted(MarimoSyntax.describe(parsed.body), parsed);
+    case "sql":
+      return shifted(describeSqlCell(parsed.body), parsed);
+    case "js":
+      return shifted(Analysis.describe(parsed.body), parsed);
+    case "md":
+      return plain("markdown");
+    case "link":
+    case null:
+      return plain("plaintext");
+  }
+}
+
+/** The syntax a composite notebook declares, whose unmarked cells are Python. */
+export const syntax = { language: MarimoSyntax.language, describe };

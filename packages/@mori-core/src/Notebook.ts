@@ -146,6 +146,8 @@ export interface Interface {
   readonly runtime: Effect.Effect<Protocol.Runtime | null>;
   /** The latest analysis, which may describe an earlier revision. */
   readonly analysis: Effect.Effect<Protocol.Analysis | null>;
+  /** The bindings the runtime declared, at their current values, empty without a ready runtime. */
+  readonly bindings: Effect.Effect<ReadonlyArray<Bindings.Binding>>;
   /** A run the notebook still retains. */
   readonly run: (runId: string) => Effect.Effect<Protocol.Run | undefined>;
   /**
@@ -1926,6 +1928,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     document: Ref.get(document),
     runtime: Effect.sync(() => runtime),
     analysis: Effect.sync(() => analysis),
+    bindings: Effect.sync(() => [...bindings.values()]),
     run: (runId) => Effect.sync(() => executions.run(runId)),
 
     edit: (changes, requestId) =>

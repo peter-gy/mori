@@ -66,6 +66,8 @@ export interface Forms {
   readonly export: (name: string) => string;
   /** Whether a cell's body is one of the forms, which only the coordinator writes. */
   readonly isForm: (body: string) => boolean;
+  /** Whether a cell's body declares a runtime binding, which a runtime reads as it starts. */
+  readonly declares: (body: string) => boolean;
 }
 
 /** What an engine's host receives when the composite host launches it. */
@@ -129,6 +131,7 @@ const sqlForms: Forms = {
 
     return kind === "import" || kind === "export";
   },
+  declares: () => false,
 };
 
 /** JavaScript, through a private `@mori/js` host whose projections are files in its folder. */
@@ -158,7 +161,12 @@ const jsForms: Forms = {
     Analysis.parseCell(`const ${name} = await mori.load(null);`).form?.name === name,
   load: (name, handle) => `const ${name} = await mori.load(${literal(handle)});`,
   export: (name) => `mori.export(${name});`,
-  isForm: (body) => Analysis.parseCell(body).form !== null,
+  isForm: (body) => {
+    const kind = Analysis.parseCell(body).form?.kind;
+
+    return kind === "load" || kind === "export";
+  },
+  declares: (body) => Analysis.parseCell(body).form?.kind === "live",
 };
 
 /** How to run the Python engine. */

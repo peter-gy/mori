@@ -47,6 +47,11 @@ export interface Options {
   readonly relations: Map<string, RelationAddress>;
   /** The revision each public name holds, which bindings move. */
   readonly revisions: Map<string, Protocol.Revision>;
+  /**
+   * The names of the child bindings the runtime forwards. The composite's own commit
+   * already advanced each public update a child reports for one of these.
+   */
+  readonly bindings: ReadonlySet<string>;
   /** The live attempt whose child run is `childRun` on `kind`. */
   readonly attempt: (kind: string, childRun: string) => Attempt | undefined;
   /** Files the capture an export took of `name` at a composite revision. */
@@ -635,6 +640,16 @@ export function make(options: Options): Mirror {
       }
 
       const current = revisions.get(variable.name);
+
+      if (
+        current !== undefined &&
+        current.update < variable.revision.update &&
+        options.bindings.has(variable.name)
+      ) {
+        revisions.set(variable.name, { ...current, update: variable.revision.update });
+
+        return;
+      }
 
       if (current !== undefined && current.update < variable.revision.update) {
         for (

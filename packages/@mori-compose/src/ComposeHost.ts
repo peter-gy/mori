@@ -86,11 +86,11 @@ export const operations = [
       ![
         "runtime.execute",
         "notebook.open",
-        "mori.relation.export",
         "mori.sql.catalog",
         "mori.sql.catalog.query",
       ].includes(operation),
   ),
+  "mori.binding.commit",
   "mori.value.read",
 ];
 

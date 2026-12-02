@@ -19,7 +19,9 @@
 import type { ReadResult } from "@mori/core/Value";
 import type * as Host from "@mori/core/Host";
 import * as Protocol from "@mori/core/Protocol";
+import type * as Bindings from "@mori/protocol/Bindings";
 import * as Relations from "@mori/protocol/Relations";
+import type * as Sql from "@mori/protocol/Sql";
 import { Deferred, Effect, Exit, Queue, Schema } from "effect";
 import type * as Engines from "./Engines.ts";
 
@@ -78,11 +80,40 @@ export interface Child {
     revision: string,
     query: Relations.Query,
   ) => Effect.Effect<Relations.Result | null, ChildError>;
+  /** Writes a retained table as Parquet, or answers false when it is gone. */
+  readonly exportRelation?: (
+    executionId: Protocol.ExecutionId,
+    revision: string,
+    selection: Relations.ExportSelection,
+    destination: string,
+  ) => Effect.Effect<boolean, ChildError>;
+  /** Compiles a selection of a retained table into SQL, or answers null when it is gone. */
+  readonly sqlSelectionQuery?: (
+    executionId: Protocol.ExecutionId,
+    revision: string,
+    selection: Relations.ExportSelection,
+  ) => Effect.Effect<Sql.SelectionQuery | null, ChildError>;
   readonly readValue?: (
     name: string,
     revision: Protocol.Revision,
     accept?: string,
   ) => Effect.Effect<ReadResult | null, ChildError>;
+  /** The bindings the child's runtime declared, at their current values. */
+  readonly bindings?: Effect.Effect<ReadonlyArray<Bindings.Binding>>;
+  /**
+   * Commits a value to a binding of the child's runtime. A refusal is the problem the
+   * child answered with, and a `ChildError` leaves the outcome unknown.
+   */
+  readonly commitBinding?: (
+    id: string,
+    commit: Bindings.Commit,
+  ) => Effect.Effect<
+    Bindings.Binding,
+    | ChildError
+    | Protocol.Problems.InvalidRequestProblem
+    | Bindings.StaleBindingProblem
+    | Protocol.Problems.NotFoundProblem
+  >;
   readonly id: string;
   /** How the coordinator writes import and export cells this child runs. */
   readonly forms: Pick<Engines.Forms, "load" | "export">;
@@ -441,11 +472,13 @@ const embedded = Effect.fnUntraced(function* (
     runtime !== null && runtime.state.status !== "ended" ? runtime : null,
   );
 
+  const operations = host.record(notebookId)?.operations ?? [];
+
   const child: Child = {
     id: notebookId,
     forms: connection.forms,
     document: handle.document,
-    ...(host.record(notebookId)?.operations.includes("mori.relation.query") && {
+    ...(operations.includes("mori.relation.query") && {
       queryRelation: (executionId, revision, query) =>
         host.queryRelation(notebookId, executionId, revision, query).pipe(
           Effect.catchTags({
@@ -454,6 +487,51 @@ const embedded = Effect.fnUntraced(function* (
           }),
           Effect.mapError(refused),
         ),
+    }),
+    ...(operations.includes("mori.relation.export") && {
+      exportRelation: (executionId, revision, selection, destination) =>
+        handle.exportRelation(executionId, revision, selection, destination).pipe(
+          Effect.as(true),
+          Effect.catchTags({
+            NotFoundProblem: () => Effect.succeed(false),
+            StaleRelationProblem: () => Effect.succeed(false),
+          }),
+          Effect.mapError(refused),
+        ),
+    }),
+    ...(operations.includes("mori.sql.selection") && {
+      sqlSelectionQuery: (executionId, revision, selection) =>
+        handle.sqlSelectionQuery(executionId, revision, selection).pipe(
+          Effect.catchTags({
+            NotFoundProblem: () => Effect.succeed(null),
+            StaleRelationProblem: () => Effect.succeed(null),
+          }),
+          Effect.mapError(refused),
+        ),
+    }),
+    ...(operations.includes("mori.binding.commit") && {
+      bindings: handle.bindings,
+      commitBinding: (id, commit) =>
+        host
+          .commitBinding({ key: null, notebookId, body: { id, ...commit } })
+          .pipe(
+            Effect.catch(
+              (
+                error,
+              ): Effect.Effect<
+                never,
+                | ChildError
+                | Protocol.Problems.InvalidRequestProblem
+                | Bindings.StaleBindingProblem
+                | Protocol.Problems.NotFoundProblem
+              > =>
+                error._tag === "InvalidRequestProblem" ||
+                error._tag === "StaleBindingProblem" ||
+                error._tag === "NotFoundProblem"
+                  ? Effect.fail(error)
+                  : Effect.fail(refused(error)),
+            ),
+          ),
     }),
     readValue: (name, revision, accept) =>
       handle.readValue(name, revision, accept).pipe(
