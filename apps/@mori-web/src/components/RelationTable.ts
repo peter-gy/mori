@@ -1298,7 +1298,8 @@ export const RelationTable = RelationTableDef.make({
             " rows" +
             (allRows === null || total === allRows
               ? ""
-              : " · " + count(allRows) + " total");
+              : " · " + count(allRows) + " total") +
+            (props.data.truncated ? " · first rows of a larger result" : "");
     return h.section
       .class("relation-table")
       .attr("aria-label", `Table output for ${props.label}`)
