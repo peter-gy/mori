@@ -5,12 +5,14 @@ import type * as Relations from "@mori/protocol/Relations";
 import { Bars, bars } from "./distribution.ts";
 import type { Operator } from "./filters.ts";
 import { added, allowed, applied, drafted, operators } from "./filters.ts";
-import { columnKind, count, summaryValue } from "./format.ts";
+import type { Kind } from "./format.ts";
+import { count, summaryValue } from "./format.ts";
 
 export type PanelState = {
   readonly column: number;
   readonly name: string;
   readonly type: string;
+  readonly kind: Kind;
   readonly direction: "asc" | "desc" | undefined;
   readonly profile: Relations.Profile | null;
   /** Why the profile is missing: loading, or the host's message. */
@@ -29,6 +31,7 @@ export type PanelMessages<M> = {
   readonly submit: M;
   readonly hide: M;
   readonly retry: M;
+  readonly close: M;
 };
 
 /** The panel's body. The caller places it in a popover under the column's header. */
@@ -37,8 +40,7 @@ export const ColumnPanel = <M>(
   state: PanelState,
   messages: PanelMessages<M>,
 ) => {
-  const { column, name, type, direction, profile, filters } = state;
-  const kind = columnKind(type);
+  const { column, name, type, kind, direction, profile, filters } = state;
   const filter = drafted(column, state.operator, state.literal, type);
   const sortButton = (target: "asc" | "desc", label: string) =>
     h.button
@@ -55,6 +57,11 @@ export const ColumnPanel = <M>(
     h.header.children(
       h.strong.attr("title", name).children(name),
       h.code.children(type || "unknown type"),
+      h.button
+        .class("md-icon-button relation-panel-close")
+        .attrs({ type: "button", "aria-label": "Close column panel", title: "Close" })
+        .on("click", messages.close)
+        .children(Icon(h, "close", 14)),
     ),
     h.div
       .class("relation-segments")
@@ -78,14 +85,23 @@ export const ColumnPanel = <M>(
               ["Rows", count(profile.total)],
               ["Distinct", count(profile.distinct)],
               ["Null", count(profile.nulls)],
-              [
-                "Min",
-                profile.min === null ? "–" : summaryValue(profile.min, kind, name),
-              ],
-              [
-                "Max",
-                profile.max === null ? "–" : summaryValue(profile.max, kind, name),
-              ],
+              // Text has no useful range: its alphabetical ends say little.
+              ...(kind === "text" || kind === "boolean"
+                ? []
+                : [
+                    [
+                      "Min",
+                      profile.min === null
+                        ? "–"
+                        : summaryValue(profile.min, kind, name),
+                    ],
+                    [
+                      "Max",
+                      profile.max === null
+                        ? "–"
+                        : summaryValue(profile.max, kind, name),
+                    ],
+                  ]),
             ].map(([label, value]) =>
               h.div
                 .key(label)
@@ -101,7 +117,10 @@ export const ColumnPanel = <M>(
                   name,
                   bars: bars(profile, column, kind, name, 0),
                   filters,
-                  rest: `${summaryValue(profile.min, kind, name)} – ${summaryValue(profile.max, kind, name)}`,
+                  rest: [
+                    summaryValue(profile.min, kind, name),
+                    summaryValue(profile.max, kind, name),
+                  ],
                   pick: messages.pick,
                   focusable: true,
                 }),

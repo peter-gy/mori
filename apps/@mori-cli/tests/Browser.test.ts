@@ -1540,6 +1540,100 @@ it("queries and exports a retained table in the normal notebook output", async (
   }
 }, 60_000);
 
+it("moves through a table's headers and cells from the keyboard", async () => {
+  const page = await browser.newPage({ viewport: { width: 1100, height: 850 } });
+  page.setDefaultTimeout(8000);
+  try {
+    await page.goto(open);
+    await page.getByRole("link", { name: /^records\.js/ }).click();
+    await page.getByRole("article", { name: /records/ }).waitFor();
+    // An earlier test may have run the notebook. A second run would replace the table.
+    const run = page.getByRole("button", { name: /^Run (notebook|stale)/ });
+    if (await run.isEnabled()) {
+      await run.click();
+    }
+    const table = page.getByRole("region", { name: "Table output for records" });
+    const grid = table.getByRole("grid", { name: "Rows of records" });
+    await table.getByText(/^1–\d+ of 680 rows$/).waitFor();
+
+    // The table is four Tab stops: the visible range, search, actions, and the grid.
+    const focused = () =>
+      page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? null);
+    await table.getByRole("button", { name: "Jump to row", exact: true }).focus();
+    for (const stop of ["Search rows", "Table actions", "Rows of records"]) {
+      await page.keyboard.press("Tab");
+      expect(await focused()).toBe(stop);
+    }
+    await page.keyboard.press("Tab");
+    expect(await table.evaluate((node) => node.contains(document.activeElement))).toBe(
+      false,
+    );
+
+    const active = () =>
+      grid.evaluate((node) => {
+        const id = node.getAttribute("aria-activedescendant");
+        const cell = id === null ? null : document.getElementById(id);
+        return cell?.getAttribute("aria-label") ?? cell?.textContent ?? null;
+      });
+    await grid.focus();
+    await grid.press("ArrowUp");
+    await expect.poll(active).toBe("group, string");
+    await grid.press("ArrowRight");
+    await expect.poll(active).toBe("score, number");
+    await grid.press("Enter");
+    await expect.poll(active).toBe("score, number, sorted ascending");
+    await grid.press(" ");
+    await expect.poll(active).toBe("score, number, sorted descending");
+    await grid.getByRole("gridcell", { name: "679", exact: true }).waitFor();
+
+    const panel = table.getByRole("dialog", { name: "Column score" });
+    await grid.press("f");
+    await panel.getByRole("button", { name: "Hide column" }).waitFor();
+    await page.keyboard.press("Escape");
+    await expect.poll(() => panel.count()).toBe(0);
+    expect(await grid.evaluate((node) => node === document.activeElement)).toBe(true);
+    await grid.press("Alt+ArrowDown");
+    await panel.getByRole("button", { name: "Hide column" }).waitFor();
+    await page.keyboard.press("Escape");
+    await expect.poll(() => panel.count()).toBe(0);
+
+    await grid.press("ArrowDown");
+    await expect.poll(active).toBe("679");
+    await grid.press("Enter");
+    const inspector = table.getByRole("region", { name: "Row 1" });
+    await inspector.waitFor();
+    // The inspector follows a row, so the active cell stays in the body.
+    await grid.press("ArrowUp");
+    await expect.poll(active).toBe("679");
+    await grid.press("Escape");
+    await expect.poll(() => inspector.count()).toBe(0);
+
+    // A drag on a header's trailing edge widens its column, and a double-click fits it.
+    const header = grid.getByRole("columnheader", { name: "group, string" });
+    const before = await header.boundingBox();
+    if (before === null) {
+      throw new Error("Expected a visible column header");
+    }
+    const edge = before.x + before.width - 1;
+    const middle = before.y + before.height / 2;
+    await page.mouse.move(edge, middle);
+    await page.mouse.down();
+    await page.mouse.move(edge + 60, middle);
+    await page.mouse.move(edge + 120, middle);
+    await page.mouse.up();
+    await expect
+      .poll(async () => (await header.boundingBox())?.width)
+      .toBeGreaterThan(before.width + 100);
+    await page.mouse.dblclick(edge + 120, middle);
+    await expect
+      .poll(async () => (await header.boundingBox())?.width)
+      .toBeCloseTo(before.width, 0);
+    expect(await header.getAttribute("aria-sort")).toBeNull();
+  } finally {
+    await page.close();
+  }
+}, 30_000);
+
 it("manages a notebook from the launcher and workspace menus", async () => {
   const page = await browser.newPage();
   page.setDefaultTimeout(6000);
@@ -2105,6 +2199,12 @@ it.each(["duckdb", "sqlite"] as const)(
         "match",
       ]);
 
+      const selectionSql = table.getByRole("region", { name: "Selection SQL" });
+      await table.getByRole("button", { name: "Table actions" }).click();
+      await page.getByRole("menuitem", { name: "Selection SQL" }).click();
+      await selectionSql.waitFor();
+      await page.keyboard.press("Escape");
+      await expect.poll(() => selectionSql.count()).toBe(0);
       await table.getByRole("button", { name: "Table actions" }).click();
       await page.getByRole("menuitem", { name: "Selection SQL" }).click();
       await table.getByRole("button", { name: "Copy SQL" }).click();

@@ -185,7 +185,8 @@ it.each(scenarios)(
       });
       await full.getByText(/of 150 rows/).waitFor();
 
-      const metric = full.getByRole("group", { name: "Distribution of metric" });
+      // A header names its column and type, and describes the summary under its bars.
+      const metric = full.getByRole("columnheader", { name: "metric, INTEGER" });
       // Header distributions load as their columns scroll into view.
       await full
         .getByRole("button", { name: "Sort by metric" })
@@ -205,8 +206,14 @@ it.each(scenarios)(
         .getByRole("button", { name: "Column metric: summary and filters" })
         .click();
       const panel = full.getByRole("dialog", { name: "Column metric" });
-      await panel.getByText("-500", { exact: true }).waitFor();
-      await panel.getByText("1,000", { exact: true }).waitFor();
+      // The panel's histogram draws its minimum and maximum at either end.
+      await expect
+        .poll(() =>
+          panel
+            .getByRole("group", { name: "Distribution of metric" })
+            .getAttribute("aria-description"),
+        )
+        .toBe("-500 – 1,000");
       await panel
         .getByRole("button", { name: "Filter metric: 850 – 1,000, 30 rows" })
         .click();
@@ -220,7 +227,7 @@ it.each(scenarios)(
         .click();
       await full.getByText(/of 150 rows/).waitFor();
 
-      const lastColumn = full.getByRole("group", { name: "Distribution of extra_27" });
+      const lastColumn = full.getByRole("columnheader", { name: "extra_27, INTEGER" });
       await full
         .getByRole("button", { name: "Sort by extra_27" })
         .scrollIntoViewIfNeeded();
@@ -234,6 +241,28 @@ it.each(scenarios)(
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
         width,
       );
+
+      // Columns and Definition sit one tab away, however many rows the relation has.
+      await database.getByRole("tab", { name: /^Columns/ }).click();
+      const columnsPanel = database.getByRole("tabpanel");
+      await columnsPanel
+        .getByRole("rowheader", { name: "extra_27", exact: true })
+        .waitFor();
+      await expect.poll(() => full.isVisible()).toBe(false);
+      await database.getByRole("tab", { name: "Definition" }).click();
+      await database
+        .getByRole("tabpanel")
+        .getByText(/CREATE VIEW/)
+        .waitFor();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+        width,
+      );
+      // A long definition wraps inside the pane rather than widening it.
+      expect(
+        await database.evaluate((node) => node.scrollWidth - node.clientWidth),
+      ).toBe(0);
+      await database.getByRole("tab", { name: "Data" }).click();
+      await full.getByText(/of 150 rows/).waitFor();
 
       await database.getByRole("button", { name: "Preview rows", exact: true }).click();
       const preview = database.getByRole("region", {
@@ -319,13 +348,17 @@ it.each(scenarios)(
         name: "Column metric: summary and filters",
       });
       const resultPanel = results.getByRole("dialog", { name: "Column metric" });
+      const range = () =>
+        resultPanel
+          .getByRole("group", { name: "Distribution of metric" })
+          .getAttribute("aria-description");
       await summary.click();
-      await resultPanel.getByText("1,000", { exact: true }).waitFor();
+      await expect.poll(range).toBe("-500 – 1,000");
       await rerun();
       // The new result replaces the table, so its resultPanel closes.
       await expect.poll(() => resultPanel.count()).toBe(0);
       await summary.click();
-      await resultPanel.getByText("2,000", { exact: true }).waitFor();
+      await expect.poll(range).toBe("-500 – 2,000");
     } finally {
       await page.close();
     }

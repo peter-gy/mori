@@ -5,7 +5,7 @@ import type * as Relations from "@mori/protocol/Relations";
 import { Effect, Queue, Stream } from "effect";
 import { applied } from "./filters.ts";
 import type { Kind } from "./format.ts";
-import { count, numeric, summaryValue } from "./format.ts";
+import { count, labelled, numeric, summaryValue } from "./format.ts";
 
 /** Reports the columns whose header cells are on screen, so only they load summaries. */
 export const ObserveColumns = Mount.makeStream(
@@ -89,7 +89,12 @@ const compact = new Intl.NumberFormat("en-US", {
 /** A bound of a header's range, short enough for a narrow column. */
 function bound(value: string, kind: Kind, name: string) {
   const number = Number(value);
-  if (numeric(kind) && Number.isFinite(number) && Math.abs(number) >= 10_000) {
+  if (
+    numeric(kind) &&
+    !(kind === "integer" && labelled(name)) &&
+    Number.isFinite(number) &&
+    Math.abs(number) >= 10_000
+  ) {
     return compact.format(number);
   }
   return kind === "time" ? value.slice(0, 10) : summaryValue(value, kind, name);
@@ -158,8 +163,13 @@ export const Bars = <M>(
     readonly name: string;
     readonly bars: ReadonlyArray<Bar>;
     readonly filters: ReadonlyArray<Relations.Filter>;
-    readonly rest: string;
+    /** The caption, or the minimum and maximum drawn at either end of the axis. */
+    readonly rest: string | readonly [string, string];
     readonly pick: (filters: ReadonlyArray<Relations.Filter>) => M;
+    /**
+     * Whether the bars take focus. Bars that don't also leave the accessibility tree,
+     * as in a header, where the column panel offers the same filters.
+     */
     readonly focusable: boolean;
   },
 ) => {
@@ -170,8 +180,9 @@ export const Bars = <M>(
     .class("relation-bars")
     .attrs({
       role: "group",
+      "aria-hidden": focusable ? undefined : "true",
       "aria-label": `Distribution of ${name}`,
-      "aria-description": rest,
+      "aria-description": typeof rest === "string" ? rest : rest.join(" – "),
       "data-active": active ? "" : undefined,
     })
     .children(
@@ -204,6 +215,10 @@ export const Bars = <M>(
             );
         }),
       ),
-      h.span.class("relation-bars-caption").attr("title", rest).children(rest),
+      typeof rest === "string"
+        ? h.span.class("relation-bars-caption").attr("title", rest).children(rest)
+        : h.span
+            .class("relation-bars-caption relation-bars-axis")
+            .children(h.span.children(rest[0]), h.span.children(rest[1])),
     );
 };

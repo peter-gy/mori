@@ -15,8 +15,12 @@ function scale(total: number, height: number) {
 export const rowTop = (row: number, total: number, height: number) =>
   row * rowHeight * scale(total, height);
 
+/** The rows drawn in a viewport, counting a partly shown last row. */
 export const visibleRows = (height: number) =>
   Math.max(1, Math.ceil(height / rowHeight));
+
+/** The rows a viewport shows whole. */
+export const fullRows = (height: number) => Math.max(1, Math.floor(height / rowHeight));
 
 function firstRow(top: number, total: number, height: number) {
   return Math.max(
@@ -75,6 +79,8 @@ export const TrackGridScroll = Mount.makeStream(
           }
           frame = requestAnimationFrame(() => {
             frame = 0;
+            // The row numbers draw an edge once columns scroll under them.
+            node.toggleAttribute("data-scrolled", node.scrollLeft > 0);
             const size = viewportHeight(node);
             const top = node.scrollTop;
             if (

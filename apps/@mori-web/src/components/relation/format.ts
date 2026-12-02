@@ -13,24 +13,33 @@ export const Kind = Schema.Literals([
 ]);
 export type Kind = typeof Kind.Type;
 
-/** The kind of a host type name, such as `BIGINT`, `DECIMAL(38,2)` or `VARCHAR`. */
+/**
+ * The kind of a host type name: a SQL type such as `BIGINT`, `DECIMAL(38,2)` or
+ * `TIMESTAMP WITH TIME ZONE`, an Arrow type such as `Float64`, `Date32<DAY>` or
+ * `Dictionary<Int32, Utf8>`, or a value kind such as `number`, `integer`,
+ * `string` or `datetime` from the JavaScript, Lua, Malloy and Python hosts.
+ */
 export function columnKind(type: string): Kind {
-  if (/^BOOL(?:EAN)?$/i.test(type)) {
+  const name = type.startsWith("Dictionary<")
+    ? type.slice(type.indexOf(", ") + 2, -1)
+    : type;
+  if (/^BOOL(?:EAN)?$/i.test(name)) {
     return "boolean";
   }
-  if (/^(?:U?(?:TINY|SMALL|BIG|HUGE)?INT(?:EGER|[0-9]+)?|LONG)$/i.test(type)) {
+  if (/^(?:U?(?:TINY|SMALL|BIG|HUGE)?INT(?:EGER|[0-9]+)?|LONG)$/i.test(name)) {
     return "integer";
   }
-  if (/^(?:NUMERIC|NUMBER|DECIMAL)(?:$|[\s(0-9])/i.test(type)) {
+  if (/^(?:NUMERIC|DECIMAL)(?:$|[\s([0-9])/i.test(name)) {
     return "decimal";
   }
-  if (/^(?:REAL|DOUBLE|FLOAT)(?:$|[\s(0-9])/i.test(type)) {
+  // `number` is a JavaScript, Lua, Malloy or Python number: a double.
+  if (/^(?:REAL|DOUBLE|FLOAT|NUMBER)(?:$|[\s(0-9])/i.test(name)) {
     return "float";
   }
-  if (/^DATE$/i.test(type)) {
+  if (/^DATE(?:$|[0-9]+<)/i.test(name)) {
     return "date";
   }
-  if (/^(?:TIMESTAMP|DATETIME|TIME)/i.test(type)) {
+  if (/^(?:TIMESTAMP|DATETIME|TIME)/i.test(name)) {
     return "time";
   }
   return "text";
@@ -52,6 +61,9 @@ export const glyphs: Record<Kind, string> = {
 
 /** Names whose integers read as labels, where digit grouping would mislead. */
 const identifier = /(?:^|_)(?:id|key|year|yr|zip|code|number|no)$|^id[A-Z_]?/i;
+
+/** Whether a column's integers read as labels, such as `order_id` or `year`. */
+export const labelled = (name: string) => identifier.test(name);
 
 const integerPattern = /^([+-]?)(\d+)$/;
 const decimalPattern = /^([+-]?)(\d+)(\.\d+)?$/;
@@ -98,7 +110,7 @@ export function display(cell: string | null, kind: Kind, name: string): Display 
     return { text: '""', tone: "empty" };
   }
   const line = cell.replaceAll(/\r\n?|\n/g, "↵");
-  if (kind === "integer" && !identifier.test(name)) {
+  if (kind === "integer" && !labelled(name)) {
     const match = integerPattern.exec(line);
     return { text: match ? match[1] + group(match[2]) : line };
   }
@@ -173,10 +185,31 @@ export function fullValue(cell: string | null) {
 
 const midnight = /^\d{4}-\d{2}-\d{2}[ T]00:00(?::00(?:\.0+)?)?(?:Z|[+-]00(?::?00)?)?$/;
 
+/** The widest a column fits itself to, in `ch`. A drag on its header edge goes further. */
+const fittedWidth = 28;
+
+/** The width in `ch` that shows a column's header and the widest of `cells`, up to `limit`. */
+export function fit(
+  cells: ReadonlyArray<string | null>,
+  kind: Kind,
+  label: string,
+  limit: number,
+) {
+  const longest = cells.reduce((max, cell) => {
+    const shown = display(cell, kind, label);
+    return Math.max(max, shown.text.length + (shown.muted?.length ?? 0));
+  }, 0);
+  const minimum = kind === "date" ? 10 : 6;
+  // The header holds the glyph, a sort arrow and the column panel's chevron beside the name.
+  const header = label.length + 7;
+  return Math.min(limit, Math.max(minimum, header, longest + 1));
+}
+
 /**
  * How each column displays, from its type, its header, and the values first loaded:
- * its width in `ch`, and its kind, where a timestamp column whose loaded values all
- * fall at midnight reads as dates. Measured once, so columns stay put as rows scroll.
+ * its width in `ch`, and its kind. A timestamp column whose loaded values all fall at
+ * midnight reads as dates, and a `number` column whose loaded values are all whole
+ * reads as integers. Measured once, so columns stay put as rows scroll.
  */
 export function columnLayout(
   columns: ReadonlyArray<Relations.Column>,
@@ -187,21 +220,17 @@ export function columnLayout(
   const layout = columns.map(({ type }, column) => {
     const position = projection.indexOf(column);
     const cells = position === -1 ? [] : rows.map((row) => row[position] ?? null);
+    const values = cells.filter((cell) => cell !== null);
     const typed = columnKind(type);
     const kind: Kind =
-      typed === "time" &&
-      cells.some((cell) => cell !== null) &&
-      cells.every((cell) => cell === null || midnight.test(cell))
-        ? "date"
-        : typed;
-    const longest = cells.reduce((max, cell) => {
-      const shown = display(cell, kind, labels[column]);
-      return Math.max(max, shown.text.length + (shown.muted?.length ?? 0));
-    }, 0);
-    const minimum = kind === "date" ? 10 : 6;
-    // The header holds the glyph and a sort arrow beside the name.
-    const header = labels[column].length + 5;
-    return { kind, width: Math.min(28, Math.max(minimum, header, longest + 1)) };
+      values.length === 0
+        ? typed
+        : typed === "time" && values.every((cell) => midnight.test(cell))
+          ? "date"
+          : /^number$/i.test(type) && values.every((cell) => integerPattern.test(cell))
+            ? "integer"
+            : typed;
+    return { kind, width: fit(cells, kind, labels[column], fittedWidth) };
   });
   return {
     widths: layout.map(({ width }) => width),

@@ -3,6 +3,7 @@ import type { Html } from "@effect/ui/html";
 import { Button, Icon } from "@mori/design";
 import type * as Relations from "@mori/protocol/Relations";
 import { added } from "./filters.ts";
+import type { Kind } from "./format.ts";
 import { count, fullValue } from "./format.ts";
 import { TypeGlyph } from "./glyph.ts";
 
@@ -13,6 +14,8 @@ export type InspectorState = {
   /** The projected columns in display order, with their labels. */
   readonly columns: ReadonlyArray<{ readonly index: number; readonly label: string }>;
   readonly types: ReadonlyArray<Relations.Column>;
+  /** How each column displays, by column index. */
+  readonly kinds: ReadonlyArray<Kind>;
   /** The active position in `columns`. */
   readonly active: number;
   readonly filters: ReadonlyArray<Relations.Filter>;
@@ -84,7 +87,10 @@ export const Inspector = <M>(
                       .class("relation-inspector-name")
                       .attrs({ type: "button", title: type })
                       .on("click", messages.focus(position))
-                      .children(TypeGlyph(h, type), h.span.children(label)),
+                      .children(
+                        TypeGlyph(h, state.kinds[index]),
+                        h.span.children(label),
+                      ),
                   ),
                   h.dd.children(
                     h.span

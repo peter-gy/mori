@@ -78,6 +78,9 @@
   color: var(--ink-body);
   font: inherit;
   font-variant-numeric: tabular-nums;
+  /* A dotted rule marks the range as the jump-to-row control. */
+  text-decoration: underline dotted var(--hairline-strong);
+  text-underline-offset: 3px;
   cursor: pointer;
 }
 
@@ -217,6 +220,10 @@
 
 /* Selection SQL */
 
+.relation-table .relation-sql:focus-visible {
+  outline: none;
+}
+
 .relation-sql {
   display: grid;
   gap: 8px;
@@ -290,7 +297,7 @@
 
 .relation-scroll thead th {
   position: relative;
-  padding: 6px 8px 5px;
+  padding: 6px 6px 5px 8px;
   border-bottom: 1px solid var(--hairline-strong);
   background: var(--surface);
   font-weight: 500;
@@ -301,6 +308,7 @@
 .relation-head {
   display: flex;
   align-items: center;
+  gap: 2px;
   min-width: 0;
 }
 
@@ -358,29 +366,37 @@ th[data-numeric] .relation-name {
   visibility: visible;
 }
 
+/* The chevron keeps its slot, so it never covers the glyph or the name. */
 .relation-head-menu {
-  position: absolute;
-  top: 5px;
-  inset-inline-end: 2px;
   display: inline-grid;
+  flex: none;
   place-items: center;
-  width: 22px;
+  width: 18px;
   height: 22px;
   padding: 0;
   border: 0;
   border-radius: var(--radius-xs);
-  background: var(--surface);
+  background: none;
   color: var(--ink-muted);
   cursor: pointer;
   opacity: 0;
 }
 
 th[data-numeric] .relation-head-menu {
-  inset-inline: 2px auto;
+  order: -1;
 }
 
-th[data-open] .relation-head-menu,
-.relation-head-menu:focus-visible {
+th[data-open] .relation-head-menu {
+  background: var(--selected-wash);
+  color: var(--ink);
+  opacity: 1;
+}
+
+.relation-scroll thead th[data-active] {
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ink) 55%, transparent);
+}
+
+.relation-scroll thead th[data-active] .relation-head-menu {
   opacity: 1;
 }
 
@@ -398,12 +414,56 @@ th[data-open] .relation-head-menu,
     background: var(--surface-sunken);
     color: var(--ink);
   }
+
+  th[data-open] .relation-head-menu:hover {
+    background: var(--selected-wash);
+  }
+}
+
+/* Without hover, the chevron stays faintly drawn: a tap on the name opens the panel too. */
+@media (hover: none) {
+  .relation-head-menu {
+    opacity: 0.45;
+  }
+}
+
+/* A drag on a header's trailing edge resizes its column. A double-click fits it. */
+.relation-resize {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: -4px;
+  z-index: 1;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.relation-resize::after {
+  position: absolute;
+  inset-block: 4px;
+  inset-inline-start: 3px;
+  width: 2px;
+  border-radius: 1px;
+  background: transparent;
+  content: "";
+}
+
+.relation-resize:is(:hover, [data-dragging])::after {
+  background: var(--hairline-strong);
+}
+
+.relation-resize[data-dragging]::after {
+  background: var(--data);
 }
 
 @media (hover: none) {
-  .relation-head-menu {
+  .relation-resize {
     display: none;
   }
+}
+
+.relation-scroll .relation-filler {
+  padding: 0;
 }
 
 /* A column's distribution */
@@ -471,14 +531,29 @@ th[data-numeric] .relation-bars-caption {
   text-align: end;
 }
 
+.relation-bars-axis {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* A readout wider than its column reaches past it, over the neighbouring header. */
 .relation-bars-tip {
   position: absolute;
-  inset: auto 0 0;
+  inset: auto auto 0 0;
+  z-index: 1;
   display: none;
   justify-content: space-between;
-  gap: 6px;
+  gap: 8px;
+  min-width: 100%;
+  max-width: 32ch;
+  padding-inline-end: 2px;
   background: var(--surface);
   color: var(--ink);
+}
+
+th[data-numeric] .relation-bars-tip {
+  inset: auto 0 0 auto;
 }
 
 .relation-bars-tip span:first-child {
@@ -560,6 +635,14 @@ th[data-numeric] .relation-bars-caption {
 
 .relation-scroll .relation-row-index {
   box-shadow: inset -1px 0 0 var(--hairline-faint);
+  transition: box-shadow var(--duration-fast) var(--ease);
+}
+
+/* Once the columns scroll under the row numbers, their edge lifts. */
+.relation-scroll[data-scrolled] .relation-row-index {
+  box-shadow:
+    inset -1px 0 0 var(--hairline),
+    4px 0 6px -4px color-mix(in srgb, var(--ink) 22%, transparent);
 }
 
 .relation-select-all {
@@ -817,6 +900,11 @@ th[data-numeric] .relation-bars-caption {
   font-size: 11px;
 }
 
+.relation-panel-close {
+  display: none;
+  margin-inline-start: auto;
+}
+
 .relation-segments {
   display: flex;
   gap: 4px;
@@ -980,12 +1068,33 @@ th[data-numeric] .relation-bars-caption {
     max-height: 72vh;
     padding-bottom: max(10px, env(safe-area-inset-bottom));
     border-radius: var(--radius) var(--radius) 0 0;
+    /* A scrim dims the page above the sheet. */
+    box-shadow:
+      var(--shadow-popup),
+      0 0 0 100vmax color-mix(in srgb, var(--ink) 18%, transparent);
+  }
+
+  .relation-panel-body > header {
+    align-items: center;
+  }
+
+  .relation-panel-close {
+    display: inline-grid;
   }
 }
 
 @container relation (max-width: 520px) {
   .relation-bars-plot {
     height: 16px;
+  }
+
+  /* Shorter sparklines take 4px off the header, so the grid still ends on a whole row. */
+  .relation-scroll {
+    --relation-head: 71px;
+  }
+
+  .relation-table:not([data-distributions]) .relation-scroll {
+    --relation-head: 35px;
   }
 
   .relation-inspector dl > div {

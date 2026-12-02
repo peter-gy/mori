@@ -28,6 +28,7 @@ import {
   columnLayout,
   count,
   display,
+  fit,
   numeric,
   Kind,
   plural,
@@ -35,9 +36,11 @@ import {
 import { TypeGlyph } from "./glyph.ts";
 import { Inspector } from "./inspector.ts";
 import { ColumnPanel } from "./panel.ts";
+import { ResizeColumn } from "./resize.ts";
 import * as Viewport from "./viewport.ts";
 import "./relation-table.css";
 
+/** The active cell: a row index, or -1 for the header, and a position in the projection. */
 const Active = Schema.Struct({ row: Schema.Number, column: Schema.Number });
 
 const RelationTableProps = Schema.Struct({
@@ -72,6 +75,8 @@ const RelationTableModel = Schema.Struct({
   menu: Schema.Boolean,
   showSql: Schema.Boolean,
   panel: Schema.NullOr(Schema.Number),
+  /** Whether the open column panel gives focus back to the grid when it closes. */
+  panelFromGrid: Schema.Boolean,
   visibleProfiles: Schema.Array(Schema.Number),
   operator: Filters.Operator,
   literal: Schema.String,
@@ -100,7 +105,7 @@ const RelationTableMessage = UiSchema.TaggedEnum({
   AddedQueryCell: { cell: Schema.String, accepted: Notebook.Accepted },
   CycledSort: { column: Schema.Number, add: Schema.Boolean },
   SetSort: { column: Schema.Number, direction: Direction },
-  OpenedPanel: { column: Schema.Number },
+  OpenedPanel: { column: Schema.Number, fromGrid: Schema.Boolean },
   ClosedPanel: {},
   VisibleProfiles: { columns: Schema.Array(Schema.Number) },
   ChangedOperator: { value: Schema.String },
@@ -110,6 +115,8 @@ const RelationTableMessage = UiSchema.TaggedEnum({
   RemovedFilters: { indices: Schema.Array(Schema.Number) },
   ClearedFilters: {},
   HidColumn: { column: Schema.Number },
+  ResizedColumn: { column: Schema.Number, width: Schema.Number },
+  FittedColumn: { column: Schema.Number },
   ShowedColumns: {},
   RequestedRow: { offset: Schema.Number },
   ScrolledGrid: { offset: Schema.Number, height: Schema.Number, jump: Schema.Number },
@@ -166,7 +173,8 @@ const cleared = (model: RelationTableModel) => ({
   offset: 0,
   total: null,
   jump: { row: 0, id: model.jump.id + 1 },
-  active: null,
+  // A header keeps its place, so sorting from the keyboard can go on from it.
+  active: model.active !== null && model.active.row < 0 ? model.active : null,
   inspecting: false,
   selected: [],
   notice: "",
@@ -220,6 +228,7 @@ const Grid = Html.ref("RelationGrid", "div");
 const SearchField = Html.ref("RelationSearch", "input");
 const JumpField = Html.ref("RelationJump", "input");
 const JumpTrigger = Html.ref("RelationJumpTrigger", "button");
+const SqlSection = Html.ref("RelationSql", "section");
 
 const LinkDownload = Mount.make(
   "LinkDownload",
@@ -248,6 +257,7 @@ const RelationTableDef = Html.component({
     notice: "",
     menu: false,
     panel: null,
+    panelFromGrid: false,
     rowInput: null,
     gridFocused: false,
     jump: { ...model.jump, row: model.offset },
@@ -376,7 +386,7 @@ const readFailure = (cause: Cause.Cause<Table.Unavailable>, fallback: string) =>
 const loadedSql = <E>(result: AsyncResult.AsyncResult<Sql.SelectionQuery, E>) =>
   AsyncResult.isSuccess(result) && !result.waiting ? result.value : null;
 
-const focus = (ref: typeof Grid | typeof SearchField) =>
+const focus = (ref: typeof Grid | typeof SearchField | typeof SqlSection) =>
   HtmlCommand.Focus.make({ ref, options: { preventScroll: true } }).pipe(
     Command.asNoop,
   );
@@ -452,12 +462,16 @@ const update = RelationTableDef.update(($, message) => {
           exportCommand(props, model, format),
         );
       }
-      return message.value === "sql"
-        ? $.evolve({ menu: false, showSql: !model.showSql, notice: "" })
-        : $.evolve({ menu: false });
+      if (message.value !== "sql") {
+        return $.evolve({ menu: false });
+      }
+      // Focus moves into the panel it opens, where Escape closes it again.
+      return model.showSql
+        ? $.evolve({ menu: false, showSql: false, notice: "" })
+        : $.evolve({ menu: false, showSql: true, notice: "" }).run(focus(SqlSection));
     }
     case "ClosedSql":
-      return $.evolve({ showSql: false });
+      return $.evolve({ showSql: false }).run(focus(Grid));
     case "RequestedSqlCopy": {
       const query = loadedSql($.queries.sql);
       return query?.kind === "sql"
@@ -522,13 +536,16 @@ const update = RelationTableDef.update(($, message) => {
     case "OpenedPanel":
       return $.evolve({
         panel: message.column,
+        panelFromGrid: message.fromGrid,
         literal: "",
         operator: Filters.allowed(
           columnKind(props.data.columns[message.column].type),
         )[0],
       });
     case "ClosedPanel":
-      return $.evolve({ panel: null });
+      return model.panelFromGrid
+        ? $.evolve({ panel: null, panelFromGrid: false }).run(focus(Grid))
+        : $.evolve({ panel: null });
     case "VisibleProfiles":
       return $.evolve({ visibleProfiles: message.columns });
     case "ChangedOperator": {
@@ -577,6 +594,7 @@ const update = RelationTableDef.update(($, message) => {
         filters: [],
         search: "",
         searching: false,
+        active: null,
         columns: props.data.columns.map((_, index) => index),
       });
     case "HidColumn":
@@ -584,12 +602,51 @@ const update = RelationTableDef.update(($, message) => {
         ? model
         : $.evolve({
             ...cleared(model),
+            active: null,
             panel: null,
             columns: model.columns.filter((column) => column !== message.column),
           });
+    case "ResizedColumn":
+      return model.layout === null
+        ? model
+        : $.evolve({
+            layout: {
+              ...model.layout,
+              widths: model.layout.widths.with(
+                message.column,
+                Math.round(Math.max(3, Math.min(240, message.width)) * 10) / 10,
+              ),
+            },
+          });
+    case "FittedColumn": {
+      const position = model.columns.indexOf(message.column);
+      if (model.layout === null || position === -1) {
+        return model;
+      }
+      const { start, end } = rowRange(model, model.total ?? 0);
+      const cells = Array.from(
+        { length: Math.max(0, end - start) },
+        (_, index) => rowAt($.queries.rows, start + index)?.[position],
+      ).filter((cell) => cell !== undefined);
+      return $.evolve({
+        layout: {
+          ...model.layout,
+          widths: model.layout.widths.with(
+            message.column,
+            fit(
+              cells,
+              model.layout.kinds[message.column],
+              columnLabels(props.data.columns)[message.column],
+              120,
+            ),
+          ),
+        },
+      });
+    }
     case "ShowedColumns":
       return $.evolve({
         ...cleared(model),
+        active: null,
         columns: props.data.columns.map((_, i) => i),
       });
     case "ReceivedRows": {
@@ -632,7 +689,8 @@ const update = RelationTableDef.update(($, message) => {
         offset,
         height,
         active:
-          model.active && (model.inspecting || inView(model.active.row))
+          model.active &&
+          (model.inspecting || model.active.row < 0 || inView(model.active.row))
             ? model.active
             : null,
         selected: model.selected.filter(inView),
@@ -671,7 +729,10 @@ const update = RelationTableDef.update(($, message) => {
     case "FocusedGrid":
       return $.evolve({
         gridFocused: true,
-        active: model.active ?? { row: model.offset, column: 0 },
+        active: model.active ?? {
+          row: model.total === 0 ? -1 : model.offset,
+          column: 0,
+        },
       });
     case "BlurredGrid":
       return $.evolve({ gridFocused: false });
@@ -686,7 +747,10 @@ const update = RelationTableDef.update(($, message) => {
       }).run(focus(Grid));
     }
     case "MovedCell": {
-      const fullRows = Math.max(1, Math.floor(model.height / Viewport.rowHeight));
+      if (message.row < 0) {
+        return $.evolve({ active: { row: -1, column: message.column }, notice: "" });
+      }
+      const fullRows = Viewport.fullRows(model.height);
       const offset = Math.min(model.offset, message.row);
       const anchor = Math.max(offset, message.row - fullRows + 1);
       const active = { row: message.row, column: message.column };
@@ -767,73 +831,103 @@ const update = RelationTableDef.update(($, message) => {
   }
 });
 
+/**
+ * The grid's keys. The grid is one Tab stop, and its active cell moves across the
+ * header row (row -1) and the body. The header row sorts and opens column panels.
+ */
 function gridKey(
   key: Html.KeyPayload,
   model: RelationTableModel,
   rows: VisibleData,
 ): RelationTableMessage | undefined {
   const total = model.total ?? 0;
-  if (!model.gridFocused || key.composing || key.alt || total === 0) {
+  if (!model.gridFocused || key.composing || model.columns.length === 0) {
     return undefined;
   }
-  const active = model.active ?? { row: model.offset, column: 0 };
+  const active = model.active ?? { row: total === 0 ? -1 : model.offset, column: 0 };
+  const column = model.columns[active.column];
+  const header = active.row < 0;
+  const panel = RelationTableMessage.OpenedPanel({ column, fromGrid: true });
+  if (key.alt) {
+    return key.key === "ArrowDown" ? panel : undefined;
+  }
   if (key.meta || key.ctrl) {
     switch (key.key.toLowerCase()) {
       case "a":
-        return RelationTableMessage.ToggledVisibleRows({
-          rows: selectedWindow(model, rows),
-        });
+        return total === 0
+          ? undefined
+          : RelationTableMessage.ToggledVisibleRows({
+              rows: selectedWindow(model, rows),
+            });
       case "c":
-        return model.selected.length || model.active
+        return model.selected.length || (model.active && !header)
           ? RelationTableMessage.RequestedCopy()
           : undefined;
       case "home":
-        return RelationTableMessage.MovedCell({ row: 0, column: 0 });
+        return total === 0
+          ? undefined
+          : RelationTableMessage.MovedCell({ row: 0, column: 0 });
       case "end":
-        return RelationTableMessage.MovedCell({
-          row: total - 1,
-          column: model.columns.length - 1,
-        });
+        return total === 0
+          ? undefined
+          : RelationTableMessage.MovedCell({
+              row: total - 1,
+              column: model.columns.length - 1,
+            });
       default:
         return undefined;
     }
   }
   switch (key.key) {
     case "Enter":
-      return RelationTableMessage.ToggledInspector();
+      return header
+        ? RelationTableMessage.CycledSort({ column, add: key.shift })
+        : RelationTableMessage.ToggledInspector();
+    case " ":
+      return header
+        ? RelationTableMessage.CycledSort({ column, add: key.shift })
+        : rows.some(({ index, cells }) => index === active.row && cells)
+          ? RelationTableMessage.ToggledRow({ row: active.row })
+          : undefined;
     case "Escape":
       return model.inspecting
         ? RelationTableMessage.ClosedInspector()
         : model.selected.length
           ? RelationTableMessage.ClearedSelection()
-          : undefined;
+          : model.showSql
+            ? RelationTableMessage.ClosedSql()
+            : undefined;
     case "/":
       return RelationTableMessage.OpenedSearch();
     case "g":
-      return RelationTableMessage.OpenedJump();
+    case "G":
+      return total === 0 ? undefined : RelationTableMessage.OpenedJump();
     case "f":
-      return RelationTableMessage.OpenedPanel({ column: model.columns[active.column] });
+    case "F":
+      return panel;
     case "s":
     case "S":
-      return RelationTableMessage.CycledSort({
-        column: model.columns[active.column],
-        add: key.shift,
-      });
+      return RelationTableMessage.CycledSort({ column, add: key.shift });
     case "PageUp":
     case "PageDown": {
-      const stride = Math.max(1, Math.floor(model.height / Viewport.rowHeight));
+      if (total === 0) {
+        return undefined;
+      }
+      const stride = Viewport.fullRows(model.height);
       return RelationTableMessage.RequestedRow({
         offset: model.offset + (key.key === "PageUp" ? -stride : stride),
       });
     }
-    case " ":
-      return rows.some(({ index, cells }) => index === active.row && cells)
-        ? RelationTableMessage.ToggledRow({ row: active.row })
-        : undefined;
   }
+  // The inspector follows a row, so it keeps the active cell in the body.
+  const top = model.inspecting || total === 0 ? Math.min(0, total - 1) : -1;
   const next = [
     { key: "ArrowUp", row: active.row - 1, column: active.column },
-    { key: "ArrowDown", row: active.row + 1, column: active.column },
+    {
+      key: "ArrowDown",
+      row: header ? model.offset : active.row + 1,
+      column: active.column,
+    },
     { key: "ArrowLeft", row: active.row, column: active.column - 1 },
     { key: "ArrowRight", row: active.row, column: active.column + 1 },
     { key: "Home", row: active.row, column: 0 },
@@ -842,7 +936,7 @@ function gridKey(
   return (
     next &&
     RelationTableMessage.MovedCell({
-      row: Math.max(0, Math.min(total - 1, next.row)),
+      row: Math.max(top, Math.min(total - 1, next.row)),
       column: Math.max(0, Math.min(model.columns.length - 1, next.column)),
     })
   );
@@ -863,12 +957,38 @@ type View = {
   readonly panelTrigger: (column: number) => string;
 };
 
+/** A column header's accessible name: its name, type, sort and filter state. */
+function headerLabel(
+  name: string,
+  type: string,
+  sort: ReadonlyArray<Relations.Sort>,
+  filtered: boolean,
+  column: number,
+) {
+  const rank = sort.findIndex((key) => key.column === column);
+  const parts = [name, type || "unknown type"];
+  if (rank !== -1) {
+    parts.push(
+      `sorted ${sort[rank].direction === "asc" ? "ascending" : "descending"}` +
+        (sort.length > 1 ? `, sort key ${rank + 1} of ${sort.length}` : ""),
+    );
+  }
+  if (filtered) {
+    parts.push("filtered");
+  }
+  return parts.join(", ");
+}
+
 const Header = RelationTableDef.fragment(
   (h, model: RelationTableModel, view: View, triggers: ReadonlyMap<number, Child>) => {
     const columns = h.props.data.columns;
     const visible = selectedWindow(model, view.rows);
     const allSelected =
       visible.length > 0 && visible.every((index) => model.selected.includes(index));
+    const activeColumn =
+      model.active !== null && model.active.row < 0
+        ? model.columns[model.active.column]
+        : null;
     return h.thead.attr("role", "rowgroup").children(
       h.tr
         .key(model.columns.join(","))
@@ -900,7 +1020,7 @@ const Header = RelationTableDef.fragment(
             ),
           model.columns.map((column) => {
             const { type } = columns[column];
-            const kind = columnKind(type);
+            const kind = view.kinds[column];
             const name = view.labels[column];
             const rank = model.sort.findIndex((sort) => sort.column === column);
             const direction = model.sort[rank]?.direction;
@@ -911,10 +1031,21 @@ const Header = RelationTableDef.fragment(
               .id(h.id("head", String(column)))
               .attrs({
                 role: "columnheader",
+                "aria-label": headerLabel(
+                  name,
+                  type,
+                  model.sort,
+                  model.filters.some((filter) => filter.column === column),
+                  column,
+                ),
+                // The summary under the bars: its range or distinct count, and its nulls.
+                "aria-description": profile ? caption(profile, kind, name) : undefined,
+                "aria-selected": activeColumn === column ? "true" : undefined,
                 "data-profile-column": String(column),
                 "data-kind": kind,
                 "data-numeric": numeric(kind) ? "" : undefined,
                 "data-open": model.panel === column ? "" : undefined,
+                "data-active": activeColumn === column ? "" : undefined,
                 "aria-sort":
                   rank === 0
                     ? direction === "asc"
@@ -928,6 +1059,8 @@ const Header = RelationTableDef.fragment(
                     .class("relation-name")
                     .attrs({
                       type: "button",
+                      // The grid is the Tab stop. Arrow keys reach this header, and Enter sorts.
+                      tabindex: "-1",
                       title: `${name} · ${type || "unknown type"}\nClick to sort, Shift-click to add a sort`,
                       "aria-label":
                         direction === undefined
@@ -935,16 +1068,15 @@ const Header = RelationTableDef.fragment(
                           : direction === "asc"
                             ? `Sort by ${name} descending`
                             : `Remove sort by ${name}`,
-                      "aria-description": `${type || "unknown type"} column`,
                     })
                     .on("click", ({ shift, pointerType }) =>
                       // A finger has no hover to find the chevron, so a tap opens the panel.
                       pointerType === "touch"
-                        ? RelationTableMessage.OpenedPanel({ column })
+                        ? RelationTableMessage.OpenedPanel({ column, fromGrid: false })
                         : RelationTableMessage.CycledSort({ column, add: shift }),
                     )
                     .children(
-                      TypeGlyph(h, type),
+                      TypeGlyph(h, kind),
                       h.span.class("relation-name-text").children(name),
                       h.span
                         .class("relation-sort-arrow")
@@ -981,8 +1113,27 @@ const Header = RelationTableDef.fragment(
                             .class("relation-bars-caption")
                             .children(failed ? "Summary unavailable" : ""),
                         )),
+                h.span
+                  .class("relation-resize")
+                  .attrs({
+                    "aria-hidden": "true",
+                    title: "Drag to resize, double-click to fit",
+                  })
+                  .onMount(
+                    ResizeColumn().pipe(
+                      Mount.map((resize) =>
+                        resize.kind === "fit"
+                          ? RelationTableMessage.FittedColumn({ column })
+                          : RelationTableMessage.ResizedColumn({
+                              column,
+                              width: resize.width,
+                            }),
+                      ),
+                    ),
+                  ),
               );
           }),
+          h.th.class("relation-filler").attr("aria-hidden", "true"),
         ),
     );
   },
@@ -991,7 +1142,9 @@ const Header = RelationTableDef.fragment(
 const Body = RelationTableDef.fragment((h, model: RelationTableModel, view: View) => {
   const { rows, total } = view;
   const cellId = (row: number, column: number) => h.id("value", `${row}-${column}`);
-  const span = String(model.columns.length + 1);
+  // The row numbers, the columns, and the filler that takes the table's spare width.
+  const span = String(model.columns.length + 2);
+  const filler = h.td.class("relation-filler").attr("aria-hidden", "true");
   const notice = (key: string, ...children: ReadonlyArray<Child>) =>
     h.tr
       .key(key)
@@ -1047,6 +1200,7 @@ const Body = RelationTableDef.fragment((h, model: RelationTableModel, view: View
           .children(
             h.th.class("relation-row-index"),
             model.columns.map((column) => h.td.key(String(column)).children(h.i)),
+            filler,
           ),
       ),
     );
@@ -1131,6 +1285,7 @@ const Body = RelationTableDef.fragment((h, model: RelationTableModel, view: View
               )
               .children(shown.text, shown.muted && h.span.children(shown.muted));
           }),
+          filler,
         );
     }),
     space > before && spacer("after", space - before),
@@ -1143,11 +1298,8 @@ const Caption = RelationTableDef.fragment(
     const { total, labels } = view;
     const busy = h.isRunning(Table.Deliver);
     const allRows = props.data.rows ?? model.catalogTotal;
-    const lastVisible = Math.min(
-      total,
-      model.offset + Viewport.visibleRows(model.height),
-    );
-    const scrolls = model.total !== null && total > Viewport.visibleRows(model.height);
+    const lastVisible = Math.min(total, model.offset + Viewport.fullRows(model.height));
+    const scrolls = model.total !== null && total > Viewport.fullRows(model.height);
     const hidden = props.data.columns.length - model.columns.length;
     const active = model.filters.length + (hidden > 0 ? 1 : 0) + (model.search ? 1 : 0);
     const status = view.failure
@@ -1350,8 +1502,12 @@ const SqlPanel = RelationTableDef.fragment((h, model: RelationTableModel) => {
     .children(Icon(h, "close", 14));
   return h.section
     .id(h.id("sql"))
+    .ref(SqlSection)
     .class("relation-sql")
-    .attr("aria-label", "Selection SQL")
+    .attrs({ "aria-label": "Selection SQL", tabindex: "-1" })
+    .on("keydown", ({ key }) =>
+      key === "Escape" ? RelationTableMessage.ClosedSql() : undefined,
+    )
     .children(
       h.header.children(h.strong.children("Selection SQL"), close),
       query?.kind === "sql"
@@ -1427,6 +1583,7 @@ export const RelationTable = RelationTableDef.make({
     menu: false,
     showSql: false,
     panel: null,
+    panelFromGrid: false,
     visibleProfiles: [],
     operator: "contains",
     literal: "",
@@ -1493,6 +1650,16 @@ export const RelationTable = RelationTableDef.make({
     const busy = h.isRunning(Table.Deliver);
     const panel = model.panel;
     const panelColumn = panel === null ? null : columns[panel];
+    const activeId =
+      model.active === null
+        ? null
+        : model.active.row < 0
+          ? h.id("head", String(model.columns[model.active.column]))
+          : rows.some(({ index, cells }) => index === model.active?.row && cells)
+            ? h.id("value", `${model.active.row}-${model.active.column}`)
+            : null;
+    // The row-number column is as wide as the largest number drawn.
+    const digits = count(Math.max(1, rowRange(model, total).end)).length;
 
     return Popover(h, {
       props: {
@@ -1504,6 +1671,8 @@ export const RelationTable = RelationTableDef.make({
         sideOffset: 4,
         collisionPadding: 8,
         positionMethod: "fixed",
+        // A panel opened from the grid hands focus back to the grid.
+        finalFocus: !model.panelFromGrid,
       },
       onEmit: {
         RequestedOpen: ({ triggerId }) => {
@@ -1512,7 +1681,7 @@ export const RelationTable = RelationTableDef.make({
           );
           return column === undefined
             ? undefined
-            : RelationTableMessage.OpenedPanel({ column });
+            : RelationTableMessage.OpenedPanel({ column, fromGrid: false });
         },
         RequestedClose: () => RelationTableMessage.ClosedPanel(),
         Settled: () => undefined,
@@ -1530,6 +1699,8 @@ export const RelationTable = RelationTableDef.make({
               align: "end",
               side: "bottom",
               sideOffset: 4,
+              // Selection SQL takes focus as it opens.
+              finalFocus: !model.showSql,
             },
             onEmit: {
               RequestedOpen: () => RelationTableMessage.RequestedMenu({ open: true }),
@@ -1587,28 +1758,18 @@ export const RelationTable = RelationTableDef.make({
                 role: "grid",
                 "aria-label": `Rows of ${props.label}`,
                 "aria-description":
-                  "Arrow keys move between cells. Enter opens the row. Space selects a row. Control or Command+A selects the visible rows, and C copies. Slash searches.",
-                "aria-activedescendant":
-                  model.active &&
-                  rows.some(({ index, cells }) => index === model.active?.row && cells)
-                    ? h.id("value", `${model.active.row}-${model.active.column}`)
-                    : undefined,
+                  "Arrow keys move between the column headers and cells. On a header, Enter sorts and F opens the column panel. On a row, Enter opens it and Space selects it. Control or Command+A selects the visible rows, and C copies. Slash searches, and G jumps to a row.",
+                "aria-activedescendant": activeId ?? undefined,
                 "aria-colcount": String(model.columns.length + 1),
                 "aria-rowcount": model.total === null ? undefined : String(total + 1),
                 "aria-multiselectable": "true",
                 "aria-busy": waiting ? "true" : undefined,
                 tabindex: "0",
               })
-              .style({ "--row-digits": String(count(total).length) })
+              .style({ "--row-digits": String(digits) })
               .onMount(
                 Viewport.TrackGridScroll({
-                  active:
-                    model.active &&
-                    rows.some(
-                      ({ index, cells }) => index === model.active?.row && cells,
-                    )
-                      ? h.id("value", `${model.active.row}-${model.active.column}`)
-                      : null,
+                  active: activeId,
                   total,
                   jump: model.jump,
                 }).pipe(Mount.map(RelationTableMessage.ScrolledGrid)),
@@ -1622,7 +1783,7 @@ export const RelationTable = RelationTableDef.make({
                 h.table
                   .attr("role", "presentation")
                   .style({
-                    width: `calc(${model.columns.reduce((sum, column) => sum + widths[column] + 2, count(total).length)}ch + 18px)`,
+                    width: `calc(${model.columns.reduce((sum, column) => sum + widths[column] + 2, digits)}ch + 18px)`,
                   })
                   .children(
                     h.colgroup.children(
@@ -1632,6 +1793,7 @@ export const RelationTable = RelationTableDef.make({
                           .key(String(column))
                           .style({ width: `${widths[column] + 2}ch` }),
                       ),
+                      h.col.key("filler"),
                     ),
                     Header(
                       h,
@@ -1647,8 +1809,9 @@ export const RelationTable = RelationTableDef.make({
                                 .id(view.panelTrigger(column))
                                 .attrs({
                                   type: "button",
+                                  tabindex: "-1",
                                   "aria-label": `Column ${labels[column]}: summary and filters`,
-                                  title: "Summary, filters, hide",
+                                  title: "Summary, filters, hide (F)",
                                 }),
                             })
                             .children(Icon(h, "chevron-down", 13)),
@@ -1660,6 +1823,7 @@ export const RelationTable = RelationTableDef.make({
               ),
             model.inspecting &&
               model.active !== null &&
+              model.active.row >= 0 &&
               Inspector(
                 h,
                 h.id("inspector"),
@@ -1672,6 +1836,7 @@ export const RelationTable = RelationTableDef.make({
                     label: labels[index],
                   })),
                   types: columns,
+                  kinds,
                   active: model.active.column,
                   filters: model.filters,
                 },
@@ -1711,6 +1876,7 @@ export const RelationTable = RelationTableDef.make({
                           column: panel,
                           name: labels[panel],
                           type: panelColumn.type,
+                          kind: kinds[panel],
                           direction: model.sort.find((key) => key.column === panel)
                             ?.direction,
                           profile: profileOf(panel).profile,
@@ -1743,6 +1909,7 @@ export const RelationTable = RelationTableDef.make({
                           submit: RelationTableMessage.SubmittedFilter(),
                           hide: RelationTableMessage.HidColumn({ column: panel }),
                           retry: RelationTableMessage.RetriedRead(),
+                          close: RelationTableMessage.ClosedPanel(),
                         },
                       ),
                   ),
