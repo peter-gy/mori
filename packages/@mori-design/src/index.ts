@@ -32,7 +32,7 @@ import type { LogoName } from "./Logo.ts";
 
 export { Icon, isIconName } from "./Icon.ts";
 export type { IconName } from "./Icon.ts";
-export { Logo, cellEngineLabel, cellLogo, databaseLogo } from "./Logo.ts";
+export { Logo, cellEngineLabel, cellLogo, notebookFileLogo } from "./Logo.ts";
 export type { LogoName } from "./Logo.ts";
 export { TipButton, TipButtonEvents } from "./TipButton.ts";
 
@@ -89,7 +89,7 @@ export const Label = <Msg>(h: Pick<Html.H<Msg>, "span">) => h.span.class("md-lab
 
 /** How the design names and draws an engine. */
 export interface Engine {
-  readonly id: "sql" | "js" | "python" | "compose" | "other";
+  readonly id: "sql" | "js" | "python" | "lua" | "compose" | "other";
   readonly label: string;
   /**
    * The logos of what runs the engine's cells, such as its databases or its host.
@@ -114,10 +114,16 @@ export function engineOf(engine: string): Engine {
       return { id: "js", label: "JavaScript", logos: ["javascript"] };
     case "python":
       return { id: "python", label: "Python", logos: ["python", "marimo"] };
+    case "lua":
+      return { id: "lua", label: "Lua", logos: ["lua"] };
     case "compose":
       return { id: "compose", label: "Composite", logos: [] };
     default:
-      return { id: "other", label: engine === "unknown" ? "Other" : engine, logos: [] };
+      return {
+        id: "other",
+        label: engine === "unknown" || engine === "other" ? "Custom host" : engine,
+        logos: [],
+      };
   }
 }
 

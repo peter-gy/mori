@@ -10,16 +10,18 @@
 import type { Html } from "@effect/ui/html";
 import duckdb from "./logos/duckdb.svg";
 import javascript from "./logos/javascript.svg";
+import lua from "./logos/lua.svg";
 import marimo from "./logos/marimo.svg";
 import python from "./logos/python.svg";
 import sqlite from "./logos/sqlite.svg";
 
 /** A logo mori can draw. */
-export type LogoName = "duckdb" | "javascript" | "marimo" | "python" | "sqlite";
+export type LogoName = "duckdb" | "javascript" | "lua" | "marimo" | "python" | "sqlite";
 
 const sources: Record<LogoName, string> = {
   duckdb,
   javascript,
+  lua,
   marimo,
   python,
   sqlite,
@@ -28,6 +30,7 @@ const sources: Record<LogoName, string> = {
 const labels: Record<LogoName, string> = {
   duckdb: "DuckDB",
   javascript: "JavaScript",
+  lua: "Lua",
   marimo: "marimo",
   python: "Python",
   sqlite: "SQLite",
@@ -48,6 +51,7 @@ export const Logo = <Msg>(
   h.img.class("md-logo").attrs({
     src: sources[name],
     alt: label ?? "",
+    "aria-hidden": label === undefined ? "true" : undefined,
     title: labels[name],
     width: String(size),
     height: String(size),
@@ -66,6 +70,8 @@ export function cellLogo(marker: string): LogoName | undefined {
       return "duckdb";
     case "js":
       return "javascript";
+    case "lua":
+      return "lua";
     case "python":
       return "python";
     default:
@@ -86,18 +92,25 @@ export function cellEngineLabel(engine: string): string {
         : `%%${engine}`;
 }
 
-/**
- * The logo of the database a file holds, judged by its extension: `.duckdb` for
- * DuckDB, and `.sqlite`, `.sqlite3`, or `.db` for SQLite. Other files have none.
- */
-export function databaseLogo(path: string): LogoName | undefined {
-  if (/\.duckdb$/i.test(path)) {
-    return "duckdb";
+/** The file format or language identified by a notebook's path. */
+export function notebookFileLogo(path: string): LogoName | undefined {
+  const extension = /\.([^./\\]+)$/.exec(path)?.[1]?.toLowerCase();
+  switch (extension) {
+    case "duckdb":
+      return "duckdb";
+    case "sqlite":
+    case "sqlite3":
+    case "db":
+      return "sqlite";
+    case "js":
+    case "mjs":
+    case "cjs":
+      return "javascript";
+    case "lua":
+      return "lua";
+    case "py":
+      return "python";
+    default:
+      return undefined;
   }
-
-  if (/\.(sqlite3?|db)$/i.test(path)) {
-    return "sqlite";
-  }
-
-  return undefined;
 }

@@ -34,7 +34,14 @@ import { Effect, Schema } from "effect";
 import type * as Highlighter from "./highlighter.ts";
 
 /** The languages mori colors. */
-export const Language = Schema.Literals(["javascript", "markdown", "python", "sql"]);
+export const Language = Schema.Literals([
+  "javascript",
+  "lua",
+  "markdown",
+  "python",
+  "sql",
+  "text",
+]);
 export type Language = typeof Language.Type;
 
 /**
@@ -43,7 +50,7 @@ export type Language = typeof Language.Type;
  * The engine a first-line marker names wins, such as `sql` for `%%sql`. Otherwise
  * the notebook's file decides: `.py` holds Python and `.js` JavaScript. A database
  * holds marimo's Python cells, such as `raw = mo.sql(...)`, unless its cells are
- * raw SQL. Python is the default, since marimo is the reference host.
+ * raw SQL. Unrecognized source is displayed as plain text.
  */
 export function languageOf(
   engine: string | null,
@@ -56,14 +63,18 @@ export function languageOf(
     case "js":
     case "javascript":
       return "javascript";
+    case "lua":
+      return "lua";
     case "md":
     case "markdown":
       return "markdown";
     case "py":
     case "python":
       return "python";
-    default:
+    case null:
       break;
+    default:
+      return "text";
   }
   const file = (path ?? "").toLowerCase();
 
@@ -83,7 +94,11 @@ export function languageOf(
     return /\bmo\.\w+\(|^\s*(import|from)\s/m.test(code) ? "python" : "sql";
   }
 
-  return "python";
+  if (file.endsWith(".lua")) {
+    return "lua";
+  }
+
+  return file.endsWith(".py") ? "python" : "text";
 }
 
 /**
@@ -139,7 +154,8 @@ export const LoadLanguage = Command.make(
 );
 
 /** Whether `language` colors at once, so a new instance draws no plain frame first. */
-const ready = (language: Language) => highlighter?.has(language) === true;
+const ready = (language: Language) =>
+  language === "text" || highlighter?.has(language) === true;
 
 const kinds = new Set([
   "comment",
@@ -178,7 +194,7 @@ export const CodeTokens = Html.component({
   view: (h, model) => {
     const { code, language } = h.props;
     const lines =
-      model.ready && highlighter !== undefined
+      language !== "text" && model.ready && highlighter !== undefined
         ? highlighter.tokenize(code, language)
         : undefined;
 

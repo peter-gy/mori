@@ -42,6 +42,7 @@ export default Vite.defineConfig({
             "marimo mark, redrawn from marimo's MarimoIcon with a heavier ring and rounded coordinates. Copyright 2026 Marimo. All rights reserved.",
             "./src/logos/LICENSE-marimo",
           ],
+          ["Lua logo", "./src/logos/NOTICE-lua"],
           ["Inter", "@fontsource-variable/inter/LICENSE"],
           ["JetBrains Mono", "@fontsource-variable/jetbrains-mono/LICENSE"],
         ] as const;

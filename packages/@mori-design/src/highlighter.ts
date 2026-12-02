@@ -131,16 +131,21 @@ const theme: ThemeRegistration = {
   ],
 };
 
-const grammars: Record<Language, () => LanguageInput> = {
+type Grammar = Exclude<Language, "text">;
+
+const grammars: Record<Grammar, () => LanguageInput> = {
   javascript: () => import("@shikijs/langs/javascript"),
+  lua: () => import("@shikijs/langs/lua"),
   markdown: () => import("@shikijs/langs/markdown"),
   python: () => import("@shikijs/langs/python"),
   sql: () => import("@shikijs/langs/sql"),
 };
 
 /** The grammars a language's code needs, embedded languages included. */
-const needs: Record<Language, ReadonlyArray<Language>> = {
+const needs: Record<Language, ReadonlyArray<Grammar>> = {
   javascript: ["javascript"],
+  lua: ["lua"],
+  text: [],
   markdown: ["markdown"],
   python: ["python", "sql", "markdown"],
   sql: ["sql"],
@@ -156,7 +161,7 @@ const loading = new Map<Language, Promise<void>>();
 const loaded = new Set<Language>();
 let shiki: Awaited<typeof highlighter> | undefined;
 
-const grammar = (language: Language) => {
+const grammar = (language: Grammar) => {
   let pending = loading.get(language);
 
   if (pending === undefined) {

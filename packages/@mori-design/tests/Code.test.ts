@@ -67,6 +67,10 @@ describe("CodeTokens", () => {
 });
 
 describe("languageOf", () => {
+  it("selects Lua for a source marker, including notebooks with a different file type", () => {
+    assert.strictEqual(languageOf("lua", "notebook.custom", "return 42"), "lua");
+  });
+
   it("prefers the engine a cell's marker names", () => {
     assert.strictEqual(languageOf("js", "tier.mori", "%%js\ntier"), "javascript");
     assert.strictEqual(languageOf("md", "tier.mori", "%%md\n# Tiers"), "markdown");
@@ -83,5 +87,7 @@ describe("languageOf", () => {
   it("follows the notebook's file otherwise", () => {
     assert.strictEqual(languageOf(null, "pricing.js", "const a = 1;"), "javascript");
     assert.strictEqual(languageOf(null, "carbon_budget.py", "a = 1"), "python");
+    assert.strictEqual(languageOf(null, "physics.lua", "local g = 320"), "lua");
+    assert.strictEqual(languageOf(null, "scene.custom", "measure 5"), "text");
   });
 });

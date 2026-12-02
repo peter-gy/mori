@@ -29,8 +29,8 @@ Each function takes the caller's `h` and returns the element's builder, so attri
 | `TipButton(h, { key, props: { label, icon }, onEmit: { Pressed } })` | An icon button that shows `label` in an `@effect/ui-kit` `Tooltip`. A component, so it takes a key.                                                                                                |
 | `Icon(h, name, size)`                                                | An outlined icon in the current text color, 16 pixels by default. `isIconName` checks a name from data.                                                                                            |
 | `Tag(h, tone)` and `Dot(h, tone)`                                    | A rounded label and a 7 pixel dot in a result state's color. A running dot pulses.                                                                                                                 |
-| `EngineMark(h, engine, size)`                                        | The logos of an engine side by side: DuckDB and SQLite for `sql`, JavaScript for `js`, and Python and marimo for `python`. `engineOf` gives its label and logos.                                   |
-| `Logo(h, name, size)`                                                | One logo at `size` pixels in its own colors. `databaseLogo(path)` names DuckDB or SQLite for a database file by its extension.                                                                     |
+| `EngineMark(h, engine, size)`                                        | The logos of an engine side by side: DuckDB and SQLite for `sql`, JavaScript for `js`, Lua for `lua`, and Python and marimo for `python`. `engineOf` gives its label and logos.                    |
+| `Logo(h, name, size)`                                                | One logo at `size` pixels in its own colors. `notebookFileLogo(path)` identifies database and language files by extension.                                                                         |
 | `Card(h)`, `Label(h)`, `Kbd(h)`, `Wordmark(h)`                       | A white surface with a hairline edge, an uppercase group label, a key cap, and mori's wordmark.                                                                                                    |
 
 ## Logos
@@ -38,6 +38,8 @@ Each function takes the caller's `h` and returns the element's builder, so attri
 The logos keep their own colors, so they sit on a light surface. The Python, JavaScript, DuckDB, and SQLite marks are the "original" SVGs from [devicon](https://github.com/devicons/devicon), which releases them under the MIT license kept in [`logos/LICENSE-devicon`](src/logos/LICENSE-devicon).
 
 The marimo mark comes from [marimo](https://github.com/marimo-team/marimo), which releases it under the Apache License 2.0 kept in [`logos/LICENSE-marimo`](src/logos/LICENSE-marimo). It redraws the ring and the "m" of marimo's `MarimoIcon` (`frontend/src/components/icons/marimo-icons.tsx`) in a 24 unit box with rounded coordinates, without the ring's smallest brush specks, and with a slightly heavier ring stroke so it stays legible at 14 pixels.
+
+The [Lua logo](https://commons.wikimedia.org/wiki/File:Lua-Logo.svg) was designed by Alexandre Nakonechnyj, with PostScript by the Lua team and SVG transcription by Lumu. The [attribution](src/logos/NOTICE-lua) accompanies the original SVG.
 
 The names and marks belong to their projects and identify what runs each engine. The web build ships the marks’ and fonts’ license texts in `THIRD-PARTY-NOTICES.txt`.
 
@@ -80,7 +82,7 @@ h.div.class("md-code").children(
 
 `md-code-tokens` and `md-code-input` share every metric, so the textarea's caret and selection land on the glyphs the tokens draw. Keep both layers on those classes. `editorSize` sizes the textarea to its code where `field-sizing` isn't supported, and the `md-code` surface scrolls both layers together.
 
-`languageOf` picks SQL, JavaScript, Python, or Markdown from a cell's `%%` marker, then from the notebook's file. Python colors the SQL in marimo's `mo.sql(f"""...""")` and the Markdown in `mo.md(r"""...""")` as SQL and Markdown. The theme names each token's kind, and the `--code-*` custom properties in `style.css` color them: navy keywords, seafoam strings and numbers, and muted comments.
+`languageOf` picks SQL, JavaScript, Lua, Python, or Markdown from a cell's `%%` marker, then from the notebook's file. Python colors the SQL in marimo's `mo.sql(f"""...""")` and the Markdown in `mo.md(r"""...""")` as SQL and Markdown. The theme names each token's kind, and the `--code-*` custom properties in `style.css` color them: navy keywords, seafoam strings and numbers, and muted comments.
 
 ## Prose
 
