@@ -93,10 +93,6 @@ jobs:
       - name: Prepare the Python engine
         run: uv sync --no-dev --extra sql --python 3.13 --project "$MARIMO_CHECKOUT"
 
-      - name: Install Chromium for browser tests
-        working-directory: apps/@mori-cli
-        run: bunx playwright install --with-deps chromium
-
       - name: Test with coverage
         run: |
           bun run test:coverage --reporter=default --reporter=junit --outputFile.junit="$RUNNER_TEMP/tests.xml"
@@ -106,6 +102,13 @@ jobs:
           cases = [case for suite in report.iter("testsuite") if "Python.test.ts" in suite.attrib["name"] for case in suite.iter("testcase")]
           assert cases and all(case.find("skipped") is None for case in cases), "Python integration suite did not run"
           PYTHON
+
+      - name: Install Chromium for browser tests
+        working-directory: apps/@mori-cli
+        run: bunx playwright install --with-deps chromium
+
+      - name: Browser tests
+        run: bun run test:browser
 
       - name: Run DuckDB host conformance
         run: python3 scripts/conformance.py sql

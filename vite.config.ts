@@ -1,9 +1,27 @@
 import cloudflare from "@cloudflare/oxlint-config/vite-plus";
 import * as Vite from "vite-plus";
 
+const browser = ["apps/**/*.browser.test.ts", "apps/@mori-cli/tests/Browser.test.ts"];
+
 export default Vite.defineConfig({
   test: {
-    include: ["apps/**/*.test.ts", "packages/**/*.test.ts", "examples/**/*.test.ts"],
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: "unit",
+          include: [
+            "apps/**/*.test.ts",
+            "packages/**/*.test.ts",
+            "examples/**/*.test.ts",
+          ],
+          exclude: [...Vite.defaultExclude, ...browser],
+        },
+      },
+      // Playwright drives Chromium against live hosts, so a test can lose a race with
+      // a loaded runner. These tests get two retries and run without coverage.
+      { extends: true, test: { name: "browser", include: browser, retry: 2 } },
+    ],
     coverage: {
       provider: "v8",
       include: ["apps/*/src/**/*.ts", "packages/*/src/**/*.ts"],

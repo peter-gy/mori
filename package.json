@@ -13,7 +13,8 @@
     "knip": "knip",
     "format": "vp fmt",
     "test": "vp test run",
-    "test:coverage": "vp test run --coverage",
+    "test:coverage": "vp test run --coverage --project unit",
+    "test:browser": "vp test run --project browser",
     "setup": "bun scripts/setup.ts"
   },
   "devDependencies": {
