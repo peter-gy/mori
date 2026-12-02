@@ -191,12 +191,72 @@ export const replace = (
   },
 });
 
+/** A cell's name and the settings a client toggles. Fields left out keep their value. */
+export interface Settings {
+  readonly name?: string;
+  readonly hideCode?: boolean;
+  readonly disabled?: boolean;
+}
+
+/**
+ * Renames a cell or changes its settings, and keeps its source. Fails, as
+ * {@link replace} does, if the cell changed since it was read.
+ */
+export const configure = (cell: Snapshot.Cell, settings: Settings): Change => ({
+  kind: "replace_cell",
+  base_etag: cell.etag,
+  cell: {
+    id: cell.id,
+    code: cell.code ?? "",
+    name: settings.name ?? cell.name,
+    config: {
+      column: cell.config.column,
+      disabled: settings.disabled ?? cell.config.disabled,
+      hide_code: settings.hideCode ?? cell.config.hideCode,
+      expand_output: cell.config.expandOutput,
+    },
+  },
+});
+
+/**
+ * Creates `cell` at `index` of the document order read with `snapshot`, as an undo of
+ * a deletion or a cell added between two others does. The order names the etag it was
+ * read at, so a concurrent reorder fails the edit.
+ */
+export function insert(
+  snapshot: Snapshot.Snapshot,
+  cell: typeof CellInput.Type,
+  index: number,
+): ReadonlyArray<Change> {
+  const created: Change = { kind: "create_cell", cell };
+  if (snapshot.document === null) {
+    return [created];
+  }
+  const { order, orderEtag } = snapshot.document;
+  const at = Math.max(0, Math.min(index, order.length));
+
+  return [
+    created,
+    {
+      kind: "set_order",
+      base_etag: orderEtag,
+      order: [...order.slice(0, at), cell.id, ...order.slice(at)],
+    },
+  ];
+}
+
 /** Deletes a cell, failing if it changed since it was read. */
 export const remove = (cell: Snapshot.Cell): Change => ({
   kind: "delete_cell",
   id: cell.id,
   base_etag: cell.etag,
 });
+
+/** A fresh id for a cell this client creates. */
+export const cellId = () =>
+  `cell-${Array.from(globalThis.crypto.getRandomValues(new Uint8Array(6)), (byte) =>
+    byte.toString(36).padStart(2, "0"),
+  ).join("")}`;
 
 /** A new cell's id and the changes that create it. */
 export interface Created {
@@ -216,10 +276,7 @@ export function create(
   code: string,
   after: string | null,
 ): Created {
-  const id = `cell-${Array.from(
-    globalThis.crypto.getRandomValues(new Uint8Array(6)),
-    (byte) => byte.toString(36).padStart(2, "0"),
-  ).join("")}`;
+  const id = cellId();
 
   const order = snapshot.document?.order ?? [];
   const at = after === null ? -1 : order.indexOf(after);
