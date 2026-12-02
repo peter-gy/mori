@@ -1,4 +1,15 @@
-/** Local file identities and save receipts shared by discovered hosts and the gateway. @module */
+/**
+ * Identifies local notebook files across atomic saves.
+ *
+ * A save writes a replacement file and renames it over the old one, so the file at a
+ * path gets a new identity with every save. Before the rename, {@link prepare} records
+ * a receipt that names the replacement's first ancestor, and {@link origin} reads it
+ * back, so a link that names the first file still finds the notebook. Receipts live in
+ * a private `notebook-sources-v1` directory of the host's state, keyed by hashes, and
+ * hold no paths.
+ *
+ * @module
+ */
 import * as Crypto from "node:crypto";
 import type { BigIntStats, Stats } from "node:fs";
 import * as Fs from "node:fs/promises";

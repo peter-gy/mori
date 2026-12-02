@@ -3,10 +3,10 @@ import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
 import type { CatalogState } from "@mori/clients/Session";
 
-import * as NotebookSource from "@mori/protocol/NotebookSource";
+import * as SaveReceipts from "@mori/core/SaveReceipts";
 
 /** A discovery name at one API endpoint. */
-export const hostKey = (name: string, url: string) => NotebookSource.hash([name, url]);
+export const hostKey = (name: string, url: string) => SaveReceipts.hash([name, url]);
 
 const inside = (path: string) =>
   path !== "" &&
@@ -20,7 +20,7 @@ async function directory(path: string) {
     await NodeFs.access(root, NodeFs.constants.R_OK | NodeFs.constants.X_OK);
     const stat = await NodeFs.lstat(root, { bigint: true });
 
-    const key = stat.isDirectory() ? NotebookSource.projectKey(root, stat) : undefined;
+    const key = stat.isDirectory() ? SaveReceipts.projectKey(root, stat) : undefined;
     if (key !== undefined) {
       return { root, key };
     }
@@ -45,14 +45,14 @@ async function fileOrigin(root: string, path: string, key: string, stateDir: str
     );
     try {
       const stat = await file.stat({ bigint: true });
-      const identity = stat.isFile() ? NotebookSource.fileKey(stat) : undefined;
+      const identity = stat.isFile() ? SaveReceipts.fileKey(stat) : undefined;
       if (identity === undefined) {
         return undefined;
       }
-      const origin = await NotebookSource.origin(stateDir, key, identity);
+      const origin = await SaveReceipts.origin(stateDir, key, identity);
       if ((await NodeFs.realpath(full)) === full) {
         const current = await NodeFs.lstat(full, { bigint: true });
-        if (current.isFile() && NotebookSource.fileKey(current) === identity) {
+        if (current.isFile() && SaveReceipts.fileKey(current) === identity) {
           return origin;
         }
       }
@@ -121,7 +121,7 @@ export async function resolve(
       root: location.root,
       rootKey: location.key,
       path,
-      key: NotebookSource.hash([location.key, path]),
+      key: SaveReceipts.hash([location.key, path]),
     });
   }
 

@@ -10,7 +10,6 @@
     "./Composite": "./src/features/composite.ts",
     "./Schemas": "./src/Schemas.ts",
     "./Discovery": "./src/Discovery.ts",
-    "./NotebookSource": "./src/NotebookSource.ts",
     "./Files": "./src/features/files.ts",
     "./Bindings": "./src/features/bindings.ts",
     "./NumberGrid": "./src/NumberGrid.ts",

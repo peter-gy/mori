@@ -16,6 +16,7 @@
     "./Ids": "./src/Ids.ts",
     "./Notebook": "./src/Notebook.ts",
     "./Protocol": "./src/Protocol.ts",
+    "./SaveReceipts": "./src/SaveReceipts.ts",
     "./StreamLog": "./src/StreamLog.ts",
     "./Transfer": "./src/Transfer.ts",
     "./testing/MockBackend": "./tests/MockBackend.ts",

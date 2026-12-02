@@ -1,7 +1,7 @@
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
-import * as NotebookSource from "@mori/protocol/NotebookSource";
+import * as SaveReceipts from "../src/SaveReceipts.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import * as Files from "../src/Files.ts";
 
@@ -53,17 +53,17 @@ const receipts = () => NodePath.join(state, "notebook-sources-v1");
 
 /** The location key the gateway derives for `path` in the project. */
 const location = async (path: string) =>
-  NotebookSource.hash([
-    NotebookSource.projectKey(root, await NodeFs.lstat(root, { bigint: true }))!,
+  SaveReceipts.hash([
+    SaveReceipts.projectKey(root, await NodeFs.lstat(root, { bigint: true }))!,
     path,
   ]);
 
 const keyOf = async (full: string) =>
-  NotebookSource.fileKey(await NodeFs.lstat(full, { bigint: true }))!;
+  SaveReceipts.fileKey(await NodeFs.lstat(full, { bigint: true }))!;
 
 /** The first file in the save lineage of the file now at `path`, as the gateway reads it. */
 const originAt = async (path: string) =>
-  NotebookSource.origin(
+  SaveReceipts.origin(
     state,
     await location(path),
     await keyOf(NodePath.join(root, path)),
@@ -86,7 +86,7 @@ describe.runIf(birthTimes)("save receipts", () => {
 
     disk.rename = async (from, to) => {
       if (to === NodePath.join(root, "a.py")) {
-        atRename = await NotebookSource.origin(state, here, await keyOf(from));
+        atRename = await SaveReceipts.origin(state, here, await keyOf(from));
       }
     };
 
@@ -105,11 +105,11 @@ describe.runIf(birthTimes)("save receipts", () => {
     const third = await keyOf(NodePath.join(root, "a.py"));
 
     expect(await originAt("a.py")).toBe(first);
-    expect(await NotebookSource.origin(state, await location("a.py"), second)).toBe(
+    expect(await SaveReceipts.origin(state, await location("a.py"), second)).toBe(
       second,
     );
     expect(await listed()).toEqual([
-      NotebookSource.hash([await location("a.py"), third]),
+      SaveReceipts.hash([await location("a.py"), third]),
     ]);
   });
 

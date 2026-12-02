@@ -26,7 +26,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
-import * as NotebookSource from "@mori/protocol/NotebookSource";
+import * as SaveReceipts from "./SaveReceipts.ts";
 import { Predicate, Schema } from "effect";
 
 const { O_RDONLY, O_RDWR, O_CREAT, O_EXCL, O_NOFOLLOW } = NodeFs.constants;
@@ -41,7 +41,7 @@ const within = (relative: string) =>
   !NodePath.isAbsolute(relative);
 
 /** A file as the store last held it, told apart from any later file at its name. */
-export type Identity = NotebookSource.FileIdentity;
+export type Identity = SaveReceipts.FileIdentity;
 
 /** The identity of the file `handle` holds. */
 export async function identity(handle: NodeFs.FileHandle): Promise<Identity> {
@@ -293,19 +293,19 @@ export async function save(
   const full = await target(root, path);
   const project =
     bookmarkState !== undefined && continues && full === NodePath.join(root, path)
-      ? NotebookSource.projectKey(root, await NodeFs.lstat(root, { bigint: true }))
+      ? SaveReceipts.projectKey(root, await NodeFs.lstat(root, { bigint: true }))
       : undefined;
   const location =
-    project === undefined ? undefined : NotebookSource.hash([project, path]);
-  const before = continues ? NotebookSource.fileKey(onDisk.file) : undefined;
+    project === undefined ? undefined : SaveReceipts.hash([project, path]);
+  const before = continues ? SaveReceipts.fileKey(onDisk.file) : undefined;
   let after: string | undefined;
 
   try {
     const file = await writeReplacement(full, text, async (prepared) => {
       // The receipt names the prepared inode. A later replacement at the path cannot inherit it.
-      after = NotebookSource.fileKey(prepared);
+      after = SaveReceipts.fileKey(prepared);
       if (bookmarkState !== undefined && location !== undefined && before && after) {
-        await NotebookSource.prepare(bookmarkState, location, before, after);
+        await SaveReceipts.prepare(bookmarkState, location, before, after);
       }
 
       const currentPath = await target(root, path);
@@ -320,12 +320,12 @@ export async function save(
       }
     });
     if (bookmarkState !== undefined && location !== undefined && before && after) {
-      await NotebookSource.forget(bookmarkState, location, before);
+      await SaveReceipts.forget(bookmarkState, location, before);
     }
     return { kind: "saved", file, text } as const;
   } catch (error) {
     if (bookmarkState !== undefined && location !== undefined && after) {
-      await NotebookSource.forget(bookmarkState, location, after);
+      await SaveReceipts.forget(bookmarkState, location, after);
     }
     if (isFileChanged(error)) {
       return { kind: "conflict", gone: error.gone } as const;

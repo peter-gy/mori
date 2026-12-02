@@ -3,7 +3,7 @@ import * as NodeFs from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
-import * as NotebookSource from "@mori/protocol/NotebookSource";
+import * as SaveReceipts from "@mori/core/SaveReceipts";
 import { Effect, Exit, Schema, Scope } from "effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import * as Gateway from "../src/Gateway.ts";
@@ -183,7 +183,7 @@ async function publishRecord(
 }
 
 async function fileKey(path: string) {
-  const key = NotebookSource.fileKey(await NodeFs.lstat(path, { bigint: true }));
+  const key = SaveReceipts.fileKey(await NodeFs.lstat(path, { bigint: true }));
   if (key === undefined) {
     throw new Error("The file system reports no birth time");
   }
@@ -746,23 +746,23 @@ describe("Gateway.serve", () => {
         undefined,
         () => records,
         async () => {
-          const project = NotebookSource.projectKey(
+          const project = SaveReceipts.projectKey(
             root,
             await NodeFs.lstat(root, { bigint: true }),
           );
-          const location = NotebookSource.hash([project ?? "", "review.sql"]);
+          const location = SaveReceipts.hash([project ?? "", "review.sql"]);
           const before = await fileKey(file);
           const prepared = NodePath.join(root, ".review.sql.save");
           saves += 1;
           await NodeFs.writeFile(prepared, `select ${42 + saves}`);
-          await NotebookSource.prepare(
+          await SaveReceipts.prepare(
             stateDir,
             location,
             before,
             await fileKey(prepared),
           );
           await NodeFs.rename(prepared, file);
-          await NotebookSource.forget(stateDir, location, before);
+          await SaveReceipts.forget(stateDir, location, before);
         },
       );
       await publishRecord(stateDir, host.url, "host-token");

@@ -121,6 +121,7 @@
       "name": "@mori/gateway",
       "dependencies": {
         "@mori/clients": "workspace:*",
+        "@mori/core": "workspace:*",
         "@mori/protocol": "workspace:*",
         "effect": "4.1.7",
       },
