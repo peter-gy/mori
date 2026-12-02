@@ -19,7 +19,8 @@ const Message = UiSchema.TaggedEnum({
   SubmittedText: {},
   SucceededEdit: { version: Schema.String, accepted: Notebook.Accepted },
   FailedEdit: { version: Schema.String, error: Notebook.OperationFailed },
-  FailedRun: { error: Notebook.OperationFailed },
+  AdmittedRun: { etag: Schema.String },
+  FailedRun: { etag: Schema.String, error: Notebook.OperationFailed },
   FailedSave: { etag: Schema.String, error: Notebook.OperationFailed },
 });
 
@@ -77,6 +78,18 @@ export const SourceParameter = Html.component({
       );
     };
 
+    const save = (etag: string) =>
+      $.props.save
+        ? [
+            Notebook.Save.make({ target, etag }).pipe(
+              Command.match({
+                onSuccess: () => Component.noop,
+                onFailure: (error) => Message.FailedSave({ etag, error }),
+              }),
+            ),
+          ]
+        : [];
+
     return Message.match(message, {
       Committed: ({ value, version }) => commit(value, version),
       EditedText: ({ text, version }) =>
@@ -98,30 +111,20 @@ export const SourceParameter = Html.component({
           awaitingStream: etag === version ? null : version,
           draft: null,
         });
-        const run =
-          $.props.run && etag !== undefined
-            ? [
-                Notebook.Run.make({ target, cells: [{ id: cell.id, etag }] }).pipe(
-                  Command.match({
-                    onSuccess: () => Component.noop,
-                    onFailure: (error) => Message.FailedRun({ error }),
-                  }),
-                ),
-              ]
-            : [];
-        const save = $.props.save
-          ? [
-              Notebook.Save.make({ target, etag: accepted.document }).pipe(
+        // The host admits the run before the save, which can change cell revisions.
+        return $.props.run && etag !== undefined
+          ? next.run(
+              Notebook.Run.make({ target, cells: [{ id: cell.id, etag }] }).pipe(
                 Command.match({
-                  onSuccess: () => Component.noop,
+                  onSuccess: () => Message.AdmittedRun({ etag: accepted.document }),
                   onFailure: (error) =>
-                    Message.FailedSave({ etag: accepted.document, error }),
+                    Message.FailedRun({ etag: accepted.document, error }),
                 }),
               ),
-            ]
-          : [];
-        return next.run(...run, ...save);
+            )
+          : next.run(...save(accepted.document));
       },
+      AdmittedRun: ({ etag }) => $.run(...save(etag)),
       FailedEdit: ({ version, error }) =>
         $.evolve({
           sending: false,
@@ -132,7 +135,8 @@ export const SourceParameter = Html.component({
               ? "This cell changed. Try again using its latest value."
               : (error.detail ?? error.title),
         }),
-      FailedRun: ({ error }) => $.send(ToastProvider, notice(failure(error))),
+      FailedRun: ({ etag, error }) =>
+        $.send(ToastProvider, notice(failure(error))).run(...save(etag)),
       FailedSave: ({ etag, error }) =>
         $.send(SaveDecisionProvider, decide(target, etag, error)),
     });

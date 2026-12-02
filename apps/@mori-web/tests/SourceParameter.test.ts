@@ -30,14 +30,14 @@ describe("SourceParameter", () => {
       s.resolve(Notebook.Edit, {
         cells: [{ id: "growth", etag: "etag-2" }],
         document: "doc-2",
-      })
-        .expectExact(Notebook.Run, Notebook.Save)
-        .resolve(Notebook.Save, "doc-2");
+      }).expectExact(Notebook.Run);
       assert.deepStrictEqual(s.pending[0]?.command.args, {
         target,
         cells: [{ id: "growth", etag: "etag-2" }],
       });
-      s.resolve(Notebook.Run, "r2");
+      s.resolve(Notebook.Run, "r2")
+        .expectExact(Notebook.Save)
+        .resolve(Notebook.Save, "doc-2");
     }),
   );
 
