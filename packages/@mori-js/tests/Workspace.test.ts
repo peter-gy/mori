@@ -408,8 +408,8 @@ it("writes examples into a new directory and preserves existing notebooks", asyn
   try {
     const files = await writeExamples(notebooks);
     expect(files.map((path) => NodePath.basename(path)).toSorted()).toEqual([
-      "epidemic.js",
-      "pipeline.js",
+      "automata.js",
+      "orbits.js",
       "pricing.js",
     ]);
     const pricing = NodePath.join(notebooks, "pricing.js");

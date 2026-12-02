@@ -46,8 +46,8 @@ describe("serveHost", () => {
     const catalog = await session.ready.finally(() => session.close());
     const paths = [...catalog.notebooks.values()].map((nb) => nb.path);
     expect(paths.toSorted((a, b) => String(a).localeCompare(String(b)))).toEqual([
-      "epidemic.js",
-      "pipeline.js",
+      "automata.js",
+      "orbits.js",
       "pricing.js",
     ]);
   });

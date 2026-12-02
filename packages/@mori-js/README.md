@@ -10,7 +10,7 @@ await writeExamples("notebooks");
 const app = Http.toWebHandler(JsHost.layer({ root: "notebooks" }), { token: "secret" });
 ```
 
-Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes. The catalog has one project for the root, with a notebook for each file the host finds there. `writeExamples` creates the directory if needed and writes `pricing.js`, `epidemic.js`, and `pipeline.js`, which forecast subscription revenue with a live churn rate, simulate an outbreak, and clean and aggregate an order dataset.
+Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes. The catalog has one project for the root, with a notebook for each file the host finds there. `writeExamples` creates the directory if needed and writes `pricing.js`, `orbits.js`, and `automata.js`, which forecast a subscription business under live assumptions, integrate a planet's orbit with three numerical methods, and survey the 256 elementary cellular automata.
 
 ## Notebook files
 

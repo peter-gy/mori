@@ -1114,7 +1114,7 @@ describe("mori demo", () => {
       { id: "compose", engine: "compose", source: "managed" },
     ]);
     const files = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "js"));
-    expect(files.toSorted()).toEqual(["epidemic.js", "pipeline.js", "pricing.js"]);
+    expect(files.toSorted()).toEqual(["automata.js", "orbits.js", "pricing.js"]);
     const lua = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "lua"));
     expect(lua.toSorted()).toEqual(["automata.lua", "physics.lua"]);
     const composite = await NodeFs.readdir(

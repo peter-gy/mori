@@ -11,8 +11,8 @@ it("runs every example notebook through the stock client", async () => {
 
   try {
     expect(s.notebooks.map((record) => record.path ?? "").toSorted(byText)).toEqual([
-      "epidemic.js",
-      "pipeline.js",
+      "automata.js",
+      "orbits.js",
       "pricing.js",
     ]);
 
@@ -54,7 +54,7 @@ it("reruns a forecast when a parameter changes and saves the change", async () =
     await notebook.run("growth");
     const after = result(await notebook.state(), "summary").output?.data;
 
-    expect(before).toContain("<strong>8.0%</strong>");
+    expect(before).toContain("<strong>6.0%</strong>");
     expect(after).toContain("<strong>12.0%</strong>");
     data(await notebook.client.save());
     const text = await NodeFs.readFile(NodePath.join(s.root, "pricing.js"), "utf8");
