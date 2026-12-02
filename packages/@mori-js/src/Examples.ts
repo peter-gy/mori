@@ -350,7 +350,7 @@ svg\`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 480" width="480" h
   <circle cx="240" cy="240" r="9" fill="#ec652b"/>
   <circle cx="\${_px(radius)}" cy="\${_py(0)}" r="5" fill="#44b48b"/>
   <circle cx="\${_px(nearest.x)}" cy="\${_py(nearest.y)}" r="3.5" fill="#111a4a"/>
-  <text x="\${Number(_px(nearest.x)) - 8}" y="\${Number(_py(nearest.y)) + 4}" font-size="11" text-anchor="end" fill="#6b7089">closest \${nearest.distance.toFixed(2)} AU</text>
+  <text x="\${_px(nearest.x)}" y="\${Number(_py(nearest.y)) + 20}" font-size="11" text-anchor="middle" fill="#6b7089">closest \${nearest.distance.toFixed(2)} AU</text>
   <text x="16" y="24" font-size="12" fill="#6b7089">\${integrator}, \${timestep} yr steps, \${years} years</text>
   <text x="16" y="464" font-size="11" fill="#6b7089">dashed: circular orbit · green: start · \${_extent.toFixed(1)} AU to the edge</text>
 </svg>\``,
@@ -365,11 +365,13 @@ const bound = _energy < 0;
 const semiMajorAxis = bound ? -GM / (2 * _energy) : null;
 const eccentricity = Math.sqrt(Math.max(0, 1 + (2 * _energy * _momentum ** 2) / GM ** 2));
 const period = bound ? semiMajorAxis ** 1.5 : null;
+const _last = orbit.at(-1);
+const _stillBound = _last.velocity ** 2 / 2 - GM / _last.distance < 0;
 
 md\`| | Kepler's laws | Simulated |
 |---|---|---|
-| Bound | \${bound ? "yes" : "no"} | \${orbit.at(-1).distance < 50 ? "within " + farthest.distance.toFixed(2) + " AU" : "escapes"} |
-| Eccentricity | \${eccentricity.toFixed(3)} | \${((farthest.distance - nearest.distance) / (farthest.distance + nearest.distance)).toFixed(3)} |
+| Bound | \${bound ? "yes" : "no"} | \${_stillBound ? "yes, within " + farthest.distance.toFixed(2) + " AU" : "no, " + _last.distance.toFixed(1) + " AU out"} |
+| Eccentricity | \${eccentricity.toFixed(3)} | \${_stillBound ? ((farthest.distance - nearest.distance) / (farthest.distance + nearest.distance)).toFixed(3) : "open orbit"} |
 | Closest | \${(bound ? semiMajorAxis * (1 - eccentricity) : radius).toFixed(3)} AU | \${nearest.distance.toFixed(3)} AU |
 | Period | \${bound ? period.toFixed(3) + " years" : "none"} | \${measuredPeriod === null ? "over " + years + " years" : measuredPeriod.toFixed(3) + " years"} |\``,
   ],
