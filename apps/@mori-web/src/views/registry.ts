@@ -86,11 +86,7 @@ export const inputs = View.define({
   defaultPane: {
     slot: "companion",
     priority: 10,
-    when: [
-      { operation: "mori.binding.commit" },
-      { retained: "bindings" },
-      { retained: "prompts" },
-    ],
+    when: [{ retained: "bindings" }, { retained: "prompts" }],
   },
   width: "compact",
   component: Component.lazy("InputsView", () =>

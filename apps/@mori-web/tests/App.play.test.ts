@@ -233,7 +233,7 @@ const viewHosts = [
   {
     engine: "lua",
     snapshot: { ...readOnly, operations: ["mori.binding.commit"] },
-    companion: "Inputs",
+    companion: "Graph",
   },
   { engine: "lua", snapshot: liveBinding, companion: "Inputs" },
   { engine: "duckdb", snapshot: sql, companion: "Database" },

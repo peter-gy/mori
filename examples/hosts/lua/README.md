@@ -11,7 +11,7 @@ bun run --cwd apps/@mori-web build
 bun apps/@mori-cli/src/main.ts web --port 0 --print-launch-link
 ```
 
-Open the printed link. Under **Notebooks**, choose **physics.lua** on **mori-lua**. Its workspace opens **Notebook** beside **Inputs**. Click **Run notebook** to start the Lua runtime and display the **scene** cell.
+Open the printed link. Under **Notebooks**, choose **physics.lua** on **mori-lua**. Click **Run notebook** to start the Lua runtime and display the **scene** cell. **Inputs** opens beside **Notebook** once the runtime declares its live inputs.
 
 Drag `gravity` under **Inputs → Live bindings** and release. The ball continues its flight at its current position and velocity under the new acceleration. The curve beside it shows the ball's height through the next bounce, with its duration on the time axis. Changing `radius` resizes the ball. With reduced motion enabled, the output shows the sampled position and the full trajectory.
 
