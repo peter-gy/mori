@@ -26,7 +26,7 @@
  *
  * const host = ComposeHost.layer({
  *   root: "notebooks",
- *   engines: [Engines.sql(), Engines.js()],
+ *   engines: [Engines.sql(), Engines.js(), Engines.lua()],
  * });
  * const app = Http.toWebHandler(host, { token: "secret" });
  * ```

@@ -2,8 +2,9 @@
  * The engines a composite host evaluates cells with, and how it reaches them.
  *
  * An {@link Engine} launches a private host in the composite host's scope and writes
- * that engine's import and export forms. {@link sql} serves DuckDB scratch notebooks
- * and {@link js} serves JavaScript notebooks, each in the composite's process: the
+ * that engine's import and export forms. {@link sql} serves DuckDB scratch notebooks,
+ * {@link js} serves JavaScript notebooks, and {@link lua} serves Lua notebooks, each in
+ * the composite's process: the
  * coordinator holds each host's service and calls it directly, so every call answers
  * with its result or a typed problem, and follows each child notebook through the
  * host's log. {@link python} runs a stock `marimo edit` the composite owns and reaches
@@ -16,7 +17,12 @@
  *
  * const host = ComposeHost.layer({
  *   root: "notebooks",
- *   engines: [Engines.sql(), Engines.python({ checkout: "../marimo" }), Engines.js()],
+ *   engines: [
+ *     Engines.sql(),
+ *     Engines.python({ checkout: "../marimo" }),
+ *     Engines.js(),
+ *     Engines.lua(),
+ *   ],
  * });
  * ```
  *
@@ -27,6 +33,7 @@ import * as Host from "@mori/core/Host";
 import * as Protocol from "@mori/core/Protocol";
 import type * as Transfer from "@mori/core/Transfer";
 import { Analysis, JsHost } from "@mori/js";
+import { Analysis as LuaAnalysis, LuaHost } from "@mori/lua";
 import { parseSqlCell, SqlHost } from "@mori/sql";
 import { Context, Effect, Layer } from "effect";
 import type { Scope } from "effect";
@@ -83,7 +90,7 @@ export interface Launch {
 /** An engine a composite host evaluates cells of one kind with. */
 export interface Engine {
   /** The marker kind of the cells it evaluates, such as `sql`. */
-  readonly kind: "sql" | "js" | "python";
+  readonly kind: "sql" | "js" | "lua" | "python";
   /** Starts the engine's private host for the lifetime of the scope. */
   readonly launch: (context: Launch) => Effect.Effect<Connection, never, Scope.Scope>;
   readonly forms: Forms;
@@ -167,6 +174,40 @@ const jsForms: Forms = {
     return kind === "load" || kind === "export";
   },
   declares: (body) => Analysis.parseCell(body).form?.kind === "live",
+};
+
+/** Lua, through a private `@mori/lua` host whose projections are files in its folder. */
+export const lua = (): Engine => ({
+  kind: "lua",
+  launch: ({ directory, spool }) =>
+    Effect.gen(function* () {
+      yield* Effect.promise(() =>
+        NodeFs.mkdir(directory, { recursive: true, mode: 0o700 }),
+      );
+      const host = yield* build(
+        LuaHost.layer({ root: directory, onCellChange: "lazy", spool }),
+      );
+
+      return {
+        host,
+        create: (name: string) => ({ project_id: project("lua"), path: name + ".lua" }),
+        forms: luaForms,
+      };
+    }),
+  forms: luaForms,
+});
+
+const luaForms: Forms = {
+  accepts: (name) => !name.startsWith("_") && LuaAnalysis.isIdentifier(name),
+  load: (name, handle) =>
+    `local ${name} = mori.load(${handle === null ? "nil" : LuaAnalysis.quote(handle)})`,
+  export: (name) => `mori.export(${name})`,
+  isForm: (body) => {
+    const kind = LuaAnalysis.parseCell(body).form?.kind;
+
+    return kind === "load" || kind === "export";
+  },
+  declares: (body) => LuaAnalysis.parseCell(body).form?.kind === "live",
 };
 
 /** How to run the Python engine. */

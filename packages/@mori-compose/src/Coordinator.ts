@@ -208,7 +208,10 @@ export const make =
           statusDocument.cells
             .values()
             .map((cell) => Grammar.parse(cell.code).kind)
-            .filter((kind) => kind === "python" || kind === "js" || kind === "sql"),
+            .filter(
+              (kind) =>
+                kind === "python" || kind === "js" || kind === "lua" || kind === "sql",
+            ),
         );
         const composite: Protocol.Composite = {
           notebook_id: ctx.notebookId,

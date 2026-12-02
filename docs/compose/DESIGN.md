@@ -117,9 +117,9 @@ here.
 - **Composite notebook**: a notebook that `@mori/compose` serves. Its document belongs to the
   composite and is stored in a composite document file.
 - **Engine**: a kind of host that evaluates cells of one language: `sql` (`@mori/sql` on an
-  in-memory DuckDB), `js` (`@mori/js`), and `python` (marimo).
-- **Engine cell**: a cell whose code starts with `%%sql`, `%%js`, or `%%python`, or that has no
-  marker and is Python.
+  in-memory DuckDB), `js` (`@mori/js`), `lua` (`@mori/lua`), and `python` (marimo).
+- **Engine cell**: a cell whose code starts with `%%sql`, `%%js`, `%%lua`, or `%%python`, or that
+  has no marker and is Python.
 - **Projection**: a private notebook on an engine's host that holds one composite notebook's
   cells of that engine. Each composite notebook has an **analysis projection** and an
   **execution projection** per engine.
@@ -169,7 +169,7 @@ from `parents`, as the graph explainer of moku, another client of the host proto
 ```text
 code    = [marker LF] body
 marker  = "%%" kind [SP argument]
-kind    = "sql" | "js" | "python" | "link" | "md"
+kind    = "sql" | "js" | "lua" | "python" | "link" | "md"
 ```
 
 1. A cell without a marker is Python. The default is fixed by the format, so the same code
@@ -178,8 +178,8 @@ kind    = "sql" | "js" | "python" | "link" | "md"
    and the cell fails without running. A kind whose engine the host lacks is
    `engine-unavailable`, and the cell fails the same way.
 3. The body is the engine's own cell format: an `@mori/sql` cell (`name = mo.sql(f"""…""")` or
-   a literal parameter) for `sql`, an `@mori/js` cell for `js`, and a marimo cell body for
-   `python`.
+   a literal parameter) for `sql`, an `@mori/js` cell for `js`, an `@mori/lua` cell for `lua`,
+   and a marimo cell body for `python`.
 4. `%%link` takes a locator. Each nonblank body line is `local = source_name`, and `#` starts a
    comment.
 5. A `%%md` cell renders its body as Markdown into `text/html`. The composite renders it
