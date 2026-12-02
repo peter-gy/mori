@@ -201,3 +201,25 @@ it("splits a decimal range into histogram bins with readable edges", () => {
   expect(bins.at(-1)?.high).toBe("129.1");
   expect(bins.reduce((sum, { count }) => sum + count, 0)).toBe(3);
 });
+
+it("reads the scalars marimo's JSON output keeps typed as strings", () => {
+  const table = Inline.decode({
+    mimetype: "application/json",
+    data: '[{"tills":1,"busy":"text/plain+float:0.5","wait":"text/plain+float:inf","open":"text/plain+bool:True","note":"text/plain+none:"},{"tills":2,"busy":"text/plain+float:0.25","wait":"text/plain+float:1.5","open":"text/plain+bool:False","note":"text/plain+str:text/plain+int:3"}]',
+  });
+  expect(table?.columns).toEqual([
+    { name: "tills", type: "number" },
+    { name: "busy", type: "number" },
+    { name: "wait", type: "mixed" },
+    { name: "open", type: "boolean" },
+    { name: "note", type: "string" },
+  ]);
+  expect(
+    table?.query({ ...page, sort: [{ column: 1, direction: "asc" }] }),
+  ).toMatchObject({
+    rows: [
+      ["2", "0.25", "1.5", "false", "text/plain+int:3"],
+      ["1", "0.5", "inf", "true", null],
+    ],
+  });
+});

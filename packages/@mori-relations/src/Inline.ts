@@ -31,8 +31,33 @@ const Resource = Schema.Struct({
 });
 const isResource = Schema.is(Resource);
 
+// marimo's JSON output spells the scalars it keeps typed as strings, such as
+// "text/plain+float:2.5", and its frontend reads them back as values.
+const marimoScalar = /^text\/plain\+(float|int|bool|none|str):(.*)$/s;
+
+function scalar(text: string): string | boolean | null | Rows.NumberText {
+  const match = marimoScalar.exec(text);
+  if (!match) {
+    return text;
+  }
+  const [, kind, value] = match;
+  switch (kind) {
+    case "str":
+      return value;
+    case "none":
+      return null;
+    case "bool":
+      return value === "True";
+    default:
+      return Number.isFinite(Number(value)) ? new Rows.NumberText(value) : value;
+  }
+}
+
 function parse(data: string, decode: (value: unknown) => Rows.Snapshot | null) {
   const value: unknown = JSON.parse(data, (_key: string, value: unknown, context) => {
+    if (typeof value === "string") {
+      return scalar(value);
+    }
     if (typeof value !== "number") {
       return value;
     }
