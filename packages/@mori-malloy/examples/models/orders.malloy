@@ -1,0 +1,39 @@
+// Orders with their customer and product, and the views the shop reports on.
+
+import "catalog.malloy"
+
+source: orders is duckdb.table('data/orders.parquet') extend {
+  primary_key: id
+
+  join_one: customers with customer_id
+  join_one: products with product_id
+
+  dimension:
+    amount is quantity * products.price
+    order_month is ordered_at.month
+    returned is status = 'returned'
+
+  measure:
+    order_count is count()
+    revenue is amount.sum() { where: not returned }
+    average_order is revenue / order_count
+    return_rate is count() { where: returned } / order_count
+
+  # bar_chart
+  view: by_month is {
+    group_by: order_month
+    aggregate: revenue, order_count
+    order_by: order_month
+  }
+
+  view: by_category is {
+    group_by: products.category
+    aggregate: revenue, average_order, return_rate
+  }
+
+  view: by_region is {
+    group_by: customers.region
+    aggregate: revenue, order_count
+    nest: by_category
+  }
+}

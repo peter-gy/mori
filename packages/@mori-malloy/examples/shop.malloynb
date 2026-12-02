@@ -1,0 +1,38 @@
+>>>markdown // @cell intro
+# A year at the coffee shop
+
+The models in `models/` describe the shop's customers, products, and orders. `orders.malloy` imports `catalog.malloy` and joins both onto every order, so each query below reads one source. Change `region` or `min_orders` under **Inputs** and the cells that read them run again.
+>>>malloy // @cell model
+import "models/orders.malloy"
+>>>malloy // @cell parameters
+##! experimental.givens
+given:
+  region :: string is 'West'
+  min_orders :: number is 4
+>>>malloy // @cell monthly
+run: orders -> by_month
+>>>malloy // @cell regions
+run: orders -> by_region
+>>>malloy // @cell regulars
+query: regulars is orders -> {
+  where: customers.region = $region
+  group_by: customers.name
+  aggregate: order_count, revenue
+  having: order_count >= $min_orders
+  order_by: revenue desc
+  limit: 10
+}
+>>>markdown // @cell next
+## Products in the region
+
+`regional` extends `orders` in the notebook itself. A source defined in one cell is a name the cells below it read, like a source a model file defines.
+>>>malloy // @cell regional
+source: regional is orders extend {
+  where: customers.region = $region
+}
+>>>malloy // @cell top_products
+run: regional -> {
+  group_by: products.name, products.category
+  aggregate: revenue, order_count
+  limit: 8
+}

@@ -1,0 +1,20 @@
+{
+  "name": "@mori/malloy",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@duckdb/node-api": "1.5.6-r.1",
+    "@malloydata/db-duckdb": "0.0.441",
+    "@malloydata/malloy": "0.0.441",
+    "@mori/core": "workspace:*",
+    "@mori/protocol": "workspace:*",
+    "@mori/sql": "workspace:*",
+    "effect": "4.1.7"
+  },
+  "devDependencies": {
+    "@marimo-team/client": "file:../../vendor/client"
+  }
+}

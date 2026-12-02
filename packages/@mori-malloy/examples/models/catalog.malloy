@@ -1,0 +1,17 @@
+// Customers and products, which orders.malloy joins to every order.
+
+source: customers is duckdb.table('data/customers.parquet') extend {
+  primary_key: id
+
+  dimension: signup_month is signed_up.month
+
+  measure: customer_count is count()
+}
+
+source: products is duckdb.table('data/products.parquet') extend {
+  primary_key: id
+
+  measure:
+    product_count is count()
+    avg_price is price.avg()
+}
