@@ -243,9 +243,14 @@ const instance = (state: string | undefined) =>
 export const make = Effect.fnUntraced(function* (options: Options) {
   const directory = yield* instance(options.state);
   const spool = yield* Spool.make({ directory: NodePath.join(directory, "spool") });
+  const root = yield* Effect.tryPromise({
+    try: () => NodeFs.realpath(options.root),
+    catch: internal,
+  });
   const engines = yield* Effect.forEach(options.engines, (engine) =>
     Effect.map(
       engine.launch({
+        root,
         directory: NodePath.join(directory, "engines", engine.kind),
         spool: spool.engine,
         files: spool.files,
@@ -254,10 +259,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     ),
   );
   const host = yield* Host.make({ operations, features: [Features.sql] });
-  const root = yield* Effect.tryPromise({
-    try: () => NodeFs.realpath(options.root),
-    catch: internal,
-  });
   const projectId = Protocol.Schemas.ProjectId.make("compose");
   // Composite notebooks link each other through the host's own API, served in process
   // to a token only the host holds, as any granted source is.

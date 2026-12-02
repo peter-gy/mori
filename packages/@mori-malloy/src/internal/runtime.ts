@@ -48,9 +48,12 @@ export const fingerprint = (code: string): string =>
 /** What a notebook's backend needs from its host. */
 export interface Options {
   readonly onCellChange: OnCellChange;
-  /** The real path of the project root, which also resolves data files. */
+  /**
+   * The real path of the directory that the notebook's imports and relative data
+   * paths resolve against, and that imports may read from.
+   */
   readonly root: string;
-  /** The notebook file's path relative to the root, or null for none. */
+  /** The notebook's path relative to `root` for resolving imports, or null for none. */
   readonly path: () => string | null;
   readonly save?: Backend.Backend["save"];
   /** Where import and export forms reach values another engine owns. */
@@ -139,6 +142,32 @@ async function stream(
   } finally {
     prepared.destroySync();
   }
+}
+
+const wide = /\bU?HUGEINT\b/;
+
+/**
+ * Wraps `sql` so its 128-bit integer columns, nested ones included, read as DOUBLE.
+ *
+ * Malloy reads every number as `number`, and DuckDB sums integers as HUGEINT, which
+ * no Arrow integer type holds, so a value crosses engines as a JavaScript number does.
+ */
+async function transferable(connection: DuckDBConnection, sql: string) {
+  const described = (
+    await connection.runAndReadAll(`DESCRIBE SELECT * FROM (${sql})`)
+  ).getRowObjectsJson();
+  const columns = described.map((row) => {
+    const name = identifier(String(row["column_name"]));
+    const type = String(row["column_type"]);
+
+    return wide.test(type)
+      ? `CAST(${name} AS ${type.replaceAll(/\bU?HUGEINT\b/g, "DOUBLE")}) AS ${name}`
+      : name;
+  });
+
+  return columns.some((column) => column.startsWith("CAST("))
+    ? `SELECT ${columns.join(", ")} FROM (${sql})`
+    : sql;
 }
 
 /** Translates the query a cell runs, or null when it runs none. */
@@ -486,26 +515,31 @@ export const make = (options: Options): Backend.Make =>
     };
 
     /** The SQL that reads every row `name` holds, for a value read or an export. */
-    const rowsOf = async (name: string, connection: DuckDBConnection) => {
+    const rowsOf = async (
+      name: string,
+      connection: DuckDBConnection,
+      document: Document.State,
+    ) => {
       const entry = held.get(name);
 
       if (entry?.kind !== "source" && entry?.kind !== "query") {
         return null;
       }
-      const graph = analyze(committed);
-      const materializer = model(chain(committed, graph, entry.owner), connection);
+      const graph = analyze(document);
+      const materializer = model(chain(document, graph, entry.owner), connection);
       const query =
         entry.kind === "query"
           ? materializer.loadQueryByName(name)
           : materializer.loadQuery(`run: ${name} -> { select: * }`);
 
-      return (await query.getPreparedResult()).sql;
+      return transferable(connection, (await query.getPreparedResult()).sql);
     };
 
     /** The value `name` holds, as JSON for a given or Arrow for rows. */
     const capture = async (
       name: string,
       connection: DuckDBConnection,
+      document: Document.State,
       signal: AbortSignal,
     ): Promise<Value.Capture | null> => {
       const entry = held.get(name);
@@ -513,7 +547,7 @@ export const make = (options: Options): Backend.Make =>
       if (entry?.kind === "given") {
         return Value.json(entry.value);
       }
-      const sql = await rowsOf(name, connection);
+      const sql = await rowsOf(name, connection, document);
 
       return sql === null
         ? null
@@ -525,6 +559,7 @@ export const make = (options: Options): Backend.Make =>
       cell: Document.Cell,
       form: Analysis.Form,
       connection: DuckDBConnection,
+      document: Document.State,
       signal: AbortSignal,
     ): Promise<{ readonly media: Protocol.Media; readonly given?: Protocol.Json }> => {
       const spool = options.spool;
@@ -575,7 +610,7 @@ export const make = (options: Options): Backend.Make =>
         };
       }
 
-      const value = await capture(form.name, connection, signal);
+      const value = await capture(form.name, connection, document, signal);
 
       if (value === null) {
         throw fail(form.name + " is not bound in malloy", "transfer");
@@ -624,7 +659,7 @@ export const make = (options: Options): Backend.Make =>
         return [];
       }
       if (parsed.form !== null) {
-        const moved = await transfer(cell, parsed.form, connection, signal);
+        const moved = await transfer(cell, parsed.form, connection, document, signal);
 
         report(Backend.Event.OutputDisplayed({ executionId, media: moved.media }));
         if (parsed.form.kind === "load") {
@@ -1144,7 +1179,7 @@ export const make = (options: Options): Backend.Make =>
             if (!Value.accepts(accept, encoding)) {
               return { encoding, mode: "sample" as const };
             }
-            return capture(name, connection, signal);
+            return capture(name, connection, committed, signal);
           },
           catch: (error) =>
             new Backend.BackendError({

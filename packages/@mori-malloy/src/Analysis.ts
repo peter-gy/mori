@@ -423,9 +423,17 @@ export function parseCell(code: string): Cell {
   const form = formOf(body);
 
   if (form !== null) {
+    const start = body.indexOf(form.name);
+
     return {
       ...empty,
       defs: form.kind === "load" ? [form.name] : [],
+      sites:
+        form.kind === "load"
+          ? new Map([
+              [form.name, shift(range(body, start, start + form.name.length), offset)],
+            ])
+          : new Map(),
       reads: form.kind === "export" ? [form.name] : [],
       form,
     };
@@ -969,6 +977,38 @@ export function describe(code: string): Syntax.Description {
     ),
     sql: null,
   };
+}
+
+const declarable = new Map<string, boolean>();
+
+/**
+ * Whether a value another engine binds to `name` can become a Malloy source or given.
+ *
+ * Malloy keeps a given from taking the name of a function, such as `floor` or
+ * `count`, so a composite host leaves such names in their own engine.
+ */
+export function accepts(name: string): boolean {
+  if (!isIdentifier(name) || name.startsWith("_")) {
+    return false;
+  }
+  const known = declarable.get(name);
+
+  if (known !== undefined) {
+    return known;
+  }
+  const url = "internal://mori/accepts.malloy";
+  const translator = new Malloy.MalloyTranslator(url);
+
+  translator.update({
+    urls: { [url]: `##! experimental.givens\ngiven: ${name} :: number` },
+  });
+  translator.translate();
+  const accepted = translator
+    .problems()
+    .every((problem) => problem.severity !== "error");
+
+  declarable.set(name, accepted);
+  return accepted;
 }
 
 /** Whether `name` is a Malloy identifier a cell can define and read without quotes. */

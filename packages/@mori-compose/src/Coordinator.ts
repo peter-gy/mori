@@ -210,7 +210,11 @@ export const make =
             .map((cell) => Grammar.parse(cell.code).kind)
             .filter(
               (kind) =>
-                kind === "python" || kind === "js" || kind === "lua" || kind === "sql",
+                kind === "python" ||
+                kind === "js" ||
+                kind === "lua" ||
+                kind === "malloy" ||
+                kind === "sql",
             ),
         );
         const composite: Protocol.Composite = {

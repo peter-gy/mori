@@ -84,6 +84,23 @@ describe("notebooks", () => {
     expect(graph.cells["notes"]).toMatchObject({ defs: [], refs: [], parents: [] });
   });
 
+  it("defines a loaded name and reads an exported one, as a composite host writes them", () => {
+    const graph = Analysis.analyze(
+      document({
+        bridge: "orders = mori.load(null)",
+        model: "source: big is orders extend { where: total > 100 }",
+        out: "mori.export(big)",
+      }),
+      { spool: true },
+    );
+
+    expect(graph.cells["model"]).toMatchObject({
+      parents: ["bridge"],
+      diagnostics: [],
+    });
+    expect(graph.cells["out"]).toMatchObject({ defs: [], parents: ["model"] });
+  });
+
   it("reports an import it cannot read, a name two cells define, and cycles", () => {
     const graph = Analysis.analyze(
       document({
@@ -101,6 +118,16 @@ describe("notebooks", () => {
     expect(kinds("a")).toEqual(["multiple-definitions"]);
     expect(kinds("c")).toEqual(["cycle-dependencies"]);
     expect(kinds("d")).toEqual(["cycle-dependencies"]);
+  });
+});
+
+describe("names from other engines", () => {
+  it("accepts names that can become a source or a given, and not Malloy's functions", () => {
+    expect(Analysis.accepts("threshold")).toBe(true);
+    expect(Analysis.accepts("floor")).toBe(false);
+    expect(Analysis.accepts("count")).toBe(false);
+    expect(Analysis.accepts("source")).toBe(false);
+    expect(Analysis.accepts("_private")).toBe(false);
   });
 });
 

@@ -3,8 +3,8 @@
  *
  * An {@link Engine} launches a private host in the composite host's scope and writes
  * that engine's import and export forms. {@link sql} serves DuckDB scratch notebooks,
- * {@link js} serves JavaScript notebooks, and {@link lua} serves Lua notebooks, each in
- * the composite's process: the
+ * {@link js} serves JavaScript notebooks, {@link lua} serves Lua notebooks, and
+ * {@link malloy} serves Malloy notebooks, each in the composite's process: the
  * coordinator holds each host's service and calls it directly, so every call answers
  * with its result or a typed problem, and follows each child notebook through the
  * host's log. {@link python} runs a stock `marimo edit` the composite owns and reaches
@@ -22,6 +22,7 @@
  *     Engines.python({ checkout: "../marimo" }),
  *     Engines.js(),
  *     Engines.lua(),
+ *     Engines.malloy(),
  *   ],
  * });
  * ```
@@ -34,6 +35,7 @@ import * as Protocol from "@mori/core/Protocol";
 import type * as Transfer from "@mori/core/Transfer";
 import { Analysis, JsHost } from "@mori/js";
 import { Analysis as LuaAnalysis, LuaHost } from "@mori/lua";
+import { Analysis as MalloyAnalysis, MalloyHost } from "@mori/malloy";
 import { parseSqlCell, SqlHost } from "@mori/sql";
 import { Context, Effect, Layer } from "effect";
 import type { Scope } from "effect";
@@ -79,6 +81,8 @@ export interface Forms {
 
 /** What an engine's host receives when the composite host launches it. */
 export interface Launch {
+  /** The composite project root, which engines resolve project files against. */
+  readonly root: string;
   /** The engine's own folder in the composite's instance directory. */
   readonly directory: string;
   /** What the import and export cells of an engine in the composite's process use. */
@@ -90,7 +94,7 @@ export interface Launch {
 /** An engine a composite host evaluates cells of one kind with. */
 export interface Engine {
   /** The marker kind of the cells it evaluates, such as `sql`. */
-  readonly kind: "sql" | "js" | "lua" | "python";
+  readonly kind: "sql" | "js" | "lua" | "malloy" | "python";
   /** Starts the engine's private host for the lifetime of the scope. */
   readonly launch: (context: Launch) => Effect.Effect<Connection, never, Scope.Scope>;
   readonly forms: Forms;
@@ -213,6 +217,48 @@ const luaForms: Forms = {
     return kind === "load" || kind === "export";
   },
   declares: (body) => LuaAnalysis.parseCell(body).form?.kind === "live",
+};
+
+/**
+ * Malloy, through a private `@mori/malloy` host whose projections are notebooks in its
+ * folder. Imports and relative data paths resolve against the composite project root,
+ * so `%%malloy` cells import the project's models and read its data files.
+ */
+export const malloy = (): Engine => ({
+  kind: "malloy",
+  launch: ({ root, directory, spool }) =>
+    Effect.gen(function* () {
+      yield* Effect.promise(() =>
+        NodeFs.mkdir(directory, { recursive: true, mode: 0o700 }),
+      );
+      const host = yield* build(
+        MalloyHost.layer({
+          root: directory,
+          workspace: root,
+          onCellChange: "lazy",
+          spool,
+        }),
+      );
+
+      return {
+        host,
+        create: (name: string) => ({
+          project_id: project("malloy"),
+          path: name + ".malloynb",
+        }),
+        forms: malloyForms,
+      };
+    }),
+  forms: malloyForms,
+});
+
+const malloyForms: Forms = {
+  // Malloy keeps a given from taking a function's name, so `floor` stays in its engine.
+  accepts: MalloyAnalysis.accepts,
+  load: (name, handle) => `${name} = mori.load(${literal(handle)})`,
+  export: (name) => `mori.export(${name})`,
+  isForm: (body) => MalloyAnalysis.parseCell(body).form !== null,
+  declares: () => false,
 };
 
 /** How to run the Python engine. */

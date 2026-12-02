@@ -74,6 +74,7 @@
         "@mori/core": "workspace:*",
         "@mori/js": "workspace:*",
         "@mori/lua": "workspace:*",
+        "@mori/malloy": "workspace:*",
         "@mori/protocol": "workspace:*",
         "@mori/sql": "workspace:*",
         "effect": "4.1.7",

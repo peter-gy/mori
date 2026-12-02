@@ -1,0 +1,199 @@
+import * as NodePath from "node:path";
+import * as Session from "@mori/clients/Session";
+import { expect, it } from "vite-plus/test";
+import {
+  notebookFile,
+  open as openMalloy,
+  ordersCsv,
+} from "../../@mori-malloy/tests/host.ts";
+import { Engines } from "../src/index.ts";
+import { document, follow, latest, open, until } from "./host.ts";
+
+const engines = [Engines.sql(), Engines.js(), Engines.lua(), Engines.malloy()];
+
+const connect = (url: string | URL, notebook: string) =>
+  new Session.NotebookSession(
+    Session.connect({ url, token: "compose" }).notebook(notebook),
+  );
+
+it("models a SQL table in Malloy and hands its query to JavaScript and Lua", async () => {
+  const source = await open(
+    {
+      "sales.mori": document({
+        sales:
+          "%%sql\nSELECT * FROM (VALUES ('north', 'tea', 120), ('south', 'tea', 80), ('north', 'coffee', 150), ('east', 'coffee', 40)) AS t(region, product, units)",
+        minimum: "%%js\nconst minimum = 50;",
+        model: [
+          "%%malloy",
+          "source: sold is sales extend {",
+          "  measure: total is units.sum()",
+          "  view: by_region is { group_by: region; aggregate: total }",
+          "}",
+        ].join("\n"),
+        busy: [
+          "%%malloy",
+          "query: busy is sold -> by_region + {",
+          "  where: units > $minimum",
+          "  order_by: total desc",
+          "}",
+        ].join("\n"),
+        leader: "%%js\nconst leader = `${busy[0].region} ${busy[0].total}`;",
+        count: "%%lua\nlocal count = #busy",
+      }),
+    },
+    { engines },
+  );
+  const notebook = await source.notebook("sales.mori");
+  const stream = follow(notebook.client);
+
+  try {
+    await until(() => stream.state.ready);
+    await notebook.start();
+    const run = await notebook.run("sales", "minimum");
+
+    expect(run.state).toMatchObject({ outcome: { kind: "succeeded" } });
+    await until(
+      () =>
+        latest(stream.state, "leader").outcome !== undefined &&
+        latest(stream.state, "count").outcome !== undefined,
+    );
+    expect(latest(stream.state, "model").variables[0]).toMatchObject({
+      name: "sold",
+      type: "source",
+    });
+    expect(latest(stream.state, "busy").variables[0]).toMatchObject({
+      name: "busy",
+      type: "query",
+      preview: "2 rows",
+    });
+    expect(latest(stream.state, "leader").variables[0]?.preview).toBe("'north 270'");
+    expect(latest(stream.state, "count").variables[0]?.preview).toBe("2");
+  } finally {
+    stream.close();
+    await source.close();
+  }
+}, 60_000);
+
+it("reads the project's models and data from %%malloy cells", async () => {
+  const source = await open(
+    {
+      "data/orders.csv": ordersCsv,
+      "models/orders.malloy":
+        "source: orders is duckdb.table('data/orders.csv') extend {\n  measure: revenue is total.sum()\n}\n",
+      "report.mori": document({
+        model: '%%malloy\nimport "models/orders.malloy"',
+        west: "%%malloy\nquery: west is orders -> { where: region = 'West'; aggregate: revenue }",
+        doubled: "%%js\nconst doubled = west[0].revenue * 2;",
+      }),
+    },
+    { engines },
+  );
+  const notebook = await source.notebook("report.mori");
+  const stream = follow(notebook.client);
+
+  try {
+    await until(() => stream.state.ready);
+    await notebook.start();
+    await notebook.run("model");
+    await until(() => latest(stream.state, "doubled").outcome !== undefined);
+    expect(latest(stream.state, "doubled").variables[0]?.preview).toBe("421");
+  } finally {
+    stream.close();
+    await source.close();
+  }
+}, 60_000);
+
+it("links a query result from a Malloy notebook", async () => {
+  const malloy = await openMalloy({
+    "data/orders.csv": ordersCsv,
+    "shop.malloynb": notebookFile({
+      top: [
+        "query: top is duckdb.table('data/orders.csv') -> {",
+        "  group_by: customer",
+        "  aggregate: spent is total.sum()",
+        "  order_by: spent desc",
+        "  limit: 2",
+        "}",
+      ].join("\n"),
+    }),
+  });
+
+  try {
+    const shop = await malloy.notebook("shop.malloynb");
+
+    await shop.start();
+    await shop.run("top");
+    const path = NodePath.join(malloy.project?.root ?? malloy.root, "shop.malloynb");
+    const compose = await open(
+      {
+        "linked.mori": document({
+          link: "%%link malloy:" + path + "\nbest = top",
+          names: "%%js\nconst names = best.map((row) => row.customer).join(', ');",
+        }),
+      },
+      {
+        engines,
+        grants: [
+          {
+            name: "mori-malloy",
+            engine: "malloy",
+            paths: [path],
+            operations: ["mori.value.read"],
+            url: malloy.url,
+            token: "malloy",
+          },
+        ],
+      },
+    );
+
+    try {
+      const notebook = await compose.notebook("linked.mori");
+      const stream = follow(notebook.client);
+
+      try {
+        await until(() => stream.state.ready);
+        await notebook.start();
+        await notebook.run("link");
+        await until(() => latest(stream.state, "names").outcome !== undefined);
+        expect(latest(stream.state, "names").variables[0]?.preview).toBe("'cy, ada'");
+      } finally {
+        stream.close();
+      }
+    } finally {
+      await compose.close();
+    }
+  } finally {
+    await malloy.close();
+  }
+}, 60_000);
+
+it("describes a Malloy cell with the Malloy analyzer below its marker", async () => {
+  const source = await open(
+    {
+      "inputs.mori": document({
+        params: "%%malloy\n##! experimental.givens\ngiven: floor_units :: number is 50",
+      }),
+    },
+    { engines },
+  );
+  const notebook = await source.notebook("inputs.mori");
+  const session = connect(source.client.url, notebook.id);
+
+  try {
+    await session.ready;
+    await session.waitFor((state) => state.syntax !== null);
+    expect(session.state.syntax?.cells.params).toMatchObject({
+      language: "malloy",
+      parameters: [
+        {
+          name: "floor_units",
+          range: { start: { line: 2, character: 32 }, end: { line: 2, character: 34 } },
+          literal: { kind: "number", value: 50, integer: true },
+        },
+      ],
+    });
+  } finally {
+    session.close();
+    await source.close();
+  }
+});

@@ -39,6 +39,15 @@ export interface Options {
   /** The directory of notebooks, models, and data files, which must exist. */
   readonly root: string;
   /**
+   * The directory that imports and relative data paths resolve against, and that
+   * imports may read from. Defaults to the root.
+   *
+   * A composite host keeps its engine's notebooks in a private directory and passes
+   * its own project root here, so `%%malloy` cells read the project's models and
+   * data.
+   */
+  readonly workspace?: string | undefined;
+  /**
    * Whether running a cell runs the cells that read from it. Defaults to `autorun`.
    *
    * With `lazy`, only the requested cells and the ancestors whose results are not
@@ -103,6 +112,13 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     try: () => NodeFs.realpath(options.root),
     catch: internal,
   });
+  const workspace =
+    options.workspace === undefined
+      ? root
+      : yield* Effect.tryPromise({
+          try: () => NodeFs.realpath(options.workspace ?? root),
+          catch: internal,
+        });
   const projectId = Protocol.Schemas.ProjectId.make("malloy");
   const onCellChange = options.onCellChange ?? "autorun";
   const cells = [{ id: Protocol.Schemas.CellId.make("cell-1"), code: "" }];
@@ -125,7 +141,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const backend: Backend.Make = (ctx) =>
     Runtime.make({
       onCellChange,
-      root,
+      root: workspace,
       path: () => pathOf(ctx.notebookId),
       save: (document, request) =>
         storeOf(pathOf(ctx.notebookId)).save(ctx.notebookId)(document, request),
