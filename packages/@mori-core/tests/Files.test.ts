@@ -72,8 +72,9 @@ describe("a store's ledger", () => {
   it("removes a moved file at the path it moved to", async () => {
     const ledger = Files.ledger();
 
-    ledger.own("a.js", await Files.create(root, "a.js", "a"));
-    await Files.move(root, "a.js", "b.js");
+    const file = await Files.create(root, "a.js", "a");
+    ledger.own("a.js", file);
+    await Files.move(root, "a.js", "b.js", file);
     ledger.move("a.js", "b.js");
 
     expect(await ledger.delete(root, "n1", "a.js")).toBeNull();
@@ -116,5 +117,26 @@ describe("a store's ledger", () => {
 
     expect(await ledger.delete(root, "n2", "a.js")).toBeNull();
     expect(await NodeFs.readFile(NodePath.join(root, "a.js"), "utf8")).toBe("theirs");
+  });
+});
+
+describe("moving a notebook file", () => {
+  it("moves the file the store recorded", async () => {
+    const file = await Files.create(root, "a.js", "a");
+
+    expect(await Files.move(root, "a.js", "b.js", file)).toBe(true);
+    expect(await NodeFs.readFile(NodePath.join(root, "b.js"), "utf8")).toBe("a");
+    expect(await exists("a.js")).toBe(false);
+  });
+
+  it("moves nothing once another program replaced the file the store recorded", async () => {
+    const file = await Files.create(root, "a.js", "a");
+    const replacement = NodePath.join(root, "a.js.new");
+    await NodeFs.writeFile(replacement, "theirs");
+    await NodeFs.rename(replacement, NodePath.join(root, "a.js"));
+
+    expect(await Files.move(root, "a.js", "b.js", file)).toBe(false);
+    expect(await NodeFs.readFile(NodePath.join(root, "a.js"), "utf8")).toBe("theirs");
+    expect(await exists("b.js")).toBe(false);
   });
 });

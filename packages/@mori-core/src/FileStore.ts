@@ -239,12 +239,17 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           catch: invalidPath,
         });
 
-        yield* Effect.tryPromise({
-          try: () => Files.move(root, from, to),
+        const baseline = known.get(from);
+        const moved = yield* Effect.tryPromise({
+          try: () => Files.move(root, from, to, baseline?.file),
           catch: taken(requested),
         });
 
-        const baseline = known.get(from);
+        if (!moved) {
+          return yield* new Protocol.Problems.ConflictProblem({
+            detail: `The file at ${from} changed on disk since the host read it. Save or reload the notebook, then move it.`,
+          });
+        }
 
         known.delete(from);
 

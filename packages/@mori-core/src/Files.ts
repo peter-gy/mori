@@ -415,19 +415,30 @@ export async function save(
 }
 
 /**
- * Moves the file at `from` to `to` without replacing another file. It keeps its
- * identity.
+ * Moves the file at `from` to `to` without replacing another file, while it is still
+ * the file `expected` names, and answers whether it moved. It keeps its identity.
  *
+ * Answers false, moving nothing, when another program replaced the file at `from`
+ * since the store recorded it. Without `expected`, the file at `from` moves.
  * Linking refuses an existing target with code `EEXIST`. When the old name cannot
  * be removed, the new link is removed again, so the file keeps one name.
  */
-export async function move(root: string, from: string, to: string) {
+export async function move(
+  root: string,
+  from: string,
+  to: string,
+  expected: Identity | undefined,
+): Promise<boolean> {
   const source = await target(root, from);
   const destination = await target(root, to);
-  const before = await NodeFs.lstat(source);
+  const before = await NodeFs.lstat(source, { bigint: true });
 
   if (!before.isFile()) {
     throw new Error(from + " is not a regular file");
+  }
+
+  if (expected !== undefined && !same(before, expected)) {
+    return false;
   }
 
   await NodeFs.link(source, destination);
@@ -437,13 +448,9 @@ export async function move(root: string, from: string, to: string) {
       [to, destination],
       [from, source],
     ] as const) {
-      const now = await NodeFs.lstat(full);
+      const now = await NodeFs.lstat(full, { bigint: true });
 
-      if (
-        (await target(root, path)) !== full ||
-        now.ino !== before.ino ||
-        now.dev !== before.dev
-      ) {
+      if ((await target(root, path)) !== full || !same(now, before)) {
         throw new Error("The notebook file was replaced while the host moved it");
       }
     }
@@ -453,6 +460,8 @@ export async function move(root: string, from: string, to: string) {
     await NodeFs.unlink(destination);
     throw error;
   }
+
+  return true;
 }
 
 /**
