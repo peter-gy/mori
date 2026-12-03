@@ -372,12 +372,21 @@ const replaced = <A>(
   revision: string,
 ): ReadonlyArray<A> => (held === null || held.revision === revision ? [] : held.values);
 
-/** Keeps what the current revision has loaded, or what an earlier one held until then. */
+/**
+ * Keeps what the current revision has loaded once every read it asked for has
+ * settled. Until then the earlier revision stays held, so a row or a column whose read
+ * is still on its way shows the earlier value rather than a placeholder.
+ */
 const hold = <A>(
   held: { readonly revision: string; readonly values: ReadonlyArray<A> } | null,
   revision: string,
   values: ReadonlyArray<A>,
-) => (values.length === 0 ? held : { revision, values });
+  reads: ReadonlyArray<{ readonly result: Read }>,
+) =>
+  values.length === 0 ||
+  reads.some(({ result }) => result.waiting || AsyncResult.isInitial(result))
+    ? held
+    : { revision, values };
 
 /**
  * The visible rows, each from the current revision when loaded, otherwise from the
@@ -703,11 +712,17 @@ const update = RelationTableDef.update(($, message) => {
           model.heldProfiles,
           props.data.revision,
           $.queries.profiles.flatMap(({ result }) => loadedProfile(result) ?? []),
+          $.queries.profiles,
         ),
       });
     case "ReceivedRows": {
       const pages = loadedPages($.queries.rows);
-      const heldPages = hold(model.heldPages, props.data.revision, pages);
+      const heldPages = hold(
+        model.heldPages,
+        props.data.revision,
+        pages,
+        $.queries.rows,
+      );
       const total = pages[0]?.total;
       const first = pages.find((page) => page.offset === 0);
       const layout =
