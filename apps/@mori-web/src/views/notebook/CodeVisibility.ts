@@ -17,7 +17,7 @@ import type * as Snapshot from "@mori/view/Snapshot";
 export type Overrides = ReadonlyMap<string, boolean>;
 
 /** Whether the cell's output displays prose, HTML or an image, which reads first. */
-export const displaysOutput = (cell: Snapshot.Cell) =>
+const displaysOutput = (cell: Snapshot.Cell) =>
   cell.output !== null &&
   cell.error === null &&
   cell.console.length === 0 &&
@@ -25,7 +25,7 @@ export const displaysOutput = (cell: Snapshot.Cell) =>
   /^(text\/html|text\/markdown|image\/)/.test(cell.output.mimetype);
 
 /** Whether the code shows by default, from the cell's setting and its output. */
-export const shownByDefault = (cell: Snapshot.Cell, hideCode = cell.config.hideCode) =>
+const shownByDefault = (cell: Snapshot.Cell, hideCode = cell.config.hideCode) =>
   !hideCode && !displaysOutput(cell);
 
 /** How the view holds the cell when it draws it. */
@@ -59,7 +59,7 @@ export const setCode = (cell: Snapshot.Cell, show: boolean, editable: boolean) =
  * Whether an override still changes what the cell shows. Once the host's setting
  * agrees with it, the override goes, so a later change from another client shows.
  */
-export const matters = (cell: Snapshot.Cell, override: boolean, selected: boolean) =>
+const matters = (cell: Snapshot.Cell, override: boolean, selected: boolean) =>
   (selected || shownByDefault(cell)) !== override;
 
 /** The overrides that still matter, the same map when none went. */
