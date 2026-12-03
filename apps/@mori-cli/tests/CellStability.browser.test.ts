@@ -32,6 +32,12 @@ const source = [
   "// @cell total",
   "speed * 10",
   "",
+  "// @cell venue",
+  'const venue = "Conference on Human Factors in Computing Systems";',
+  "",
+  "// @cell title",
+  'const title = mori.live("Proceedings of the Conference on Human Factors in Computing Systems");',
+  "",
 ].join("\n");
 /** The layout shifts a rerun may add up to: a few pixels of one small element. */
 const threshold = 0.01;
@@ -46,7 +52,7 @@ beforeAll(async () => {
   const databases = NodePath.join(directory, "databases");
   await Promise.all([NodeFs.mkdir(notebooks), NodeFs.mkdir(databases)]);
   await Promise.all([
-    ...["toggle", "inputs"].map((name) =>
+    ...["toggle", "inputs", "fields"].map((name) =>
       NodeFs.writeFile(NodePath.join(notebooks, `${name}.js`), source),
     ),
     writeExamples(databases),
@@ -266,6 +272,25 @@ it("keeps the page still while a SQL parameter changes", async () => {
     expect(shift).toBeLessThan(threshold);
     expect(placeholders).toBe(0);
     expect(reloads).toBe(0);
+  } finally {
+    await page.close();
+  }
+}, 60_000);
+
+it("shows a long text value whole in the Inputs pane", async () => {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  try {
+    await run(page, /^fields\.js/);
+    const inputs = page.getByRole("region", { name: "Inputs view" });
+    for (const name of ["venue", "title"]) {
+      const field = inputs.getByRole("textbox", { name, exact: true });
+      await field.waitFor();
+      const hidden = await field.evaluate(
+        (node) =>
+          node.scrollWidth - node.clientWidth + node.scrollHeight - node.clientHeight,
+      );
+      expect(hidden).toBeLessThanOrEqual(1);
+    }
   } finally {
     await page.close();
   }
