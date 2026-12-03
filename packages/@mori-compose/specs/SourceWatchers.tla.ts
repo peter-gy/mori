@@ -3,8 +3,7 @@
  * source notebook: resolving reuses a live session, a session whose stream ended gives
  * way to a new one, and the last user to close a session closes it.
  *
- * @covers packages/@mori-compose/src/Sources.ts
- * @sync b7a2764
+ * @covers packages/@mori-compose/src/Sources.ts af63f910dc0884d9
  * @bounds two links on one source notebook, three notebook sessions, two catalog sessions
  * @module
  */

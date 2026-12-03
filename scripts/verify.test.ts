@@ -1,30 +1,82 @@
-import { describe, expect, it } from "@effect/vitest";
+import * as NodeFs from "node:fs";
+import * as NodeOs from "node:os";
+import * as NodePath from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import * as Verify from "./verify.ts";
 
 describe("header", () => {
-  it("reads the covered files and the sync commit of a spec", () => {
+  it("reads each covered file with its recorded fingerprint", () => {
     const source = [
       "/**",
       " * Run dispatch.",
       " *",
-      " * @covers packages/@mori-core/src/Notebook.ts",
+      " * @covers packages/@mori-core/src/Notebook.ts 0123456789abcdef",
       " * @covers packages/@mori-core/src/internal/executions.ts",
-      " * @sync 6f5c55d",
       " * @module",
       " */",
     ].join("\n");
 
-    expect(Verify.header(source)).toEqual({
-      covers: [
-        "packages/@mori-core/src/Notebook.ts",
-        "packages/@mori-core/src/internal/executions.ts",
-      ],
-      sync: "6f5c55d",
-    });
+    expect(Verify.header(source)).toEqual([
+      { file: "packages/@mori-core/src/Notebook.ts", fingerprint: "0123456789abcdef" },
+      {
+        file: "packages/@mori-core/src/internal/executions.ts",
+        fingerprint: undefined,
+      },
+    ]);
+  });
+});
+
+describe("drift", () => {
+  let base: string;
+
+  beforeEach(() => {
+    base = NodeFs.mkdtempSync(NodePath.join(NodeOs.tmpdir(), "mori-drift-"));
+    NodeFs.writeFileSync(
+      NodePath.join(base, "machine.ts"),
+      "export const state = 1;\n",
+    );
+    NodeFs.writeFileSync(
+      NodePath.join(base, "Machine.tla.ts"),
+      "/**\n * A machine.\n *\n * @covers machine.ts\n * @module\n */\n",
+    );
   });
 
-  it("leaves the sync commit out when a spec names none", () => {
-    expect(Verify.header("/** @covers a.ts */").sync).toBeUndefined();
+  afterEach(() => {
+    NodeFs.rmSync(base, { recursive: true, force: true });
+  });
+
+  it("asks for a fingerprint the spec does not record yet", () => {
+    expect(Verify.drift("Machine.tla.ts", base)).toEqual([
+      "machine.ts has no fingerprint. Check the spec against it, then run --sync.",
+    ]);
+  });
+
+  it("finds nothing once the spec records the covered file as it is", () => {
+    Verify.sync("Machine.tla.ts", base);
+
+    expect(NodeFs.readFileSync(NodePath.join(base, "Machine.tla.ts"), "utf8")).toMatch(
+      /@covers machine\.ts [0-9a-f]{16}\n/,
+    );
+    expect(Verify.drift("Machine.tla.ts", base)).toEqual([]);
+  });
+
+  it("names a covered file that changed since the spec was checked against it", () => {
+    Verify.sync("Machine.tla.ts", base);
+    NodeFs.writeFileSync(
+      NodePath.join(base, "machine.ts"),
+      "export const state = 2;\n",
+    );
+
+    expect(Verify.drift("Machine.tla.ts", base)).toEqual([
+      "machine.ts changed since the spec was checked against it. Check the spec, then run --sync.",
+    ]);
+  });
+
+  it("names a covered file that is gone", () => {
+    Verify.sync("Machine.tla.ts", base);
+    NodeFs.rmSync(NodePath.join(base, "machine.ts"));
+
+    expect(Verify.drift("Machine.tla.ts", base)).toEqual(["machine.ts is gone"]);
   });
 });
 

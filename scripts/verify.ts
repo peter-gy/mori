@@ -1,20 +1,22 @@
 /**
  * Model-checks the repository's `*.tla.ts` specs with tla-ts, or with `--drift` lists
- * the commits that changed a spec's covered code since the commit it was last checked
- * against.
+ * the covered files whose contents changed since someone last checked a spec against
+ * them.
  *
- * A spec names the code it describes in its module comment, and `--drift` reads those
- * tags:
+ * A spec names each file it describes in its module comment, with the fingerprint of
+ * that file's contents when the spec was last checked against it:
  *
  * ```ts
  * /**
  *  * Run dispatch in @mori/core's Notebook.
  *  *
- *  * @covers packages/@mori-core/src/Notebook.ts
- *  * @sync 6f5c55d
+ *  * @covers packages/@mori-core/src/Notebook.ts 3f2a9c1e5b7d0a4e
  *  * @module
  *  *\/
  * ```
+ *
+ * After checking a spec against its covered files, `--sync` records their current
+ * fingerprints in it. It changes only the specs named on the command line.
  *
  * tla-ts runs on Node only, so run this file with `node`, never `bun`.
  *
@@ -23,11 +25,13 @@
  * node scripts/verify.ts
  * node scripts/verify.ts packages/@mori-core/specs/RunDispatch.tla.ts
  * node scripts/verify.ts --drift
+ * node scripts/verify.ts --sync packages/@mori-core/specs/RunDispatch.tla.ts
  * ```
  *
  * @module
  */
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeUrl from "node:url";
@@ -38,20 +42,28 @@ const root = NodeUrl.fileURLToPath(new URL("../", import.meta.url));
 const git = (...args: Array<string>) =>
   NodeChildProcess.execFileSync("git", args, { cwd: root, encoding: "utf8" }).trim();
 
-/** The files and the commit a spec's module comment says it describes. */
-export interface Header {
-  readonly covers: ReadonlyArray<string>;
-  /** The commit at which someone last confirmed the spec describes its covered files. */
-  readonly sync: string | undefined;
+/** A file a spec describes, with the fingerprint it had when the spec was checked. */
+export interface Covered {
+  /** The file's path from the repository root. */
+  readonly file: string;
+  /** Undefined until someone records it with `--sync`. */
+  readonly fingerprint: string | undefined;
 }
 
-/** Reads the `@covers` and `@sync` tags of a spec's source. */
-export const header = (source: string): Header => ({
-  covers: [...source.matchAll(/@covers (\S+)/g)].flatMap((match) =>
-    match[1] === undefined ? [] : [match[1]],
-  ),
-  sync: /@sync ([0-9a-f]{7,40})\b/.exec(source)?.[1],
-});
+const covers = /@covers[ \t]+(\S+)(?:[ \t]+([0-9a-f]{16}))?/g;
+
+/** Reads the `@covers` tags of a spec's source. */
+export const header = (source: string): ReadonlyArray<Covered> =>
+  [...source.matchAll(covers)].flatMap((match) =>
+    match[1] === undefined ? [] : [{ file: match[1], fingerprint: match[2] }],
+  );
+
+/** The first 16 hex digits of the SHA-256 of the file at `path`. */
+export const fingerprint = (path: string) =>
+  NodeCrypto.createHash("sha256")
+    .update(NodeFs.readFileSync(path))
+    .digest("hex")
+    .slice(0, 16);
 
 /**
  * The specs named on the command line, or every tracked `*.tla.ts` file, as paths from
@@ -129,21 +141,53 @@ export const check = async (file: string): Promise<Outcome> => {
   };
 };
 
-/** The commits since the spec's `@sync` commit that touched the files it covers. */
-export const drift = (file: string): ReadonlyArray<string> => {
-  const covered = header(NodeFs.readFileSync(NodePath.resolve(root, file), "utf8"));
+/**
+ * Why the spec at `file` may no longer describe its covered files: one line for each
+ * covered file that changed since the spec was checked against it, has no fingerprint,
+ * or is gone. Paths resolve against `base`, the repository root by default.
+ */
+export const drift = (file: string, base = root): ReadonlyArray<string> => {
+  const covered = header(NodeFs.readFileSync(NodePath.resolve(base, file), "utf8"));
 
-  if (covered.sync === undefined) {
-    return ["the spec names no @sync commit"];
-  }
-
-  if (covered.covers.length === 0) {
+  if (covered.length === 0) {
     return ["the spec names no @covers file"];
   }
 
-  return git("log", "--format=%h %s", `${covered.sync}..HEAD`, "--", ...covered.covers)
-    .split("\n")
-    .filter(Boolean);
+  return covered.flatMap(({ file: path, fingerprint: recorded }) => {
+    const full = NodePath.resolve(base, path);
+
+    if (!NodeFs.existsSync(full)) {
+      return [`${path} is gone`];
+    }
+    if (recorded === undefined) {
+      return [
+        `${path} has no fingerprint. Check the spec against it, then run --sync.`,
+      ];
+    }
+    return recorded === fingerprint(full)
+      ? []
+      : [
+          `${path} changed since the spec was checked against it. Check the spec, then run --sync.`,
+        ];
+  });
+};
+
+/**
+ * Records the current fingerprint of every file the spec at `file` covers, once someone
+ * checked the spec against them. Paths resolve against `base`.
+ */
+export const sync = (file: string, base = root) => {
+  const path = NodePath.resolve(base, file);
+  const source = NodeFs.readFileSync(path, "utf8");
+
+  NodeFs.writeFileSync(
+    path,
+    source.replaceAll(
+      covers,
+      (_, covered: string) =>
+        `@covers ${covered} ${fingerprint(NodePath.resolve(base, covered))}`,
+    ),
+  );
 };
 
 const print = (outcome: Outcome) => {
@@ -175,11 +219,24 @@ const main = async (args: ReadonlyArray<string>) => {
 
   if (args.includes("--drift")) {
     for (const file of specs(named)) {
-      for (const commit of drift(file)) {
+      for (const reason of drift(file)) {
         process.stdout.write(
-          `::warning file=${file}::${file} may be out of date: ${commit}\n`,
+          `::warning file=${file}::${file} may be out of date: ${reason}\n`,
         );
       }
+    }
+
+    return 0;
+  }
+
+  if (args.includes("--sync")) {
+    if (named.length === 0) {
+      process.stderr.write("Name each spec you checked against its covered files.\n");
+      return 2;
+    }
+    for (const file of specs(named)) {
+      sync(file);
+      process.stdout.write(`synced ${file}\n`);
     }
 
     return 0;

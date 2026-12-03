@@ -9,10 +9,9 @@
  * which then holds the revision the source has at that moment, or is cancelled before it
  * gets there. Either way the run completes and the link learns it.
  *
- * @covers packages/@mori-compose/src/Links.ts
- * @covers packages/@mori-compose/src/internal/rerun.ts
- * @covers packages/@mori-core/src/Notebook.ts
- * @sync b7a2764
+ * @covers packages/@mori-compose/src/Links.ts 50b1e5f6c594430d
+ * @covers packages/@mori-compose/src/internal/rerun.ts 5c3b97ed17c78954
+ * @covers packages/@mori-core/src/Notebook.ts 93ea43c8fc760c61
  * @bounds one link, one name, two source revisions, two edits, one cancellation
  * @module
  */

@@ -189,7 +189,7 @@ where stopping is correct, and `@fair` with `@leadsTo` states liveness.
 ```sh
 bun run verify                                            # every spec
 bun run verify -- packages/@mori-core/specs/RunDispatch.tla.ts
-bun run verify:drift                                      # commits since each @sync
+bun run verify:drift                                      # covered files changed since each check
 ```
 
 Work on a machine in this order:
@@ -198,8 +198,9 @@ Work on a machine in this order:
    across closures, a flag set before an `await` and read after it, and a queue entry
    or cache that outlives what it was made for. Name the actors that race over it.
 2. Write the spec. Start with the module comment that `verify:drift` reads: what the
-   machine is, `@covers` for each file it describes, `@sync` with the commit you
-   checked it against, and `@bounds`. Give one action per indivisible step of the
+   machine is, `@covers` for each file it describes, and `@bounds`. Once the spec
+   describes the code, record the fingerprints of its covered files with
+   `node scripts/verify.ts --sync <spec>`. Give one action per indivisible step of the
    code, copy each guard from the code with the function it comes from, and name
    rules for what they promise, such as `cancelledRunNeverReachesBackend`. Keep a
    spec under about 10,000 distinct states by using two actors and small bounds.
@@ -217,9 +218,9 @@ Work on a machine in this order:
    the code once and check that the property shrinks to a short sequence.
 6. Fix the bug where the state is owned, then run the spec, the replay, and the
    property again.
-7. When `bun run verify:drift` lists commits for a spec, read them against the spec,
-   update the spec where the code changed, and move `@sync` to the commit you
-   checked.
+7. When `bun run verify:drift` warns that a covered file changed, read the change
+   against the spec, update the spec where the code changed, and record the new
+   fingerprints with `node scripts/verify.ts --sync <spec>`.
 
 A spec can import a module of the code instead of copying its transitions, so tla-ts
 checks the shipped code. That module must have only type imports from `effect`,
