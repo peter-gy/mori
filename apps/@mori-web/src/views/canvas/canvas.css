@@ -1,0 +1,1039 @@
+/* The canvas is a sheet of dotted paper under white cards. Each card keeps the
+   Graph view's language: a hairline edge and a thin mark in its state's color, quiet
+   while current. The stage moves one layer, so nothing here animates per frame. */
+
+.canvas {
+  --canvas-paper: var(--surface-sunken);
+  --canvas-dot: color-mix(in srgb, var(--ink) 15%, transparent);
+  --canvas-edge: color-mix(in srgb, var(--ink) 24%, var(--surface));
+  --canvas-chrome: var(--surface);
+  --node-edge: var(--hairline-strong);
+  --minimap-current: var(--hairline-strong);
+  --minimap-outdated: var(--tone-outdated);
+  --minimap-queued: var(--tone-running);
+  --minimap-running: var(--tone-running);
+  --minimap-failed: var(--tone-failed);
+  --minimap-unexecuted: var(--hairline);
+  --minimap-view: var(--ink);
+  --minimap-selected: var(--ink);
+  container: canvas / size;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background: var(--canvas-paper);
+  color: var(--ink-body);
+}
+
+.canvas-viewport {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  outline: none;
+  background-image: radial-gradient(circle, var(--canvas-dot) 1px, transparent 1.3px);
+  background-size: 24px 24px;
+  cursor: default;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.canvas-viewport:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--focus-ring);
+}
+
+.canvas[data-space] .canvas-viewport {
+  cursor: grab;
+}
+
+.canvas[data-gesture="pan"] .canvas-viewport {
+  cursor: grabbing;
+}
+
+.canvas[data-gesture="marquee"] .canvas-viewport {
+  cursor: crosshair;
+}
+
+.canvas-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  transform-origin: 0 0;
+  opacity: 0;
+  transition: opacity var(--duration) var(--ease);
+}
+
+.canvas[data-ready] .canvas-layer {
+  opacity: 1;
+}
+
+/* While the camera moves, the layer composites as one texture instead of repainting
+   every output. It sharpens again once the camera rests. */
+.canvas[data-moving] .canvas-layer {
+  will-change: transform;
+}
+
+.canvas[data-moving] .canvas-node-output {
+  pointer-events: none;
+}
+
+/* Nodes */
+
+.canvas-node {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--node-edge);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 5%, transparent);
+  outline: none;
+  visibility: hidden;
+  contain: layout style;
+  container-type: inline-size;
+  transition:
+    border-color var(--duration) var(--ease),
+    box-shadow var(--duration) var(--ease),
+    opacity var(--duration) var(--ease);
+}
+
+.canvas-node[data-placed] {
+  visibility: visible;
+}
+
+.canvas-node[data-placed][data-culled] {
+  visibility: hidden;
+}
+
+.canvas-node:focus-visible {
+  box-shadow:
+    0 0 0 1px var(--ink),
+    0 0 0 4px var(--focus-ring);
+}
+
+.canvas-node[aria-current="true"] {
+  border-color: var(--ink);
+  box-shadow: 0 0 0 1px var(--ink);
+}
+
+.canvas-node[data-picked] {
+  border-color: var(--data-bright);
+  box-shadow: 0 0 0 1px var(--data-bright);
+}
+
+.canvas-node[aria-current="true"],
+.canvas-node[data-picked] {
+  z-index: 1;
+}
+
+.canvas-node[data-dragging] {
+  z-index: 2;
+  box-shadow: var(--shadow-raised);
+}
+
+.canvas-node[data-relation="dim"] {
+  opacity: 0.42;
+}
+
+.canvas[data-arrangement="free"] .canvas-node:not([data-live]),
+.canvas[data-arrangement="free"] .canvas-node-head {
+  cursor: grab;
+}
+
+.canvas[data-gesture="drag"],
+.canvas[data-gesture="drag"] * {
+  cursor: grabbing !important;
+}
+
+.canvas-node-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  height: 34px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--hairline-faint);
+  border-radius: calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0 0;
+}
+
+.canvas-node-mark {
+  flex: none;
+  width: 3px;
+  height: 14px;
+  border-radius: 2px;
+  background: var(--tone-current-quiet);
+}
+
+.canvas-node-label {
+  overflow: hidden;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.canvas-node-logo {
+  display: inline-flex;
+  flex: none;
+}
+
+.canvas-node-meta {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.canvas-node-meta .md-dot {
+  width: 6px;
+  height: 6px;
+}
+
+.canvas-node-reason {
+  margin: 0;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--hairline-faint);
+  color: var(--signal-ink);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.canvas-node-body {
+  --relation-grid-height: 300px;
+  position: relative;
+  max-height: 460px;
+  padding: 12px 14px 14px;
+  overflow: hidden;
+}
+
+.canvas-node[data-kind="table"] .canvas-node-body {
+  padding: 8px 10px 10px;
+}
+
+.canvas-node[data-kind="empty"] .canvas-node-body {
+  padding: 10px 14px;
+}
+
+.canvas-node:not([data-live]) .canvas-node-output {
+  pointer-events: none;
+}
+
+.canvas-node[data-live] .canvas-node-output {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.canvas-node-output > .media-image {
+  max-width: 100%;
+  max-height: 420px;
+  margin: 0 auto;
+  object-fit: contain;
+}
+
+.canvas-node-output > .media-text,
+.canvas-node-output > .media-json {
+  max-height: 420px;
+  overflow: hidden;
+}
+
+.canvas-node-error {
+  margin: 0;
+  color: var(--tone-failed);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.canvas-node-console {
+  display: grid;
+  gap: 2px;
+}
+
+.canvas-node-empty {
+  margin: 0;
+  color: var(--ink-faint);
+  font-size: 12px;
+}
+
+/* Far out, a node trades its output for its name and a phrase about it, large
+   enough to read. The output stays laid out and painted beneath, so frames keep
+   reporting their height and nothing moves. */
+.canvas-node-summary {
+  position: absolute;
+  inset: 0;
+  display: none;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+  padding: 0 28px 0 34px;
+  border-radius: calc(var(--radius) - 1px);
+  background: var(--surface);
+  box-shadow: inset 8px 0 0 var(--summary-mark, var(--tone-current-quiet));
+  z-index: 2;
+  container: summary / size;
+}
+
+.canvas[data-zoom="far"] .canvas-node-summary {
+  display: flex;
+}
+
+@container summary (max-height: 120px) {
+  .canvas-node-summary-text {
+    display: none;
+  }
+
+  .canvas-node-summary-label {
+    font-size: max(
+      16px,
+      min(
+        calc(13px / var(--canvas-zoom, 0.4)),
+        calc((100cqw - 64px) / (var(--label-length, 12) * 0.62)),
+        62cqh
+      )
+    );
+  }
+}
+
+.canvas-node-summary-label {
+  overflow: hidden;
+  color: var(--ink);
+  font-family: var(--font-mono);
+  /* As large as 13 screen pixels, within the node's width. */
+  font-size: max(
+    16px,
+    min(
+      calc(13px / var(--canvas-zoom, 0.4)),
+      calc((100cqw - 64px) / (var(--label-length, 12) * 0.62)),
+      48cqh
+    )
+  );
+  font-weight: 500;
+  line-height: 1.1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.canvas-node-summary-text {
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-size: max(12px, min(calc(10px / var(--canvas-zoom, 0.4)), 40px, 20cqh));
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* States, as the Graph view draws them */
+
+.canvas-node[data-status="outdated"] {
+  --node-edge: color-mix(in srgb, var(--tone-outdated) 55%, var(--surface));
+}
+
+.canvas-node[data-status="outdated"] .canvas-node-head {
+  background: var(--tone-outdated-wash);
+}
+
+.canvas-node[data-status="outdated"] .canvas-node-mark {
+  background: var(--tone-outdated);
+}
+
+.canvas-node[data-status="outdated"] .canvas-node-meta {
+  color: var(--signal-ink);
+}
+
+.canvas-node[data-status="queued"] {
+  --node-edge: var(--tone-running);
+  border-style: dashed;
+}
+
+.canvas-node[data-status="queued"] .canvas-node-mark {
+  background: color-mix(in srgb, var(--tone-running) 45%, var(--surface));
+}
+
+.canvas-node:is([data-status="queued"], [data-status="running"]) .canvas-node-meta {
+  color: var(--data);
+}
+
+.canvas-node[data-status="running"] {
+  --node-edge: var(--tone-running);
+}
+
+.canvas-node[data-status="running"] .canvas-node-head {
+  background: var(--tone-running-wash);
+}
+
+.canvas-node[data-status="running"] .canvas-node-mark {
+  background: var(--tone-running);
+}
+
+.canvas-node[data-status="running"]::after {
+  position: absolute;
+  inset: -4px;
+  border: 1.5px solid var(--tone-running);
+  border-radius: calc(var(--radius) + 3px);
+  content: "";
+  pointer-events: none;
+  animation: canvas-halo 1.1s var(--ease) infinite;
+}
+
+@keyframes canvas-halo {
+  from {
+    opacity: 0.5;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+.canvas-node[data-status="failed"] {
+  --node-edge: color-mix(in srgb, var(--tone-failed) 60%, var(--surface));
+}
+
+.canvas-node[data-status="failed"] .canvas-node-head {
+  background: var(--tone-failed-wash);
+}
+
+.canvas-node[data-status="failed"] .canvas-node-mark {
+  background: var(--tone-failed);
+}
+
+.canvas-node[data-status="unexecuted"] {
+  border-style: dashed;
+}
+
+.canvas-node[data-status="unexecuted"] .canvas-node-mark {
+  background: var(--hairline);
+}
+
+.canvas-node[data-status="unexecuted"] .canvas-node-label {
+  color: var(--ink-muted);
+}
+
+.canvas-node[aria-current="true"] .canvas-node-mark {
+  background: var(--ink);
+}
+
+.canvas-node-glow {
+  position: absolute;
+  inset: -1px;
+  border: 2px solid var(--tone-running);
+  border-radius: var(--radius);
+  background: rgba(68, 180, 139, 0.06);
+  opacity: 0;
+  pointer-events: none;
+  animation: canvas-glow 1.3s var(--ease) both;
+}
+
+@keyframes canvas-glow {
+  18% {
+    opacity: 0.9;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+/* Edges */
+
+.canvas-edges,
+.canvas-guides {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.canvas-edge {
+  fill: none;
+  stroke: var(--canvas-edge);
+  transition:
+    stroke var(--duration) var(--ease),
+    opacity var(--duration) var(--ease);
+}
+
+.canvas-edge path {
+  stroke-width: 1.25px;
+  vector-effect: non-scaling-stroke;
+}
+
+.canvas-edge-tip {
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.canvas[data-gliding] .canvas-edges {
+  opacity: 0.55;
+}
+
+.canvas-edge[data-state="outdated"] {
+  stroke: color-mix(in srgb, var(--tone-outdated) 60%, var(--surface));
+}
+
+.canvas-edge[data-state="outdated"] .canvas-edge-line {
+  stroke-dasharray: 3 3;
+}
+
+.canvas-edge[data-state="flowing"] {
+  stroke: var(--tone-running);
+}
+
+.canvas-edge[data-state="flowing"] .canvas-edge-line {
+  stroke-dasharray: 4 4;
+  animation: canvas-flow 0.7s linear infinite;
+}
+
+@keyframes canvas-flow {
+  to {
+    stroke-dashoffset: -8;
+  }
+}
+
+.canvas-edge[data-handoff]:not(
+    [data-state],
+    [data-relation="upstream"],
+    [data-relation="downstream"]
+  ) {
+  stroke: var(--engine-sql);
+}
+
+.canvas-edge[data-handoff] .canvas-edge-line {
+  stroke-dasharray: 5 3;
+}
+
+.canvas-edge[data-relation="upstream"] {
+  stroke: var(--ink);
+}
+
+.canvas-edge[data-relation="downstream"] {
+  stroke: var(--tone-running);
+}
+
+.canvas-edge:is([data-relation="upstream"], [data-relation="downstream"]) path {
+  stroke-width: 1.75px;
+}
+
+.canvas-edge[data-relation="dim"],
+.canvas-edge-label[data-relation="dim"] {
+  opacity: 0.18;
+}
+
+.canvas-edge-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  fill: var(--ink-muted);
+  stroke: var(--canvas-paper);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+  paint-order: stroke;
+  transition: opacity var(--duration) var(--ease);
+}
+
+.canvas-edge-label[data-relation="upstream"],
+.canvas-edge-label[data-relation="downstream"] {
+  fill: var(--ink);
+}
+
+.canvas[data-arrangement="document"] .canvas-edge:not([data-relation]) {
+  opacity: 0.4;
+}
+
+.canvas[data-arrangement="document"] .canvas-edge-label:not([data-relation]),
+.canvas-edge-label[data-hidden],
+.canvas[data-zoom="far"] .canvas-edge-label {
+  display: none;
+}
+
+.canvas-guides line {
+  stroke: var(--signal);
+  stroke-width: 1px;
+  vector-effect: non-scaling-stroke;
+}
+
+/* Lanes */
+
+.canvas-lane {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ink) 3%, transparent);
+  box-shadow: inset 0 0 0 1px var(--hairline-faint);
+  pointer-events: none;
+  animation: md-enter var(--duration) var(--ease);
+}
+
+.canvas-lane-title {
+  position: absolute;
+  top: 18px;
+  left: 20px;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6em;
+  color: var(--ink-muted);
+  font-size: max(13px, min(calc(12px / var(--canvas-zoom, 1)), 84px));
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.canvas-lane-title .md-logo {
+  width: 1.1em;
+  height: 1.1em;
+}
+
+.canvas-marquee {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: none;
+  border: 1px solid var(--data-bright);
+  border-radius: 2px;
+  background: rgba(68, 180, 139, 0.07);
+  pointer-events: none;
+}
+
+.canvas-marquee[data-active] {
+  display: block;
+}
+
+/* Chrome */
+
+.canvas-toolbar,
+.canvas-zoom {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: var(--radius);
+  background: var(--canvas-chrome);
+  box-shadow: var(--shadow-card);
+}
+
+.canvas-toolbar {
+  top: 12px;
+  left: 12px;
+  max-width: calc(100% - 24px);
+}
+
+.canvas-arrangements {
+  display: flex;
+  gap: 2px;
+}
+
+.canvas-arrangement,
+.canvas-zoom button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition:
+    background var(--duration-fast) var(--ease),
+    color var(--duration-fast) var(--ease);
+}
+
+.canvas-arrangement:hover:not(:disabled),
+.canvas-zoom button:hover {
+  background: var(--hover-wash);
+  color: var(--ink);
+}
+
+.canvas-arrangement:focus-visible,
+.canvas-zoom button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.canvas-arrangement[aria-checked="true"] {
+  background: var(--selected-wash);
+  color: var(--ink);
+  font-weight: 500;
+}
+
+.canvas-arrangement:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.canvas-zoom {
+  bottom: 12px;
+  left: 12px;
+}
+
+.canvas-zoom .canvas-zoom-button {
+  width: 28px;
+  padding: 0;
+}
+
+.canvas-zoom .canvas-zoom-level {
+  min-width: 52px;
+  padding: 0 6px;
+  color: var(--ink-body);
+  font-variant-numeric: tabular-nums;
+}
+
+.canvas-zoom-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: var(--hairline);
+}
+
+.canvas-minimap {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  width: 184px;
+  height: 120px;
+  border-radius: var(--radius);
+  background: var(--canvas-chrome);
+  box-shadow: var(--shadow-card);
+  cursor: pointer;
+  touch-action: none;
+}
+
+.canvas-keys {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@container canvas (max-width: 720px) {
+  .canvas-arrangement span {
+    display: none;
+  }
+
+  .canvas-arrangement {
+    width: 30px;
+    padding: 0;
+  }
+}
+
+@container canvas (max-width: 560px) or (max-height: 420px) {
+  .canvas-minimap {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas-node,
+  .canvas-layer,
+  .canvas-edge,
+  .canvas-edge-label {
+    transition: none;
+  }
+
+  .canvas-node[data-status="running"]::after,
+  .canvas-edge[data-state="flowing"] .canvas-edge-line,
+  .canvas-node-glow,
+  .canvas-lane {
+    animation: none;
+  }
+}
+
+.canvas-node[data-status="outdated"] {
+  --summary-mark: var(--tone-outdated);
+}
+
+.canvas-node:is([data-status="queued"], [data-status="running"]) {
+  --summary-mark: var(--tone-running);
+}
+
+.canvas-node[data-status="failed"] {
+  --summary-mark: var(--tone-failed);
+}
+
+.canvas-node[data-status="unexecuted"] {
+  --summary-mark: var(--hairline);
+}
+
+.canvas-node[aria-current="true"] {
+  --summary-mark: var(--ink);
+}
+
+/* Frames: a page of chosen outputs, composed as the spec nests rows, columns and
+   grids. The title sits above the page's top edge, as a design tool labels its
+   frames, and tiles keep only a quiet label so the outputs read as one view. */
+
+.canvas-frame {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: max-content;
+  box-sizing: border-box;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 5%, transparent);
+  visibility: hidden;
+  contain: layout style;
+}
+
+.canvas-frame[data-placed] {
+  visibility: visible;
+}
+
+.canvas-frame[data-placed][data-culled] {
+  visibility: hidden;
+}
+
+.canvas-frame[data-picked] {
+  border-color: var(--data-bright);
+  box-shadow: 0 0 0 1px var(--data-bright);
+}
+
+.canvas-frame[data-dragging] {
+  z-index: 2;
+  box-shadow: var(--shadow-raised);
+}
+
+.canvas-frame-head {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 0 2px 8px;
+  white-space: nowrap;
+  cursor: grab;
+}
+
+.canvas-frame-title {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: max(14px, min(calc(13px / var(--canvas-zoom, 1)), 56px));
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-overflow: ellipsis;
+}
+
+.canvas-frame-count {
+  color: var(--ink-muted);
+  font-size: max(12px, min(calc(11px / var(--canvas-zoom, 1)), 40px));
+}
+
+.canvas-frame-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--ink-faint);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--duration-fast) var(--ease);
+}
+
+.canvas-frame:is(:hover, :focus-within, [data-picked]) .canvas-frame-remove {
+  opacity: 1;
+}
+
+.canvas-frame-remove:hover {
+  background: var(--hover-wash);
+  color: var(--ink);
+}
+
+.canvas-frame-body {
+  padding: 20px;
+}
+
+.canvas-frame-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 20px;
+}
+
+.canvas-frame-column {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 20px;
+}
+
+.canvas-frame-grid {
+  display: grid;
+  align-items: start;
+  gap: 20px;
+}
+
+.canvas-tile {
+  --relation-grid-height: 300px;
+  position: relative;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 10px 12px 12px;
+  border-radius: var(--radius);
+  box-shadow: inset 0 0 0 1px var(--hairline-faint);
+}
+
+.canvas-tile[aria-current="true"] {
+  box-shadow: inset 0 0 0 1.5px var(--ink);
+}
+
+.canvas-tile[data-status="outdated"] {
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--tone-outdated) 50%, var(--surface));
+}
+
+.canvas-tile:not([data-live]) .canvas-node-output {
+  pointer-events: none;
+}
+
+.canvas-tile[data-live] .canvas-node-output {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.canvas-tile-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  margin-bottom: 8px;
+}
+
+.canvas-tile-head .md-dot {
+  width: 6px;
+  height: 6px;
+}
+
+.canvas-tile-label {
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.canvas-tile-meta {
+  margin-left: auto;
+  color: var(--ink-faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.canvas-tile .canvas-node-output > .media-image {
+  max-width: 100%;
+  margin: 0 auto;
+}
+
+.canvas-tile[data-missing] {
+  box-shadow: inset 0 0 0 1px var(--tone-failed-wash);
+}
+
+.canvas-tile-missing {
+  margin: 0;
+  color: var(--tone-failed);
+  font-size: 12px;
+}
+
+.canvas-toolbar-sep {
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: var(--hairline);
+}
+
+.canvas-arrangement[aria-pressed="true"] {
+  background: var(--selected-wash);
+  color: var(--ink);
+}
+
+/* The spec editor docks on the right, above the canvas. */
+
+.canvas-spec {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(400px, calc(100% - 24px));
+  box-sizing: border-box;
+  padding: 12px 14px 14px;
+  border-radius: var(--radius);
+  background: var(--canvas-chrome);
+  box-shadow: var(--shadow-popup);
+  animation: md-enter var(--duration) var(--ease);
+}
+
+.canvas-spec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.canvas-spec-title {
+  color: var(--ink);
+  font-size: var(--text-ui);
+  font-weight: 600;
+}
+
+.canvas-spec-help {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: var(--text-caption);
+  line-height: 1.5;
+}
+
+.canvas-spec-text {
+  flex: 1;
+  min-height: 160px;
+  padding: 10px 12px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--code-surface);
+  color: var(--code-plain);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  resize: none;
+  outline: none;
+  tab-size: 2;
+}
+
+.canvas-spec-text:focus-visible {
+  box-shadow: inset 0 0 0 1.5px var(--focus-ring);
+}
+
+.canvas-spec-problem {
+  margin: 0;
+  color: var(--tone-failed);
+  font-size: var(--text-caption);
+  line-height: 1.5;
+}
+
+.canvas-spec-actions {
+  display: flex;
+  justify-content: flex-end;
+}

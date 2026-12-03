@@ -105,6 +105,17 @@ export const results = View.define({
   ),
 });
 
+/** Every cell's live result on an infinite canvas, arranged by the dependency graph. */
+export const canvas = View.define({
+  id: "canvas",
+  title: "Canvas",
+  description: "Every cell's results on a canvas, arranged by their dependencies.",
+  icon: "canvas",
+  component: Component.lazy("CanvasView", () =>
+    import("./canvas/CanvasView.ts").then((module) => module.CanvasView),
+  ),
+});
+
 /** Schema and relation inspection for notebooks that expose a database catalog. */
 export const database = View.define({
   id: "database",

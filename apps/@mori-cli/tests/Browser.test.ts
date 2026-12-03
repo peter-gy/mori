@@ -68,6 +68,23 @@ const long = Array.from(
     `// @cell c${index}\nconst c${index} = ${index};\n\n// @cell h${index}\nhtml\`<p>Output ${index}</p>\`\n`,
 ).join("\n");
 
+/** A value, a table, a number and HTML, each reading `rate`, for the Canvas view. */
+const canvasNotebook = [
+  "// @cell rate",
+  "const rate = 2;",
+  "",
+  "// @cell scores",
+  "const scores = Array.from({ length: 40 }, (_, id) => ({ id, score: id * rate }));",
+  "scores;",
+  "",
+  "// @cell doubled",
+  "rate * 2",
+  "",
+  "// @cell page",
+  "html`<p>Canvas frame at ${rate}</p>`",
+  "",
+].join("\n");
+
 let scope: Scope.Closeable;
 let browser: Playwright.Browser;
 let open: string;
@@ -190,6 +207,10 @@ beforeAll(async () => {
     '// @cell records\nconst records = Array.from({ length: 680 }, (_, score) => ({ group: score % 2 ? "odd" : "even", score, note: score === 2 ? null : "sample" }));\nrecords;\n',
   );
   await NodeFs.writeFile(NodePath.join(notebooks, "long.js"), long);
+  // The canvas tests each open their own copy, so one test's runtime or edit can't
+  // reach another.
+  await NodeFs.writeFile(NodePath.join(notebooks, "canvas.js"), canvasNotebook);
+  await NodeFs.writeFile(NodePath.join(notebooks, "frames.js"), canvasNotebook);
   await NodeFs.writeFile(NodePath.join(notebooks, "conflict.js"), notebook);
   await NodeFs.writeFile(NodePath.join(notebooks, "slider.js"), notebook);
   await NodeFs.writeFile(NodePath.join(notebooks, "slider-conflict.js"), notebook);
@@ -1081,6 +1102,309 @@ it("retries a launch exchange after the address bar has been cleared", async () 
     await page.getByRole("button", { name: "Check again" }).click();
     await page.getByRole("link", { name: /^model\.js/ }).waitFor();
   } finally {
+    await page.close();
+  }
+}, 120_000);
+
+/** Waits until `target` has stayed in one place for a few frames. */
+async function settled(target: Playwright.Locator) {
+  let last = "";
+  await expect
+    .poll(
+      async () => {
+        const box = JSON.stringify(await target.boundingBox());
+        const same = box === last;
+        last = box;
+        return same;
+      },
+      { interval: 300 },
+    )
+    .toBe(true);
+}
+
+/** Opens `file` with `panes` and runs it, so every node shows its output. */
+async function openCanvas(page: Playwright.Page, panes: string, file = "canvas.js") {
+  await page.goto(open);
+  const link = page.getByRole("link", {
+    name: new RegExp(`^${file.replace(".", String.raw`\.`)}`),
+  });
+  const path = await link.getAttribute("href");
+  if (path === null) {
+    throw new Error("Expected a workspace link");
+  }
+  const workspace = new URL(path, open);
+  workspace.searchParams.set("panes", panes);
+  await page.goto(workspace.toString());
+  const canvas = page.getByRole("region", { name: "Canvas view" });
+  const run = page.getByRole("button", { name: /^Run (notebook|stale)/ });
+  if (await run.isEnabled()) {
+    await run.click();
+  }
+  await expect
+    .poll(
+      () =>
+        canvas
+          .getByRole("article", { name: /^doubled,/ })
+          .locator(".media-text")
+          .textContent(),
+      { timeout: 30_000 },
+    )
+    .toMatch(/^\d+$/);
+  // Outputs that just arrived resize their nodes, which glide to their places.
+  await settled(canvas.getByRole("article", { name: /^page,/ }));
+  return canvas;
+}
+
+/** Stops canvas.js's runtime, so the notebook is cold for whoever opens it next. */
+async function stopRuntime(page: Playwright.Page) {
+  const trigger = page.getByRole("button", { name: "Runtime" });
+  if ((await trigger.count()) === 0) {
+    return;
+  }
+  await trigger.click();
+  const stop = page.getByRole("menuitem", { name: "Stop runtime" });
+  if ((await stop.count()) > 0 && (await stop.isEnabled())) {
+    await stop.click();
+    await expect
+      .poll(() => page.getByText(/^(No runtime|Stopped)$/).count(), { timeout: 30_000 })
+      .toBeGreaterThan(0);
+  }
+}
+
+it("shows each cell's live output on the canvas and lays it out down or across", async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+
+  try {
+    const canvas = await openCanvas(page, "canvas");
+    const node = (name: string) =>
+      canvas.getByRole("article", { name: new RegExp(`^${name},`) });
+
+    await expect
+      .poll(
+        () =>
+          node("page")
+            .frameLocator("iframe.media-html")
+            .getByText("Canvas frame at 2")
+            .count(),
+        {
+          timeout: 30_000,
+        },
+      )
+      .toBe(1);
+    await node("scores").locator(".relation-table").waitFor();
+
+    const box = async (name: string) => {
+      const found = await node(name).boundingBox();
+      if (found === null) {
+        throw new Error(`${name} is not on the canvas`);
+      }
+      return found;
+    };
+    // Down: the cells that read rate sit below it.
+    expect(
+      await canvas.getByRole("radio", { name: "Down" }).getAttribute("aria-checked"),
+    ).toBe("true");
+    expect((await box("rate")).y + (await box("rate")).height).toBeLessThan(
+      (await box("doubled")).y,
+    );
+
+    await canvas.getByRole("radio", { name: "Across" }).click();
+    await expect
+      .poll(
+        async () =>
+          (await box("rate")).x + (await box("rate")).width < (await box("doubled")).x,
+      )
+      .toBe(true);
+    expect(
+      await canvas.getByRole("radio", { name: "Across" }).getAttribute("aria-checked"),
+    ).toBe("true");
+
+    await canvas.getByRole("radio", { name: "Down" }).click();
+    await expect
+      .poll(
+        async () =>
+          (await box("rate")).y + (await box("rate")).height < (await box("doubled")).y,
+      )
+      .toBe(true);
+  } finally {
+    await stopRuntime(page);
+    await page.close();
+  }
+}, 120_000);
+
+it("keeps a node dropped in the free arrangement where it was after a reload", async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+
+  try {
+    const canvas = await openCanvas(page, "canvas");
+    const doubled = canvas.getByRole("article", { name: /^doubled,/ });
+
+    await canvas.getByRole("radio", { name: "Free" }).click();
+    await settled(doubled);
+    const start = await doubled.locator("header").boundingBox();
+    if (start === null) {
+      throw new Error("doubled is not on the canvas");
+    }
+    await page.mouse.move(start.x + 20, start.y + start.height / 2);
+    await page.mouse.down();
+    for (let step = 1; step <= 8; step++) {
+      await page.mouse.move(
+        start.x + 20 + step * 15,
+        start.y + start.height / 2 + step * 10,
+      );
+    }
+    await page.mouse.up();
+    const dropped = await doubled.boundingBox();
+    expect(dropped?.x).toBeGreaterThan(start.x + 60);
+
+    // The camera is kept once it rests, half a second after it last moved.
+    await page.waitForTimeout(800);
+    await page.reload();
+    await expect
+      .poll(
+        () => canvas.getByRole("radio", { name: "Free" }).getAttribute("aria-checked"),
+        {
+          timeout: 30_000,
+        },
+      )
+      .toBe("true");
+    await expect
+      .poll(async () => {
+        const again = await doubled.boundingBox();
+        return again !== null && dropped !== null
+          ? Math.round(Math.abs(again.x - dropped.x) + Math.abs(again.y - dropped.y))
+          : undefined;
+      })
+      .toBeLessThan(2);
+  } finally {
+    await stopRuntime(page);
+    await page.close();
+  }
+}, 120_000);
+
+it("shares the selection between Canvas and Notebook and opens a cell from the canvas", async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+
+  try {
+    const canvas = await openCanvas(page, "canvas,notebook");
+    const notebook = page.getByRole("region", { name: "Notebook view" });
+    const node = (name: string) =>
+      canvas.getByRole("article", { name: new RegExp(`^${name},`) });
+
+    await node("rate").click();
+    await expect
+      .poll(() =>
+        notebook
+          .getByRole("button", { name: "rate", exact: true })
+          .getAttribute("aria-pressed"),
+      )
+      .toBe("true");
+    expect(new URL(page.url()).searchParams.get("cell")).toBe("rate");
+
+    const doubledLabel = notebook.getByRole("button", { name: "doubled", exact: true });
+    await doubledLabel.focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => node("doubled").getAttribute("aria-current")).toBe("true");
+    expect(await node("rate").getAttribute("aria-current")).toBeNull();
+
+    // Escape clears the selection, and Enter opens the selected cell in the notebook.
+    await node("doubled").focus();
+    await page.keyboard.press("Escape");
+    await expect.poll(() => new URL(page.url()).searchParams.get("cell")).toBeNull();
+
+    await page.getByRole("button", { name: "Close this pane" }).last().click();
+    await notebook.waitFor({ state: "detached" });
+    await node("page").click();
+    await page.keyboard.press("Enter");
+    await notebook.waitFor();
+    const url = new URL(page.url());
+    expect(url.searchParams.get("panes")).toBe("canvas,notebook");
+    expect(url.searchParams.get("cell")).toBe("page");
+  } finally {
+    await stopRuntime(page);
+    await page.close();
+  }
+}, 120_000);
+
+it("composes chosen outputs into a frame that follows the notebook", async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+
+  try {
+    const canvas = await openCanvas(page, "canvas,notebook", "frames.js");
+    const node = (name: string) =>
+      canvas.getByRole("article", { name: new RegExp(`^${name},`) });
+
+    await node("doubled").click({ modifiers: ["Shift"] });
+    await node("page").click({ modifiers: ["Shift"] });
+    await canvas.getByRole("button", { name: "Frame 2 selected cells" }).click();
+    const frame = canvas.getByRole("region", { name: "Frame: Frame 1" });
+    const tile = (name: string) =>
+      frame.getByRole("group", { name: new RegExp(`^${name},`) });
+    await expect
+      .poll(() => tile("doubled").locator(".media-text").textContent(), {
+        timeout: 30_000,
+      })
+      .toBe("4");
+    await expect
+      .poll(() =>
+        tile("page")
+          .frameLocator("iframe.media-html")
+          .getByText("Canvas frame at 2")
+          .count(),
+      )
+      .toBe(1);
+
+    // The spec rewrites the frame: a column of the table above the value.
+    await canvas.getByRole("button", { name: "Spec" }).click();
+    await canvas.getByRole("textbox", { name: "Canvas spec" }).fill(
+      JSON.stringify({
+        frames: [{ title: "Scores", layout: { column: ["scores", "doubled"] } }],
+      }),
+    );
+    await canvas.getByRole("button", { name: "Apply" }).click();
+    const scores = canvas.getByRole("region", { name: "Frame: Scores" });
+    await scores.locator(".relation-table").waitFor();
+    expect(await canvas.getByRole("region", { name: "Frame: Frame 1" }).count()).toBe(
+      0,
+    );
+
+    await canvas
+      .getByRole("textbox", { name: "Canvas spec" })
+      .fill('{ "frames": [{ "title": "Broken" }] }');
+    await canvas.getByRole("button", { name: "Apply" }).click();
+    await canvas.getByRole("alert").waitFor();
+    await canvas.getByRole("button", { name: "Close the spec editor" }).click();
+
+    // A rerun reaches the frame's tile as it reaches the node.
+    const code = page
+      .getByRole("region", { name: "Notebook view" })
+      .getByRole("textbox", { name: "Code of rate" });
+    await code.click();
+    await page.keyboard.press("ControlOrMeta+A");
+    await page.keyboard.type("const rate = 3;");
+    await page.keyboard.press("Shift+Enter");
+    await expect
+      .poll(
+        () =>
+          scores
+            .getByRole("group", { name: /^doubled,/ })
+            .locator(".media-text")
+            .textContent(),
+        { timeout: 30_000 },
+      )
+      .toBe("6");
+    // Put the source back, so a retry starts from the same notebook.
+    await code.click();
+    await page.keyboard.press("ControlOrMeta+A");
+    await page.keyboard.type("const rate = 2;");
+    await page.keyboard.press("Shift+Enter");
+    await expect
+      .poll(() => node("doubled").locator(".media-text").textContent(), {
+        timeout: 30_000,
+      })
+      .toBe("4");
+  } finally {
+    await stopRuntime(page);
     await page.close();
   }
 }, 120_000);

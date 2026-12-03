@@ -21,6 +21,7 @@ import * as Table from "@mori/view/Table";
 import { Effect, Option, Schema, Stream } from "effect";
 import { near } from "./Approach.ts";
 import { RelationTable } from "./relation/RelationTable.ts";
+import "./media.css";
 
 const blocked =
   "script, iframe, object, embed, frame, frameset, base, meta, link, noscript, template";

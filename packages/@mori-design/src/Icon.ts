@@ -59,6 +59,20 @@ const icons = {
   calendar: "M4.5 6h15v13.5h-15zM4.5 10h15M8.5 4v4M15.5 4v4",
   clock: "M12 20.5a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17zM12 7.5V12l3 2",
   unfold: "M7 9.5l5-5 5 5M7 14.5l5 5 5-5",
+  canvas:
+    "M4 4.5h7v6H4zM13 13.5h7v6h-7zM14.5 4.5H20v5M4 14.5v5h5.5M11 7.5h3M7.5 10.5v3M16.5 10.5v3",
+  "layers-down":
+    "M8 3.5h8v4H8zM4 16.5h7v4H4zM13 16.5h7v4h-7zM12 7.5v3M7.5 16.5V13h9v3.5",
+  "layers-across":
+    "M3.5 8v8h4V8zM16.5 4v7h4V4zM16.5 13v7h4v-7zM7.5 12h3M16.5 7.5H13v9h3.5",
+  lanes: "M4 4v16M12 4v16M20 4v16M6.5 7h3v3h-3zM14.5 13h3v3h-3zM9.5 8.5c3 0 3 6 5 6",
+  grid: "M4.5 4.5h6v6h-6zM13.5 4.5h6v6h-6zM4.5 13.5h6v6h-6zM13.5 13.5h6v6h-6z",
+  move: "M12 3.5v17M3.5 12h17M9.5 6L12 3.5 14.5 6M9.5 18l2.5 2.5 2.5-2.5M6 9.5L3.5 12 6 14.5M18 9.5l2.5 2.5-2.5 2.5",
+  minus: "M5 12h14",
+  frame: "M8 3.5v17M16 3.5v17M3.5 8h17M3.5 16h17",
+  fit: "M4 9V4.5h4.5M15.5 4.5H20V9M20 15v4.5h-4.5M8.5 19.5H4V15",
+  focus:
+    "M4 8.5V4.5h4M16 4.5h4v4M20 15.5v4h-4M8 19.5H4v-4M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z",
 } as const;
 
 /** The icons {@link Icon} draws. */

@@ -94,6 +94,7 @@ The notebook menu offers **Rename notebook** when the host allows it. **Name** c
 | `runs`      | Recent runs as timelines of their executions. A composite run shows one lane per engine segment the host reports, with the values each engine received and how long each took. Active runs can be cancelled.                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `database`  | The database's schemas and relations. Choosing a relation shows its live rows under **Data**, with **Columns** and **Definition** one tab away, and **Preview rows** runs a 100-row query.                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `results`   | Cell outputs, with tables that fill the pane. Tables scroll continuously and offer search, column distributions, filters, sorting, resizable columns, a row inspector beside or under the grid, and downloads.                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `canvas`    | Every cell's live output on an infinite canvas, joined by the names that flow between cells. Arrange the cells in dependency layers down or across, in a lane per engine, in reading order, or freely by dragging, and compose chosen outputs into frames. Selecting a node selects the cell in every pane, and Enter opens it in the Notebook view.                                                                                                                                                                                                                                                                                                     |
 | `inputs`    | Source parameters, live bindings, and pending execution prompts.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `variables` | Bound names with types, previews, and revisions. Select the cell in Bound by to highlight it across panes. A row flashes when a run replaces its value.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `freshness` | Stale cells grouped by reason, each with the change that started it and the cells it passed through.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -105,6 +106,7 @@ const views = [
   notebook,
   inputs,
   results,
+  canvas,
   database,
   graph,
   flow,
@@ -115,6 +117,36 @@ const views = [
 ] as const;
 const Web = App.make<View.Requirements<(typeof views)[number]>>(views);
 ```
+
+### Canvas
+
+The Canvas view places every cell on an infinite canvas with the output the notebook shows, such as its table, chart, or prose, and keeps the outputs live as the notebook runs. Drag empty space, hold Space, or scroll with two fingers to pan, and pinch or hold ⌘ or Ctrl while scrolling to zoom toward the pointer. **Zoom to fit** (⇧1) frames every cell and **Zoom to selection** (⇧2) frames the selected one. Arrow keys move between cells along the graph, Enter opens the selected cell in the Notebook view, and Escape clears the selection.
+
+The toolbar arranges the cells. **Down** and **Across** draw dependency layers, so each cell sits after the cells it reads and edges pass between nodes rather than over them. **Engines** gives each engine of a composite notebook its own lane with the layers aligned, so an edge between lanes is a handoff. **Document** lays the cells out in reading order. **Free** keeps the arrangement on screen and lets you drag nodes, with alignment guides, and Shift-click or Shift-drag selects several to move together. Moving a node in another arrangement switches to Free.
+
+A frame composes chosen outputs into a view of their own. Select cells with Shift and choose **Frame**, or open **Spec** and describe the frames as JSON. A layout is a cell name, `{ "cell", "width" }`, or a `row`, `column`, or `grid` of layouts:
+
+```json
+{
+  "frames": [
+    {
+      "title": "What the conference costs",
+      "layout": {
+        "row": [
+          { "cell": "travel", "width": 620 },
+          { "column": ["journeys", "verdict"] }
+        ]
+      }
+    },
+    {
+      "title": "Coffee",
+      "layout": { "grid": ["break_order", "supplies", "badge"], "columns": 2 }
+    }
+  ]
+}
+```
+
+Frames sit beside the arrangement, or at the `at` position a frame names, and in Free they stay where you drag them. The arrangement, the free positions, the frames, and the camera are kept per notebook in this browser's local storage.
 
 Each parameter button submits a run with the cell revision the host accepted. While a cell waits to rerun or runs, its previous output, console, and error stay in place, dimmed, until the new result arrives. A table keeps its column widths, scroll, and filters through a rerun that returns the same columns, and its earlier rows stay until the new rows load. An HTML output loads its new document behind the current one and swaps once it has sized itself. The Notebook, Graph, and Flow views mark a cell with a short seafoam glow when it gets a new result, staggered by dependency layer. The Variables view flashes a row whose revision changed. The Runs view draws each run's executions as a timeline, and the Freshness view groups stale cells by reason as their state changes.
 
