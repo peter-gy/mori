@@ -7,7 +7,9 @@
  * {@link SaveDecisionDialog} shows one dialog for the page with the host's options.
  * Picking an option saves the document again with it. A later failure that asks the
  * same question replaces the pending one, so the dialog saves the newest document.
- * The document stays unsaved until a save succeeds.
+ * The answer to a save settles only the request it was sent for: a newer request stays
+ * open, and an answer that asks for another decision opens the dialog again. The
+ * document stays unsaved until a save succeeds.
  *
  * @module
  */
@@ -19,8 +21,14 @@ import * as Notebook from "@mori/view/Notebook";
 import { Schema } from "effect";
 import { failure, notice } from "./Notice.ts";
 
-/** A save that waits for a person's choice. */
+/**
+ * A save that waits for a person's choice, `choosing` while options are missing and
+ * `submitting` once the save with every option picked is out.
+ */
 const Pending = Schema.Struct({
+  /** Tells this request apart from the requests before and after it. */
+  request: Schema.Number,
+  phase: Schema.Literals(["choosing", "submitting"]),
   target: Notebook.Target,
   /** The document the next save writes. */
   etag: Schema.String,
@@ -38,8 +46,8 @@ const SaveDecisionProviderMessage = UiSchema.TaggedEnum({
   },
   PickedSaveOption: { decision: Schema.String, option: Schema.String },
   RequestedCloseSaveDecision: {},
-  SucceededSave: { etag: Schema.String },
-  FailedSave: { error: Notebook.OperationFailed },
+  SucceededSave: { request: Schema.Number, etag: Schema.String },
+  FailedSave: { request: Schema.Number, error: Notebook.OperationFailed },
 });
 
 /**
@@ -55,7 +63,11 @@ export const decide = (
 /** Holds the save that waits for a decision and saves again with the option picked. */
 export const SaveDecisionProvider = Html.component({
   name: "SaveDecisionProvider",
-  model: Schema.Struct({ pending: Schema.NullOr(Pending) }),
+  model: Schema.Struct({
+    pending: Schema.NullOr(Pending),
+    /** The number the next request gets. */
+    requests: Schema.Number,
+  }),
   message: SaveDecisionProviderMessage,
   shares: {
     value: ({ model }) => ({ pending: model.pending }),
@@ -67,51 +79,74 @@ export const SaveDecisionProvider = Html.component({
   },
   restore: false,
 }).make({
-  init: () => ({ pending: null }),
-  update: ($, message) =>
-    SaveDecisionProviderMessage.match(message, {
+  init: () => ({ pending: null, requests: 0 }),
+  update: ($, message) => {
+    const { pending, requests } = $.model;
+    /** Opens the dialog for a new request, which supersedes the one before it. */
+    const ask = (
+      target: Notebook.Target,
+      etag: string,
+      error: Notebook.OperationFailed,
+    ) =>
+      $.set({
+        requests: requests + 1,
+        pending: {
+          request: requests,
+          phase: "choosing",
+          target,
+          etag,
+          detail: error.detail,
+          decisions: error.decisions,
+          picked: {},
+        },
+      });
+
+    return SaveDecisionProviderMessage.match(message, {
       RequestedSaveDecision: ({ target, etag, error }) =>
         error.decisions.length === 0
           ? $.send(ToastProvider, notice(failure(error)))
-          : $.set({
-              pending: {
-                target,
-                etag,
-                detail: error.detail,
-                decisions: error.decisions,
-                picked: {},
-              },
-            }),
+          : ask(target, etag, error),
       PickedSaveOption: ({ decision, option }) => {
-        const pending = $.model.pending;
-
-        if (pending === null) {
+        if (pending?.phase !== "choosing") {
           return $.model;
         }
         const picked = { ...pending.picked, [decision]: option };
 
-        return pending.decisions.every((entry) => picked[entry.id] !== undefined)
-          ? $.set({ pending: { ...pending, picked } }).run(
-              Notebook.Save.make({
-                target: pending.target,
-                etag: pending.etag,
-                decisions: picked,
-              }).pipe(
-                Command.match({
-                  onSuccess: (etag) =>
-                    SaveDecisionProviderMessage.SucceededSave({ etag }),
-                  onFailure: (error) =>
-                    SaveDecisionProviderMessage.FailedSave({ error }),
-                }),
-              ),
-            )
-          : $.set({ pending: { ...pending, picked } });
+        if (!pending.decisions.every((entry) => picked[entry.id] !== undefined)) {
+          return $.set({ requests, pending: { ...pending, picked } });
+        }
+        const { request } = pending;
+
+        return $.set({
+          requests,
+          pending: { ...pending, phase: "submitting", picked },
+        }).run(
+          Notebook.Save.make({
+            target: pending.target,
+            etag: pending.etag,
+            decisions: picked,
+          }).pipe(
+            Command.match({
+              onSuccess: (etag) =>
+                SaveDecisionProviderMessage.SucceededSave({ request, etag }),
+              onFailure: (error) =>
+                SaveDecisionProviderMessage.FailedSave({ request, error }),
+            }),
+          ),
+        );
       },
-      RequestedCloseSaveDecision: () => ({ pending: null }),
-      SucceededSave: () => ({ pending: null }),
-      FailedSave: ({ error }) =>
-        $.set({ pending: null }).send(ToastProvider, notice(failure(error))),
-    }),
+      RequestedCloseSaveDecision: () => ({ requests, pending: null }),
+      SucceededSave: ({ request }) =>
+        pending?.request === request ? { requests, pending: null } : $.model,
+      FailedSave: ({ request, error }) =>
+        pending?.request === request && error.decisions.length > 0
+          ? ask(pending.target, pending.etag, error)
+          : $.set({
+              requests,
+              pending: pending?.request === request ? null : pending,
+            }).send(ToastProvider, notice(failure(error))),
+    });
+  },
 });
 
 const SaveDecisionDialogMessage = UiSchema.TaggedEnum({
