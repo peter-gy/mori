@@ -391,8 +391,13 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
       : $.model;
   };
 
+  // Selection reaches this view as a prop, so an override that stopped mattering when
+  // the selection moved still sits in the model until the next update prunes it.
+  const overrides = () =>
+    CodeVisibility.prune($.model.code, snapshot, $.props.selected);
+
   const viewing = (cell: Snapshot.Cell): CodeVisibility.Viewing => ({
-    override: $.model.code.get(cell.id),
+    override: overrides().get(cell.id),
     selected: $.props.selected === cell.id,
     editing: $.model.drafts.has(cell.id) || $.model.expanded === cell.id,
   });
@@ -405,12 +410,11 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
     }
     const change = CodeVisibility.setCode(found, show, permits("notebook.edit"));
     const step = $.evolve({
-      code: (code) =>
-        CodeVisibility.prune(
-          new Map(code).set(id, change.override),
-          snapshot,
-          $.props.selected,
-        ),
+      code: CodeVisibility.prune(
+        new Map(overrides()).set(id, change.override),
+        snapshot,
+        $.props.selected,
+      ),
     });
 
     return change.hideCode === undefined
@@ -483,9 +487,15 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
     }
   };
 
-  // Selecting a cell shows its code, and selecting it again clears the selection.
-  const toggle = (cell: string) =>
-    $.emit(View.Events.Selected({ cell: cell === $.props.selected ? null : cell }));
+  // Selecting a cell shows its code, and selecting it again clears the selection. An
+  // override set while the cell was selected goes with the selection, so selecting
+  // the cell later reveals its code again.
+  const toggle = (cell: string) => {
+    const next = cell === $.props.selected ? null : cell;
+    return $.evolve({
+      code: CodeVisibility.prune(overrides(), snapshot, next),
+    }).emit(View.Events.Selected({ cell: next }));
+  };
 
   return NotebookViewMessage.match(message, {
     ClickedCell: ({ cell }) => toggle(cell),
@@ -1025,9 +1035,10 @@ export const NotebookView = NotebookViewDef.make({
           model.lifted?.via === "keyboard"
             ? { cell: model.lifted.cell, to: model.lifted.to }
             : null;
+        const overrides = CodeVisibility.prune(model.code, snapshot, h.props.selected);
         const codeShown = (cell: Snapshot.Cell) =>
           CodeVisibility.codeShown(cell, {
-            override: model.code.get(cell.id),
+            override: overrides.get(cell.id),
             selected: h.props.selected === cell.id,
             editing: model.drafts.has(cell.id),
           });
@@ -1088,7 +1099,7 @@ export const NotebookView = NotebookViewDef.make({
                 ? model.renaming.value
                 : undefined,
             folded: model.folded.has(cell.id),
-            code: model.code.get(cell.id),
+            code: overrides.get(cell.id),
             insertable: insertable && !fullscreen && model.lifted === null,
             trigger,
           });

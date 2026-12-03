@@ -496,6 +496,52 @@ describe("NotebookView", () => {
   );
 
   it.effect(
+    "reveals a folded cell's code on a later selection after H hid it while selected",
+    () =>
+      Effect.gen(function* () {
+        const html = "<p>Peak growth</p>";
+        const base = forecast(["current", "current", "current"]);
+        const rendered: Snapshot.Snapshot = {
+          ...base,
+          cells: base.cells.map((cell) =>
+            cell.id === "summary"
+              ? { ...cell, output: { mimetype: "text/html", data: html } }
+              : cell,
+          ),
+        };
+        const name = HtmlLocator.role("button", { name: "summary" });
+        const strip = HtmlLocator.role("button", { name: "Show the code of summary" });
+        const s = yield* HtmlScene.make(NotebookView, {
+          ...props,
+          selected: "summary",
+        });
+
+        s.loaded("notebook", rendered)
+          .expectMount(sorting)
+          .expectMount(RenderFrame({ html }))
+          .expectMount(Reveal({ id: "summary" }))
+          .expect(code("summary"))
+          .toHaveValue("summary = max(forecast)")
+          .keydown(name, "h")
+          .expect(code("summary"))
+          .toBeAbsent()
+          .click(name)
+          .emitted(View.Events.Selected({ cell: null }))
+          .props({ ...props, selected: null })
+          .expect(strip)
+          .toBeAbsent()
+          .expect(code("summary"))
+          .toBeAbsent()
+          .click(name)
+          .emitted(View.Events.Selected({ cell: "summary" }))
+          .props({ ...props, selected: "summary" })
+          .expectMount(Reveal({ id: "summary" }))
+          .expect(code("summary"))
+          .toHaveValue("summary = max(forecast)");
+      }),
+  );
+
+  it.effect(
     "selects a cell from its name, and clears the selection from it again",
     () =>
       Effect.gen(function* () {
