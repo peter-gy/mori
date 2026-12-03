@@ -171,6 +171,34 @@ const randomNonce = () =>
     byte.toString(16).padStart(2, "0"),
   ).join("");
 
+/**
+ * The height each document last reported, by a hash of its HTML. A frame mounted again
+ * for the same output, as when a pane switches views or a notebook opens again, starts
+ * at that height rather than one line tall.
+ */
+const heights = new Map<number, number>();
+
+/** FNV-1a over the HTML's UTF-16 code units. */
+const hashOf = (html: string) => {
+  let hash = 0x81_1c_9d_c5;
+  for (let index = 0; index < html.length; index++) {
+    hash = Math.imul(hash ^ html.charCodeAt(index), 0x01_00_01_93);
+  }
+  return hash >>> 0;
+};
+
+const remember = (html: string | undefined, height: number) => {
+  if (html === undefined) {
+    return;
+  }
+  const key = hashOf(html);
+  heights.delete(key);
+  heights.set(key, height);
+  if (heights.size > 500) {
+    heights.delete(heights.keys().next().value ?? key);
+  }
+};
+
 const createFrame = () => {
   const frame = document.createElement("iframe");
   frame.className = "media media-html";
@@ -220,6 +248,7 @@ export const RenderFrame = Mount.make(
         clearTimeout(fallback);
         if (height !== undefined) {
           next.style.height = `${height}px`;
+          remember(html, height);
         }
         next.removeAttribute("data-incoming");
         frame.replaceWith(next);
@@ -232,6 +261,10 @@ export const RenderFrame = Mount.make(
           return;
         }
         if (frame.srcdoc === "") {
+          const known = heights.get(hashOf(html));
+          if (known !== undefined) {
+            frame.style.height = `${known}px`;
+          }
           frame.srcdoc = frameDocument(html, nonce);
           return;
         }
@@ -258,6 +291,7 @@ export const RenderFrame = Mount.make(
           settle(height);
         } else if (event.source === frame.contentWindow) {
           frame.style.height = `${height}px`;
+          remember(html, height);
         }
       };
 
