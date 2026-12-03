@@ -62,7 +62,17 @@ def _(math, peak_arrivals):
 
 
 @app.cell
-def _(arrival_rate, closing, math, max_queue, mean_service, opening, random):
+def _(
+    arrival_rate,
+    closing,
+    math,
+    max_queue,
+    mean_service,
+    opening,
+    random,
+    seed,
+    tills,
+):
     def simulate(tills, seed):
         """One day of customers, each with arrival, wait, and whether they stayed."""
         rng = random.Random(seed)
@@ -89,13 +99,8 @@ def _(arrival_rate, closing, math, max_queue, mean_service, opening, random):
                 waiting.append(start)
             customers.append({"arrived": clock, "wait": start - clock, "stayed": True})
 
-    return (simulate,)
-
-
-@app.cell
-def _(seed, simulate, tills):
     day = simulate(tills, seed)
-    return (day,)
+    return day, simulate
 
 
 @app.cell
