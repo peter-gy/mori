@@ -26,6 +26,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
+import * as Names from "./internal/names.ts";
 import * as SaveReceipts from "./SaveReceipts.ts";
 import { Predicate, Schema } from "effect";
 
@@ -526,18 +527,34 @@ export async function save(
   }
 }
 
+const random = () => NodeCrypto.randomBytes(8).toString("hex");
+
 /**
- * Moves the file at `from` to `to` without replacing another file, while it is still
+ * Renames the entry at the private name `name` to a conflict copy beside `full`, where
+ * the user sees it.
+ */
+const keepCopy = (name: string, full: string) =>
+  Names.renameExclusive(name, `${full}.${random()}.conflict`);
+
+/**
+ * Moves the file at `from` to `to` without replacing another entry, while it is still
  * the file `expected` names, and answers whether it moved. It keeps its identity.
  *
- * The move first renames the file at `from` to a private name, so a file another
- * editor renames over `from` afterwards stays there. It then checks the file it holds,
- * and links it at `to`, which fails with code `EEXIST` when a file is there. A file
- * that does not move goes back to `from` unless another file took that name meanwhile,
- * and then it stays beside it under its private name, which ends in `.displaced`.
+ * The move holds the locks of both directories, so mori's own saves and moves there
+ * take turns. It refuses an entry at `from` that is not a regular file before changing
+ * anything, then renames the entry at `from` to `to` in one step, which fails with code
+ * `EEXIST` when an entry is there. Another program can replace the file at `from`
+ * between the check and the rename, so the move checks the entry it renamed once more.
+ * When that is not the checked file, it renames the entry back to `from` as it is, a
+ * symbolic link or directory included. When another entry took `from` meanwhile, the
+ * returned entry stays beside it as a conflict copy.
+ *
+ * The notebook has a visible name at every instant, so a process stopped during a move
+ * leaves it at `from` or at `to`.
  *
  * Answers false, moving nothing, when another program replaced the file at `from`
- * since the store recorded it. Without `expected`, the file at `from` moves.
+ * since the store recorded it or during the move. Without `expected`, the file at
+ * `from` moves.
  */
 export async function move(
   root: string,
@@ -547,37 +564,47 @@ export async function move(
 ): Promise<boolean> {
   const source = await target(root, from);
   const destination = await target(root, to);
-  const claimed = beside(source, "displaced");
 
-  await NodeFs.rename(source, claimed);
-  let moved = false;
+  return Names.locked(
+    [NodePath.dirname(source), NodePath.dirname(destination)],
+    async () => {
+      const checked = await NodeFs.lstat(source, { bigint: true });
 
-  try {
-    const found = await NodeFs.lstat(claimed, { bigint: true });
+      if (!checked.isFile()) {
+        throw new Error(from + " is not a regular file");
+      }
 
-    if (!found.isFile()) {
-      throw new Error(from + " is not a regular file");
-    }
+      if (expected !== undefined && !same(checked, expected)) {
+        return false;
+      }
 
-    if (expected !== undefined && !same(found, expected)) {
-      return false;
-    }
+      if ((await target(root, to)) !== destination) {
+        throw new Error("The notebook's new directory changed while the host moved it");
+      }
 
-    if ((await target(root, to)) !== destination) {
-      throw new Error("The notebook's new directory changed while the host moved it");
-    }
-
-    if (!(await link(claimed, destination))) {
-      throw Object.assign(new Error("A file already exists at " + to), {
-        code: "EEXIST",
+      await Names.renameExclusive(source, destination).catch((error: unknown) => {
+        throw errorCode(error) === "EEXIST"
+          ? Object.assign(new Error("A file already exists at " + to), {
+              code: "EEXIST",
+            })
+          : error;
       });
-    }
-    moved = true;
-  } finally {
-    await (moved ? NodeFs.unlink(claimed) : putBack(claimed, source));
-  }
+      const found = await NodeFs.lstat(destination, { bigint: true });
 
-  return true;
+      if (same(found, checked)) {
+        return true;
+      }
+
+      await Names.renameExclusive(destination, source).catch((error: unknown) => {
+        if (errorCode(error) !== "EEXIST") {
+          throw error;
+        }
+        return keepCopy(destination, source);
+      });
+
+      return false;
+    },
+  );
 }
 
 /**

@@ -1,44 +1,37 @@
 /**
- * Moving a notebook file while another editor replaces it by renaming its own file over
- * the path. The file system is real. A barrier lets the editor act at a chosen step of
- * the move.
+ * Moving a notebook file while another editor replaces it by renaming its own entry over
+ * the path, the interleavings `specs/FileMove.tla.ts` models. The file system is real. A
+ * barrier lets the editor act just before or just after the move renames the file.
  */
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import * as Files from "../src/Files.ts";
+import type * as Names from "../src/internal/names.ts";
 
-/** Work the barrier runs once, before the move's first call of `operation`. */
+/** Work the barrier runs once, before or after the move's first rename. */
 const barrier = vi.hoisted(() => {
-  const steps = new Map<"change" | "unlink", () => Promise<void>>();
-  const before = async (step: "change" | "unlink") => {
+  const steps = new Map<"before" | "after", () => Promise<void>>();
+  const at = async (step: "before" | "after") => {
     const work = steps.get(step);
     steps.delete(step);
     await work?.();
   };
-  return { steps, before };
+  return { steps, at };
 });
 
-vi.mock("node:fs/promises", async (importOriginal) => {
-  const actual = await importOriginal<typeof NodeFs>();
-  const { before } = barrier;
-  const overrides = {
-    rename: async (...args: Parameters<typeof actual.rename>) => {
-      await before("change");
-      return actual.rename(...args);
-    },
-    link: async (...args: Parameters<typeof actual.link>) => {
-      await before("change");
-      return actual.link(...args);
-    },
-    unlink: async (...args: Parameters<typeof actual.unlink>) => {
-      await before("unlink");
-      return actual.unlink(...args);
+vi.mock("../src/internal/names.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof Names>();
+
+  return {
+    ...actual,
+    renameExclusive: async (from: string, to: string) => {
+      await barrier.at("before");
+      await actual.renameExclusive(from, to);
+      await barrier.at("after");
     },
   };
-
-  return { ...actual, ...overrides, default: { ...actual, ...overrides } };
 });
 
 let root: string;
@@ -55,25 +48,35 @@ afterEach(async () => {
   await NodeFs.rm(root, { recursive: true, force: true });
 });
 
-/** The editor saves by renaming its own file over `a.js`. */
-const editorReplaces = async () => {
-  barrier.steps.clear();
-  await NodeFs.writeFile(at(".editor-swap"), "replacement");
-  await NodeFs.rename(at(".editor-swap"), at("a.js"));
-};
-/** The text of every file in the project by name. */
+/** The editor saves by renaming its own file with `text` over `a.js`. */
+const editorReplaces =
+  (text = "replacement") =>
+  async () => {
+    await NodeFs.writeFile(at(".editor-swap"), text);
+    await NodeFs.rename(at(".editor-swap"), at("a.js"));
+  };
+/** The text of every file in the project by name, with a conflict copy's random part as `*`. */
 const files = async () => {
   const names = (await NodeFs.readdir(root)).sort();
   const texts = await Promise.all(
     names.map((name) => NodeFs.readFile(at(name), "utf8")),
   );
-  return Object.fromEntries(names.map((name, index) => [name, texts[index]]));
+  return Object.fromEntries(
+    names.map((name, index) => [
+      name.replace(/\.[0-9a-f]{16}\.conflict$/, ".*.conflict"),
+      texts[index],
+    ]),
+  );
+};
+const kind = async (name: string) => {
+  const stat = await NodeFs.lstat(at(name));
+  return stat.isSymbolicLink() ? "link" : stat.isDirectory() ? "directory" : "file";
 };
 
 describe("a move while another editor replaces the file", () => {
-  it("keeps their replacement when it lands just before the move lets go of the old name", async () => {
+  it("keeps their replacement when it lands just after the move renamed the file", async () => {
     const file = await Files.create(root, "a.js", "a");
-    barrier.steps.set("unlink", editorReplaces);
+    barrier.steps.set("after", editorReplaces());
 
     expect(await Files.move(root, "a.js", "b.js", file)).toBe(true);
     expect(await files()).toEqual({ "a.js": "replacement", "b.js": "a" });
@@ -81,10 +84,22 @@ describe("a move while another editor replaces the file", () => {
 
   it("moves nothing and keeps their replacement when it lands as the move starts", async () => {
     const file = await Files.create(root, "a.js", "a");
-    barrier.steps.set("change", editorReplaces);
+    barrier.steps.set("before", editorReplaces());
 
     expect(await Files.move(root, "a.js", "b.js", file)).toBe(false);
     expect(await files()).toEqual({ "a.js": "replacement" });
+  });
+
+  it("keeps both replacements when another lands before the move gives the first back", async () => {
+    const file = await Files.create(root, "a.js", "a");
+    barrier.steps.set("before", editorReplaces());
+    barrier.steps.set("after", editorReplaces("newer"));
+
+    expect(await Files.move(root, "a.js", "b.js", file)).toBe(false);
+    expect(await files()).toEqual({
+      "a.js": "newer",
+      "a.js.*.conflict": "replacement",
+    });
   });
 
   it("keeps the moved file's identity", async () => {
@@ -103,5 +118,40 @@ describe("a move while another editor replaces the file", () => {
       code: "EEXIST",
     });
     expect(await files()).toEqual({ "a.js": "a", "b.js": "b" });
+  });
+});
+
+describe("a move of an entry that is not a regular file", () => {
+  it("refuses a symbolic link and leaves it as it was", async () => {
+    await NodeFs.writeFile(at("real.js"), "a");
+    await NodeFs.symlink("real.js", at("link.js"));
+
+    await expect(Files.move(root, "link.js", "b.js", undefined)).rejects.toThrow(
+      "link.js is not a regular file",
+    );
+    expect(await kind("link.js")).toBe("link");
+    expect((await NodeFs.readdir(root)).sort()).toEqual(["link.js", "real.js"]);
+  });
+
+  it("refuses a directory and leaves it as it was", async () => {
+    await NodeFs.mkdir(at("a.js"));
+
+    await expect(Files.move(root, "a.js", "b.js", undefined)).rejects.toThrow(
+      "a.js is not a regular file",
+    );
+    expect(await kind("a.js")).toBe("directory");
+    expect(await NodeFs.readdir(root)).toEqual(["a.js"]);
+  });
+
+  it("puts back a directory that replaced the file as the move starts", async () => {
+    const file = await Files.create(root, "a.js", "a");
+    barrier.steps.set("before", async () => {
+      await NodeFs.rm(at("a.js"));
+      await NodeFs.mkdir(at("a.js"));
+    });
+
+    expect(await Files.move(root, "a.js", "b.js", file)).toBe(false);
+    expect(await kind("a.js")).toBe("directory");
+    expect(await NodeFs.readdir(root)).toEqual(["a.js"]);
   });
 });

@@ -22,7 +22,7 @@
  * that renames over the path between those two calls replaces the file there, as it
  * would without the save.
  *
- * @covers packages/@mori-core/src/Files.ts b3a826725a678b92
+ * @covers packages/@mori-core/src/Files.ts 6a0beefce4bfa651
  * @covers packages/@mori-core/src/FileStore.ts 5805f8c9423b4d42
  * @bounds one save, one other program that opens the path twice, writes twice and renames once
  * @module
