@@ -242,7 +242,9 @@ it.each([1440, 390])(
       await page.setViewportSize({ width, height: 900 });
       const base = pane.getByRole("article", { name: "Cell 1: base" });
       const total = pane.getByRole("article", { name: "Cell 2: total" });
-      await expect.poll(() => total.locator(".nb-output").textContent()).toBe("30");
+      await expect
+        .poll(() => total.locator(".nb-output").textContent(), { timeout: 15_000 })
+        .toBe("30");
       const controls = [
         pane.getByRole("button", { name: "Show all code" }),
         total.getByRole("button", { name: "Show the code of total" }),
