@@ -35,6 +35,11 @@ export interface Driver {
   selectionSources?: (signal: AbortSignal) => Promise<ReadonlyArray<Definition>>;
   stableFunctions?: NonNullable<Selection.Catalog["stableFunctions"]>;
   readTable?: (name: string, signal?: AbortSignal) => Promise<Capture>;
+  /**
+   * Whether the execution connection holds an open transaction, as the engine reports
+   * it, including one a failed statement left aborted.
+   */
+  transaction: () => Promise<boolean>;
   /** Executes one statement and retains its rows when a revision is supplied. */
   execute: (
     sql: string,
@@ -194,20 +199,29 @@ export function evaluate(
 
       const statements = Analysis.splitStatements(sql, driver.catalog.engine);
 
+      // A transaction open before the cell belongs to an earlier cell, so the cell runs
+      // inside it and its failure leaves it to that cell's author.
+      const inherited = await driver.transaction();
       const transaction =
+        !inherited &&
         !relation &&
         info.mutating &&
         statements.length > 1 &&
         !statements.some((s) =>
-          ["BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELEASE"].includes(
-            keyword(s.tokens[0]),
-          ),
+          [
+            "BEGIN",
+            "START",
+            "COMMIT",
+            "END",
+            "ROLLBACK",
+            "ABORT",
+            "SAVEPOINT",
+            "RELEASE",
+          ].includes(keyword(s.tokens[0])),
         );
-
       if (transaction) {
         await driver.execute("BEGIN", signal);
       }
-      let opened = transaction;
 
       let source: Selection.Source | undefined;
       try {
@@ -232,19 +246,6 @@ export function evaluate(
               part.target ? undefined : retain,
             );
 
-            const command = keyword(stmt.tokens[0]);
-
-            if (command === "BEGIN") {
-              opened = true;
-            }
-
-            if (
-              command === "END" ||
-              command === "COMMIT" ||
-              (command === "ROLLBACK" && keyword(stmt.tokens[1]) !== "TO")
-            ) {
-              opened = false;
-            }
             query = part.statementKind === "select" ? statement : undefined;
 
             if (part.target && last) {
@@ -287,9 +288,12 @@ export function evaluate(
         }
       } catch (error_) {
         // Killing the SQLite worker rolls back its transaction as the connection closes.
+        // A probe that fails leaves the state unknown, and a rollback without a
+        // transaction fails harmlessly.
         if (
-          (opened || (signal.aborted && driver.catalog.engine === "duckdb")) &&
-          !(driver.catalog.engine === "sqlite" && signal.aborted)
+          !(driver.catalog.engine === "sqlite" && signal.aborted) &&
+          !inherited &&
+          (await driver.transaction().catch(() => true))
         ) {
           await driver
             .execute("ROLLBACK", new AbortController().signal)

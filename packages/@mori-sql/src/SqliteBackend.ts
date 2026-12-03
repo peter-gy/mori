@@ -324,6 +324,10 @@ export const open = Effect.fnUntraced(function* (
       const reply = await worker.call(connection, { op: "temporary-catalog" });
       return reply.temporaryCatalog ?? [];
     },
+    async transaction() {
+      const reply = await worker.call(connection, { op: "transaction" });
+      return reply.transaction ?? false;
+    },
     async selectionSources(signal) {
       const reply = await worker.call(connection, { op: "selection-sources" }, signal);
       return reply.selectionSources ?? [];

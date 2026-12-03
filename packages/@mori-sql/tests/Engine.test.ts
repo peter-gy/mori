@@ -250,6 +250,7 @@ it("closes a runtime whose driver never settles the interrupted query", async ()
     catalog: { engine: "duckdb", version: "test", path: ":memory:", relations: [] },
     inspect: async () => ({ relations: [], schemas: [] }),
     inspectTemporary: async () => [],
+    transaction: async () => false,
     execute: () => {
       started.resolve();
 

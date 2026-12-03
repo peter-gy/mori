@@ -325,6 +325,26 @@ export const open = Effect.fnUntraced(function* (
       tables.add(name);
     },
     discard,
+    // In autocommit each statement runs in a transaction of its own, so two reads of
+    // the transaction id agree only inside an explicit one. An aborted transaction
+    // refuses the read.
+    async transaction() {
+      try {
+        const ids: Array<string> = [];
+
+        for (let read = 0; read < 2; read += 1) {
+          const reader = await execution.runAndReadAll("SELECT txid_current()");
+          ids.push(String(reader.getRows()[0]?.[0]));
+        }
+
+        return ids[0] === ids[1];
+      } catch (error) {
+        if (error instanceof Error && /transaction is aborted/i.test(error.message)) {
+          return true;
+        }
+        throw error;
+      }
+    },
     interrupt: () => execution.interrupt(),
     async reset() {
       const next = await instance.connect();

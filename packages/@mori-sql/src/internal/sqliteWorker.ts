@@ -26,6 +26,7 @@ export type Request =
   | { op: "selection-sources" }
   | { op: "stable-functions"; names: Array<string> }
   | { op: "temporary-catalog" }
+  | { op: "transaction" }
   | { op: "catalog-query"; relation: CatalogRelation; query: Relations.Query }
   | { op: "execute"; sql: string; snapshot: boolean; destination?: Destination }
   | {
@@ -47,6 +48,7 @@ export type Request =
 
 export interface Reply {
   error?: string;
+  transaction?: boolean;
   arrow?: { chunks: ReadonlyArray<string>; capturedAt: string };
   result?: Result;
   queryResult?: Relations.Result;
@@ -105,6 +107,8 @@ async function handle(request: Request): Promise<Reply> {
     }
     case "temporary-catalog":
       return { temporaryCatalog: inspect(db, "temp") };
+    case "transaction":
+      return { transaction: db.isTransaction };
     case "selection-sources":
       return {
         selectionSources: schemas.flatMap((schema) =>
