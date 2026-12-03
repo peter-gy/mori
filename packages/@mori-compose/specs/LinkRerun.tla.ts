@@ -1,18 +1,25 @@
 /**
- * A link that ran before its source bound a name, asking its notebook to run it again.
+ * A link that ran before its source bound a name, asking its notebook to run it again,
+ * and then asking it to run the cells that read each new sample.
  *
- * The transitions are the shipped reducer in `src/internal/rerun.ts`. Each refresh of
- * the link that finds the source's revision of the name unheld wants the link's cell run
- * for that revision and asks the notebook to schedule it against the document's etag.
+ * The transitions are the shipped reducer in `src/internal/rerun.ts`, which keeps two
+ * wants per link. Each refresh of the link that finds the source's revision of the name
+ * unheld wants the link's cell run for that revision and asks the notebook to schedule
+ * it against the document's etag. Once the link holds a sample, a refresh that finds a
+ * newer revision commits it as a new sample, and that commit alone wants the reader
+ * cells run, so a later refresh only asks for what is still owed. A refresh asks for the
+ * reader run the commit wanted, then for the link run, then for an owed reader run, one
+ * request at a time.
+ *
  * The notebook declines when an edit moved the etag in between, and every edit wakes
- * the links, so a declined link asks again. An admitted run either executes the link,
- * which then holds the revision the source has at that moment, or is cancelled before it
- * gets there. Either way the run completes and the link learns it.
+ * the links, so a declined want is asked for again. An admitted link run either executes
+ * the link, which then holds the revision the source has at that moment, or is
+ * cancelled before it gets there. Either way the run completes and the link learns it.
  *
  * @covers packages/@mori-compose/src/Links.ts 50b1e5f6c594430d
  * @covers packages/@mori-compose/src/internal/rerun.ts 5c3b97ed17c78954
  * @covers packages/@mori-core/src/Notebook.ts 93ea43c8fc760c61
- * @bounds one link, one name, two source revisions, two edits, one cancellation
+ * @bounds one link, one name, one reader cell, two source revisions, two edits, one cancellation
  * @module
  */
 import * as Rerun from "../src/internal/rerun.ts";
@@ -22,20 +29,30 @@ let revision = 0;
 let held = 0;
 // The link's rerun demand, as the reducer keeps it.
 let demand: Rerun.State = Rerun.initial;
-// The document's etag, as an edit count, and the etag an outstanding request carries.
+// The link's demand that the cells reading its sample run, as the reducer keeps it.
+let readers: Rerun.State = Rerun.initial;
+// The document's etag, as an edit count, and the want and etag an outstanding request
+// carries.
 let etag = 0;
 let asking: number | "none" = "none";
-// The run the notebook admitted and has yet to complete.
+let askingFor: "link" | "readers" = "link";
+// The link run and the reader run the notebook admitted and has yet to complete.
 let admitted: string | "none" = "none";
+let readersAdmitted: string | "none" = "none";
 let runs = 0;
 // The sliding wake queue of `Links.make`.
 let woken = false;
+// Where a refresh stands: it asks for the link run, then for the reader run.
+let pass: "idle" | "link" | "readers" = "idle";
 
 // Observations: the revisions a run was admitted for, how many runs were cancelled,
-// and whether the source published a revision after the cancellation.
+// whether the source published a revision after the cancellation, the samples whose
+// readers a commit wanted run, and the samples a reader run was admitted for.
 const admittedFor: Array<number> = [];
 let cancelled = 0;
 let publishedAfterCancel = false;
+let committed = 0;
+const readersAdmittedFor: Array<number> = [];
 
 const keyOf = (published: number) => "r" + String(published);
 
@@ -58,29 +75,63 @@ export const edit = () => {
   woken = true;
 };
 
+/** ask(): records `want`, and asks the notebook when a run is owed. */
+const ask = (which: "link" | "readers", want: Rerun.Want | null) => {
+  let state = which === "link" ? demand : readers;
+  if (want !== null) {
+    state = Rerun.step(state, { _tag: "Wanted", want })[0];
+  }
+  const [next, request] = Rerun.step(state, { _tag: "Refreshed" });
+  if (which === "link") {
+    demand = next;
+  } else {
+    readers = next;
+  }
+  if (request !== null) {
+    asking = etag;
+    askingFor = which;
+  }
+};
+
 /**
- * refresh(): a bound, unheld revision is wanted, and an owed run is asked for. A
- * refresh holds the links' permit across the request, so the next one waits for the
- * notebook's answer.
+ * refresh(): a held name whose source moved is committed as a new sample, and commit()
+ * wants its readers run. A refresh holds the links' permit across each request, so the
+ * rest of it waits for the notebook's answer.
  *
  * @fair
  */
 export const refresh = () => {
-  if (!woken || asking !== "none") {
+  if (!woken || asking !== "none" || pass !== "idle") {
     return;
   }
   woken = false;
-  if (revision > held) {
-    demand = Rerun.step(demand, {
-      _tag: "Wanted",
-      want: { key: keyOf(revision), cells: ["link"] },
-    })[0];
+  pass = "link";
+  if (held > 0 && revision > held) {
+    held = revision;
+    committed = revision;
+    ask("readers", { key: "s" + String(revision), cells: ["reader"] });
   }
-  const [next, ask] = Rerun.step(demand, { _tag: "Refreshed" });
-  demand = next;
-  if (ask !== null) {
-    asking = etag;
+};
+
+/** refresh(): a bound, unheld revision is wanted, and an owed link run is asked for. @fair */
+export const refreshLink = () => {
+  if (pass !== "link" || asking !== "none") {
+    return;
   }
+  pass = "readers";
+  ask(
+    "link",
+    held === 0 && revision > held ? { key: keyOf(revision), cells: ["link"] } : null,
+  );
+};
+
+/** refresh(): an owed reader run is asked for, with nothing new wanted. @fair */
+export const refreshReaders = () => {
+  if (pass !== "readers" || asking !== "none") {
+    return;
+  }
+  pass = "idle";
+  ask("readers", null);
 };
 
 /** Notebook.schedule under the host lock: admits while the etag is the one asked for. @fair */
@@ -88,17 +139,40 @@ export const decide = () => {
   if (asking === "none") {
     return;
   }
+  const state = askingFor === "link" ? demand : readers;
+  let run: string | null = null;
   if (asking === etag) {
     runs += 1;
-    admitted = "run" + String(runs);
-    if (demand._tag === "Asking") {
-      admittedFor.push(Number(demand.want.key.slice(1)));
+    run = "run" + String(runs);
+    if (askingFor === "link") {
+      admitted = run;
+      if (state._tag === "Asking") {
+        admittedFor.push(Number(state.want.key.slice(1)));
+      }
+    } else {
+      readersAdmitted = run;
+      if (state._tag === "Asking") {
+        readersAdmittedFor.push(Number(state.want.key.slice(1)));
+      }
     }
-    demand = Rerun.step(demand, { _tag: "Answered", run: admitted })[0];
+  }
+  const next = Rerun.step(state, { _tag: "Answered", run })[0];
+  if (askingFor === "link") {
+    demand = next;
   } else {
-    demand = Rerun.step(demand, { _tag: "Answered", run: null })[0];
+    readers = next;
   }
   asking = "none";
+};
+
+/** The admitted reader run executes the reader cells, completes, and wakes the links. @fair */
+export const readersRun = () => {
+  if (readersAdmitted === "none") {
+    return;
+  }
+  readers = Rerun.step(readers, { _tag: "Completed", run: readersAdmitted })[0];
+  readersAdmitted = "none";
+  woken = true;
 };
 
 /**
@@ -130,13 +204,25 @@ export const cancel = () => {
 
 /** @terminating */
 export const settled = () =>
-  revision === 2 && etag === 2 && !woken && asking === "none" && admitted === "none";
+  revision === 2 &&
+  etag === 2 &&
+  !woken &&
+  pass === "idle" &&
+  asking === "none" &&
+  admitted === "none" &&
+  readersAdmitted === "none";
 
 // Rules
 
 /** The notebook admits at most one run of the link for each source revision. */
 export const oneRunPerRevision = () =>
   admittedFor.every((wanted, index) => admittedFor.indexOf(wanted) === index);
+
+/** The notebook admits at most one run of the reader cells for each sample. */
+export const oneReaderRunPerSample = () =>
+  readersAdmittedFor.every(
+    (wanted, index) => readersAdmittedFor.indexOf(wanted) === index,
+  );
 
 /** The link asks only for the revision it lacks. */
 export const asksOnlyForWhatItLacks = () =>
@@ -151,3 +237,13 @@ const holdsTheLatest = () => held === revision;
  * @leadsTo holdsTheLatest
  */
 export const publishedAfterCancelIsSampled = () => publishedAfterCancel;
+
+const readersRanForTheSample = () => readersAdmittedFor.includes(committed);
+
+/**
+ * The readers of a committed sample get a run once scheduling permits, even when the
+ * notebook declined the first request and no later sample wants them again.
+ *
+ * @leadsTo readersRanForTheSample
+ */
+export const sampleWantsItsReaders = () => committed > 0;
