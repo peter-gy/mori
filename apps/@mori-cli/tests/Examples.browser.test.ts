@@ -1,0 +1,206 @@
+/**
+ * Every example notebook `mori demo` ships, run from the production web build: each
+ * notebook on each host finishes with every cell current, and none fails, so the demo
+ * shows no error to someone who opens a notebook and chooses **Run notebook**.
+ */
+import * as Child from "node:child_process";
+import * as Fs from "node:fs/promises";
+import * as Os from "node:os";
+import * as Path from "node:path";
+import * as Util from "node:util";
+import * as Playwright from "playwright";
+import { afterAll, beforeAll, expect, it } from "vite-plus/test";
+
+const root = Path.resolve(import.meta.dirname, "../../..");
+const main = Path.join(root, "apps/@mori-cli/src/main.ts");
+const checkout = process.env.MARIMO_CHECKOUT;
+let demo: Child.ChildProcess | undefined;
+let browser: Playwright.Browser;
+let directory: string;
+let launch: string;
+
+/** The example files each host serves, by the host id in a notebook's address. */
+const files = {
+  sql: (name) => name.endsWith(".duckdb") || name.endsWith(".sqlite"),
+  js: (name) => name.endsWith(".js"),
+  lua: (name) => name.endsWith(".lua"),
+  malloy: (name) => name.endsWith(".malloy") || name.endsWith(".malloynb"),
+  python: (name) => name.endsWith(".py"),
+  compose: (name) => name.endsWith(".mori"),
+} satisfies Record<string, (name: string) => boolean>;
+
+beforeAll(async () => {
+  if (!checkout) {
+    return;
+  }
+  directory = await Fs.mkdtemp(Path.join(Os.tmpdir(), "mori-examples-browser-"));
+  const web = Path.join(directory, "web");
+  await Util.promisify(Child.execFile)(
+    Path.join(root, "node_modules/.bin/vp"),
+    ["build", "--outDir", web],
+    { cwd: Path.join(root, "apps/@mori-web") },
+  );
+  const child = Child.spawn(
+    "bun",
+    [
+      main,
+      "demo",
+      "examples",
+      "--port",
+      "0",
+      "--no-discovery",
+      "--print-launch-link",
+      "--web",
+      web,
+      "--marimo",
+      checkout,
+    ],
+    {
+      cwd: directory,
+      env: { ...process.env, XDG_STATE_HOME: directory, MARIMO_CHECKOUT: "" },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  demo = child;
+  let output = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => (output += chunk));
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => (output += chunk));
+  launch = await new Promise<string>((resolve, reject) => {
+    const timer = setInterval(() => {
+      const link = /web\s+(http:\/\/\S+#key=\S+)/.exec(output)?.[1];
+
+      if (link !== undefined) {
+        clearInterval(timer);
+        resolve(link);
+      }
+    }, 100);
+    child.once("exit", () => {
+      clearInterval(timer);
+      reject(new Error("mori demo exited:\n" + output));
+    });
+  });
+  browser = await Playwright.chromium.launch();
+}, 300_000);
+
+afterAll(async () => {
+  await browser?.close();
+  if (demo && demo.exitCode === null) {
+    const exited = new Promise<void>((resolve) => {
+      demo?.once("exit", () => resolve());
+    });
+    demo.kill("SIGTERM");
+    await exited;
+  }
+  if (directory) {
+    await Fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+/** The example files under the demo's `examples` that `host` serves, by path. */
+async function examples(host: string, matches: (name: string) => boolean) {
+  const base = Path.join(directory, "examples", host);
+  const entries = await Fs.readdir(base, { recursive: true, withFileTypes: true });
+
+  return entries
+    .filter((entry) => entry.isFile() && matches(entry.name))
+    .map((entry) => Path.relative(base, Path.join(entry.parentPath, entry.name)));
+}
+
+/** The launcher's notebook links on `host`, by their accessible name. */
+async function notebooks(page: Playwright.Page, host: string) {
+  await page.goto(launch);
+  const links = page.locator(`a[href*="/h/${host}/n/"]`);
+  await links.first().waitFor({ timeout: 30_000 });
+
+  return links.evaluateAll((anchors) =>
+    anchors.map((anchor) => ({
+      href: anchor.getAttribute("href") ?? "",
+      text: (anchor.textContent ?? "").replaceAll(/\s+/g, " ").trim(),
+    })),
+  );
+}
+
+/** The cells of the open notebook that are not current, with the text they show. */
+const unsettled = (page: Playwright.Page) =>
+  page.locator("article.nb-cell").evaluateAll((cells) =>
+    cells.flatMap((cell) => {
+      const status = cell.getAttribute("data-status");
+      const text = (cell.textContent ?? "").replaceAll(/\s+/g, " ").slice(0, 300);
+
+      return status === "current"
+        ? []
+        : [`${cell.getAttribute("data-cell")} ${status}: ${text}`];
+    }),
+  );
+
+/**
+ * Opens a notebook, runs it, answers any `input()` prompt, and answers the cells that
+ * did not end current once nothing is left to run.
+ */
+async function run(page: Playwright.Page, href: string) {
+  await page.goto(new URL(href, launch).toString());
+  const button = page.getByRole("button", { name: /^Run (notebook|stale)/ });
+  await button.waitFor({ timeout: 30_000 });
+  if (await button.isEnabled()) {
+    await button.click();
+  }
+  const prompt = page.locator("article.nb-cell input[name=answer]");
+  await expect
+    .poll(
+      async () => {
+        if (await prompt.count()) {
+          await prompt.first().fill("28");
+          await prompt.first().press("Enter");
+        }
+        const settled = await page.getByRole("button", { name: "Run stale 0" }).count();
+        const busy = await page
+          .locator(
+            'article.nb-cell:is([data-status="queued"], [data-status="running"], [data-status="unexecuted"])',
+          )
+          .count();
+
+        return settled === 1 && busy === 0;
+      },
+      { timeout: 120_000, interval: 500 },
+    )
+    .toBe(true);
+
+  return unsettled(page);
+}
+
+for (const [host, matches] of Object.entries(files)) {
+  it.skipIf(!checkout)(
+    `runs every ${host} example without a failing cell`,
+    async () => {
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+      const crashes: Array<string> = [];
+      page.on("pageerror", (error) => crashes.push(error.message));
+
+      try {
+        const links = await notebooks(page, host);
+        const shipped = await examples(host, matches);
+        expect(shipped.length).toBeGreaterThan(0);
+        for (const path of shipped) {
+          const name = Path.basename(path).replace(/\.py$/, "");
+          expect(
+            links.some((link) => link.text.startsWith(name)),
+            `${path} is in the launcher`,
+          ).toBe(true);
+        }
+
+        const report: Record<string, ReadonlyArray<string>> = {};
+        for (const link of links) {
+          const left = await run(page, link.href);
+          if (left.length > 0) {
+            report[link.text] = left;
+          }
+        }
+        expect(report).toEqual({});
+        expect(crashes).toEqual([]);
+      } finally {
+        await page.close();
+      }
+    },
+    600_000,
+  );
+}
