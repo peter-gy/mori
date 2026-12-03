@@ -28,7 +28,9 @@ describe("header", () => {
   });
 });
 
-describe("check", () => {
+// tla-ts compiles each spec with the TypeScript compiler, which takes seconds on a
+// loaded machine.
+describe("check", { timeout: 60_000 }, () => {
   it("passes a spec whose every reachable state keeps its rules", async () => {
     const outcome = await Verify.check("scripts/fixtures/Lamp.tla.ts");
 
