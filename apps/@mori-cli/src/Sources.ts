@@ -79,7 +79,7 @@ export async function granted(
 
 /** Runs the named cells, or every cell, in a demo source notebook before the launcher opens. */
 export async function seed(
-  grant: ComposeHost.Grant,
+  grant: Pick<ComposeHost.Grant, "url" | "token">,
   path: string,
   cells: ReadonlyArray<string> | "all",
 ) {

@@ -204,6 +204,7 @@ describe("discovering composite notebooks", () => {
       expect(await writeExamples(root)).toEqual([
         NodePath.join(root, "checkout.mori"),
         NodePath.join(root, "coffee.mori"),
+        NodePath.join(root, "conference.mori"),
         NodePath.join(root, "fireflies.mori"),
         NodePath.join(root, "members.mori"),
         NodePath.join(root, "rides.mori"),
@@ -219,6 +220,7 @@ describe("discovering composite notebooks", () => {
         ).toEqual([
           "checkout.mori",
           "coffee.mori",
+          "conference.mori",
           "fireflies.mori",
           "members.mori",
           "rides.mori",

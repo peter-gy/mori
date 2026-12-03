@@ -1,0 +1,420 @@
+# mori-compose notebook v1
+# {}
+# %% {"id":"intro","name":"intro","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1102}
+%%md
+# Next year's conference
+
+A research community meets once a year at its conference. This notebook asks
+what next year's meeting costs if some of it moves online: in flights, in
+coffee, and in money. Each engine answers the part it is best at, and six
+notebooks on other hosts supply the facts.
+
+DuckDB finds who would come and how far they travel from the papers in
+`research_graph.sqlite`. Python fits how fast the community grows and sets the
+flights against the carbon budget from the marimo notebook `carbon_budget.py`.
+Malloy models the coffee shop's sales from `shop.malloynb` and `catalog.malloy`
+into an order for the coffee breaks, and `coffee.mori` says whether the café can
+brew it. JavaScript prices the online tickets with the subscription model in
+`pricing.js`, and Lua draws the journeys and the badge, whose pattern comes from
+`automata.lua`.
+
+Drag `in_person` under **Inputs** and the map, the coffee order, the carbon
+account, and the bill follow. `venue`, `host`, and `since_year` choose the
+conference, and `cups_per_day`, `event_days`, `fee`, and `carbon_price` set its
+terms.
+# %% {"id":"graph","name":"graph","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":143}
+%%link sql:../sql/research_graph.sqlite
+papers = papers
+venues = venues
+authorships = authorships
+authors = authors
+institutions = institutions
+# %% {"id":"who-note","name":"who-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":143}
+%%md
+## Who would come
+
+The community is everyone who has published at `venue` since `since_year`,
+counted once however many papers they wrote.
+# %% {"id":"venue","name":"venue","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":40}
+%%sql
+venue = 'Visualization Conference'
+# %% {"id":"since_year","name":"since_year","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":23}
+%%sql
+since_year = 2021
+# %% {"id":"community","name":"community","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":420}
+%%sql
+community = mo.sql(f"""
+SELECT a.name, i.name AS institution, i.country,
+  count(*) AS papers, max(p.year) AS latest
+FROM papers p
+JOIN venues v ON v.id = p.venue_id
+JOIN authorships s ON s.paper_id = p.id
+JOIN authors a ON a.id = s.author_id
+JOIN institutions i ON i.id = a.institution_id
+WHERE v.name = {venue} AND p.year >= {since_year}
+GROUP BY a.id, a.name, i.name, i.country
+ORDER BY papers DESC, a.name
+""")
+# %% {"id":"editions","name":"editions","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":263}
+%%sql
+editions = mo.sql(f"""
+SELECT p.year, count(DISTINCT p.id) AS papers, count(DISTINCT s.author_id) AS authors
+FROM papers p
+JOIN venues v ON v.id = p.venue_id
+JOIN authorships s ON s.paper_id = p.id
+WHERE v.name = {venue}
+GROUP BY p.year
+ORDER BY p.year
+""")
+# %% {"id":"growth","name":"growth","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1203}
+%%python
+# Authors per edition grow roughly exponentially, so a line through their
+# logarithm over the last twelve editions gives the yearly growth. Resampling the
+# residuals gives a range for next year.
+import math
+import random
+import statistics
+
+import marimo as _mo
+
+_recent = [row for row in editions if row["year"] > editions[-1]["year"] - 12]
+_years = [row["year"] for row in _recent]
+_logs = [math.log(row["authors"]) for row in _recent]
+_fit = statistics.linear_regression(_years, _logs)
+_residuals = [y - (_fit.intercept + _fit.slope * x) for x, y in zip(_years, _logs)]
+_next = _years[-1] + 1
+_rng = random.Random(7)
+_draws = sorted(
+    math.exp(_fit.intercept + _fit.slope * _next + _rng.choice(_residuals))
+    for _ in range(2000)
+)
+growth = {
+    "year": _next,
+    "authors": round(math.exp(_fit.intercept + _fit.slope * _next)),
+    "low": round(_draws[200]),
+    "high": round(_draws[1800]),
+    "per_year": round(math.exp(_fit.slope) - 1, 3),
+}
+_mo.md(
+    f"Authors at {venue} grow by **{growth['per_year']:.0%} a year**. "
+    f"In {growth['year']}, about **{growth['authors']}** will publish there, "
+    f"and eight times in ten between {growth['low']} and {growth['high']}."
+)
+# %% {"id":"travel-note","name":"travel-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":227}
+%%md
+## How far they travel
+
+Each author travels from their institution to the one at `host` and back.
+Trips under 700 km go by train at 0.03 kg of CO₂ per kilometre, and longer
+ones fly at 0.15 kg. Colleagues at the host walk.
+# %% {"id":"host","name":"host","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":25}
+%%sql
+host = 'ETH Zurich'
+# %% {"id":"places","name":"places","config":{"column":null,"disabled":false,"hide_code":true,"expand_output":false},"length":1534}
+%%sql
+-- Where each institution in the research graph sits, by latitude and longitude.
+SELECT institution, lat::DOUBLE AS lat, lon::DOUBLE AS lon FROM (VALUES
+  ('University of Lindholm', 57.71, 11.94),
+  ('Delft Institute of Technology', 52.01, 4.36),
+  ('Universidad de Valcarce', 42.60, -6.60),
+  ('Technische Hochschule Rheinau', 49.49, 8.47),
+  ('ETH Zurich', 47.38, 8.55),
+  ('University of Edinburgh', 55.94, -3.19),
+  ('Université Paris Cité', 48.85, 2.35),
+  ('Politecnico di Torino', 45.06, 7.66),
+  ('University of Tartu', 58.38, 26.72),
+  ('Budapest University of Technology', 47.48, 19.06),
+  ('University of Washington', 47.66, -122.31),
+  ('Carnegie Mellon University', 40.44, -79.94),
+  ('University of Toronto', 43.66, -79.40),
+  ('University of São Paulo', -23.56, -46.73),
+  ('Tsinghua University', 40.00, 116.33),
+  ('Seoul National University', 37.46, 126.95),
+  ('University of Tokyo', 35.71, 139.76),
+  ('Indian Institute of Science', 13.02, 77.57),
+  ('University of Cape Town', -33.96, 18.46),
+  ('University of Melbourne', -37.80, 144.96),
+  ('Max Planck Institute for Informatics', 49.26, 7.04),
+  ('Inria', 48.71, 2.17),
+  ('Allen Institute', 47.62, -122.34),
+  ('Northbridge Research Lab', 42.36, -71.06),
+  ('Aalto University', 60.19, 24.83),
+  ('KTH Royal Institute of Technology', 59.35, 18.07),
+  ('University of Vienna', 48.21, 16.37),
+  ('Charles University', 50.09, 14.42),
+  ('University of Warsaw', 52.24, 21.02),
+  ('National University of Singapore', 1.30, 103.78)
+) AS t(institution, lat, lon)
+# %% {"id":"travel","name":"travel","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":862}
+%%sql
+travel = mo.sql(f"""
+WITH legs AS (
+  SELECT c.institution, any_value(c.country) AS country, count(*) AS people,
+    any_value(p.lat) AS lat, any_value(p.lon) AS lon,
+    any_value(h.lat) AS host_lat, any_value(h.lon) AS host_lon
+  FROM community c
+  JOIN places p USING (institution)
+  JOIN places h ON h.institution = {host}
+  GROUP BY c.institution
+), measured AS (
+  SELECT *, 2 * 6371 * asin(sqrt(
+    sin(radians(lat - host_lat) / 2) ^ 2
+    + cos(radians(lat)) * cos(radians(host_lat)) * sin(radians(lon - host_lon) / 2) ^ 2
+  )) AS km
+  FROM legs
+)
+SELECT institution, country, people, lat, lon, round(km)::INTEGER AS km,
+  CASE WHEN km < 30 THEN 'walk' WHEN km < 700 THEN 'train' ELSE 'flight' END AS mode,
+  round(2 * km * CASE WHEN km < 30 THEN 0 WHEN km < 700 THEN 0.03 ELSE 0.15 END)::INTEGER AS kg
+FROM measured
+ORDER BY kg * people DESC
+""")
+# %% {"id":"choice-note","name":"choice-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":169}
+%%md
+## In person or online
+
+`in_person` is the share of the community that travels. The rest joins online
+and pays for a year of the recorded talks instead of a ticket.
+# %% {"id":"in_person","name":"in_person","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":70}
+%%js
+const in_person = mori.live(0.6, { min: 0, max: 1, step: 0.05 });
+# %% {"id":"attending","name":"attending","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":379}
+%%js
+const _people = travel.reduce((sum, row) => sum + row.people, 0);
+const attending = Math.round(in_person * _people);
+const online = _people - attending;
+const tonnes = Math.round(in_person * travel.reduce((sum, row) => sum + row.people * row.kg, 0) / 100) / 10;
+md`**${attending}** of ${_people} people travel and emit **${tonnes} t** of CO₂, and **${online}** join online.`
+# %% {"id":"journeys","name":"journeys","config":{"column":null,"disabled":false,"hide_code":true,"expand_output":false},"length":3934}
+%%lua
+-- The world as seen from the host: each institution sits at its true bearing,
+-- and its distance from the centre grows with the square root of the kilometres,
+-- so Europe keeps room. Journeys are straight lines, as great circles through
+-- the centre of this projection are, and their width counts who travels.
+local _w, _h = 460, 660
+local _cx, _cy, _radius = 230, 300, 186
+local _colors = { flight = "#e08a2c", train = "#2f8f63", walk = "#1f3a5f" }
+local _hlat, _hlon = 0, 0
+for _, place in ipairs(places) do
+  if place.institution == host then _hlat, _hlon = math.rad(place.lat), math.rad(place.lon) end
+end
+local _far = math.sqrt(20000)
+local function _at(lat, lon, km)
+  local p, l = math.rad(lat), math.rad(lon) - _hlon
+  local bearing = math.atan(math.sin(l) * math.cos(p),
+    math.cos(_hlat) * math.sin(p) - math.sin(_hlat) * math.cos(p) * math.cos(l))
+  local r = _radius * math.sqrt(km) / _far
+  return _cx + r * math.sin(bearing), _cy - r * math.cos(bearing)
+end
+
+local _c = draw.canvas(_w, _h, {
+  title = string.format("%d journeys to %s", attending, host),
+  description = string.format("%d people travel to %s, emitting %.1f t of CO2, and %d join online.",
+    attending, host, tonnes, online),
+  fps = 20,
+})
+_c:text(16, 34, string.format("%d travel", attending), { fill = draw.ink, size = 22, weight = 700 })
+_c:text(16, 58, string.format("%.1f t of CO₂ · %d online", tonnes, online), { fill = draw.muted, size = 14 })
+for i, mode in ipairs({ "flight", "train", "walk" }) do
+  _c:circle(_w - 196 + (i - 1) * 66, 30, 5, { fill = _colors[mode] })
+  _c:text(_w - 187 + (i - 1) * 66, 35, mode, { fill = draw.muted, size = 13 })
+end
+_c:text(_w - 16, 58, "Trains inside 700 km, the green ring", { fill = draw.muted, size = 12, anchor = "end" })
+
+_c:circle(_cx, _cy, _radius, { fill = "#f4f6f8" })
+for _, km in ipairs({ 700, 2000, 5000, 10000 }) do
+  local r = _radius * math.sqrt(km) / _far
+  _c:circle(_cx, _cy, r, { fill = "none", stroke = km == 700 and _colors.train or draw.grid,
+    dash = "3 4", width = km == 700 and 1.5 or 1 })
+end
+_c:text(_cx, _cy - _radius - 6, "N", { fill = draw.muted, size = 11, anchor = "middle" })
+
+local _routes = {}
+for _, row in ipairs(travel) do
+  local x, y = _at(row.lat, row.lon, row.km)
+  local going = row.people * in_person
+  if row.mode ~= "walk" and going > 0 then
+    _c:line(x, y, _cx, _cy, { stroke = _colors[row.mode], width = 0.5 + going * 0.4, opacity = 0.4, round = true })
+    _routes[#_routes + 1] = { x = x, y = y }
+  end
+  _c:circle(x, y, 2 + math.sqrt(row.people), { fill = _colors[row.mode], opacity = 0.9 })
+end
+_c:circle(_cx, _cy, 6, { fill = draw.ink })
+_c:text(_cx + 9, _cy + 17, host, { fill = draw.ink, size = 13, weight = 700 })
+-- Distance labels sit on the rings due north, above the journeys.
+for _, km in ipairs({ 2000, 5000, 10000 }) do
+  local y = _cy - _radius * math.sqrt(km) / _far
+  _c:rect(_cx - 24, y - 8, 48, 15, { fill = "#f4f6f8", radius = 3 })
+  _c:text(_cx, y + 4, string.format("%d km", km), { fill = draw.muted, size = 11, anchor = "middle" })
+end
+
+-- The institutions whose travellers emit the most.
+_c:text(16, 522, "Most CO₂ from one institution, t", { fill = draw.ink, size = 14, weight = 600 })
+local _top = math.max(0.001, travel[1].people * travel[1].kg * in_person / 1000)
+for i = 1, math.min(6, #travel) do
+  local row = travel[i]
+  local t = row.people * row.kg * in_person / 1000
+  local y = 534 + (i - 1) * 21
+  _c:text(16, y + 12, row.institution, { fill = draw.ink, size = 12 })
+  _c:rect(246, y + 3, 160 * t / _top, 10, { fill = _colors[row.mode], radius = 2 })
+  _c:text(_w - 16, y + 12, string.format("%.1f", t), { fill = draw.muted, size = 12, anchor = "end", font = "mono" })
+end
+
+for frame = 0, 39 do
+  _c:frame()
+  for i, route in ipairs(_routes) do
+    local t = ((frame / 40) + i * 0.137) % 1
+    _c:circle(route.x + (_cx - route.x) * t, route.y + (_cy - route.y) * t, 2.6, { fill = draw.ink })
+  end
+end
+_c
+# %% {"id":"climate-note","name":"climate-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":297}
+%%md
+## What the trips cost the climate
+
+Warming follows the CO₂ emitted in total, so each temperature limit leaves a
+fixed budget. `carbon_budget.py` derives the budgets in marimo, and Python
+shares them equally among 8.2 billion people to price one trip against a
+person's share of what is left.
+# %% {"id":"budget","name":"budget","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":58}
+%%link python:../python/carbon_budget.py
+budgets = budgets
+# %% {"id":"fair_share","name":"fair_share","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":751}
+%%python
+import marimo as _mo
+
+_travellers = sum(row["people"] for row in travel if row["mode"] != "walk") * in_person
+_tonnes = sum(row["people"] * row["kg"] for row in travel) * in_person / 1000
+_trip = _tonnes / _travellers if _travellers else 0.0
+_rows = "\n".join(
+    f"| {limit} | {gigatonnes * 1e9 / 8.2e9:.1f} t | {_trip / (gigatonnes * 1e9 / 8.2e9):.0%} |"
+    if gigatonnes > 0
+    else f"| {limit} | spent | |"
+    for limit, gigatonnes in budgets.items()
+)
+_mo.md(
+    "Nobody travels, so the meeting spends none of anyone's share."
+    if _trip == 0
+    else f"An average trip emits **{_trip:.2f} t** of CO₂ there and back.\n\n"
+    "| Limit | Each person's share of the budget left | One trip spends |\n"
+    "|---|---|---|\n" + _rows
+)
+# %% {"id":"coffee-note","name":"coffee-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":330}
+%%md
+## Coffee for the breaks
+
+The coffee shop sells beans, tea, and snacks, and its model lives on the Malloy
+host. Malloy joins the shop's orders to its catalog and orders supplies in the
+mix its customers buy: `cups_per_day` cups of coffee or tea a person, one snack,
+for `event_days` days. A bag of beans or tea makes 30 cups.
+# %% {"id":"shop","name":"shop","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":53}
+%%link malloy:../malloy/shop.malloynb
+orders = orders
+# %% {"id":"catalog","name":"catalog","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":65}
+%%link malloy:../malloy/models/catalog.malloy
+products = products
+# %% {"id":"terms","name":"terms","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":97}
+%%malloy
+##! experimental.givens
+given:
+  cups_per_day :: number is 3
+  event_days :: number is 3
+# %% {"id":"supplies","name":"supplies","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":348}
+%%malloy
+source: supplies is orders extend {
+  join_one: products on product_id = products.id
+  where: products.category != 'Brewing' and status != 'returned'
+
+  dimension:
+    course is pick 'snack' when products.category = 'Snacks' else 'drink'
+    servings is pick 1 when products.category = 'Snacks' else 30
+
+  measure: sold is quantity.sum()
+}
+# %% {"id":"break_order","name":"break_order","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":414}
+%%malloy
+query: break_order is supplies -> {
+  group_by: course, servings, item is products.name, price is products.price
+  aggregate: share is sold / all(sold, course)
+} -> {
+  select: course, item, price, share
+    units is ceil(share * $attending * $event_days * (pick $cups_per_day when course = 'drink' else 1) / servings)
+  order_by: course, item
+} -> {
+  select: course, item, units, cost is units * price
+}
+# %% {"id":"cafe","name":"cafe","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":36}
+%%link ./coffee.mori
+hourly = hourly
+# %% {"id":"bill-note","name":"bill-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":312}
+%%md
+## The bill
+
+Travellers pay `fee` for a ticket, and the coffee comes out of it. Online
+attendees subscribe to the recorded talks at the price per month that
+`pricing.js` works out for its plans, and leave at its monthly churn. The
+flights cost `carbon_price` dollars a tonne if the conference pays for them.
+# %% {"id":"fee","name":"fee","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":46}
+%%js
+const fee = 480;
+const carbon_price = 80;
+# %% {"id":"subscription","name":"subscription","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":61}
+%%link js:../js/pricing.js
+arpu = arpu
+churn = effectiveChurn
+# %% {"id":"verdict","name":"verdict","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1125}
+%%js
+const _coffee = break_order.reduce((sum, row) => sum + row.cost, 0);
+const _months = Array.from({ length: 12 }, (_, month) => (1 - churn) ** month).reduce((a, b) => a + b, 0);
+const _online = online * arpu * _months;
+const _tickets = attending * fee;
+const _rush = Math.max(...hourly.map((row) => row.cups_sold));
+const _break = attending * 2;
+const _carbon = tonnes * carbon_price;
+const _dollars = (value) => (value < 0 ? "−$" : "$") + Math.abs(Math.round(value)).toLocaleString("en-US");
+
+md`| | In person | Online |
+|---|---|---|
+| People | ${attending} | ${online} |
+| CO₂ from travel | ${tonnes} t | none |
+| Tickets or talks | ${_dollars(_tickets)} | ${_dollars(_online)} |
+| Coffee and snacks | ${_dollars(-_coffee)} | |
+| CO₂ at $${carbon_price}/t | ${_dollars(-_carbon)} | |
+| **Net** | **${_dollars(_tickets - _coffee - _carbon)}** | **${_dollars(_online)}** |
+
+A thirty-minute break pours ${attending} cups, ${_break} an hour, where the café's busiest hour pours ${_rush}.
+${_break > _rush ? `The breaks need ${Math.ceil(_break / _rush)} cafés' worth of baristas.` : "The café can brew a break on its own."}`
+# %% {"id":"badge-note","name":"badge-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":178}
+%%md
+## The badge
+
+Every badge carries an elementary cellular automaton, grown from one live cell
+under the `rule` set in `automata.lua`. Drag `rule` there and the badge follows.
+# %% {"id":"pattern","name":"pattern","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":42}
+%%link lua:../lua/automata.lua
+rule = rule
+# %% {"id":"badge","name":"badge","config":{"column":null,"disabled":false,"hide_code":true,"expand_output":false},"length":1054}
+%%lua
+local _w, _h, _cells, _rows = 360, 216, 90, 45
+local _c = draw.canvas(_w, _h, {
+  title = venue .. " badge",
+  description = string.format("Rule %d grown from one cell above the conference name.", rule),
+})
+local _grid = { {} }
+for i = 1, _cells do _grid[1][i] = i == _cells // 2 and 1 or 0 end
+for g = 2, _rows do
+  local above, row = _grid[g - 1], {}
+  for i = 1, _cells do
+    row[i] = (rule >> ((above[i - 1] or 0) * 4 + above[i] * 2 + (above[i + 1] or 0))) & 1
+  end
+  _grid[g] = row
+end
+_c:rect(0, 0, _w, _h, { fill = "#ffffff", stroke = "#c3ccd7", radius = 10 })
+_c:pixels(0, 0, _w, 120, _cells, _rows, function(col, row)
+  return _grid[row][col] == 1 and draw.ramp(0.2 + 0.6 * row / _rows) or "#f4f6f8"
+end)
+_c:text(18, 150, venue, { fill = draw.ink, size = 18, weight = 700 })
+_c:text(18, 174, string.format("%d at %s", editions[#editions].year + 1, host), { fill = draw.muted, size = 14 })
+_c:text(18, 198, string.format("rule %d · %d in person · %d online", rule, attending, online),
+  { fill = draw.muted, size = 12, font = "mono" })
+_c

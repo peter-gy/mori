@@ -588,10 +588,12 @@ async function demo(values: Values, target: string | undefined) {
       const source = (
         engine: ComposeHost.Grant["engine"],
         connection: Pick<ComposeHost.Grant, "name" | "url" | "token">,
-        path: string,
+        root: string,
+        file: string,
         cells: ReadonlyArray<string> | "all",
         neededBy: string,
       ) => {
+        const path = NodePath.join(root, file);
         if (!NodeFs.lstatSync(path, { throwIfNoEntry: false })?.isFile()) {
           missing.push(`  Missing ${path}. Required by ${neededBy}.`);
           return;
@@ -602,44 +604,89 @@ async function demo(values: Values, target: string | undefined) {
           operations: [engine === "python" ? "runtime.execute" : "mori.value.read"],
           paths: [path],
         };
-        sources.push({ grant, file: NodePath.basename(path), cells });
+        sources.push({ grant, file, cells });
       };
       const store = { name: "mori-sql", url: sql.api, token: sql.token };
       source(
         "sql",
         store,
-        NodePath.join(paths.sql, "city_bikes.duckdb"),
+        paths.sql,
+        "city_bikes.duckdb",
         ["rel-main.trips", "rel-main.stations", "rel-main.daily_demand"],
         "rides.mori",
       );
       source(
         "sql",
         store,
-        NodePath.join(paths.sql, "ecommerce_analytics.duckdb"),
+        paths.sql,
+        "ecommerce_analytics.duckdb",
         ["rel-analytics.customer_ltv_segments", "rel-shop.orders"],
         "members.mori and checkout.mori",
       );
       source(
+        "sql",
+        store,
+        paths.sql,
+        "research_graph.sqlite",
+        ["papers", "venues", "authorships", "authors", "institutions"].map(
+          (table) => "rel-main." + table,
+        ),
+        "conference.mori",
+      );
+      source(
         "js",
         { name: "mori-js", url: js.api, token: js.token },
-        NodePath.join(paths.js, "pricing.js"),
-        ["growth", "churn", "months"],
-        "members.mori and its consumer checkout.mori",
+        paths.js,
+        "pricing.js",
+        ["growth", "churn", "months", "economics"],
+        "members.mori, its consumer checkout.mori, and conference.mori",
+      );
+      const shop = {
+        name: "mori-malloy",
+        url: malloyHost.api,
+        token: malloyHost.token,
+      };
+      source(
+        "malloy",
+        shop,
+        malloy,
+        "shop.malloynb",
+        ["regulars"],
+        "coffee.mori and conference.mori",
       );
       source(
         "malloy",
-        { name: "mori-malloy", url: malloyHost.api, token: malloyHost.token },
-        NodePath.join(malloy, "shop.malloynb"),
-        ["regulars"],
-        "coffee.mori",
+        shop,
+        malloy,
+        "models/catalog.malloy",
+        ["products"],
+        "conference.mori",
+      );
+      source(
+        "lua",
+        { name: "mori-lua", url: luaHost.api, token: luaHost.token },
+        lua,
+        "automata.lua",
+        ["rule"],
+        "conference.mori",
       );
       if (marimo !== undefined) {
+        const reference = { name: "marimo", url: marimo.url, token: marimo.token };
         source(
           "python",
-          { name: "marimo", url: marimo.url, token: marimo.token },
-          NodePath.join(paths.python, "queueing.py"),
+          reference,
+          paths.python,
+          "queueing.py",
           "all",
           "checkout.mori",
+        );
+        source(
+          "python",
+          reference,
+          paths.python,
+          "carbon_budget.py",
+          "all",
+          "conference.mori",
         );
       }
       yield* Effect.promise(() =>
@@ -656,6 +703,12 @@ async function demo(values: Values, target: string | undefined) {
         port: 0,
         name: "mori-compose",
       });
+      // conference.mori links the café's day in coffee.mori, which only a run binds.
+      yield* Effect.promise(() =>
+        Sources.seed({ url: compose.api, token: compose.token }, "coffee.mori", [
+          "hourly",
+        ]),
+      );
       const hosts: Array<Gateway.ManagedHost> = [
         {
           id: "sql",

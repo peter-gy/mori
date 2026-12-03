@@ -1257,6 +1257,7 @@ describe("mori demo", () => {
     expect(composite.toSorted()).toEqual([
       "checkout.mori",
       "coffee.mori",
+      "conference.mori",
       "fireflies.mori",
       "members.mori",
       "rides.mori",
