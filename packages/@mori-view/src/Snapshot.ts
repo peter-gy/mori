@@ -162,9 +162,11 @@ export const Cell = Schema.Struct({
   execution: Schema.NullOr(Schema.String),
   /** The current output, or the preceding result while the host retains it during a rerun. */
   output: Schema.NullOr(Media),
+  /** The latest execution's console, or the preceding result's until a rerun writes one. */
   console: Schema.Array(ConsoleEntry),
   /** The inputs the latest execution asked for, in `seq` order. */
   inputs: Schema.Array(Input),
+  /** The latest execution's error, or the preceding result's while a rerun is pending. */
   error: Schema.NullOr(CellError),
   startedAt: Schema.NullOr(Schema.Number),
   completedAt: Schema.NullOr(Schema.Number),
@@ -956,6 +958,19 @@ export function projector() {
       const result = results.get(cell.id);
       const currentOutput = execution && outputs.get(execution.id)?.[0];
       const output = currentOutput ?? (result && outputs.get(result.id)?.[0]);
+      // Until a queued or running rerun writes its own console, prompt or error, the
+      // result it replaces keeps showing them, as it keeps its output.
+      const own = execution === undefined ? [] : (consoles.get(execution.id) ?? []);
+      const asked = execution === undefined ? [] : (inputs.get(execution.id) ?? []);
+      const pending = execution !== undefined && completed === undefined;
+      const entries =
+        pending && own.length === 0 && asked.length === 0 && result !== undefined
+          ? (consoles.get(result.id) ?? [])
+          : own;
+      const settled =
+        pending && result?.state.status === "completed"
+          ? result.state.outcome
+          : outcome;
 
       return {
         id: cell.id,
@@ -989,37 +1004,29 @@ export function projector() {
               : null,
         execution: execution?.id ?? null,
         output: mediaOf(state, output),
-        console:
-          execution === undefined
-            ? []
-            : [...(consoles.get(execution.id) ?? [])]
-                .sort((a, b) => a.seq - b.seq)
-                .map((entry): ConsoleEntry =>
-                  entry.content.kind === "text"
-                    ? {
-                        id: entry.id,
-                        seq: entry.seq,
-                        stream: entry.content.stream,
-                        text: entry.content.text,
-                        media: null,
-                      }
-                    : {
-                        id: entry.id,
-                        seq: entry.seq,
-                        stream: "media",
-                        text: "",
-                        media: entry.content.media,
-                      },
-                ),
-        inputs:
-          execution === undefined
-            ? []
-            : [...(inputs.get(execution.id) ?? [])]
-                .sort((a, b) => a.seq - b.seq)
-                .map(inputOf),
+        console: [...entries]
+          .sort((a, b) => a.seq - b.seq)
+          .map((entry): ConsoleEntry =>
+            entry.content.kind === "text"
+              ? {
+                  id: entry.id,
+                  seq: entry.seq,
+                  stream: entry.content.stream,
+                  text: entry.content.text,
+                  media: null,
+                }
+              : {
+                  id: entry.id,
+                  seq: entry.seq,
+                  stream: "media",
+                  text: "",
+                  media: entry.content.media,
+                },
+          ),
+        inputs: [...asked].sort((a, b) => a.seq - b.seq).map(inputOf),
         error:
-          outcome?.kind === "failed"
-            ? { name: outcome.error.name, message: outcome.error.message }
+          settled?.kind === "failed"
+            ? { name: settled.error.name, message: settled.error.message }
             : null,
         startedAt:
           execution === undefined || execution.state.status === "queued"

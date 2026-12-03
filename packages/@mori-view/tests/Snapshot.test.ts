@@ -35,6 +35,14 @@ const prompt = (id: string, execution: string) =>
     password: true,
   });
 
+const line = (id: string, execution: string, text: string) =>
+  Schema.decodeUnknownSync(Schemas.Console)({
+    id,
+    execution_id: execution,
+    seq: 0,
+    content: { kind: "text", stream: "stdout", text },
+  });
+
 describe("Snapshot.fromState", () => {
   it("places cells in document order with their dependencies and current results", () => {
     const snapshot = Snapshot.fromState(settled);
@@ -203,6 +211,45 @@ describe("Snapshot.fromState", () => {
       execution: "next",
       output: null,
     });
+  });
+
+  it("keeps the preceding console and error until a pending rerun writes its own", () => {
+    const failed = Schema.decodeUnknownSync(Schemas.Execution)({
+      ...ran("previous", growth),
+      state: {
+        ...ran("previous", growth).state,
+        outcome: {
+          kind: "failed",
+          error: {
+            source: "user",
+            kind: "exception",
+            severity: "error",
+            name: "ValueError",
+            message: "bad",
+            range: null,
+            related: [],
+            traceback: null,
+          },
+        },
+      },
+    });
+    const queued = Schema.decodeUnknownSync(Schemas.Execution)({
+      ...ran("next", growth, {}, "2026-11-27T12:00:02.000Z"),
+      state: { status: "queued" },
+    });
+    const project = (consoles: ReadonlyArray<ReturnType<typeof line>>) =>
+      Snapshot.fromState(
+        state({ cells: [growth], graph: {}, executions: [failed, queued], consoles }),
+      ).cells[0];
+
+    expect(project([line("c1", "previous", "warming up\n")])).toMatchObject({
+      execution: "next",
+      console: [{ text: "warming up\n" }],
+      error: { name: "ValueError", message: "bad" },
+    });
+    expect(
+      project([line("c1", "previous", "warming up\n"), line("c2", "next", "again\n")]),
+    ).toMatchObject({ console: [{ text: "again\n" }] });
   });
 
   it("finds the cells upstream and downstream of a selection", () => {
