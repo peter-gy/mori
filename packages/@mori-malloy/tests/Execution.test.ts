@@ -43,6 +43,8 @@ describe("models", () => {
       expect(totals.outcome).toEqual({ kind: "succeeded" });
       expect(totals.output?.data).toContain("1 rows");
       expect(totals.console).toContain("WHERE base.\"region\"='West'");
+      // The compiled SQL waits behind a closed disclosure.
+      expect(totals.console).toMatch(/^<details><summary>Compiled SQL<\/summary>/);
 
       const execution = totals.execution!.id;
       const page = await Effect.runPromise(

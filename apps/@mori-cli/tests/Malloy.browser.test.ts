@@ -137,9 +137,16 @@ it.each([
       await regulars.getByRole("gridcell", { name: "Ben Moss", exact: true }).waitFor({
         timeout: 30_000,
       });
-      expect(
-        await page.locator(".console-media").filter({ hasText: "SELECT" }).count(),
-      ).toBeGreaterThan(0);
+      // The compiled SQL waits under the result, closed until the reader opens it.
+      const entry = page.locator(".console-media").first();
+      await entry.scrollIntoViewIfNeeded();
+      const compiled = entry.locator("iframe").contentFrame();
+      const sql = compiled.locator("pre");
+      await compiled.getByText("Compiled SQL").waitFor();
+      expect(await sql.isVisible()).toBe(false);
+      await compiled.getByText("Compiled SQL").click();
+      await expect.poll(() => sql.isVisible()).toBe(true);
+      expect(await sql.textContent()).toContain("SELECT");
       expect(
         await page.evaluate(() => document.documentElement.scrollWidth),
       ).toBeLessThanOrEqual(width);

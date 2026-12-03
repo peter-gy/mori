@@ -38,6 +38,15 @@ import malloyPackage from "@malloydata/malloy/package.json" with { type: "json" 
 import * as Analysis from "../Analysis.ts";
 import * as Describe from "./describe.ts";
 
+/**
+ * The SQL a query compiled to, folded under its result behind a disclosure that the
+ * reader opens on demand.
+ */
+const compiledSql = (sql: string) =>
+  "<details><summary>Compiled SQL</summary><pre><code>" +
+  sql.trim().replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;") +
+  "</code></pre></details>";
+
 /** Whether running a cell also runs the cells that read from it, as in marimo. */
 export type OnCellChange = "autorun" | "lazy";
 
@@ -737,10 +746,7 @@ export const make = (options: Options): Backend.Make =>
           executionId,
           content: {
             kind: "media",
-            media: {
-              mimetype: "text/markdown",
-              data: "```sql\n" + prepared.sql.trim() + "\n```",
-            },
+            media: { mimetype: "text/html", data: compiledSql(prepared.sql) },
           },
         }),
       );

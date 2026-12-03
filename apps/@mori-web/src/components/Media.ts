@@ -58,6 +58,7 @@ thead th { border-bottom-color: #d8dae0; color: #6f737d; font-size: 11.5px; font
 td { color: #023247; font-family: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace; font-size: 12px; font-feature-settings: normal; }
 tr:last-child td { border-bottom: 0; }
 a { color: #111a4a; text-decoration-color: #d8dae0; text-underline-offset: 3px; }
+summary { width: max-content; color: #6f737d; font-size: 12px; cursor: pointer; }
 img, svg { height: auto; }
 .mori-placeholder { display: inline-flex; gap: 6px; align-items: center; padding: 6px 10px; border-radius: 6px; background: #f7f8fa; color: #6f737d; font-size: 12px; box-shadow: inset 0 0 0 1px #e9eaee; }
 `;
