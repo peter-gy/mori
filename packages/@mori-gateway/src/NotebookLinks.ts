@@ -29,9 +29,32 @@ async function directory(path: string) {
   }
 }
 
+/**
+ * How often a resolution looks at a notebook file again after a save replaced it while
+ * the resolution read its identity.
+ */
+const LOOKS = 20;
+
+/**
+ * The origin of the save lineage of the file at `path`, undefined when the path names
+ * no regular file of its own, or `changing` when saves kept replacing the file faster
+ * than the resolution could read it.
+ */
 async function fileOrigin(root: string, path: string, key: string, stateDir: string) {
   const full = NodePath.join(root, path);
 
+  for (let look = 0; look < LOOKS; look++) {
+    const found = await lookOnce(full, key, stateDir);
+
+    if (found !== "replaced") {
+      return found;
+    }
+  }
+
+  return "changing" as const;
+}
+
+async function lookOnce(full: string, key: string, stateDir: string) {
   try {
     if ((await NodeFs.realpath(full)) !== full) {
       return undefined;
@@ -50,12 +73,14 @@ async function fileOrigin(root: string, path: string, key: string, stateDir: str
         return undefined;
       }
       const origin = await SaveReceipts.origin(stateDir, key, identity);
-      if ((await NodeFs.realpath(full)) === full) {
-        const current = await NodeFs.lstat(full, { bigint: true });
-        if (current.isFile() && SaveReceipts.fileKey(current) === identity) {
-          return origin;
-        }
+      if ((await NodeFs.realpath(full)) !== full) {
+        return undefined;
       }
+      const current = await NodeFs.lstat(full, { bigint: true });
+      // A save installed another file since the open. Its receipt names the lineage.
+      return current.isFile() && SaveReceipts.fileKey(current) === identity
+        ? origin
+        : "replaced";
     } finally {
       await file.close();
     }
@@ -77,7 +102,9 @@ export function parse(source: string) {
  * Finds a unique catalog entry for a live notebook id or a saved locator.
  *
  * Answers `indexing` instead of `missing` while the host is still indexing the project
- * that lists the entry, or any of its projects when no entry matches.
+ * that lists the entry, or any of its projects when no entry matches, and `changing`
+ * when saves kept replacing the notebook file while the resolution read it. A save keeps
+ * a file at the path at every instant, so `missing` means the file is gone.
  */
 export async function resolve(
   catalog: CatalogState,
@@ -153,6 +180,9 @@ export async function resolve(
   }
 
   const file = await fileOrigin(match.root, match.path, match.key, stateDir);
+  if (file === "changing") {
+    return { status: "changing" } as const;
+  }
   const root = await directory(match.root);
   if (
     file === undefined ||

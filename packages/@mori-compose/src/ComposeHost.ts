@@ -119,7 +119,11 @@ async function discover(root: string) {
     const entries = await NodeFs.readdir(directory, { withFileTypes: true });
 
     for (const entry of entries.toSorted((a, b) => a.name.localeCompare(b.name))) {
-      if (entry.name.startsWith(".") || entry.name === "node_modules") {
+      if (
+        entry.name.startsWith(".") ||
+        entry.name === "node_modules" ||
+        Files.leftover(entry.name)
+      ) {
         continue;
       }
 

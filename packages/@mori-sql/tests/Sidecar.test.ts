@@ -1,6 +1,7 @@
 /**
  * Saving a SQL notebook's sidecar while another program writes it. The file system is
- * real. A barrier lets the other program write just before the save renames its file.
+ * real. A barrier lets the other program write just before the save exchanges its file
+ * with the sidecar.
  */
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
@@ -10,28 +11,31 @@ import { vi } from "vite-plus/test";
 import * as Document from "@mori/core/Document";
 import { Protocol } from "@mori/core";
 import { Effect } from "effect";
+import type * as Names from "../../@mori-core/src/internal/names.ts";
 import * as Sidecar from "../src/internal/sidecar.ts";
 
-const renaming = vi.hoisted(() => ({ work: null as (() => Promise<void>) | null }));
+const exchanging = vi.hoisted(() => ({ work: null as (() => Promise<void>) | null }));
 
-vi.mock("node:fs/promises", async (importOriginal) => {
-  const actual = await importOriginal<typeof NodeFs>();
-  const rename: typeof actual.rename = async (...args) => {
-    const work = renaming.work;
-    renaming.work = null;
-    await work?.();
+vi.mock("../../@mori-core/src/internal/names.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof Names>();
 
-    return actual.rename(...args);
+  return {
+    ...actual,
+    exchange: async (a: string, b: string) => {
+      const work = exchanging.work;
+      exchanging.work = null;
+      await work?.();
+
+      return actual.exchange(a, b);
+    },
   };
-
-  return { ...actual, rename, default: { ...actual, rename } };
 });
 
 let dir: string;
 
 beforeEach(async () => {
   dir = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-sidecar-"));
-  renaming.work = null;
+  exchanging.work = null;
 });
 
 afterEach(async () => {
@@ -53,13 +57,13 @@ const document = (code: string) =>
 
 describe("a sidecar save", () => {
   it.effect(
-    "asks for a decision and keeps their write when it lands before the rename",
+    "asks for a decision and keeps their write when it lands before the exchange",
     () =>
       Effect.gen(function* () {
         const file = NodePath.join(dir, "db.sqlite.mori.json");
         const sidecar = yield* Sidecar.open(file, [cell("SELECT 1")]);
         yield* sidecar.save(document("SELECT 2"), {});
-        renaming.work = () => NodeFs.writeFile(file, "theirs");
+        exchanging.work = () => NodeFs.writeFile(file, "theirs");
 
         const problem = yield* Effect.flip(sidecar.save(document("SELECT 3"), {}));
 

@@ -817,6 +817,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
           if (
             !entry.isFile() ||
             entry.name.endsWith(".mori.json") ||
+            Files.leftover(entry.name) ||
             (uploaded && !uploadName(entry.name))
           ) {
             continue;

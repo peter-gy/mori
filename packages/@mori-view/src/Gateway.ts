@@ -374,9 +374,9 @@ export class ResolveNotebook extends Command.Service<ResolveNotebook>()(
       const gateway = yield* Service;
       const decode = readJson(NotebookLink);
 
-      // The gateway answers 503 while the notebook's host cannot list its notebooks or
-      // is still indexing them, which a host finishes soon, so the address is tried a
-      // few times.
+      // The gateway answers 503 while the notebook's host cannot list its notebooks, is
+      // still indexing them, or keeps saving the notebook's file as the gateway reads
+      // it, which ends soon, so the address is tried a few times.
       return ({ address }) =>
         Effect.gen(function* () {
           const query = new URLSearchParams(address);

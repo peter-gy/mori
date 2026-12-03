@@ -4,9 +4,11 @@
  * Every file under the root whose first line is a cell or app marker is a notebook,
  * whatever its extension. Creating, renaming, moving, saving, and deleting a notebook
  * change its file, one change at a time, and each change resolves the file's path
- * inside the root again and refuses symbolic links. A save writes a temporary file
- * beside the notebook and renames it into place, so a failed save leaves the old file
- * whole. Deleting a notebook removes its
+ * inside the root again and refuses symbolic links. A save writes a hidden file
+ * beside the notebook and exchanges it with the notebook file in one step, so the path
+ * always names a whole notebook and a failed save leaves the old file. Discovery
+ * passes over the files a save leaves beside a notebook, which {@link Files.leftover}
+ * names. Deleting a notebook removes its
  * file only while it is the file the host last created, read, or wrote there, so a
  * file another program put at the path stays. Each notebook's runtime is a
  * worker thread that holds its namespace, so a notebook's cells share values across
@@ -82,7 +84,11 @@ async function discover(root: string) {
     });
 
     for (const entry of entries) {
-      if (entry.name.startsWith(".") || entry.name === "node_modules") {
+      if (
+        entry.name.startsWith(".") ||
+        entry.name === "node_modules" ||
+        Files.leftover(entry.name)
+      ) {
         continue;
       }
 

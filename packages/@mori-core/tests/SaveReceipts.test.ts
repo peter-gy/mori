@@ -4,11 +4,12 @@ import * as NodePath from "node:path";
 import * as SaveReceipts from "../src/SaveReceipts.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import * as Files from "../src/Files.ts";
+import type * as Names from "../src/internal/names.ts";
 
-/** Hooks that run as a save opens its prepared file and links it into place. */
+/** Hooks that run as a save opens its prepared file and exchanges it into place. */
 const disk = vi.hoisted(() => ({
   open: undefined as ((path: string) => Promise<void>) | undefined,
-  link: undefined as ((from: string, to: string) => Promise<void>) | undefined,
+  exchange: undefined as ((a: string, b: string) => Promise<void>) | undefined,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -20,9 +21,17 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       await disk.open?.(String(args[0]));
       return actual.open(...args);
     },
-    link: async (...args: Parameters<typeof actual.link>) => {
-      await disk.link?.(String(args[0]), String(args[1]));
-      return actual.link(...args);
+  };
+});
+
+vi.mock("../src/internal/names.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof Names>();
+
+  return {
+    ...actual,
+    exchange: async (a: string, b: string) => {
+      await disk.exchange?.(a, b);
+      return actual.exchange(a, b);
     },
   };
 });
@@ -45,7 +54,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   disk.open = undefined;
-  disk.link = undefined;
+  disk.exchange = undefined;
   await NodeFs.rm(NodePath.dirname(root), { recursive: true, force: true });
 });
 
@@ -84,9 +93,9 @@ describe.runIf(birthTimes)("save receipts", () => {
     const here = await location("a.py");
     let atInstall: string | undefined;
 
-    disk.link = async (from, to) => {
-      if (to === NodePath.join(root, "a.py")) {
-        atInstall = await SaveReceipts.origin(state, here, await keyOf(from));
+    disk.exchange = async (prepared, path) => {
+      if (path === NodePath.join(root, "a.py") && atInstall === undefined) {
+        atInstall = await SaveReceipts.origin(state, here, await keyOf(prepared));
       }
     };
 
@@ -119,9 +128,9 @@ describe.runIf(birthTimes)("save receipts", () => {
     await save("a.py", "second");
     const before = await listed();
 
-    disk.link = async (from) => {
-      if (from.endsWith(".tmp")) {
-        throw Object.assign(new Error("EIO: i/o error, link"), { code: "EIO" });
+    disk.exchange = async (prepared) => {
+      if (prepared.endsWith(".tmp")) {
+        throw Object.assign(new Error("EIO: i/o error, rename"), { code: "EIO" });
       }
     };
 

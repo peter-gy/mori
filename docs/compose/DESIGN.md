@@ -435,7 +435,8 @@ const tier = threshold > 400 ? "premium" : "standard";
 - The second line is `app_config` as JSON. Each cell header carries its id, name, and every
   config field, and `length` counts the code's UTF-16 code units, followed by the exact code
   and a newline. Markers, whitespace, Markdown cells, and empty cells survive as written.
-- Saving writes a temporary file in the same directory, syncs it, and renames it into place.
+- Saving writes a temporary file in the same directory, syncs it, and exchanges it with the
+  notebook file in one step, so the path always names a whole notebook.
   A document whose file changed on disk since the host read or wrote it answers
   `decision-required` with `reload` and `overwrite`, as `@mori/js` does. Edits accepted while
   a save writes stay unsaved, as `saved_etag` reports.

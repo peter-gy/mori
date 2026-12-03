@@ -86,7 +86,11 @@ async function discover(root: string) {
     });
 
     for (const entry of entries) {
-      if (entry.name.startsWith(".") || entry.name === "node_modules") {
+      if (
+        entry.name.startsWith(".") ||
+        entry.name === "node_modules" ||
+        Files.leftover(entry.name)
+      ) {
         continue;
       }
 

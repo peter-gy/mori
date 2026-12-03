@@ -1,49 +1,48 @@
 /**
- * A host saving a notebook file while another program writes the same file.
+ * A host saving a notebook file while another program writes the same file and a
+ * reader opens it.
  *
- * `Files.save` reads the file and writes the new text to a prepared file beside it.
- * `commitOver` then checks the file at the path, renames it to a private name, links
- * the prepared file at the path, and reads the checked file once more. When that read
- * finds a write, `takeBack` renames the installed file to a second private name and
- * links the checked file back. Each of those calls is one action here, so the other
- * program can act between any two of them.
+ * `Files.save` reads the file and writes the new text to a prepared file under a
+ * private name beside it. `commitOver` then checks the file at the path, exchanges the
+ * prepared file with it, and inspects what the exchange took. When that is not the
+ * checked file holding the base, `yieldPath` exchanges the two back, inspects what came
+ * back, exchanges once more when another program replaced the prepared file at the
+ * path, and keeps any version it cannot remove as a conflict copy. Each of those calls
+ * is one action here, so the other actors can act between any two of them.
  *
- * The other program writes in two ways. It opens the file its path names and later
- * writes into the file it opened, as an editor that saves in place does, and it can
- * rename a file of its own over the path, or create one where the path names none, as
- * an editor that saves atomically does.
+ * mori's own saves and moves of files in one directory hold its lock, so this spec has
+ * one save. The other program writes in three ways. It opens the file its path names
+ * and later writes into the file it opened, as an editor that saves in place does. It
+ * can rename a file of its own over the path, as an editor that saves atomically does,
+ * or remove the path. A reader opens whatever the path names.
  *
- * Two limits of the protocol are stated by the rules rather than excluded. A write into
- * a file after the save read it for the last time and before the save removes it is
- * lost with the file, and so is a write into a file that no longer has a name. Both
- * need a descriptor opened before the save let go of the file.
+ * One limit of the protocol is stated by the rules rather than excluded. A write into a
+ * file after the save read it for the last time and before the save removes it is lost
+ * with the file, and so is a write into a file that no longer has a name. Both need a
+ * descriptor opened before the save let go of the file.
  *
- * Linking a file back and removing its private name are one action. Another program
- * that renames over the path between those two calls replaces the file there, as it
- * would without the save.
- *
- * @covers packages/@mori-core/src/Files.ts 6a0beefce4bfa651
+ * @covers packages/@mori-core/src/Files.ts 986e75d822f8ea3f
+ * @covers packages/@mori-core/src/internal/names.ts 13ea24051e64df31
  * @covers packages/@mori-core/src/FileStore.ts 5805f8c9423b4d42
- * @bounds one save, one other program that opens the path twice, writes twice and renames once
+ * @bounds one save, one program that opens the path twice, writes twice, and renames over or removes the path once, one reader
  * @module
  */
 type File = "original" | "prepared" | "editor";
-type Name = "path" | "displaced" | "installed";
+type Name = "path" | "private";
 type Text = "base" | "host" | "peer" | "editor";
 type Phase =
   | "idle"
   | "checked"
-  | "foreign"
-  | "displaced"
-  | "refused"
-  | "installed"
+  | "exchanged"
   | "dropping"
-  | "takingBack"
-  | "inspecting"
-  | "restoring"
-  | "dropInstalled"
+  | "yielding"
+  | "returned"
+  | "replacing"
+  | "droppingOwn"
+  | "keeping"
   | "saved"
-  | "conflict";
+  | "conflict"
+  | "gone";
 
 const files: ReadonlyArray<File> = ["original", "prepared", "editor"];
 
@@ -53,46 +52,57 @@ const text = new Map<File, Text>([
   ["prepared", "host"],
   ["editor", "editor"],
 ]);
-// The file each name holds: the notebook's path and the commit's two private names.
+// The entry each name holds: the notebook's path and the save's private name.
 const names = new Map<Name, File | "none">([
   ["path", "original"],
-  ["displaced", "none"],
-  ["installed", "none"],
+  ["private", "prepared"],
 ]);
+// Conflict copies the save kept beside the notebook, each under a name of its own.
+const copies = new Set<File>();
 let phase: Phase = "idle";
-// The phase a removal of the displaced file leads to.
-let after: "saved" | "conflict" = "saved";
 // `held`, the descriptor the commit opened for its check.
 let held: File | "none" = "none";
+// What the save answers once it removed its own file or kept a copy.
+let answer: "conflict" | "gone" = "conflict";
 
-// The other program: the file it opened, and how often it opened and wrote.
+// The other program: the file it opened, how often it opened and wrote, and whether it
+// already renamed over or removed the path.
 let opened: File | "none" = "none";
 let opens = 0;
 let writes = 0;
 let renamed = false;
+let removed = false;
+
+// Whether the reader ever found no file at the path.
+let readerMissed = false;
 
 // Observations for the rules: files the other program wrote or made, files the save read
 // for the last time and is about to remove, files the other program wrote after that
-// read, files it wrote with no name left, and files it replaced at the path itself.
+// read, files it wrote with no name left, and files it replaced or removed itself.
 const theirs = new Set<File>();
 const doomed = new Set<File>();
 const late = new Set<File>();
 const orphaned = new Set<File>();
-const replaced = new Set<File>();
+const discarded = new Set<File>();
 
 const named = (file: File) =>
-  names.get("path") === file ||
-  names.get("displaced") === file ||
-  names.get("installed") === file;
+  names.get("path") === file || names.get("private") === file || copies.has(file);
 
-// putBack(): link the file at `name` back at the path unless a file took it, then
-// remove the private name. A file that cannot go back keeps its private name.
-const putBack = (name: Name) => {
-  if (names.get("path") !== "none") {
-    return;
+// Names.exchange(): swaps the entries of the two names in one step.
+const exchangeNames = () => {
+  const atPath = names.get("path") ?? "none";
+  names.set("path", names.get("private") ?? "none");
+  names.set("private", atPath);
+};
+
+// keepCopy(): renames the entry at the private name to a conflict copy.
+const keepCopy = () => {
+  const kept = names.get("private") ?? "none";
+
+  if (kept !== "none") {
+    copies.add(kept);
   }
-  names.set("path", names.get(name) ?? "none");
-  names.set(name, "none");
+  names.set("private", "none");
 };
 
 // commitOver(): open the file at the path and check its identity and text.
@@ -101,132 +111,111 @@ export const check = () => {
     return;
   }
   held = names.get("path") ?? "none";
-  phase = held === "original" && text.get(held) === "base" ? "checked" : "conflict";
+
+  if (held === "original" && text.get(held) === "base") {
+    phase = "checked";
+    return;
+  }
+  // writeReplacement() removes the prepared file, which no other program has seen.
+  answer = held === "none" ? "gone" : "conflict";
+  phase = "droppingOwn";
 };
 
-// commitOver(): rename the file at the path to the private name, then lstat it.
-export const displace = () => {
+// commitOver(): exchange the prepared file with the path. An empty path fails ENOENT.
+export const exchange = () => {
   if (phase !== "checked") {
     return;
   }
-  const found = names.get("path") ?? "none";
-
-  if (found === "none") {
-    phase = "conflict";
+  if (names.get("path") === "none") {
+    answer = "gone";
+    phase = "droppingOwn";
     return;
   }
-  names.set("displaced", found);
-  names.set("path", "none");
-  phase = found === held ? "displaced" : "foreign";
+  exchangeNames();
+  phase = "exchanged";
 };
 
-// commitOver(): the displaced file is not the checked one, so it goes back.
-export const restoreForeign = () => {
-  if (phase !== "foreign") {
+// commitOver(): lstat the private name and read the checked file once more.
+export const inspect = () => {
+  if (phase !== "exchanged" || held === "none") {
     return;
   }
-  putBack("displaced");
-  phase = "conflict";
-};
-
-// commitOver(): link the prepared file at the path, which fails when a file is there.
-export const install = () => {
-  if (phase !== "displaced") {
-    return;
-  }
-  if (names.get("path") !== "none") {
-    phase = "refused";
-    return;
-  }
-  names.set("path", "prepared");
-  phase = "installed";
-};
-
-// commitOver(): after a refused link, the checked file goes only while it holds the base.
-export const settleRefused = () => {
-  if (phase !== "refused" || held === "none") {
-    return;
-  }
-  if (text.get(held) === "base") {
+  if (names.get("private") === held && text.get(held) === "base") {
     doomed.add(held);
-    after = "conflict";
     phase = "dropping";
     return;
   }
-  phase = "conflict";
+  phase = "yielding";
 };
 
-// commitOver(): read the checked file once more after the link.
-export const recheck = () => {
-  if (phase !== "installed" || held === "none") {
-    return;
-  }
-  if (text.get(held) === "base") {
-    doomed.add(held);
-    after = "saved";
-    phase = "dropping";
-    return;
-  }
-  phase = "takingBack";
-};
-
-// commitOver(): unlink the displaced file.
-export const dropDisplaced = () => {
+// commitOver(): unlink the checked file.
+export const drop = () => {
   if (phase !== "dropping") {
     return;
   }
-  names.set("displaced", "none");
-  phase = after;
+  names.set("private", "none");
+  phase = "saved";
 };
 
-// takeBack(): rename the file at the path to the second private name.
-export const takeBack = () => {
-  if (phase !== "takingBack") {
+// yieldPath(): exchange back. When the path names nothing, the taken version is kept.
+export const exchangeBack = () => {
+  if (phase !== "yielding") {
     return;
   }
-  const found = names.get("path") ?? "none";
-
-  if (found === "none") {
-    putBack("displaced");
-    phase = "conflict";
+  if (names.get("path") === "none") {
+    answer = "gone";
+    phase = "keeping";
     return;
   }
-  names.set("installed", found);
-  names.set("path", "none");
-  phase = "inspecting";
+  exchangeNames();
+  phase = "returned";
 };
 
-// takeBack(): the installed file is the commit's own while it has its identity and text.
-export const inspect = () => {
-  if (phase !== "inspecting") {
+// yieldPath(): holds() opens the private name and checks identity and text.
+export const inspectReturned = () => {
+  if (phase !== "returned") {
     return;
   }
-  const found = names.get("installed") ?? "none";
+  const found = names.get("private") ?? "none";
 
   if (found === "prepared" && text.get(found) === "host") {
     doomed.add(found);
-    phase = "restoring";
+    phase = "droppingOwn";
     return;
   }
-  putBack("installed");
-  phase = "conflict";
+  phase = found === "prepared" ? "keeping" : "replacing";
 };
 
-// takeBack(): link the checked file back, then remove the commit's own.
-export const restore = () => {
-  if (phase !== "restoring") {
+// yieldPath(): another program replaced the prepared file at the path, so its file is
+// the newest and goes back to the path. An empty path fails ENOENT.
+export const exchangeAgain = () => {
+  if (phase !== "replacing") {
     return;
   }
-  putBack("displaced");
-  phase = "dropInstalled";
+  if (names.get("path") === "none") {
+    answer = "gone";
+  } else {
+    exchangeNames();
+  }
+  phase = "keeping";
 };
 
-export const dropInstalled = () => {
-  if (phase !== "dropInstalled") {
+// yieldPath() or writeReplacement(): unlink the prepared file.
+export const dropOwn = () => {
+  if (phase !== "droppingOwn") {
     return;
   }
-  names.set("installed", "none");
-  phase = "conflict";
+  names.set("private", "none");
+  phase = answer;
+};
+
+// yieldPath(): keepCopy() of whatever the private name holds.
+export const keep = () => {
+  if (phase !== "keeping") {
+    return;
+  }
+  keepCopy();
+  phase = answer;
 };
 
 // The other program opens the file its path names.
@@ -259,31 +248,55 @@ export const peerWrites = () => {
 
 // The other program renames a file of its own over the path, or creates it there.
 export const editorRenames = () => {
-  if (renamed) {
+  if (renamed || removed) {
     return;
   }
   const found = names.get("path") ?? "none";
-
-  if (found !== "none") {
-    names.set("path", "none");
-
-    if (!named(found)) {
-      replaced.add(found);
-    }
-  }
   names.set("path", "editor");
+
+  if (found !== "none" && !named(found)) {
+    discarded.add(found);
+  }
   theirs.add("editor");
   renamed = true;
 };
 
+// The other program removes the path.
+export const editorRemoves = () => {
+  if (renamed || removed) {
+    return;
+  }
+  const found = names.get("path") ?? "none";
+  names.set("path", "none");
+
+  if (found !== "none" && !named(found)) {
+    discarded.add(found);
+  }
+  removed = true;
+};
+
+// A reader opens whatever the path names.
+export const readerOpens = () => {
+  if (names.get("path") === "none" && !removed) {
+    readerMissed = true;
+  }
+};
+
 /** @terminating */
-export const settled = () => phase === "saved" || phase === "conflict";
+export const settled = () =>
+  phase === "saved" || phase === "conflict" || phase === "gone";
 
 // Rules
 
+/** The path names a file at every instant, unless another program removed it. */
+export const pathAlwaysNamesAFile = () => names.get("path") !== "none" || removed;
+
+/** A reader finds the notebook at every instant until another program removes it. */
+export const readerNeverMissesTheNotebook = () => !readerMissed;
+
 /**
  * Every file the other program wrote keeps a name, unless it wrote after the save last
- * read the file, wrote a file that had no name, or replaced the file itself.
+ * read the file, wrote a file that had no name, or replaced or removed the file itself.
  */
 export const noLostWrites = () =>
   files.every(
@@ -292,7 +305,7 @@ export const noLostWrites = () =>
       named(file) ||
       late.has(file) ||
       orphaned.has(file) ||
-      replaced.has(file),
+      discarded.has(file),
   );
 
 /** A save that answers conflict leaves their version at the path, never its own. */
@@ -302,10 +315,16 @@ export const conflictLeavesTheirVersion = () => {
   return phase !== "conflict" || found === "none" || text.get(found) !== "host";
 };
 
+/** A save that does not keep its file leaves no copy of its own text. */
+export const yieldingLeavesNoTraceOfTheSave = () =>
+  (phase !== "conflict" && phase !== "gone") ||
+  files.every((file) => !named(file) || text.get(file) !== "host");
+
 /** A write in place that makes the save answer conflict keeps the file's identity. */
 export const inPlaceWriteKeepsIdentity = () =>
   phase !== "conflict" ||
   renamed ||
+  removed ||
   theirs.has("prepared") ||
   names.get("path") === "original";
 
@@ -315,3 +334,10 @@ export const savedRemovedOnlyTheBase = () =>
   !theirs.has("original") ||
   named("original") ||
   late.has("original");
+
+/** A settled save leaves nothing under its private name. */
+export const settledLeavesNoPrivateFile = () =>
+  !settled() || names.get("private") === "none";
+
+/** A save answers gone only when another program removed the path. */
+export const goneOnlyWhenRemoved = () => phase !== "gone" || removed;

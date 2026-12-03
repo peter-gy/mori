@@ -187,6 +187,12 @@ async function rename(from: string, to: string, flag: "exchange" | "exclusive") 
 }
 
 /**
+ * Swaps the entries at `a` and `b` in one step, whatever their types. Fails with code
+ * `ENOENT` when either name holds nothing.
+ */
+export const exchange = (a: string, b: string) => rename(a, b, "exchange");
+
+/**
  * Renames the entry at `from` to `to`, whatever its type, and fails with code `EEXIST`
  * when `to` holds an entry.
  */

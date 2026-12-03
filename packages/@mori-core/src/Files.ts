@@ -5,6 +5,12 @@
  * writes through a handle verify that it still names the regular file opened with
  * symlink following disabled. The open retries when an editor replaces the file.
  *
+ * Saves and moves change the names in a directory only by exchanging two entries or by
+ * renaming one without replacing another, so a notebook's path names a whole file at
+ * every instant, and mori's own saves and moves in one directory take turns under a
+ * lock. Saving needs a file system that implements both, which macOS and Linux local
+ * file systems do. See {@link save} and {@link move}.
+ *
  * Serve roots that you and trusted local processes control. Path checks and filesystem
  * mutations are separate operations, so write access to parent directories grants
  * control over name resolution while an operation runs.
@@ -86,11 +92,11 @@ const absent = (error: unknown) => {
 /**
  * Opens `path` with `flags`, refusing a symbolic link, and answers the handle once
  * the path, resolved again, still names the regular file it opened. A file replaced
- * meanwhile is opened again, twice at most. A file this open created is never
- * replaced, so a mismatch then fails at once.
+ * meanwhile, as by a save that races the open, is opened again, eight times at most. A
+ * file this open created is never replaced, so a mismatch then fails at once.
  */
 async function openVerified(root: string, path: string, flags: number) {
-  const retries = (flags & O_CREAT) === 0 ? 2 : 0;
+  const retries = (flags & O_CREAT) === 0 ? 8 : 0;
 
   for (let attempt = 0; ; attempt++) {
     const handle = await NodeFs.open(
@@ -210,9 +216,9 @@ export async function create(
  * the text the caller last read there, and answers the new file's identity. A null
  * `base` creates the file when none is there.
  *
- * A synced temporary file beside it is installed in its place, so a reader never sees
- * part of either file. Answers null when another program changed or created the file
- * first, which keeps their version. See {@link commitOver} for the steps and their
+ * A synced temporary file beside it is installed in its place, so a reader always finds
+ * a whole file at the path. Answers null when another program changed or created the
+ * file first, which keeps their version. See {@link commitOver} for the steps and their
  * limits.
  */
 export async function replaceAt(
@@ -221,11 +227,9 @@ export async function replaceAt(
   base: string | null,
 ): Promise<Identity | null> {
   try {
-    return await writeReplacement(full, text, (temporary, prepared) =>
-      commitOver(
-        full,
-        { name: temporary, file: prepared, text },
-        base === null ? null : { text: base },
+    return await writeReplacement(full, text, (prepared) =>
+      Names.locked([NodePath.dirname(full)], () =>
+        commitOver(full, prepared, base === null ? null : { text: base }),
       ),
     );
   } catch (error) {
@@ -236,34 +240,60 @@ export async function replaceAt(
   }
 }
 
-/** A private name beside `full`, which no other program knows. */
-const beside = (full: string, kind: "tmp" | "displaced") =>
-  `${full}.${NodeCrypto.randomBytes(8).toString("hex")}.${kind}`;
+const LEFTOVER = /\.[0-9a-f]{16}\.(?:tmp|conflict)$/;
 
+/**
+ * Whether `name` is a file that a save or move left beside a notebook rather than a
+ * notebook itself.
+ *
+ * A save that loses a race keeps a version another program wrote into its file as a
+ * conflict copy named `<name>.<random>.conflict`. A process stopped in the middle of a
+ * save can leave a private file named `.<name>.<random>.tmp`, which may hold the only
+ * copy of a version another program wrote. Discovery passes over both, so no host lists
+ * one as a notebook, and nothing removes them.
+ */
+export const leftover = (name: string) => LEFTOVER.test(name);
+
+const random = () => NodeCrypto.randomBytes(8).toString("hex");
+
+/** A private name beside `full`, which no other program knows. */
+const privateName = (full: string) =>
+  NodePath.join(NodePath.dirname(full), `.${NodePath.basename(full)}.${random()}.tmp`);
+
+/** The file a save wrote beside the notebook, ready to install. */
+interface Prepared {
+  /** The private name that holds it until the commit installs it. */
+  readonly name: string;
+  readonly file: Identity;
+  readonly text: string;
+}
+
+/**
+ * Writes `text` to a private file beside `full`, syncs it, and hands it to `commit`.
+ *
+ * The private file goes away afterwards only while it still holds that text, so an entry
+ * a failed commit left there stays.
+ */
 async function writeReplacement(
   full: string,
   text: string,
-  commit: (temporary: string, file: Identity) => Promise<void>,
+  commit: (prepared: Prepared) => Promise<void>,
 ): Promise<Identity> {
-  const temporary = beside(full, "tmp");
+  const name = privateName(full);
+  const handle = await NodeFs.open(name, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600);
+  let file: Identity | undefined;
 
   try {
-    const handle = await NodeFs.open(
-      temporary,
-      O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW,
-      0o600,
-    );
-    try {
-      await overwrite(handle, text);
-      await handle.sync();
-      const file = await identity(handle);
-      await commit(temporary, file);
-      return file;
-    } finally {
-      await handle.close();
-    }
+    await overwrite(handle, text);
+    await handle.sync();
+    file = await identity(handle);
+    await commit({ name, file, text });
+    return file;
   } finally {
-    await NodeFs.rm(temporary, { force: true });
+    await handle.close();
+    if (file === undefined || (await holds(name, { name, file, text }))) {
+      await NodeFs.rm(name, { force: true });
+    }
   }
 }
 
@@ -300,65 +330,68 @@ async function contents(handle: NodeFs.FileHandle) {
   }
 }
 
-/** Links `file` at `full` unless a file is already there, and answers whether it did. */
-async function link(file: string, full: string) {
+/** Whether `name` names the prepared file, still holding the text the save wrote. */
+async function holds(name: string, prepared: Prepared) {
+  const handle = await NodeFs.open(name, O_RDONLY | O_NOFOLLOW).catch(() => null);
+
+  if (handle === null) {
+    return false;
+  }
   try {
-    await NodeFs.link(file, full);
-    return true;
-  } catch (error) {
-    if (errorCode(error) === "EEXIST") {
-      return false;
-    }
-    throw error;
+    const found = await handle.stat({ bigint: true });
+
+    return (
+      found.isFile() &&
+      same(found, prepared.file) &&
+      (await contents(handle)) === prepared.text
+    );
+  } finally {
+    await handle.close();
   }
 }
 
 /**
- * Moves the file at the private name `name` back to `full` unless another file took
- * `full` meanwhile, keeping its identity. A file that cannot go back stays at `name`,
- * beside the file that took its place.
+ * Renames the entry at the private name `name` to a conflict copy beside `full`, where
+ * the user sees it and discovery passes over it.
  */
-async function putBack(name: string, full: string) {
-  if (await link(name, full)) {
-    await NodeFs.unlink(name);
-  }
-}
-
-/** The file the save wrote beside the notebook, ready to install. */
-interface Prepared {
-  readonly name: string;
-  readonly file: Identity;
-  readonly text: string;
-}
+const keepCopy = (name: string, full: string) =>
+  Names.renameExclusive(name, `${full}.${random()}.conflict`);
 
 /**
  * Installs `prepared` at `full` only while the file there is `base`, and keeps every
  * version another program writes meanwhile. Fails with {@link FileChanged} on any
  * outcome other than a clean install.
  *
- * The commit opens the file at `full` and checks its text, and its identity when `base`
- * names one. It then renames the file at `full` to a private name and links the prepared
- * file at `full`. The rename moves whatever is there, so a file another editor renamed
- * into place after the check is moved aside instead of destroyed, and the commit links it
- * back. The link fails when another program created a file at `full` meanwhile, and then
- * their file stays.
+ * The commit holds the lock of the notebook's directory, so mori's own saves and moves
+ * there take turns, and acts in four steps, each one system call:
  *
- * After the link, the commit reads the file it checked once more. A write that reached
- * it since the check makes the commit take its own file away again and link the checked
- * file back, so it keeps its identity and bookmarks keep finding it. When another
- * program wrote the commit's own file or took `full` during that, both versions stay:
- * one at `full` and the other beside it under its private name, which ends in
- * `.displaced`. The commit never renames over a file and removes only a file whose text
- * it just read as the base or as its own.
+ * 1. It opens the file at `full` and checks its text, and its identity when `base` names
+ *    one.
+ * 2. It exchanges the prepared file with the entry at `full`. The path now holds the
+ *    prepared file, and the private name holds whatever the path held, which is the
+ *    checked file unless another program renamed its own over the path since the check.
+ * 3. When the private name holds the checked file and its text is still the base, the
+ *    commit removes it and the save is done.
+ * 4. Otherwise it exchanges the two entries back, so the path holds their version again
+ *    with its identity, and inspects what came back to the private name. When that is
+ *    its own file, still holding its text, it removes it. A program that wrote into the
+ *    prepared file while it was at the path keeps that version as a conflict copy. When
+ *    another program renamed a file of its own over the path meanwhile, that file is the
+ *    newest, so the commit exchanges once more to put it at the path, and keeps the
+ *    version it displaced as a conflict copy. When another program removed the path
+ *    meanwhile, the version the commit took stays beside it as a conflict copy, and the
+ *    save answers that the file is gone.
  *
- * Two limits remain. Between the rename and the link, `full` names no file, so a
- * program that opens it then without creating it finds nothing. A program that holds a
- * descriptor to a file and writes after the commit last read it, as the commit removes
- * that file, writes to a file that no longer has a name. Every save that replaces a
- * file shares that limit with this one.
+ * The path names a file at every instant, so a reader never finds the notebook missing
+ * while it saves. The commit never renames over an entry, and removes only a file whose
+ * text it just read as the base or as its own.
  *
- * Without a `base`, the prepared file is linked at `full`, which fails when another
- * program created a file there first.
+ * One limit remains. A program that holds a descriptor to a file and writes through it
+ * after the commit last read that file, as the commit removes it, writes to a file that
+ * no longer has a name. Every save that replaces a file shares that limit.
+ *
+ * Without a `base`, the prepared file is renamed to `full` unless an entry is already
+ * there.
  */
 async function commitOver(
   full: string,
@@ -366,9 +399,9 @@ async function commitOver(
   base: { readonly text: string; readonly file?: Identity } | null,
 ) {
   if (base === null) {
-    if (!(await link(prepared.name, full))) {
-      throw new FileChanged(false);
-    }
+    await Names.renameExclusive(prepared.name, full).catch((error: unknown) => {
+      throw errorCode(error) === "EEXIST" ? new FileChanged(false) : error;
+    });
     return;
   }
   const held = await NodeFs.open(full, O_RDONLY | O_NOFOLLOW).catch(
@@ -387,75 +420,59 @@ async function commitOver(
     ) {
       throw new FileChanged(false);
     }
-    const displaced = beside(full, "displaced");
 
-    await NodeFs.rename(full, displaced).catch((error: unknown) => {
+    await Names.exchange(prepared.name, full).catch((error: unknown) => {
       throw errorCode(error) === "ENOENT" ? new FileChanged(true) : error;
     });
 
-    // Only this commit knows the private name, so it still names the file the rename moved.
-    if (!same(await NodeFs.lstat(displaced, { bigint: true }), found)) {
-      await putBack(displaced, full);
-      throw new FileChanged(false);
-    }
+    // Only this commit knows the private name, so it names the entry the path held.
+    const swapped = await NodeFs.lstat(prepared.name, { bigint: true });
 
-    const installed = await link(prepared.name, full).catch(async (error: unknown) => {
-      await putBack(displaced, full);
-      throw error;
-    });
-
-    if (!installed) {
-      if ((await contents(held)) === base.text) {
-        await NodeFs.unlink(displaced);
-      }
-      throw new FileChanged(false);
-    }
-
-    if ((await contents(held)) === base.text) {
-      await NodeFs.unlink(displaced);
+    if (same(swapped, found) && (await contents(held)) === base.text) {
+      await NodeFs.unlink(prepared.name);
       return;
     }
-    await takeBack(full, displaced, prepared);
-    throw new FileChanged(false);
+    throw new FileChanged(await yieldPath(full, prepared));
   } finally {
     await held.close();
   }
 }
 
 /**
- * Takes the prepared file away from `full` again and links the file at `displaced` back,
- * after another program wrote that file in place during the commit.
+ * Exchanges the entries at the private name `name` and at `full`, and answers false
+ * when the path names nothing because another program removed it.
  */
-async function takeBack(full: string, displaced: string, prepared: Prepared) {
-  const installed = beside(full, "displaced");
+const swap = (name: string, full: string) =>
+  Names.exchange(name, full).then(
+    () => true,
+    (error: unknown) => {
+      if (errorCode(error) !== "ENOENT") {
+        throw error;
+      }
+      return false;
+    },
+  );
 
-  try {
-    await NodeFs.rename(full, installed);
-  } catch (error) {
-    if (errorCode(error) !== "ENOENT") {
-      throw error;
-    }
-    await putBack(displaced, full);
-    return;
-  }
-  const handle = await NodeFs.open(installed, O_RDONLY | O_NOFOLLOW);
-  let ours: boolean;
-
-  try {
-    ours =
-      same(await handle.stat({ bigint: true }), prepared.file) &&
-      (await contents(handle)) === prepared.text;
-  } finally {
-    await handle.close();
+/**
+ * Puts the entry the commit took from `full` back at the path, keeps every version that
+ * reached either entry meanwhile, and answers whether another program removed the
+ * notebook. See step 4 of {@link commitOver}.
+ */
+async function yieldPath(full: string, prepared: Prepared) {
+  if (!(await swap(prepared.name, full))) {
+    await keepCopy(prepared.name, full);
+    return true;
   }
 
-  if (ours) {
-    await putBack(displaced, full);
-    await NodeFs.unlink(installed);
-  } else {
-    // Another program wrote the installed file or replaced it. Theirs is the newer version.
-    await putBack(installed, full);
+  if (await holds(prepared.name, prepared)) {
+    await NodeFs.unlink(prepared.name);
+    return false;
   }
+  const returned = await NodeFs.lstat(prepared.name, { bigint: true });
+  const named = same(returned, prepared.file) || (await swap(prepared.name, full));
+
+  await keepCopy(prepared.name, full);
+  return !named;
 }
 
 /**
@@ -500,17 +517,19 @@ export async function save(
   let after: string | undefined;
 
   try {
-    const file = await writeReplacement(full, text, async (temporary, prepared) => {
+    const file = await writeReplacement(full, text, async (prepared) => {
       // The receipt names the prepared inode. A later replacement at the path cannot inherit it.
-      after = SaveReceipts.fileKey(prepared);
+      after = SaveReceipts.fileKey(prepared.file);
       if (bookmarkState !== undefined && location !== undefined && before && after) {
         await SaveReceipts.prepare(bookmarkState, location, before, after);
       }
 
-      if ((await target(root, path)) !== full) {
-        throw new FileChanged(false);
-      }
-      await commitOver(full, { name: temporary, file: prepared, text }, onDisk);
+      await Names.locked([NodePath.dirname(full)], async () => {
+        if ((await target(root, path)) !== full) {
+          throw new FileChanged(false);
+        }
+        await commitOver(full, prepared, onDisk);
+      });
     });
     if (bookmarkState !== undefined && location !== undefined && before && after) {
       await SaveReceipts.forget(bookmarkState, location, before);
@@ -527,15 +546,6 @@ export async function save(
   }
 }
 
-const random = () => NodeCrypto.randomBytes(8).toString("hex");
-
-/**
- * Renames the entry at the private name `name` to a conflict copy beside `full`, where
- * the user sees it.
- */
-const keepCopy = (name: string, full: string) =>
-  Names.renameExclusive(name, `${full}.${random()}.conflict`);
-
 /**
  * Moves the file at `from` to `to` without replacing another entry, while it is still
  * the file `expected` names, and answers whether it moved. It keeps its identity.
@@ -547,7 +557,7 @@ const keepCopy = (name: string, full: string) =>
  * between the check and the rename, so the move checks the entry it renamed once more.
  * When that is not the checked file, it renames the entry back to `from` as it is, a
  * symbolic link or directory included. When another entry took `from` meanwhile, the
- * returned entry stays beside it as a conflict copy.
+ * returned entry stays beside it as a conflict copy, which discovery passes over.
  *
  * The notebook has a visible name at every instant, so a process stopped during a move
  * leaves it at `from` or at `to`.

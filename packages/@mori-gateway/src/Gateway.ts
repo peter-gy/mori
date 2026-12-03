@@ -560,9 +560,10 @@ export function createHandler(options: Options & { readonly origin: () => string
     response.on("close", abort);
 
     try {
-      // A catalog the host could not serve, or a project it is still indexing, says
-      // nothing about the bookmarked file, so the answer is a retryable 503, apart from
-      // the 404 of a file that is gone from a finished index.
+      // A catalog the host could not serve, a project it is still indexing, or a file
+      // that saves kept replacing says nothing about the bookmarked file, so the answer
+      // is a retryable 503, apart from the 404 of a file that is gone from a finished
+      // index.
       const catalog = await readCatalog(
         host.summary.url,
         host.token,
@@ -599,6 +600,12 @@ export function createHandler(options: Options & { readonly origin: () => string
           code: "notebook-link-indexing",
           error:
             "The notebook's host is still indexing its project. Try again shortly.",
+        });
+      } else if (result.status === "changing") {
+        json(response, 503, {
+          code: "notebook-link-changing",
+          error:
+            "The notebook's file kept changing as it was saved. Try again shortly.",
         });
       } else if (result.status === "found") {
         json(response, 200, {
