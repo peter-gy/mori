@@ -154,6 +154,11 @@ interface Translation {
    * retires the execution, since a value carried forward keeps its revision.
    */
   readonly origins: Map<string, Protocol.ExecutionId>;
+  /**
+   * The composite revision each child bridge execution loaded, kept after its run is
+   * forgotten, since a bridge that still holds its revision is not loaded again.
+   */
+  readonly loads: Map<string, Protocol.Revision>;
   /** The public binding each child variable item stands for, by child item id. */
   readonly variables: Map<
     string,
@@ -188,7 +193,7 @@ function revisionOf(
       ? { execution_id: owner.exec.id, update: revision.update }
       : origin !== undefined
         ? { execution_id: origin, update: revision.update }
-        : null;
+        : (translation.loads.get(revision.execution_id) ?? null);
 }
 
 /** A child execution's `depends_on`, in composite revisions. */
@@ -214,6 +219,7 @@ export function make(options: Options): Mirror {
         executions: new Map(),
         relations: new Map(),
         origins: new Map(),
+        loads: new Map(),
         variables: new Map(),
         inputs: new Map(),
       },
@@ -398,6 +404,9 @@ export function make(options: Options): Mirror {
           attempt,
           staged: attempt.bridges.get(privateId) ?? null,
         };
+        if (entry.staged !== null) {
+          translation.loads.set(execution.id, entry.staged.revision);
+        }
       } else {
         entry = {
           kind: "export",
@@ -956,6 +965,12 @@ export function make(options: Options): Mirror {
         for (const [id, origin] of translation.origins) {
           if (!held(origin)) {
             translation.origins.delete(id);
+          }
+        }
+
+        for (const [id, loaded] of translation.loads) {
+          if (!held(loaded.execution_id)) {
+            translation.loads.delete(id);
           }
         }
       }

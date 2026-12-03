@@ -95,6 +95,12 @@ interface Runtime {
   /** The engines whose child runtime it is starting, each done once that start settles. */
   readonly starting: Map<string, Deferred.Deferred<void>>;
   readonly mirror: Mirror.Mirror;
+  /**
+   * The staged value each engine's bridges last loaded, by engine and name. A segment
+   * leaves a bridge that already holds its staged revision alone, so the child keeps
+   * the cells that read it current.
+   */
+  readonly loaded: Map<string, Map<string, Staged>>;
   /** The child that declared each binding the runtime forwards, with its runtime. */
   readonly bindings: ReadonlyMap<
     string,
@@ -1040,6 +1046,23 @@ export const make =
         };
         const bridged = [...read].filter(accepts).sort();
         const forms = child.forms;
+        const loaded = runtime?.loaded.get(kind) ?? new Map<string, Staged>();
+        // A bridge an earlier segment loaded at the same revision still holds it.
+        // Loading it again would make the child rerun its readers under new revisions
+        // and outdate what other engines already read from them.
+        const loads = (name: string) => {
+          const held = staged.get(name);
+          const before = loaded.get(name);
+
+          return (
+            needed.has(name) &&
+            (held === undefined ||
+              before === undefined ||
+              before.digest !== held.digest ||
+              before.revision.execution_id !== held.revision.execution_id ||
+              before.revision.update !== held.revision.update)
+          );
+        };
 
         if (run.fenced) {
           return;
@@ -1083,9 +1106,7 @@ export const make =
 
         const etags = written.success.etags;
         const request = [
-          ...bridged.flatMap((name) =>
-            needed.has(name) ? [projection.bridge(name)] : [],
-          ),
+          ...bridged.flatMap((name) => (loads(name) ? [projection.bridge(name)] : [])),
           ...cells.flatMap((cell) =>
             requested.has(cell.id) ? [projection.cell(cell.id)] : [],
           ),
@@ -1150,6 +1171,7 @@ export const make =
               };
 
               attempts.add(attempt);
+              current.loaded.set(kind, new Map([...loaded, ...staged]));
 
               for (const [name, held] of staged) {
                 const blob = options.spool.blob(held.digest);
@@ -1244,6 +1266,14 @@ export const make =
                 revisions,
                 runtimeId: current?.id ?? "",
                 captured: (name, revision) => captures.has(captureKey(name, revision)),
+                loaded: (engine, name, revision) => {
+                  const held = current?.loaded.get(engine)?.get(name)?.revision;
+
+                  return (
+                    held?.execution_id === revision.execution_id &&
+                    held.update === revision.update
+                  );
+                },
               },
             });
 
@@ -1650,6 +1680,7 @@ export const make =
                 completed,
                 publishSegment,
               }),
+              loaded: new Map(),
               bindings: forwarded,
               stopping: false,
               ended: false,

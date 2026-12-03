@@ -301,8 +301,8 @@ describe("composite runs", () => {
     }
   }, 60_000);
   it("fails a reader whose staged value was damaged, and captures the value again on the next run", async () => {
-    const opened = await setup(tier);
-    const { s, stream } = opened;
+    const opened = await setup(tier, [Engines.sql(), Engines.js(), Engines.lua()]);
+    const { s, notebook, stream } = opened;
 
     try {
       await ran(opened, "threshold");
@@ -319,10 +319,26 @@ describe("composite runs", () => {
       // The same length as `500`, so only the digest tells the bytes apart.
       await NodeFs.writeFile(NodePath.join(state, blobs[0] ?? ""), "501");
 
-      expect((await ran(opened, "tier")).state).toMatchObject({
+      // The JavaScript engine already holds the value, so a reader in another engine
+      // is the one that loads the staged bytes.
+      data(
+        await notebook.client.edit([
+          {
+            kind: "create_cell",
+            cell: {
+              id: "doubled",
+              name: "doubled",
+              code: "%%lua\nlocal doubled = threshold * 2",
+            },
+          },
+        ]),
+      );
+      await until(() => stream.state.cells.has("doubled"));
+
+      expect((await ran(opened, "doubled")).state).toMatchObject({
         outcome: { kind: "failed" },
       });
-      expect(latest(stream.state, "tier").outcome).toMatchObject({
+      expect(latest(stream.state, "doubled").outcome).toMatchObject({
         kind: "failed",
         error: {
           source: "mori",
@@ -332,19 +348,19 @@ describe("composite runs", () => {
         },
       });
 
-      expect((await ran(opened, "tier")).state).toMatchObject({
+      expect((await ran(opened, "doubled")).state).toMatchObject({
         outcome: { kind: "succeeded" },
       });
 
       const producer = latest(stream.state, "threshold").execution?.id;
 
       expect(producer).not.toBe(captured);
-      expect(latest(stream.state, "tier").dependsOn).toEqual({
+      expect(latest(stream.state, "doubled").dependsOn).toEqual({
         threshold: { execution_id: producer, update: 0 },
       });
       expect(
-        latest(stream.state, "tier").variables.map((item) => item.preview),
-      ).toEqual(["'premium'"]);
+        latest(stream.state, "doubled").variables.map((item) => item.preview),
+      ).toEqual(["1000"]);
     } finally {
       stream.close();
       await s.close();
@@ -435,6 +451,53 @@ describe("composite runs", () => {
           message: "$ has the symbol key Symbol(hidden), which JSON cannot hold",
         },
       });
+    } finally {
+      stream.close();
+      await s.close();
+    }
+  }, 60_000);
+
+  it("keeps an engine's earlier results current when a later segment or run reads the same table", async () => {
+    const opened = await setup(
+      document({
+        rows: "%%sql\nSELECT * FROM (VALUES (1), (2), (3)) AS t(n)",
+        total: "%%js\nconst total = rows.reduce((sum, row) => sum + row.n, 0);",
+        doubled: "%%lua\nlocal doubled = total * 2",
+        summary:
+          "%%js\nconst summary = `${doubled} is twice ${total} from ${rows.length} rows`;\nsummary",
+      }),
+      [Engines.sql(), Engines.js(), Engines.lua()],
+    );
+    const { s, stream } = opened;
+
+    try {
+      const run = await ran(opened, "rows", "total", "doubled", "summary");
+
+      expect(stream.state.runs.get(run.id)?.state).toMatchObject({
+        outcome: { kind: "succeeded" },
+      });
+      expect(latest(stream.state, "summary").output?.data).toBe(
+        "12 is twice 6 from 3 rows",
+      );
+      expect(freshness(stream.state)).toEqual(
+        new Map([
+          ["rows", "current"],
+          ["total", "current"],
+          ["doubled", "current"],
+          ["summary", "current"],
+        ]),
+      );
+
+      // A later run of the reader alone finds the table still loaded.
+      await ran(opened, "summary");
+      expect(freshness(stream.state)).toEqual(
+        new Map([
+          ["rows", "current"],
+          ["total", "current"],
+          ["doubled", "current"],
+          ["summary", "current"],
+        ]),
+      );
     } finally {
       stream.close();
       await s.close();

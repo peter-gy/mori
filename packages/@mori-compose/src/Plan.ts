@@ -9,10 +9,11 @@
  * - A consumer reads a foreign name only through a pinned capture of the revision it
  *   reads. A current producer with no such capture joins the plan, so its segment runs
  *   it with an export.
- * - A bridge runs again in every child run whose cells read it, which outdates, in
- *   that child, every same-engine cell that reads the bridged name directly or through
- *   other cells of the engine. Such a cell that is an ancestor of a planned cell joins
- *   the plan.
+ * - A bridge runs again in a child run whose cells read it when the engine does not
+ *   hold the revision it reads, or when the plan runs the name's producer. That
+ *   outdates, in the child, every same-engine cell that reads the bridged name
+ *   directly or through other cells of the engine. Such a cell that is an ancestor
+ *   of a planned cell joins the plan.
  *
  * The cells are ordered so each follows its parents, staying in the current engine
  * when it can and breaking the remaining ties by document order, and grouped into
@@ -41,6 +42,12 @@ interface State {
   readonly revisions: ReadonlyMap<string, Protocol.Revision>;
   /** Whether a verified capture of `name` at `revision` is pinned. */
   readonly captured: (name: string, revision: Protocol.Revision) => boolean;
+  /** Whether the engine's bridge of `name` already holds `revision`. */
+  readonly loaded: (
+    engine: string,
+    name: string,
+    revision: Protocol.Revision,
+  ) => boolean;
   /** The live composite runtime. */
   readonly runtimeId: string;
 }
@@ -237,10 +244,18 @@ export function make(input: Input): Planned {
       const engine = engineOf(analysis, id);
 
       if (engine !== null) {
-        bridged.set(
-          engine,
-          new Set([...(bridged.get(engine) ?? []), ...foreignReads(id)]),
-        );
+        const afresh = foreignReads(id).filter((name) => {
+          const definer = analysis.definers.get(name);
+          const revision = state.revisions.get(name);
+
+          return (
+            (definer !== undefined && selected.has(definer)) ||
+            revision === undefined ||
+            !state.loaded(engine, name, revision)
+          );
+        });
+
+        bridged.set(engine, new Set([...(bridged.get(engine) ?? []), ...afresh]));
       }
     }
 
