@@ -252,20 +252,17 @@
   border-top: 1px solid var(--hairline-faint);
 }
 
+/* The logo lane is as wide as the widest spread stack in the list, so every name
+   starts at the same place and a stack spreads without moving it. */
 .notebook-rows {
-  --stack: 22px;
+  --coin: 22px;
+  --coin-step: 17px;
+  --coin-spread: 21px;
+  --stack: calc(var(--coin) + (var(--slots, 1) - 1) * var(--coin-spread));
   margin: 0;
   padding: 6px;
   border-top: 1px solid var(--hairline-faint);
   list-style: none;
-}
-
-.notebook-rows[data-slots="2"] {
-  --stack: 39px;
-}
-
-.notebook-rows[data-slots="3"] {
-  --stack: 56px;
 }
 
 .notebook-choice {
@@ -365,8 +362,9 @@
 /* Logo stacks: round coins that overlap, each ringed in the card's surface so the
    one beneath reads as tucked behind it. */
 .logo-stack {
-  display: flex;
-  align-items: center;
+  position: relative;
+  order: -1;
+  height: var(--coin);
 }
 
 .logo-tile {
@@ -383,10 +381,6 @@
   color: var(--ink-muted);
 }
 
-.logo-stack > .logo-tile + .logo-tile {
-  margin-left: -5px;
-}
-
 .logo-tile-more {
   background: var(--surface-sunken);
   font-size: var(--text-micro);
@@ -395,34 +389,66 @@
   letter-spacing: -0.02em;
 }
 
-/* A notebook that runs several engines fans them out while a pointer rests on its row
-   or the row has keyboard focus. A card rises from the stack into the space above the
-   row, and each engine slides apart from the tile it was tucked behind, so the row
-   keeps its layout and its name stays clear. On touch the row's menu names them. */
-.engine-fan {
-  --fan-ease: cubic-bezier(0.23, 1, 0.32, 1);
+/* Each coin sits at its index, and the coins past the count wait beneath it, the
+   first of them on top. While a pointer rests on the row or the row has keyboard
+   focus, the coins spread apart in their lane: the count fades to show the first
+   logo it stood for, and the others slide out from under it. Leaving runs the same
+   path back. The count hides once faded, so a pointer reaches the logo beneath it.
+   On touch the row's menu names the engines. */
+.logo-stack > .logo-tile {
   position: absolute;
-  z-index: 2;
-  left: 8px;
-  bottom: calc(100% - 4px);
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px;
-  width: max-content;
-  max-width: calc(100% - 8px);
-  margin: 0;
-  padding: 4px;
-  border-radius: var(--radius);
-  background: var(--surface);
-  box-shadow: var(--shadow-popup);
-  list-style: none;
-  opacity: 0;
-  pointer-events: none;
-  transform: translateY(4px) scale(0.96);
-  transform-origin: 17px 100%;
+  top: 0;
+  left: 0;
+  transform: translateX(calc(min(var(--i, 0), var(--shown, 0)) * var(--coin-step)));
+  transition: transform 200ms var(--ease);
+}
+
+.logo-stack > .logo-tile[data-overflow] {
+  z-index: calc(8 + var(--shown) - var(--i));
+}
+
+/* The count returns once the logo beneath it is nearly home, so the two never
+   blur together. */
+.logo-stack > .logo-tile-more {
+  z-index: 9;
   transition:
-    opacity 120ms var(--fan-ease),
-    transform 120ms var(--fan-ease);
+    transform 200ms var(--ease),
+    opacity 120ms var(--ease) 80ms,
+    visibility 0s 80ms;
+}
+
+.notebook-choice:has(.notebook-row:focus-visible) .logo-stack > .logo-tile {
+  transform: translateX(calc(var(--i, 0) * var(--coin-spread)));
+}
+
+.notebook-choice:has(.notebook-row:focus-visible) .logo-stack > .logo-tile-more {
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    transform 200ms var(--ease),
+    opacity 120ms var(--ease),
+    visibility 120ms;
+}
+
+@media (hover: hover) {
+  .notebook-choice:hover .logo-stack > .logo-tile {
+    transform: translateX(calc(var(--i, 0) * var(--coin-spread)));
+  }
+
+  .notebook-choice:hover .logo-stack > .logo-tile-more {
+    opacity: 0;
+    visibility: hidden;
+    transition:
+      transform 200ms var(--ease),
+      opacity 120ms var(--ease),
+      visibility 120ms;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .logo-stack > .logo-tile {
+    transition: none !important;
+  }
 }
 
 .engine-chip {
@@ -434,45 +460,6 @@
   font-size: var(--text-caption);
   line-height: 1;
   white-space: nowrap;
-}
-
-.engine-fan .engine-chip {
-  opacity: 0;
-  transform: translateX(calc(var(--i) * -14px));
-  transition:
-    opacity 120ms var(--fan-ease),
-    transform 120ms var(--fan-ease);
-}
-
-.notebook-choice:has(.notebook-row:focus-visible)
-  :is(.engine-fan, .engine-fan .engine-chip) {
-  opacity: 1;
-  transform: none;
-  transition-duration: 180ms;
-}
-
-.notebook-choice:has(.notebook-row:focus-visible) .engine-fan .engine-chip {
-  transition-delay: calc(var(--i) * 16ms);
-}
-
-@media (hover: hover) {
-  .notebook-choice:hover :is(.engine-fan, .engine-fan .engine-chip) {
-    opacity: 1;
-    transform: none;
-    transition-duration: 180ms;
-  }
-
-  .notebook-choice:hover .engine-fan .engine-chip {
-    transition-delay: calc(var(--i) * 16ms);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .engine-fan,
-  .engine-fan .engine-chip {
-    transform: none;
-    transition: none !important;
-  }
 }
 
 .menu-engines {

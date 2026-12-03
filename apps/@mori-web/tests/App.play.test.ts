@@ -335,15 +335,14 @@ const composed = host("/", sql, "compose", sql.operations, false, [
   "js",
 ]);
 it.layer(composed.layer, { buildPerTest: true })("Composite catalog", (it) => {
-  it.effect("lists every engine of a notebook in its row link", () =>
+  it.effect("names every engine of a notebook by its logo in its row link", () =>
     Effect.gen(function* () {
       const play = yield* HtmlPlay.make(ViewWeb, props);
-      const engines = Locator.inside(
-        HtmlLocator.role("link", { name: /^forecast/ }),
-        HtmlLocator.role("list"),
-      );
+      const row = HtmlLocator.role("link", { name: /^forecast/ });
       for (const name of ["DuckDB", "Python", "Lua", "JavaScript"]) {
-        yield* play.expect(Locator.inside(engines, Locator.text(name))).toExist();
+        yield* play
+          .expect(Locator.inside(row, HtmlLocator.role("img", { name })))
+          .toExist();
       }
     }),
   );

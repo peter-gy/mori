@@ -73,52 +73,52 @@ const LauncherPageDef = Html.component({
   },
 });
 
-/** Logos a stack draws before it counts the rest, so every stack fits its slot. */
+/** Logos a stack draws at rest before it counts the rest. */
 const stackLimit = 3;
 
 interface Mark {
   readonly logo: LogoName;
-  readonly label: string;
+  /** The engine the logo names, or `undefined` for a file format's decorative logo. */
+  readonly label: string | undefined;
 }
 
 /**
- * A notebook's logos as overlapping tiles in a slot of fixed width. Past
- * {@link stackLimit} logos, the last tile counts the rest. The stack is decorative:
- * the link around it names the notebook, and its {@link EngineFan} names the engines.
+ * A notebook's logos as overlapping coins. Past {@link stackLimit} logos, the last coin
+ * at rest counts the rest. While a pointer rests on the row or the row has keyboard
+ * focus, the coins spread apart in their lane and the count gives way to the logos it
+ * stood for. The lane is as wide as the spread stack, so the row keeps its layout.
+ *
+ * Every engine logo stays in the link's content with its engine as its name, so a
+ * screen reader reads the engines after the notebook.
  */
 const LogoStack = LauncherPageDef.fragment((h, marks: ReadonlyArray<Mark>) => {
-  const shown = marks.length > stackLimit ? marks.slice(0, stackLimit - 1) : marks;
-  const rest = marks.length - shown.length;
+  const shown = marks.length > stackLimit ? stackLimit - 1 : marks.length;
+  const rest = marks.length - shown;
 
   return h.span
     .class("logo-stack")
-    .attr("aria-hidden", "true")
+    .style({ "--shown": String(shown) })
     .children(
-      shown.length === 0
-        ? h.span.class("logo-tile").children(Icon(h, "notebook", 14))
-        : shown.map(({ logo }) =>
-            h.span.class("logo-tile").children(Logo(h, logo, 14)),
+      marks.length === 0
+        ? h.span
+            .class("logo-tile")
+            .attr("aria-hidden", "true")
+            .children(Icon(h, "notebook", 14))
+        : marks.map(({ logo, label }, index) =>
+            h.span
+              .class("logo-tile")
+              .attr("data-overflow", index >= shown ? "" : undefined)
+              .style({ "--i": String(index) })
+              .children(Logo(h, logo, 14, label)),
           ),
-      rest > 0 && h.span.class("logo-tile logo-tile-more").children(`+${rest}`),
+      rest > 0 &&
+        h.span
+          .class("logo-tile logo-tile-more")
+          .attr("aria-hidden", "true")
+          .style({ "--i": String(shown) })
+          .children(`+${rest}`),
     );
 });
-
-/**
- * Every engine of a notebook that runs more than one, each logo beside its name. The
- * list floats above the row and opens while a pointer rests on the row or the row
- * has keyboard focus, so the row keeps its layout. It stays in the link's content,
- * so a screen reader reads the engines with the notebook.
- */
-const EngineFan = LauncherPageDef.fragment((h, marks: ReadonlyArray<Mark>) =>
-  h.ul.class("engine-fan").children(
-    marks.map(({ logo, label }, index) =>
-      h.li
-        .class("engine-chip")
-        .style({ "--i": String(index) })
-        .children(h.span.class("logo-tile").children(Logo(h, logo, 14)), label),
-    ),
-  ),
-);
 
 /** The logos of a notebook's engines, or of its file format when it names none. */
 const notebookMarks = (notebook: Host.Notebook): ReadonlyArray<Mark> => {
@@ -130,7 +130,7 @@ const notebookMarks = (notebook: Host.Notebook): ReadonlyArray<Mark> => {
     return engines;
   }
   const logo = notebookFileLogo(notebook.path ?? notebook.name);
-  return logo === undefined ? [] : [{ logo, label: logo }];
+  return logo === undefined ? [] : [{ logo, label: undefined }];
 };
 
 const NotebookRows = LauncherPageDef.fragment(
@@ -149,14 +149,11 @@ const NotebookRows = LauncherPageDef.fragment(
     }
 
     const marks = catalog.notebooks.map(notebookMarks);
-    const slots = Math.max(
-      1,
-      ...marks.map((mark) => Math.min(mark.length, stackLimit)),
-    );
+    const slots = Math.max(1, ...marks.map((mark) => mark.length));
 
     return h.ul
       .class("notebook-rows")
-      .attr("data-slots", String(slots))
+      .style({ "--slots": String(slots) })
       .children(
         catalog.notebooks.map((notebook, index) => {
           const views = h.props.views.filter((view) => View.available(view, notebook));
@@ -170,7 +167,6 @@ const NotebookRows = LauncherPageDef.fragment(
                 .class("notebook-row")
                 .attr("href", AppRoute.print(workspace(host.id, notebook.id)))
                 .children(
-                  LogoStack(h, engines),
                   h.span.class("notebook-row-text").children(
                     h.span.class("notebook-row-name").children(notebook.name),
                     h.span.class("notebook-row-meta").children(
@@ -191,7 +187,7 @@ const NotebookRows = LauncherPageDef.fragment(
                   ),
                   notebook.attachments.length > 0 &&
                     Presence(h, notebook.attachments, null),
-                  engines.length > 1 && EngineFan(h, engines),
+                  LogoStack(h, engines),
                 ),
               NotebookMenu(h, {
                 key: JSON.stringify([host.id, notebook.id]),

@@ -1162,6 +1162,46 @@ it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
   90_000,
 );
 
+it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
+  "spreads a composite notebook's engine logos in its launcher row on hover",
+  async () => {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+
+    try {
+      await page.goto(open);
+      const row = page.getByRole("link", { name: /^checkout\.mori/ });
+      const engines = ["DuckDB", "Python", "Lua", "JavaScript"];
+      // A logo is in view when the topmost element at its center is the logo itself.
+      const uncovered = (name: string) =>
+        row.getByRole("img", { name, exact: true }).evaluate((logo) => {
+          const box = logo.getBoundingClientRect();
+          return (
+            document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2) ===
+            logo
+          );
+        });
+
+      await row.waitFor();
+      expect(await uncovered("Lua")).toBe(false);
+      expect(await uncovered("JavaScript")).toBe(false);
+      // The toast region sits in the top layer from the start.
+      const popovers = page.locator(":popover-open");
+      const resting = await popovers.count();
+
+      await row.getByRole("img", { name: "DuckDB", exact: true }).hover();
+      for (const name of engines) {
+        await expect.poll(() => uncovered(name)).toBe(true);
+      }
+      expect(await page.getByRole("dialog").count()).toBe(0);
+      expect(await page.getByRole("tooltip").count()).toBe(0);
+      expect(await popovers.count()).toBe(resting);
+    } finally {
+      await page.close();
+    }
+  },
+  60_000,
+);
+
 async function openAddHost(page: Playwright.Page) {
   await page.getByRole("button", { name: "Add host" }).click();
   const dialog = page.getByRole("dialog", { name: "Add a host" });
