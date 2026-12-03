@@ -876,6 +876,83 @@ describe("Gateway.serve", () => {
     }
   });
 
+  it("answers a bookmark retryably while its host's catalog is unavailable", async () => {
+    const stateDir = await NodeFs.mkdtemp(
+      NodePath.join(NodeOs.tmpdir(), "mori-outage-"),
+    );
+
+    try {
+      const root = NodePath.join(await NodeFs.realpath(stateDir), "project");
+      await NodeFs.mkdir(root, { mode: 0o700 });
+      await NodeFs.writeFile(NodePath.join(root, "review.sql"), "select 42");
+      const catalog = { status: 200, type: "text/event-stream" };
+      const host = await upstream(catalog, () => [
+        {
+          event: "project",
+          data: {
+            project: {
+              id: "p1",
+              name: "SQL",
+              root,
+              status: "indexed",
+              message: null,
+              operations: [],
+            },
+          },
+        },
+        {
+          event: "notebook",
+          data: {
+            notebook: {
+              id: "n1",
+              project_id: "p1",
+              name: "review.sql",
+              path: "review.sql",
+              modified_at: null,
+              operations: [],
+            },
+          },
+        },
+      ]);
+      await publishRecord(stateDir, host.url, "host-token");
+
+      const gateway = await start({ discover: true, stateDir });
+      const headers = await session(gateway);
+      const [registered] = decodeHosts(
+        await (await fetch(new URL("/api/hosts", gateway.origin), { headers })).json(),
+      );
+      if (registered === undefined) {
+        throw new Error("The host is missing from discovery");
+      }
+      const route = new URL("/api/notebook-links", gateway.origin);
+      const locate = (address: Record<string, string>) => {
+        route.search = new URLSearchParams(address).toString();
+        return fetch(route, { headers });
+      };
+      const link = Schema.decodeUnknownSync(
+        Schema.Struct({
+          host: Schema.String,
+          notebook: Schema.String,
+          source: Schema.String,
+        }),
+      )(await (await locate({ host: registered.id, notebook: "n1" })).json());
+
+      catalog.status = 503;
+      const outage = await locate({ source: link.source });
+      expect(outage.status).toBe(503);
+      expect(await outage.json()).toMatchObject({
+        code: "notebook-link-catalog-unavailable",
+      });
+
+      catalog.status = 200;
+      const recovered = await locate({ source: link.source });
+      expect(recovered.status).toBe(200);
+      expect(await recovered.json()).toEqual(link);
+    } finally {
+      await NodeFs.rm(stateDir, { recursive: true, force: true });
+    }
+  });
+
   it("serves no file that a symbolic link in the web build points outside it", async () => {
     const outside = await NodeFs.mkdtemp(
       NodePath.join(NodeOs.tmpdir(), "mori-secret-"),

@@ -560,11 +560,24 @@ export function createHandler(options: Options & { readonly origin: () => string
     response.on("close", abort);
 
     try {
+      // A catalog the host could not serve says nothing about the bookmarked file, so
+      // the answer is a retryable 503, apart from the 404 of a file that is gone.
       const catalog = await readCatalog(
         host.summary.url,
         host.token,
         controller.signal,
-      );
+      ).catch(() => undefined);
+
+      if (catalog === undefined) {
+        if (!controller.signal.aborted) {
+          json(response, 503, {
+            code: "notebook-link-catalog-unavailable",
+            error:
+              "The notebook's host did not answer with its notebooks. Try again shortly.",
+          });
+        }
+        return;
+      }
       const identity = NotebookLinks.hostKey(host.summary.name, host.summary.url);
       const result = await NotebookLinks.resolve(
         catalog,

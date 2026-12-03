@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
-import { Effect, Layer } from "effect";
+import { Effect, Fiber, Layer } from "effect";
+import { TestClock } from "effect/testing";
 import * as Gateway from "../src/Gateway.ts";
 
 interface Sent {
@@ -128,4 +129,65 @@ describe("Gateway.authenticate", () => {
       assert.strictEqual(error._tag, "SessionRequired");
     }).pipe(Effect.provide(Gateway.layer({ origin, identity: "tab", fetch })));
   });
+});
+
+describe("Gateway.ResolveNotebook", () => {
+  const address = { source: "v1.host.path.file" };
+  const link = { host: "h1", notebook: "n1", source: address.source };
+
+  /** A gateway that answers each notebook-link request with the next of `statuses`. */
+  const answering = (statuses: ReadonlyArray<number>) => {
+    let asked = 0;
+    const fetch: typeof globalThis.fetch = async () => {
+      const status = statuses[asked] ?? 200;
+      asked += 1;
+      return status === 200
+        ? Response.json(link)
+        : Response.json(
+            { code: "notebook-link-catalog-unavailable", error: "Down" },
+            { status },
+          );
+    };
+    return { fetch, asked: () => asked };
+  };
+
+  const resolve = (fetch: typeof globalThis.fetch) =>
+    Gateway.ResolveNotebook.make({ address }).effect.pipe(
+      Effect.provide(Gateway.ResolveNotebook.layer),
+      Effect.provide(Gateway.layer({ origin, identity: "tab", fetch })),
+    );
+
+  it.effect(
+    "tries again while the gateway answers that the host's catalog is down",
+    () =>
+      Effect.gen(function* () {
+        const gateway = answering([503, 503]);
+        const fiber = yield* Effect.forkChild(resolve(gateway.fetch));
+        yield* TestClock.adjust("2 seconds");
+
+        assert.deepStrictEqual(yield* Fiber.join(fiber), link);
+        assert.strictEqual(gateway.asked(), 3);
+      }),
+  );
+
+  it.effect("gives up after three tries", () =>
+    Effect.gen(function* () {
+      const gateway = answering([503, 503, 503, 503]);
+      const fiber = yield* Effect.forkChild(Effect.flip(resolve(gateway.fetch)));
+      yield* TestClock.adjust("2 seconds");
+
+      assert.strictEqual((yield* Fiber.join(fiber))._tag, "Unreachable");
+      assert.strictEqual(gateway.asked(), 3);
+    }),
+  );
+
+  it.effect("rejects a missing notebook at once", () =>
+    Effect.gen(function* () {
+      const gateway = answering([404]);
+      const error = yield* Effect.flip(resolve(gateway.fetch));
+
+      assert.strictEqual(error._tag, "Rejected");
+      assert.strictEqual(gateway.asked(), 1);
+    }),
+  );
 });

@@ -28,7 +28,7 @@
 import type { Client } from "@mori/clients/Client";
 import { Query, Command } from "effect/ui";
 import * as Session from "@mori/clients/Session";
-import { Context, Effect, Layer, Schema } from "effect";
+import { Context, Effect, Layer, Schedule, Schema } from "effect";
 
 /** A host as the gateway lists it, without its token. */
 export const HostSummary = Schema.Struct({
@@ -374,6 +374,8 @@ export class ResolveNotebook extends Command.Service<ResolveNotebook>()(
       const gateway = yield* Service;
       const decode = readJson(NotebookLink);
 
+      // The gateway answers 503 while the notebook's host cannot list its notebooks,
+      // which a host does again once it recovers, so the address is tried a few times.
       return ({ address }) =>
         Effect.gen(function* () {
           const query = new URLSearchParams(address);
@@ -384,11 +386,19 @@ export class ResolveNotebook extends Command.Service<ResolveNotebook>()(
               response,
               "The gateway could not open the notebook.",
             );
-            return yield* new Rejected({ message });
+            return yield* response.status === 503
+              ? new Unreachable({ message })
+              : new Rejected({ message });
           }
 
           return yield* decode(response);
-        });
+        }).pipe(
+          Effect.retry({
+            schedule: Schedule.spaced("1 second"),
+            times: 2,
+            while: (error) => error._tag === "Unreachable",
+          }),
+        );
     }),
   );
 }
