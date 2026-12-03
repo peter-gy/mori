@@ -5,7 +5,8 @@
   "workspaces": [
     "apps/*",
     "packages/*",
-    "examples/*"
+    "examples/*",
+    "scripts"
   ],
   "type": "module",
   "scripts": {
@@ -15,7 +16,9 @@
     "test": "vp test run",
     "test:coverage": "vp test run --coverage --project unit",
     "test:browser": "vp test run --project browser",
-    "setup": "bun scripts/setup.ts"
+    "setup": "bun scripts/setup.ts",
+    "verify": "node scripts/verify.ts",
+    "verify:drift": "node scripts/verify.ts --drift"
   },
   "devDependencies": {
     "@cloudflare/oxlint-config": "0.2.0",

@@ -1,0 +1,8 @@
+{
+  "name": "@mori/scripts",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "tla": "0.0.10"
+  }
+}

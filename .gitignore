@@ -9,3 +9,4 @@ vendor/*
 !vendor/README.md
 __marimo__/
 mori-examples/
+__pycache__/

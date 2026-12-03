@@ -14,6 +14,7 @@ export default Vite.defineConfig({
             "apps/**/*.test.ts",
             "packages/**/*.test.ts",
             "examples/**/*.test.ts",
+            "scripts/**/*.test.ts",
           ],
           exclude: [...Vite.defaultExclude, ...browser],
         },

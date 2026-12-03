@@ -8,4 +8,9 @@
     "@fontsource-variable/inter",
     "@fontsource-variable/jetbrains-mono",
   ],
+  "workspaces": {
+    // tla-ts loads every spec by path, and tests load some through a dynamic import.
+    "packages/*": { "entry": ["specs/*.tla.ts"] },
+    "scripts": { "entry": ["fixtures/*.tla.ts"] },
+  },
 }
