@@ -208,7 +208,7 @@ md\`## Summary
 With **\${(growth * outlook.growth * 100).toFixed(1)}%** new signups a month and **\${(effectiveChurn * 100).toFixed(1)}%**
 churn in the **\${scenario}** scenario, the plan of record ends month \${months} with
 **\${_last.customers.toLocaleString("en-US")}** customers and **$\${_last.mrr.toLocaleString("en-US")}**
-of monthly recurring revenue. \${_plan ? "It turns a monthly profit in month **" + _plan.month + "**." : "It never turns a monthly profit."}
+of monthly recurring revenue. \${_plan ? html\`It turns a monthly profit in month <strong>\${_plan.month}</strong>.\` : "It never turns a monthly profit."}
 
 Across the simulated futures, final revenue runs from **$\${_quantile(0.1).toLocaleString("en-US")}**
 at the 10th percentile to **$\${_quantile(0.9).toLocaleString("en-US")}** at the 90th, and
@@ -619,7 +619,7 @@ const _classes = {
 md\`## Rule \${rule}
 
 Wolfram placed rule \${rule} in **\${_classes[_row.class]}**, with \${_same - 1} other rules.
-From the random row it \${_row.period ? "repeats every **" + _row.period + "** steps" : "has not repeated after 200 steps"},
+From the random row it \${_row.period ? html\`repeats every <strong>\${_row.period}</strong> steps\` : "has not repeated after 200 steps"},
 with \${Math.round(_row.density * 100)}% of cells on. Its mirror image is rule \${_row.mirror} and
 its complement, which swaps on and off, is rule \${_row.complement}. Both behave the same way.\``,
   ],
