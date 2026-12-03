@@ -1584,8 +1584,12 @@ it("queries and exports a retained table in the normal notebook output", async (
     const article = page.getByRole("article", { name: /records/ });
     await article.hover();
     await article.getByRole("button", { name: "Run cell", exact: true }).click();
-    await table.getByText(/^1–\d+ of 680 rows$/).waitFor();
-    expect(await table.getByRole("searchbox", { name: "Search rows" }).count()).toBe(0);
+    // A rerun with the same columns keeps the search and the filter.
+    await expect.poll(() => article.getAttribute("data-status")).toBe("current");
+    await table.getByText(/^1–\d+ of 339 rows · 680 total$/).waitFor();
+    expect(
+      await table.getByRole("searchbox", { name: "Search rows" }).inputValue(),
+    ).toBe("odd");
     const results = new URL(page.url());
     results.searchParams.set("panes", "results");
     await page.goto(results.toString());
