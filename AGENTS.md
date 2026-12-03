@@ -174,12 +174,64 @@ Discuss testing when the approach changes or a result matters to the reviewer.
 Interleave code snippets or pseudocode with prose when they make a new interface,
 its usage, or a behavior change easier to understand.
 
+## Verifying state machines
+
+Lifecycles that cross an `await`, a timer, a retry, or another owner have specs at
+`packages/<package>/specs/<Machine>.tla.ts`, such as
+[RunDispatch.tla.ts](packages/@mori-core/specs/RunDispatch.tla.ts). A spec is a
+TypeScript program that [tla-ts](https://github.com/aidenybai/tla-ts) compiles to
+TLA+ and model-checks. tla-ts is the `tla` package pinned in
+[scripts/package.json](scripts/package.json), and it runs on Node, not Bun. Each
+exported function of a spec is one action, every exported function that returns a
+boolean is a rule checked in every reachable state, `@terminating` marks a state
+where stopping is correct, and `@fair` with `@leadsTo` states liveness.
+
+```sh
+bun run verify                                            # every spec
+bun run verify -- packages/@mori-core/specs/RunDispatch.tla.ts
+bun run verify:drift                                      # commits since each @sync
+```
+
+Work on a machine in this order:
+
+1. Find the state. Look for values that must change together, status checks repeated
+   across closures, a flag set before an `await` and read after it, and a queue entry
+   or cache that outlives what it was made for. Name the actors that race over it.
+2. Write the spec. Start with the module comment that `verify:drift` reads: what the
+   machine is, `@covers` for each file it describes, `@sync` with the commit you
+   checked it against, and `@bounds`. Give one action per indivisible step of the
+   code, copy each guard from the code with the function it comes from, and name
+   rules for what they promise, such as `cancelledRunNeverReachesBackend`. Keep a
+   spec under about 10,000 distinct states by using two actors and small bounds.
+3. Make it fail once. Remove the guard a rule depends on, in the spec or in the code
+   it imports, run `bun run verify` on it, read the counterexample, and restore the
+   guard. A rule that never failed proves nothing.
+4. Replay every counterexample as a test through the boundary a consumer uses: Host
+   operations and the event stream, HTTP, real files, or the calls a backend
+   receives. A trace that does not reproduce is a model bug until shown otherwise.
+5. Add a model-based property with `it.effect.prop` from `@effect/vitest` and
+   `effect/Arbitrary`. Generate commands, drive the real module and the spec with
+   them, and compare what both show after each step. Import the spec after
+   `vi.resetModules()` for fresh module state, as
+   [RunDispatch.test.ts](packages/@mori-core/tests/RunDispatch.test.ts) does. Break
+   the code once and check that the property shrinks to a short sequence.
+6. Fix the bug where the state is owned, then run the spec, the replay, and the
+   property again.
+7. When `bun run verify:drift` lists commits for a spec, read them against the spec,
+   update the spec where the code changed, and move `@sync` to the commit you
+   checked.
+
+A spec can import a module of the code instead of copying its transitions, so tla-ts
+checks the shipped code. That module must have only type imports from `effect`,
+because a runtime import of Effect makes the generated TLA+ too large to check.
+
 ## Checks
 
 ```sh
 bun run check
 bun run knip
 bun run format
+bun run verify
 bun run test
 bun run test:coverage
 ```
