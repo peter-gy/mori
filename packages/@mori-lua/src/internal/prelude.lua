@@ -629,8 +629,12 @@ function Canvas:path(points, style)
     .. attributes(style, { stroke = draw.ink, fill = "none" }) .. "/>")
 end
 
+-- Text defaults travel as attributes, which a style's own attributes replace. A
+-- stylesheet rule would win over every attribute, whatever the style sets.
+local textDefaults = { fill = draw.text }
+
 function Canvas:text(x, y, text, style)
-  return add(self, '<text x="' .. coordinate(x) .. '" y="' .. coordinate(y) .. '"' .. attributes(style) .. ">"
+  return add(self, '<text x="' .. coordinate(x) .. '" y="' .. coordinate(y) .. '"' .. attributes(style, textDefaults) .. ">"
     .. xml(text) .. "</text>")
 end
 
@@ -856,7 +860,7 @@ local function svg(canvas)
   local frames = #canvas.frames
   local parts = {
     '<svg xmlns="http://www.w3.org/2000/svg" width="', w, '" height="', h, '" viewBox="0 0 ', w, " ", h,
-    '" role="img">',
+    '" role="img" font-family="', fonts.sans, '" font-size="12">',
   }
   if canvas.title then
     parts[#parts + 1] = "<title>" .. xml(canvas.title) .. "</title>"
@@ -864,8 +868,7 @@ local function svg(canvas)
   if canvas.description then
     parts[#parts + 1] = "<desc>" .. xml(canvas.description) .. "</desc>"
   end
-  parts[#parts + 1] = "<style>text{font:12px " .. fonts.sans .. ";fill:" .. draw.text
-    .. ";font-variant-numeric:tabular-nums}"
+  parts[#parts + 1] = "<style>text{font-variant-numeric:tabular-nums}"
   if frames > 1 then
     local seconds = frames / canvas.fps
     parts[#parts + 1] = string.format(

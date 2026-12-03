@@ -36,7 +36,7 @@ const sales = Format.encode({
       "})",
       "for i, row in ipairs(sales) do",
       "  local y = 4 + (i - 1) * 28",
-      "  chart:text(62, y + 15, row.region, { anchor = 'end' })",
+      "  chart:text(62, y + 15, row.region, { anchor = 'end', size = 14, weight = 600 })",
       "  chart:rect(70, y, x(row.units) - 70, 20, { fill = draw.palette[i], radius = 2 })",
       "  chart:text(x(row.units) + 6, y + 15, tostring(row.units), { fill = draw.muted })",
       "end",
@@ -55,6 +55,7 @@ beforeAll(async () => {
 
   await Fs.mkdir(compose);
   await Fs.writeFile(Path.join(compose, "sales.mori"), sales);
+  await Fs.writeFile(Path.join(compose, "styles.mori"), sales);
   await Util.promisify(Child.execFile)(
     Path.join(root, "node_modules/.bin/vp"),
     ["build", "--outDir", web],
@@ -179,6 +180,57 @@ it("draws the table a SQL cell produces in a Lua cell of a composite notebook", 
     const svg = decodeURIComponent((await chart.getAttribute("src")) ?? "");
     expect(svg).toContain(">east</text>");
     expect(svg).toContain('width="310"');
+  } finally {
+    await page.close();
+  }
+}, 60_000);
+
+it("renders each drawn text at the size, weight, and color its style sets", async () => {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+
+  try {
+    await page.goto(launch);
+    await page.getByRole("link", { name: /^styles\.mori/ }).click();
+    await page.getByRole("button", { name: /^Run notebook/ }).click();
+    const chart = page.getByRole("img", { name: "Units by region" });
+    await chart.waitFor({ timeout: 30_000 });
+    const svg = decodeURIComponent((await chart.getAttribute("src")) ?? "");
+
+    // The image hides its document, so an inline copy exposes the computed styles.
+    const styles = await page.evaluate((markup) => {
+      const holder = document.createElement("div");
+      holder.innerHTML = markup.slice(markup.indexOf("<svg"));
+      document.body.append(holder);
+      const style = (content: string) => {
+        const text = [...holder.querySelectorAll("text")].find(
+          (element) => element.textContent === content,
+        );
+        const computed = text ? getComputedStyle(text) : null;
+
+        return (
+          computed && {
+            size: computed.fontSize,
+            weight: computed.fontWeight,
+            fill: computed.fill,
+          }
+        );
+      };
+      const found = { region: style("east"), units: style("150") };
+      holder.remove();
+
+      return found;
+    }, svg);
+
+    expect(styles.region).toEqual({
+      size: "14px",
+      weight: "600",
+      fill: "rgb(59, 62, 71)",
+    });
+    expect(styles.units).toEqual({
+      size: "12px",
+      weight: "400",
+      fill: "rgb(111, 115, 125)",
+    });
   } finally {
     await page.close();
   }
