@@ -41,5 +41,13 @@ export default Vite.defineConfig({
       // `Gateway.serve`, `Discovery.publish`, `NodeFs.readFile`.
       "import/no-namespace": "off",
     },
+    overrides: [
+      {
+        // tla-ts checks every exported boolean function of a spec as an invariant, so
+        // the target a `@leadsTo` tag names stays unexported, read only by tla-ts.
+        files: ["**/specs/*.tla.ts"],
+        rules: { "no-unused-vars": "off" },
+      },
+    ],
   },
 });

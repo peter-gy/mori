@@ -516,14 +516,16 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             !cellIds.length ||
             !runner?.open
           ) {
-            return;
+            return null;
           }
-          yield* accept(
+          const run = yield* accept(
             runtime,
             { kind: "runtime" },
             (runId) => ({ kind: "cells", runId, document: current, cellIds }),
             null,
           );
+
+          return run.id;
         }),
       ),
     report: (event) =>

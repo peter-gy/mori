@@ -35,7 +35,11 @@ interface Link {
   readonly active: () => boolean;
   binding?: Sources.Binding;
   generation?: string | undefined;
-  queued?: boolean;
+  /**
+   * The run the notebook accepted to run the link again, or null while the request is
+   * out. Absent until the link asks, and again after the notebook declined.
+   */
+  queued?: Protocol.RunId | null | undefined;
   /** The source names the source did not bind when the link ran. */
   readonly waiting: Set<string>;
   status: State["status"];
@@ -499,6 +503,32 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     yield* Effect.uninterruptible(commit(link, values, true));
   });
 
+  /**
+   * Asks the notebook to run the link's cell again, once per link. The notebook can
+   * decline, as when an edit moved the document's etag, and a declined request leaves
+   * the link free to ask again on its next refresh.
+   */
+  const rerun = Effect.fnUntraced(function* (link: Link) {
+    const schedule = options.context.schedule;
+    if (link.queued !== undefined || schedule === undefined) {
+      return;
+    }
+    // Claimed before the call, so a refresh meanwhile cannot ask a second time.
+    link.queued = null;
+    const run = yield* schedule(link.runtime, options.document().etag, [
+      link.cell.id,
+    ]).pipe(
+      Effect.onExit((exit) =>
+        Effect.sync(() => {
+          if (exit._tag === "Failure") {
+            link.queued = undefined;
+          }
+        }),
+      ),
+    );
+    link.queued = run ?? undefined;
+  });
+
   const refresh = Effect.fnUntraced(function* (link: Link) {
     if (!current(link)) {
       clear(link);
@@ -581,14 +611,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           link.waiting.has(name.source) &&
           bound !== undefined &&
           Sources.provenance(binding, name.source, bound.revision) !== undefined &&
-          options.autorun &&
-          options.context.schedule &&
-          !link.queued
+          options.autorun
         ) {
-          link.queued = true;
-          yield* options.context.schedule(link.runtime, options.document().etag, [
-            link.cell.id,
-          ]);
+          yield* rerun(link);
         }
         continue;
       }
@@ -632,12 +657,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           freshness: status === "unbound" ? "unbound" : "unknown",
         });
       } else if (!options.revisions.has(local) && options.context.schedule) {
-        if (!link.queued) {
-          link.queued = true;
-          yield* options.context.schedule(link.runtime, options.document().etag, [
-            link.cell.id,
-          ]);
-        }
+        yield* rerun(link);
       } else if (
         (v.revision.execution_id !== held.source_revision.execution_id ||
           v.revision.update !== held.source_revision.update ||

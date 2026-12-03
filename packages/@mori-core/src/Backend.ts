@@ -486,12 +486,18 @@ export interface Context {
     change: (document: Document.State) => Document.State["appConfig"] | undefined,
   ) => Effect.Effect<void>;
   readonly currentDocument?: () => Document.State;
-  /** Queues a runtime-origin run while the runtime and accepted document are current. */
+  /**
+   * Queues a runtime-origin run while the runtime and accepted document are current.
+   *
+   * Answers the id of the run the notebook accepted, or null when it declined: the
+   * runtime is no longer the ready one, the document's etag moved, no cells were named,
+   * or the runtime stopped taking runs.
+   */
   readonly schedule?: (
     runtimeId: Protocol.RuntimeId,
     etag: Protocol.Etag,
     cells: ReadonlyArray<Protocol.CellId>,
-  ) => Effect.Effect<void>;
+  ) => Effect.Effect<Protocol.RunId | null>;
   readonly notebookId: Protocol.NotebookId;
   /** The document as the notebook starts with it. */
   readonly document: Document.State;
