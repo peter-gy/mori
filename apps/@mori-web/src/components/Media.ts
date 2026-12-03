@@ -250,8 +250,10 @@ export const RenderFrame = Mount.make(
           next.style.height = `${height}px`;
           remember(html, height);
         }
+        // The replacement stays where it loaded: moving a frame in the document
+        // loads it again.
         next.removeAttribute("data-incoming");
-        frame.replaceWith(next);
+        frame.remove();
         frame = next;
         incoming = undefined;
       };
