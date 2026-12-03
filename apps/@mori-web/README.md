@@ -116,7 +116,7 @@ const views = [
 const Web = App.make<View.Requirements<(typeof views)[number]>>(views);
 ```
 
-Each parameter button submits a run with the cell revision the host accepted. The Notebook, Graph, and Flow views mark a cell with a short seafoam glow when it gets a new result, staggered by dependency layer. The Variables view flashes a row whose revision changed. The Runs view draws each run's executions as a timeline, and the Freshness view groups stale cells by reason as their state changes.
+Each parameter button submits a run with the cell revision the host accepted. While a cell waits to rerun or runs, its previous output, console, and error stay in place, dimmed, until the new result arrives. A table keeps its column widths, scroll, and filters through a rerun that returns the same columns, and its earlier rows stay until the new rows load. An HTML output loads its new document behind the current one and swaps once it has sized itself. The Notebook, Graph, and Flow views mark a cell with a short seafoam glow when it gets a new result, staggered by dependency layer. The Variables view flashes a row whose revision changed. The Runs view draws each run's executions as a timeline, and the Freshness view groups stale cells by reason as their state changes.
 
 A cell whose first line names its engine, as the cells of a composite notebook do with `%%sql`, `%%python`, and `%%js`, shows that engine's logo beside its name in the Notebook view. A cell with SQL in its declared syntax opens in the SQL editor, which completes names, toggles comments, and runs a selection inside that SQL when the notebook's scratch code is SQL.
 
