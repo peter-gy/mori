@@ -870,6 +870,11 @@ function controlled(options: {
   return { engine, ports: () => new Set(ports), children: () => children };
 }
 
+/** The notebook record a create answers with. */
+const decodeCreated = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ id: Schema.String, name: Schema.String })),
+);
+
 /** Whether nothing listens on a loopback port any more. */
 const closed = (port: string) =>
   fetch(`http://127.0.0.1:${port}/`).then(
@@ -878,13 +883,15 @@ const closed = (port: string) =>
   );
 
 live("a child notebook of the private marimo", () => {
-  it("is stopped and deleted when its composite runtime stops, each request under its own key", async () => {
+  it("is stopped with its composite runtime and deleted with its notebook, each request under its own key", async () => {
     const requests: Array<{
       readonly method: string;
       readonly path: string;
       readonly key: string | null;
       readonly status: number;
     }> = [];
+    /** The notebooks the engine created in the private marimo, by name. */
+    const created = new Map<string, string>();
     const recording: typeof globalThis.fetch = async (input, init) => {
       const url = new URL(
         typeof input === "object" && "url" in input ? input.url : input,
@@ -896,6 +903,14 @@ live("a child notebook of the private marimo", () => {
         key: new Headers(init?.headers).get("idempotency-key"),
         status: response.status,
       });
+      if (init?.method === "POST" && url.pathname.endsWith("/notebooks")) {
+        const record = Option.getOrUndefined(
+          decodeCreated(await response.clone().text()),
+        );
+        if (record !== undefined) {
+          created.set(record.name, record.id);
+        }
+      }
       return response;
     };
     const python: Engines.Engine = {
@@ -916,14 +931,40 @@ live("a child notebook of the private marimo", () => {
       expect((await notebook.run("value")).state).toMatchObject({
         outcome: { kind: "succeeded" },
       });
+      const sent = (method: string, path: string) =>
+        requests.filter(
+          (request) => request.method === method && request.path.endsWith(path),
+        );
+      // The startup probe creates a notebook of its own, named for the probe, and the
+      // child that runs the cells is the one whose runtime the engine started.
+      const children = [...created].flatMap(([name, id]) =>
+        !name.startsWith("mori-probe") &&
+        sent("PUT", `/notebooks/${id}/runtime`).length > 0
+          ? [id]
+          : [],
+      );
+      expect(children).toHaveLength(1);
+
+      const [child] = children;
+      const answered = (method: string, path: string) =>
+        sent(method, path).find((request) => request.status < 300);
+
       data(await notebook.client.stop());
       await until(
-        async () => requests.some((request) => request.method === "DELETE"),
+        () => answered("DELETE", `/notebooks/${child}/runtime`) !== undefined,
+        30_000,
+      );
+      data(await notebook.client.delete());
+      await until(
+        () => answered("DELETE", `/notebooks/${child}`) !== undefined,
         30_000,
       );
 
-      const deleted = requests.find((request) => request.method === "DELETE");
-      expect(deleted?.status).toBeLessThan(300);
+      const stop = answered("DELETE", `/notebooks/${child}/runtime`);
+      const deleted = answered("DELETE", `/notebooks/${child}`);
+      expect(stop?.key).toEqual(expect.any(String));
+      expect(deleted?.key).toEqual(expect.any(String));
+      expect(stop?.key).not.toBe(deleted?.key);
       const keys = requests.flatMap((request) =>
         request.key === null ? [] : [request.key],
       );
