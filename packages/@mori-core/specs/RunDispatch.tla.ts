@@ -9,7 +9,7 @@
  *
  * @covers packages/@mori-core/src/Notebook.ts
  * @covers packages/@mori-core/src/internal/executions.ts
- * @sync 6f5c55d
+ * @sync b7a2764
  * @bounds two runs, one runtime, each run accepted at most once
  * @module
  */

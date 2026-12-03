@@ -12,7 +12,7 @@
  *
  * @covers packages/@mori-core/src/Files.ts
  * @covers packages/@mori-core/src/FileStore.ts
- * @sync 6f5c55d
+ * @sync b7a2764
  * @bounds one save, one in-place writer that writes once, the original file and the save's temporary file
  * @module
  */

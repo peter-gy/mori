@@ -4,7 +4,7 @@
  * way to a new one, and the last user to close a session closes it.
  *
  * @covers packages/@mori-compose/src/Sources.ts
- * @sync 6f5c55d
+ * @sync b7a2764
  * @bounds two links on one source notebook, three notebook sessions, two catalog sessions
  * @module
  */

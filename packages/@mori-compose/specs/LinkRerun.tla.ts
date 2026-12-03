@@ -9,7 +9,7 @@
  *
  * @covers packages/@mori-compose/src/Links.ts
  * @covers packages/@mori-core/src/Notebook.ts
- * @sync 6f5c55d
+ * @sync b7a2764
  * @bounds one link, one name, two edits
  * @module
  */
