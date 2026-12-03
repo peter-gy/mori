@@ -1,0 +1,87 @@
+/**
+ * Saving a SQL notebook's sidecar while another program writes it. The file system is
+ * real. A barrier lets the other program write just before the save renames its file.
+ */
+import * as NodeFs from "node:fs/promises";
+import * as NodeOs from "node:os";
+import * as NodePath from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
+import { vi } from "vite-plus/test";
+import * as Document from "@mori/core/Document";
+import { Protocol } from "@mori/core";
+import { Effect } from "effect";
+import * as Sidecar from "../src/internal/sidecar.ts";
+
+const renaming = vi.hoisted(() => ({ work: null as (() => Promise<void>) | null }));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeFs>();
+  const rename: typeof actual.rename = async (...args) => {
+    const work = renaming.work;
+    renaming.work = null;
+    await work?.();
+
+    return actual.rename(...args);
+  };
+
+  return { ...actual, rename, default: { ...actual, rename } };
+});
+
+let dir: string;
+
+beforeEach(async () => {
+  dir = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-sidecar-"));
+  renaming.work = null;
+});
+
+afterEach(async () => {
+  await NodeFs.rm(dir, { recursive: true, force: true });
+});
+
+const cell = (code: string): Protocol.CellInput => ({
+  id: Protocol.Schemas.CellId.make("a"),
+  code,
+  name: "a",
+  config: {},
+});
+
+const document = (code: string) =>
+  Document.make({
+    notebookId: Protocol.Schemas.NotebookId.make("n1"),
+    cells: [cell(code)],
+  });
+
+describe("a sidecar save", () => {
+  it.effect(
+    "asks for a decision and keeps their write when it lands before the rename",
+    () =>
+      Effect.gen(function* () {
+        const file = NodePath.join(dir, "db.sqlite.mori.json");
+        const sidecar = yield* Sidecar.open(file, [cell("SELECT 1")]);
+        yield* sidecar.save(document("SELECT 2"), {});
+        renaming.work = () => NodeFs.writeFile(file, "theirs");
+
+        const problem = yield* Effect.flip(sidecar.save(document("SELECT 3"), {}));
+
+        expect(problem).toBeInstanceOf(Protocol.Problems.DecisionRequiredProblem);
+        expect(yield* Effect.promise(() => NodeFs.readFile(file, "utf8"))).toBe(
+          "theirs",
+        );
+      }),
+  );
+
+  it.effect("saves over the version it read once the user chose to overwrite", () =>
+    Effect.gen(function* () {
+      const file = NodePath.join(dir, "db.sqlite.mori.json");
+      const sidecar = yield* Sidecar.open(file, [cell("SELECT 1")]);
+      yield* sidecar.save(document("SELECT 2"), {});
+      yield* Effect.promise(() => NodeFs.writeFile(file, "theirs"));
+
+      yield* sidecar.save(document("SELECT 3"), { sidecar: "overwrite" });
+
+      expect(yield* Effect.promise(() => NodeFs.readFile(file, "utf8"))).toContain(
+        "SELECT 3",
+      );
+    }),
+  );
+});

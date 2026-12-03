@@ -15,6 +15,22 @@ export const overlay = Schema.Struct({
   appConfig: Schema.Record(Schema.String, Schema.Json),
 });
 
+/** Another program wrote the sidecar since this host last read or wrote it. */
+const changed = () =>
+  new Protocol.Problems.DecisionRequiredProblem({
+    detail: "The notebook sidecar changed on disk.",
+    decisions: [
+      {
+        id: "sidecar",
+        prompt: "Resolve the sidecar change",
+        options: [
+          { id: "reload", label: "Reload saved cells" },
+          { id: "overwrite", label: "Save this revision" },
+        ],
+      },
+    ],
+  });
+
 export const open = Effect.fnUntraced(function* (
   file: string,
   seed: ReadonlyArray<Protocol.CellInput>,
@@ -73,19 +89,7 @@ export const open = Effect.fnUntraced(function* (
       }
 
       if (decisions.sidecar !== "overwrite") {
-        return yield* new Protocol.Problems.DecisionRequiredProblem({
-          detail: "The notebook sidecar changed on disk.",
-          decisions: [
-            {
-              id: "sidecar",
-              prompt: "Resolve the sidecar change",
-              options: [
-                { id: "reload", label: "Reload saved cells" },
-                { id: "overwrite", label: "Save this revision" },
-              ],
-            },
-          ],
-        });
+        return yield* changed();
       }
     }
 
@@ -106,7 +110,11 @@ export const open = Effect.fnUntraced(function* (
         2,
       ) + "\n";
 
-    yield* attempt(() => Files.replaceAt(file, raw));
+    const saved = yield* attempt(() => Files.replaceAt(file, raw, current));
+
+    if (saved === null) {
+      return yield* changed();
+    }
     previous = raw;
   }, lock.withPermits(1));
 

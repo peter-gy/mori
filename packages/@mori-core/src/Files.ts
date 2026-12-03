@@ -205,18 +205,35 @@ export async function create(
 }
 
 /**
- * Replaces the file at the absolute path `full` in one step and answers the new file's
- * identity: a synced temporary file beside it is renamed into place, so a reader sees
- * the old file or the new one, never part of either.
+ * Replaces the file at the absolute path `full` with `text` while it still holds `base`,
+ * the text the caller last read there, and answers the new file's identity. A null
+ * `base` creates the file when none is there.
+ *
+ * A synced temporary file beside it is renamed into place, so a reader sees the old file
+ * or the new one, never part of either. Answers null when another program changed or
+ * created the file first, which keeps their version.
  */
-export function replaceAt(full: string, text: string): Promise<Identity> {
-  return writeReplacement(full, text);
+export async function replaceAt(
+  full: string,
+  text: string,
+  base: string | null,
+): Promise<Identity | null> {
+  try {
+    return await writeReplacement(full, text, (temporary) =>
+      commitOver(full, temporary, base === null ? null : { text: base }),
+    );
+  } catch (error) {
+    if (isFileChanged(error)) {
+      return null;
+    }
+    throw error;
+  }
 }
 
 async function writeReplacement(
   full: string,
   text: string,
-  beforeCommit?: (file: Identity) => Promise<void>,
+  commit: (temporary: string, file: Identity) => Promise<void>,
 ): Promise<Identity> {
   const temporary = `${full}.${NodeCrypto.randomBytes(8).toString("hex")}.tmp`;
 
@@ -230,8 +247,7 @@ async function writeReplacement(
       await overwrite(handle, text);
       await handle.sync();
       const file = await identity(handle);
-      await beforeCommit?.(file);
-      await NodeFs.rename(temporary, full);
+      await commit(temporary, file);
       return file;
     } finally {
       await handle.close();
@@ -239,15 +255,6 @@ async function writeReplacement(
   } finally {
     await NodeFs.rm(temporary, { force: true });
   }
-}
-
-/** Replaces the notebook file at `path` in one step, as {@link replaceAt} does. */
-export async function replace(
-  root: string,
-  path: string,
-  text: string,
-): Promise<Identity> {
-  return replaceAt(await target(root, path), text);
 }
 
 /** The notebook's contents and file identity when the store last read or saved it. */
@@ -267,7 +274,86 @@ class FileChanged extends Error {
 
 const isFileChanged = Schema.is(Schema.instanceOf(FileChanged));
 
-/** Saves against the store's last observed revision, or asks the caller to resolve a conflict. */
+/** The whole text of the file `handle` holds, read from its start. */
+async function contents(handle: NodeFs.FileHandle) {
+  const chunks: Array<Buffer> = [];
+
+  for (let position = 0; ;) {
+    const chunk = Buffer.alloc(64 * 1024);
+    const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
+
+    if (bytesRead === 0) {
+      return Buffer.concat(chunks).toString("utf8");
+    }
+    chunks.push(chunk.subarray(0, bytesRead));
+    position += bytesRead;
+  }
+}
+
+/**
+ * Renames `temporary` over `full` only while the file there is `base`, and puts back a
+ * write that reaches `base` before the rename.
+ *
+ * The check opens the file at `full` and compares its text, and its identity when `base`
+ * names one, with `base`.
+ * The rename can only follow, so a program that writes the file in place can still
+ * write between the check and the rename. The held file is read again after the rename,
+ * and when its text changed, that text is renamed back over `full` and the commit fails
+ * with {@link FileChanged}. A program that replaces the file by renaming another over it
+ * between the check and the rename is not detected: no POSIX call renames only over a
+ * given file.
+ *
+ * Without a `base`, the temporary file is linked at `full`, which fails when another
+ * program created a file there first.
+ */
+async function commitOver(
+  full: string,
+  temporary: string,
+  base: { readonly text: string; readonly file?: Identity } | null,
+) {
+  if (base === null) {
+    await NodeFs.link(temporary, full).catch((error: unknown) => {
+      throw errorCode(error) === "EEXIST" ? new FileChanged(false) : error;
+    });
+    return;
+  }
+  const held = await NodeFs.open(full, O_RDONLY | O_NOFOLLOW).catch(
+    (error: unknown) => {
+      throw errorCode(error) === "ENOENT" ? new FileChanged(true) : error;
+    },
+  );
+
+  try {
+    const found = await held.stat({ bigint: true });
+
+    if (
+      !found.isFile() ||
+      (base.file !== undefined && !same(found, base.file)) ||
+      (await contents(held)) !== base.text
+    ) {
+      throw new FileChanged(false);
+    }
+    await NodeFs.rename(temporary, full);
+    const after = await contents(held);
+
+    if (after !== base.text) {
+      await writeReplacement(full, after, (restored) => NodeFs.rename(restored, full));
+      throw new FileChanged(false);
+    }
+  } finally {
+    await held.close();
+  }
+}
+
+/**
+ * Saves against the store's last observed revision, or asks the caller to resolve a
+ * conflict.
+ *
+ * The save replaces only the file it read here: a write by another program that lands
+ * before the rename makes the save answer a conflict with that write still in the file,
+ * including after an `overwrite` decision. See {@link commitOver} for the one ordering it
+ * cannot detect.
+ */
 export async function save(
   root: string,
   path: string,
@@ -301,23 +387,17 @@ export async function save(
   let after: string | undefined;
 
   try {
-    const file = await writeReplacement(full, text, async (prepared) => {
+    const file = await writeReplacement(full, text, async (temporary, prepared) => {
       // The receipt names the prepared inode. A later replacement at the path cannot inherit it.
       after = SaveReceipts.fileKey(prepared);
       if (bookmarkState !== undefined && location !== undefined && before && after) {
         await SaveReceipts.prepare(bookmarkState, location, before, after);
       }
 
-      const currentPath = await target(root, path);
-      const current = await NodeFs.lstat(full, { bigint: true }).catch(absent);
-      if (
-        currentPath !== full ||
-        (current === null
-          ? onDisk !== null
-          : !current.isFile() || onDisk === null || !same(current, onDisk.file))
-      ) {
-        throw new FileChanged(current === null);
+      if ((await target(root, path)) !== full) {
+        throw new FileChanged(false);
       }
+      await commitOver(full, temporary, onDisk);
     });
     if (bookmarkState !== undefined && location !== undefined && before && after) {
       await SaveReceipts.forget(bookmarkState, location, before);

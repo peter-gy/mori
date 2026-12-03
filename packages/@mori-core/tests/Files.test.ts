@@ -59,7 +59,11 @@ describe("a store's ledger", () => {
     const ledger = Files.ledger();
 
     ledger.own("a.js", await Files.create(root, "a.js", "a"));
-    ledger.refresh("a.js", await Files.replace(root, "a.js", "saved"));
+    const saved = await Files.save(root, "a.js", "saved", undefined, undefined);
+    if (saved.kind !== "saved") {
+      throw new Error("The save did not save");
+    }
+    ledger.refresh("a.js", saved.file);
 
     expect(await ledger.delete(root, "n1", "a.js")).toBe("a.js");
     expect(await exists("a.js")).toBe(false);
