@@ -374,14 +374,16 @@ export const CellOutputView = <M>(
     return MediaView(h, cell.output);
   }
   const props = { target, data, label: cell.label };
+  // A rerun that returns the same columns updates the mounted grid, which keeps its
+  // column widths, scroll and filters and shows the earlier rows until the new
+  // ones load. A result with other columns starts a fresh grid.
   return RelationTable(h, {
     key: JSON.stringify([
       cell.id,
       target.host,
       target.notebook,
       data.source.kind,
-      data.source.kind === "host" ? data.source.execution : null,
-      data.revision,
+      data.columns,
     ]),
     props:
       data.source.kind === "host" && operations.includes("mori.sql.selection")

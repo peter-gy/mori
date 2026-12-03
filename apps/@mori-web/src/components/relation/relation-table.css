@@ -692,6 +692,15 @@ th[data-numeric] .relation-bars-tip {
   opacity: 0.8;
 }
 
+/* Rows of the result a rerun replaced stay in place, dimmed, until the new rows load. */
+.relation-scroll tbody {
+  transition: opacity var(--duration-fast) var(--ease);
+}
+
+.relation-scroll[data-stale] tbody {
+  opacity: 0.55;
+}
+
 .relation-scroll .relation-spacer td {
   height: auto;
   padding: 0;

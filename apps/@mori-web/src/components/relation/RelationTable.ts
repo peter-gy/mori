@@ -56,6 +56,16 @@ const RelationTableProps = Schema.Struct({
 });
 type RelationTableProps = typeof RelationTableProps.Type;
 
+/**
+ * Pages and column profiles last loaded for one revision of the result. When a
+ * rerun replaces the result under a mounted grid, the grid keeps drawing these until
+ * the new revision's own rows and profiles arrive, so it never empties.
+ */
+const Held = <S extends Schema.Top>(value: S) =>
+  Schema.NullOr(
+    Schema.Struct({ revision: Schema.String, values: Schema.Array(value) }),
+  );
+
 const RelationTableModel = Schema.Struct({
   offset: Schema.Number,
   height: Schema.Number,
@@ -87,6 +97,8 @@ const RelationTableModel = Schema.Struct({
   attempt: Schema.Number,
   notice: Schema.String,
   download: Schema.NullOr(Schema.File),
+  heldPages: Held(Relations.Page),
+  heldProfiles: Held(Relations.Profile),
 });
 type RelationTableModel = typeof RelationTableModel.Type;
 
@@ -121,6 +133,7 @@ const RelationTableMessage = UiSchema.TaggedEnum({
   RequestedRow: { offset: Schema.Number },
   ScrolledGrid: { offset: Schema.Number, height: Schema.Number, jump: Schema.Number },
   ReceivedRows: {},
+  ReceivedProfiles: {},
   OpenedJump: {},
   ChangedJumpInput: { value: Schema.String },
   SubmittedJump: {},
@@ -261,6 +274,8 @@ const RelationTableDef = Html.component({
     rowInput: null,
     gridFocused: false,
     jump: { ...model.jump, row: model.offset },
+    heldPages: null,
+    heldProfiles: null,
   }),
   events: UiSchema.TaggedEnum({
     AddedQueryCell: { cell: Schema.String, accepted: Notebook.Accepted },
@@ -297,6 +312,7 @@ const RelationTableDef = Html.component({
           source: props.data.source,
           query: pageQuery(model, offset),
           attempt: model.attempt,
+          revision: props.data.revision,
         })),
       debounce: "80 millis",
       onChange: () => RelationTableMessage.ReceivedRows(),
@@ -310,8 +326,10 @@ const RelationTableDef = Html.component({
           source: props.data.source,
           query: { kind: "profile" as const, column, ...filtersOf(model) },
           attempt: model.attempt,
+          revision: props.data.revision,
         })),
       debounce: "140 millis",
+      onChange: () => RelationTableMessage.ReceivedProfiles(),
       restore: false,
     },
   },
@@ -334,21 +352,51 @@ const loadedProfile = (result: Read) =>
     ? result.value
     : null;
 
-function rowAt(blocks: Blocks, index: number) {
-  for (const { result } of blocks) {
-    const page = loadedPage(result);
-    if (page && index >= page.offset && index < page.offset + page.rows.length) {
+function pageRow(pages: ReadonlyArray<Relations.Page>, index: number) {
+  for (const page of pages) {
+    if (index >= page.offset && index < page.offset + page.rows.length) {
       return page.rows[index - page.offset];
     }
   }
   return undefined;
 }
 
-function visibleData(blocks: Blocks, model: RelationTableModel, total: number) {
+const loadedPages = (blocks: Blocks) =>
+  blocks.flatMap(({ result }) => loadedPage(result) ?? []);
+
+const rowAt = (blocks: Blocks, index: number) => pageRow(loadedPages(blocks), index);
+
+/** What a replaced result left behind, or nothing once the current revision holds it. */
+const replaced = <A>(
+  held: { readonly revision: string; readonly values: ReadonlyArray<A> } | null,
+  revision: string,
+): ReadonlyArray<A> => (held === null || held.revision === revision ? [] : held.values);
+
+/** Keeps what the current revision has loaded, or what an earlier one held until then. */
+const hold = <A>(
+  held: { readonly revision: string; readonly values: ReadonlyArray<A> } | null,
+  revision: string,
+  values: ReadonlyArray<A>,
+) => (values.length === 0 ? held : { revision, values });
+
+/**
+ * The visible rows, each from the current revision when loaded, otherwise from the
+ * revision it replaced, marked `stale`.
+ */
+function visibleData(
+  blocks: Blocks,
+  model: RelationTableModel,
+  total: number,
+  previous: ReadonlyArray<Relations.Page>,
+) {
   const { start, end } = rowRange(model, total);
+  const pages = loadedPages(blocks);
   return Array.from({ length: Math.max(0, end - start) }, (_, position) => {
     const index = start + position;
-    return { index, cells: rowAt(blocks, index) };
+    const cells = pageRow(pages, index);
+    return cells === undefined
+      ? { index, cells: pageRow(previous, index), stale: true }
+      : { index, cells, stale: false };
   });
 }
 type VisibleData = ReturnType<typeof visibleData>;
@@ -649,8 +697,17 @@ const update = RelationTableDef.update(($, message) => {
         active: null,
         columns: props.data.columns.map((_, i) => i),
       });
+    case "ReceivedProfiles":
+      return $.evolve({
+        heldProfiles: hold(
+          model.heldProfiles,
+          props.data.revision,
+          $.queries.profiles.flatMap(({ result }) => loadedProfile(result) ?? []),
+        ),
+      });
     case "ReceivedRows": {
-      const pages = $.queries.rows.flatMap(({ result }) => loadedPage(result) ?? []);
+      const pages = loadedPages($.queries.rows);
+      const heldPages = hold(model.heldPages, props.data.revision, pages);
       const total = pages[0]?.total;
       const first = pages.find((page) => page.offset === 0);
       const layout =
@@ -663,12 +720,12 @@ const update = RelationTableDef.update(($, message) => {
             )
           : model.layout;
       if (total === undefined || (model.total === total && layout === model.layout)) {
-        return model;
+        return heldPages === model.heldPages ? model : $.evolve({ heldPages });
       }
       const counts =
         props.data.source.kind === "catalog" && !model.search && !model.filters.length
-          ? { total, catalogTotal: total, layout }
-          : { total, layout };
+          ? { total, catalogTotal: total, layout, heldPages }
+          : { total, layout, heldPages };
       if (model.offset >= total && model.offset !== 0) {
         return $.evolve({
           ...destination(model, total, model.offset),
@@ -1575,7 +1632,11 @@ const menuLabels = {
   "download-parquet": "Parquet",
 } satisfies Record<`download-${Table.ExportFormat}`, string>;
 
-/** Mounts the shared grid. Key it by the result's execution and revision to reset on replacement. */
+/**
+ * Mounts the shared grid. A new key resets it. Under the same key, a replaced result
+ * keeps the layout, scroll and filters, and its earlier rows show dimmed until the
+ * new revision's rows load.
+ */
 export const RelationTable = RelationTableDef.make({
   init: ({ props }) => ({
     offset: 0,
@@ -1604,13 +1665,21 @@ export const RelationTable = RelationTableDef.make({
     gridFocused: false,
     attempt: 0,
     download: null,
+    heldPages: null,
+    heldProfiles: null,
   }),
   update,
   view: (h, model) => {
     const props = h.props;
     const columns = props.data.columns;
     const total = model.total ?? props.data.rows ?? 0;
-    const rows = visibleData(h.queries.rows, model, total);
+    const rows = visibleData(
+      h.queries.rows,
+      model,
+      total,
+      replaced(model.heldPages, props.data.revision),
+    );
+    const heldProfiles = replaced(model.heldProfiles, props.data.revision);
     const lastVisible = Math.min(
       total,
       model.offset + Viewport.visibleRows(model.height),
@@ -1628,8 +1697,10 @@ export const RelationTable = RelationTableDef.make({
       failed === null &&
       (model.total === null ||
         rows.some(
-          ({ index, cells }) =>
-            index >= model.offset && index < lastVisible && cells === undefined,
+          ({ index, cells, stale }) =>
+            index >= model.offset &&
+            index < lastVisible &&
+            (cells === undefined || stale),
         ));
     const labels = columnLabels(columns);
     const { widths, kinds } =
@@ -1638,8 +1709,9 @@ export const RelationTable = RelationTableDef.make({
       const entry = h.queries.profiles.find(
         ({ args }) => args.query.kind === "profile" && args.query.column === column,
       );
+      const profile = entry === undefined ? null : loadedProfile(entry.result);
       return {
-        profile: entry === undefined ? null : loadedProfile(entry.result),
+        profile: profile ?? heldProfiles.find((held) => held.column === column) ?? null,
         result: entry?.result,
       };
     };
@@ -1778,6 +1850,9 @@ export const RelationTable = RelationTableDef.make({
                 "aria-rowcount": model.total === null ? undefined : String(total + 1),
                 "aria-multiselectable": "true",
                 "aria-busy": waiting ? "true" : undefined,
+                "data-stale": rows.some(({ stale, cells }) => stale && cells)
+                  ? ""
+                  : undefined,
                 tabindex: "0",
               })
               .style({ "--row-digits": String(digits) })
