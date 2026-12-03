@@ -1149,7 +1149,11 @@ it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
           .getByRole("row")
           .filter({ has: page.getByRole("cell", { name, exact: false }) })
           .getByRole("img");
-      await expect.poll(() => origin("width").getAttribute("alt")).toBe("DuckDB");
+      // The first run starts the DuckDB and JavaScript engines, which takes several
+      // seconds on a two-core CI runner.
+      await expect
+        .poll(() => origin("width").getAttribute("alt"), { timeout: 30_000 })
+        .toBe("DuckDB");
       await expect.poll(() => origin("area").getAttribute("alt")).toBe("JavaScript");
     } finally {
       await page.close();
