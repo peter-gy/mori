@@ -55,7 +55,7 @@ it("reconnects to a source catalog after its stream gave up on refusals", async 
   }
 });
 
-it("follows a source notebook with a new session once the shared one gave up", async () => {
+it("follows a source notebook with a new session once the shared one gave up, and keeps sharing it", async () => {
   const source = await openJs({
     "rates.js": notebookFile({ growth: "const growth = 2;" }),
   });
@@ -107,8 +107,14 @@ it("follows a source notebook with a new session once the shared one gave up", a
 
     expect(second.session).not.toBe(first.session);
     expect(second.session.state.status).not.toBe("closed");
-    second.close();
+
+    // The old binding closing last of its session leaves the new session shared.
     first.close();
+    const third = await resolve();
+
+    expect(third.session).toBe(second.session);
+    third.close();
+    second.close();
   } finally {
     sources.close();
     await source.close();
