@@ -398,7 +398,7 @@
 /* A notebook that runs several engines fans them out while a pointer rests on its row
    or the row has keyboard focus. A card rises from the stack into the space above the
    row, and each engine slides apart from the tile it was tucked behind, so the row
-   keeps its layout and its name stays clear. */
+   keeps its layout and its name stays clear. On touch the row's menu names them. */
 .engine-fan {
   --fan-ease: cubic-bezier(0.23, 1, 0.32, 1);
   position: absolute;
@@ -473,6 +473,16 @@
     transform: none;
     transition: none !important;
   }
+}
+
+.menu-engines {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  margin: 0 0 4px;
+  padding: 4px 4px 6px;
+  border-bottom: 1px solid var(--hairline-faint);
+  list-style: none;
 }
 
 /* Every card keeps its actions in one row along its bottom edge. */

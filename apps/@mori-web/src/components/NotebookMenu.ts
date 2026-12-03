@@ -2,7 +2,14 @@
 import { Command, Router, UiSchema } from "@effect/ui";
 import { Dialog, Menu } from "@effect/ui-kit";
 import { Html } from "@effect/ui/html";
-import { Button, Icon, isIconName } from "@mori/design";
+import {
+  Button,
+  Icon,
+  Logo,
+  cellEngineLabel,
+  cellLogo,
+  isIconName,
+} from "@mori/design";
 import * as Host from "@mori/view/Host";
 import * as View from "@mori/view/View";
 import { Schema } from "effect";
@@ -43,6 +50,7 @@ const NotebookMenuProps = Schema.Struct({
       project: Schema.String,
       operations: Schema.Array(Schema.String),
       sourceVisible: Schema.NullOr(Schema.Boolean),
+      engines: Schema.optional(Schema.Array(Schema.String)),
     }),
   ),
   views: Schema.optional(Schema.Array(View.Info)),
@@ -275,6 +283,13 @@ export const NotebookMenu = Html.component({
             value: "view:" + view.id,
             href: AppRoute.print(workspace(h.props.host, notebook.id, view.id)),
           }));
+    // A touch screen has no hover to fan out a row's engines, so the menu names them.
+    const engines = inWorkspace
+      ? []
+      : (notebook?.engines ?? []).flatMap((engine) => {
+          const logo = cellLogo(engine);
+          return logo === undefined ? [] : [{ logo, label: cellEngineLabel(engine) }];
+        });
     const items = [
       ...views.map(({ view, value }) => ({ value, label: view.title })),
       ...actions.map((action) => ({ value: action, label: labels[action] })),
@@ -331,6 +346,21 @@ export const NotebookMenu = Html.component({
                       h.div.class(views.length > 0 ? "md-popup view-menu" : "md-popup"),
                     )
                     .children(
+                      model.menu &&
+                        engines.length > 1 &&
+                        h.ul
+                          .class("menu-engines")
+                          .attr("aria-hidden", "true")
+                          .children(
+                            engines.map(({ logo, label }) =>
+                              h.li
+                                .class("engine-chip")
+                                .children(
+                                  h.span.class("logo-tile").children(Logo(h, logo, 14)),
+                                  label,
+                                ),
+                            ),
+                          ),
                       model.menu &&
                         views.map(({ view, value, href }) =>
                           menu
