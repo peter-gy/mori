@@ -1,9 +1,11 @@
 /* The notebook reads as one document: cells sit on the page in a single column,
    separated by whitespace. Each cell's chrome stays quiet until a pointer or focus
-   reaches it. A caption in the gap above the cell names it, and a toolbar at the
-   caption's end runs it and opens its actions. The gutter left of the column holds a
-   thin bar in the cell's state color and a handle that moves it. All of it floats
-   beside the cell, so nothing shifts as a run moves through the notebook. */
+   reaches it. A frame output reports the pointer itself with `data-pointer`, since
+   the page can lose its hover over a frame that runs in a process of its own. A
+   caption in the gap above the cell names it, and a toolbar at the caption's end
+   runs it and opens its actions. The gutter left of the column holds a thin bar in
+   the cell's state color and a handle that moves it. All of it floats beside the
+   cell, so nothing shifts as a run moves through the notebook. */
 
 .nb {
   --nb-gutter: 56px;
@@ -65,7 +67,7 @@
     opacity var(--duration) var(--ease);
 }
 
-.nb-cell:hover .nb-state {
+.nb-cell:is(:hover, :has(.media-frame[data-pointer])) .nb-state {
   background-color: rgba(17, 26, 74, 0.26);
 }
 
@@ -190,7 +192,14 @@
   cursor: grabbing;
 }
 
-.nb-cell:is(:hover, :focus-within, [data-selected], [data-menu], [data-lifted])
+.nb-cell:is(
+    :hover,
+    :has(.media-frame[data-pointer]),
+    :focus-within,
+    [data-selected],
+    [data-menu],
+    [data-lifted]
+  )
   .nb-handle,
 .nb-handle:focus-visible {
   opacity: 1;
@@ -218,6 +227,7 @@
 
 .nb-cell:is(
     :hover,
+    :has(.media-frame[data-pointer]),
     :focus-within,
     [data-selected],
     [data-dirty],
@@ -305,7 +315,14 @@
   color: var(--ink);
 }
 
-.nb-cell:is(:hover, :focus-within, [data-selected], [data-menu]) .nb-toolbar {
+.nb-cell:is(
+    :hover,
+    :has(.media-frame[data-pointer]),
+    :focus-within,
+    [data-selected],
+    [data-menu]
+  )
+  .nb-toolbar {
   opacity: 1;
 }
 
@@ -375,7 +392,9 @@
     color var(--duration-fast) var(--ease);
 }
 
-.nb-cell:is(:hover, :focus-within) .nb-insert[data-edge="bottom"] .nb-insert-plus {
+.nb-cell:is(:hover, :has(.media-frame[data-pointer]), :focus-within)
+  .nb-insert[data-edge="bottom"]
+  .nb-insert-plus {
   opacity: 0.6;
 }
 
@@ -622,7 +641,7 @@
     background-color var(--duration-fast) var(--ease);
 }
 
-.nb-cell:is(:hover, :focus-within) .nb-code-strip {
+.nb-cell:is(:hover, :has(.media-frame[data-pointer]), :focus-within) .nb-code-strip {
   color: var(--ink-muted);
 }
 

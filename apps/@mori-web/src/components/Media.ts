@@ -80,14 +80,18 @@ const policy = (nonce: string) =>
   ].join("; ");
 
 /**
- * Reports the document's height to the page whenever it changes.
+ * Reports the document's height to the page whenever it changes, and whether the
+ * pointer is over the document.
  *
  * A frame with an opaque origin can't be measured from outside, so the frame measures
- * itself. The sandbox allows scripts only for this one, which the policy pins by
- * nonce. It captures the root and the parent before the host's markup is parsed, so
- * markup that shadows `document` or `window` properties by name can't redirect it.
+ * itself. Chromium can run such a frame in a process of its own, and then the page
+ * loses its hover while the pointer is over the frame, so the frame reports the
+ * pointer moving over it, at most every 100 ms, and leaving it. The sandbox allows
+ * scripts only for this one, which the policy pins by nonce. It captures the root and
+ * the parent before the host's markup is parsed, so markup that shadows `document` or
+ * `window` properties by name can't redirect it.
  */
-const sizer = `(() => {
+const reporter = `(() => {
   const root = document.documentElement;
   const target = parent;
   let last = -1;
@@ -98,6 +102,18 @@ const sizer = `(() => {
       target.postMessage({ height }, "*");
     }
   }).observe(root);
+  let moved = -Infinity;
+  root.addEventListener("pointermove", () => {
+    const now = performance.now();
+    if (now - moved > 100) {
+      moved = now;
+      target.postMessage({ pointer: true }, "*");
+    }
+  }, { passive: true });
+  root.addEventListener("pointerleave", () => {
+    moved = -Infinity;
+    target.postMessage({ pointer: false }, "*");
+  });
 })();`;
 
 /** Parses in a template so output resources stay inert before the frame policy applies. */
@@ -145,11 +161,11 @@ function sanitize(html: string) {
   return template.innerHTML;
 }
 
-/** The frame's whole document: the policy first, then the sizer, then the output. */
+/** The frame's whole document: the policy first, then the reporter, then the output. */
 function frameDocument(html: string, nonce: string): string {
   const body = sanitize(html);
 
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy(nonce)}"><meta name="referrer" content="no-referrer"><style>${sheet}</style><script nonce="${nonce}">${sizer}</script></head><body>${body}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy(nonce)}"><meta name="referrer" content="no-referrer"><style>${sheet}</style><script nonce="${nonce}">${reporter}</script></head><body>${body}</body></html>`;
 }
 
 /** The tallest a frame grows, so content sized by the frame's own height settles. */
@@ -157,8 +173,10 @@ const maxHeight = 4000;
 
 const FrameSize = Schema.Struct({ height: Schema.Finite });
 const decodeFrameSize = Schema.decodeUnknownOption(FrameSize);
+const FramePointer = Schema.Struct({ pointer: Schema.Boolean });
+const decodeFramePointer = Schema.decodeUnknownOption(FramePointer);
 
-/** The height a frame's sizer reports in `event`, clamped, or undefined for any other message. */
+/** The height a frame's reporter sends in `event`, clamped, or undefined for any other message. */
 const reported = (event: MessageEvent) => {
   const size = decodeFrameSize(event.data);
   return Option.isSome(size)
@@ -211,13 +229,14 @@ const createFrame = () => {
   return frame;
 };
 
-/** How long a loaded replacement waits for its sizer before it shows anyway. */
+/** How long a loaded replacement waits for its reporter before it shows anyway. */
 const settleAfterLoad = 400;
 
 /**
  * Creates a sandboxed frame in the node once it comes near the visible part of the
- * pane, loads sanitized HTML into it, and sizes the frame to the height its sizer
- * reports.
+ * pane, loads sanitized HTML into it, and sizes the frame to the height its reporter
+ * sends. While the pointer is over the frame shown, the node carries `data-pointer`,
+ * which the notebook reads as hover over the cell.
  *
  * New HTML, as a rerun sends, loads into a second, hidden frame laid over the first.
  * The replacement takes the first one's place once it reports its height, so the
@@ -285,7 +304,17 @@ export const RenderFrame = Mount.make(
       };
 
       const listen = (event: MessageEvent) => {
-        const height = event.source === null ? undefined : reported(event);
+        if (event.source === null) {
+          return;
+        }
+        const pointer = decodeFramePointer(event.data);
+        if (Option.isSome(pointer)) {
+          if (event.source === frame.contentWindow) {
+            node.toggleAttribute("data-pointer", pointer.value.pointer);
+          }
+          return;
+        }
+        const height = reported(event);
         if (height === undefined) {
           return;
         }
@@ -297,12 +326,25 @@ export const RenderFrame = Mount.make(
         }
       };
 
+      // A frame in a process of its own can miss the pointer leaving it, and the page
+      // may still count the pointer over whatever it hovered before. Any move the page
+      // receives itself is off the frame, so it clears the mark.
+      const elsewhere = (event: PointerEvent) => {
+        if (node.hasAttribute("data-pointer") && event.target !== frame) {
+          node.removeAttribute("data-pointer");
+        }
+      };
+
       yield* Effect.acquireRelease(
-        Effect.sync(() => globalThis.addEventListener("message", listen)),
+        Effect.sync(() => {
+          globalThis.addEventListener("message", listen);
+          document.addEventListener("pointermove", elsewhere, { passive: true });
+        }),
         () =>
           Effect.sync(() => {
             clearTimeout(fallback);
             globalThis.removeEventListener("message", listen);
+            document.removeEventListener("pointermove", elsewhere);
           }),
       );
 

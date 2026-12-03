@@ -65,7 +65,7 @@ beforeAll(async () => {
     ...[1440, 390].map((width) =>
       NodeFs.writeFile(NodePath.join(notebooks, `hidden-${width}.js`), hidden),
     ),
-    ...["toggle", "inputs", "fields"].map((name) =>
+    ...["toggle", "inputs", "fields", "frame"].map((name) =>
       NodeFs.writeFile(NodePath.join(notebooks, `${name}.js`), source),
     ),
     writeExamples(databases),
@@ -229,6 +229,49 @@ it("shows and hides the code of an executed cell", async () => {
     expect(await saved("toggle.js")).not.toContain('// @cell total {"hide_code":true}');
   } finally {
     await page.close();
+  }
+}, 60_000);
+
+it("shows a cell's toolbar while the pointer is over its frame output", async () => {
+  // Desktop Chrome isolates sites and runs a sandboxed frame in a process of its own,
+  // where the page loses its hover while the pointer is over the frame.
+  const isolated = await Playwright.chromium.launch({
+    args: ["--site-per-process", "--enable-features=IsolateSandboxedIframes"],
+  });
+  try {
+    const page = await isolated.newPage({ viewport: { width: 1440, height: 900 } });
+    const pane = await run(page, /^frame\.js/);
+    const bars = pane.getByRole("article", { name: "Cell 2: bars" });
+    const frame = bars.locator("iframe");
+    await frame.waitFor();
+    const toolbar = bars.getByRole("button", { name: "Show code" });
+    // How opaque the eye draws, through every element that fades it.
+    const shown = () =>
+      toolbar.evaluate((node) => {
+        let opacity = 1;
+        for (let at: Element | null = node; at !== null; at = at.parentElement) {
+          opacity *= Number(getComputedStyle(at).opacity);
+        }
+        return String(opacity);
+      });
+
+    const bounds = await box(frame);
+    const over = () =>
+      page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2, {
+        steps: 4,
+      });
+    await page.mouse.move(1, 1);
+    await expect.poll(shown).toBe("0");
+    await over();
+    await expect.poll(shown).toBe("1");
+    await page.mouse.move(1, 1, { steps: 4 });
+    await expect.poll(shown).toBe("0");
+    await over();
+    await expect.poll(shown).toBe("1");
+    await toolbar.click();
+    await bars.getByRole("textbox", { name: "Code of bars" }).waitFor();
+  } finally {
+    await isolated.close();
   }
 }, 60_000);
 
