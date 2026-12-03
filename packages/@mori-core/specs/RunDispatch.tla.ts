@@ -1,11 +1,14 @@
 /**
  * Run dispatch in @mori/core's Notebook: how accepted runs reach the backend, and how
- * cancellation, interruption and a stop take them back.
+ * cancellation, interruption, a stop, and a backend that exits on its own take them
+ * back.
  *
  * Each exported action is one indivisible step of `Notebook.ts`. The runner's hand-off
  * is two steps: `reserve` runs under the host lock and `send` calls the backend after
  * the lock is released, still holding `control`. Commands that take `control` (cancel,
  * interrupt, stop) cannot run between them, while backend reports and new runs can.
+ * The backend's `Exited` report is one of them: it closes the runner from a fiber of
+ * its own, so a run reserved just before can still go to the exited backend.
  *
  * @covers packages/@mori-core/src/Notebook.ts
  * @covers packages/@mori-core/src/internal/executions.ts
@@ -40,6 +43,9 @@ let reserved: Run | "none" = "none";
 const sent: Array<Run> = [];
 const cancelledInQueue = new Set<Run>();
 const completed = new Set<Run>();
+// Whether the backend exited on its own, and the runs it received after that.
+let exited = false;
+const sentAfterExit: Array<Run> = [];
 
 const complete = (run: Run) => {
   status.set(run, "completed");
@@ -84,6 +90,9 @@ export const send = () => {
     return;
   }
   sent.push(reserved);
+  if (exited) {
+    sentAfterExit.push(reserved);
+  }
   reserved = "none";
   control = "free";
 };
@@ -140,6 +149,26 @@ export const backendStops = () => {
   }
 };
 
+// The backend's Exited report while the runner is open: endRuntime() interrupts every
+// run, and closeRunner() drops what the runner still had queued and lands the run in
+// flight. The runner's scope closes from a fiber of its own, so a reserved run can
+// still be sent.
+export const backendExits = () => {
+  if (!runnerOpen) {
+    return;
+  }
+  runnerOpen = false;
+  exited = true;
+  for (const run of runs) {
+    if (status.get(run) === "queued" || status.get(run) === "running") {
+      complete(run);
+    }
+  }
+  pending.clear();
+  inFlight.clear();
+  queue.length = 0;
+};
+
 // The backend's Started report for the run's first execution.
 export const backendStarts = (run: Run) => {
   if (!sent.includes(run) || status.get(run) !== "queued") {
@@ -178,6 +207,9 @@ export const pendingAndInFlightAreDisjoint = () =>
 /** A run starts only once the backend received it. */
 export const onlySentRunsStart = () =>
   runs.every((run) => status.get(run) !== "running" || sent.includes(run));
+
+/** After the backend exits, at most the run the runner had reserved reaches it. */
+export const exitedBackendGetsNoNewRuns = () => sentAfterExit.length <= 1;
 
 /** A completed run stays completed. */
 export const completedRunsStayCompleted = () =>
