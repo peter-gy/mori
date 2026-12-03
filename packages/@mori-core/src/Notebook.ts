@@ -481,11 +481,24 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const used = Deferred.makeUnsafe<void>();
   const markUsed = Deferred.succeed(used, undefined).pipe(Effect.asVoid);
 
+  /** Waits for a run to complete, and answers it, or undefined once the notebook let it go. */
+  const awaitRun = (runId: string) =>
+    Effect.suspend(() => {
+      const waiter = runWaiters.get(runId);
+
+      if (waiter) {
+        return Deferred.await(waiter);
+      }
+
+      return Effect.sync(() => executions.run(runId));
+    });
+
   // The engine holds the backend, and every call goes through it.
   const engine = yield* Engine.make(options.backend, {
     notebookId,
     document: options.document,
     awaitUse: Deferred.await(used),
+    awaitRun: (runId) => Effect.asVoid(awaitRun(runId)),
     currentDocument: () => Ref.getUnsafe(document),
     updateConfig: (change) =>
       locked(
@@ -2394,16 +2407,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         }),
       ),
 
-    awaitRun: (runId) =>
-      Effect.suspend(() => {
-        const waiter = runWaiters.get(runId);
-
-        if (waiter) {
-          return Deferred.await(waiter);
-        }
-
-        return Effect.sync(() => executions.run(runId));
-      }),
+    awaitRun,
 
     awaitRuntime: (runtimeId) =>
       Effect.suspend(() => {

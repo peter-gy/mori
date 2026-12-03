@@ -1,38 +1,53 @@
 /**
  * A link that ran before its source bound a name, asking its notebook to run it again.
  *
- * Once the source binds the name, a refresh of the link asks the notebook to schedule
- * the link's cell against the document's etag. The notebook declines when an edit moved
- * the etag in between. Every edit wakes the links through the coordinator's analysis,
- * so a declined link asks again. An accepted run executes the link, which holds a
- * sample of the name.
+ * The transitions are the shipped reducer in `src/internal/rerun.ts`. Each refresh of
+ * the link that finds the source's revision of the name unheld wants the link's cell run
+ * for that revision and asks the notebook to schedule it against the document's etag.
+ * The notebook declines when an edit moved the etag in between, and every edit wakes
+ * the links, so a declined link asks again. An admitted run either executes the link,
+ * which then holds the revision the source has at that moment, or is cancelled before it
+ * gets there. Either way the run completes and the link learns it.
  *
  * @covers packages/@mori-compose/src/Links.ts
+ * @covers packages/@mori-compose/src/internal/rerun.ts
  * @covers packages/@mori-core/src/Notebook.ts
  * @sync b7a2764
- * @bounds one link, one name, two edits
+ * @bounds one link, one name, two source revisions, two edits, one cancellation
  * @module
  */
-// Whether the source bound the name, and whether the link holds a sample of it.
-let bound = false;
-let held = false;
-// `link.queued`: absent, the request out, or a run the notebook accepted.
-let queued: "none" | "asking" | "accepted" = "none";
-// The document's etag, as an edit count, and the etag the request carried.
+import * as Rerun from "../src/internal/rerun.ts";
+
+// The source's revision of the name, 0 before it binds, and the revision the link holds.
+let revision = 0;
+let held = 0;
+// The link's rerun demand, as the reducer keeps it.
+let demand: Rerun.State = Rerun.initial;
+// The document's etag, as an edit count, and the etag an outstanding request carries.
 let etag = 0;
-let asked = 0;
+let asking: number | "none" = "none";
+// The run the notebook admitted and has yet to complete.
+let admitted: string | "none" = "none";
+let runs = 0;
 // The sliding wake queue of `Links.make`.
 let woken = false;
-// Observation: runs the notebook accepted for the link.
-let accepted = 0;
 
-// The source runs the cell that binds the name, and its stream wakes the link.
-export const sourceBinds = () => {
-  if (bound) {
+// Observations: the revisions a run was admitted for, how many runs were cancelled,
+// and whether the source published a revision after the cancellation.
+const admittedFor: Array<number> = [];
+let cancelled = 0;
+let publishedAfterCancel = false;
+
+const keyOf = (published: number) => "r" + String(published);
+
+// The source binds the name or rebinds it, and its stream wakes the link.
+export const sourcePublishes = () => {
+  if (revision === 2) {
     return;
   }
-  bound = true;
+  revision += 1;
   woken = true;
+  publishedAfterCancel = cancelled > 0;
 };
 
 // An unrelated edit moves the etag, and its analysis wakes the links.
@@ -45,57 +60,95 @@ export const edit = () => {
 };
 
 /**
- * refresh() then rerun(): a bound, unheld name asks once. A refresh holds the links'
- * permit across the request, so the next one waits for the notebook's answer.
+ * refresh(): a bound, unheld revision is wanted, and an owed run is asked for. A
+ * refresh holds the links' permit across the request, so the next one waits for the
+ * notebook's answer.
  *
  * @fair
  */
 export const refresh = () => {
-  if (!woken || queued === "asking") {
+  if (!woken || asking !== "none") {
     return;
   }
   woken = false;
-  if (bound && !held && queued === "none") {
-    queued = "asking";
-    asked = etag;
+  if (revision > held) {
+    demand = Rerun.step(demand, {
+      _tag: "Wanted",
+      want: { key: keyOf(revision), cells: ["link"] },
+    })[0];
+  }
+  const [next, ask] = Rerun.step(demand, { _tag: "Refreshed" });
+  demand = next;
+  if (ask !== null) {
+    asking = etag;
   }
 };
 
-/** Notebook.schedule under the host lock. @fair */
+/** Notebook.schedule under the host lock: admits while the etag is the one asked for. @fair */
 export const decide = () => {
-  if (queued !== "asking") {
+  if (asking === "none") {
     return;
   }
-  if (asked === etag) {
-    queued = "accepted";
-    accepted += 1;
-    return;
+  if (asking === etag) {
+    runs += 1;
+    admitted = "run" + String(runs);
+    if (demand._tag === "Asking") {
+      admittedFor.push(Number(demand.want.key.slice(1)));
+    }
+    demand = Rerun.step(demand, { _tag: "Answered", run: admitted })[0];
+  } else {
+    demand = Rerun.step(demand, { _tag: "Answered", run: null })[0];
   }
-  queued = "none";
+  asking = "none";
 };
 
-/** The accepted run executes the link, which samples the bound name. @fair */
+/**
+ * The admitted run executes the link, which samples the source's current revision. The
+ * run makes a new link with nothing owed.
+ *
+ * @fair
+ */
 export const linkRuns = () => {
-  if (queued !== "accepted") {
+  if (admitted === "none") {
     return;
   }
-  held = true;
-  queued = "none";
+  held = revision;
+  demand = Rerun.initial;
+  admitted = "none";
+};
+
+// A client cancels the admitted run before it reaches the link. The run completes, and
+// the link's wait for it wakes the links.
+export const cancel = () => {
+  if (admitted === "none" || cancelled === 1) {
+    return;
+  }
+  demand = Rerun.step(demand, { _tag: "Completed", run: admitted })[0];
+  admitted = "none";
+  cancelled += 1;
+  woken = true;
 };
 
 /** @terminating */
-export const settled = () => held && etag === 2 && !woken;
+export const settled = () =>
+  revision === 2 && etag === 2 && !woken && asking === "none" && admitted === "none";
 
 // Rules
 
-/** The notebook runs the link again at most once. */
-export const oneRerun = () => accepted <= 1;
+/** The notebook admits at most one run of the link for each source revision. */
+export const oneRunPerRevision = () =>
+  admittedFor.every((wanted, index) => admittedFor.indexOf(wanted) === index);
 
-const holdsTheName = () => held;
+/** The link asks only for the revision it lacks. */
+export const asksOnlyForWhatItLacks = () =>
+  demand._tag === "Idle" || Number(demand.want.key.slice(1)) > held;
+
+const holdsTheLatest = () => held === revision;
 
 /**
- * Once the source binds the name, the link comes to hold it.
+ * A revision the source publishes after a cancellation comes to be held, so a cancelled
+ * run never leaves the link waiting on its demand.
  *
- * @leadsTo holdsTheName
+ * @leadsTo holdsTheLatest
  */
-export const boundNameIsSampled = () => bound;
+export const publishedAfterCancelIsSampled = () => publishedAfterCancel;

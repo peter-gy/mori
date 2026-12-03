@@ -498,6 +498,12 @@ export interface Context {
     etag: Protocol.Etag,
     cells: ReadonlyArray<Protocol.CellId>,
   ) => Effect.Effect<Protocol.RunId | null>;
+  /**
+   * Waits until a run the notebook accepted completes, whatever its outcome, as when a
+   * client cancels it before it reaches its cells. Answers at once for a run that
+   * already completed.
+   */
+  readonly awaitRun?: (runId: Protocol.RunId) => Effect.Effect<void>;
   readonly notebookId: Protocol.NotebookId;
   /** The document as the notebook starts with it. */
   readonly document: Document.State;

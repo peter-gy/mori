@@ -15,12 +15,13 @@
  */
 import * as Backend from "@mori/core/Backend";
 import type * as Document from "@mori/core/Document";
-import type * as Protocol from "@mori/core/Protocol";
+import * as Protocol from "@mori/core/Protocol";
 import * as Freshness from "@mori/clients/Freshness";
 import * as Crypto from "node:crypto";
 import * as Session from "@mori/clients/Session";
-import { Data, Effect, Queue, Semaphore, Schema, Result } from "effect";
+import { Data, Effect, Queue, Scope, Semaphore, Schema, Result } from "effect";
 import * as Grammar from "./Grammar.ts";
+import * as Rerun from "./internal/rerun.ts";
 import * as Sources from "./Sources.ts";
 import type * as Spool from "./Spool.ts";
 
@@ -35,11 +36,8 @@ interface Link {
   readonly active: () => boolean;
   binding?: Sources.Binding;
   generation?: string | undefined;
-  /**
-   * The run the notebook accepted to run the link again, or null while the request is
-   * out. Absent until the link asks, and again after the notebook declined.
-   */
-  queued?: Protocol.RunId | null | undefined;
+  /** The runs the link owes: of its own cell, and of the cells that read its names. */
+  readonly owed: { link: Rerun.State; readers: Rerun.State };
   /** The source names the source did not bind when the link ran. */
   readonly waiting: Set<string>;
   status: State["status"];
@@ -125,6 +123,11 @@ function codeOf(binding: Sources.Binding) {
     )
     .digest("hex");
 }
+/** Names a source revision of `name`, so a link recognizes a want it already served. */
+const revisionOf = (
+  name: string,
+  revision: { readonly execution_id: string; readonly update: number },
+) => `${name}@${revision.execution_id}:${revision.update}`;
 /** The source notebook a binding names within one source host session. */
 const identity = (binding: Sources.Binding) =>
   JSON.stringify([binding.grant.name, binding.notebook.id]);
@@ -156,6 +159,7 @@ const traced = (binding: Sources.Binding, names: ReadonlyArray<string>) =>
   });
 
 export const make = Effect.fnUntraced(function* (options: Options) {
+  const scope = yield* Scope.Scope;
   const links = new Map<string, Link>();
   /** The source notebook each link cell last committed a sample of in this session. */
   const committed = new Map<string, string>();
@@ -337,6 +341,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       checked.push({ ...value, sourceCell, provenance });
     }
     const readers = new Set<Protocol.CellId>();
+    /** The local revisions the readers have yet to read. */
+    const fresh: Array<string> = [];
     for (const { local, sampled, sourceCell, provenance } of checked) {
       const blob = sampled.blob;
       const name = link.names.get(local) ?? blank(sampled.variable.name);
@@ -398,6 +404,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           for (const reader of options.readers(link.cell.id, local)) {
             readers.add(reader);
           }
+          fresh.push(revisionOf(local, localRevision));
         }
       }
     }
@@ -441,11 +448,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     }
     yield* options.publish;
     if (options.autorun && readers.size) {
-      yield* (
-        options.context.schedule?.(link.runtime, options.document().etag, [
-          ...readers,
-        ]) ?? Effect.void
-      );
+      yield* ask(link, "readers", { key: fresh.join(" "), cells: [...readers] });
     }
   });
 
@@ -476,6 +479,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       ),
       producers: new Map(),
       waiting: new Set(),
+      owed: { link: Rerun.initial, readers: Rerun.initial },
     };
     links.set(cell.id, link);
     yield* options.publish;
@@ -524,29 +528,60 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   });
 
   /**
-   * Asks the notebook to run the link's cell again, once per link. The notebook can
-   * decline, as when an edit moved the document's etag, and a declined request leaves
-   * the link free to ask again on its next refresh.
+   * Asks the notebook for a run the link owes, after recording `want` when one is
+   * given. The run the notebook admits serves the want once it completes, which wakes
+   * the links, so a want for newer revisions that waited on it is asked for next.
    */
-  const rerun = Effect.fnUntraced(function* (link: Link) {
+  const ask = Effect.fnUntraced(function* (
+    link: Link,
+    which: keyof Link["owed"],
+    want?: Rerun.Want,
+  ) {
     const schedule = options.context.schedule;
-    if (link.queued !== undefined || schedule === undefined) {
+    if (schedule === undefined) {
       return;
     }
-    // Claimed before the call, so a refresh meanwhile cannot ask a second time.
-    link.queued = null;
-    const run = yield* schedule(link.runtime, options.document().etag, [
-      link.cell.id,
-    ]).pipe(
+    const advance = (event: Rerun.Event) => {
+      const [state, request] = Rerun.step(link.owed[which], event);
+      link.owed[which] = state;
+      return request;
+    };
+    if (want !== undefined) {
+      advance({ _tag: "Wanted", want });
+    }
+    const request = advance({ _tag: "Refreshed" });
+    if (request === null) {
+      return;
+    }
+    const run = yield* schedule(
+      link.runtime,
+      options.document().etag,
+      request.cells.map((cell) => Protocol.Schemas.CellId.make(cell)),
+    ).pipe(
       Effect.onExit((exit) =>
         Effect.sync(() => {
           if (exit._tag === "Failure") {
-            link.queued = undefined;
+            advance({ _tag: "Failed" });
           }
         }),
       ),
     );
-    link.queued = run ?? undefined;
+    advance({ _tag: "Answered", run });
+    if (run === null) {
+      return;
+    }
+    const completed = Effect.sync(() => {
+      advance({ _tag: "Completed", run });
+      changed();
+    });
+    const awaitRun = options.context.awaitRun;
+    yield* awaitRun === undefined
+      ? completed
+      : awaitRun(run).pipe(
+          Effect.andThen(completed),
+          Effect.forkIn(scope),
+          Effect.asVoid,
+        );
   });
 
   const refresh = Effect.fnUntraced(function* (link: Link) {
@@ -611,6 +646,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       link.status = "resolved";
       link.message = null;
     }
+    /** The source revisions the link lacks, which its own cell has to run again for. */
+    const lacking: Array<string> = [];
     for (const [local, name] of link.names) {
       const held = name.samples.at(-1);
       if (!held) {
@@ -633,7 +670,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           Sources.provenance(binding, name.source, bound.revision) !== undefined &&
           options.autorun
         ) {
-          yield* rerun(link);
+          lacking.push(revisionOf(name.source, bound.revision));
         }
         continue;
       }
@@ -676,8 +713,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           state: status,
           freshness: status === "unbound" ? "unbound" : "unknown",
         });
-      } else if (!options.revisions.has(local) && options.context.schedule) {
-        yield* rerun(link);
+      } else if (!options.revisions.has(local)) {
+        lacking.push(revisionOf(name.source, v.revision));
       } else if (
         (v.revision.execution_id !== held.source_revision.execution_id ||
           v.revision.update !== held.source_revision.update ||
@@ -713,6 +750,14 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         });
       }
     }
+    yield* ask(
+      link,
+      "link",
+      lacking.length > 0
+        ? { key: lacking.join(" "), cells: [link.cell.id] }
+        : undefined,
+    );
+    yield* ask(link, "readers");
     yield* options.publish;
   });
   yield* Queue.take(wake).pipe(
