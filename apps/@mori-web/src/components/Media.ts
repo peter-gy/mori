@@ -158,17 +158,12 @@ const maxHeight = 4000;
 const FrameSize = Schema.Struct({ height: Schema.Finite });
 const decodeFrameSize = Schema.decodeUnknownOption(FrameSize);
 
-/** Sizes `node` to the height its own frame reports, ignoring every other window. */
-const resizeFrom = (node: HTMLIFrameElement) => (event: MessageEvent) => {
-  if (event.source === null || event.source !== node.contentWindow) {
-    return;
-  }
+/** The height a frame's sizer reports in `event`, clamped, or undefined for any other message. */
+const reported = (event: MessageEvent) => {
   const size = decodeFrameSize(event.data);
-
-  if (Option.isSome(size)) {
-    const height = Math.min(Math.max(Math.ceil(size.value.height), 0), maxHeight);
-    node.style.height = `${height}px`;
-  }
+  return Option.isSome(size)
+    ? Math.min(Math.max(Math.ceil(size.value.height), 0), maxHeight)
+    : undefined;
 };
 
 const randomNonce = () =>
@@ -176,15 +171,34 @@ const randomNonce = () =>
     byte.toString(16).padStart(2, "0"),
   ).join("");
 
+const createFrame = () => {
+  const frame = document.createElement("iframe");
+  frame.className = "media media-html";
+  frame.title = "Cell output";
+  frame.setAttribute(
+    "sandbox",
+    "allow-scripts allow-popups allow-popups-to-escape-sandbox",
+  );
+  frame.referrerPolicy = "no-referrer";
+  return frame;
+};
+
+/** How long a loaded replacement waits for its sizer before it shows anyway. */
+const settleAfterLoad = 400;
+
 /**
  * Creates a sandboxed frame in the node once it comes near the visible part of the
- * pane, loads sanitized HTML into it, again whenever the HTML changes, and sizes the
- * frame to the height its sizer reports.
+ * pane, loads sanitized HTML into it, and sizes the frame to the height its sizer
+ * reports.
+ *
+ * New HTML, as a rerun sends, loads into a second, hidden frame laid over the first.
+ * The replacement takes the first one's place once it reports its height, so the
+ * output never blanks or collapses while the new document loads.
  *
  * `allow-popups-to-escape-sandbox` lets a link the user clicks open as an ordinary
  * tab, while the frame's own document keeps its opaque origin and its policy. The
- * listener takes messages from this frame's window alone and clamps the height, so a
- * frame can't resize another output or grow without bound.
+ * listener takes messages from this output's frames alone and clamps the height, so
+ * a frame can't resize another output or grow without bound.
  */
 export const RenderFrame = Mount.make(
   "RenderFrame",
@@ -192,32 +206,68 @@ export const RenderFrame = Mount.make(
   (node: HTMLElement, _args, changes) =>
     Effect.gen(function* () {
       const nonce = randomNonce();
-      const frame = document.createElement("iframe");
+      let frame = createFrame();
+      let incoming: HTMLIFrameElement | undefined;
+      let fallback: ReturnType<typeof setTimeout> | undefined;
       let html: string | undefined;
       let placed = false;
+
+      const settle = (height: number | undefined) => {
+        const next = incoming;
+        if (next === undefined) {
+          return;
+        }
+        clearTimeout(fallback);
+        if (height !== undefined) {
+          next.style.height = `${height}px`;
+        }
+        next.removeAttribute("data-incoming");
+        frame.replaceWith(next);
+        frame = next;
+        incoming = undefined;
+      };
+
       const load = () => {
-        if (placed && html !== undefined) {
+        if (!placed || html === undefined) {
+          return;
+        }
+        if (frame.srcdoc === "") {
           frame.srcdoc = frameDocument(html, nonce);
+          return;
+        }
+        if (incoming === undefined) {
+          const next = createFrame();
+          next.setAttribute("data-incoming", "");
+          next.style.height = frame.style.height;
+          next.addEventListener("load", () => {
+            clearTimeout(fallback);
+            fallback = setTimeout(() => settle(undefined), settleAfterLoad);
+          });
+          node.append(next);
+          incoming = next;
+        }
+        incoming.srcdoc = frameDocument(html, nonce);
+      };
+
+      const listen = (event: MessageEvent) => {
+        const height = event.source === null ? undefined : reported(event);
+        if (height === undefined) {
+          return;
+        }
+        if (incoming !== undefined && event.source === incoming.contentWindow) {
+          settle(height);
+        } else if (event.source === frame.contentWindow) {
+          frame.style.height = `${height}px`;
         }
       };
 
-      frame.className = "media media-html";
-      frame.title = "Cell output";
-      frame.setAttribute(
-        "sandbox",
-        "allow-scripts allow-popups allow-popups-to-escape-sandbox",
-      );
-      frame.referrerPolicy = "no-referrer";
-
       yield* Effect.acquireRelease(
-        Effect.sync(() => {
-          const listen = resizeFrom(frame);
-          globalThis.addEventListener("message", listen);
-
-          return listen;
-        }),
-        (listen) =>
-          Effect.sync(() => globalThis.removeEventListener("message", listen)),
+        Effect.sync(() => globalThis.addEventListener("message", listen)),
+        () =>
+          Effect.sync(() => {
+            clearTimeout(fallback);
+            globalThis.removeEventListener("message", listen);
+          }),
       );
 
       yield* Effect.forkScoped(
@@ -247,7 +297,9 @@ const isBase64 = (data: string) => /^[A-Za-z0-9+/=\s]+$/.test(data.slice(0, 200)
 // Read the header even for large plots, leaving the drawing in its image context.
 // A template parses character references while its contents stay in an inert document.
 const svgHeaderLimit = 16 * 1024;
-type SvgImage = {
+/** An image's size in CSS pixels, as `<img>` width and height attributes. */
+type Size = { width?: string; height?: string };
+type SvgImage = Size & {
   src: string;
   alt: string;
   "aria-description"?: string;
@@ -275,6 +327,7 @@ function svgImage(media: Snapshot.Media) {
         header = "";
       }
     }
+    Object.assign(attributes, svgSize(header));
     if (header.includes("</title>") || header.includes("</desc>")) {
       const template = document.createElement("template");
       template.innerHTML = header;
@@ -304,6 +357,51 @@ function svgImage(media: Snapshot.Media) {
   return attributes;
 }
 
+const pixels = (value: string | undefined) =>
+  value !== undefined && /^\s*\d+(\.\d+)?\s*(px)?\s*$/.test(value)
+    ? String(Math.round(Number.parseFloat(value)))
+    : undefined;
+
+/**
+ * The size an SVG's root declares in absolute units. Given to the `<img>`, it
+ * reserves the image's box before the image decodes, so a replaced chart keeps its
+ * place.
+ */
+function svgSize(header: string): Size {
+  const root = /<svg\b[^>]*>/i.exec(header)?.[0] ?? "";
+  const attribute = (name: string) =>
+    new RegExp(`\\s${name}\\s*=\\s*["']([^"']*)["']`, "i").exec(root)?.[1];
+  const width = pixels(attribute("width"));
+  const height = pixels(attribute("height"));
+  return width !== undefined && height !== undefined ? { width, height } : {};
+}
+
+/** A PNG's pixel size from its header, which reserves the image's box as `svgSize` does. */
+function imageSize(mimetype: string, data: string): Size {
+  if (mimetype !== "image/png") {
+    return {};
+  }
+  try {
+    const header = atob(data.slice(0, 32));
+    if (!header.startsWith("\u0089PNG")) {
+      return {};
+    }
+    const read = (at: number) =>
+      ((header.charCodeAt(at) << 24) |
+        (header.charCodeAt(at + 1) << 16) |
+        (header.charCodeAt(at + 2) << 8) |
+        header.charCodeAt(at + 3)) >>>
+      0;
+    const width = read(16);
+    const height = read(20);
+    return width > 0 && height > 0
+      ? { width: String(width), height: String(height) }
+      : {};
+  } catch {
+    return {};
+  }
+}
+
 const pretty = (data: string) => {
   try {
     return JSON.stringify(JSON.parse(data), null, 2);
@@ -329,9 +427,11 @@ const MediaView = <M>(h: Html.H<M>, media: Snapshot.Media) => {
   }
 
   if (mimetype.startsWith("image/")) {
-    return h.img
-      .class("media media-image")
-      .attrs({ src: `data:${mimetype};base64,${data}`, alt: "Image output" });
+    return h.img.class("media media-image").attrs({
+      src: `data:${mimetype};base64,${data}`,
+      alt: "Image output",
+      ...imageSize(mimetype, data),
+    });
   }
 
   if (mimetype === "text/markdown") {
