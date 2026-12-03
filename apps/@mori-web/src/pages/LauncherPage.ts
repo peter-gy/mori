@@ -9,15 +9,16 @@ import { Html } from "@effect/ui/html";
 import {
   Button,
   Dot,
-  EngineMark,
   Icon,
   Logo,
   Tag,
   Wordmark,
-  notebookFileLogo,
+  cellEngineLabel,
   cellLogo,
   engineOf,
+  notebookFileLogo,
 } from "@mori/design";
+import type { LogoName } from "@mori/design";
 import * as Gateway from "@mori/view/Gateway";
 import * as Host from "@mori/view/Host";
 import * as View from "@mori/view/View";
@@ -72,6 +73,53 @@ const LauncherPageDef = Html.component({
   },
 });
 
+/** Logos a stack draws before it counts the rest, so every stack fits its slot. */
+const stackLimit = 3;
+
+interface Mark {
+  readonly logo: LogoName;
+  readonly label: string;
+}
+
+/**
+ * A notebook's logos as overlapping tiles in a slot of fixed width. Past
+ * {@link stackLimit} logos, the last tile counts the rest and names them in its title.
+ * The stack is decorative: the link around it names the notebook.
+ */
+const LogoStack = LauncherPageDef.fragment((h, marks: ReadonlyArray<Mark>) => {
+  const shown = marks.length > stackLimit ? marks.slice(0, stackLimit - 1) : marks;
+  const rest = marks.slice(shown.length);
+
+  return h.span
+    .class("logo-stack")
+    .attr("aria-hidden", "true")
+    .children(
+      shown.length === 0
+        ? h.span.class("logo-tile").children(Icon(h, "notebook", 14))
+        : shown.map(({ logo }) =>
+            h.span.class("logo-tile").children(Logo(h, logo, 14)),
+          ),
+      rest.length > 0 &&
+        h.span
+          .class("logo-tile logo-tile-more")
+          .attr("title", rest.map(({ label }) => label).join(", "))
+          .children(`+${rest.length}`),
+    );
+});
+
+/** The logos of a notebook's engines, or of its file format when it names none. */
+const notebookMarks = (notebook: Host.Notebook): ReadonlyArray<Mark> => {
+  const engines = notebook.engines.flatMap((engine) => {
+    const logo = cellLogo(engine);
+    return logo === undefined ? [] : [{ logo, label: cellEngineLabel(engine) }];
+  });
+  if (engines.length > 0) {
+    return engines;
+  }
+  const logo = notebookFileLogo(notebook.path ?? notebook.name);
+  return logo === undefined ? [] : [{ logo, label: logo }];
+};
+
 const NotebookRows = LauncherPageDef.fragment(
   (h, host: Gateway.HostSummary, catalog: Host.Catalog | undefined) => {
     if (
@@ -87,57 +135,68 @@ const NotebookRows = LauncherPageDef.fragment(
         .children("This host serves no notebooks yet.");
     }
 
-    return h.ul.class("notebook-rows").children(
-      catalog.notebooks.map((notebook) => {
-        const logo = notebookFileLogo(notebook.path ?? notebook.name);
-        const views = h.props.views.filter((view) => View.available(view, notebook));
+    const marks = catalog.notebooks.map(notebookMarks);
+    const slots = Math.max(
+      1,
+      ...marks.map((mark) => Math.min(mark.length, stackLimit)),
+    );
 
-        return h.li
-          .key(notebook.id)
-          .class("notebook-choice")
-          .children(
-            h.a
-              .class("notebook-row")
-              .attr("href", AppRoute.print(workspace(host.id, notebook.id)))
-              .children(
-                Dot(h, runtimeTone(notebook.runtime)),
-                h.span.class("notebook-row-text").children(
-                  h.span.class("notebook-row-name").children(
-                    notebook.engines.length > 0
-                      ? notebook.engines.map((engine) => {
-                          const mark = cellLogo(engine);
-                          return mark === undefined ? null : Logo(h, mark, 14);
-                        })
-                      : logo !== undefined && Logo(h, logo, 14),
-                    notebook.name,
-                  ),
-                  h.span
-                    .class("notebook-row-meta")
-                    .children(
-                      runtimeText(notebook.runtime),
+    return h.ul
+      .class("notebook-rows")
+      .attr("data-slots", String(slots))
+      .children(
+        catalog.notebooks.map((notebook, index) => {
+          const views = h.props.views.filter((view) => View.available(view, notebook));
+
+          return h.li
+            .key(notebook.id)
+            .class("notebook-choice")
+            .children(
+              h.a
+                .class("notebook-row")
+                .attr("href", AppRoute.print(workspace(host.id, notebook.id)))
+                .children(
+                  LogoStack(h, marks[index] ?? []),
+                  h.span.class("notebook-row-text").children(
+                    h.span.class("notebook-row-name").children(notebook.name),
+                    h.span.class("notebook-row-meta").children(
+                      h.span
+                        .class("notebook-status")
+                        .attr("data-tone", runtimeTone(notebook.runtime))
+                        .children(
+                          Dot(h, runtimeTone(notebook.runtime)),
+                          runtimeText(notebook.runtime),
+                        ),
                       notebook.path !== null &&
                         notebook.path !== notebook.name &&
-                        h.span.class("md-mono").children(notebook.path),
+                        h.span
+                          .class("notebook-row-path md-mono")
+                          .attr("title", notebook.path)
+                          .children(notebook.path),
                     ),
+                  ),
+                  notebook.attachments.length > 0 &&
+                    Presence(h, notebook.attachments, null),
                 ),
-                notebook.attachments.length > 0 &&
-                  Presence(h, notebook.attachments, null),
-              ),
-            NotebookMenu(h, {
-              key: JSON.stringify([host.id, notebook.id]),
-              props: {
-                host: host.id,
-                projects: Host.creatable(catalog),
-                operations: catalog.operations,
-                notebook: { ...notebook, sourceVisible: null },
-                views,
-              },
-            }),
-          );
-      }),
-    );
+              NotebookMenu(h, {
+                key: JSON.stringify([host.id, notebook.id]),
+                props: {
+                  host: host.id,
+                  projects: Host.creatable(catalog),
+                  operations: catalog.operations,
+                  notebook: { ...notebook, sourceVisible: null },
+                  views,
+                },
+              }),
+            );
+        }),
+      );
   },
 );
+
+/** How a host reached the gateway, when the gateway didn't start it. */
+const sourceLabel = (source: string) =>
+  source === "local" ? "Discovered" : source === "manual" ? "Added" : null;
 
 const HostCard = LauncherPageDef.fragment(
   (
@@ -146,53 +205,70 @@ const HostCard = LauncherPageDef.fragment(
     catalog: Host.Catalog | undefined,
     failed: boolean,
   ) => {
+    const engine = engineOf(host.engine);
     const importProjects = catalog ? Host.importable(catalog) : [];
     const joinProjects = catalog ? Host.joinable(catalog) : [];
-    const dataActions = importProjects.length > 0 || joinProjects.length > 0;
-    const notebookMenu =
-      catalog !== undefined &&
-      NotebookMenu(h, {
-        key: JSON.stringify([host.id]),
-        props: {
-          host: host.id,
-          projects: Host.creatable(catalog),
-          operations: catalog.operations,
-        },
-      });
+    const source = sourceLabel(host.source);
+    const meta = [
+      host.engine !== "unknown" && engine.label !== host.name ? engine.label : null,
+      addressOf(host.url),
+    ].filter((part) => part !== null);
+
     return h.article
       .key(host.id)
       .class("host-card")
       .attrs({
-        "data-engine": engineOf(host.engine).id,
+        "data-engine": engine.id,
         "data-failed": failed ? "" : undefined,
       })
       .children(
-        h.header
-          .class("host-card-head")
-          .children(
-            EngineMark(h, host.engine),
-            h.div
-              .class("host-card-title")
-              .children(
-                h.h2.class("host-card-name").children(host.name),
-                h.span
-                  .class("host-card-url")
-                  .children(
-                    host.engine !== "unknown" &&
-                      engineOf(host.engine).label !== host.name
-                      ? engineOf(host.engine).label + " · "
-                      : "",
-                    addressOf(host.url),
+        h.header.class("host-card-head").children(
+          h.span
+            .class("host-mark")
+            .attrs({ title: engine.label, "aria-hidden": "true" })
+            .children(
+              engine.logos.length === 0
+                ? Icon(h, "server", 20)
+                : engine.logos.map((logo, index) =>
+                    index === 0
+                      ? Logo(h, logo, 22)
+                      : h.span.class("host-mark-badge").children(Logo(h, logo, 12)),
                   ),
-              ),
-            h.div
-              .class("host-card-actions")
-              .children(!dataActions && notebookMenu, Tag(h).children(host.source)),
-          ),
-        host.description !== null &&
-          h.p.class("host-card-description md-caption").children(host.description),
-        dataActions &&
-          h.div.class("host-card-actions host-import-actions").children(
+            ),
+          h.div
+            .class("host-card-title")
+            .children(
+              h.h2.class("host-card-name").attr("title", host.name).children(host.name),
+              h.span
+                .class("host-card-meta")
+                .attr("title", host.url)
+                .children(meta.join(" · ")),
+            ),
+          source !== null && Tag(h).children(source),
+        ),
+        h.p
+          .class("host-card-description md-caption")
+          .attrs({ title: host.description ?? undefined })
+          .children(host.description ?? ""),
+        failed
+          ? h.p
+              .class("host-empty md-caption")
+              .children(
+                host.source === "local"
+                  ? "Its discovery record remains. Check whether the host is running."
+                  : "The host catalog is unavailable. Check the host and its credentials.",
+              )
+          : NotebookRows(h, host, catalog),
+        catalog !== undefined &&
+          h.footer.class("host-card-actions").children(
+            NotebookMenu(h, {
+              key: JSON.stringify([host.id]),
+              props: {
+                host: host.id,
+                projects: Host.creatable(catalog),
+                operations: catalog.operations,
+              },
+            }),
             importProjects.length > 0 &&
               DataImport(h, {
                 key: host.id,
@@ -203,17 +279,7 @@ const HostCard = LauncherPageDef.fragment(
                 key: host.id,
                 props: { host: host.id, projects: joinProjects },
               }),
-            notebookMenu,
           ),
-        failed
-          ? h.p
-              .class("host-empty md-caption")
-              .children(
-                host.source === "local"
-                  ? "Its discovery record remains. Check whether the host is running."
-                  : "The host catalog is unavailable. Check the host and its credentials.",
-              )
-          : NotebookRows(h, host, catalog),
       );
   },
 );

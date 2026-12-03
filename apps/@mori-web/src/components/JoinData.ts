@@ -134,7 +134,7 @@ export const JoinData = Def.make({
       },
       view: (dialog) =>
         h.div.children(
-          dialog.trigger(Button(h, { variant: "secondary" })).children("Join data"),
+          dialog.trigger(Button(h, { variant: "quiet" })).children("Join data"),
           dialog.portal(h.dialog.class("md-dialog-portal"))?.children(
             dialog.backdrop(h.div.class("md-dialog-backdrop")),
             dialog.popup(h.div.class("md-dialog")).children(

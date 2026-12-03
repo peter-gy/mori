@@ -135,7 +135,7 @@ export const DataImport = Html.component({
       },
       view: (dialog) =>
         h.div.children(
-          dialog.trigger(Button(h, { variant: "secondary" })).children("Import data"),
+          dialog.trigger(Button(h, { variant: "quiet" })).children("Import data"),
           dialog.portal(h.dialog.class("md-dialog-portal"))?.children(
             dialog.backdrop(h.div.class("md-dialog-backdrop")),
             dialog.popup(h.div.class("md-dialog")).children(

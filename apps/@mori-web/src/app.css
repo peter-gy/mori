@@ -125,10 +125,11 @@
   width: min(100%, 270px);
 }
 
+/* Cards in a row share a height: their headers, descriptions and lists start at
+   the same lines, and their action rows sit along the same bottom edge. */
 .host-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
-  align-items: start;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr));
   gap: 20px;
 }
 
@@ -149,36 +150,60 @@
 }
 
 .host-card {
-  position: relative;
-  overflow: hidden;
-  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-radius: 12px;
   background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--hairline);
+  box-shadow:
+    inset 0 0 0 1px var(--hairline),
+    0 1px 2px rgba(17, 26, 74, 0.03);
 }
 
 .host-card[data-failed] {
   opacity: 0.66;
 }
 
-.host-card[data-failed] .host-card-head {
-  padding-bottom: 6px;
-}
-
-.host-card[data-failed] .host-empty {
-  padding: 0 16px 14px;
-  border-top: 0;
-}
-
 .host-card-head {
-  display: flex;
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 10px;
-  padding: 14px 16px;
+  gap: 12px;
+  padding: 18px 20px 0;
+}
+
+/* The engine's first logo on a tile of fixed size, so every title starts at one x.
+   A second logo, such as the database a language queries, badges its corner. */
+.host-mark {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--surface-sunken);
+  box-shadow: inset 0 0 0 1px var(--hairline-faint);
+  color: var(--ink-muted);
+}
+
+.host-mark-badge {
+  position: absolute;
+  right: -5px;
+  bottom: -5px;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-full);
+  background: var(--surface);
+  box-shadow:
+    inset 0 0 0 1px var(--hairline),
+    0 0 0 2px var(--surface);
 }
 
 .host-card-title {
   display: grid;
-  flex: 1;
+  gap: 2px;
   min-width: 0;
 }
 
@@ -186,56 +211,87 @@
   margin: 0;
   overflow: hidden;
   color: var(--ink);
-  font-size: var(--text-body);
+  font-size: var(--text-body-lg);
   font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.3;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.host-card-url {
+.host-card-meta {
+  overflow: hidden;
   color: var(--ink-muted);
-  font-size: 11px;
+  font-size: var(--text-caption);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .host-card-head .md-tag {
-  background: none;
-  color: var(--ink-muted);
-  font-weight: 400;
+  align-self: start;
+  margin-top: 2px;
 }
 
+/* Two lines tall whatever its length, so the lists below line up across a row. */
 .host-card-description {
-  margin: -2px 16px 14px;
+  display: -webkit-box;
+  min-height: calc(2 * 1.5em);
+  margin: 12px 20px 14px;
+  overflow: hidden;
+  color: var(--ink-muted);
+  line-height: 1.5;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .host-empty {
   margin: 0;
-  padding: 12px 16px 16px;
+  padding: 14px 20px 18px;
   border-top: 1px solid var(--hairline-faint);
 }
 
 .notebook-rows {
+  --stack: 22px;
   margin: 0;
-  padding: 4px;
+  padding: 6px;
   border-top: 1px solid var(--hairline-faint);
   list-style: none;
+}
+
+.notebook-rows[data-slots="2"] {
+  --stack: 39px;
+}
+
+.notebook-rows[data-slots="3"] {
+  --stack: 56px;
 }
 
 .notebook-choice {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
+  padding-right: 6px;
+  border-radius: var(--radius);
+  transition: background-color var(--duration-fast) var(--ease);
+}
+
+.notebook-choice:hover,
+.notebook-choice:has([data-popup-open]) {
+  background: var(--hover-wash);
 }
 
 .notebook-row {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: var(--stack) minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
-  padding: 9px 12px;
-  border-radius: var(--radius-sm);
+  min-height: 52px;
+  padding: 8px 8px 8px 14px;
+  border-radius: var(--radius);
   color: var(--ink);
   text-decoration: none;
-  transition: background-color var(--duration-fast) var(--ease);
 }
 
 .notebook-row:focus-visible {
@@ -243,12 +299,9 @@
   outline-offset: -2px;
 }
 
-.notebook-row:hover {
-  background: var(--hover-wash);
-}
-
 .notebook-row-text {
   display: grid;
+  gap: 3px;
   min-width: 0;
 }
 
@@ -256,11 +309,11 @@
   overflow: hidden;
   font-size: var(--text-body);
   font-weight: 500;
+  line-height: 1.3;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.notebook-row-name .md-logo,
 .notebook-option-name .md-logo {
   display: inline-block;
   margin-right: 6px;
@@ -269,17 +322,95 @@
 
 .notebook-row-meta {
   display: flex;
-  gap: 8px;
-  overflow: hidden;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
   color: var(--ink-muted);
   font-size: var(--text-caption);
+  line-height: 1.3;
   white-space: nowrap;
 }
 
-.notebook-row-meta .md-mono {
+.notebook-status {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-body);
+}
+
+.notebook-status[data-tone="unexecuted"] {
+  color: var(--ink-muted);
+}
+
+.notebook-status[data-tone="failed"] {
+  color: var(--tone-failed);
+}
+
+/* A runtime that isn't there reads as a solid grey dot beside its word. */
+.notebook-status .md-dot[data-tone="unexecuted"] {
+  background: var(--tone-unexecuted);
+  box-shadow: none;
+}
+
+.notebook-row-path {
+  min-width: 0;
   overflow: hidden;
+  color: var(--ink-muted);
   font-size: 11px;
   text-overflow: ellipsis;
+}
+
+/* Logo stacks: round coins that overlap, each ringed in the card's surface so the
+   one beneath reads as tucked behind it. */
+.logo-stack {
+  display: flex;
+  align-items: center;
+}
+
+.logo-tile {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-full);
+  background: var(--surface);
+  box-shadow:
+    inset 0 0 0 1px var(--hairline),
+    0 0 0 2px var(--surface);
+  color: var(--ink-muted);
+}
+
+.logo-stack > .logo-tile + .logo-tile {
+  margin-left: -5px;
+}
+
+.logo-tile-more {
+  background: var(--surface-sunken);
+  font-size: var(--text-micro);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+/* Every card keeps its actions in one row along its bottom edge. */
+.host-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: auto;
+  padding: 8px 10px;
+  border-top: 1px solid var(--hairline-faint);
+}
+
+.host-card-actions:not(:has(.md-button)) {
+  display: none;
+}
+
+.host-card-actions .md-button {
+  padding: 0 10px;
 }
 
 .launcher-error {
@@ -1027,33 +1158,7 @@
   }
 }
 
-.host-card-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
-}
-
-.host-card-actions.host-import-actions {
-  justify-content: flex-start;
-  padding: 0 16px 12px;
-}
-
 .notebook-action-form .md-button[data-tone="danger"] {
   background: var(--tone-failed);
   color: var(--surface);
-}
-
-@media (max-width: 520px) {
-  .host-card-head {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    gap: 6px 10px;
-  }
-
-  .host-card-actions:has(button) {
-    grid-column: 2 / -1;
-    justify-content: flex-start;
-  }
 }
