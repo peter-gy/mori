@@ -478,6 +478,16 @@ export interface Backend<Prepared = void> {
     | undefined;
 }
 
+/** A run the notebook accepted from {@link Context.schedule}. */
+export interface Scheduled {
+  readonly runId: Protocol.RunId;
+  /**
+   * Waits until the run completes, whatever its outcome, as when a client cancels it
+   * before it reaches its cells. Answers at once for a run that already completed.
+   */
+  readonly completed: Effect.Effect<void>;
+}
+
 /** What a backend receives when its notebook creates it. */
 export interface Context {
   /** The document at the instant a backend commits an asynchronous sample. */
@@ -489,21 +499,15 @@ export interface Context {
   /**
    * Queues a runtime-origin run while the runtime and accepted document are current.
    *
-   * Answers the id of the run the notebook accepted, or null when it declined: the
-   * runtime is no longer the ready one, the document's etag moved, no cells were named,
-   * or the runtime stopped taking runs.
+   * Answers the run the notebook accepted, with a way to wait for its completion, or
+   * null when it declined: the runtime is no longer the ready one, the document's etag
+   * moved, no cells were named, or the runtime stopped taking runs.
    */
   readonly schedule?: (
     runtimeId: Protocol.RuntimeId,
     etag: Protocol.Etag,
     cells: ReadonlyArray<Protocol.CellId>,
-  ) => Effect.Effect<Protocol.RunId | null>;
-  /**
-   * Waits until a run the notebook accepted completes, whatever its outcome, as when a
-   * client cancels it before it reaches its cells. Answers at once for a run that
-   * already completed.
-   */
-  readonly awaitRun?: (runId: Protocol.RunId) => Effect.Effect<void>;
+  ) => Effect.Effect<Scheduled | null>;
   readonly notebookId: Protocol.NotebookId;
   /** The document as the notebook starts with it. */
   readonly document: Document.State;

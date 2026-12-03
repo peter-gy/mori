@@ -10,7 +10,7 @@
  * The backend's `Exited` report is one of them: it closes the runner from a fiber of
  * its own, so a run reserved just before can still go to the exited backend.
  *
- * @covers packages/@mori-core/src/Notebook.ts 93ea43c8fc760c61
+ * @covers packages/@mori-core/src/Notebook.ts 846b03df334e00c1
  * @covers packages/@mori-core/src/internal/executions.ts d8e08345ff10dbdc
  * @bounds two runs, one runtime, each run accepted at most once
  * @module

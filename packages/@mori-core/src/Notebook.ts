@@ -498,7 +498,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     notebookId,
     document: options.document,
     awaitUse: Deferred.await(used),
-    awaitRun: (runId) => Effect.asVoid(awaitRun(runId)),
     currentDocument: () => Ref.getUnsafe(document),
     updateConfig: (change) =>
       locked(
@@ -538,7 +537,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             null,
           );
 
-          return run.id;
+          return { runId: run.id, completed: Effect.asVoid(awaitRun(run.id)) };
         }),
       ),
     report: (event) =>

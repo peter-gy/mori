@@ -556,7 +556,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     if (request === null) {
       return;
     }
-    const run = yield* schedule(
+    const scheduled = yield* schedule(
       link.runtime,
       options.document().etag,
       request.cells.map((cell) => Protocol.Schemas.CellId.make(cell)),
@@ -569,22 +569,20 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         }),
       ),
     );
-    advance({ _tag: "Answered", run });
-    if (run === null) {
+    advance({ _tag: "Answered", run: scheduled?.runId ?? null });
+    if (scheduled === null) {
       return;
     }
-    const completed = Effect.sync(() => {
-      advance({ _tag: "Completed", run });
-      changed();
-    });
-    const awaitRun = options.context.awaitRun;
-    yield* awaitRun === undefined
-      ? completed
-      : awaitRun(run).pipe(
-          Effect.andThen(completed),
-          Effect.forkIn(scope),
-          Effect.asVoid,
-        );
+    yield* scheduled.completed.pipe(
+      Effect.andThen(
+        Effect.sync(() => {
+          advance({ _tag: "Completed", run: scheduled.runId });
+          changed();
+        }),
+      ),
+      Effect.forkIn(scope),
+      Effect.asVoid,
+    );
   });
 
   const refresh = Effect.fnUntraced(function* (link: Link) {

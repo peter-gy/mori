@@ -76,3 +76,20 @@ it("asks again to run the cells that read a new sample after the notebook declin
     link.requests.length - 1,
   );
 }, 30_000);
+
+it("waits for an admitted run to complete before asking for a newer revision", async () => {
+  const link = await linked();
+  link.admit(true);
+  await link.runLink();
+
+  await link.source.run("growth");
+  await until(async () => link.requests.length === 1);
+  await link.source.replace("growth", "const growth = 3;");
+  await link.source.run("growth");
+  await settle();
+  // The admitted run has not completed, so the newer revision waits for it.
+  expect(link.requests).toHaveLength(1);
+
+  link.complete(link.requests[0]?.run ?? null);
+  await until(async () => link.requests.length === 2);
+}, 30_000);

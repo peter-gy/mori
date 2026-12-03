@@ -80,15 +80,12 @@ export async function linked(
       Effect.sync(() => {
         const run = state.admitting ? Ids.run() : null;
         requests.push({ cells, run });
-        if (run !== null) {
-          runs.set(run, Deferred.makeUnsafe());
+        if (run === null) {
+          return null;
         }
-        return run;
-      }),
-    awaitRun: (runId) =>
-      Effect.suspend(() => {
-        const run = runs.get(runId);
-        return run === undefined ? Effect.void : Deferred.await(run);
+        const completion = Deferred.makeUnsafe<void>();
+        runs.set(run, completion);
+        return { runId: run, completed: Deferred.await(completion) };
       }),
   };
   const spool = await Effect.runPromise(
