@@ -211,6 +211,11 @@ beforeAll(async () => {
   // reach another.
   await NodeFs.writeFile(NodePath.join(notebooks, "canvas.js"), canvasNotebook);
   await NodeFs.writeFile(NodePath.join(notebooks, "frames.js"), canvasNotebook);
+  await NodeFs.writeFile(NodePath.join(notebooks, "cancel.js"), canvasNotebook);
+  await NodeFs.writeFile(
+    NodePath.join(notebooks, "unnamed.js"),
+    canvasNotebook + '\n// @cell\n"first unnamed"\n\n// @cell\n"second unnamed"\n',
+  );
   await NodeFs.writeFile(NodePath.join(notebooks, "conflict.js"), notebook);
   await NodeFs.writeFile(NodePath.join(notebooks, "slider.js"), notebook);
   await NodeFs.writeFile(NodePath.join(notebooks, "slider-conflict.js"), notebook);
@@ -1276,6 +1281,71 @@ it("keeps a node dropped in the free arrangement where it was after a reload", a
           : undefined;
       })
       .toBeLessThan(2);
+  } finally {
+    await stopRuntime(page);
+    await page.close();
+  }
+}, 120_000);
+
+it("puts dragged nodes back and keeps the arrangement when the browser cancels the drag", async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+
+  try {
+    const canvas = await openCanvas(page, "canvas", "cancel.js");
+    const doubled = canvas.getByRole("article", { name: /^doubled,/ });
+    const start = await doubled.locator("header").boundingBox();
+    if (start === null) {
+      throw new Error("doubled is not on the canvas");
+    }
+    await page.mouse.move(start.x + 20, start.y + start.height / 2);
+    await page.mouse.down();
+    for (let step = 1; step <= 8; step++) {
+      await page.mouse.move(
+        start.x + 20 + step * 15,
+        start.y + start.height / 2 + step * 10,
+      );
+    }
+    // The browser takes the pointer over, as it does for a system gesture.
+    await canvas.locator("[data-canvas-viewport]").evaluate((viewport) => {
+      viewport.dispatchEvent(
+        new PointerEvent("pointercancel", { pointerId: 1, bubbles: true }),
+      );
+    });
+    await page.mouse.up();
+
+    await expect
+      .poll(async () => {
+        const again = await doubled.locator("header").boundingBox();
+        return again === null
+          ? undefined
+          : Math.round(Math.abs(again.x - start.x) + Math.abs(again.y - start.y));
+      })
+      .toBeLessThan(2);
+    expect(
+      await canvas.getByRole("radio", { name: "Down" }).getAttribute("aria-checked"),
+    ).toBe("true");
+  } finally {
+    await stopRuntime(page);
+    await page.close();
+  }
+}, 120_000);
+
+it("frames the unnamed cell it was given, not the first cell of its name", async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+
+  try {
+    const canvas = await openCanvas(page, "canvas", "unnamed.js");
+    const second = canvas.getByRole("article").filter({ hasText: "second unnamed" });
+    await expect.poll(() => second.count(), { timeout: 30_000 }).toBe(1);
+
+    await second.locator("header").click({ modifiers: ["Shift"] });
+    await canvas.getByRole("button", { name: "Frame 1 selected cells" }).click();
+    const frame = canvas.getByRole("region", { name: "Frame: Frame 1" });
+
+    await expect
+      .poll(() => frame.getByText("second unnamed").count(), { timeout: 30_000 })
+      .toBeGreaterThan(0);
+    expect(await frame.getByText("first unnamed").count()).toBe(0);
   } finally {
     await stopRuntime(page);
     await page.close();

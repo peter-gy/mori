@@ -1040,9 +1040,11 @@ const CanvasViewNoDeps = CanvasViewDef.make({
       const snapshot = AsyncResult.isSuccess($.queries.notebook)
         ? $.queries.notebook.value
         : undefined;
+      // A frame made from a selection names its cells by id, which stays unique and
+      // survives a rename. Names are for frames a person writes in the spec.
       const names = $.model.picked.flatMap((id) => {
         const cell = snapshot === undefined ? undefined : Snapshot.cell(snapshot, id);
-        return cell === undefined ? [] : [cell.name || cell.id];
+        return cell === undefined ? [] : [cell.id];
       });
       if (names.length === 0) {
         return $.model;

@@ -1066,6 +1066,10 @@ export function stage(root: HTMLElement, report: (report: Report) => void) {
       return;
     }
     if (ended.kind === "pan") {
+      // A cancelled pointer leaves the camera where it is, without inertia.
+      if (event.type === "pointercancel") {
+        return;
+      }
       const first = ended.samples[0];
       const last = ended.samples.at(-1);
       if (
@@ -1100,6 +1104,22 @@ export function stage(root: HTMLElement, report: (report: Report) => void) {
         element(id)?.removeAttribute("data-dragging");
       }
       if (!ended.moved) {
+        return;
+      }
+      // The browser cancels a pointer it takes over, as for a scroll or a system
+      // gesture. The drag then commits nothing and its cells go back to where it found
+      // them.
+      if (event.type === "pointercancel") {
+        for (const [id, origin] of ended.origins) {
+          const box = drawn.get(id);
+          if (box !== undefined) {
+            box.x = origin.x;
+            box.y = origin.y;
+            position(id);
+          }
+        }
+        links(true);
+        redraw();
         return;
       }
       const ids = scene.free ? [...ended.origins.keys()] : [...drawn.keys()];
