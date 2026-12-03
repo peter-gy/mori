@@ -115,12 +115,19 @@ const saved = async (notebook: string) =>
 
 /**
  * Starts adding up the layout shifts the page reports, and counts the loading
- * placeholders a table draws, from now on. The script runs in the page.
+ * placeholders a table draws and the times a frame on screen loads its document
+ * again, which blanks it, from now on. The script runs in the page.
  */
 const watch = (page: Playwright.Page) =>
   page.evaluate(`(() => {
-    const seen = { shift: 0, placeholders: 0, last: performance.now() };
+    const seen = { shift: 0, placeholders: 0, reloads: 0, last: performance.now() };
     window.seen = seen;
+    const loaded = new WeakSet(document.querySelectorAll("iframe"));
+    document.addEventListener("load", ({ target }) => {
+      if (target.tagName !== "IFRAME") return;
+      if (loaded.has(target) && !target.hasAttribute("data-incoming")) seen.reloads++;
+      loaded.add(target);
+    }, true);
     new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) {
         seen.shift += entry.value;
@@ -137,6 +144,7 @@ const watch = (page: Playwright.Page) =>
 const Seen = Schema.Struct({
   shift: Schema.Number,
   placeholders: Schema.Number,
+  reloads: Schema.Number,
   last: Schema.Number,
 });
 const seen = async (page: Playwright.Page) =>
@@ -152,7 +160,9 @@ const settle = async (page: Playwright.Page) => {
       await page.evaluate("performance.now() - window.seen.last"),
     );
   await expect.poll(quiet, { timeout: 15_000 }).toBeGreaterThan(1000);
-  await page.evaluate("window.seen.shift = 0; window.seen.placeholders = 0");
+  await page.evaluate(
+    "window.seen.shift = 0; window.seen.placeholders = 0; window.seen.reloads = 0",
+  );
 };
 
 it("shows and hides the code of an executed cell", async () => {
@@ -218,9 +228,10 @@ it("keeps the page still while a live value changes", async () => {
     }
     await NodeTimers.setTimeout(500);
 
-    const { shift, placeholders } = await seen(page);
+    const { shift, placeholders, reloads } = await seen(page);
     expect(shift).toBeLessThan(threshold);
     expect(placeholders).toBe(0);
+    expect(reloads).toBe(0);
   } finally {
     await page.close();
   }
@@ -251,9 +262,10 @@ it("keeps the page still while a SQL parameter changes", async () => {
     }
     await NodeTimers.setTimeout(500);
 
-    const { shift, placeholders } = await seen(page);
+    const { shift, placeholders, reloads } = await seen(page);
     expect(shift).toBeLessThan(threshold);
     expect(placeholders).toBe(0);
+    expect(reloads).toBe(0);
   } finally {
     await page.close();
   }
