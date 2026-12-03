@@ -5,10 +5,10 @@ import * as SaveReceipts from "../src/SaveReceipts.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import * as Files from "../src/Files.ts";
 
-/** Hooks that run as a save opens its prepared file and renames it into place. */
+/** Hooks that run as a save opens its prepared file and links it into place. */
 const disk = vi.hoisted(() => ({
   open: undefined as ((path: string) => Promise<void>) | undefined,
-  rename: undefined as ((from: string, to: string) => Promise<void>) | undefined,
+  link: undefined as ((from: string, to: string) => Promise<void>) | undefined,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -20,9 +20,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       await disk.open?.(String(args[0]));
       return actual.open(...args);
     },
-    rename: async (...args: Parameters<typeof actual.rename>) => {
-      await disk.rename?.(String(args[0]), String(args[1]));
-      return actual.rename(...args);
+    link: async (...args: Parameters<typeof actual.link>) => {
+      await disk.link?.(String(args[0]), String(args[1]));
+      return actual.link(...args);
     },
   };
 });
@@ -45,7 +45,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   disk.open = undefined;
-  disk.rename = undefined;
+  disk.link = undefined;
   await NodeFs.rm(NodePath.dirname(root), { recursive: true, force: true });
 });
 
@@ -78,20 +78,20 @@ const save = async (path: string, text: string) => {
 const listed = () => NodeFs.readdir(receipts()).catch(() => []);
 
 describe.runIf(birthTimes)("save receipts", () => {
-  it("links the prepared file to the file it replaces before renaming it into place", async () => {
+  it("links the prepared file to the file it replaces before installing it", async () => {
     await Files.create(root, "a.py", "first");
     const first = await keyOf(NodePath.join(root, "a.py"));
     const here = await location("a.py");
-    let atRename: string | undefined;
+    let atInstall: string | undefined;
 
-    disk.rename = async (from, to) => {
+    disk.link = async (from, to) => {
       if (to === NodePath.join(root, "a.py")) {
-        atRename = await SaveReceipts.origin(state, here, await keyOf(from));
+        atInstall = await SaveReceipts.origin(state, here, await keyOf(from));
       }
     };
 
     expect((await save("a.py", "second")).kind).toBe("saved");
-    expect(atRename).toBe(first);
+    expect(atInstall).toBe(first);
     expect(await originAt("a.py")).toBe(first);
   });
 
@@ -113,14 +113,16 @@ describe.runIf(birthTimes)("save receipts", () => {
     ]);
   });
 
-  it("leaves no receipt and keeps the link when the rename fails", async () => {
+  it("leaves no receipt and keeps the file when installing the save fails", async () => {
     await Files.create(root, "a.py", "first");
     const first = await keyOf(NodePath.join(root, "a.py"));
     await save("a.py", "second");
     const before = await listed();
 
-    disk.rename = async () => {
-      throw Object.assign(new Error("EIO: i/o error, rename"), { code: "EIO" });
+    disk.link = async (from) => {
+      if (from.endsWith(".tmp")) {
+        throw Object.assign(new Error("EIO: i/o error, link"), { code: "EIO" });
+      }
     };
 
     await expect(save("a.py", "third")).rejects.toThrow("EIO");
