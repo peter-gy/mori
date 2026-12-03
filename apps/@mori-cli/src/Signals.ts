@@ -15,7 +15,8 @@ const signals = ["SIGINT", "SIGTERM"] as const;
  * Resolves with the first shutdown signal the process receives.
  *
  * While it waits, the signals no longer end the process on their own. It stops
- * listening once one arrives or `signal` aborts.
+ * listening once one arrives or `signal` aborts, and a `signal` that already aborted
+ * leaves the process's handlers as they were. The promise then never settles.
  */
 export function shutdown(signal?: AbortSignal): Promise<NodeJS.Signals> {
   return new Promise((resolve) => {
@@ -31,6 +32,9 @@ export function shutdown(signal?: AbortSignal): Promise<NodeJS.Signals> {
       resolve(name);
     };
 
+    if (signal?.aborted === true) {
+      return;
+    }
     for (const name of signals) {
       process.once(name, received);
     }
