@@ -32,6 +32,7 @@ const Message = UiSchema.TaggedEnum({
   Filtered: { schema: Schema.String },
   Selected: { relation: Schema.String },
   Refreshed: {},
+  ChangedCatalog: { read: Schema.Boolean },
   Previewed: { relation: Schema.String },
   AcceptedPreview: { relation: Schema.String, run: Schema.String },
   RejectedPreview: { relation: Schema.String, error: Notebook.OperationFailed },
@@ -53,6 +54,8 @@ const Def = Html.component({
     selected: Schema.NullOr(Schema.String),
     section: Section,
     refresh: Schema.Number,
+    /** Counts completed catalog reads, so the open relation reads its rows again. */
+    reads: Schema.Number,
     preview: Schema.NullOr(
       Schema.Struct({ relation: Schema.String, request: ScratchRequest }),
     ),
@@ -75,6 +78,10 @@ const Def = Html.component({
           model.refresh,
         ),
       restore: false,
+      onChange: (result) =>
+        Message.ChangedCatalog({
+          read: AsyncResult.isSuccess(result) && !result.waiting,
+        }),
     },
   },
 });
@@ -126,6 +133,7 @@ export const DatabaseView = Def.make({
     selected: null,
     section: "data",
     refresh: 0,
+    reads: 0,
     preview: null,
     inserted: null,
   }),
@@ -147,6 +155,8 @@ export const DatabaseView = Def.make({
       Filtered: ({ schema }) => $.evolve({ schema }),
       Selected: ({ relation }) => $.evolve({ selected: relation }),
       Refreshed: () => $.evolve({ refresh: (n) => n + 1 }),
+      ChangedCatalog: ({ read }) =>
+        read ? $.evolve({ reads: (n) => n + 1 }) : $.model,
       Previewed: ({ relation }) => {
         const found = relationOf(relation);
         if (
@@ -276,11 +286,6 @@ export const DatabaseView = Def.make({
       revision !== undefined &&
       !!selected?.columns.length &&
       live.operations.includes("mori.sql.catalog.query");
-    const catalogState = Notebook.catalogArgs(
-      View.target(h.props),
-      live,
-      model.refresh,
-    );
     const sections: ReadonlyArray<typeof Section.Type> = selected?.definition
       ? Section.literals
       : ["data", "columns"];
@@ -466,18 +471,18 @@ export const DatabaseView = Def.make({
                               },
                             })
                           : canExplore && revision !== undefined
-                            ? !catalog.waiting &&
+                            ? // While the catalog is read again after a run, the grid
+                              // keeps its rows. Each completed read reads them again.
                               RelationTable(h, {
                                 key: JSON.stringify([
                                   selected.reference,
-                                  revision,
-                                  catalogState,
+                                  selected.columns,
                                 ]),
                                 props: {
                                   target: View.target(h.props),
                                   label: selected.name,
                                   data: {
-                                    revision,
+                                    revision: JSON.stringify([revision, model.reads]),
                                     columns: selected.columns,
                                     rows: null,
                                     source: {

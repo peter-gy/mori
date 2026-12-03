@@ -104,6 +104,8 @@ const ReadArgs = Schema.Struct({
   ...Address.fields,
   query: Relations.Query,
   attempt: Schema.optionalKey(Schema.Number),
+  /** Changes when rows may differ under the same source, so the read runs again. */
+  revision: Schema.optionalKey(Schema.String),
 });
 type ReadArgs = typeof ReadArgs.Type;
 type Address = typeof Address.Type;
