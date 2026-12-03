@@ -979,6 +979,67 @@ it("filters the notebook catalog while keeping a direct link to each match", asy
   }
 }, 30_000);
 
+it.each([390, 1440])(
+  "keeps every host card's header and actions apart at %i px",
+  async (width) => {
+    for (const link of [open, selectionOpen]) {
+      const page = await browser.newPage({ viewport: { width, height: 900 } });
+
+      try {
+        await page.goto(link);
+        await page.locator(".host-card").first().waitFor();
+        await expect.poll(() => page.getByText("Reading the catalog…").count()).toBe(0);
+        const collisions = await page.locator(".host-card").evaluateAll((cards) =>
+          cards.flatMap((card) => {
+            const title = card.querySelector("h2")?.textContent ?? "";
+            const bounds = card.getBoundingClientRect();
+            const parts = [
+              ...card.querySelectorAll(
+                ".host-mark, .host-card-name, .host-card-meta, .host-card-head > .md-tag, .host-card-description, .host-card-actions .md-button",
+              ),
+            ].flatMap((part) => {
+              const box = part.getBoundingClientRect();
+              const name = part.className + " " + (part.textContent ?? "").trim();
+
+              return box.width > 0 && box.height > 0 ? [{ name, box }] : [];
+            });
+            const outside = parts.flatMap(({ name, box }) =>
+              box.left < bounds.left ||
+              box.right > bounds.right ||
+              box.top < bounds.top ||
+              box.bottom > bounds.bottom
+                ? [`${title}: ${name} leaves the card`]
+                : [],
+            );
+            const overlapping = parts.flatMap((a, index) =>
+              parts
+                .slice(index + 1)
+                .flatMap((b) =>
+                  a.box.left < b.box.right - 0.5 &&
+                  b.box.left < a.box.right - 0.5 &&
+                  a.box.top < b.box.bottom - 0.5 &&
+                  b.box.top < a.box.bottom - 0.5
+                    ? [`${title}: ${a.name} overlaps ${b.name}`]
+                    : [],
+                ),
+            );
+
+            return [...outside, ...overlapping];
+          }),
+        );
+
+        expect(collisions).toEqual([]);
+        expect(
+          await page.locator(".host-card-actions .md-button").count(),
+        ).toBeGreaterThan(0);
+      } finally {
+        await page.close();
+      }
+    }
+  },
+  60_000,
+);
+
 it("accepts a launch link in an already-open tab", async () => {
   const page = await browser.newPage();
 
