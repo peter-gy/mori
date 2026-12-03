@@ -530,10 +530,14 @@ export async function save(
  * Moves the file at `from` to `to` without replacing another file, while it is still
  * the file `expected` names, and answers whether it moved. It keeps its identity.
  *
+ * The move first renames the file at `from` to a private name, so a file another
+ * editor renames over `from` afterwards stays there. It then checks the file it holds,
+ * and links it at `to`, which fails with code `EEXIST` when a file is there. A file
+ * that does not move goes back to `from` unless another file took that name meanwhile,
+ * and then it stays beside it under its private name, which ends in `.displaced`.
+ *
  * Answers false, moving nothing, when another program replaced the file at `from`
  * since the store recorded it. Without `expected`, the file at `from` moves.
- * Linking refuses an existing target with code `EEXIST`. When the old name cannot
- * be removed, the new link is removed again, so the file keeps one name.
  */
 export async function move(
   root: string,
@@ -543,34 +547,34 @@ export async function move(
 ): Promise<boolean> {
   const source = await target(root, from);
   const destination = await target(root, to);
-  const before = await NodeFs.lstat(source, { bigint: true });
+  const claimed = beside(source, "displaced");
 
-  if (!before.isFile()) {
-    throw new Error(from + " is not a regular file");
-  }
-
-  if (expected !== undefined && !same(before, expected)) {
-    return false;
-  }
-
-  await NodeFs.link(source, destination);
+  await NodeFs.rename(source, claimed);
+  let moved = false;
 
   try {
-    for (const [path, full] of [
-      [to, destination],
-      [from, source],
-    ] as const) {
-      const now = await NodeFs.lstat(full, { bigint: true });
+    const found = await NodeFs.lstat(claimed, { bigint: true });
 
-      if ((await target(root, path)) !== full || !same(now, before)) {
-        throw new Error("The notebook file was replaced while the host moved it");
-      }
+    if (!found.isFile()) {
+      throw new Error(from + " is not a regular file");
     }
 
-    await NodeFs.unlink(source);
-  } catch (error) {
-    await NodeFs.unlink(destination);
-    throw error;
+    if (expected !== undefined && !same(found, expected)) {
+      return false;
+    }
+
+    if ((await target(root, to)) !== destination) {
+      throw new Error("The notebook's new directory changed while the host moved it");
+    }
+
+    if (!(await link(claimed, destination))) {
+      throw Object.assign(new Error("A file already exists at " + to), {
+        code: "EEXIST",
+      });
+    }
+    moved = true;
+  } finally {
+    await (moved ? NodeFs.unlink(claimed) : putBack(claimed, source));
   }
 
   return true;
