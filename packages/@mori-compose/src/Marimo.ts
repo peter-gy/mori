@@ -429,6 +429,15 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
     /** The runtime and runs as the stream last showed them, for waits the owner makes. */
     let runtime: Protocol.Runtime | null = null;
     const runs = new Map<string, Protocol.Run["state"]["status"]>();
+    /**
+     * The cancellations in flight, each with the furthest status the stream showed for
+     * its run since the request went out. The stream can complete and remove a run
+     * before the cancellation's answer arrives, so each keeps that evidence itself.
+     */
+    const cancelling = new Set<{
+      readonly runId: string;
+      furthest: Protocol.Run["state"]["status"];
+    }>();
     const watchers = new Set<{
       readonly test: () => boolean;
       readonly done: Deferred.Deferred<void, Child.ChildError>;
@@ -609,12 +618,29 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
       if (decoded?._tag === "Runtime") {
         runtime = decoded.runtime;
       } else if (decoded?._tag === "Run") {
-        runs.set(decoded.run.id, decoded.run.state.status);
+        const { id, state } = decoded.run;
+
+        runs.set(id, state.status);
+        for (const cancellation of cancelling) {
+          if (
+            cancellation.runId === id &&
+            progress[state.status] > progress[cancellation.furthest]
+          ) {
+            cancellation.furthest = state.status;
+          }
+        }
       } else if (frame.event === "run.removed") {
-        // The child released a completed run, so no cancellation waits on it any more.
-        runs.delete(
-          Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))(data).id,
+        // The child releases only a completed run.
+        const { id } = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))(
+          data,
         );
+
+        runs.delete(id);
+        for (const cancellation of cancelling) {
+          if (cancellation.runId === id) {
+            cancellation.furthest = "completed";
+          }
+        }
       }
 
       records.deliver({ event: frame.event, data });
@@ -821,26 +847,33 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
           return answer.ok ? answer.data : yield* refusal(answer.problem);
         }),
       // A cancellation has taken effect once the stream shows the run as far as the
-      // answer did, or once the process has exited.
+      // answer did, or once the process has exited. It watches the stream from before
+      // the request, so a run the child completed and removed meanwhile counts.
       cancel: (runId) =>
-        Effect.gen(function* () {
-          const answer = yield* send(generation, "runtime.cancel", () =>
-            api.cancel({
-              params: { ...params, runId: Protocol.Schemas.RunId.make(runId) },
-              headers: { idempotencyKey: key() },
-            }),
-          );
+        Effect.suspend(() => {
+          const cancellation = { runId, furthest: runs.get(runId) ?? "queued" };
 
-          if (!answer.ok) {
-            return;
-          }
+          cancelling.add(cancellation);
 
-          const run = answer.data;
+          return Effect.gen(function* () {
+            const answer = yield* send(generation, "runtime.cancel", () =>
+              api.cancel({
+                params: { ...params, runId: Protocol.Schemas.RunId.make(runId) },
+                headers: { idempotencyKey: key() },
+              }),
+            );
 
-          yield* until(
-            () => progress[runs.get(runId) ?? "queued"] >= progress[run.state.status],
-            `run ${runId} ${run.state.status}`,
-          );
+            if (!answer.ok) {
+              return;
+            }
+
+            const run = answer.data;
+
+            yield* until(
+              () => progress[cancellation.furthest] >= progress[run.state.status],
+              `run ${runId} ${run.state.status}`,
+            );
+          }).pipe(Effect.ensuring(Effect.sync(() => cancelling.delete(cancellation))));
         }).pipe(
           Effect.catch(() =>
             generation.state === "live"

@@ -5,7 +5,8 @@ import * as NodePath from "node:path";
 import { describe, expect, it } from "@effect/vitest";
 import { read } from "@mori/core/testing/ValueContract";
 import * as Inline from "../../@mori-relations/src/Inline.ts";
-import { Effect } from "effect";
+import { Effect, Option, Schema } from "effect";
+import type { Duration } from "effect";
 import { Engines, Marimo } from "../src/index.ts";
 import * as Python from "../src/Python.ts";
 import * as Spool from "../src/Spool.ts";
@@ -666,6 +667,209 @@ function breakable() {
   };
 }
 
+/** The fields of a child's stream frames that {@link controlled} follows. */
+const FrameData = Schema.Struct({
+  id: Schema.optional(Schema.String),
+  notebook: Schema.optional(Schema.Struct({ name: Schema.String })),
+  cell: Schema.optional(Schema.Struct({ id: Schema.String })),
+  run: Schema.optional(
+    Schema.Struct({
+      id: Schema.String,
+      state: Schema.Struct({ status: Schema.String }),
+    }),
+  ),
+});
+const decodeFrameData = Schema.decodeUnknownOption(Schema.fromJsonString(FrameData));
+
+/** One frame of a server-sent event stream, with the fields {@link FrameData} names. */
+const frameOf = (text: string) => ({
+  event: /^event: (\S+)$/m.exec(text)?.[1],
+  data: Option.getOrUndefined(
+    decodeFrameData(
+      text
+        .split("\n")
+        .filter((line) => line.startsWith("data: "))
+        .map((line) => line.slice("data: ".length))
+        .join("\n"),
+    ),
+  ),
+});
+
+/**
+ * A Python engine whose private marimo's streams and answers a test controls. The
+ * opening snapshot of a child's stream can put its `document` frame first, every
+ * child's stream can end before its snapshot, and the answer to a cancellation can wait
+ * until the stream has shown the run completed and removed.
+ */
+function controlled(options: {
+  readonly documentFirst?: boolean;
+  readonly endBeforeReady?: boolean;
+  readonly holdCancelUntilRemoved?: boolean;
+  readonly bound: Duration.Input;
+}) {
+  const ports = new Set<string>();
+  /** Each child notebook's cells: those its opening snapshot held, and those it holds. */
+  const children: Array<{ name: string; opened: Set<string>; cells: Set<string> }> = [];
+  /** Completed runs, each with a way to remove it on the stream that showed it. */
+  const completed = new Map<string, () => void>();
+  /** Cancellations whose answer waits for their run's removal. */
+  const holding = new Map<string, () => void>();
+  /** Runs this stream removed early, whose own removal it drops later. */
+  const removed = new Set<string>();
+  /** Held cancellations whose run's removal is on its way to the engine. */
+  const releasing = new Set<string>();
+
+  const fetcher: typeof globalThis.fetch = async (input, init) => {
+    const url = new URL(
+      typeof input === "object" && "url" in input ? input.url : input,
+    );
+    ports.add(url.port);
+    const cancelled = /\/runtime\/runs\/([^/]+)$/.exec(url.pathname)?.[1];
+    const response = await fetch(input, init);
+
+    if (init?.method === "DELETE" && cancelled !== undefined) {
+      if (options.holdCancelUntilRemoved === true && response.status < 300) {
+        const id = decodeURIComponent(cancelled);
+        const remove = completed.get(id);
+
+        if (remove === undefined) {
+          await new Promise<void>((resolve) => {
+            holding.set(id, resolve);
+          });
+        } else {
+          remove();
+        }
+      }
+      return response;
+    }
+
+    if (!url.pathname.endsWith("/events") || response.body === null) {
+      return response;
+    }
+
+    if (options.endBeforeReady === true && url.pathname.includes("/notebooks/")) {
+      await response.body.cancel();
+      return new Response("", { status: 200, headers: response.headers });
+    }
+
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    const encoder = new TextEncoder();
+    const child = { name: "", opened: new Set<string>(), cells: new Set<string>() };
+    if (url.pathname.includes("/notebooks/")) {
+      children.push(child);
+    }
+    let snapshot = true;
+    let buffer = "";
+    let opening: Array<string> | null = options.documentFirst === true ? [] : null;
+
+    const body = new ReadableStream<Uint8Array>({
+      // A pull that enqueues nothing is not repeated, so it reads until a frame passes.
+      pull: async (controller) => {
+        const emit = (text: string) =>
+          controller.enqueue(encoder.encode(text + "\n\n"));
+        const removal = (id: string) => () => {
+          removed.add(id);
+          emit(`event: run.removed\ndata: ${JSON.stringify({ id })}`);
+          releasing.add(id);
+        };
+
+        // The stream pulls again once its reader took the removal, and the answer is
+        // released a moment later, after the engine applied the frames it read.
+        for (const id of releasing) {
+          const release = holding.get(id);
+          holding.delete(id);
+          releasing.delete(id);
+          setTimeout(() => release?.(), 50);
+        }
+
+        for (let passed = false; !passed;) {
+          const chunk = await reader.read();
+
+          if (chunk.done) {
+            controller.close();
+            return;
+          }
+          buffer += chunk.value;
+          const texts = buffer.split("\n\n");
+          buffer = texts.pop() ?? "";
+
+          for (const text of texts) {
+            const { event, data } = frameOf(text);
+            const id = event === "run" ? data?.run?.id : data?.id;
+            const cell = data?.cell?.id;
+
+            if (event === "notebook") {
+              child.name = data?.notebook?.name ?? "";
+            } else if (event === "cell" && cell !== undefined) {
+              child.cells.add(cell);
+              if (snapshot) {
+                child.opened.add(cell);
+              }
+            } else if (event === "cell.removed" && id !== undefined) {
+              child.cells.delete(id);
+            } else if (event === "ready") {
+              snapshot = false;
+            } else if (
+              event === "run.removed" &&
+              typeof id === "string" &&
+              removed.has(id)
+            ) {
+              continue;
+            }
+
+            if (opening !== null) {
+              opening.push(text);
+
+              if (event === "ready") {
+                const first = opening.filter(
+                  (held) => frameOf(held).event === "document",
+                );
+                const rest = opening.filter((held) => !first.includes(held));
+                opening = null;
+                [...first, ...rest].forEach(emit);
+                passed = true;
+              }
+              continue;
+            }
+            emit(text);
+            passed = true;
+
+            if (
+              event === "run" &&
+              id !== undefined &&
+              data?.run?.state.status === "completed"
+            ) {
+              completed.set(id, removal(id));
+              if (holding.has(id)) {
+                removal(id)();
+              }
+            }
+          }
+        }
+      },
+      cancel: async () => {
+        await reader.cancel();
+      },
+    });
+
+    return new Response(body, { status: response.status, headers: response.headers });
+  };
+
+  const engine: Engines.Engine = {
+    kind: "python",
+    forms: Python.forms,
+    launch: (context) =>
+      Marimo.engine({
+        ...context,
+        checkout: checkout ?? "",
+        fetch: fetcher,
+        bound: options.bound,
+      }),
+  };
+
+  return { engine, ports: () => new Set(ports), children: () => children };
+}
+
 /** Whether nothing listens on a loopback port any more. */
 const closed = (port: string) =>
   fetch(`http://127.0.0.1:${port}/`).then(
@@ -797,4 +1001,106 @@ live("the private marimo's process generations", () => {
       }
     }, 120_000);
   }
+});
+
+live("a child notebook's stream", () => {
+  it("assembles a child's opening snapshot whose document frame comes before its cells", async () => {
+    const python = controlled({ documentFirst: true, bound: "10 seconds" });
+    const s = await open(
+      { "value.mori": document({ value: "%%python\nvalue = 1" }) },
+      { engines: [python.engine] },
+    );
+
+    try {
+      const notebook = await s.notebook("value.mori");
+      const stream = follow(notebook.client);
+      await until(() => stream.state.ready);
+      await notebook.start();
+      expect((await notebook.run("value")).state).toMatchObject({
+        outcome: { kind: "succeeded" },
+      });
+      await notebook.replace("value", "%%python\nvalue = 2");
+      expect((await notebook.run("value")).state).toMatchObject({
+        outcome: { kind: "succeeded" },
+      });
+      // The child's document is the projection alone, without the cell marimo opened it with.
+      const child = python
+        .children()
+        .find((held) => !held.name.startsWith("mori-probe"));
+      expect(child?.opened.size).toBeGreaterThan(0);
+      expect([...(child?.opened ?? [])].filter((id) => child?.cells.has(id))).toEqual(
+        [],
+      );
+      stream.close();
+    } finally {
+      await s.close();
+    }
+  }, 120_000);
+
+  it("gives up on a child at once when its stream ends before the snapshot", async () => {
+    const python = controlled({ endBeforeReady: true, bound: "30 seconds" });
+    const s = await open(
+      { "value.mori": document({ value: "%%python\nvalue = 1" }) },
+      { engines: [python.engine] },
+    );
+
+    try {
+      const notebook = await s.notebook("value.mori");
+      const stream = follow(notebook.client);
+      await until(() => stream.state.ready);
+      const started = performance.now();
+      await notebook.start();
+      await until(() => stream.state.runtime?.state.status === "ended", 60_000);
+      // The bound is 30 seconds, which a wait for the snapshot would outlast.
+      expect(performance.now() - started).toBeLessThan(15_000);
+      stream.close();
+    } finally {
+      await s.close();
+    }
+  }, 120_000);
+
+  it("keeps the process after cancelling a run the child completed and removed before answering", async () => {
+    const python = controlled({ holdCancelUntilRemoved: true, bound: "3 seconds" });
+    const s = await open(
+      {
+        "slow.mori": document({
+          slow: "%%python\nimport time\ntime.sleep(5)\nslow = 1",
+          value: "%%python\nvalue = 1",
+        }),
+      },
+      { engines: [python.engine] },
+    );
+
+    try {
+      const notebook = await s.notebook("slow.mori");
+      const stream = follow(notebook.client);
+      await until(() => stream.state.ready);
+      await notebook.start();
+      expect((await notebook.run("value")).state).toMatchObject({
+        outcome: { kind: "succeeded" },
+      });
+      const before = python.ports();
+      const run = data(
+        await notebook.client.run({
+          cells: [{ id: "slow", etag: stream.state.cells.get("slow")?.etag ?? "" }],
+        }),
+      );
+      await until(
+        () => latest(stream.state, "slow").execution?.state.status === "running",
+      );
+      data(await notebook.client.cancel({ runId: run.id }));
+      expect((await notebook.finish(run.id)).state).toMatchObject({
+        status: "completed",
+      });
+
+      expect((await notebook.run("value")).state).toMatchObject({
+        outcome: { kind: "succeeded" },
+      });
+      expect(stream.state.runtime?.state.status).toBe("ready");
+      expect(python.ports()).toEqual(before);
+      stream.close();
+    } finally {
+      await s.close();
+    }
+  }, 120_000);
 });
