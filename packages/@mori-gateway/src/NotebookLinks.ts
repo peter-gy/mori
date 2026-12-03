@@ -73,7 +73,12 @@ export function parse(source: string) {
     : undefined;
 }
 
-/** Finds a unique catalog entry for a live notebook id or a saved locator. */
+/**
+ * Finds a unique catalog entry for a live notebook id or a saved locator.
+ *
+ * Answers `indexing` instead of `missing` while the host is still indexing the project
+ * that lists the entry, or any of its projects when no entry matches.
+ */
 export async function resolve(
   catalog: CatalogState,
   host: string,
@@ -134,7 +139,16 @@ export async function resolve(
     return { status: "ambiguous" } as const;
   }
   const [match] = matches;
-  if (match === undefined || match.project.status !== "indexed") {
+  // A project the host is still indexing may list the notebook later, so its absence
+  // says nothing yet.
+  if (
+    match === undefined
+      ? [...catalog.projects.values()].some((project) => project.status === "indexing")
+      : match.project.status === "indexing"
+  ) {
+    return { status: "indexing" } as const;
+  }
+  if (match === undefined) {
     return { status: "missing" } as const;
   }
 

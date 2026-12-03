@@ -953,6 +953,97 @@ describe("Gateway.serve", () => {
     }
   });
 
+  it("answers a bookmark retryably while its project is indexing, and 404 once its file is gone from the index", async () => {
+    const stateDir = await NodeFs.mkdtemp(
+      NodePath.join(NodeOs.tmpdir(), "mori-indexing-"),
+    );
+
+    try {
+      const root = NodePath.join(await NodeFs.realpath(stateDir), "project");
+      await NodeFs.mkdir(root, { mode: 0o700 });
+      await NodeFs.writeFile(NodePath.join(root, "review.sql"), "select 42");
+      // The project as the host's catalog shows it, and whether it lists the notebook.
+      const index = { status: "indexed", listed: true };
+      const host = await upstream(undefined, () => [
+        {
+          event: "project",
+          data: {
+            project: {
+              id: "p1",
+              name: "SQL",
+              root,
+              status: index.status,
+              message: null,
+              operations: [],
+            },
+          },
+        },
+        ...(index.listed
+          ? [
+              {
+                event: "notebook",
+                data: {
+                  notebook: {
+                    id: "n1",
+                    project_id: "p1",
+                    name: "review.sql",
+                    path: "review.sql",
+                    modified_at: null,
+                    operations: [],
+                  },
+                },
+              },
+            ]
+          : []),
+      ]);
+      await publishRecord(stateDir, host.url, "host-token");
+
+      const gateway = await start({ discover: true, stateDir });
+      const headers = await session(gateway);
+      const [registered] = decodeHosts(
+        await (await fetch(new URL("/api/hosts", gateway.origin), { headers })).json(),
+      );
+      if (registered === undefined) {
+        throw new Error("The host is missing from discovery");
+      }
+      const route = new URL("/api/notebook-links", gateway.origin);
+      const locate = (address: Record<string, string>) => {
+        route.search = new URLSearchParams(address).toString();
+        return fetch(route, { headers });
+      };
+      const link = Schema.decodeUnknownSync(
+        Schema.Struct({
+          host: Schema.String,
+          notebook: Schema.String,
+          source: Schema.String,
+        }),
+      )(await (await locate({ host: registered.id, notebook: "n1" })).json());
+
+      index.status = "indexing";
+      index.listed = false;
+      const indexing = await locate({ source: link.source });
+      expect(indexing.status).toBe(503);
+      expect(await indexing.json()).toMatchObject({ code: "notebook-link-indexing" });
+
+      index.listed = true;
+      const listed = await locate({ source: link.source });
+      expect(listed.status).toBe(503);
+      expect(await listed.json()).toMatchObject({ code: "notebook-link-indexing" });
+
+      index.status = "indexed";
+      const indexed = await locate({ source: link.source });
+      expect(indexed.status).toBe(200);
+      expect(await indexed.json()).toEqual(link);
+
+      index.listed = false;
+      const gone = await locate({ source: link.source });
+      expect(gone.status).toBe(404);
+      expect(await gone.json()).toMatchObject({ code: "notebook-link-unavailable" });
+    } finally {
+      await NodeFs.rm(stateDir, { recursive: true, force: true });
+    }
+  });
+
   it("serves no file that a symbolic link in the web build points outside it", async () => {
     const outside = await NodeFs.mkdtemp(
       NodePath.join(NodeOs.tmpdir(), "mori-secret-"),
