@@ -83,12 +83,12 @@ interface Mark {
 
 /**
  * A notebook's logos as overlapping tiles in a slot of fixed width. Past
- * {@link stackLimit} logos, the last tile counts the rest and names them in its title.
- * The stack is decorative: the link around it names the notebook.
+ * {@link stackLimit} logos, the last tile counts the rest. The stack is decorative:
+ * the link around it names the notebook, and its {@link EngineFan} names the engines.
  */
 const LogoStack = LauncherPageDef.fragment((h, marks: ReadonlyArray<Mark>) => {
   const shown = marks.length > stackLimit ? marks.slice(0, stackLimit - 1) : marks;
-  const rest = marks.slice(shown.length);
+  const rest = marks.length - shown.length;
 
   return h.span
     .class("logo-stack")
@@ -99,13 +99,26 @@ const LogoStack = LauncherPageDef.fragment((h, marks: ReadonlyArray<Mark>) => {
         : shown.map(({ logo }) =>
             h.span.class("logo-tile").children(Logo(h, logo, 14)),
           ),
-      rest.length > 0 &&
-        h.span
-          .class("logo-tile logo-tile-more")
-          .attr("title", rest.map(({ label }) => label).join(", "))
-          .children(`+${rest.length}`),
+      rest > 0 && h.span.class("logo-tile logo-tile-more").children(`+${rest}`),
     );
 });
+
+/**
+ * Every engine of a notebook that runs more than one, each logo beside its name. The
+ * list floats above the row and opens while a pointer rests on the row or the row
+ * has keyboard focus, so the row keeps its layout. It stays in the link's content,
+ * so a screen reader reads the engines with the notebook.
+ */
+const EngineFan = LauncherPageDef.fragment((h, marks: ReadonlyArray<Mark>) =>
+  h.ul.class("engine-fan").children(
+    marks.map(({ logo, label }, index) =>
+      h.li
+        .class("engine-chip")
+        .style({ "--i": String(index) })
+        .children(h.span.class("logo-tile").children(Logo(h, logo, 14)), label),
+    ),
+  ),
+);
 
 /** The logos of a notebook's engines, or of its file format when it names none. */
 const notebookMarks = (notebook: Host.Notebook): ReadonlyArray<Mark> => {
@@ -147,6 +160,7 @@ const NotebookRows = LauncherPageDef.fragment(
       .children(
         catalog.notebooks.map((notebook, index) => {
           const views = h.props.views.filter((view) => View.available(view, notebook));
+          const engines = marks[index] ?? [];
 
           return h.li
             .key(notebook.id)
@@ -156,7 +170,7 @@ const NotebookRows = LauncherPageDef.fragment(
                 .class("notebook-row")
                 .attr("href", AppRoute.print(workspace(host.id, notebook.id)))
                 .children(
-                  LogoStack(h, marks[index] ?? []),
+                  LogoStack(h, engines),
                   h.span.class("notebook-row-text").children(
                     h.span.class("notebook-row-name").children(notebook.name),
                     h.span.class("notebook-row-meta").children(
@@ -177,6 +191,7 @@ const NotebookRows = LauncherPageDef.fragment(
                   ),
                   notebook.attachments.length > 0 &&
                     Presence(h, notebook.attachments, null),
+                  engines.length > 1 && EngineFan(h, engines),
                 ),
               NotebookMenu(h, {
                 key: JSON.stringify([host.id, notebook.id]),

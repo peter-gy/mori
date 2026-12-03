@@ -54,6 +54,7 @@ const host = (
   engine = "python",
   catalogOperations = notebook.operations,
   secondHost = false,
+  engines: ReadonlyArray<string> = [],
 ) => {
   const sent: Array<string> = [];
   const opened: Array<Notebook.Target> = [];
@@ -102,7 +103,7 @@ const host = (
             attachments: [],
             operations: host === "py" ? catalogOperations : [],
             modifiedAt: null,
-            engines: [],
+            engines: host === "py" ? engines : [],
           },
         ],
       }),
@@ -324,6 +325,27 @@ it.layer(cold.layer, { buildPerTest: true })("Cold catalog", (it) => {
           .toHaveAttribute("href", "/h/other/n/n1?panes=results");
         assert.deepStrictEqual(cold.opened, []);
       }),
+  );
+});
+
+const composed = host("/", sql, "compose", sql.operations, false, [
+  "sql",
+  "python",
+  "lua",
+  "js",
+]);
+it.layer(composed.layer, { buildPerTest: true })("Composite catalog", (it) => {
+  it.effect("lists every engine of a notebook in its row link", () =>
+    Effect.gen(function* () {
+      const play = yield* HtmlPlay.make(ViewWeb, props);
+      const engines = Locator.inside(
+        HtmlLocator.role("link", { name: /^forecast/ }),
+        HtmlLocator.role("list"),
+      );
+      for (const name of ["DuckDB", "Python", "Lua", "JavaScript"]) {
+        yield* play.expect(Locator.inside(engines, Locator.text(name))).toExist();
+      }
+    }),
   );
 });
 

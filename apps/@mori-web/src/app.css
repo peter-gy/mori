@@ -269,6 +269,7 @@
 }
 
 .notebook-choice {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
@@ -392,6 +393,86 @@
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   letter-spacing: -0.02em;
+}
+
+/* A notebook that runs several engines fans them out while a pointer rests on its row
+   or the row has keyboard focus. A card rises from the stack into the space above the
+   row, and each engine slides apart from the tile it was tucked behind, so the row
+   keeps its layout and its name stays clear. */
+.engine-fan {
+  --fan-ease: cubic-bezier(0.23, 1, 0.32, 1);
+  position: absolute;
+  z-index: 2;
+  left: 8px;
+  bottom: calc(100% - 4px);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  width: max-content;
+  max-width: calc(100% - 8px);
+  margin: 0;
+  padding: 4px;
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-popup);
+  list-style: none;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(4px) scale(0.96);
+  transform-origin: 17px 100%;
+  transition:
+    opacity 120ms var(--fan-ease),
+    transform 120ms var(--fan-ease);
+}
+
+.engine-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px 2px 2px;
+  color: var(--ink-body);
+  font-size: var(--text-caption);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.engine-fan .engine-chip {
+  opacity: 0;
+  transform: translateX(calc(var(--i) * -14px));
+  transition:
+    opacity 120ms var(--fan-ease),
+    transform 120ms var(--fan-ease);
+}
+
+.notebook-choice:has(.notebook-row:focus-visible)
+  :is(.engine-fan, .engine-fan .engine-chip) {
+  opacity: 1;
+  transform: none;
+  transition-duration: 180ms;
+}
+
+.notebook-choice:has(.notebook-row:focus-visible) .engine-fan .engine-chip {
+  transition-delay: calc(var(--i) * 16ms);
+}
+
+@media (hover: hover) {
+  .notebook-choice:hover :is(.engine-fan, .engine-fan .engine-chip) {
+    opacity: 1;
+    transform: none;
+    transition-duration: 180ms;
+  }
+
+  .notebook-choice:hover .engine-fan .engine-chip {
+    transition-delay: calc(var(--i) * 16ms);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .engine-fan,
+  .engine-fan .engine-chip {
+    transform: none;
+    transition: none !important;
+  }
 }
 
 /* Every card keeps its actions in one row along its bottom edge. */
