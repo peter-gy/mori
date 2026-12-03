@@ -1445,7 +1445,19 @@ it("composes chosen outputs into a frame that follows the notebook", async () =>
     await canvas.getByRole("alert").waitFor();
     await canvas.getByRole("button", { name: "Close the spec editor" }).click();
 
-    // A rerun reaches the frame's tile as it reaches the node.
+    // A rerun reaches the frame's tile. The host's answer to the run is held back past
+    // its output, as on a loaded machine.
+    await page.route(
+      "**/runtime/runs",
+      async (route) => {
+        const response = await route.fetch();
+        await new Promise((resolve) => {
+          setTimeout(resolve, 1500);
+        });
+        await route.fulfill({ response });
+      },
+      { times: 1 },
+    );
     const code = page
       .getByRole("region", { name: "Notebook view" })
       .getByRole("textbox", { name: "Code of rate" });
@@ -1453,26 +1465,18 @@ it("composes chosen outputs into a frame that follows the notebook", async () =>
     await page.keyboard.press("ControlOrMeta+A");
     await page.keyboard.type("const rate = 3;");
     await page.keyboard.press("Shift+Enter");
-    await expect
-      .poll(
-        () =>
-          scores
-            .getByRole("group", { name: /^doubled,/ })
-            .locator(".media-text")
-            .textContent(),
-        { timeout: 30_000 },
-      )
-      .toBe("6");
-    // Put the source back, so a retry starts from the same notebook.
+    const doubled = scores
+      .getByRole("group", { name: /^doubled,/ })
+      .locator(".media-text");
+    await expect.poll(() => doubled.textContent(), { timeout: 30_000 }).toBe("6");
+    // Put the source back, so a retry starts from the same notebook. The editor is read
+    // only until the host answers the last run, which can come after its output.
+    await expect.poll(() => code.isEditable(), { timeout: 30_000 }).toBe(true);
     await code.click();
     await page.keyboard.press("ControlOrMeta+A");
     await page.keyboard.type("const rate = 2;");
     await page.keyboard.press("Shift+Enter");
-    await expect
-      .poll(() => node("doubled").locator(".media-text").textContent(), {
-        timeout: 30_000,
-      })
-      .toBe("4");
+    await expect.poll(() => doubled.textContent(), { timeout: 30_000 }).toBe("4");
   } finally {
     await stopRuntime(page);
     await page.close();
