@@ -132,6 +132,19 @@ beforeAll(async () => {
       }),
     );
     await NodeFs.writeFile(
+      NodePath.join(composite, "engines.mori"),
+      DocumentFile.encode("# mori-compose notebook v1", {
+        cells: [
+          { id: Schemas.CellId.make("width"), name: "width", code: "%%sql\nwidth = 3" },
+          {
+            id: Schemas.CellId.make("area"),
+            name: "area",
+            code: "%%js\nconst area = width * width",
+          },
+        ],
+      }),
+    );
+    await NodeFs.writeFile(
       NodePath.join(composite, "prompt.mori"),
       DocumentFile.encode("# mori-compose notebook v1", {
         cells: [
@@ -1109,6 +1122,41 @@ it("selects the cell that bound a variable with the keyboard", async () => {
     await page.close();
   }
 }, 120_000);
+
+it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
+  "names the engine that bound each variable in a composite notebook",
+  async () => {
+    const page = await browser.newPage();
+
+    try {
+      await page.goto(open);
+      const path = await page
+        .getByRole("link", { name: /^engines\.mori/ })
+        .getAttribute("href");
+
+      if (path === null) {
+        throw new Error("Expected a workspace link");
+      }
+
+      const workspace = new URL(path, open);
+      workspace.searchParams.set("panes", "variables");
+      await page.goto(workspace.toString());
+      await page.getByRole("button", { name: /^Run (notebook|stale)/ }).click();
+
+      const variables = page.getByRole("region", { name: "Variables view" });
+      const origin = (name: string) =>
+        variables
+          .getByRole("row")
+          .filter({ has: page.getByRole("cell", { name, exact: false }) })
+          .getByRole("img");
+      await expect.poll(() => origin("width").getAttribute("alt")).toBe("DuckDB");
+      await expect.poll(() => origin("area").getAttribute("alt")).toBe("JavaScript");
+    } finally {
+      await page.close();
+    }
+  },
+  90_000,
+);
 
 async function openAddHost(page: Playwright.Page) {
   await page.getByRole("button", { name: "Add host" }).click();

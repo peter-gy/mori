@@ -54,6 +54,17 @@
   white-space: nowrap;
 }
 
+.vars-origin {
+  display: inline-flex;
+  width: 14px;
+  height: 14px;
+  margin-right: 8px;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-muted);
+  vertical-align: -2px;
+}
+
 .vars-name code {
   color: var(--data);
   font-size: 12px;

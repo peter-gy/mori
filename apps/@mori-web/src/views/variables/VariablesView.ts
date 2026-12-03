@@ -1,6 +1,10 @@
 /**
  * Every name the notebook's cells bound, with its type, a preview, and its revision.
  *
+ * On a composite host each name carries the logo of the engine that bound it, or of
+ * the source notebook for a name a link cell imported, so values of the same name in
+ * different engines stay distinguishable.
+ *
  * A revision names the execution that bound the value and how often it was updated
  * since. A row flashes when its revision changes, so a run shows which values it
  * actually replaced.
@@ -9,7 +13,15 @@
  */
 import { UiSchema } from "@effect/ui";
 import { Html } from "@effect/ui/html";
-import { Dot } from "@mori/design";
+import {
+  Dot,
+  Icon,
+  Logo,
+  cellEngineLabel,
+  cellLogo,
+  notebookFileLogo,
+} from "@mori/design";
+import type { LogoName } from "@mori/design";
 import * as Notebook from "@mori/view/Notebook";
 import type * as Snapshot from "@mori/view/Snapshot";
 import * as View from "@mori/view/View";
@@ -36,8 +48,54 @@ const VariablesViewDef = Html.component({
   },
 });
 
+/** Where a variable's value came from: its engine, or the notebook a link read. */
+interface Origin {
+  readonly logo: LogoName | undefined;
+  readonly label: string;
+  readonly linked: boolean;
+}
+
+/** The origin of `variable`, bound in `engine`, or null on a single-engine host. */
+const originOf = (
+  snapshot: Snapshot.Snapshot,
+  variable: Snapshot.Variable,
+  engine: string | null,
+): Origin | null => {
+  if (engine === null) {
+    return null;
+  }
+  if (engine === "link") {
+    const link = variable.cell === null ? undefined : snapshot.links[variable.cell];
+    const source = link?.notebook?.path ?? link?.locator;
+
+    return {
+      logo: source === undefined ? undefined : notebookFileLogo(source),
+      label: source === undefined ? "Linked" : `Linked from ${source}`,
+      linked: true,
+    };
+  }
+
+  return { logo: cellLogo(engine), label: cellEngineLabel(engine), linked: false };
+};
+
 const shortRevision = (variable: Snapshot.Variable) =>
   `${variable.execution.slice(-6)}${variable.update > 0 ? `+${variable.update}` : ""}`;
+
+/** A fixed-width slot, so names line up whether or not their origin has a logo. */
+const OriginMark = VariablesViewDef.fragment((h, origin: Origin | null) =>
+  h.span
+    .class("vars-origin")
+    .attr("title", origin?.label)
+    .children(
+      origin !== null &&
+        (origin.logo !== undefined
+          ? Logo(h, origin.logo, 14, origin.label)
+          : origin.linked &&
+            h.span
+              .attrs({ role: "img", "aria-label": origin.label })
+              .children(Icon(h, "plug", 13))),
+    ),
+);
 
 export const VariablesView = VariablesViewDef.make({
   init: () => ({}),
@@ -52,6 +110,24 @@ export const VariablesView = VariablesViewDef.make({
         h.p.class("view-empty").children("The notebook's stream stopped."),
       onSuccess: ({ value: snapshot }) => {
         const cells = new Map(snapshot.cells.map((cell) => [cell.id, cell]));
+        const executions = new Map(
+          snapshot.executions.map((execution) => [execution.id, execution]),
+        );
+        // The binding execution's segment names the engine exactly. The cell's marker
+        // covers a binding whose execution the snapshot no longer retains.
+        const origins = new Map(
+          snapshot.variables.map((variable) => [
+            variable.id,
+            originOf(
+              snapshot,
+              variable,
+              executions.get(variable.execution)?.engine ??
+                cells.get(variable.cell ?? "")?.engine ??
+                null,
+            ),
+          ]),
+        );
+        const engines = [...origins.values()].some((origin) => origin !== null);
         const rows = [...snapshot.variables].sort(
           (a, b) =>
             (cells.get(a.cell ?? "")?.index ?? Infinity) -
@@ -96,7 +172,10 @@ export const VariablesView = VariablesViewDef.make({
                       .children(
                         h.td
                           .class("vars-name")
-                          .children(h.code.children(variable.name)),
+                          .children(
+                            engines && OriginMark(h, origins.get(variable.id) ?? null),
+                            h.code.children(variable.name),
+                          ),
                         h.td
                           .class("vars-value")
                           .attr("title", variable.preview ?? "")
