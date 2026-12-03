@@ -1,0 +1,260 @@
+/**
+ * Showing and hiding code, and changing inputs without moving the page, in the
+ * production web build in Chromium: against a JavaScript host with a live value and
+ * a SQL host with the DuckDB example's parameter cells.
+ */
+import * as NodeChild from "node:child_process";
+import * as NodeFs from "node:fs/promises";
+import * as NodeOs from "node:os";
+import * as NodePath from "node:path";
+import * as NodeTimers from "node:timers/promises";
+import * as NodeUtil from "node:util";
+import { JsHost } from "@mori/js";
+import { SqlHost, writeExamples } from "@mori/sql";
+import { Effect, Exit, Schema, Scope } from "effect";
+import * as Playwright from "playwright";
+import { afterAll, beforeAll, expect, it } from "vite-plus/test";
+import { serveHost } from "../src/Serve.ts";
+import * as Web from "../src/Web.ts";
+
+const root = NodePath.resolve(import.meta.dirname, "../../..");
+const scope = Scope.makeUnsafe();
+const source = [
+  "// @cell speed",
+  "const speed = mori.live(3, { min: 0, max: 10, step: 1 });",
+  "",
+  "// @cell bars",
+  'html`<svg width="320" height="120" viewBox="0 0 320 120"><rect width="${speed * 30}" height="120" fill="#36a37c"/></svg>`',
+  "",
+  "// @cell rows",
+  "const rows = Array.from({ length: 40 }, (_, index) => ({ index, value: index * speed }));",
+  "",
+  "// @cell total",
+  "speed * 10",
+  "",
+].join("\n");
+/** The layout shifts a rerun may add up to: a few pixels of one small element. */
+const threshold = 0.01;
+let browser: Playwright.Browser;
+let directory: string;
+let launch: string;
+
+beforeAll(async () => {
+  directory = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-stability-"));
+  const web = NodePath.join(directory, "web");
+  const notebooks = NodePath.join(directory, "notebooks");
+  const databases = NodePath.join(directory, "databases");
+  await Promise.all([NodeFs.mkdir(notebooks), NodeFs.mkdir(databases)]);
+  await Promise.all([
+    ...["toggle", "inputs"].map((name) =>
+      NodeFs.writeFile(NodePath.join(notebooks, `${name}.js`), source),
+    ),
+    writeExamples(databases),
+    NodeUtil.promisify(NodeChild.execFile)(
+      NodePath.join(root, "node_modules/.bin/vp"),
+      ["build", "--outDir", web],
+      { cwd: NodePath.join(root, "apps/@mori-web") },
+    ),
+  ]);
+  const served = await Effect.runPromise(
+    Effect.gen(function* () {
+      const js = yield* serveHost({
+        host: JsHost.layer({ root: notebooks }),
+        port: 0,
+        discovery: false,
+        name: "mori-js",
+      });
+      const sql = yield* serveHost({
+        host: SqlHost.layer({
+          files: [NodePath.join(databases, "ecommerce_analytics.duckdb")],
+          pollIntervalMs: 0,
+        }),
+        port: 0,
+        discovery: false,
+        name: "mori-sql",
+      });
+      return yield* Web.serve({
+        port: 0,
+        web,
+        launchKey: "cell-stability-test",
+        discover: false,
+        hosts: [
+          { id: "js", name: "Scripts", url: js.api, token: js.token },
+          { id: "sql", name: "Databases", url: sql.api, token: sql.token },
+        ],
+      });
+    }).pipe(Scope.provide(scope)),
+  );
+  launch = served.open;
+  browser = await Playwright.chromium.launch();
+}, 120_000);
+
+afterAll(async () => {
+  await Promise.race([
+    Promise.all([browser?.close(), Effect.runPromise(Scope.close(scope, Exit.void))]),
+    NodeTimers.setTimeout(5000, undefined, { ref: false }),
+  ]);
+  if (directory) {
+    await NodeFs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+/** Opens a notebook from the launcher and runs it. */
+const run = async (page: Playwright.Page, notebook: RegExp) => {
+  await page.goto(launch);
+  await page.getByRole("link", { name: notebook }).click();
+  await page.getByRole("button", { name: /^Run notebook/ }).click();
+  return page.getByRole("region", { name: "Notebook view" });
+};
+
+/** The cell lines `notebook` saved with its settings, by cell name. */
+const saved = async (notebook: string) =>
+  (await NodeFs.readFile(NodePath.join(directory, "notebooks", notebook), "utf8"))
+    .split("\n")
+    .filter((line) => line.startsWith("// @cell "));
+
+/**
+ * Starts adding up the layout shifts the page reports, and counts the loading
+ * placeholders a table draws, from now on. The script runs in the page.
+ */
+const watch = (page: Playwright.Page) =>
+  page.evaluate(`(() => {
+    const seen = { shift: 0, placeholders: 0, last: performance.now() };
+    window.seen = seen;
+    new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) {
+        seen.shift += entry.value;
+        seen.last = performance.now();
+      }
+    }).observe({ type: "layout-shift" });
+    new MutationObserver((records) => {
+      for (const record of records)
+        for (const node of record.addedNodes)
+          if (node.nodeType === 1) seen.placeholders += node.matches(".relation-loading") ? 1 : node.querySelectorAll(".relation-loading").length;
+    }).observe(document.body, { childList: true, subtree: true });
+  })()`);
+
+const Seen = Schema.Struct({
+  shift: Schema.Number,
+  placeholders: Schema.Number,
+  last: Schema.Number,
+});
+const seen = async (page: Playwright.Page) =>
+  Schema.decodeUnknownSync(Seen)(await page.evaluate("window.seen"));
+
+/**
+ * Waits until the page has gone a second without a layout shift, as outputs scrolled
+ * into view finish loading, then counts from zero.
+ */
+const settle = async (page: Playwright.Page) => {
+  const quiet = async () =>
+    Schema.decodeUnknownSync(Schema.Number)(
+      await page.evaluate("performance.now() - window.seen.last"),
+    );
+  await expect.poll(quiet, { timeout: 15_000 }).toBeGreaterThan(1000);
+  await page.evaluate("window.seen.shift = 0; window.seen.placeholders = 0");
+};
+
+it("shows and hides the code of an executed cell", async () => {
+  const page = await browser.newPage();
+  try {
+    const pane = await run(page, /^toggle\.js/);
+    const bars = pane.getByRole("article", { name: "Cell 2: bars" });
+    const total = pane.getByRole("article", { name: "Cell 4: total" });
+    await bars.locator("iframe").waitFor();
+    await expect.poll(() => total.locator(".nb-output").textContent()).toBe("30");
+
+    // A chart folds its code. The eye shows it in this view.
+    await expect
+      .poll(() => bars.getByRole("textbox", { name: "Code of bars" }).count())
+      .toBe(0);
+    await bars.hover();
+    await bars.getByRole("button", { name: "Show code" }).click();
+    await bars.getByRole("textbox", { name: "Code of bars" }).waitFor();
+    await bars.getByRole("button", { name: "Hide code" }).click();
+    await expect
+      .poll(() => bars.getByRole("textbox", { name: "Code of bars" }).count())
+      .toBe(0);
+
+    // Hiding a value's code writes hide_code, and the strip brings it back.
+    await total.hover();
+    await total.getByRole("button", { name: "Hide code" }).click();
+    await expect
+      .poll(() => saved("toggle.js"))
+      .toContain('// @cell total {"hide_code":true}');
+    await expect
+      .poll(() => total.getByRole("textbox", { name: "Code of total" }).count())
+      .toBe(0);
+    await total.getByRole("button", { name: "Show the code of total" }).click();
+    await total.getByRole("textbox", { name: "Code of total" }).waitFor();
+    await expect.poll(() => saved("toggle.js")).toContain("// @cell total");
+    expect(await saved("toggle.js")).not.toContain('// @cell total {"hide_code":true}');
+  } finally {
+    await page.close();
+  }
+}, 60_000);
+
+it("keeps the page still while a live value changes", async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  try {
+    const pane = await run(page, /^inputs\.js/);
+    const total = pane.getByRole("article", { name: "Cell 4: total" });
+    await pane
+      .getByRole("article", { name: "Cell 2: bars" })
+      .locator("iframe")
+      .waitFor();
+    await expect.poll(() => total.locator(".nb-output").textContent()).toBe("30");
+    await pane.getByRole("article", { name: "Cell 3: rows" }).scrollIntoViewIfNeeded();
+    await watch(page);
+    await settle(page);
+
+    const speed = page
+      .getByRole("region", { name: "Inputs view" })
+      .getByRole("spinbutton", { name: "speed" });
+    for (const value of ["40", "50", "60"]) {
+      await speed.focus();
+      await page.keyboard.press("ArrowUp");
+      await expect.poll(() => total.locator(".nb-output").textContent()).toBe(value);
+    }
+    await NodeTimers.setTimeout(500);
+
+    const { shift, placeholders } = await seen(page);
+    expect(shift).toBeLessThan(threshold);
+    expect(placeholders).toBe(0);
+  } finally {
+    await page.close();
+  }
+}, 60_000);
+
+it("keeps the page still while a SQL parameter changes", async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  try {
+    const pane = await run(page, /^ecommerce_analytics\.duckdb/);
+    const retention = pane.getByRole("article", { name: /: retention$/ });
+    const parameter = pane
+      .getByRole("article", { name: /: months_after$/ })
+      .getByRole("spinbutton", { name: "months_after" });
+    await retention.locator(".relation-data-row").first().waitFor();
+    await expect.poll(() => retention.getAttribute("data-status")).toBe("current");
+    await retention.scrollIntoViewIfNeeded();
+    await watch(page);
+    await settle(page);
+
+    for (const value of ["7", "8"]) {
+      await parameter.focus();
+      await page.keyboard.press("ArrowUp");
+      await expect.poll(() => parameter.inputValue()).toBe(value);
+      await expect.poll(() => retention.getAttribute("data-status")).toBe("current");
+      await expect
+        .poll(() => retention.locator(".relation-scroll[data-stale]").count())
+        .toBe(0);
+    }
+    await NodeTimers.setTimeout(500);
+
+    const { shift, placeholders } = await seen(page);
+    expect(shift).toBeLessThan(threshold);
+    expect(placeholders).toBe(0);
+  } finally {
+    await page.close();
+  }
+}, 60_000);
