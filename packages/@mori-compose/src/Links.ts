@@ -455,10 +455,19 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     };
     links.set(cell.id, link);
     yield* options.publish;
+    // A resolve that throws, as when the source catalog's stream failed, settles the
+    // link disconnected with the failure.
     const resolved = yield* Effect.tryPromise({
       try: (signal) => options.sources.resolve(definition.locator, changed, signal),
-      catch: (cause) => problem(cause),
-    });
+      catch: (error) => error,
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.succeed({
+          status: "disconnected" as const,
+          message: error instanceof Error ? error.message : String(error),
+        }),
+      ),
+    );
     link.status = resolved.status;
     if (resolved.status !== "resolved") {
       link.message = resolved.message;

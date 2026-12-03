@@ -134,8 +134,17 @@ export class Sources {
           ]),
     ];
   }
+  /**
+   * The catalog session of `source`. A session whose stream ended for good, after
+   * refusals or a definitive failure, gives way to a new one, so a later resolve
+   * contacts the source again.
+   */
   #catalog(source: Source) {
     let host = this.#hosts.get(source);
+    if (host?.state.status === "closed") {
+      host.close();
+      host = undefined;
+    }
     if (!host) {
       const send = source.fetch ?? globalThis.fetch.bind(globalThis);
       host = new Session.HostSession(
@@ -218,10 +227,13 @@ export class Sources {
       this.#notebooks.get(source) ??
       new Map<string, { session: Session.NotebookSession; users: number }>();
     this.#notebooks.set(source, watchers);
-    const watcher = watchers.get(notebook.id) ?? {
-      session: host.notebook(notebook.id),
-      users: 0,
-    };
+    const cached = watchers.get(notebook.id);
+    // Users of a notebook session whose stream ended keep it until they close, and a
+    // new resolve follows the notebook with a session of its own.
+    const watcher =
+      cached !== undefined && cached.session.state.status !== "closed"
+        ? cached
+        : { session: host.notebook(notebook.id), users: 0 };
     watchers.set(notebook.id, watcher);
     watcher.users++;
     const detach = watcher.session.subscribe(wake);
@@ -237,7 +249,9 @@ export class Sources {
       watcher.users--;
       if (watcher.users === 0) {
         watcher.session.close();
-        watchers.delete(notebook.id);
+        if (watchers.get(notebook.id) === watcher) {
+          watchers.delete(notebook.id);
+        }
       }
     };
     try {
