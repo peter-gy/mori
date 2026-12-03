@@ -62,6 +62,19 @@ a { color: #111a4a; text-decoration-color: #d8dae0; text-underline-offset: 3px; 
 summary { width: max-content; color: #6f737d; font-size: 12px; cursor: pointer; }
 img, svg { height: auto; }
 .mori-placeholder { display: inline-flex; gap: 6px; align-items: center; padding: 6px 10px; border-radius: 6px; background: #f7f8fa; color: #6f737d; font-size: 12px; box-shadow: inset 0 0 0 1px #e9eaee; }
+@media (prefers-color-scheme: dark) {
+  html { color: #c2c6d2; }
+  h1, h2, h3, h4, strong, a { color: #e4e7f3; }
+  a { text-decoration-color: #353b48; }
+  code { background: #1e222b; color: #62d2a8; }
+  pre { background: #11141b; }
+  pre code { color: #c9ced9; }
+  th, td { border-bottom-color: #272c37; }
+  thead th { border-bottom-color: #353b48; color: #8f95a5; }
+  td { color: #9fd6e8; }
+  summary { color: #8f95a5; }
+  .mori-placeholder { background: #1e222b; color: #8f95a5; box-shadow: inset 0 0 0 1px #272c37; }
+}
 `;
 
 /**
@@ -167,7 +180,7 @@ function sanitize(html: string) {
 function frameDocument(html: string, nonce: string): string {
   const body = sanitize(html);
 
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy(nonce)}"><meta name="referrer" content="no-referrer"><style>${sheet}</style><script nonce="${nonce}">${reporter}</script></head><body>${body}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy(nonce)}"><meta name="referrer" content="no-referrer"><meta name="color-scheme" content="light dark"><style>${sheet}</style><script nonce="${nonce}">${reporter}</script></head><body>${body}</body></html>`;
 }
 
 /** The tallest a frame grows, so content sized by the frame's own height settles. */

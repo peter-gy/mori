@@ -57,7 +57,7 @@
 
 .graph-link {
   fill: none;
-  stroke: #cdd0d8;
+  stroke: color-mix(in srgb, var(--ink) 18%, var(--surface));
   stroke-width: 1;
   transition:
     stroke var(--duration) var(--ease),
@@ -136,11 +136,11 @@
 }
 
 .graph-node:hover .graph-node-box {
-  stroke: #b9bdc7;
+  stroke: color-mix(in srgb, var(--ink) 27%, var(--surface));
 }
 
 .graph-node:hover .graph-node-mark {
-  fill: rgba(17, 26, 74, 0.3);
+  fill: color-mix(in srgb, var(--ink) 30%, transparent);
 }
 
 .graph-node:focus-visible .graph-node-box {
@@ -149,7 +149,7 @@
 }
 
 .graph-node[data-status="outdated"] .graph-node-box {
-  fill: #fffaf7;
+  fill: color-mix(in srgb, var(--tone-outdated) 4%, var(--surface));
   stroke: color-mix(in srgb, var(--tone-outdated) 70%, white);
 }
 
@@ -213,7 +213,7 @@
 
 .graph-node[data-status="unexecuted"] .graph-node-box {
   fill: var(--surface);
-  stroke: #cfd2d9;
+  stroke: color-mix(in srgb, var(--ink) 17%, var(--surface));
   stroke-dasharray: 3 3;
 }
 

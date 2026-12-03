@@ -15,7 +15,7 @@
 
 .flow-arc {
   fill: none;
-  stroke: #d3d6dc;
+  stroke: color-mix(in srgb, var(--ink) 16%, var(--surface));
   stroke-width: 1;
   transition:
     stroke var(--duration) var(--ease),

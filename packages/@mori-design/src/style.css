@@ -11,6 +11,8 @@
 @import "@fontsource-variable/jetbrains-mono/index.css";
 
 :root {
+  color-scheme: light dark;
+
   /* Palette */
   --color-indigo-navy: #111a4a;
   --color-midnight-ink: #011821;
@@ -56,6 +58,10 @@
   --hover-wash: rgba(17, 26, 74, 0.045);
   --press-wash: rgba(17, 26, 74, 0.08);
   --selected-wash: rgba(17, 26, 74, 0.055);
+  /* The fill of the one primary action on a surface, and its text. */
+  --action: var(--color-indigo-navy);
+  --action-hover: #1b2560;
+  --on-action: var(--color-pure-white);
 
   /* Result states, shared by every view: dots, tags, the notebook's gutter, graph
      marks. Running is seafoam deepened to 3:1 on white, so a mark alone reads. */
@@ -154,6 +160,79 @@
   --duration-fast: 120ms;
   --duration: 220ms;
   --duration-slow: 480ms;
+}
+
+/* Dark: the same ledger on a night desk. Surfaces lighten as they rise, ink turns a
+   pale indigo, and each state keeps its hue at a brightness that reads on the dark
+   surface. It follows the system's appearance. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --canvas: #0f1218;
+    --surface: #161a22;
+    --surface-sunken: #11141b;
+    --ink: #e4e7f3;
+    --ink-body: #c2c6d2;
+    --ink-muted: #8f95a5;
+    --ink-faint: #5d6373;
+    --hairline: #272c37;
+    --hairline-strong: #353b48;
+    --hairline-faint: #1e222b;
+    --data: #62d2a8;
+    --data-bright: #4fc597;
+    --data-soft: #2b6a54;
+    --code-ink: #9fd6e8;
+    --signal-ink: #f29b70;
+    --focus-ring: rgba(170, 182, 245, 0.45);
+    --hover-wash: rgba(228, 231, 243, 0.06);
+    --press-wash: rgba(228, 231, 243, 0.1);
+    --selected-wash: rgba(228, 231, 243, 0.08);
+    --action: #c9d0f2;
+    --action-hover: #dde2f8;
+    --on-action: #0f1430;
+
+    --tone-current: #c9d0f2;
+    --tone-current-quiet: rgba(228, 231, 243, 0.16);
+    --tone-current-wash: #1c2130;
+    --tone-running: #4fc597;
+    --tone-running-wash: #13261f;
+    --tone-queued: #62d2a8;
+    --tone-queued-wash: #121f1a;
+    --tone-outdated: #f0763c;
+    --tone-outdated-wash: #2a1a12;
+    --tone-failed: #e8664b;
+    --tone-failed-wash: #2b1612;
+    --tone-unexecuted: #6c7281;
+    --tone-unexecuted-wash: #1a1d24;
+
+    --engine-sql: #62d2a8;
+    --engine-js: #64b4e0;
+    --engine-python: #91aaf2;
+    --engine-other: #8f95a5;
+
+    --code-surface: #11141b;
+    --code-surface-focus: #151a24;
+    --code-surface-draft: #1d1a15;
+    --code-plain: #c9ced9;
+    --code-keyword: #aab5f6;
+    --code-function: #c4caf7;
+    --code-type: #8cc8dc;
+    --code-string: #62d2a8;
+    --code-number: #6fd4bf;
+    --code-comment: #7c8292;
+    --code-punctuation: #9ba1ae;
+    --code-marker: #62d2a8;
+    --code-heading: #e4e7f3;
+    --code-selection: rgba(79, 197, 151, 0.28);
+
+    --shadow-card: 0 0 0 1px rgba(0, 0, 0, 0.5), 0 1px 2px rgba(0, 0, 0, 0.3);
+    --shadow-button: rgba(0, 0, 0, 0.4) 0px 1px 2px 0px;
+    --shadow-raised:
+      0 0 0 1px rgba(0, 0, 0, 0.5), 0 6px 16px -4px rgba(0, 0, 0, 0.5),
+      0 2px 4px rgba(0, 0, 0, 0.3);
+    --shadow-popup:
+      0 0 0 1px rgba(0, 0, 0, 0.55), 0 12px 32px -8px rgba(0, 0, 0, 0.6),
+      0 2px 6px rgba(0, 0, 0, 0.35);
+  }
 }
 
 *,
@@ -527,13 +606,13 @@ samp {
 }
 
 .md-button[data-variant="primary"] {
-  background: var(--ink);
-  color: var(--color-pure-white);
+  background: var(--action);
+  color: var(--on-action);
   box-shadow: var(--shadow-button);
 }
 
 .md-button[data-variant="primary"]:hover:not(:disabled) {
-  background: #1b2560;
+  background: var(--action-hover);
 }
 
 .md-button[data-variant="secondary"],
