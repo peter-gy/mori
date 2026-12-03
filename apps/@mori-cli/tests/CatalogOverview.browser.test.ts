@@ -355,9 +355,8 @@ it.each(scenarios)(
       await summary.click();
       await expect.poll(range).toBe("-500 – 1,000");
       await rerun();
-      // The new result replaces the table, so its resultPanel closes.
-      await expect.poll(() => resultPanel.count()).toBe(0);
-      await summary.click();
+      // A rerun with the same columns keeps the grid and its open panel, which
+      // follows the new result.
       await expect.poll(range).toBe("-500 – 2,000");
     } finally {
       await page.close();
