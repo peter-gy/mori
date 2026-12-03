@@ -36,6 +36,27 @@ describe.each(["sqlite", "duckdb"] as const)("a failed %s cell", (engine) => {
       outcome: { kind: "succeeded" },
     });
   });
+
+  it("rolls back the transaction it opened after committing an earlier cell's", async () => {
+    s = await setup(engine, { readWrite: true });
+    await s.add(
+      "setup",
+      "CREATE TABLE unique_values (value INTEGER PRIMARY KEY); INSERT INTO unique_values VALUES (17)",
+    );
+    expect(await s.run("setup")).toMatchObject({ outcome: { kind: "succeeded" } });
+    await s.add("opening", "BEGIN");
+    expect(await s.run("opening")).toMatchObject({ outcome: { kind: "succeeded" } });
+    await s.add(
+      "failing",
+      "COMMIT; BEGIN; INSERT INTO unique_values VALUES (18); INSERT INTO unique_values VALUES (17)",
+    );
+    expect(await s.run("failing")).toMatchObject({ outcome: { kind: "failed" } });
+    await s.add("independent", "BEGIN; INSERT INTO unique_values VALUES (18); COMMIT");
+
+    expect(await s.run("independent")).toMatchObject({
+      outcome: { kind: "succeeded" },
+    });
+  });
 });
 
 /** A statement a generated cell runs against `t`, whose row 0 always exists. */
@@ -115,6 +136,7 @@ const step = (connection: Connection, statement: Statement): Connection | null =
 /**
  * What a cell of `cell` does to `connection`: the outcome and the state the next cell
  * sees. A failed cell rolls back a transaction it opened and leaves one it inherited.
+ * A cell that ends an inherited transaction and opens another owns the new one.
  */
 const evaluate = (connection: Connection, cell: ReadonlyArray<Statement>) => {
   let current = connection;
@@ -122,6 +144,7 @@ const evaluate = (connection: Connection, cell: ReadonlyArray<Statement>) => {
     !open(connection) &&
     cell.length > 1 &&
     cell.every((statement) => statement.startsWith("INSERT"));
+  let owned = implicit;
 
   for (const statement of cell) {
     const next = step(current, statement);
@@ -129,10 +152,13 @@ const evaluate = (connection: Connection, cell: ReadonlyArray<Statement>) => {
     if (next === null) {
       return {
         outcome: "failed" as const,
-        connection: open(connection) ? current : { begun: false, savepoints: [] },
+        connection: owned ? { begun: false, savepoints: [] } : current,
       };
     }
-    current = implicit ? connection : next;
+    if (!implicit) {
+      owned = open(next) && (owned || !open(current));
+      current = next;
+    }
   }
 
   return { outcome: "succeeded" as const, connection: current };

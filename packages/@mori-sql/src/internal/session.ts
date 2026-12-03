@@ -13,6 +13,18 @@ import * as Cell from "../SqlCell.ts";
 import * as Render from "../Render.ts";
 import { quote, keyword } from "@mori/sql-language/Lexer";
 
+/** The first keywords of statements that open, end, or nest transactions. */
+const controls = new Set([
+  "BEGIN",
+  "START",
+  "COMMIT",
+  "END",
+  "ROLLBACK",
+  "ABORT",
+  "SAVEPOINT",
+  "RELEASE",
+]);
+
 export const backendError = (cause: unknown) =>
   new Backend.BackendError({
     message: cause instanceof Error ? cause.message : String(cause),
@@ -200,28 +212,21 @@ export function evaluate(
       const statements = Analysis.splitStatements(sql, driver.catalog.engine);
 
       // A transaction open before the cell belongs to an earlier cell, so the cell runs
-      // inside it and its failure leaves it to that cell's author.
-      const inherited = await driver.transaction();
+      // inside it and its failure leaves it to that cell's author. A statement that
+      // controls transactions can end that one and open the cell's own, so ownership
+      // follows the engine's answer after each such statement.
+      let open = await driver.transaction();
       const transaction =
-        !inherited &&
+        !open &&
         !relation &&
         info.mutating &&
         statements.length > 1 &&
-        !statements.some((s) =>
-          [
-            "BEGIN",
-            "START",
-            "COMMIT",
-            "END",
-            "ROLLBACK",
-            "ABORT",
-            "SAVEPOINT",
-            "RELEASE",
-          ].includes(keyword(s.tokens[0])),
-        );
+        !statements.some((s) => controls.has(keyword(s.tokens[0])));
       if (transaction) {
         await driver.execute("BEGIN", signal);
+        open = true;
       }
+      let owned = transaction;
 
       let source: Selection.Source | undefined;
       try {
@@ -247,6 +252,12 @@ export function evaluate(
             );
 
             query = part.statementKind === "select" ? statement : undefined;
+
+            if (controls.has(keyword(stmt.tokens[0]))) {
+              const now = await driver.transaction();
+              owned = now && (owned || !open);
+              open = now;
+            }
 
             if (part.target && last) {
               query = "SELECT * FROM " + part.target;
@@ -292,7 +303,7 @@ export function evaluate(
         // transaction fails harmlessly.
         if (
           !(driver.catalog.engine === "sqlite" && signal.aborted) &&
-          !inherited &&
+          owned &&
           (await driver.transaction().catch(() => true))
         ) {
           await driver
