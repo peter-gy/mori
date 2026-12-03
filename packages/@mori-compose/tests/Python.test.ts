@@ -673,6 +673,64 @@ const closed = (port: string) =>
     () => true,
   );
 
+live("a child notebook of the private marimo", () => {
+  it("is stopped and deleted when its composite runtime stops, each request under its own key", async () => {
+    const requests: Array<{
+      readonly method: string;
+      readonly path: string;
+      readonly key: string | null;
+      readonly status: number;
+    }> = [];
+    const recording: typeof globalThis.fetch = async (input, init) => {
+      const url = new URL(
+        typeof input === "object" && "url" in input ? input.url : input,
+      );
+      const response = await fetch(input, init);
+      requests.push({
+        method: init?.method ?? "GET",
+        path: url.pathname,
+        key: new Headers(init?.headers).get("idempotency-key"),
+        status: response.status,
+      });
+      return response;
+    };
+    const python: Engines.Engine = {
+      kind: "python",
+      forms: Python.forms,
+      launch: (context) =>
+        Marimo.engine({ ...context, checkout: checkout ?? "", fetch: recording }),
+    };
+    const s = await open(
+      { "value.mori": document({ value: "%%python\nvalue = 1" }) },
+      { engines: [python] },
+    );
+    try {
+      const notebook = await s.notebook("value.mori");
+      const stream = follow(notebook.client);
+      await until(() => stream.state.ready);
+      await notebook.start();
+      expect((await notebook.run("value")).state).toMatchObject({
+        outcome: { kind: "succeeded" },
+      });
+      data(await notebook.client.stop());
+      await until(
+        async () => requests.some((request) => request.method === "DELETE"),
+        30_000,
+      );
+
+      const deleted = requests.find((request) => request.method === "DELETE");
+      expect(deleted?.status).toBeLessThan(300);
+      const keys = requests.flatMap((request) =>
+        request.key === null ? [] : [request.key],
+      );
+      expect(new Set(keys).size).toBe(keys.length);
+      stream.close();
+    } finally {
+      await s.close();
+    }
+  }, 120_000);
+});
+
 live("the private marimo's process generations", () => {
   const message = expect.stringMatching(
     /^(?:The python engine lost its records: )?The Python engine stopped\. Run the cell again to start a new Python process\.$/,

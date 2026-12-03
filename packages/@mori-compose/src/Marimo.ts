@@ -444,9 +444,13 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
       }
     };
 
+    /** Done once the stream's opening snapshot is complete, or failed once the child is lost. */
+    const ready = Deferred.makeUnsafe<void, Child.ChildError>();
+
     const lose = (message: string) => {
       gone = message;
       records.lose(message);
+      Deferred.doneUnsafe(ready, Exit.fail(new Child.ChildError({ message })));
 
       for (const watcher of watchers) {
         Deferred.doneUnsafe(watcher.done, Exit.fail(new Child.ChildError({ message })));
@@ -504,13 +508,24 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
             return Effect.void;
           }
 
-          const call = {
-            params: { notebookId: record.id },
-            headers: { idempotencyKey: key() },
-          };
+          // Each request carries a key of its own: marimo fingerprints a keyed request
+          // by its operation and refuses a second operation under the same key.
+          const params = { notebookId: record.id };
 
-          return quietly(generation.client.Notebook.stop(call)).pipe(
-            Effect.andThen(quietly(generation.client.Notebook.delete(call))),
+          return quietly(
+            generation.client.Notebook.stop({
+              params,
+              headers: { idempotencyKey: key() },
+            }),
+          ).pipe(
+            Effect.andThen(
+              quietly(
+                generation.client.Notebook.delete({
+                  params,
+                  headers: { idempotencyKey: key() },
+                }),
+              ),
+            ),
           );
         }),
     );
@@ -522,8 +537,9 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
     // edits left it, starting from the snapshot the stream opens with.
     let contents: Child.Contents = { cells: new Map(), etag: "", orderEtag: "" };
     const snapshot = new Map<string, Child.Cell>();
+    /** The document frame of the opening snapshot, which may come before its cells. */
+    let opening: Protocol.Document | null = null;
     let snapshotted = false;
-    const ready = Deferred.makeUnsafe<void, Child.ChildError>();
     let closing = false;
 
     const broke = (reason: string) =>
@@ -542,6 +558,20 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
       }
 
       if (frame.event === "ready") {
+        if (!snapshotted && opening !== null) {
+          const document = opening;
+          contents = {
+            cells: new Map(
+              document.order.flatMap((id) => {
+                const cell = snapshot.get(id);
+
+                return cell === undefined ? [] : [[id, cell] as const];
+              }),
+            ),
+            etag: document.etag,
+            orderEtag: document.order_etag,
+          };
+        }
         snapshotted = true;
         Deferred.doneUnsafe(ready, Exit.void);
 
@@ -568,21 +598,11 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
             etag: cell.etag,
           });
         } else if (frame.event === "document") {
-          const document = Schema.decodeUnknownSync(
+          // The protocol lets the document frame come before or after its cells, so the
+          // contents are assembled once `ready` ends the snapshot.
+          opening = Schema.decodeUnknownSync(
             Schema.Struct({ document: Protocol.Schemas.Document }),
           )(data).document;
-
-          contents = {
-            cells: new Map(
-              document.order.flatMap((id) => {
-                const cell = snapshot.get(id);
-
-                return cell === undefined ? [] : [[id, cell] as const];
-              }),
-            ),
-            etag: document.etag,
-            orderEtag: document.order_etag,
-          };
         }
       }
 
@@ -590,6 +610,11 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
         runtime = decoded.runtime;
       } else if (decoded?._tag === "Run") {
         runs.set(decoded.run.id, decoded.run.state.status);
+      } else if (frame.event === "run.removed") {
+        // The child released a completed run, so no cancellation waits on it any more.
+        runs.delete(
+          Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))(data).id,
+        );
       }
 
       records.deliver({ event: frame.event, data });
