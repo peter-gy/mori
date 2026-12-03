@@ -276,17 +276,23 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   };
 
   /**
-   * Installs sampled values as the link's names, or refuses them. Each sample was
-   * adopted into the spool under the link's execution before the commit, so a commit
-   * that refuses one, as for a cycle or a revision that moved, releases what the link
-   * does not hold.
+   * Reads the link's names from `binding` and installs the samples, or refuses them.
+   * Each read adopts its sample into the spool under the link's execution, so a read
+   * that fails, an interruption, or a commit that refuses a sample, as for a cycle or a
+   * revision that moved, releases every sample the link does not hold.
    */
   const commit = (
     link: Link,
-    values: ReadonlyArray<Effect.Success<ReturnType<typeof transfer>>>,
+    names: ReadonlyArray<readonly [local: string, source: string]>,
+    binding: Sources.Binding,
     initial: boolean,
   ) =>
-    install(link, values, initial).pipe(
+    Effect.forEach(names, ([local, source]) =>
+      transfer(link, local, source, binding),
+    ).pipe(
+      Effect.flatMap((values) =>
+        Effect.uninterruptible(install(link, values, initial)),
+      ),
       Effect.onError(() =>
         options.spool.release("revision:" + link.execution, held(link)),
       ),
@@ -521,10 +527,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         link.waiting.add(source);
       }
     }
-    const values = yield* Effect.forEach([...definition.names], ([local, source]) =>
-      transfer(link, local, source, resolved.binding),
-    );
-    yield* Effect.uninterruptible(commit(link, values, true));
+    yield* commit(link, [...definition.names], resolved.binding, true);
   });
 
   /**
@@ -723,11 +726,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         Sources.provenance(binding, name.source, v.revision) !== undefined
       ) {
         const result = yield* Effect.result(
-          transfer(link, local, name.source, binding).pipe(
-            Effect.flatMap((value) =>
-              Effect.uninterruptible(commit(link, [value], false)),
-            ),
-          ),
+          commit(link, [[local, name.source]], binding, false),
         );
         if (Result.isFailure(result) && result.failure.kind !== "link-cycle") {
           link.names.set(local, {

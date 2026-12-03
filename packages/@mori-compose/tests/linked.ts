@@ -1,0 +1,154 @@
+/**
+ * A composite notebook's link cell driven through `Links` against a JS source notebook,
+ * with a notebook context the test controls.
+ */
+import * as NodeFs from "node:fs/promises";
+import * as NodeOs from "node:os";
+import * as NodePath from "node:path";
+import type * as Backend from "@mori/core/Backend";
+import * as Document from "@mori/core/Document";
+import * as Ids from "@mori/core/Ids";
+import { Protocol } from "@mori/core";
+import { Deferred, Effect, Exit, Scope } from "effect";
+import { open as openJs, notebookFile } from "../../@mori-js/tests/host.ts";
+import * as Links from "../src/Links.ts";
+import { Sources } from "../src/Sources.ts";
+import * as Spool from "../src/Spool.ts";
+
+/** A request the link made, and the run the notebook admitted for it, if any. */
+interface Request {
+  readonly cells: ReadonlyArray<string>;
+  readonly run: Protocol.RunId | null;
+}
+
+const closing: Array<() => Promise<void>> = [];
+
+/** Closes everything {@link linked} opened, newest first. */
+export const closeLinked = async () => {
+  for (const close of closing.splice(0).reverse()) {
+    await close();
+  }
+};
+
+/**
+ * A composite notebook whose link cell binds `names` from a JS source with the cell
+ * `growth`, which binds `growth`. The link binds `rate = growth` unless `names` says
+ * otherwise, and `readers` names the cells that read its names. The notebook admits a
+ * request while `admit(true)` is in effect, and a test completes an admitted run with
+ * `complete`.
+ */
+export async function linked(
+  options: { readonly names?: string; readonly readers?: ReadonlyArray<string> } = {},
+) {
+  const readers = options.readers ?? [];
+  const source = await openJs({
+    "rates.js": notebookFile({ growth: "const growth = 2;" }),
+  });
+  closing.push(() => source.close());
+  const spoolDirectory = await NodeFs.mkdtemp(
+    NodePath.join(NodeOs.tmpdir(), "mori-spool-"),
+  );
+  closing.push(() => NodeFs.rm(spoolDirectory, { recursive: true, force: true }));
+  const scope = Scope.makeUnsafe();
+  closing.push(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+
+  const sourceNotebook = await source.notebook("rates.js");
+  await sourceNotebook.start();
+  const path = NodePath.join(source.project?.root ?? source.root, "rates.js");
+  const notebookId = Protocol.Schemas.NotebookId.make("composite");
+  const runtimeId = Ids.runtime();
+  const document = Document.make({
+    notebookId,
+    cells: [
+      {
+        id: Protocol.Schemas.CellId.make("link"),
+        code: "%%link " + path + "\n" + (options.names ?? "rate = growth"),
+        name: "link",
+        config: {},
+      },
+    ],
+  });
+  const requests: Array<Request> = [];
+  const runs = new Map<string, Deferred.Deferred<void>>();
+  const state = { admitting: false };
+  const context: Backend.Context = {
+    notebookId,
+    document,
+    currentDocument: () => document,
+    report: () => Effect.void,
+    schedule: (_runtime, _etag, cells) =>
+      Effect.sync(() => {
+        const run = state.admitting ? Ids.run() : null;
+        requests.push({ cells, run });
+        if (run !== null) {
+          runs.set(run, Deferred.makeUnsafe());
+        }
+        return run;
+      }),
+    awaitRun: (runId) =>
+      Effect.suspend(() => {
+        const run = runs.get(runId);
+        return run === undefined ? Effect.void : Deferred.await(run);
+      }),
+  };
+  const spool = await Effect.runPromise(
+    Spool.make({ directory: spoolDirectory }).pipe(Scope.provide(scope)),
+  );
+  const links = await Effect.runPromise(
+    Effect.gen(function* () {
+      return yield* Links.make({
+        sources: new Sources(NodePath.dirname(path), [
+          {
+            name: "source",
+            engine: "js",
+            url: source.url,
+            token: "js",
+            paths: [path],
+            operations: ["mori.value.read"],
+          },
+        ]),
+        spool,
+        context,
+        document: () => document,
+        runtime: () => runtimeId,
+        publish: Effect.void,
+        revisions: new Map(),
+        capture: () => {},
+        referenced: () => false,
+        discard: () => {},
+        readers: () => readers.map((reader) => Protocol.Schemas.CellId.make(reader)),
+        downstream: () => new Set(),
+        instance: "composite",
+        notebook: notebookId,
+        depth: 4,
+        autorun: true,
+      });
+    }).pipe(Scope.provide(scope)),
+  );
+  const cell = document.cells.get(Protocol.Schemas.CellId.make("link"));
+  if (cell === undefined) {
+    throw new Error("The document has no link cell");
+  }
+
+  return {
+    source: sourceNotebook,
+    links,
+    spool,
+    requests,
+    admit: (admitting: boolean) => {
+      state.admitting = admitting;
+    },
+    /** Runs the link cell, as an execution of the composite notebook does. */
+    runLink: () =>
+      Effect.runPromise(
+        Effect.exit(links.run(cell, runtimeId, Ids.execution(), () => true)),
+      ),
+    /** Completes an admitted run, as when a client cancels it before it reaches the link. */
+    complete: (run: Protocol.RunId | null) => {
+      const deferred = run === null ? undefined : runs.get(run);
+      if (deferred !== undefined) {
+        Deferred.doneUnsafe(deferred, Exit.void);
+      }
+    },
+  };
+}
