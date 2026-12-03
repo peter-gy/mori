@@ -866,10 +866,19 @@ const runtimeFailure = (message: string) =>
   new RuntimeStartFailed({ message, problem: null });
 
 /**
+ * Whether `state` is what a connected, live session shows. Readiness authorizes new
+ * work, so it holds only for such a state. A closed session keeps its last state for
+ * reading, never for confirming.
+ */
+const observed = (state: NotebookState) =>
+  state.status === "connected" && state.phase === "live";
+
+/**
  * Waits for a ready runtime, starting one when permitted by the caller and host.
  *
  * A missing runtime returns null when starting is disabled or unsupported. A
- * pending decision is returned as a failure unless `decide` supplies option ids.
+ * pending decision is returned as a failure unless `decide` supplies option ids. A
+ * session that closed fails, whatever runtime it last showed.
  */
 export const readyRuntime = Effect.fnUntraced(function* (
   session: NotebookSession,
@@ -885,7 +894,7 @@ export const readyRuntime = Effect.fnUntraced(function* (
         ),
     });
 
-  const state = yield* wait((state) => state.phase === "live");
+  const state = yield* wait(observed);
   const current = state.runtime;
 
   if (current?.state.status === "ready") {
@@ -939,7 +948,7 @@ export const readyRuntime = Effect.fnUntraced(function* (
 
   const { runtime } = yield* wait(
     (state) =>
-      state.phase === "live" &&
+      observed(state) &&
       (state.runtime?.state.status === "ready" ||
         (state.runtime?.id === runtimeId && state.runtime?.state.status === "ended")),
   );

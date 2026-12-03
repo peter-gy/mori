@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { Schemas } from "@mori/protocol/Schemas";
 import type { NotebookStreamEvent } from "@mori/clients/Client";
 import { afterEach, describe, expect, it } from "vite-plus/test";
@@ -566,5 +566,40 @@ describe("AsciiGraph", () => {
     expect(AsciiGraph.render(session.state, { color: true })).toContain(
       "\u001b[32m●\u001b[0m",
     );
+  });
+});
+
+describe("readyRuntime", () => {
+  it("confirms no runtime once its session closed", async () => {
+    const served = await host([["a", "let x = 1"]]);
+    const session = follow(served);
+    const ready = await Effect.runPromise(Session.readyRuntime(session));
+    expect(ready?.state.status).toBe("ready");
+
+    session.close();
+    const after = await Effect.runPromise(Effect.result(Session.readyRuntime(session)));
+
+    expect(session.state.status).toBe("closed");
+    expect(after._tag).toBe("Failure");
+  });
+
+  it("confirms no runtime once the host refused the session for good", async () => {
+    const served = await host([["a", "let x = 1"]]);
+    let refusing = false;
+    const session = follow(served, {
+      fetch: (input, init) =>
+        refusing
+          ? Promise.resolve(new Response(null, { status: 401 }))
+          : fetch(input, init),
+    });
+    await Effect.runPromise(Session.readyRuntime(session));
+
+    refusing = true;
+    served.drop();
+    await session.waitFor(() => false, 5000).catch(() => {});
+    const after = await Effect.runPromise(Effect.result(Session.readyRuntime(session)));
+
+    expect(session.state.status).toBe("closed");
+    expect(after._tag).toBe("Failure");
   });
 });
