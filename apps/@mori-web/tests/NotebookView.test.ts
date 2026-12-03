@@ -510,7 +510,6 @@ describe("NotebookView", () => {
           ),
         };
         const name = HtmlLocator.role("button", { name: "summary" });
-        const strip = HtmlLocator.role("button", { name: "Show the code of summary" });
         const s = yield* HtmlScene.make(NotebookView, {
           ...props,
           selected: "summary",
@@ -528,8 +527,6 @@ describe("NotebookView", () => {
           .click(name)
           .emitted(View.Events.Selected({ cell: null }))
           .props({ ...props, selected: null })
-          .expect(strip)
-          .toBeAbsent()
           .expect(code("summary"))
           .toBeAbsent()
           .click(name)
@@ -541,7 +538,7 @@ describe("NotebookView", () => {
       }),
   );
 
-  it.effect("shows hidden code when H is pressed on the Show code strip", () =>
+  it.effect("shows hidden code when H is pressed on the cell's eye", () =>
     Effect.gen(function* () {
       const base = forecast(["current", "current", "current"]);
       const snapshot = {
@@ -557,7 +554,13 @@ describe("NotebookView", () => {
         .expectMount(sorting)
         .expect(code("summary"))
         .toBeAbsent()
-        .keydown(HtmlLocator.role("button", { name: "Show the code of summary" }), "h")
+        .keydown(
+          Locator.inside(
+            Locator.attr("data-cell", "summary"),
+            Locator.className("nb-eye"),
+          ),
+          "h",
+        )
         .expect(code("summary"))
         .toHaveValue("summary = max(forecast)")
         .expectExact(Notebook.Edit)

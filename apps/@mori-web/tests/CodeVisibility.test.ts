@@ -141,10 +141,9 @@ describe("showing and hiding code in the notebook", () => {
     }),
   );
 
-  it.effect("writes hide_code, then offers a strip that shows the code again", () =>
+  it.effect("writes hide_code from the eye, and clears it from the eye again", () =>
     Effect.gen(function* () {
       const s = yield* HtmlScene.make(NotebookView, props);
-      const strip = HtmlLocator.role("button", { name: "Show the code of growth" });
 
       s.loaded("notebook", ran())
         .expectMount(sorting)
@@ -152,9 +151,7 @@ describe("showing and hiding code in the notebook", () => {
         .childEmit(TipButton, "code-growth", TipButtonEvents.Pressed())
         .expectExact(Notebook.Edit)
         .expect(code("growth"))
-        .toBeAbsent()
-        .expect(strip)
-        .toExist();
+        .toBeAbsent();
       assert.deepStrictEqual(s.pending[0]?.command.args, {
         target,
         changes: [
@@ -181,14 +178,36 @@ describe("showing and hiding code in the notebook", () => {
           "notebook",
           ran((id) => id === "growth"),
         )
-        .expect(strip)
-        .toExist()
-        .click(strip)
+        .expect(code("growth"))
+        .toBeAbsent()
+        .childEmit(TipButton, "code-growth", TipButtonEvents.Pressed())
         .expectExact(Notebook.Edit)
         .expect(code("growth"))
-        .toHaveValue("growth = 0.08")
-        .resolve(Notebook.Edit, { document: "doc-3", cells: [] })
-        .resolve(Notebook.Save, "doc-3");
+        .toHaveValue("growth = 0.08");
+      assert.deepStrictEqual(s.pending[0]?.command.args, {
+        target,
+        changes: [
+          {
+            kind: "replace_cell",
+            base_etag: "etag-growth = 0.08",
+            cell: {
+              id: "growth",
+              code: "growth = 0.08",
+              name: "_",
+              config: {
+                column: null,
+                disabled: false,
+                hide_code: false,
+                expand_output: false,
+              },
+            },
+          },
+        ],
+      });
+      s.resolve(Notebook.Edit, { document: "doc-3", cells: [] }).resolve(
+        Notebook.Save,
+        "doc-3",
+      );
     }),
   );
 
@@ -216,8 +235,9 @@ describe("showing and hiding code in the notebook", () => {
         .childEmit(TipButton, "code-growth", TipButtonEvents.Pressed())
         .expect(code("growth"))
         .toBeAbsent()
-        .expect(HtmlLocator.role("button", { name: "Show the code of growth" }))
-        .toExist();
+        .childEmit(TipButton, "code-growth", TipButtonEvents.Pressed())
+        .expect(code("growth"))
+        .toHaveValue("growth = 0.08");
       assert.deepStrictEqual(s.pending, []);
     }),
   );

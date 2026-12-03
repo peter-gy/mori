@@ -330,6 +330,31 @@
   opacity: 1;
 }
 
+/* Code hidden on purpose keeps its eye in view, since the eye is the one control
+   that shows the code again. The rest of the toolbar still waits for the pointer.
+   Touch and narrow panes keep the whole toolbar in view already. */
+@media (hover: hover) and (min-width: 601px) {
+  .nb-cell[data-code-hidden] .nb-toolbar {
+    opacity: 1;
+  }
+
+  .nb-toolbar > :not(.nb-eye) {
+    transition: opacity var(--duration-fast) var(--ease);
+  }
+
+  .nb-cell[data-code-hidden]:not(
+      :hover,
+      :has(.media-frame[data-pointer]),
+      :focus-within,
+      [data-selected],
+      [data-menu]
+    )
+    .nb-toolbar
+    > :not(.nb-eye) {
+    opacity: 0;
+  }
+}
+
 .nb-menu-popup {
   min-width: 220px;
 }
@@ -625,34 +650,6 @@
 
 .nb-head .md-button {
   color: var(--ink-muted);
-}
-
-.nb-code-strip {
-  display: inline-flex;
-  align-items: center;
-  justify-self: start;
-  gap: 6px;
-  height: 24px;
-  padding: 0 8px;
-  margin-left: -8px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--ink-faint);
-  font-size: var(--text-caption);
-  cursor: pointer;
-  transition:
-    color var(--duration-fast) var(--ease),
-    background-color var(--duration-fast) var(--ease);
-}
-
-.nb-cell:is(:hover, :has(.media-frame[data-pointer]), :focus-within) .nb-code-strip {
-  color: var(--ink-muted);
-}
-
-.nb-code-strip:is(:hover, :focus-visible) {
-  background: var(--hover-wash);
-  color: var(--ink);
 }
 
 .nb-cell[data-code-toggled] :is(.nb-code, .nb-sql) {

@@ -7,6 +7,7 @@ import type * as Snapshot from "@mori/view/Snapshot";
 import * as View from "@mori/view/View";
 import * as Table from "@mori/view/Table";
 import { assert, describe, it } from "@effect/vitest";
+import { TipButton, TipButtonEvents } from "@mori/design";
 import { Effect, Schema } from "effect";
 import { failure, notice } from "../src/components/Notice.ts";
 import { cellActions } from "../src/views/notebook/CellActions.ts";
@@ -318,7 +319,7 @@ describe("cell actions", () => {
 
       s.loaded("notebook", live)
         .expectMount(sorting)
-        .childEmit(Menu, "menu-forecast", MenuEvents.Picked({ value: "hide-code" }))
+        .childEmit(TipButton, "code-forecast", TipButtonEvents.Pressed())
         .expectExact(Notebook.Edit);
       assert.deepStrictEqual(s.pending[0]?.command.args, {
         target,
@@ -427,7 +428,6 @@ describe("permissions", () => {
   it("lists only the actions the host permits", () => {
     const facts = {
       code: true,
-      codeShown: true,
       disabled: false,
       output: true,
       folded: false,
@@ -446,14 +446,14 @@ describe("permissions", () => {
       ]);
 
     assert.deepStrictEqual(values([]), [
-      ["edit", ["copy", "hide-code"]],
+      ["edit", ["copy"]],
       ["layout", ["fold"]],
     ]);
     assert.deepStrictEqual(
       values(["runtime.run", "notebook.edit"], { index: 0, count: 2 }),
       [
         ["run", ["run"]],
-        ["edit", ["add-above", "add-below", "rename", "copy", "hide-code", "disable"]],
+        ["edit", ["add-above", "add-below", "rename", "copy", "disable"]],
         ["layout", ["up", "down", "fold"]],
         ["danger", ["delete"]],
       ],

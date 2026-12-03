@@ -3,10 +3,10 @@
  * running it, editing it, its place and layout, and deleting it.
  *
  * Each action appears only when the host permits it: running needs `runtime.run`, and
- * every change to the document needs `notebook.edit`. Showing or hiding code works on
- * every cell with source, in this view when the host refuses edits. The keys listed
- * work while focus is on the cell's handle or name, Shift+Enter also works in its
- * code, and H also works on the toolbar's eye and the Show code strip.
+ * every change to the document needs `notebook.edit`. The keys listed work while
+ * focus is on the cell's handle or name, and Shift+Enter also works in its code. H
+ * shows or hides the code from the handle, the name and the toolbar's eye, which is
+ * the one control for the cell's code.
  *
  * @module
  */
@@ -19,8 +19,6 @@ const values = [
   "add-below",
   "rename",
   "copy",
-  "hide-code",
-  "show-code",
   "toggle-code",
   "disable",
   "enable",
@@ -61,8 +59,6 @@ export interface CellFacts {
   readonly operations: ReadonlyArray<string>;
   /** Whether the host sends the cell's source. Settings are edited with it. */
   readonly code: boolean;
-  /** Whether the cell's code shows in this view. */
-  readonly codeShown: boolean;
   readonly disabled: boolean;
   readonly output: boolean;
   readonly folded: boolean;
@@ -119,14 +115,7 @@ export function cellActions(facts: CellFacts): ReadonlyArray<CellActionGroup> {
             ]
           : []),
         ...(configurable ? [action("rename", "Rename", "pencil")] : []),
-        ...(facts.code
-          ? [
-              action("copy", "Copy code", "copy"),
-              facts.codeShown
-                ? action("hide-code", "Hide code", "eye-off", { keys: "H" })
-                : action("show-code", "Show code", "eye", { keys: "H" }),
-            ]
-          : []),
+        ...(facts.code ? [action("copy", "Copy code", "copy")] : []),
         ...(configurable
           ? [
               facts.disabled

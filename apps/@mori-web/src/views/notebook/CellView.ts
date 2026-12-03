@@ -79,7 +79,6 @@ export function factsOf(
     readonly selection: ScratchRequest | undefined;
     readonly folded: boolean;
     readonly expanded: boolean;
-    readonly codeShown: boolean;
     readonly position: CellFacts["position"];
   },
 ): CellFacts {
@@ -89,7 +88,6 @@ export function factsOf(
   return {
     operations: snapshot.operations,
     code: cell.code !== null,
-    codeShown: view.codeShown,
     disabled: cell.config.disabled,
     output:
       cell.output !== null ||
@@ -288,9 +286,9 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
     selected,
     editing: draft !== undefined || expanded,
   });
-  // Code hidden on purpose leaves a strip to bring it back. Prose folds its code
-  // without one, and the toolbar's eye shows it.
-  const strip =
+  // Code hidden on purpose keeps the toolbar's eye in view, so the cell always shows
+  // how to bring its code back. Prose folds its code and leaves the eye to hover.
+  const codeHidden =
     !showsCode && cell.code !== null && (props.code === false || cell.config.hideCode);
   const groups = cellActions(
     factsOf(snapshot, cell, {
@@ -298,7 +296,6 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
       selection,
       folded: props.folded,
       expanded,
-      codeShown: showsCode,
       position: props.movable ? props.position : undefined,
     }),
   );
@@ -323,6 +320,7 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
       "data-menu": props.active ? "" : undefined,
       "data-disabled": cell.config.disabled ? "" : undefined,
       "data-code-toggled": props.code === true ? "" : undefined,
+      "data-code-hidden": codeHidden ? "" : undefined,
       "aria-label": `Cell ${props.position.index + 1}: ${label}`,
     });
 
@@ -399,8 +397,8 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
         .children(Kbd(h).children("⇧↵"), "runs"),
   );
 
-  // H shows or hides the code from the eye and the strip too. The menu keeps the key
-  // for its own type-ahead.
+  // H shows or hides the code from the eye too. The menu keeps the key for its own
+  // type-ahead.
   const toggleCode = (key: Parameters<typeof shortcut>[0]) =>
     shortcut(key) === "toggle-code" && !expanded
       ? NotebookViewMessage.PressedCellShortcut({
@@ -422,6 +420,8 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
             props: {
               label: showsCode ? "Hide code" : "Show code",
               icon: showsCode ? "eye-off" : "eye",
+              pressed: showsCode,
+              keys: "H",
             },
             onEmit: {
               Pressed: () =>
@@ -574,13 +574,6 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
           }),
         ),
       ),
-    strip &&
-      h.button
-        .class("nb-code-strip")
-        .attrs({ type: "button", "aria-label": `Show the code of ${label}` })
-        .on("click", NotebookViewMessage.ClickedCode({ cell: cell.id, show: true }))
-        .on("keydown", toggleCode, { preventDefault: true })
-        .children(Icon(h, "eye", 13), h.span.children("Show code")),
     showsCode &&
       !props.near &&
       draft === undefined &&

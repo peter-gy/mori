@@ -135,6 +135,16 @@ const box = async (locator: Playwright.Locator) => {
   return bounds;
 };
 
+/** How opaque `locator` draws, through every element that fades it. */
+const opacity = (locator: Playwright.Locator) =>
+  locator.evaluate((node) => {
+    let opacity = 1;
+    for (let at: Element | null = node; at !== null; at = at.parentElement) {
+      opacity *= Number(getComputedStyle(at).opacity);
+    }
+    return String(opacity);
+  });
+
 /** The cell lines `notebook` saved with its settings, by cell name. */
 const saved = async (notebook: string) =>
   (await NodeFs.readFile(NodePath.join(directory, "notebooks", notebook), "utf8"))
@@ -214,17 +224,33 @@ it("shows and hides the code of an executed cell", async () => {
       .poll(() => bars.getByRole("textbox", { name: "Code of bars" }).count())
       .toBe(0);
 
-    // Hiding a value's code writes hide_code, and the strip brings it back.
+    // Hiding a value's code writes hide_code. The eye is the cell's one code control:
+    // it stays in view without the pointer, and H on it shows the code again.
+    const eye = total.getByRole("button", { name: /\b(Show|Hide) code\b/i });
+    const source = total.getByRole("textbox", { name: "Code of total" });
     await total.hover();
     await total.getByRole("button", { name: "Hide code" }).click();
     await expect
       .poll(() => saved("toggle.js"))
       .toContain('// @cell total {"hide_code":true}');
-    await expect
-      .poll(() => total.getByRole("textbox", { name: "Code of total" }).count())
-      .toBe(0);
-    await total.getByRole("button", { name: "Show the code of total" }).click();
-    await total.getByRole("textbox", { name: "Code of total" }).waitFor();
+    await expect.poll(() => source.count()).toBe(0);
+    await page.mouse.move(1, 1);
+    await eye.blur();
+    expect(await eye.count()).toBe(1);
+    expect(await eye.getAttribute("aria-label")).toBe("Show code");
+    expect(await eye.getAttribute("aria-pressed")).toBe("false");
+    await expect.poll(() => opacity(eye)).toBe("1");
+    await total.getByRole("button", { name: "Actions for total" }).click();
+    await page.getByRole("menuitem", { name: "Copy code" }).waitFor();
+    expect(await page.getByRole("menuitem", { name: /(Show|Hide) code/ }).count()).toBe(
+      0,
+    );
+    await page.keyboard.press("Escape");
+    await eye.focus();
+    await page.keyboard.press("h");
+    await source.waitFor();
+    expect(await eye.getAttribute("aria-label")).toBe("Hide code");
+    expect(await eye.getAttribute("aria-pressed")).toBe("true");
     await expect.poll(() => saved("toggle.js")).toContain("// @cell total");
     expect(await saved("toggle.js")).not.toContain('// @cell total {"hide_code":true}');
   } finally {
@@ -245,15 +271,7 @@ it("shows a cell's toolbar while the pointer is over its frame output", async ()
     const frame = bars.locator("iframe");
     await frame.waitFor();
     const toolbar = bars.getByRole("button", { name: "Show code" });
-    // How opaque the eye draws, through every element that fades it.
-    const shown = () =>
-      toolbar.evaluate((node) => {
-        let opacity = 1;
-        for (let at: Element | null = node; at !== null; at = at.parentElement) {
-          opacity *= Number(getComputedStyle(at).opacity);
-        }
-        return String(opacity);
-      });
+    const shown = () => opacity(toolbar);
 
     const bounds = await box(frame);
     const over = () =>
@@ -298,10 +316,7 @@ it.each([
       await expect
         .poll(() => total.locator(".nb-output").textContent(), { timeout: 15_000 })
         .toBe("30");
-      const controls = [
-        pane.getByRole("button", { name: "Show all code" }),
-        total.getByRole("button", { name: "Show the code of total" }),
-      ];
+      const controls = [pane.getByRole("button", { name: "Show all code" })];
 
       for (const [cell, name] of [
         [base, "base"],

@@ -468,9 +468,6 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
                 }),
               ),
             );
-      case "hide-code":
-      case "show-code":
-        return showCode(id, action === "show-code");
       case "toggle-code":
         return showCode(id, !CodeVisibility.codeShown(found, viewing(found)));
       case "disable":
@@ -1049,7 +1046,6 @@ export const NotebookView = NotebookViewDef.make({
               selection: model.selections.get(cell.id),
               folded: model.folded.has(cell.id),
               expanded: false,
-              codeShown: codeShown(cell),
               position: reorderable ? { index, count } : undefined,
             }),
           );
