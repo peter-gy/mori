@@ -54,7 +54,7 @@ pre code { padding: 0; background: none; color: #353a46; font-size: inherit; }
 table { display: block; width: max-content; overflow-x: auto; border-collapse: collapse; font-variant-numeric: tabular-nums; margin: 2px 0; font-size: 12.5px; line-height: 1.4; }
 th, td { padding: 6px 16px 6px 0; border-bottom: 1px solid #eef0f3; text-align: left; white-space: nowrap; }
 th:last-child, td:last-child { padding-right: 0; }
-thead th { border-bottom-color: #d8dae0; color: #6f737d; font-size: 11.5px; font-weight: 500; }
+thead th { border-bottom-color: #d8dae0; color: #6f737d; font-size: 11.5px; font-weight: 500; white-space: normal; text-wrap: balance; }
 td { color: #023247; font-family: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace; font-size: 12px; font-feature-settings: normal; }
 tr:last-child td { border-bottom: 0; }
 a { color: #111a4a; text-decoration-color: #d8dae0; text-underline-offset: 3px; }
