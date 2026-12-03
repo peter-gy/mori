@@ -347,13 +347,14 @@
 
 /* Adding a cell: a line in the gap under a cell, and above the first. */
 
+/* The line keeps to the top of the gap, clear of the next cell's toolbar. */
 .nb-insert {
   position: absolute;
   left: 0;
   right: 0;
-  top: calc(100% + 2px);
+  top: calc(100% + 1px);
   display: block;
-  height: 16px;
+  height: 11px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -867,11 +868,31 @@
   }
 }
 
+/* A finger needs a larger target. The toolbar floats above the cell, the caption
+   leaves it the room, and wider gaps between cells hold it clear of the add lines. */
 @media (pointer: coarse) {
   .nb-handle {
     width: 26px;
     height: 34px;
     top: -4px;
+  }
+
+  .nb-toolbar .md-icon-button {
+    width: 36px;
+    height: 36px;
+  }
+
+  .nb-caption {
+    right: 132px;
+  }
+
+  .nb-cells {
+    row-gap: 56px;
+    padding-top: 28px;
+  }
+
+  .nb-insert[data-edge="top"] {
+    bottom: calc(100% + 42px);
   }
 }
 

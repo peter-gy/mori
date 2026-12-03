@@ -279,10 +279,16 @@ it("shows a cell's toolbar while the pointer is over its frame output", async ()
   }
 }, 60_000);
 
-it.each([1440, 390])(
-  "keeps a cell's toolbar clear of the code controls at %i px",
-  async (width) => {
-    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+it.each([
+  { width: 1440, touch: false },
+  { width: 390, touch: true },
+])(
+  "keeps a cell's toolbar clear of the code controls at $width px",
+  async ({ width, touch }) => {
+    const page = await browser.newPage({
+      viewport: { width: 1440, height: 900 },
+      hasTouch: touch,
+    });
     try {
       // A narrow top bar folds Run notebook into its menu, so the run starts wide.
       const pane = await run(page, new RegExp(`^hidden-${width}\\.js`));
@@ -309,6 +315,9 @@ it.each([1440, 390])(
         ];
         for (const tool of tools) {
           const a = await box(tool);
+          if (touch) {
+            expect(Math.min(a.width, a.height)).toBeGreaterThanOrEqual(36);
+          }
           for (const control of controls) {
             const b = await box(control);
             expect(
