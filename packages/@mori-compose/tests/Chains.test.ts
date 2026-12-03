@@ -217,8 +217,9 @@ it("keeps independent values flowing both ways and refuses a value that feeds ba
         linked(cyclic, "link", "seed")?.samples.at(-1)?.local_revision.update,
       ).toBe(0);
       expect(preview(cyclic, "grown")).toBe("2");
-      // The refused sample's bytes leave the spool with the refusal.
-      expect(await blobs(compose.root)).toEqual(held);
+      // The refused sample's bytes leave the spool once the refused commit settles,
+      // which happens after the link publishes its status.
+      await expect.poll(() => blobs(compose.root)).toEqual(held);
 
       const rerun = await left.run("link");
       expect(rerun.state).toMatchObject({ outcome: { kind: "failed" } });
