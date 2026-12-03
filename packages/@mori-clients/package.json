@@ -15,7 +15,7 @@
   },
   "dependencies": {
     "@mori/protocol": "workspace:*",
-    "effect": "4.1.7"
+    "effect": "4.2.0"
   },
   "devDependencies": {
     "@mori/core": "workspace:*"

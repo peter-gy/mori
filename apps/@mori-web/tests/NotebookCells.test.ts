@@ -1,7 +1,7 @@
-import { HtmlCommand } from "@effect/ui/html";
-import { HtmlLocator, HtmlScene } from "@effect/ui/html/testing";
-import { Locator } from "@effect/ui/testing";
-import { Menu, MenuEvents, ToastProvider } from "@effect/ui-kit";
+import { HtmlCommand } from "effect/ui/html";
+import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
+import { Locator } from "effect/ui/testing";
+import { Menu, MenuEvents, ToastProvider } from "effect/ui/kit";
 import * as Notebook from "@mori/view/Notebook";
 import type * as Snapshot from "@mori/view/Snapshot";
 import * as View from "@mori/view/View";

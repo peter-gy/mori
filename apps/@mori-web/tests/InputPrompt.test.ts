@@ -1,5 +1,5 @@
-import { HtmlLocator, HtmlScene } from "@effect/ui/html/testing";
-import { Locator } from "@effect/ui/testing";
+import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
+import { Locator } from "effect/ui/testing";
 import * as Notebook from "@mori/view/Notebook";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Redacted, Schema } from "effect";

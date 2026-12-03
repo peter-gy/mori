@@ -1,5 +1,5 @@
-import { Query, Renderer } from "@effect/ui";
-import { Html } from "@effect/ui/html";
+import { Query, Renderer } from "effect/ui";
+import { Html } from "effect/ui/html";
 import * as Relations from "@mori/protocol/Relations";
 import { Schemas } from "@mori/protocol/Schemas";
 import { assert, it } from "@effect/vitest";

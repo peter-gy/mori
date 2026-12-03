@@ -1,7 +1,7 @@
 /** Browses the current schema and runs relation previews in a SQL notebook. @module */
-import { Command, Component, Router, UiSchema } from "@effect/ui";
-import { Tabs, ToastProvider } from "@effect/ui-kit";
-import { Html } from "@effect/ui/html";
+import { Command, Component, Router, UiSchema } from "effect/ui";
+import { Tabs, ToastProvider } from "effect/ui/kit";
+import { Html } from "effect/ui/html";
 import { Button, Icon, Logo, Tag, TipButton } from "@mori/design";
 import type { LogoName } from "@mori/design";
 import { CodeTokens } from "@mori/design/Code";

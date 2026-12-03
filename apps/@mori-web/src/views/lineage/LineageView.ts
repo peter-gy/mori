@@ -8,8 +8,8 @@
  * @module
  */
 import { LinkedSource } from "../../components/LinkedSource.ts";
-import { UiSchema } from "@effect/ui";
-import { Html } from "@effect/ui/html";
+import { UiSchema } from "effect/ui";
+import { Html } from "effect/ui/html";
 import { Icon, Logo, Tag, cellEngineLabel, cellLogo } from "@mori/design";
 import * as Composite from "@mori/view/Composite";
 import * as Notebook from "@mori/view/Notebook";

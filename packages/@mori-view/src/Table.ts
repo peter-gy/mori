@@ -1,5 +1,5 @@
 /** Reads a live catalog relation or a retained notebook result. @module */
-import { Command, Query } from "@effect/ui";
+import { Command, Query } from "effect/ui";
 import * as Relations from "@mori/protocol/Relations";
 import * as Sql from "@mori/protocol/Sql";
 import * as InlineRelation from "@mori/relations/Inline";

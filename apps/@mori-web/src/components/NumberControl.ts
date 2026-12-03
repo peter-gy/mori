@@ -1,6 +1,6 @@
 /** A numeric field with local pointer previews and revision-checked commits. @module */
-import { Mount, UiSchema } from "@effect/ui";
-import { Html } from "@effect/ui/html";
+import { Mount, UiSchema } from "effect/ui";
+import { Html } from "effect/ui/html";
 import * as Decimal from "@mori/protocol/Decimal";
 import * as NumberGrid from "@mori/protocol/NumberGrid";
 import { Effect, Queue, Schema, Stream } from "effect";

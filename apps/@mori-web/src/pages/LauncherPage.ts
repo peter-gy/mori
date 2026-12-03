@@ -3,9 +3,9 @@
  *
  * @module
  */
-import { Head, UiSchema } from "@effect/ui";
-import { Dialog, ToastProvider } from "@effect/ui-kit";
-import { Html } from "@effect/ui/html";
+import { Head, UiSchema } from "effect/ui";
+import { Dialog, ToastProvider } from "effect/ui/kit";
+import { Html } from "effect/ui/html";
 import {
   Button,
   Dot,
@@ -22,7 +22,7 @@ import type { LogoName } from "@mori/design";
 import * as Gateway from "@mori/view/Gateway";
 import * as Host from "@mori/view/Host";
 import * as View from "@mori/view/View";
-import { Command } from "@effect/ui";
+import { Command } from "effect/ui";
 import { Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { Presence, runtimeText, runtimeTone } from "../components/Status.ts";
@@ -375,7 +375,7 @@ export const LauncherPage = LauncherPageDef.make({
                   dialog
                     .trigger(Button(h, { variant: "secondary" }))
                     .children(Icon(h, "plus"), "Add host"),
-                  dialog.portal(h.dialog.class("md-dialog-portal"))?.children(
+                  dialog.portal(h.div)?.children(
                     dialog.backdrop(h.div.class("md-dialog-backdrop")),
                     dialog.popup(h.div.class("md-dialog")).children(
                       dialog.title(h.h2.class("md-heading")).children("Add a host"),

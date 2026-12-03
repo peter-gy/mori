@@ -1,5 +1,5 @@
-import { HtmlScene } from "@effect/ui/html/testing";
-import { Locator } from "@effect/ui/testing";
+import { HtmlScene } from "effect/ui/html/testing";
+import { Locator } from "effect/ui/testing";
 import { it } from "@effect/vitest";
 import { Effect } from "effect";
 import { LineageView } from "../src/views/lineage/LineageView.ts";

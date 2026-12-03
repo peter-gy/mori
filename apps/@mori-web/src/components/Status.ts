@@ -5,7 +5,7 @@
  */
 import type { IconName } from "@mori/design";
 import { Dot, Icon } from "@mori/design";
-import type { Html } from "@effect/ui/html";
+import type { Html } from "effect/ui/html";
 import type * as Snapshot from "@mori/view/Snapshot";
 
 /** A runtime's state as people say it. */

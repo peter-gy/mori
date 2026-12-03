@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Fiber, Layer } from "effect";
+import { TestQuery } from "effect/ui/testing";
 import * as Gateway from "../src/Gateway.ts";
 import * as Host from "../src/Host.ts";
 
@@ -38,6 +39,7 @@ const gateway = (delay: () => number) => {
 
   return Host.Notebooks.layer.pipe(
     Layer.provide(Gateway.layer({ origin: "http://127.0.0.1:2780", fetch })),
+    Layer.merge(TestQuery.layer()),
   );
 };
 

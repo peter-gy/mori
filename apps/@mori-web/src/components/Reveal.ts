@@ -3,7 +3,7 @@
  *
  * @module
  */
-import { Component, Mount } from "@effect/ui";
+import { Component, Mount } from "effect/ui";
 import { Effect, Schema } from "effect";
 
 /** Scrolls the element into its scroll container's view once it mounts. */

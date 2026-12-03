@@ -8,9 +8,9 @@
  *
  * @module
  */
-import { Command, UiSchema } from "@effect/ui";
-import { ToastProvider } from "@effect/ui-kit";
-import { Html } from "@effect/ui/html";
+import { Command, UiSchema } from "effect/ui";
+import { ToastProvider } from "effect/ui/kit";
+import { Html } from "effect/ui/html";
 import { Button, Dot, Icon, Tag } from "@mori/design";
 import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";

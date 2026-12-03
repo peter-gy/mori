@@ -5,8 +5,8 @@
  */
 import "@mori/design/style.css";
 import "./app.css";
-import { Router } from "@effect/ui";
-import { BrowserHost, BrowserRouter } from "@effect/ui/html";
+import { Router } from "effect/ui";
+import { BrowserHost, BrowserRouter } from "effect/ui/html";
 import * as Gateway from "@mori/view/Gateway";
 import type * as View from "@mori/view/View";
 import { Effect, Layer } from "effect";

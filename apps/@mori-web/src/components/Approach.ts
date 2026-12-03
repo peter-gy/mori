@@ -8,7 +8,7 @@
  *
  * @module
  */
-import { Mount } from "@effect/ui";
+import { Mount } from "effect/ui";
 import { Effect, Queue, Stream } from "effect";
 
 /** How far outside the visible area an element counts as near. */

@@ -1,5 +1,5 @@
 /** A column's resize handle on the trailing edge of its header. @module */
-import { Mount } from "@effect/ui";
+import { Mount } from "effect/ui";
 import { Effect, Queue, Stream } from "effect";
 
 /** A drag to a width in `ch`, or a double-click asking the column to fit its values. */

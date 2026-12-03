@@ -1,5 +1,5 @@
-import { HtmlLocator, HtmlScene } from "@effect/ui/html/testing";
-import { Locator } from "@effect/ui/testing";
+import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
+import { Locator } from "effect/ui/testing";
 import { it } from "@effect/vitest";
 import * as Snapshot from "@mori/view/Snapshot";
 import { Effect } from "effect";

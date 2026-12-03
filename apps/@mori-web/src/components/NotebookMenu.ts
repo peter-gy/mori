@@ -1,7 +1,7 @@
 /** Opens and manages notebooks using the operations granted by their host. @module */
-import { Command, Router, UiSchema } from "@effect/ui";
-import { Dialog, Menu } from "@effect/ui-kit";
-import { Html } from "@effect/ui/html";
+import { Command, Router, UiSchema } from "effect/ui";
+import { Dialog, Menu } from "effect/ui/kit";
+import { Html } from "effect/ui/html";
 import {
   Button,
   Icon,
@@ -408,7 +408,7 @@ export const NotebookMenu = Html.component({
         },
         view: (dialog) =>
           h.div.children(
-            dialog.portal(h.dialog.class("md-dialog-portal"))?.children(
+            dialog.portal(h.div)?.children(
               dialog.backdrop(h.div.class("md-dialog-backdrop")),
               dialog.popup(h.div.class("md-dialog")).children(
                 dialog

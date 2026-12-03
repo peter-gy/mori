@@ -11,9 +11,9 @@
  *
  * @module
  */
-import type { Component } from "@effect/ui";
-import { Menu } from "@effect/ui-kit";
-import type { ContextMenuParts } from "@effect/ui-kit";
+import type { Component } from "effect/ui";
+import { Menu } from "effect/ui/kit";
+import type { ContextMenuParts } from "effect/ui/kit";
 import {
   Button,
   Icon,

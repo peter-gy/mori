@@ -12,7 +12,7 @@
     "@mori/relations": "workspace:*",
     "@mori/sql-language": "workspace:*",
     "apache-arrow": "^21.2.0",
-    "effect": "4.1.7"
+    "effect": "4.2.0"
   },
   "devDependencies": {
     "@marimo-team/client": "file:../../vendor/client"

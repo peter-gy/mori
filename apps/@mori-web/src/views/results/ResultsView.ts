@@ -1,6 +1,6 @@
 /** Browse the current outputs of the cells in a notebook. @module */
-import { UiSchema } from "@effect/ui";
-import { Html } from "@effect/ui/html";
+import { UiSchema } from "effect/ui";
+import { Html } from "effect/ui/html";
 import * as Notebook from "@mori/view/Notebook";
 import * as View from "@mori/view/View";
 import { Schema } from "effect";

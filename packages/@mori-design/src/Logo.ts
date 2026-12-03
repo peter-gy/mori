@@ -7,7 +7,7 @@
  *
  * @module
  */
-import type { Html } from "@effect/ui/html";
+import type { Html } from "effect/ui/html";
 import duckdb from "./logos/duckdb.svg";
 import javascript from "./logos/javascript.svg";
 import lua from "./logos/lua.svg";

@@ -6,7 +6,7 @@
       "name": "mori",
       "devDependencies": {
         "@cloudflare/oxlint-config": "0.2.0",
-        "@effect/vitest": "4.1.7",
+        "@effect/vitest": "4.2.0",
         "@types/node": "^24.13.6",
         "@vitest/coverage-v8": "5.1.1",
         "knip": "^6.39.0",
@@ -28,7 +28,7 @@
         "@mori/malloy": "workspace:*",
         "@mori/protocol": "workspace:*",
         "@mori/sql": "workspace:*",
-        "effect": "4.1.7",
+        "effect": "4.2.0",
       },
       "devDependencies": {
         "playwright": "1.64.0",
@@ -37,13 +37,11 @@
     "apps/@mori-web": {
       "name": "@mori/web",
       "dependencies": {
-        "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@22128c65",
-        "@effect/ui-kit": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@22128c65",
         "@mori/design": "workspace:*",
         "@mori/protocol": "workspace:*",
         "@mori/sql-language": "workspace:*",
         "@mori/view": "workspace:*",
-        "effect": "4.1.7",
+        "effect": "4.2.0",
       },
     },
     "examples/hosts": {
@@ -51,7 +49,7 @@
       "dependencies": {
         "@mori/cli": "workspace:*",
         "@mori/core": "workspace:*",
-        "effect": "4.1.7",
+        "effect": "4.2.0",
       },
       "devDependencies": {
         "@marimo-team/client": "file:../../vendor/client",
@@ -62,7 +60,7 @@
       "name": "@mori/clients",
       "dependencies": {
         "@mori/protocol": "workspace:*",
-        "effect": "4.1.7",
+        "effect": "4.2.0",
       },
       "devDependencies": {
         "@mori/core": "workspace:*",
@@ -78,7 +76,7 @@
         "@mori/malloy": "workspace:*",
         "@mori/protocol": "workspace:*",
         "@mori/sql": "workspace:*",
-        "effect": "4.1.7",
+        "effect": "4.2.0",
         "marked": "18.3.0",
       },
       "devDependencies": {
@@ -91,7 +89,7 @@
         "@marimo-team/host-protocol": "file:../../vendor/host-protocol",
         "@mori/protocol": "workspace:*",
         "apache-arrow": "^21.2.0",
-        "effect": "4.1.7",
+        "effect": "4.2.0",
       },
       "devDependencies": {
         "@marimo-team/client": "file:../../vendor/client",
@@ -100,13 +98,11 @@
     "packages/@mori-design": {
       "name": "@mori/design",
       "dependencies": {
-        "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@22128c65",
-        "@effect/ui-kit": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@22128c65",
         "@fontsource-variable/inter": "5.3.0",
         "@fontsource-variable/jetbrains-mono": "5.3.0",
         "@malloydata/syntax-highlight": "0.0.441",
         "@shikijs/langs": "4.6.0",
-        "effect": "4.1.7",
+        "effect": "4.2.0",
         "shiki": "4.6.0",
       },
     },
@@ -116,7 +112,7 @@
         "@mori/clients": "workspace:*",
         "@mori/core": "workspace:*",
         "@mori/protocol": "workspace:*",
-        "effect": "4.1.7",
+        "effect": "4.2.0",
       },
     },
     "packages/@mori-js": {
@@ -128,7 +124,7 @@
         "acorn": "8.19.0",
         "acorn-walk": "8.3.5",
         "apache-arrow": "^21.2.0",
-        "effect": "4.1.7",
+        "effect": "4.2.0",
         "eslint-scope": "9.1.2",
         "marked": "18.3.0",
       },
@@ -143,7 +139,7 @@
         "@mori/core": "workspace:*",
         "@mori/protocol": "workspace:*",
         "@mori/relations": "workspace:*",
-        "effect": "4.1.7",
+        "effect": "4.2.0",
         "luaparse": "0.3.1",
         "wasmoon": "1.16.0",
       },
@@ -161,7 +157,7 @@
         "@mori/core": "workspace:*",
         "@mori/protocol": "workspace:*",
         "@mori/sql": "workspace:*",
-        "effect": "4.1.7",
+        "effect": "4.2.0",
       },
       "devDependencies": {
         "@marimo-team/client": "file:../../vendor/client",
@@ -171,14 +167,14 @@
       "name": "@mori/protocol",
       "dependencies": {
         "@marimo-team/host-protocol": "file:../../vendor/host-protocol",
-        "effect": "4.1.7",
+        "effect": "4.2.0",
       },
     },
     "packages/@mori-relations": {
       "name": "@mori/relations",
       "dependencies": {
         "@mori/protocol": "workspace:*",
-        "effect": "4.1.7",
+        "effect": "4.2.0",
       },
     },
     "packages/@mori-sql": {
@@ -190,7 +186,7 @@
         "@mori/relations": "workspace:*",
         "@mori/sql-language": "workspace:*",
         "apache-arrow": "^21.2.0",
-        "effect": "4.1.7",
+        "effect": "4.2.0",
       },
       "devDependencies": {
         "@marimo-team/client": "file:../../vendor/client",
@@ -205,20 +201,16 @@
     "packages/@mori-view": {
       "name": "@mori/view",
       "dependencies": {
-        "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@22128c65",
         "@mori/clients": "workspace:*",
         "@mori/protocol": "workspace:*",
         "@mori/relations": "workspace:*",
-        "effect": "4.1.7",
+        "effect": "4.2.0",
       },
     },
   },
-  "patchedDependencies": {
-    "@effect/ui-kit@https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@22128c65": "patches/@effect%2Fui-kit@https%3A%2F%2Fpkg.pr.new%2FEffect-TS%2Fui%2F@effect%2Fui-kit@22128c65.patch",
-  },
   "overrides": {
     "@duckdb/node-api": "1.5.6-r.1",
-    "effect": "4.1.7",
+    "effect": "4.2.0",
     "vite": "npm:@voidzero-dev/vite-plus-core@8.3.8001",
   },
   "packages": {
@@ -264,11 +256,7 @@
 
     "@duckdb/node-bindings-win32-x64": ["@duckdb/node-bindings-win32-x64@1.5.6-r.1", "", { "os": "win32", "cpu": "x64" }, "sha512-5Rpn5WXEG5gY/u7Keh+c4kuwG/LiE31pCP9CoCohv+u0aFensk/yRIQVW/CXuIoITky9xFhdRzaWUtAnGTYxJQ=="],
 
-    "@effect/ui": ["@effect/ui@https://pkg.pr.new/Effect-TS/ui/@effect/ui@22128c65", { "peerDependencies": { "effect": "^4.1.4" } }, "sha512-b0RsW02XDOdvCfglyl3oGB1wfFpiLc/ANQa+zmKe8qS0z7Z1rTdxsa3fVZfTAlgkdxsyc0jtijYOHC1Mgh5JFQ=="],
-
-    "@effect/ui-kit": ["@effect/ui-kit@https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@22128c65", { "peerDependencies": { "@effect/ui": "^0.0.0", "effect": "^4.1.6" } }, "sha512-wC3Lkd7DT8STI7k0COgue0kN4MbX1R/78atWdnjvcbmBAjrhmsTCWYCBNkA8XdoBfkTOZ9UfK2nnLJg3kk09HQ=="],
-
-    "@effect/vitest": ["@effect/vitest@4.1.7", "", { "peerDependencies": { "effect": "^4.1.7", "vitest": ">=5.0.0 <6.0.0" } }, "sha512-4Rj7db3Zol7HtCkuQ2KZ26KrbIWIKAS2rpvH5s3drB1sMZh93nSaK6zXZ6EOtMtWl2CM/flz7tJ8ADaMCRHUWw=="],
+    "@effect/vitest": ["@effect/vitest@4.2.0", "", { "peerDependencies": { "effect": "^4.2.0", "vitest": ">=5.0.0 <6.0.0" } }, "sha512-Aifs7PrGY+6tSYrUjHsnWsdA/DY3RmPiwom0kIbF4U7pf3KwVPe5OllrBhUTQabdFiS4+trc76rPbPEwQBWIfA=="],
 
     "@emnapi/core": ["@emnapi/core@1.11.2", "", { "dependencies": { "@emnapi/wasi-threads": "1.2.2", "tslib": "^2.4.0" } }, "sha512-TC8MkTuZUtcTSiFeuC0ksCh9QIJ5+F21MvZ4Wn4ORfYaFJ/0dsiudv5tVkejgwZlwQ39jL9WWDe2lz8x0WglOA=="],
 
@@ -702,7 +690,7 @@
 
     "dunder-proto": ["dunder-proto@1.0.1", "", { "dependencies": { "call-bind-apply-helpers": "^1.0.1", "es-errors": "^1.3.0", "gopd": "^1.2.0" } }, "sha512-KIN/nDJBQRcXw0MLVhZE9iQHmG68qAVIBg9CqmUYjmQIhgij9U5MFvrqkUL5FbtyyzZuOeOt0zdeRe4UY7ct+A=="],
 
-    "effect": ["effect@4.1.7", "", {}, "sha512-8QUe2XO3auHF5r7+bfIDWxyXlLA0sso4Sia1QYP+vrYA7qb3sq1u2eJmhyXGmKc8yZ+TY2SNxPozeMdyKmWing=="],
+    "effect": ["effect@4.2.0", "", {}, "sha512-F5lnrhVrAME4UWzeguo4Wi7PEKzWB9hLWa23FU1ZN5j3mY0EgJkLw0Oi+7Xu06IS+ek6Lyhop1lT3mN0+f6yvQ=="],
 
     "es-define-property": ["es-define-property@1.0.1", "", {}, "sha512-e3nRfgfUZ4rNGL232gUgX06QNyyez04KdjFrF+LTRoOXmrOgFKDg4BCdsjW8EnT69eqdYGmRpJwiPVYNrCaW3g=="],
 

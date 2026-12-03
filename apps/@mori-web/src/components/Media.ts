@@ -7,14 +7,14 @@
  * the pane, so a long notebook holds frames only for the outputs someone reaches. It can't read this page, its session token in `sessionStorage`, or
  * call the gateway as this tab, which refuses the `null` origin such a frame sends.
  * SVG and other images render as `<img>`, which never runs script, Markdown text
- * through `@effect/ui`'s parser, which keeps raw HTML as text, JSON indented, and
+ * through `effect/ui`'s parser, which keeps raw HTML as text, JSON indented, and
  * other text as it came.
  *
  * @module
  */
-import { Component, Mount } from "@effect/ui";
-import type { Html } from "@effect/ui/html";
-import { Markdown, MarkdownParser } from "@effect/ui/html";
+import { Component, Mount } from "effect/ui";
+import type { Html } from "effect/ui/html";
+import { Markdown, MarkdownParser } from "effect/ui/html";
 import type { Accepted, Target } from "@mori/view/Notebook";
 import type * as Snapshot from "@mori/view/Snapshot";
 import * as Table from "@mori/view/Table";

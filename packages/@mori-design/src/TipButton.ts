@@ -3,9 +3,9 @@
  *
  * @module
  */
-import { UiSchema } from "@effect/ui";
-import { Tooltip } from "@effect/ui-kit";
-import { Html } from "@effect/ui/html";
+import { UiSchema } from "effect/ui";
+import { Tooltip } from "effect/ui/kit";
+import { Html } from "effect/ui/html";
 import { Schema } from "effect";
 import { Icon, isIconName } from "./Icon.ts";
 

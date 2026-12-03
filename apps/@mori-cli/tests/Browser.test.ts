@@ -1205,7 +1205,9 @@ it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
 async function openAddHost(page: Playwright.Page) {
   await page.getByRole("button", { name: "Add host" }).click();
   const dialog = page.getByRole("dialog", { name: "Add a host" });
-  await dialog.locator(".md-dialog[data-open]:not([data-starting-style])").waitFor();
+  await dialog
+    .and(page.locator(".md-dialog[data-open]:not([data-starting-style])"))
+    .waitFor();
   return dialog;
 }
 
@@ -1217,11 +1219,13 @@ it("keeps focus in the host field selected while the dialog opens", async () => 
     await page.evaluate(() => {
       const observer = new MutationObserver(() => {
         const field = document.querySelector<HTMLInputElement>(
-          'dialog:popover-open input[name="name"]',
+          '[data-dialog-portal]:popover-open input[name="name"]',
         );
         if (field) {
           observer.disconnect();
-          field.focus();
+          // A person's focus arrives in a task of its own. The dialog takes a focus
+          // move in the microtask that shows its popover for the browser's own.
+          setTimeout(() => field.focus(), 0);
         }
       });
       observer.observe(document.body, { childList: true, subtree: true });

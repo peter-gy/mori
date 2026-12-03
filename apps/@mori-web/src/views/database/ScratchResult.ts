@@ -1,6 +1,6 @@
 /** Presents a scratch request and the run the host accepted for it. @module */
-import { Command, UiSchema } from "@effect/ui";
-import { Html } from "@effect/ui/html";
+import { Command, UiSchema } from "effect/ui";
+import { Html } from "effect/ui/html";
 import { Button, Icon } from "@mori/design";
 import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";

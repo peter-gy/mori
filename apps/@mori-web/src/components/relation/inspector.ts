@@ -1,6 +1,6 @@
 /** The row inspector: every field of one row, with the active field's actions. @module */
-import { Mount } from "@effect/ui";
-import type { Html } from "@effect/ui/html";
+import { Mount } from "effect/ui";
+import type { Html } from "effect/ui/html";
 import { Button, Icon } from "@mori/design";
 import type * as Relations from "@mori/protocol/Relations";
 import { added } from "./filters.ts";

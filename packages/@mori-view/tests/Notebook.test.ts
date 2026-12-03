@@ -4,6 +4,7 @@ import { notebookId, serve } from "../../@mori-clients/tests/fixtures.ts";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Fiber, Layer, Redacted, Schema, Stream } from "effect";
 import { TestClock } from "effect/testing";
+import { TestQuery } from "effect/ui/testing";
 import { Schemas } from "@mori/protocol/Schemas";
 import * as Gateway from "../src/Gateway.ts";
 import * as Notebook from "../src/Notebook.ts";
@@ -127,6 +128,7 @@ const scripted = (answers: ReadonlyArray<() => Response>) => {
       Layer.provide(
         Gateway.layer({ origin: "http://127.0.0.1:2780", identity: "tab", fetch }),
       ),
+      Layer.merge(TestQuery.layer()),
     ),
   };
 };

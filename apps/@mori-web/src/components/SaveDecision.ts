@@ -11,9 +11,9 @@
  *
  * @module
  */
-import { Command, UiSchema } from "@effect/ui";
-import { Dialog, ToastProvider } from "@effect/ui-kit";
-import { Html } from "@effect/ui/html";
+import { Command, UiSchema } from "effect/ui";
+import { Dialog, ToastProvider } from "effect/ui/kit";
+import { Html } from "effect/ui/html";
 import { Button } from "@mori/design";
 import * as Notebook from "@mori/view/Notebook";
 import { Schema } from "effect";
@@ -141,7 +141,7 @@ export const SaveDecisionDialog = Html.component({
       },
       view: (dialog) =>
         h.div.children(
-          dialog.portal(h.dialog.class("md-dialog-portal"))?.children(
+          dialog.portal(h.div)?.children(
             dialog.backdrop(h.div.class("md-dialog-backdrop")),
             dialog.popup(h.div.class("md-dialog save-decision")).children(
               dialog.title(h.h2.class("md-heading")).children("Save this notebook?"),

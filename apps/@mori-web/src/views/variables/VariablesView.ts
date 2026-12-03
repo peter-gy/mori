@@ -11,8 +11,8 @@
  *
  * @module
  */
-import { UiSchema } from "@effect/ui";
-import { Html } from "@effect/ui/html";
+import { UiSchema } from "effect/ui";
+import { Html } from "effect/ui/html";
 import {
   Dot,
   Icon,
@@ -193,7 +193,8 @@ export const VariablesView = VariablesViewDef.make({
                                 .class("vars-cell-label")
                                 .attrs({
                                   type: "button",
-                                  "aria-pressed": String(cell.id === h.props.selected),
+                                  "aria-pressed":
+                                    cell.id === h.props.selected ? "true" : "false",
                                 })
                                 .on(
                                   "click",

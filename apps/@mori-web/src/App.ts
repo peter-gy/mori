@@ -7,9 +7,9 @@
  *
  * @module
  */
-import { Command, Component, Head, Router, Subscription, UiSchema } from "@effect/ui";
-import { ToastProvider } from "@effect/ui-kit";
-import { Html, HtmlHead } from "@effect/ui/html";
+import { Command, Component, Head, Router, Subscription, UiSchema } from "effect/ui";
+import { ToastProvider } from "effect/ui/kit";
+import { Html, HtmlHead } from "effect/ui/html";
 import { Button, Icon, Wordmark } from "@mori/design";
 import * as Gateway from "@mori/view/Gateway";
 import * as Host from "@mori/view/Host";

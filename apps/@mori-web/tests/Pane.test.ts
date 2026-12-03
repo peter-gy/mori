@@ -1,7 +1,7 @@
-import { Select, SelectEvents } from "@effect/ui-kit";
-import { Html } from "@effect/ui/html";
-import { HtmlLocator, HtmlScene } from "@effect/ui/html/testing";
-import { Locator } from "@effect/ui/testing";
+import { Select, SelectEvents } from "effect/ui/kit";
+import { Html } from "effect/ui/html";
+import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
+import { Locator } from "effect/ui/testing";
 import { TipButton, TipButtonEvents } from "@mori/design";
 import * as View from "@mori/view/View";
 import { describe, it } from "@effect/vitest";

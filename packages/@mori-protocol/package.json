@@ -23,6 +23,6 @@
   },
   "dependencies": {
     "@marimo-team/host-protocol": "file:../../vendor/host-protocol",
-    "effect": "4.1.7"
+    "effect": "4.2.0"
   }
 }

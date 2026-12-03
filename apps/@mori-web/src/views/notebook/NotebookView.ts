@@ -33,10 +33,10 @@
  *
  * @module
  */
-import { Command, Component, Mount } from "@effect/ui";
-import { ContextMenu, Dialog, ToastProvider } from "@effect/ui-kit";
-import { HtmlCommand } from "@effect/ui/html";
-import type { Renderer } from "@effect/ui";
+import { Command, Component, Mount } from "effect/ui";
+import { ContextMenu, Dialog, ToastProvider } from "effect/ui/kit";
+import { HtmlCommand } from "effect/ui/html";
+import type { Renderer } from "effect/ui";
 import { Button, Icon } from "@mori/design";
 import { languageOf } from "@mori/design/Code";
 import * as Composite from "@mori/view/Composite";
@@ -1258,7 +1258,7 @@ export const NotebookView = NotebookViewDef.make({
             },
             view: (dialog) =>
               h.div.children(
-                dialog.portal(h.dialog.class("md-dialog-portal"))?.children(
+                dialog.portal(h.div)?.children(
                   dialog.backdrop(h.div.class("md-dialog-backdrop")),
                   expanded &&
                     dialog.popup(h.div.class("md-dialog nb-expanded")).children(

@@ -18,7 +18,7 @@
     "@mori/malloy": "workspace:*",
     "@mori/protocol": "workspace:*",
     "@mori/sql": "workspace:*",
-    "effect": "4.1.7"
+    "effect": "4.2.0"
   },
   "devDependencies": {
     "playwright": "1.64.0"

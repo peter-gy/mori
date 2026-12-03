@@ -2,7 +2,7 @@
  *
  * @module
  */
-import { Component } from "@effect/ui";
+import { Component } from "effect/ui";
 import * as View from "@mori/view/View";
 
 export const notebook = View.define({

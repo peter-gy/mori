@@ -8,10 +8,10 @@
  *
  * @module
  */
-import type { View as UiView } from "@effect/ui";
-import { Command, Component, Mount, UiSchema } from "@effect/ui";
-import { Menu, Popover } from "@effect/ui-kit";
-import { Html, HtmlCommand } from "@effect/ui/html";
+import type { View as UiView } from "effect/ui";
+import { Command, Component, Mount, UiSchema } from "effect/ui";
+import { Menu, Popover } from "effect/ui/kit";
+import { Html, HtmlCommand } from "effect/ui/html";
 import { Button, Icon } from "@mori/design";
 import { CodeTokens } from "@mori/design/Code";
 import * as Relations from "@mori/protocol/Relations";
@@ -1960,18 +1960,18 @@ export const RelationTable = RelationTableDef.make({
                   pick: (filters) => RelationTableMessage.PickedFilters({ filters }),
                 },
               ),
-            popover
-              .portal(
-                h.dialog
-                  .class("relation-panel-portal")
-                  .attr(
-                    "aria-label",
-                    panel === null ? undefined : `Column ${labels[panel]}`,
-                  ),
-              )
-              ?.children(
-                popover.positioner(h.div.class("relation-panel-positioner")).children(
-                  popover.popup(h.div.class("relation-panel")).children(
+            popover.portal(h.div)?.children(
+              popover.positioner(h.div.class("relation-panel-positioner")).children(
+                popover
+                  .popup(
+                    h.div
+                      .class("relation-panel")
+                      .attr(
+                        "aria-label",
+                        panel === null ? undefined : `Column ${labels[panel]}`,
+                      ),
+                  )
+                  .children(
                     panel !== null &&
                       panelColumn !== null &&
                       ColumnPanel(
@@ -2017,8 +2017,8 @@ export const RelationTable = RelationTableDef.make({
                         },
                       ),
                   ),
-                ),
               ),
+            ),
           );
       },
     });

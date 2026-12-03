@@ -1,5 +1,5 @@
 /** The column panel: sort, summary, distribution, filter, and hide for one column. @module */
-import type { Html } from "@effect/ui/html";
+import type { Html } from "effect/ui/html";
 import { Button, Icon } from "@mori/design";
 import type * as Relations from "@mori/protocol/Relations";
 import { Bars, bars } from "./distribution.ts";

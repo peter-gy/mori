@@ -13,10 +13,9 @@
     "./Table": "./src/Table.ts"
   },
   "dependencies": {
-    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@22128c65",
     "@mori/clients": "workspace:*",
     "@mori/protocol": "workspace:*",
     "@mori/relations": "workspace:*",
-    "effect": "4.1.7"
+    "effect": "4.2.0"
   }
 }

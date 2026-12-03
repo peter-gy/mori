@@ -5,7 +5,7 @@
  *
  * @module
  */
-import type { Html } from "@effect/ui/html";
+import type { Html } from "effect/ui/html";
 
 const icons = {
   "chevron-down": "M6 9l6 6 6-6",

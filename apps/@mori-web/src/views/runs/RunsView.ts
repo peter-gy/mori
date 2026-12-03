@@ -14,9 +14,9 @@
  *
  * @module
  */
-import { Command, Subscription, UiSchema } from "@effect/ui";
-import { ToastProvider } from "@effect/ui-kit";
-import { Html } from "@effect/ui/html";
+import { Command, Subscription, UiSchema } from "effect/ui";
+import { ToastProvider } from "effect/ui/kit";
+import { Html } from "effect/ui/html";
 import { Button, Dot, Icon, Logo, Tag, cellEngineLabel, cellLogo } from "@mori/design";
 import type { Tone } from "@mori/design";
 import * as Notebook from "@mori/view/Notebook";
@@ -141,7 +141,9 @@ const Lane = RunsViewDef.fragment(
             "aria-label": `${label} ${status}`,
             "aria-pressed":
               cell !== null && labels.has(cell)
-                ? String(cell === h.props.selected)
+                ? cell === h.props.selected
+                  ? "true"
+                  : "false"
                 : undefined,
           })
           .on("click", RunsViewMessage.ClickedLane({ cell: cell ?? "" }))

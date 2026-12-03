@@ -1,7 +1,7 @@
-import { ToastProvider } from "@effect/ui-kit";
-import { Html } from "@effect/ui/html";
-import { HtmlLocator, HtmlPlay } from "@effect/ui/html/testing";
-import { TestHost } from "@effect/ui/testing";
+import { ToastProvider } from "effect/ui/kit";
+import { Html } from "effect/ui/html";
+import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
+import { TestHost } from "effect/ui/testing";
 import type * as Sql from "@mori/protocol/Sql";
 import * as Gateway from "@mori/view/Gateway";
 import * as Notebook from "@mori/view/Notebook";

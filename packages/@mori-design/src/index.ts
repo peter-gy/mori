@@ -1,10 +1,10 @@
 /**
- * mori's design tokens and styled primitives for `@effect/ui` views.
+ * mori's design tokens and styled primitives for `effect/ui` views.
  *
  * Import `@mori/design/style.css` once in an app's entry module. It loads Inter and
  * JetBrains Mono from the package, defines the tokens as CSS custom properties on
  * `:root`, and styles the classes these view functions emit and the parts of
- * `@effect/ui-kit` components drawn with `md-*` classes, such as `md-popup` and
+ * `effect/ui/kit` components drawn with `md-*` classes, such as `md-popup` and
  * `md-option` for a `Select`.
  *
  * Each function returns the element's builder, so callers chain attributes, handlers
@@ -24,7 +24,7 @@
  *
  * @module
  */
-import type { Html } from "@effect/ui/html";
+import type { Html } from "effect/ui/html";
 import { Icon } from "./Icon.ts";
 import type { IconName } from "./Icon.ts";
 import { Logo } from "./Logo.ts";

@@ -1,5 +1,5 @@
 /** Source identity, health and sampled revisions published for a link cell. @module */
-import type { Html } from "@effect/ui/html";
+import type { Html } from "effect/ui/html";
 import type * as Snapshot from "@mori/view/Snapshot";
 import "./linked-source.css";
 

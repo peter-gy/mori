@@ -64,12 +64,14 @@ feature that only some hosts serve, such as `sql`, belongs to the host package t
 offers it, which passes its handlers to the core as a
 [feature](packages/@mori-core/README.md#serve-a-feature-beside-the-core-routes).
 
-A custom view is an [Effect UI](https://github.com/Effect-TS/ui) component registered
-with `View.define` from [@mori/view](packages/@mori-view/README.md). Views read the
-live notebook models in `@mori/view` and style themselves with
+A custom view is an
+[Effect UI](https://github.com/Effect-TS/effect/tree/main/ai-docs/src/90_ui)
+component registered with `View.define` from [@mori/view](packages/@mori-view/README.md).
+Views read the live notebook models in `@mori/view` and style themselves with
 [@mori/design](packages/@mori-design/README.md), so they never talk to a host
-directly. Before writing a component, read the installed Effect UI guide at
-`apps/@mori-web/node_modules/@effect/ui/AGENTS.md` completely.
+directly. Before writing a component, read the "Building user interfaces with
+`effect/ui`" section of `apps/@mori-web/node_modules/effect/AGENTS.md`, then the
+basics guide it links and the guide for the task at hand.
 
 ## Lint
 

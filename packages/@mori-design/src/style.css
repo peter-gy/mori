@@ -1030,14 +1030,6 @@ samp {
   opacity: 0;
 }
 
-.md-dialog-portal {
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: none;
-  overflow: visible;
-}
-
 .md-dialog {
   position: fixed;
   top: 50%;

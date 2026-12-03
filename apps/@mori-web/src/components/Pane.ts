@@ -4,9 +4,9 @@
  *
  * @module
  */
-import { UiSchema } from "@effect/ui";
-import { Select } from "@effect/ui-kit";
-import { Html } from "@effect/ui/html";
+import { UiSchema } from "effect/ui";
+import { Select } from "effect/ui/kit";
+import { Html } from "effect/ui/html";
 import { Icon, TipButton, isIconName } from "@mori/design";
 import type * as View from "@mori/view/View";
 import { Schema } from "effect";

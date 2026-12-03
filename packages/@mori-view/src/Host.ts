@@ -20,7 +20,7 @@
  *
  * @module
  */
-import { Command, Query, UiSchema } from "@effect/ui";
+import { Command, Query, UiSchema } from "effect/ui";
 import { StreamRefused } from "@mori/clients/Client";
 import type { Client, NotebookClient, Result } from "@mori/clients/Client";
 import * as Session from "@mori/clients/Session";

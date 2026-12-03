@@ -1,6 +1,6 @@
 /** Edits SQL with keyboard commands and object completions from the database catalog. @module */
-import { UiSchema } from "@effect/ui";
-import { Html, HtmlCommand } from "@effect/ui/html";
+import { UiSchema } from "effect/ui";
+import { Html, HtmlCommand } from "effect/ui/html";
 import { Button } from "@mori/design";
 import { CodeTokens, editorSize, Language } from "@mori/design/Code";
 import { Catalog } from "@mori/protocol/Sql";
@@ -299,7 +299,7 @@ export const SqlEditor = Html.component({
         h.div.class("nb-sql-tools").children(
           Button(h, { variant: "quiet", size: "sm" })
             .attrs({
-              "aria-pressed": String(props.livePreview),
+              "aria-pressed": props.livePreview ? "true" : "false",
               title: "Preview a read-only SQL query (Ctrl/Cmd+Shift+Period)",
             })
             .on("click", Message.ToggledLivePreview())

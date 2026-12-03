@@ -1,6 +1,6 @@
 # @mori/design
 
-Tokens, type, and styled [`@effect/ui`](https://github.com/Effect-TS/ui) primitives for mori's clients, which read as documents on white paper: Indigo Navy for structure and primary actions, seafoam for data, code, and running work, and Signal Orange for the few states that need attention, such as an outdated result.
+Tokens, type, and styled [`effect/ui`](https://github.com/Effect-TS/effect/tree/main/ai-docs/src/90_ui) primitives for mori's clients, which read as documents on white paper: Indigo Navy for structure and primary actions, seafoam for data, code, and running work, and Signal Orange for the few states that need attention, such as an outdated result.
 
 ```ts
 import "@mori/design/style.css";
@@ -26,7 +26,7 @@ Each function takes the caller's `h` and returns the element's builder, so attri
 | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Button(h, { variant, size })`                                       | A `type="button"` button. `variant` is `primary`, `secondary`, `quiet`, `control`, or `accent`, and `quiet` when left out. Keep one `primary` per surface and `accent` for the rare urgent action.              |
 | `IconButton(h, { label, icon })`                                     | A square icon button named by `label`.                                                                                                                                                                          |
-| `TipButton(h, { key, props: { label, icon }, onEmit: { Pressed } })` | An icon button that shows `label` in an `@effect/ui-kit` `Tooltip`. A component, so it takes a key.                                                                                                             |
+| `TipButton(h, { key, props: { label, icon }, onEmit: { Pressed } })` | An icon button that shows `label` in an `effect/ui/kit` `Tooltip`. A component, so it takes a key.                                                                                                              |
 | `Icon(h, name, size)`                                                | An outlined icon in the current text color, 16 pixels by default. `isIconName` checks a name from data.                                                                                                         |
 | `Tag(h, tone)` and `Dot(h, tone)`                                    | A rounded label and a 7 pixel dot in a result state's color. A running dot pulses.                                                                                                                              |
 | `EngineMark(h, engine, size)`                                        | The logos of an engine side by side: DuckDB and SQLite for `sql`, JavaScript for `js`, Lua for `lua`, Malloy and DuckDB for `malloy`, and Python and marimo for `python`. `engineOf` gives its label and logos. |
@@ -92,4 +92,4 @@ h.div.class("md-code").children(
 
 ## Kit parts
 
-`@effect/ui-kit` components are headless, so draw their parts with these classes: `md-positioner` and `md-popup` for a `Select` or `Menu` popup, `md-option` for its items, `md-tooltip` for a `Tooltip` popup, `md-toasts` and `md-toast` for a `ToastProvider`, and `md-dialog-portal`, `md-dialog-backdrop`, and `md-dialog` for a `Dialog`. Popups animate through the kit's `data-starting-style` and `data-ending-style` attributes, and `prefers-reduced-motion` shortens every animation and transition to a millisecond.
+`effect/ui/kit` components are headless, so draw their parts with these classes: `md-positioner` and `md-popup` for a `Select` or `Menu` popup, `md-option` for its items, `md-tooltip` for a `Tooltip` popup, `md-toasts` and `md-toast` for a `ToastProvider`, and `md-dialog-backdrop` and `md-dialog` for a `Dialog`. Popups animate through the kit's `data-starting-style` and `data-ending-style` attributes, and `prefers-reduced-motion` shortens every animation and transition to a millisecond.

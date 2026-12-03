@@ -14,7 +14,7 @@
  *
  * @example
  * ```ts
- * import { Command } from "@effect/ui";
+ * import { Command } from "effect/ui";
  * import * as Notebook from "@mori/view/Notebook";
  *
  * const nudge = Notebook.Edit.make({
@@ -35,7 +35,7 @@ import type { StaleBindingProblem } from "@mori/protocol/Bindings";
 import { Commit } from "@mori/protocol/Bindings";
 import * as Protocol from "@mori/protocol/Schemas";
 import * as Sql from "@mori/protocol/Sql";
-import { Command, Query } from "@effect/ui";
+import { Command, Query } from "effect/ui";
 import * as Session from "@mori/clients/Session";
 import {
   Cause,

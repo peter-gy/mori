@@ -1,7 +1,7 @@
 /**
  * The contract between a custom client view and the app that hosts it.
  *
- * A view is an `@effect/ui` component that renders one notebook. The app passes it
+ * A view is an `effect/ui` component that renders one notebook. The app passes it
  * {@link Props}: which notebook, and which cell is selected across every pane. The
  * view reads the notebook from `Notebook.Live` and emits {@link Events} when the user
  * selects a cell, so selecting in one view highlights the cell in all of them. Any
@@ -10,7 +10,7 @@
  *
  * @example
  * ```ts
- * import { Html } from "@effect/ui/html";
+ * import { Html } from "effect/ui/html";
  * import { Schema } from "effect";
  * import * as Notebook from "@mori/view/Notebook";
  * import * as View from "@mori/view/View";
@@ -39,8 +39,8 @@
  *
  * @module
  */
-import type { Component } from "@effect/ui";
-import { UiSchema } from "@effect/ui";
+import type { Component } from "effect/ui";
+import { UiSchema } from "effect/ui";
 import { Schema } from "effect";
 import type { Target } from "./Notebook.ts";
 import type { Snapshot } from "./Snapshot.ts";

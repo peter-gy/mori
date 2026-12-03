@@ -46,10 +46,10 @@ Set `MARIMO_CHECKOUT` to build the vendored packages from a marimo checkout of y
 
 ## Add a view
 
-A view is an [Effect UI](https://github.com/Effect-TS/ui) component registered with `View.define` from [@mori/view](packages/@mori-view/README.md). It receives `View.Props`: the host's gateway id in `host`, the notebook's id in `notebook`, and the cell selected across panes in `selected`. It reads the notebook through the `Notebook.Live` query and changes the selection by emitting `View.Events.Selected`:
+A view is an [Effect UI](https://github.com/Effect-TS/effect/tree/main/ai-docs/src/90_ui) component registered with `View.define` from [@mori/view](packages/@mori-view/README.md). It receives `View.Props`: the host's gateway id in `host`, the notebook's id in `notebook`, and the cell selected across panes in `selected`. It reads the notebook through the `Notebook.Live` query and changes the selection by emitting `View.Events.Selected`:
 
 ```ts
-import { Html } from "@effect/ui/html";
+import { Html } from "effect/ui/html";
 import { Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import * as Notebook from "@mori/view/Notebook";

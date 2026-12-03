@@ -12,9 +12,9 @@
  *
  * @module
  */
-import { Command, Component, Head, Router, UiSchema } from "@effect/ui";
-import { Menu, Select, ToastProvider } from "@effect/ui-kit";
-import { Html } from "@effect/ui/html";
+import { Command, Component, Head, Router, UiSchema } from "effect/ui";
+import { Menu, Select, ToastProvider } from "effect/ui/kit";
+import { Html } from "effect/ui/html";
 import {
   Button,
   Dot,

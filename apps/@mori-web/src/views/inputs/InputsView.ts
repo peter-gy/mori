@@ -1,5 +1,5 @@
 /** Source parameters, live bindings, and pending prompts for the selected notebook. @module */
-import { Html } from "@effect/ui/html";
+import { Html } from "effect/ui/html";
 import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
 import * as View from "@mori/view/View";

@@ -26,7 +26,7 @@
  * @module
  */
 import type { Client } from "@mori/clients/Client";
-import { Query, Command } from "@effect/ui";
+import { Query, Command } from "effect/ui";
 import * as Session from "@mori/clients/Session";
 import { Context, Effect, Layer, Schema } from "effect";
 

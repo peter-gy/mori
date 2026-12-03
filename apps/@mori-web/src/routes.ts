@@ -3,7 +3,7 @@
  *
  * @module
  */
-import { Route } from "@effect/ui";
+import { Route } from "effect/ui";
 import { Schema } from "effect";
 
 const selection = {

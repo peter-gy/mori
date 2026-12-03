@@ -1,7 +1,7 @@
 /** Opens an import dialog for projects that accept data files. @module */
-import { Command, Router, UiSchema } from "@effect/ui";
-import { Dialog } from "@effect/ui-kit";
-import { Html } from "@effect/ui/html";
+import { Command, Router, UiSchema } from "effect/ui";
+import { Dialog } from "effect/ui/kit";
+import { Html } from "effect/ui/html";
 import { Button } from "@mori/design";
 import * as Host from "@mori/view/Host";
 import type * as Files from "@mori/protocol/Files";
@@ -136,7 +136,7 @@ export const DataImport = Html.component({
       view: (dialog) =>
         h.div.children(
           dialog.trigger(Button(h, { variant: "quiet" })).children("Import data"),
-          dialog.portal(h.dialog.class("md-dialog-portal"))?.children(
+          dialog.portal(h.div)?.children(
             dialog.backdrop(h.div.class("md-dialog-backdrop")),
             dialog.popup(h.div.class("md-dialog")).children(
               dialog.title(h.h2.class("md-heading")).children("Import data"),

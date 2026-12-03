@@ -3,7 +3,7 @@
  *
  * @module
  */
-import type { ToastData } from "@effect/ui-kit";
+import type { ToastData } from "effect/ui/kit";
 import type { OperationFailed } from "@mori/view/Notebook";
 
 /** A request to the `ToastProvider` above the page to show a toast. */

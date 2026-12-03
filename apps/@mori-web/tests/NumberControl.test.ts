@@ -1,4 +1,4 @@
-import { HtmlLocator, HtmlScene } from "@effect/ui/html/testing";
+import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { NumberControl, NumberField, parse } from "../src/components/NumberControl.ts";

@@ -22,7 +22,7 @@
  *
  * @module
  */
-import { Mount } from "@effect/ui";
+import { Mount } from "effect/ui";
 import { Effect, Queue, Schema, Stream } from "effect";
 import { scroller } from "../../components/Approach.ts";
 

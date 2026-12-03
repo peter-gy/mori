@@ -1,4 +1,4 @@
-import { HtmlLocator, HtmlScene } from "@effect/ui/html/testing";
+import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { TipButton, TipButtonEvents } from "@mori/design";
 import * as Notebook from "@mori/view/Notebook";
 import type * as Snapshot from "@mori/view/Snapshot";

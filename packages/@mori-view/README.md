@@ -1,12 +1,12 @@
 # @mori/view
 
-Live notebook models and the view contract for mori's custom clients, built on [`@effect/ui`](https://github.com/Effect-TS/ui).
+Live notebook models and the view contract for mori's custom clients, built on [`effect/ui`](https://github.com/Effect-TS/effect/tree/main/ai-docs/src/90_ui).
 
-A view is an `@effect/ui` component that takes `View.Props`, reads the notebook from the `Notebook.Live` query, and emits `View.Events.Selected` when the user picks a cell. The app gives every pane the same props, so all views of a notebook follow one stream and highlight one selection.
+A view is an `effect/ui` component that takes `View.Props`, reads the notebook from the `Notebook.Live` query, and emits `View.Events.Selected` when the user picks a cell. The app gives every pane the same props, so all views of a notebook follow one stream and highlight one selection.
 
 ```ts
-import { UiSchema } from "@effect/ui";
-import { Html } from "@effect/ui/html";
+import { UiSchema } from "effect/ui";
+import { Html } from "effect/ui/html";
 import { Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import * as Notebook from "@mori/view/Notebook";
@@ -72,7 +72,7 @@ A cell also carries its `config` (column, disabled, hidden code, expanded output
 The notebook's operations are `Command.Service`s whose results a component maps with `Command.match`:
 
 ```ts
-import { Command } from "@effect/ui";
+import { Command } from "effect/ui";
 import * as Notebook from "@mori/view/Notebook";
 
 // In an update:
@@ -97,8 +97,8 @@ A view can edit a live runtime input when the notebook advertises `mori.binding.
 The models reach hosts through a [`@mori/gateway`](../@mori-gateway/src/Gateway.ts), which serves the page and adds each host's token. Provide `Gateway.layerBrowser` in the entry module and `Notebook.layer`, `Host.Notebooks.layer`, and the `Gateway` queries in the component that owns their lifetime:
 
 ```ts
-import { Component } from "@effect/ui";
-import { BrowserHost } from "@effect/ui/html";
+import { Component } from "effect/ui";
+import { BrowserHost } from "effect/ui/html";
 import { Layer } from "effect";
 import * as Gateway from "@mori/view/Gateway";
 import * as Host from "@mori/view/Host";

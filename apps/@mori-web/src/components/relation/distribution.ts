@@ -1,6 +1,6 @@
 /** A column's distribution as bars that filter the rows they count. @module */
-import { Mount } from "@effect/ui";
-import type { Html } from "@effect/ui/html";
+import { Mount } from "effect/ui";
+import type { Html } from "effect/ui/html";
 import type * as Relations from "@mori/protocol/Relations";
 import { Effect, Queue, Stream } from "effect";
 import { applied } from "./filters.ts";
