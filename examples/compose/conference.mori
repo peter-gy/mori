@@ -41,30 +41,35 @@ venue = 'Visualization Conference'
 # %% {"id":"since_year","name":"since_year","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":23}
 %%sql
 since_year = 2021
-# %% {"id":"community","name":"community","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":420}
+# %% {"id":"bylines","name":"bylines","config":{"column":null,"disabled":false,"hide_code":true,"expand_output":false},"length":507}
 %%sql
-community = mo.sql(f"""
-SELECT a.name, i.name AS institution, i.country,
-  count(*) AS papers, max(p.year) AS latest
+-- Every author of every paper, with the paper's venue and year and the author's
+-- institution. The queries below read this view, so changing the venue or the
+-- window reruns them without loading the linked tables again.
+SELECT p.id AS paper, p.year, v.name AS venue, a.id AS author, a.name,
+  i.name AS institution, i.country
 FROM papers p
 JOIN venues v ON v.id = p.venue_id
 JOIN authorships s ON s.paper_id = p.id
 JOIN authors a ON a.id = s.author_id
 JOIN institutions i ON i.id = a.institution_id
-WHERE v.name = {venue} AND p.year >= {since_year}
-GROUP BY a.id, a.name, i.name, i.country
-ORDER BY papers DESC, a.name
+# %% {"id":"community","name":"community","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":240}
+%%sql
+community = mo.sql(f"""
+SELECT name, institution, country, count(*) AS papers, max(year) AS latest
+FROM bylines
+WHERE venue = {venue} AND year >= {since_year}
+GROUP BY author, name, institution, country
+ORDER BY papers DESC, name
 """)
-# %% {"id":"editions","name":"editions","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":263}
+# %% {"id":"editions","name":"editions","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":176}
 %%sql
 editions = mo.sql(f"""
-SELECT p.year, count(DISTINCT p.id) AS papers, count(DISTINCT s.author_id) AS authors
-FROM papers p
-JOIN venues v ON v.id = p.venue_id
-JOIN authorships s ON s.paper_id = p.id
-WHERE v.name = {venue}
-GROUP BY p.year
-ORDER BY p.year
+SELECT year, count(DISTINCT paper) AS papers, count(DISTINCT author) AS authors
+FROM bylines
+WHERE venue = {venue}
+GROUP BY year
+ORDER BY year
 """)
 # %% {"id":"growth","name":"growth","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1203}
 %%python
@@ -362,7 +367,7 @@ const carbon_price = 80;
 %%link js:../js/pricing.js
 arpu = arpu
 churn = effectiveChurn
-# %% {"id":"verdict","name":"verdict","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1125}
+# %% {"id":"verdict","name":"verdict","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1752}
 %%js
 const _coffee = break_order.reduce((sum, row) => sum + row.cost, 0);
 const _months = Array.from({ length: 12 }, (_, month) => (1 - churn) ** month).reduce((a, b) => a + b, 0);
@@ -372,6 +377,9 @@ const _rush = Math.max(...hourly.map((row) => row.cups_sold));
 const _break = attending * 2;
 const _carbon = tonnes * carbon_price;
 const _dollars = (value) => (value < 0 ? "−$" : "$") + Math.abs(Math.round(value)).toLocaleString("en-US");
+// What one more traveller adds, at the community's average trip.
+const _trip = travel.reduce((sum, row) => sum + row.people * row.kg, 0) / travel.reduce((sum, row) => sum + row.people, 0) / 1000;
+const _swap = fee - (attending ? _coffee / attending : 0) - _trip * carbon_price - arpu * _months;
 
 md`| | In person | Online |
 |---|---|---|
@@ -382,8 +390,13 @@ md`| | In person | Online |
 | CO₂ at $${carbon_price}/t | ${_dollars(-_carbon)} | |
 | **Net** | **${_dollars(_tickets - _coffee - _carbon)}** | **${_dollars(_online)}** |
 
-A thirty-minute break pours ${attending} cups, ${_break} an hour, where the café's busiest hour pours ${_rush}.
-${_break > _rush ? `The breaks need ${Math.ceil(_break / _rush)} cafés' worth of baristas.` : "The café can brew a break on its own."}`
+Each person who travels instead of joining online changes the net by **${_swap >= 0 ? "+" : ""}${_dollars(_swap)}**
+and adds **${_trip.toFixed(2)} t** of CO₂. The two break even at a carbon price of **${_dollars(carbon_price + _swap / _trip)} a tonne**.
+
+${attending === 0
+  ? "Nobody travels, so the café brews no breaks."
+  : `A thirty-minute break pours ${attending} cups, ${_break} an hour, where the café's busiest hour pours ${_rush}.
+${_break > _rush ? `The breaks need ${Math.ceil(_break / _rush)} cafés' worth of baristas.` : "The café can brew a break on its own."}`}`
 # %% {"id":"badge-note","name":"badge-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":178}
 %%md
 ## The badge
