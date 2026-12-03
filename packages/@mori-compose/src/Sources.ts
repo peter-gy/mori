@@ -12,7 +12,8 @@
  * spool, so the source must share its filesystem.
  *
  * A composite host's own composite notebooks are always sources of each other, since
- * every client of the host already reads both.
+ * every client of the host already reads and runs both. A link to one that does not bind
+ * a name yet runs the cells that bind it, with {@link prepare}.
  *
  * @module
  */
@@ -55,6 +56,8 @@ export interface Own {
 
 type Source = Grant & {
   readonly fetch?: typeof globalThis.fetch | undefined;
+  /** Whether the source is the composite host itself. */
+  readonly own?: boolean;
   readonly covers: (path: string) => boolean;
 };
 
@@ -69,6 +72,8 @@ export interface Binding {
   readonly path: string;
   /** How samples are taken: through the value endpoint, or by the scratch sampler. */
   readonly read: "value" | "sampler";
+  /** Whether the notebook is a composite on the link's own host, which it may run. */
+  readonly own: boolean;
   readonly session: Session.NotebookSession;
   readonly admitted: () => boolean;
   readonly close: () => void;
@@ -122,6 +127,7 @@ export class Sources {
               paths: [],
               operations: ["mori.value.read" as const],
               fetch: own.fetch,
+              own: true,
               covers: (path: string) =>
                 path.startsWith(own.root + Path.sep) || path === own.root,
             },
@@ -245,6 +251,7 @@ export class Sources {
           notebook,
           path,
           read,
+          own: source.own === true,
           session: watcher.session,
           close,
           admitted: () => {
@@ -440,6 +447,47 @@ export function provenance(
   };
 }
 
+/** Whether a source notebook has a run that has not completed. */
+const running = (state: Session.NotebookState) =>
+  [...state.runs.values()].some((run) => run.state.status !== "completed");
+
+/**
+ * Runs the cells of a composite on the link's own host that bind any of `names` it does
+ * not bind yet, starting its runtime first, so a link can read a notebook nobody has
+ * run. A source with a run in progress is left to finish it, which keeps two composites
+ * that link each other from waiting on each other's runs. Whatever the run leaves
+ * unbound, the link reports when it reads the name.
+ */
+export const prepare = (binding: Binding, names: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const session = binding.session;
+    const missing = () => names.filter((name) => variable(binding, name) === undefined);
+    if (!binding.own || missing().length === 0 || running(session.state)) {
+      return;
+    }
+    const runtime = yield* Session.readyRuntime(session, { timeout: 30_000 });
+    const state = yield* Effect.tryPromise(() =>
+      session.waitFor((current) => Session.analysis(current) !== null, 30_000),
+    );
+    const analysis = Session.analysis(state);
+    const defs = missing();
+    if (runtime === null || analysis === null || running(state)) {
+      return;
+    }
+    const cells = Object.entries(analysis.cells)
+      .filter(([, cell]) => cell.defs.some((def) => defs.includes(def)))
+      .map(([id]) => ({ id }));
+    if (cells.length === 0) {
+      return;
+    }
+    const submitted = yield* Effect.tryPromise((signal) =>
+      session.client.run({ cells, signal }),
+    );
+    if (submitted.ok) {
+      yield* Effect.tryPromise(() => session.settled(submitted.data.id, 300_000));
+    }
+  }).pipe(Effect.ignore);
+
 /** A sample taken from a source and installed in the spool. */
 export interface Sample {
   readonly blob: Spool.Blob;
@@ -464,6 +512,14 @@ export function take(
     ? scratch(binding, name, spool, owner)
     : read(binding, name, local, spool, owner);
 }
+
+/** Why a link can't read `name` yet, naming the source notebook to run. */
+const unbound = (binding: Binding, name: string) => {
+  const notebook = Path.basename(binding.notebook.path);
+  return new Error(
+    `${notebook} does not bind ${name} yet. Run ${notebook} to bind it.`,
+  );
+};
 
 const failed = (cause: unknown) =>
   cause instanceof Error ? cause : new Error(String(cause));
@@ -514,7 +570,7 @@ async function fetchValue(binding: Binding, name: string, signal: AbortSignal) {
   const v = variable(binding, name);
   const generation = binding.session.state.runtime?.id;
   if (!v || !generation) {
-    throw new Error("The source does not currently bind " + name);
+    throw unbound(binding, name);
   }
   const response = await Effect.runPromise(
     binding.session.client.readValue(name, v.revision),
@@ -622,9 +678,7 @@ function scratch(
     const began = Date.now();
     const generation = session.state.runtime?.id;
     if (!generation || variable(binding, name) === undefined) {
-      return yield* Effect.fail(
-        new Error("The source does not currently bind " + name),
-      );
+      return yield* Effect.fail(unbound(binding, name));
     }
     if (!Python.forms.accepts(name)) {
       return yield* Effect.fail(new Error(`${name} is not a Python name`));

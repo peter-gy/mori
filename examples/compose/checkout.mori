@@ -1,6 +1,6 @@
 # mori-compose notebook v1
 # {}
-# %% {"id":"intro","name":"intro","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":685}
+# %% {"id":"intro","name":"intro","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":695}
 %%md
 # Will the tills cope?
 
@@ -11,10 +11,10 @@ hours at which customers place orders from `ecommerce_analytics.duckdb`. Python
 sizes the tills with queueing theory, and Lua plays the busiest hour customer by
 customer.
 
-Run `members.mori` first, so the link has a plan to read. Python asks once for
-the hourly cost of a till. Under **Inputs**, drag `tills`, a Lua live value, and
-change `walk_ins`, `service_minutes`, or `pickups_per_member`, which are source
-parameters.
+When `members.mori` has not run yet, the link runs it for the plan. Python asks
+once for the hourly cost of a till. Under **Inputs**, drag `tills`, a Lua live
+value, and change `walk_ins`, `service_minutes`, or `pickups_per_member`, which
+are source parameters.
 # %% {"id":"membership","name":"membership","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":33}
 %%link ./members.mori
 plan = plan

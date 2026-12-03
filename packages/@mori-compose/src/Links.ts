@@ -36,6 +36,8 @@ interface Link {
   binding?: Sources.Binding;
   generation?: string | undefined;
   queued?: boolean;
+  /** The source names the source did not bind when the link ran. */
+  readonly waiting: Set<string>;
   status: State["status"];
   message: string | null;
   readonly names: Map<string, Name>;
@@ -449,6 +451,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         [...definition.names].map(([local, source]) => [local, blank(source)]),
       ),
       producers: new Map(),
+      waiting: new Set(),
     };
     links.set(cell.id, link);
     yield* options.publish;
@@ -474,7 +477,13 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       yield* options.publish;
       return yield* problem(link.message);
     }
+    yield* Sources.prepare(resolved.binding, [...definition.names.values()]);
     yield* traced(resolved.binding, [...definition.names.values()]);
+    for (const source of definition.names.values()) {
+      if (Sources.variable(resolved.binding, source) === undefined) {
+        link.waiting.add(source);
+      }
+    }
     const values = yield* Effect.forEach([...definition.names], ([local, source]) =>
       transfer(link, local, source, resolved.binding),
     );
@@ -548,7 +557,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       if (!held) {
         const status = !connected
           ? "disconnected"
-          : !state.runtime || state.runtime.state.status === "ended"
+          : state.runtime?.state.status === "ended"
             ? "ended"
             : "unbound";
         link.names.set(local, {
@@ -556,6 +565,22 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           state: status,
           freshness: status === "unbound" ? "unbound" : "unknown",
         });
+        const bound = Sources.variable(binding, name.source);
+        // A link that ran before its source bound a name runs again once the source
+        // binds it, so running the source is enough to fill the link.
+        if (
+          link.waiting.has(name.source) &&
+          bound !== undefined &&
+          Sources.provenance(binding, name.source, bound.revision) !== undefined &&
+          options.autorun &&
+          options.context.schedule &&
+          !link.queued
+        ) {
+          link.queued = true;
+          yield* options.context.schedule(link.runtime, options.document().etag, [
+            link.cell.id,
+          ]);
+        }
         continue;
       }
       const v = Sources.variable(binding, name.source);

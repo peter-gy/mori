@@ -122,6 +122,110 @@ it("samples a custom source and queues its reader when the source changes", asyn
   }
 });
 
+it("runs a link again once its source binds the name it reads", async () => {
+  const source = await openJs({
+    "rates.js": notebookFile({ growth: "const growth = 2;" }),
+  });
+  try {
+    const path = Path.join(source.project?.root ?? source.root, "rates.js");
+    const compose = await open(
+      {
+        "linked.mori": document({
+          link: "%%link js:" + path + "\nrate = growth",
+          total: "%%js\nconst total = rate * 2;",
+        }),
+      },
+      {
+        grants: [
+          {
+            name: "source",
+            engine: "js",
+            paths: [path],
+            operations: ["mori.value.read"],
+            url: source.url,
+            token: "js",
+          },
+        ],
+      },
+    );
+    try {
+      const nb = await compose.notebook("linked.mori");
+      const session = new Session.NotebookSession(
+        Session.connect({ url: compose.client.url, token: "compose" }).notebook(nb.id),
+      );
+      try {
+        await session.ready;
+        await nb.start();
+        expect((await nb.run("link")).state).toMatchObject({
+          outcome: { kind: "failed" },
+        });
+        const waiting = await session.waitFor(
+          (s) => s.links?.links.link?.names.rate?.state === "unbound",
+        );
+        const failure = [...waiting.executions.values()].find(
+          (execution) => execution.cell_id === "link",
+        )?.state;
+        expect(failure).toMatchObject({
+          outcome: {
+            kind: "failed",
+            error: {
+              message: "rates.js does not bind growth yet. Run rates.js to bind it.",
+            },
+          },
+        });
+
+        const sourceNotebook = await source.notebook("rates.js");
+        await sourceNotebook.start();
+        await sourceNotebook.run("growth");
+        await session.waitFor((s) =>
+          [...s.variables.values()].some(
+            (v) => v.name === "total" && v.preview === "4",
+          ),
+        );
+        expect(session.state.links?.links.link?.names.rate?.state).toBe("held");
+      } finally {
+        session.close();
+      }
+    } finally {
+      await compose.close();
+    }
+  } finally {
+    await source.close();
+  }
+});
+
+it("runs a composite on its own host for a name the link reads", async () => {
+  const compose = await open({
+    "rates.mori": document({
+      base: "%%sql\nbase = 2",
+      rate: "%%js\nconst rate = base * 3;",
+    }),
+    "reader.mori": document({
+      link: "%%link ./rates.mori\nrate = rate",
+      total: "%%js\nconst total = rate * 2;",
+    }),
+  });
+  try {
+    const nb = await compose.notebook("reader.mori");
+    await nb.start();
+    expect((await nb.run("link")).state).toMatchObject({
+      outcome: { kind: "succeeded" },
+    });
+    const session = new Session.NotebookSession(
+      Session.connect({ url: compose.client.url, token: "compose" }).notebook(nb.id),
+    );
+    try {
+      await session.waitFor((s) =>
+        [...s.variables.values()].some((v) => v.name === "total" && v.preview === "12"),
+      );
+    } finally {
+      session.close();
+    }
+  } finally {
+    await compose.close();
+  }
+});
+
 it("fails a link whose path has no grant", async () => {
   const compose = await open({
     "denied.mori": document({ link: "%%link ../source.js\nvalue = value" }),
