@@ -16,6 +16,7 @@ const PaneMessage = UiSchema.TaggedEnum({
   RequestedCloseViewSelect: {},
   PickedViewSelectChoice: { view: Schema.String },
   SelectedCell: { cell: Schema.NullOr(Schema.String) },
+  OpenedCell: { cell: Schema.String, view: Schema.String },
   PressedSplit: {},
   PressedClose: {},
 });
@@ -26,6 +27,7 @@ export const PaneEvents = UiSchema.TaggedEnum({
   RequestedSplit: {},
   RequestedClose: {},
   Selected: { cell: Schema.NullOr(Schema.String) },
+  Opened: { cell: Schema.String, view: Schema.String },
 });
 
 const PaneProps = Schema.Struct({
@@ -57,6 +59,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
       PickedViewSelectChoice: ($, { view }) =>
         $.evolve({ picking: false }).emit(PaneEvents.RequestedView({ view })),
       SelectedCell: ($, { cell }) => $.emit(PaneEvents.Selected({ cell })),
+      OpenedCell: ($, { cell, view }) => $.emit(PaneEvents.Opened({ cell, view })),
       PressedSplit: ($) => $.emit(PaneEvents.RequestedSplit()),
       PressedClose: ($) => $.emit(PaneEvents.RequestedClose()),
     },
@@ -185,6 +188,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
                   },
                   onEmit: {
                     Selected: ({ cell }) => PaneMessage.SelectedCell({ cell }),
+                    Opened: ({ cell, view }) => PaneMessage.OpenedCell({ cell, view }),
                   },
                   fallback: (result) =>
                     result._tag === "Initial"

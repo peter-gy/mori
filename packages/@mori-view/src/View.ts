@@ -4,7 +4,8 @@
  * A view is an `effect/ui` component that renders one notebook. The app passes it
  * {@link Props}: which notebook, and which cell is selected across every pane. The
  * view reads the notebook from `Notebook.Live` and emits {@link Events} when the user
- * selects a cell, so selecting in one view highlights the cell in all of them. Any
+ * selects a cell, so selecting in one view highlights the cell in all of them, or asks
+ * to open a cell in another view. Any
  * view that keeps to this contract can be registered next to the built-in ones.
  * Its metadata also determines when the app offers it and how it opens by default.
  *
@@ -59,6 +60,11 @@ export type Props = typeof Props.Type;
 export const Events = UiSchema.TaggedEnum({
   /** Asks for `cell` to become the shared selection, or for none with null. */
   Selected: { cell: Schema.NullOr(Schema.String) },
+  /**
+   * Asks the workspace to show `cell` in the view `view`, such as `notebook`, and to
+   * select it. A workspace that shows no pane of that view opens one.
+   */
+  Opened: { cell: Schema.String, view: Schema.String },
 });
 export type Events = typeof Events.Type;
 

@@ -51,6 +51,8 @@ export const outline = View.define({
 });
 ```
 
+A view that shows a cell in a form another view tells better can emit `View.Events.Opened({ cell, view: "notebook" })`. The workspace selects the cell and shows it in a pane of that view, opening one beside the asking pane when none shows it.
+
 Register `outline` with the built-in views in the web app's [main.ts](../../apps/@mori-web/src/main.ts). Its id appears in workspace URLs, such as `?panes=outline,graph`, and `icon` names an icon from [`@mori/design`](../@mori-design/README.md).
 
 Declare `readOperations: ["mori.sql.catalog"]` when a view needs to read the database catalog. The app uses a notebook's advertised operations to offer the view in its catalog and pane menus. A direct link keeps its requested pane and explains when the notebook cannot supply the required data. Check write permissions separately with `View.permits(snapshot, operation)` before starting an action.

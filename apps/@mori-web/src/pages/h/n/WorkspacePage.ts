@@ -54,6 +54,7 @@ const maxPanes = 3;
 
 const WorkspacePageMessage = UiSchema.TaggedEnum({
   SelectedCell: { cell: Schema.NullOr(Schema.String) },
+  OpenedCell: { index: Schema.Number, cell: Schema.String, view: Schema.String },
   RequestedPaneView: { index: Schema.Number, view: Schema.String },
   RequestedSplitPane: { index: Schema.Number },
   RequestedClosePane: { index: Schema.Number },
@@ -625,6 +626,26 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
             Command.asNoop,
           ),
         ),
+      OpenedCell: ($, { index, cell, view }) => {
+        const { choices, panes } = layout($.props.route, $.queries.notebook);
+        // A pane that already shows the view takes the cell. Otherwise the view opens
+        // beside the asking pane, or in place of another pane when the row is full.
+        const shown = panes.includes(view) || !choices.includes(view);
+        const replaced = panes.findLastIndex((_, at) => at !== index);
+        const next = shown
+          ? panes
+          : panes.length < maxPanes || replaced === -1
+            ? panes.toSpliced(index + 1, 0, view)
+            : panes.with(replaced, view);
+        return $.run(
+          Router.patchSearch(
+            AppRoute,
+            $.props.route,
+            { panes: next.join(","), cell },
+            { history: "push" },
+          ).pipe(Command.asNoop),
+        );
+      },
       RequestedPaneView: ($, { index, view }) => {
         const { choices, panes } = layout($.props.route, $.queries.notebook);
         if (!choices.includes(view) || panes[index] === undefined) {
@@ -993,6 +1014,8 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                   RequestedClose: () =>
                     WorkspacePageMessage.RequestedClosePane({ index }),
                   Selected: ({ cell }) => WorkspacePageMessage.SelectedCell({ cell }),
+                  Opened: ({ cell, view }) =>
+                    WorkspacePageMessage.OpenedCell({ index, cell, view }),
                 },
               }),
             ),
