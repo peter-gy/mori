@@ -73,7 +73,7 @@ publishes the state of a composite notebook's engines, links, and transfers.
 | How the coordinator controls engines | Direct calls on the embedded hosts' services, with admission, cancellation, interrupt, and stop ordered under one lock and records applied in log order. The private marimo is a process generation that any ambiguity retires | [3.6](#36-cancel-interrupt-stop-and-restart)              |
 | Identity                             | Public ids minted by the composite. File path and variable name for anything durable, resolved per host session                                                                                                                | [2.7](#27-identity-and-addressing)                        |
 | Runs and freshness                   | A run plans against its accepted document and the matching analysis, executes as engine segments in a run-owned scope, and stamps `depends_on` with composite revisions                                                        | [3](#3-execution-and-freshness)                           |
-| Data plane                           | Export cells capture values inside the managed evaluation into a spool the composite process owns. Bridges materialize a fresh copy per child run. Links sample their sources                                                  | [4](#4-the-data-plane)                                    |
+| Data plane                           | Export cells capture values inside the managed evaluation into a spool the composite process owns. Bridges materialize a fresh copy whenever the revision an engine reads changes. Links sample their sources                  | [4](#4-the-data-plane)                                    |
 | Protocol surface                     | The stable protocol unchanged. `values` and `composite` are mori features, needed from slice 3                                                                                                                                 | [5](#5-protocol-surface)                                  |
 | Packages                             | New `@mori/compose`, later `@mori/protocol`. The client stack moves in one atomic change when a mori client first needs a mori-defined operation                                                                               | [6](#6-packages-and-modules), [11](#11-increments)        |
 | First release                        | One DuckDB scalar read by one JavaScript cell, judged by a stock client                                                                                                                                                        | [11](#11-increments)                                      |
@@ -568,10 +568,13 @@ reads exists as bytes and no child needs work the plan left out:
   execution, as an engine runs a stale ancestor, side effects included. A producer that
   cannot run, because it is disabled, fails, or its engine is unavailable, makes the
   consumer skip as any upstream cause does.
-- **Fresh bridges.** A bridge runs again in every child run whose planned cells read it, so
-  in that child every same-engine cell that reads the bridged name, directly or through
-  same-engine cells, is outdated. Such a cell that is an ancestor of a planned cell joins the
-  plan, so the child runs exactly the closure the composite planned.
+- **Fresh bridges.** A bridge runs again in a child run whose planned cells read it when the
+  engine does not hold the revision it reads, or when the plan runs the name's producer. In
+  that child every same-engine cell that reads the bridged name, directly or through
+  same-engine cells, is then outdated. Such a cell that is an ancestor of a planned cell
+  joins the plan, so the child runs exactly the closure the composite planned. A bridge that
+  holds its revision stays as it is, so the engine's readers of it, and the cells other
+  engines ran from them, stay current.
 
 The setting is a `ComposeHost.layer` option and a `--on-cell-change` flag, a runtime setting
 like marimo's `on_cell_change`, kept out of the document (#11252).
@@ -596,7 +599,8 @@ child receives it, and its readers skip. For each engine segment it then:
    another engine reads.
 5. Admits the attempt in one step under the coordinator's lock, which checks the fence,
    stages the segment's handles, and asks the child to admit `runtime.run` with the
-   segment's bridges, then its cells, then its export cells, each with the etag the
+   segment's bridges whose engine does not hold their revision yet, then its cells, then
+   its export cells, each with the etag the
    generation's edit returned for it. The child answers with its run, or refuses it, and a
    refusal fails the segment's cells with the child's message.
 6. Mirrors the child run's events, verifies each export receipt, and installs its blob for
