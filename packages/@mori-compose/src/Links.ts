@@ -271,7 +271,32 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     return undefined;
   };
 
-  const commit = Effect.fnUntraced(function* (
+  /**
+   * Installs sampled values as the link's names, or refuses them. Each sample was
+   * adopted into the spool under the link's execution before the commit, so a commit
+   * that refuses one, as for a cycle or a revision that moved, releases what the link
+   * does not hold.
+   */
+  const commit = (
+    link: Link,
+    values: ReadonlyArray<Effect.Success<ReturnType<typeof transfer>>>,
+    initial: boolean,
+  ) =>
+    install(link, values, initial).pipe(
+      Effect.onError(() =>
+        options.spool.release("revision:" + link.execution, held(link)),
+      ),
+    );
+
+  /** The digests of the samples the link's names hold. */
+  const held = (link: Link) =>
+    new Set(
+      [...link.names.values()].flatMap((name) =>
+        name.samples.map((sample) => sample.digest),
+      ),
+    );
+
+  const install = Effect.fnUntraced(function* (
     link: Link,
     values: ReadonlyArray<Effect.Success<ReturnType<typeof transfer>>>,
     initial: boolean,
@@ -376,12 +401,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         }
       }
     }
-    const retained = new Set(
-      [...link.names.values()].flatMap((name) =>
-        name.samples.map((sample) => sample.digest),
-      ),
-    );
-    yield* options.spool.release("revision:" + link.execution, retained);
+    yield* options.spool.release("revision:" + link.execution, held(link));
     link.status = "resolved";
     link.message = null;
     link.generation = binding.session.state.runtime?.id;

@@ -158,6 +158,13 @@ it("carries a source's staleness through a chain of two composites and back", as
   }
 }, 60_000);
 
+/** The digests of the blobs installed in the spools under `root`. */
+const blobs = async (root: string) =>
+  (await NodeFs.readdir(root, { recursive: true }))
+    .filter((path) => /(^|\/)spool\/sha256\/.+\.[a-z]+$/.test(path))
+    .map((path) => Path.basename(path))
+    .sort();
+
 it("keeps independent values flowing both ways and refuses a value that feeds back", async () => {
   const compose = await open({
     "left.mori": document({
@@ -191,6 +198,8 @@ it("keeps independent values flowing both ways and refuses a value that feeds ba
       });
       await until(rightStream, "wait 8", (s) => preview(s, "doubled") === "4");
 
+      const held = await blobs(compose.root);
+
       // Now seed reads what the link brings back, so left's next sample of seed derives
       // from left's own link and the commit refuses it.
       await right.replace("seed", "%%js\nconst seed = grown + 100;");
@@ -208,6 +217,8 @@ it("keeps independent values flowing both ways and refuses a value that feeds ba
         linked(cyclic, "link", "seed")?.samples.at(-1)?.local_revision.update,
       ).toBe(0);
       expect(preview(cyclic, "grown")).toBe("2");
+      // The refused sample's bytes leave the spool with the refusal.
+      expect(await blobs(compose.root)).toEqual(held);
 
       const rerun = await left.run("link");
       expect(rerun.state).toMatchObject({ outcome: { kind: "failed" } });
