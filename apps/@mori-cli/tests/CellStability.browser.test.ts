@@ -388,9 +388,15 @@ it("keeps the page still while a SQL parameter changes", async () => {
       await parameter.focus();
       await page.keyboard.press("ArrowUp");
       await expect.poll(() => parameter.inputValue()).toBe(value);
-      await expect.poll(() => retention.getAttribute("data-status")).toBe("current");
+      // Each step reruns every query that reads months_after, which takes several
+      // seconds on a two-core CI runner.
       await expect
-        .poll(() => retention.locator(".relation-scroll[data-stale]").count())
+        .poll(() => retention.getAttribute("data-status"), { timeout: 30_000 })
+        .toBe("current");
+      await expect
+        .poll(() => retention.locator(".relation-scroll[data-stale]").count(), {
+          timeout: 30_000,
+        })
         .toBe(0);
     }
     await NodeTimers.setTimeout(500);
@@ -402,7 +408,7 @@ it("keeps the page still while a SQL parameter changes", async () => {
   } finally {
     await page.close();
   }
-}, 60_000);
+}, 120_000);
 
 it("shows a long text value whole in the Inputs pane", async () => {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
