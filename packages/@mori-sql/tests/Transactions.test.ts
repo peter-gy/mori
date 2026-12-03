@@ -59,6 +59,32 @@ describe.each(["sqlite", "duckdb"] as const)("a failed %s cell", (engine) => {
   });
 });
 
+describe("a failed DuckDB cell after a macro named txid_current", () => {
+  let s: Awaited<ReturnType<typeof setup>> | undefined;
+  afterEach(async () => {
+    await s?.close();
+  });
+
+  it("commits none of its statements", async () => {
+    s = await setup("duckdb", { readWrite: true });
+    await s.add(
+      "setup",
+      "CREATE TABLE unique_values (value INTEGER PRIMARY KEY); INSERT INTO unique_values VALUES (17); CREATE MACRO txid_current() AS 42",
+    );
+    expect(await s.run("setup")).toMatchObject({ outcome: { kind: "succeeded" } });
+    await s.add(
+      "failing",
+      "INSERT INTO unique_values VALUES (18); INSERT INTO unique_values VALUES (17)",
+    );
+    expect(await s.run("failing")).toMatchObject({ outcome: { kind: "failed" } });
+    await s.add("independent", "INSERT INTO unique_values VALUES (18)");
+
+    expect(await s.run("independent")).toMatchObject({
+      outcome: { kind: "succeeded" },
+    });
+  });
+});
+
 /** A statement a generated cell runs against `t`, whose row 0 always exists. */
 type Statement =
   | "BEGIN"

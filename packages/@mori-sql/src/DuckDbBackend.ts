@@ -327,13 +327,16 @@ export const open = Effect.fnUntraced(function* (
     discard,
     // In autocommit each statement runs in a transaction of its own, so two reads of
     // the transaction id agree only inside an explicit one. An aborted transaction
-    // refuses the read.
+    // refuses the read. The qualified name reaches the built-in function past a macro
+    // a notebook defines with the same name.
     async transaction() {
       try {
         const ids: Array<string> = [];
 
         for (let read = 0; read < 2; read += 1) {
-          const reader = await execution.runAndReadAll("SELECT txid_current()");
+          const reader = await execution.runAndReadAll(
+            "SELECT system.main.txid_current()",
+          );
           ids.push(String(reader.getRows()[0]?.[0]));
         }
 
