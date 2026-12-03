@@ -20,12 +20,16 @@
   display: contents;
 }
 
+/* The first cell's add line, caption and toolbar float above it. The list's top
+   padding and the column's row gap hold that band, so they clear whatever comes
+   before the list. */
 .nb-cells {
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   row-gap: 44px;
   min-width: 0;
+  padding-top: 16px;
 }
 
 .nb-cell {
@@ -584,14 +588,15 @@
   white-space: pre-wrap;
 }
 
-/* Showing and hiding code. Show all code and Hide all code sit in the space above
-   the first cell. A cell whose code was hidden on purpose keeps a slim strip where the
-   code was, and code shown from the eye eases in. */
+/* Showing and hiding code. Show all code and Hide all code head the column, in a row
+   of their own above the band the first cell's chrome floats in. A cell whose code
+   was hidden on purpose keeps a slim strip where the code was, and code shown from
+   the eye eases in. */
 
 .nb-head {
-  position: absolute;
-  top: 10px;
-  right: 32px;
+  display: flex;
+  justify-content: flex-end;
+  margin: -30px -4px 0 0;
 }
 
 .nb-head .md-button {
@@ -851,10 +856,6 @@
   .nb {
     --nb-gutter: 30px;
     padding: 44px 16px 72px var(--nb-gutter);
-  }
-
-  .nb-head {
-    right: 16px;
   }
 
   .nb-handle {

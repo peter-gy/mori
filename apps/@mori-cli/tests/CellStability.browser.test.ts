@@ -1,7 +1,8 @@
 /**
- * Showing and hiding code, and changing inputs without moving the page, in the
- * production web build in Chromium: against a JavaScript host with a live value and
- * a SQL host with the DuckDB example's parameter cells.
+ * Showing and hiding code, keeping a cell's toolbar clear of the code controls, and
+ * changing inputs without moving the page, in the production web build in Chromium:
+ * against a JavaScript host with a live value and a SQL host with the DuckDB
+ * example's parameter cells.
  */
 import * as NodeChild from "node:child_process";
 import * as NodeFs from "node:fs/promises";
@@ -39,6 +40,15 @@ const source = [
   'const title = mori.live("Proceedings of the Conference on Human Factors in Computing Systems");',
   "",
 ].join("\n");
+/** A notebook whose first cell sits right under the notebook's code controls. */
+const hidden = [
+  "// @cell base",
+  "const base = 3;",
+  "",
+  '// @cell total {"hide_code":true}',
+  "base * 10",
+  "",
+].join("\n");
 /** The layout shifts a rerun may add up to: a few pixels of one small element. */
 const threshold = 0.01;
 let browser: Playwright.Browser;
@@ -52,6 +62,9 @@ beforeAll(async () => {
   const databases = NodePath.join(directory, "databases");
   await Promise.all([NodeFs.mkdir(notebooks), NodeFs.mkdir(databases)]);
   await Promise.all([
+    ...[1440, 390].map((width) =>
+      NodeFs.writeFile(NodePath.join(notebooks, `hidden-${width}.js`), hidden),
+    ),
     ...["toggle", "inputs", "fields"].map((name) =>
       NodeFs.writeFile(NodePath.join(notebooks, `${name}.js`), source),
     ),
@@ -111,6 +124,15 @@ const run = async (page: Playwright.Page, notebook: RegExp) => {
   await page.getByRole("link", { name: notebook }).click();
   await page.getByRole("button", { name: /^Run notebook/ }).click();
   return page.getByRole("region", { name: "Notebook view" });
+};
+
+/** Where `locator` draws on the page. */
+const box = async (locator: Playwright.Locator) => {
+  const bounds = await locator.boundingBox();
+  if (bounds === null) {
+    throw new Error(`${locator} is not on the page`);
+  }
+  return bounds;
 };
 
 /** The cell lines `notebook` saved with its settings, by cell name. */
@@ -209,6 +231,53 @@ it("shows and hides the code of an executed cell", async () => {
     await page.close();
   }
 }, 60_000);
+
+it.each([1440, 390])(
+  "keeps a cell's toolbar clear of the code controls at %i px",
+  async (width) => {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    try {
+      // A narrow top bar folds Run notebook into its menu, so the run starts wide.
+      const pane = await run(page, new RegExp(`^hidden-${width}\\.js`));
+      await page.setViewportSize({ width, height: 900 });
+      const base = pane.getByRole("article", { name: "Cell 1: base" });
+      const total = pane.getByRole("article", { name: "Cell 2: total" });
+      await expect.poll(() => total.locator(".nb-output").textContent()).toBe("30");
+      const controls = [
+        pane.getByRole("button", { name: "Show all code" }),
+        total.getByRole("button", { name: "Show the code of total" }),
+      ];
+
+      for (const [cell, name] of [
+        [base, "base"],
+        [total, "total"],
+      ] as const) {
+        await cell.hover();
+        const tools = [
+          cell.getByRole("button", { name: /^(Show|Hide) code$/ }),
+          cell.getByRole("button", { name: "Run cell" }),
+          cell.getByRole("button", { name: `Actions for ${name}` }),
+        ];
+        for (const tool of tools) {
+          const a = await box(tool);
+          for (const control of controls) {
+            const b = await box(control);
+            expect(
+              a.x < b.x + b.width &&
+                b.x < a.x + a.width &&
+                a.y < b.y + b.height &&
+                b.y < a.y + a.height,
+              `${await tool.getAttribute("aria-label")} of ${name} overlaps ${await control.textContent()}`,
+            ).toBe(false);
+          }
+        }
+      }
+    } finally {
+      await page.close();
+    }
+  },
+  60_000,
+);
 
 it("keeps the page still while a live value changes", async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
