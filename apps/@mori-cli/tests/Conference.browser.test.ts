@@ -156,6 +156,8 @@ async function expectEnginesAndLinks(page: Playwright.Page) {
   }
   // The café's busiest hour comes from coffee.mori, and the badge's rule from automata.lua.
   await shows(page, "verdict", /the café's busiest hour pours 78/);
+  // Every reader ran from the values it now shows, so no cell needs another run.
+  await page.getByRole("button", { name: "Run stale 0" }).waitFor();
   const badge = cell(page, "badge").getByRole("img");
   await badge.scrollIntoViewIfNeeded();
   expect(await badge.getAttribute("aria-description")).toBe(
@@ -185,6 +187,7 @@ it.skipIf(!checkout)(
       await page.getByRole("img", { name: /^281 journeys to ETH Zurich$/ }).waitFor();
       expect(performance.now() - started).toBeLessThan(2000);
       await shows(page, "fair_share", "One trip spends");
+      await page.getByRole("button", { name: "Run stale 0" }).waitFor();
     } finally {
       await page.close();
     }
