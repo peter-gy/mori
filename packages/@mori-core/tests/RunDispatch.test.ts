@@ -17,10 +17,11 @@ const n1 = "n1";
 /**
  * A backend the test drives as an engine would: it plans the first cell of each run it
  * receives and reports nothing more until the test starts or finishes that run. It ends
- * a run as it takes its cancellation, and every run it holds as it stops.
+ * a run as it takes its cancellation, and every run it holds as it stops or exits.
  */
 const scripted = () => {
   let report: ((event: Backend.Event) => Effect.Effect<void>) | null = null;
+  let runtime: Protocol.RuntimeId | null = null;
   /** Every run `runCells` received, in order. */
   const received: Array<Protocol.RunId> = [];
   /** The runs the backend holds, each with its planned execution. */
@@ -38,7 +39,12 @@ const scripted = () => {
 
     return Effect.succeed({
       prepare: () => Effect.void,
-      start: (runtimeId) => emit(Backend.Event.Running({ runtimeId })),
+      start: (runtimeId) =>
+        Effect.suspend(() => {
+          runtime = runtimeId;
+
+          return emit(Backend.Event.Running({ runtimeId }));
+        }),
       stop: (runtimeId) =>
         Effect.suspend(() => {
           held.clear();
@@ -85,6 +91,14 @@ const scripted = () => {
   return {
     make,
     received,
+    /** Reports that the runtime exited on its own, as when its process crashes. */
+    exit: Effect.suspend(() => {
+      held.clear();
+
+      return runtime === null
+        ? Effect.void
+        : emit(Backend.Event.Exited({ runtimeId: runtime, reason: "crashed" }));
+    }),
     /** Reports that the run's execution started, when the backend holds it unstarted. */
     start: (runId: Protocol.RunId) =>
       Effect.suspend(() => {
@@ -210,10 +224,12 @@ group("run dispatch", () => {
     | { readonly _tag: "Cancel"; readonly run: Run }
     | { readonly _tag: "Interrupt" }
     | { readonly _tag: "Stop" }
+    | { readonly _tag: "Exit" }
     | { readonly _tag: "Start"; readonly run: Run }
     | { readonly _tag: "Finish"; readonly run: Run };
 
-  // A stop ends the runtime and every later command with it, so it comes rarely.
+  // A stop or an exit ends the runtime and every later command with it, so each comes
+  // rarely.
   const choices: ReadonlyArray<readonly [number, Command]> = [
     [4, { _tag: "Accept" }],
     [2, { _tag: "Cancel", run: "r1" }],
@@ -224,6 +240,7 @@ group("run dispatch", () => {
     [1, { _tag: "Start", run: "r2" }],
     [1, { _tag: "Interrupt" }],
     [1, { _tag: "Stop" }],
+    [1, { _tag: "Exit" }],
   ];
   const deck = choices.flatMap(([weight, command]) =>
     Array.from({ length: weight }, () => command),
@@ -310,6 +327,10 @@ group("run dispatch", () => {
               yield* Effect.ignore(host.stop({ key: null, notebookId: n1, body: {} }));
               model.stop();
               model.backendStops();
+              break;
+            case "Exit":
+              yield* backend.exit;
+              model.backendExits();
               break;
             case "Start": {
               const id = real(command.run);

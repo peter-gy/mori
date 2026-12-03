@@ -42,8 +42,10 @@ let reserved: Run | "none" = "none";
 const sent: Array<Run> = [];
 const cancelledInQueue = new Set<Run>();
 const completed = new Set<Run>();
-// Whether the backend exited on its own, and the runs it received after that.
+// Whether the backend exited on its own, the run the runner had reserved at that
+// moment, and the runs the backend received after that.
 let exited = false;
+let reservedAtExit: Run | "none" = "none";
 const sentAfterExit: Array<Run> = [];
 
 const complete = (run: Run) => {
@@ -158,6 +160,7 @@ export const backendExits = () => {
   }
   runnerOpen = false;
   exited = true;
+  reservedAtExit = reserved;
   for (const run of runs) {
     if (status.get(run) === "queued" || status.get(run) === "running") {
       complete(run);
@@ -207,8 +210,9 @@ export const pendingAndInFlightAreDisjoint = () =>
 export const onlySentRunsStart = () =>
   runs.every((run) => status.get(run) !== "running" || sent.includes(run));
 
-/** After the backend exits, at most the run the runner had reserved reaches it. */
-export const exitedBackendGetsNoNewRuns = () => sentAfterExit.length <= 1;
+/** After the backend exits, only the run the runner had reserved at exit reaches it. */
+export const exitedBackendGetsNoNewRuns = () =>
+  sentAfterExit.every((run) => run === reservedAtExit);
 
 /** A completed run stays completed. */
 export const completedRunsStayCompleted = () =>
