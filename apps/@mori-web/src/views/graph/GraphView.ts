@@ -34,7 +34,7 @@ import {
   statusText,
   transferText,
 } from "../../components/Result.ts";
-import { fit, layout, nodeHeight, nodeWidth } from "./layout.ts";
+import { fit, graphLayout, nodeHeight, nodeWidth } from "./layout.ts";
 import "./graph.css";
 
 const GraphViewMessage = UiSchema.TaggedEnum({
@@ -186,11 +186,18 @@ const Canvas = GraphViewDef.fragment(
   ) => {
     const selected = h.props.selected;
     // The canvas may shrink to 80% before it scrolls, so it fits a quarter more.
-    const placed = layout(
-      snapshot.cells,
-      snapshot.edges,
-      width === 0 ? 4 : fit(width / 0.8),
+    // Edges that pass between nodes take room too, so rows narrow until the drawing
+    // fits.
+    const room = width / 0.8;
+    const widest = width === 0 ? 4 : fit(room);
+    const drawings = Array.from({ length: widest }, (_, at) =>
+      graphLayout(snapshot.cells, snapshot.edges, widest - at),
     );
+    const placed =
+      drawings.find((drawn) => width === 0 || drawn.width <= room) ??
+      drawings.reduce((narrowest, drawn) =>
+        drawn.width < narrowest.width ? drawn : narrowest,
+      );
     const byId = new Map(snapshot.cells.map((cell) => [cell.id, cell]));
     const received = Composite.received(snapshot);
     const up =
@@ -254,7 +261,7 @@ const Canvas = GraphViewDef.fragment(
           })
           .on("click", GraphViewMessage.ClickedCanvas()),
         h.g.class("graph-links").children(
-          placed.links.map((link) => {
+          placed.routes.map((link) => {
             const from = byId.get(link.from);
             const to = byId.get(link.to);
             const handoff = Composite.crosses(from?.engine ?? null, to?.engine ?? null);
