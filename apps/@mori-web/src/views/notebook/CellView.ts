@@ -2,8 +2,9 @@
  * One notebook cell: its output, its code, and the chrome around them.
  *
  * The chrome stays quiet until a pointer or focus reaches the cell. A caption above
- * the cell names it and carries its state. A toolbar at the caption's end runs the
- * cell and opens its actions. In the gutter, a handle moves the cell, by dragging or
+ * the cell names it and carries its state. A toolbar at the caption's end shows or
+ * hides the code, runs the cell and opens its actions. A cell whose code was hidden
+ * on purpose keeps a slim strip that shows it again. In the gutter, a handle moves the cell, by dragging or
  * from the keyboard, and a line under the cell adds one after it. The same actions
  * open from a right click or a long press on the cell, except over its code, which
  * keeps the browser's own menu.
@@ -40,6 +41,7 @@ import { ScratchResult, scratchObservation } from "../database/ScratchResult.ts"
 import type { ScratchRequest } from "../database/ScratchResult.ts";
 import { cellActions, shortcut } from "./CellActions.ts";
 import type { CellActionGroup, CellFacts } from "./CellActions.ts";
+import * as CodeVisibility from "./CodeVisibility.ts";
 import {
   CellHandle,
   CellName,
@@ -77,6 +79,7 @@ export function factsOf(
     readonly selection: ScratchRequest | undefined;
     readonly folded: boolean;
     readonly expanded: boolean;
+    readonly codeShown: boolean;
     readonly position: CellFacts["position"];
   },
 ): CellFacts {
@@ -86,7 +89,7 @@ export function factsOf(
   return {
     operations: snapshot.operations,
     code: cell.code !== null,
-    hideCode: cell.config.hideCode,
+    codeShown: view.codeShown,
     disabled: cell.config.disabled,
     output:
       cell.output !== null ||
@@ -237,6 +240,8 @@ export interface CellProps {
   /** The name typed so far while the cell is renamed. */
   readonly renaming: string | undefined;
   readonly folded: boolean;
+  /** Code shown or hidden in this view, or undefined to follow the cell. */
+  readonly code: boolean | undefined;
   /** Whether the user may add cells around this one. */
   readonly insertable: boolean;
   /** The context menu's trigger, or undefined in the expanded editor. */
@@ -278,20 +283,22 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
     ...cell.inputs.map((input) => ({ seq: input.seq, entry: null, input })),
   ].sort((a, b) => a.seq - b.seq);
   const output = cell.output !== null || io.length > 0 || cell.error !== null;
-  const collapsed =
-    cell.config.hideCode ||
-    (cell.output !== null &&
-      cell.error === null &&
-      io.length === 0 &&
-      /^(text\/html|text\/markdown|image\/)/.test(cell.output.mimetype));
-  const showsCode =
-    cell.code !== null && (!collapsed || selected || draft !== undefined || expanded);
+  const showsCode = CodeVisibility.codeShown(cell, {
+    override: props.code,
+    selected,
+    editing: draft !== undefined || expanded,
+  });
+  // Code hidden on purpose leaves a strip to bring it back. Prose folds its code
+  // without one, and the toolbar's eye shows it.
+  const strip =
+    !showsCode && cell.code !== null && (props.code === false || cell.config.hideCode);
   const groups = cellActions(
     factsOf(snapshot, cell, {
       draft,
       selection,
       folded: props.folded,
       expanded,
+      codeShown: showsCode,
       position: props.movable ? props.position : undefined,
     }),
   );
@@ -315,6 +322,7 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
       "data-dirty": dirty ? "" : undefined,
       "data-menu": props.active ? "" : undefined,
       "data-disabled": cell.config.disabled ? "" : undefined,
+      "data-code-toggled": props.code === true ? "" : undefined,
       "aria-label": `Cell ${props.position.index + 1}: ${label}`,
     });
 
@@ -392,6 +400,19 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
   );
 
   const toolbar = h.div.class("nb-toolbar").children(
+    cell.code !== null &&
+      !expanded &&
+      TipButton(h, {
+        key: `code-${cell.id}`,
+        props: {
+          label: showsCode ? "Hide code" : "Show code",
+          icon: showsCode ? "eye-off" : "eye",
+        },
+        onEmit: {
+          Pressed: () =>
+            NotebookViewMessage.ClickedCode({ cell: cell.id, show: !showsCode }),
+        },
+      }),
     cancel !== undefined
       ? TipButton(h, {
           key: `cancel-${cell.id}`,
@@ -537,6 +558,12 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
           }),
         ),
       ),
+    strip &&
+      h.button
+        .class("nb-code-strip")
+        .attrs({ type: "button", "aria-label": `Show the code of ${label}` })
+        .on("click", NotebookViewMessage.ClickedCode({ cell: cell.id, show: true }))
+        .children(Icon(h, "eye", 13), h.span.children("Show code")),
     showsCode &&
       !props.near &&
       draft === undefined &&

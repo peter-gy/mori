@@ -3,8 +3,9 @@
  * and run in place.
  *
  * A cell's output reads first. Cells with hidden source and cells displaying prose,
- * tables, charts or images reveal their available code on selection or edit. A cell
- * showing a bare value ordinarily keeps its definition beside it. The code is
+ * HTML or images reveal their available code on selection or edit, and the eye in a
+ * cell's toolbar shows or hides any cell's code, as `CodeVisibility.ts` describes. A
+ * cell showing a bare value ordinarily keeps its definition beside it. The code is
  * highlighted in its language as it is typed. `CellView.ts` draws each cell and its
  * actions, which a toolbar, a menu and a right click offer.
  *
@@ -53,6 +54,7 @@ import type { ScratchRequest } from "../database/ScratchResult.ts";
 import { BindingEditor } from "../inputs/BindingEditor.ts";
 import { InputPrompt } from "../inputs/InputPrompt.ts";
 import { cellActions, isCellAction } from "./CellActions.ts";
+import * as CodeVisibility from "./CodeVisibility.ts";
 import type { CellActionValue } from "./CellActions.ts";
 import * as CellOrder from "./CellOrder.ts";
 import {
@@ -389,6 +391,33 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
       : $.model;
   };
 
+  const viewing = (cell: Snapshot.Cell): CodeVisibility.Viewing => ({
+    override: $.model.code.get(cell.id),
+    selected: $.props.selected === cell.id,
+    editing: $.model.drafts.has(cell.id) || $.model.expanded === cell.id,
+  });
+
+  /** Shows or hides a cell's code here, and writes `hide_code` when the host permits. */
+  const showCode = (id: string, show: boolean) => {
+    const found = Snapshot.cell(snapshot, id);
+    if (found === undefined || found.code === null) {
+      return $.model;
+    }
+    const change = CodeVisibility.setCode(found, show, permits("notebook.edit"));
+    const step = $.evolve({
+      code: (code) =>
+        CodeVisibility.prune(
+          new Map(code).set(id, change.override),
+          snapshot,
+          $.props.selected,
+        ),
+    });
+
+    return change.hideCode === undefined
+      ? step
+      : step.run(edit([Notebook.configure(found, { hideCode: change.hideCode })]));
+  };
+
   const configure = (id: string, settings: Notebook.Settings) => {
     const found = Snapshot.cell(snapshot, id);
 
@@ -437,7 +466,9 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
             );
       case "hide-code":
       case "show-code":
-        return configure(id, { hideCode: action === "hide-code" });
+        return showCode(id, action === "show-code");
+      case "toggle-code":
+        return showCode(id, !CodeVisibility.codeShown(found, viewing(found)));
       case "disable":
       case "enable":
         return configure(id, { disabled: action === "disable" });
@@ -782,6 +813,19 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
       $.model.renaming === null
         ? $.model
         : $.evolve({ renaming: null }).run(focus(CellName.at($.model.renaming.cell))),
+    ClickedCode: ({ cell, show }) => showCode(cell, show),
+    ClickedAllCode: ({ show }) =>
+      $.evolve({
+        code: CodeVisibility.prune(
+          new Map(
+            snapshot.cells.flatMap((cell) =>
+              cell.code === null ? [] : [[cell.id, show] as const],
+            ),
+          ),
+          snapshot,
+          $.props.selected,
+        ),
+      }),
     ClickedShowOutput: ({ cell }) =>
       $.evolve({
         folded: (folded) => (folded.has(cell) ? toggled(folded, cell) : folded),
@@ -857,6 +901,7 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
         .evolve({
           ...observe($.model, results),
           drafts: (drafts) => settled(drafts, snapshot),
+          code: (code) => CodeVisibility.prune(code, snapshot, $.props.selected),
           expanded: known,
           menu: known,
           context: known,
@@ -940,6 +985,7 @@ export const NotebookView = NotebookViewDef.make({
     notices: 0,
     renaming: null,
     folded: new Set<string>(),
+    code: new Map<string, boolean>(),
     ...initial,
   }),
   update: NotebookViewUpdate,
@@ -979,6 +1025,12 @@ export const NotebookView = NotebookViewDef.make({
           model.lifted?.via === "keyboard"
             ? { cell: model.lifted.cell, to: model.lifted.to }
             : null;
+        const codeShown = (cell: Snapshot.Cell) =>
+          CodeVisibility.codeShown(cell, {
+            override: model.code.get(cell.id),
+            selected: h.props.selected === cell.id,
+            editing: model.drafts.has(cell.id),
+          });
         const groupsOf = (cell: Snapshot.Cell, index: number) =>
           cellActions(
             factsOf(snapshot, cell, {
@@ -986,9 +1038,12 @@ export const NotebookView = NotebookViewDef.make({
               selection: model.selections.get(cell.id),
               folded: model.folded.has(cell.id),
               expanded: false,
+              codeShown: codeShown(cell),
               position: reorderable ? { index, count } : undefined,
             }),
           );
+        const withCode = snapshot.cells.filter((cell) => cell.code !== null);
+        const anyHidden = withCode.some((cell) => !codeShown(cell));
         const context = Snapshot.cell(snapshot, model.context);
         const contextGroups =
           context === undefined
@@ -1033,6 +1088,7 @@ export const NotebookView = NotebookViewDef.make({
                 ? model.renaming.value
                 : undefined,
             folded: model.folded.has(cell.id),
+            code: model.code.get(cell.id),
             insertable: insertable && !fullscreen && model.lifted === null,
             trigger,
           });
@@ -1053,6 +1109,20 @@ export const NotebookView = NotebookViewDef.make({
             .class("nb-announcement")
             .attr("role", "status")
             .children(model.announcement),
+          withCode.length > 0 &&
+            h.div.class("nb-head").children(
+              Button(h, { variant: "quiet", size: "sm" })
+                .attrs({
+                  title: anyHidden
+                    ? "Show every cell's code in this view"
+                    : "Hide every cell's code in this view",
+                })
+                .on("click", NotebookViewMessage.ClickedAllCode({ show: anyHidden }))
+                .children(
+                  Icon(h, anyHidden ? "eye" : "eye-off", 14),
+                  anyHidden ? "Show all code" : "Hide all code",
+                ),
+            ),
           snapshot.cells.length === 0 &&
             snapshot.phase === "live" &&
             h.p.class("view-empty").children("This notebook has no cells yet."),

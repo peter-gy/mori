@@ -7,6 +7,7 @@
 
 .nb {
   --nb-gutter: 56px;
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   row-gap: 34px;
@@ -196,7 +197,7 @@
 .nb-caption {
   position: absolute;
   left: 0;
-  right: 76px;
+  right: 104px;
   bottom: calc(100% + 6px);
   display: flex;
   align-items: center;
@@ -583,6 +584,59 @@
   white-space: pre-wrap;
 }
 
+/* Showing and hiding code. Show all code and Hide all code sit in the space above
+   the first cell. A cell whose code was hidden on purpose keeps a slim strip where the
+   code was, and code shown from the eye eases in. */
+
+.nb-head {
+  position: absolute;
+  top: 10px;
+  right: 32px;
+}
+
+.nb-head .md-button {
+  color: var(--ink-muted);
+}
+
+.nb-code-strip {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  margin-left: -8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-faint);
+  font-size: var(--text-caption);
+  cursor: pointer;
+  transition:
+    color var(--duration-fast) var(--ease),
+    background-color var(--duration-fast) var(--ease);
+}
+
+.nb-cell:is(:hover, :focus-within) .nb-code-strip {
+  color: var(--ink-muted);
+}
+
+.nb-code-strip:is(:hover, :focus-visible) {
+  background: var(--hover-wash);
+  color: var(--ink);
+}
+
+.nb-cell[data-code-toggled] :is(.nb-code, .nb-sql) {
+  animation: nb-reveal var(--duration) var(--ease);
+}
+
+@keyframes nb-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
 /* Parameters */
 
 .nb-params {
@@ -799,6 +853,10 @@
     padding: 44px 16px 72px var(--nb-gutter);
   }
 
+  .nb-head {
+    right: 16px;
+  }
+
   .nb-handle {
     left: -30px;
   }
@@ -820,7 +878,8 @@
 @media (prefers-reduced-motion: reduce) {
   .nb-cells > .nb-cell,
   .nb-slot[data-visible],
-  .nb-notice {
+  .nb-notice,
+  .nb-cell[data-code-toggled] :is(.nb-code, .nb-sql) {
     transition: none !important;
     animation: none !important;
   }

@@ -118,6 +118,8 @@ export const NotebookViewMessage = UiSchema.TaggedEnum({
   SubmittedCellName: {},
   CancelledCellRename: {},
   ClickedShowOutput: { cell: Schema.String },
+  ClickedCode: { cell: Schema.String, show: Schema.Boolean },
+  ClickedAllCode: { show: Schema.Boolean },
   SucceededCopyCode: { label: Schema.String },
   FailedCopyCode: { message: Schema.String },
   ApproachedCells: { cells: Schema.Array(Schema.String) },
@@ -180,6 +182,8 @@ export const NotebookViewDef = Html.component({
     ),
     /** Cells whose output is collapsed in this view. */
     folded: Schema.ReadonlySet(Schema.String),
+    /** Code shown (`true`) or hidden (`false`) in this view, by cell. */
+    code: Schema.ReadonlyMap(Schema.String, Schema.Boolean),
     ...AfterglowFields,
   }),
   message: NotebookViewMessage,

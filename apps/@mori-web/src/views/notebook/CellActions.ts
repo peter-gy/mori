@@ -3,8 +3,10 @@
  * running it, editing it, its place and layout, and deleting it.
  *
  * Each action appears only when the host permits it: running needs `runtime.run`, and
- * every change to the document needs `notebook.edit`. The keys listed work while focus
- * is on the cell's handle or name, and Shift+Enter also works in its code.
+ * every change to the document needs `notebook.edit`. Showing or hiding code works on
+ * every cell with source, in this view when the host refuses edits. The keys listed
+ * work while focus is on the cell's handle or name, and Shift+Enter also works in its
+ * code.
  *
  * @module
  */
@@ -19,6 +21,7 @@ const values = [
   "copy",
   "hide-code",
   "show-code",
+  "toggle-code",
   "disable",
   "enable",
   "up",
@@ -58,7 +61,8 @@ export interface CellFacts {
   readonly operations: ReadonlyArray<string>;
   /** Whether the host sends the cell's source. Settings are edited with it. */
   readonly code: boolean;
-  readonly hideCode: boolean;
+  /** Whether the cell's code shows in this view. */
+  readonly codeShown: boolean;
   readonly disabled: boolean;
   readonly output: boolean;
   readonly folded: boolean;
@@ -115,12 +119,16 @@ export function cellActions(facts: CellFacts): ReadonlyArray<CellActionGroup> {
             ]
           : []),
         ...(configurable ? [action("rename", "Rename", "pencil")] : []),
-        ...(facts.code ? [action("copy", "Copy code", "copy")] : []),
+        ...(facts.code
+          ? [
+              action("copy", "Copy code", "copy"),
+              facts.codeShown
+                ? action("hide-code", "Hide code", "eye-off", { keys: "H" })
+                : action("show-code", "Show code", "eye", { keys: "H" }),
+            ]
+          : []),
         ...(configurable
           ? [
-              facts.hideCode
-                ? action("show-code", "Show code", "eye")
-                : action("hide-code", "Hide code", "eye-off"),
               facts.disabled
                 ? action("enable", "Enable cell", "power")
                 : action("disable", "Disable cell", "power"),
@@ -164,8 +172,8 @@ export function cellActions(facts: CellFacts): ReadonlyArray<CellActionGroup> {
 }
 
 /**
- * The action a key on the cell's handle or name stands for: Shift+Enter runs,
- * Alt+Up and Alt+Down move, and Alt+Backspace deletes.
+ * The action a key on the cell's handle or name stands for: Shift+Enter runs, H shows
+ * or hides the code, Alt+Up and Alt+Down move, and Alt+Backspace deletes.
  */
 export function shortcut(key: {
   readonly key: string;
@@ -178,7 +186,10 @@ export function shortcut(key: {
     return undefined;
   }
   if (key.shift && !key.alt) {
-    return key.key === "Enter" ? "run" : undefined;
+    return key.key === "Enter" ? "run" : key.key === "H" ? "toggle-code" : undefined;
+  }
+  if (!key.alt && (key.key === "h" || key.key === "H")) {
+    return "toggle-code";
   }
   if (!key.alt || key.shift) {
     return undefined;

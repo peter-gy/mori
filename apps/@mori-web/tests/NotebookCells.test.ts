@@ -427,7 +427,7 @@ describe("permissions", () => {
   it("lists only the actions the host permits", () => {
     const facts = {
       code: true,
-      hideCode: false,
+      codeShown: true,
       disabled: false,
       output: true,
       folded: false,
@@ -446,7 +446,7 @@ describe("permissions", () => {
       ]);
 
     assert.deepStrictEqual(values([]), [
-      ["edit", ["copy"]],
+      ["edit", ["copy", "hide-code"]],
       ["layout", ["fold"]],
     ]);
     assert.deepStrictEqual(
