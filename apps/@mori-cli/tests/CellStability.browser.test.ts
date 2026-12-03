@@ -269,7 +269,11 @@ it("shows a cell's toolbar while the pointer is over its frame output", async ()
     await over();
     await expect.poll(shown).toBe("1");
     await toolbar.click();
-    await bars.getByRole("textbox", { name: "Code of bars" }).waitFor();
+    const source = bars.getByRole("textbox", { name: "Code of bars" });
+    await source.waitFor();
+    // H works on the eye that keeps focus after the click.
+    await page.keyboard.press("h");
+    await expect.poll(() => source.count()).toBe(0);
   } finally {
     await isolated.close();
   }

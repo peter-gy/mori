@@ -399,20 +399,36 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
         .children(Kbd(h).children("⇧↵"), "runs"),
   );
 
+  // H shows or hides the code from the eye and the strip too. The menu keeps the key
+  // for its own type-ahead.
+  const toggleCode = (key: Parameters<typeof shortcut>[0]) =>
+    shortcut(key) === "toggle-code" && !expanded
+      ? NotebookViewMessage.PressedCellShortcut({
+          cell: cell.id,
+          action: "toggle-code",
+          on: "name",
+        })
+      : undefined;
+
   const toolbar = h.div.class("nb-toolbar").children(
     cell.code !== null &&
       !expanded &&
-      TipButton(h, {
-        key: `code-${cell.id}`,
-        props: {
-          label: showsCode ? "Hide code" : "Show code",
-          icon: showsCode ? "eye-off" : "eye",
-        },
-        onEmit: {
-          Pressed: () =>
-            NotebookViewMessage.ClickedCode({ cell: cell.id, show: !showsCode }),
-        },
-      }),
+      h.span
+        .class("nb-eye")
+        .on("keydown", toggleCode, { preventDefault: true })
+        .children(
+          TipButton(h, {
+            key: `code-${cell.id}`,
+            props: {
+              label: showsCode ? "Hide code" : "Show code",
+              icon: showsCode ? "eye-off" : "eye",
+            },
+            onEmit: {
+              Pressed: () =>
+                NotebookViewMessage.ClickedCode({ cell: cell.id, show: !showsCode }),
+            },
+          }),
+        ),
     cancel !== undefined
       ? TipButton(h, {
           key: `cancel-${cell.id}`,
@@ -563,6 +579,7 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
         .class("nb-code-strip")
         .attrs({ type: "button", "aria-label": `Show the code of ${label}` })
         .on("click", NotebookViewMessage.ClickedCode({ cell: cell.id, show: true }))
+        .on("keydown", toggleCode, { preventDefault: true })
         .children(Icon(h, "eye", 13), h.span.children("Show code")),
     showsCode &&
       !props.near &&

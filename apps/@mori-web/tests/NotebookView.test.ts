@@ -541,6 +541,31 @@ describe("NotebookView", () => {
       }),
   );
 
+  it.effect("shows hidden code when H is pressed on the Show code strip", () =>
+    Effect.gen(function* () {
+      const base = forecast(["current", "current", "current"]);
+      const snapshot = {
+        ...base,
+        cells: base.cells.map((cell) => ({
+          ...cell,
+          config: { ...cell.config, hideCode: cell.id === "summary" },
+        })),
+      };
+      const s = yield* HtmlScene.make(NotebookView, props);
+
+      s.loaded("notebook", snapshot)
+        .expectMount(sorting)
+        .expect(code("summary"))
+        .toBeAbsent()
+        .keydown(HtmlLocator.role("button", { name: "Show the code of summary" }), "h")
+        .expect(code("summary"))
+        .toHaveValue("summary = max(forecast)")
+        .expectExact(Notebook.Edit)
+        .resolve(Notebook.Edit, accepted("etag-2"))
+        .resolve(Notebook.Save, "doc-2");
+    }),
+  );
+
   it.effect(
     "selects a cell from its name, and clears the selection from it again",
     () =>

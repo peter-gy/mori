@@ -5,8 +5,8 @@
  * Each action appears only when the host permits it: running needs `runtime.run`, and
  * every change to the document needs `notebook.edit`. Showing or hiding code works on
  * every cell with source, in this view when the host refuses edits. The keys listed
- * work while focus is on the cell's handle or name, and Shift+Enter also works in its
- * code.
+ * work while focus is on the cell's handle or name, Shift+Enter also works in its
+ * code, and H also works on the toolbar's eye and the Show code strip.
  *
  * @module
  */

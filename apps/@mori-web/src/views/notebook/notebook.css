@@ -311,6 +311,10 @@
   color: var(--ink-muted);
 }
 
+.nb-eye {
+  display: contents;
+}
+
 .nb-toolbar .md-icon-button:hover:not(:disabled) {
   color: var(--ink);
 }

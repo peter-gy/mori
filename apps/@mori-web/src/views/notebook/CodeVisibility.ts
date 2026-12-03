@@ -4,10 +4,11 @@
  *
  * A cell's code shows by default unless its `hide_code` setting is on or its output
  * displays prose, HTML or an image. Selecting the cell reveals it, and a draft or the
- * expanded editor always shows it. The toolbar's eye, the menu, `H` on the cell's name
- * or handle, and the notebook's Show all code and Hide all code override that per
- * cell in this view. On a host that permits `notebook.edit`, showing or hiding one
- * cell's code also writes its `hide_code`, so other clients and the saved file follow.
+ * expanded editor always shows it. The toolbar's eye, the menu, `H` on the cell's
+ * name, handle, eye or strip, and the notebook's Show all code and Hide all code
+ * override that per cell in this view. On a host that permits `notebook.edit`,
+ * showing or hiding one cell's code also writes its `hide_code`, so other clients and
+ * the saved file follow.
  *
  * @module
  */
