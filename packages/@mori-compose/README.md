@@ -22,7 +22,7 @@ const app = Http.toWebHandler(
 );
 ```
 
-Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes. `writeExamples` creates the directory when it is missing and writes five notebooks. `fireflies.mori` integrates coupled oscillators in JavaScript, measures the runs in DuckDB, and draws them in Lua. `coffee.mori` models a café's day in Malloy over a DuckDB menu and the cups JavaScript simulates, draws it in Lua, and links the regulars a Malloy notebook queries. `rides.mori`, `members.mori`, and `checkout.mori` link notebooks on other hosts, as [Linked notebooks](#linked-notebooks) shows. `Engines.python` runs `marimo edit` from a [marimo](https://github.com/marimo-team/marimo) checkout with [uv](https://docs.astral.sh/uv/), so leave it out on a machine without one.
+Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes. `writeExamples` creates the directory when it is missing and writes six notebooks. `fireflies.mori` integrates coupled oscillators in JavaScript, measures the runs in DuckDB, and draws them in Lua. `coffee.mori` models a café's day in Malloy over a DuckDB menu and the cups JavaScript simulates, draws it in Lua, and links the regulars a Malloy notebook queries. `rides.mori`, `members.mori`, and `checkout.mori` link notebooks on other hosts, and `conference.mori` uses every engine and links every kind of host, as [Linked notebooks](#linked-notebooks) shows. `Engines.python` runs `marimo edit` from a [marimo](https://github.com/marimo-team/marimo) checkout with [uv](https://docs.astral.sh/uv/), so leave it out on a machine without one.
 
 Serve roots whose parent directories and contents you and trusted local processes control.
 
@@ -100,6 +100,32 @@ const host = ComposeHost.layer({
 ```
 
 Here `source` is the JavaScript listener and `pricingPath` is the absolute notebook path in its catalog. Readers of the composite can read imported values. Links sharing a granted source notebook share a stream attachment.
+
+`conference.mori` in `examples/compose` links one notebook of each kind. Its link cells, each a cell of its own below, read tables from a SQLite database on the SQL host, values from a JavaScript, a Lua, and a Malloy notebook, a query result from another composite, and a stock marimo notebook's variable:
+
+```text
+%%link sql:../sql/research_graph.sqlite
+papers = papers
+venues = venues
+
+%%link js:../js/pricing.js
+arpu = arpu
+churn = effectiveChurn
+
+%%link lua:../lua/automata.lua
+rule = rule
+
+%%link malloy:../malloy/shop.malloynb
+orders = orders
+
+%%link ./coffee.mori
+hourly = hourly
+
+%%link python:../python/carbon_budget.py
+budgets = budgets
+```
+
+A SQLite table arrives as a table in every engine, like a DuckDB one. `orders` is a Malloy source that `shop.malloynb` imports from its model, so the link reads its rows, and a `%%malloy` cell joins them to `products`, which a second link reads from the model notebook `models/catalog.malloy`. `rule` is a Lua live value: dragging it in `automata.lua` advances its revision, and the link reruns the composite's badge. The demo grants each of these paths and runs the cells that bind them, including the `hourly` query of `coffee.mori` on the composite host itself.
 
 The link publishes a sample when its source revision changes. While a source cell reruns, the link keeps the previous sample. An unbound name leaves the local namespace. A disconnected source or an ended runtime leaves the sample available with its status. Under autorun, a changed sample queues the cells that read it behind previously accepted runs. The composite saves its expected source host and a digest of the source's cells and code in `app_config["mori.links"]`. When the host starts again and finds different code at the path, the link reports `replaced`. Edit the link to confirm its new binding.
 
