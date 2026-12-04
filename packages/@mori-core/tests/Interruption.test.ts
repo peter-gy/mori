@@ -9,7 +9,7 @@
  * starts, runs a cell, and stops.
  */
 import { describe as group, expect, it } from "@effect/vitest";
-import { Deferred, Effect, Fiber, Option } from "effect";
+import { Deferred, Effect, Fiber } from "effect";
 import * as Backend from "../src/Backend.ts";
 import * as Host from "../src/Host.ts";
 import type * as Protocol from "../src/Protocol.ts";
@@ -58,11 +58,15 @@ const made: Partial<Record<Command, string>> = {
   reply: "reply",
 };
 
-/** The next call of `name` waits at its start for `release`, and says it has begun. */
+/**
+ * The next call of `name` waits at its start for `release`, and says when it has begun
+ * and when it has returned.
+ */
 interface Gate {
   name: string | null;
   entered: Deferred.Deferred<void>;
   release: Deferred.Deferred<void>;
+  exited: Deferred.Deferred<void>;
   /** Whether the next `stop` returns without stopping, so the test ends the runtime. */
   swallow: boolean;
 }
@@ -88,6 +92,7 @@ const world = Effect.fnUntraced(function* () {
     name: null,
     entered: yield* Deferred.make<void>(),
     release: yield* Deferred.make<void>(),
+    exited: yield* Deferred.make<void>(),
     swallow: false,
   };
   const probe: Probe = { at: null, call: null, event: null, fiber: null, hits: 0 };
@@ -113,10 +118,12 @@ const world = Effect.fnUntraced(function* () {
         return effect;
       }
       gate.name = null;
+      const { entered, release, exited } = gate;
 
-      return Deferred.succeed(gate.entered, undefined).pipe(
-        Effect.andThen(Deferred.await(gate.release)),
+      return Deferred.succeed(entered, undefined).pipe(
+        Effect.andThen(Deferred.await(release)),
         Effect.andThen(effect),
+        Effect.ensuring(Deferred.succeed(exited, undefined)),
       );
     }).pipe(
       Effect.ensuring(
@@ -192,6 +199,7 @@ const world = Effect.fnUntraced(function* () {
   const arm = Effect.fnUntraced(function* (name: string) {
     gate.entered = yield* Deferred.make<void>();
     gate.release = yield* Deferred.make<void>();
+    gate.exited = yield* Deferred.make<void>();
     gate.name = name;
   });
 
@@ -210,6 +218,29 @@ const world = Effect.fnUntraced(function* () {
 });
 
 type World = Effect.Success<ReturnType<typeof world>>;
+
+/**
+ * Fails with `stage`, the last event the notebook published, and the last call its
+ * backend received, unless `effect` finishes within five seconds.
+ */
+const within =
+  (w: World, stage: string) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.timeoutOrElse({
+        duration: "5 seconds",
+        orElse: () => {
+          const last = w.entries.at(-1);
+          return Effect.die(
+            new Error(
+              `${stage} did not finish within 5 seconds. The last event was ${
+                last === undefined ? "none" : describe(last)
+              } and the last backend call ${w.calls.at(-1) ?? "none"}.`,
+            ),
+          );
+        },
+      }),
+    );
 
 const runCell = (w: World, id: string) =>
   w.host.run({ ...call, body: { cells: [{ id: cellId(id) }] } });
@@ -411,26 +442,30 @@ const interruptAt = Effect.fnUntraced(function* (
       yield* Deferred.await(w.gate.entered);
 
       if (step === "call") {
-        // The call cannot be interrupted, so the interruption waits for it.
-        const interrupting = yield* Effect.forkChild(Fiber.interrupt(fiber));
-
-        yield* Effect.sleep(20);
+        // The call cannot be interrupted, so the interruption, signalled while the call
+        // is held, waits for it.
+        fiber.interruptUnsafe();
         yield* Deferred.succeed(w.gate.release, undefined);
-        yield* Fiber.join(interrupting);
+        yield* Fiber.await(fiber).pipe(within(w, `${command} interrupted in its call`));
 
         return;
       }
 
-      // The test takes the host lock during the call, so the command waits for it to
-      // form its answer.
+      // The test takes the host lock during the call, so once the call returns the
+      // command waits for the lock to form its answer.
+      const taken = yield* Deferred.make<void>();
       const unlock = yield* Deferred.make<void>();
       const holding = yield* Effect.forkChild(
-        w.host.lock.withPermits(1)(Deferred.await(unlock)),
+        w.host.lock.withPermits(1)(
+          Deferred.succeed(taken, undefined).pipe(
+            Effect.andThen(Deferred.await(unlock)),
+          ),
+        ),
       );
 
-      yield* Effect.sleep(20);
+      yield* Deferred.await(taken);
       yield* Deferred.succeed(w.gate.release, undefined);
-      yield* Effect.sleep(20);
+      yield* Deferred.await(w.gate.exited);
       yield* Fiber.interrupt(fiber);
       yield* Deferred.succeed(unlock, undefined);
       yield* Fiber.join(holding);
@@ -487,7 +522,7 @@ const interruptAt = Effect.fnUntraced(function* (
         ),
       );
 
-      yield* Fiber.await(fiber).pipe(Effect.timeoutOption("5 seconds"));
+      yield* Fiber.await(fiber).pipe(within(w, `${command} at its claim`));
 
       return;
     }
@@ -500,15 +535,60 @@ const interruptAt = Effect.fnUntraced(function* (
           ? yield* owing(w, issued)
           : yield* Effect.forkChild(issued);
 
-      yield* Fiber.await(fiber).pipe(Effect.timeoutOption("5 seconds"));
+      yield* Fiber.await(fiber).pipe(within(w, `${command} at its ${step}`));
     }
   }
 });
 
-/** The invariants every interruption keeps, and a notebook that still works. */
+/**
+ * The notebook still starts and runs a cell after the interruption, every decision the
+ * stream showed, during the sweep and the recovery, reached the backend, and the
+ * notebook then stops.
+ */
 const kept = Effect.fnUntraced(function* (w: World) {
-  // The notebook applies what is in flight, and its retention releases completed runs.
-  yield* Effect.sleep(300);
+  // Work the sweep left in flight settles first: a runtime still starting or stopping
+  // finishes, and one left ready has what it was waiting for ended.
+  const left = yield* w.handle.runtime;
+
+  if (left !== null && left.state.status === "starting") {
+    yield* w.handle
+      .awaitRuntime(left.id)
+      .pipe(within(w, "the runtime the sweep started"));
+  }
+
+  if (left !== null && left.state.status === "stopping") {
+    yield* w.handle
+      .awaitEnded(left.id)
+      .pipe(within(w, "the runtime the sweep stopped"));
+  }
+
+  const live = yield* w.handle.runtime;
+
+  if (live !== null && live.state.status === "ready") {
+    // Work the sweep left waiting, such as an unanswered input, ends here.
+    yield* w.host.interrupt(call).pipe(within(w, "the interrupt after the sweep"));
+  } else {
+    yield* started(w).pipe(within(w, "a new runtime"));
+  }
+
+  const run = yield* runCell(w, "quick");
+  const done = yield* w.handle.awaitRun(run.id).pipe(within(w, "the recovery run"));
+
+  expect(done?.state).toMatchObject({ outcome: { kind: "succeeded" } });
+
+  // The host releases a completed run 50 ms after it completes and checks every 50 ms,
+  // and tells the backend to forget a released run after it publishes the release.
+  yield* Effect.sleep(100);
+  const unforgotten = () =>
+    w.entries
+      .filter((entry) => entry.event === "run.removed")
+      .map((entry) => `forget ${String(entry.data["id"])}`)
+      .filter((forget) => !w.calls.includes(forget));
+  yield* Effect.gen(function* () {
+    while (unforgotten().length > 0) {
+      yield* Effect.sleep(5);
+    }
+  }).pipe(within(w, "forgetting every released run"));
 
   const calls = w.calls;
   const runtimes = w.entries
@@ -547,37 +627,11 @@ const kept = Effect.fnUntraced(function* (w: World) {
 
   expect(w.most()).toBeLessThanOrEqual(1);
 
-  const usable = yield* Effect.gen(function* () {
-    let live = yield* w.handle.runtime;
+  // Stopping ends the runtime with its runs, which the backend then has no use to forget,
+  // so it comes after the checks.
+  const stopped = yield* w.host.stop(call);
 
-    if (live !== null && live.state.status === "starting") {
-      yield* w.handle.awaitRuntime(live.id);
-    }
-
-    if (live !== null && live.state.status === "stopping") {
-      yield* w.handle.awaitEnded(live.id);
-    }
-    live = yield* w.handle.runtime;
-
-    if (live !== null && live.state.status === "ready") {
-      // Work the sweep left waiting, such as an unanswered input, ends here.
-      yield* w.host.interrupt(call);
-    } else {
-      yield* started(w);
-    }
-
-    const run = yield* runCell(w, "quick");
-    const done = yield* w.handle.awaitRun(run.id);
-    const stopped = yield* w.host.stop(call);
-
-    yield* w.handle.awaitEnded(stopped.id);
-
-    return done;
-  }).pipe(Effect.timeoutOption("5 seconds"));
-
-  expect(Option.getOrUndefined(usable)?.state).toMatchObject({
-    outcome: { kind: "succeeded" },
-  });
+  yield* w.handle.awaitEnded(stopped.id).pipe(within(w, "the final stop"));
 });
 
 interface Case {
