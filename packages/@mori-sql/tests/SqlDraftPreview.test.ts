@@ -81,7 +81,7 @@ it("reads committed DuckDB data without changing the editable notebook or its da
     const parameter = await view('result = mo.sql(f"SELECT {amount}")');
     expect(parameter.status).toBe(400);
     expect(await parameter.json()).toMatchObject({
-      detail: expect.stringContaining("notebook parameters"),
+      detail: expect.stringContaining("{amount}"),
     });
     expect(await Fs.readdir(Path.dirname(host.path))).not.toContain("preview.csv");
     expect((await media(await view("SELECT id FROM preview_records"))).data).toContain(
@@ -98,6 +98,38 @@ it("reads committed DuckDB data without changing the editable notebook or its da
     expect((await snapshot(host.notebook)).outputs.at(-1)?.media?.data).toContain(
       ">9<",
     );
+  } finally {
+    await host.close();
+  }
+});
+
+it("reads each parameter of a draft as the notebook's parameter cell declares it", async () => {
+  const host = await setup("duckdb");
+  try {
+    await host.add("since", "since = '2024-03-01'");
+    await host.add("min_total", "min_total = 41");
+    const draft =
+      'result = mo.sql(f"SELECT {min_total} + 1 AS answer, {since}::DATE AS since")';
+    const shown = (await media(await request(host, draft))).data;
+    expect(shown).toContain(">42<");
+    expect(shown).toContain("2024-03-01");
+
+    // The draft follows the source, so an edit the runtime has not run yet applies.
+    data(
+      await host.notebook.edit([
+        {
+          kind: "replace_cell",
+          base_etag: "*",
+          cell: {
+            id: "min_total",
+            code: "min_total = 99",
+            name: "min_total",
+            config: {},
+          },
+        },
+      ]),
+    );
+    expect((await media(await request(host, draft))).data).toContain(">100<");
   } finally {
     await host.close();
   }

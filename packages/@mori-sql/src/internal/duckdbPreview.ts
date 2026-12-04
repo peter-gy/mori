@@ -4,7 +4,8 @@ import type { DuckDBInstance } from "@duckdb/node-api";
 import * as Protocol from "@mori/core/Protocol";
 import { Effect, Schema } from "effect";
 import * as Render from "../Render.ts";
-import { parseSqlCell } from "../SqlCell.ts";
+import { interpolate, parseSqlCell } from "../SqlCell.ts";
+import type { Literal } from "../SqlCell.ts";
 import * as Relations from "./duckdbRelations.ts";
 import type { Driver } from "./session.ts";
 
@@ -20,16 +21,31 @@ const Classification = Schema.fromJsonString(
 const oneQuery = "Live preview requires a single read-only DuckDB query.";
 const timeout = "Live preview reached its two-second time limit.";
 
-async function evaluate(instance: DuckDBInstance, code: string, signal: AbortSignal) {
+/** The draft's SQL with each `{name}` spelled as the parameter's literal. */
+function resolve(code: string, parameters: ReadonlyMap<string, Literal>) {
   const draft = parseSqlCell(code);
   if (draft.kind !== "sql") {
     throw new Error(oneQuery);
   }
-  if (draft.placeholders.length) {
+  const missing = draft.placeholders
+    .map((field) => field.name)
+    .filter((name) => !parameters.has(name));
+  if (missing.length > 0) {
+    const names = [...new Set(missing)].map((name) => `{${name}}`).join(", ");
     throw new Error(
-      "Live preview cannot read notebook parameters. Run the cell to use them.",
+      `Live preview reads ${names} from the notebook's parameter cells, and no cell assigns ${missing.length === 1 ? "it" : "them"} a literal. Add a parameter cell, or write the value into the draft.`,
     );
   }
+  return interpolate(draft, (name) => ` ${parameters.get(name)?.sql ?? "NULL"} `);
+}
+
+async function evaluate(
+  instance: DuckDBInstance,
+  code: string,
+  parameters: ReadonlyMap<string, Literal>,
+  signal: AbortSignal,
+) {
+  const text = resolve(code, parameters);
   const start = performance.now();
   const deadline = AbortSignal.timeout(2000);
   const stop = AbortSignal.any([signal, deadline]);
@@ -46,7 +62,7 @@ async function evaluate(instance: DuckDBInstance, code: string, signal: AbortSig
     // DuckDB's parser serializes SELECT syntax without binding or running the draft.
     const parsed = await db.runAndReadAll(
       "SELECT system.main.json_serialize_sql(CAST(? AS VARCHAR))",
-      [draft.text],
+      [text],
     );
     const query = Schema.decodeUnknownSync(Classification)(parsed.getRowsJson()[0][0]);
     if (query.error || query.statements?.length !== 1) {
@@ -56,7 +72,7 @@ async function evaluate(instance: DuckDBInstance, code: string, signal: AbortSig
     }
     stop.throwIfAborted();
 
-    const statement = await db.prepare(draft.text);
+    const statement = await db.prepare(text);
     try {
       if (statement.statementType !== StatementType.SELECT) {
         throw new Error(oneQuery);
@@ -86,7 +102,7 @@ export function preview(
   instance: DuckDBInstance,
 ): NonNullable<Driver["previewSqlDraft"]> {
   let active = false;
-  return (code) =>
+  return (code, parameters) =>
     Effect.callback((resume, signal) => {
       if (active) {
         resume(
@@ -99,7 +115,7 @@ export function preview(
         return;
       }
       active = true;
-      const done = evaluate(instance, code, signal).then(
+      const done = evaluate(instance, code, parameters, signal).then(
         (media) => {
           active = false;
           resume(Effect.succeed(media));

@@ -1179,6 +1179,21 @@ export const makeRuntime = Effect.fnUntraced(function* (
         });
       }
     : undefined;
+  const preview = driver.previewSqlDraft;
+  /** Previews a draft with the parameters the document's cells declare now. */
+  const previewDraft: Features.SqlEngine["Service"]["preview"] =
+    preview === undefined
+      ? undefined
+      : (document, code) => {
+          const declared = new Map<string, Cell.Literal>();
+          for (const cell of document.cells.values()) {
+            const parsed = Cell.parseSqlCell(cell.code);
+            if (parsed.kind === "parameter" && !declared.has(parsed.name)) {
+              declared.set(parsed.name, parsed.literal);
+            }
+          }
+          return preview(code, declared);
+        };
   const readCatalogMetadata: Features.SqlEngine["Service"]["catalog"] = (document) =>
     Effect.gen(function* () {
       const { relations: fresh, schemas } = yield* attempt(driver.inspect);
@@ -1245,7 +1260,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
       : undefined,
     services: Context.make(Features.SqlEngine, {
       selection,
-      preview: driver.previewSqlDraft,
+      preview: previewDraft,
       catalog: readCatalogMetadata,
       queryCatalog: catalogQuery,
     }),

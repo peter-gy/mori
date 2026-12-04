@@ -29,7 +29,7 @@ A persistent relation is read on a connection of its own, beside a running cell,
 
 ## Preview
 
-`mori.sql.preview` evaluates an editor draft of at most 16,384 characters and answers its display as [media](fixtures/preview.json). The [request](fixtures/preview-request.json) carries the draft in `code`. The draft must be exactly one `SELECT` statement that reads no notebook parameters. The host runs it read-only on a connection of its own, stops it after two seconds, and leaves the notebook, its runtime, and its bindings unchanged. The preview connection sees the committed database and not the session's temporary relations. A notebook runs one preview at a time.
+`mori.sql.preview` evaluates an editor draft of at most 16,384 characters and answers its display as [media](fixtures/preview.json). The [request](fixtures/preview-request.json) carries the draft in `code`. The draft must be exactly one `SELECT` statement. A draft in marimo's `f"..."` form reads each `{name}` field as the literal that the notebook's parameter cell for `name` holds in the current document, so a draft follows a parameter edit before the runtime runs it. The host runs it read-only on a connection of its own, stops it after two seconds, and leaves the notebook, its runtime, and its bindings unchanged. The preview connection sees the committed database and not the session's temporary relations. A notebook runs one preview at a time.
 
 ## Selection SQL
 
@@ -49,11 +49,11 @@ The catalog and the sources are read on request, and the stream carries none of 
 
 The host checks the notebook's or the project's permission before it reads the request. For `mori.sql.selection` it checks the revision against the execution's current relation before and after the engine compiles the query, as for a relation query.
 
-| Status | Condition                                                                                                                                                                                |
-| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 400    | A malformed request, column ordinals outside the relation, a draft that is not one `SELECT` or reads a parameter, or a join of one source, of two engines, or of a source with no table. |
-| 403    | The notebook or project does not permit the operation, or a join names a notebook that is not one of the project's sources.                                                              |
-| 404    | No such notebook, catalog relation, or retained table.                                                                                                                                   |
-| 409    | Another preview of the notebook is running, or an idempotency key was reused with another body.                                                                                          |
-| 412    | The catalog relation or the execution's table has another revision. The problem carries the current `revision`.                                                                          |
-| 501    | The host does not offer the operation.                                                                                                                                                   |
+| Status | Condition                                                                                                                                                                                                     |
+| ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400    | A malformed request, column ordinals outside the relation, a draft that is not one `SELECT` or reads a name no parameter cell assigns, or a join of one source, of two engines, or of a source with no table. |
+| 403    | The notebook or project does not permit the operation, or a join names a notebook that is not one of the project's sources.                                                                                   |
+| 404    | No such notebook, catalog relation, or retained table.                                                                                                                                                        |
+| 409    | Another preview of the notebook is running, or an idempotency key was reused with another body.                                                                                                               |
+| 412    | The catalog relation or the execution's table has another revision. The problem carries the current `revision`.                                                                                               |
+| 501    | The host does not offer the operation.                                                                                                                                                                        |

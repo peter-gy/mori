@@ -523,6 +523,25 @@ describe("mori mcp drives every host type", () => {
     }
   }, 120_000);
 
+  it("previews a SQL draft that reads the notebook's parameter", async () => {
+    const session = await mcp();
+    try {
+      const previewed = await session.call(
+        Schema.Struct({ output: Schema.Struct({ text: Schema.String }) }),
+        "sql_preview",
+        {
+          host: "mori-sql",
+          notebook: "ecommerce_analytics.duckdb",
+          code: 'mo.sql(f"""SELECT min(placed_at)::DATE >= {since}::DATE AS after_since FROM shop.orders WHERE placed_at >= {since}::DATE""")',
+        },
+      );
+      expect(previewed.output.text).toContain("after_since");
+      expect(previewed.output.text).toContain("true");
+    } finally {
+      await session.close();
+    }
+  }, 60_000);
+
   it("rewrites a SQLite source parameter and reruns the cells that read it", async () => {
     const session = await mcp();
     try {

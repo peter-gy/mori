@@ -63,7 +63,11 @@ export interface Driver {
     query: Relations.Query,
     signal: AbortSignal,
   ) => Promise<Relations.Result>;
-  previewSqlDraft?: Features.SqlEngine["Service"]["preview"];
+  /** Evaluates a draft, reading each `{name}` it holds from `parameters`. */
+  previewSqlDraft?: (
+    code: string,
+    parameters: ReadonlyMap<string, Cell.Literal>,
+  ) => ReturnType<NonNullable<Features.SqlEngine["Service"]["preview"]>>;
   queryRelation?: (
     relation: Relations.Descriptor,
     query: Relations.Query,

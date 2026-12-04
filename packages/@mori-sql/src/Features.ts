@@ -65,9 +65,13 @@ export class SqlEngine extends Context.Service<
           | Relations.StaleRelationProblem
         >)
       | undefined;
-    /** Evaluates an editor draft in a protected session without changing the notebook. */
+    /**
+     * Evaluates an editor draft in a protected session without changing the notebook.
+     * A draft reads each parameter as the document's parameter cell declares it.
+     */
     readonly preview?:
       | ((
+          document: Document.State,
           code: string,
         ) => Effect.Effect<
           Protocol.Media,
@@ -241,7 +245,8 @@ export const sql = Feature.make(SqlApi, {
                     "This engine has no protected SQL draft preview",
                   );
                 }
-                return yield* preview(payload.code);
+                const document = yield* notebook.document;
+                return yield* preview(document, payload.code);
               }),
             ),
           ).pipe(Effect.interruptible),
