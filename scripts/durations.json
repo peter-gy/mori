@@ -65,6 +65,7 @@
   "packages/@mori-malloy/tests/Execution.integration.test.ts": 1,
   "packages/@mori-render/tests/Browser.test.ts": 0.5,
   "packages/@mori-render/tests/Cache.test.ts": 1.5,
+  "packages/@mori-render/tests/Golden.test.ts": 0.4,
   "packages/@mori-render/tests/Media.test.ts": 0.3,
   "packages/@mori-render/tests/RelationFormat.test.ts": 0.2,
   "packages/@mori-render/tests/Render.test.ts": 0.6,
