@@ -16,6 +16,7 @@ import * as Snapshot from "@mori/view/Snapshot";
 import { Layer, Schema } from "effect";
 import * as Cards from "./Cards.ts";
 import * as Media from "./Media.ts";
+import * as Result from "./Result.ts";
 
 /** What a render shows. */
 export const Shown = Schema.Union([
@@ -68,15 +69,20 @@ export const CellView = <M>(
                 .slice(-consoleEntries)
                 .map((entry) => Media.ConsoleEntryView(h, entry, form)),
             )
-        : h.p
-            .class("render-empty")
-            .children(
-              cell.status === "running" || cell.status === "queued"
-                ? "Waiting for output…"
-                : cell.status === "unexecuted"
-                  ? "Not run yet"
-                  : "No output",
-            );
+        : cell.status === "skipped"
+          ? h.p
+              .class("render-empty")
+              .attr("data-status", "skipped")
+              .children(Result.skippedText(cell))
+          : h.p
+              .class("render-empty")
+              .children(
+                cell.status === "running" || cell.status === "queued"
+                  ? "Waiting for output…"
+                  : cell.status === "unexecuted"
+                    ? "Not run yet"
+                    : "No output",
+              );
 
 /** One cell, frame or canvas, laid out at the render's width. */
 export const Root = Html.component({

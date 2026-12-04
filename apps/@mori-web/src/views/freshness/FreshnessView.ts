@@ -148,6 +148,7 @@ export const FreshnessView = FreshnessViewDef.make({
           ["running", "running", count("running") + count("queued")],
           ["unexecuted", "not run", count("unexecuted")],
           ["failed", "failed", count("failed")],
+          ["skipped", "skipped", count("skipped")],
         ];
 
         return h.div.class("fresh").children(

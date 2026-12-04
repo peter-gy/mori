@@ -749,7 +749,8 @@ samp {
   color: var(--data);
 }
 
-.md-tag[data-tone="outdated"] {
+.md-tag[data-tone="outdated"],
+.md-tag[data-tone="skipped"] {
   background: var(--tone-outdated-wash);
   color: var(--signal-ink);
 }
@@ -782,7 +783,8 @@ samp {
   box-shadow: inset 0 0 0 1.5px var(--tone-running);
 }
 
-.md-dot[data-tone="outdated"] {
+.md-dot[data-tone="outdated"],
+.md-dot[data-tone="skipped"] {
   background: var(--tone-outdated);
 }
 

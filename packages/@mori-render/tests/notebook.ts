@@ -12,6 +12,7 @@ export interface Shows {
   readonly output?: Snapshot.Media | null;
   readonly error?: Snapshot.CellError | null;
   readonly status?: Snapshot.Status;
+  readonly detail?: string;
 }
 
 /** A cell that ran once and shows `shows`. */
@@ -34,7 +35,7 @@ const cell = (shows: Shows, index = 0): Snapshot.Cell => ({
   diagnostics: [],
   status: shows.status ?? "current",
   reason: shows.status === "outdated" ? "edited" : null,
-  detail: null,
+  detail: shows.detail ?? null,
   execution: `run-${shows.id}`,
   output: shows.output ?? null,
   console: [],

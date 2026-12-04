@@ -301,19 +301,23 @@
 
 /* States, as the Graph view draws them */
 
-.canvas-node[data-status="outdated"] {
+.canvas-node[data-status="outdated"],
+.canvas-node[data-status="skipped"] {
   --node-edge: color-mix(in srgb, var(--tone-outdated) 55%, var(--surface));
 }
 
-.canvas-node[data-status="outdated"] .canvas-node-head {
+.canvas-node[data-status="outdated"] .canvas-node-head,
+.canvas-node[data-status="skipped"] .canvas-node-head {
   background: var(--tone-outdated-wash);
 }
 
-.canvas-node[data-status="outdated"] .canvas-node-mark {
+.canvas-node[data-status="outdated"] .canvas-node-mark,
+.canvas-node[data-status="skipped"] .canvas-node-mark {
   background: var(--tone-outdated);
 }
 
-.canvas-node[data-status="outdated"] .canvas-node-meta {
+.canvas-node[data-status="outdated"] .canvas-node-meta,
+.canvas-node[data-status="skipped"] .canvas-node-meta {
   color: var(--signal-ink);
 }
 

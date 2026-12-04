@@ -304,8 +304,12 @@ describe("the render endpoint", () => {
       changes: [
         {
           kind: "create_cell",
-          cell: { id: "broken", code: 'throw new Error("no cups left")' },
+          cell: {
+            id: "broken",
+            code: 'const cups = (() => {\n  throw new Error("no cups left");\n})();',
+          },
         },
+        { kind: "create_cell", cell: { id: "after", code: "const left = cups - 1;" } },
       ],
     });
     const error = await render("js", {
@@ -315,6 +319,18 @@ describe("the render endpoint", () => {
     });
     expect(error).toMatchObject({ renderer: "chromium", width: 864 });
     expect(share(error.image, "#c2391f", 80)).toBeGreaterThan(0.001);
+    // The cell downstream says it was skipped, and why, in its picture and its alt.
+    const skipped = await render("js", {
+      notebook: "automata.js",
+      cell: "after",
+      width: 400,
+    });
+    // Cells without a name go by the names they define.
+    expect(skipped.alt).toBe(
+      "left: Skipped: cups failed upstream with Error: no cups left",
+    );
+    expect(skipped.notes.join(" ")).toContain("left did not run.");
+    expect(inked(skipped.image)).toBeGreaterThan(0.01);
   });
 
   it("draws a frame and the whole canvas", async () => {

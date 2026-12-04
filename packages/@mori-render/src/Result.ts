@@ -18,6 +18,10 @@ export function statusText(cell: Pick<Snapshot.Cell, "status" | "reason">): stri
   }
 }
 
+/** Why a skipped cell shows nothing, as its picture and alt text say it. */
+export const skippedText = (cell: Pick<Snapshot.Cell, "detail">) =>
+  cell.detail === null ? "Skipped" : `Skipped: ${cell.detail}`;
+
 /** What the reason for an outdated result means, in a phrase. */
 export const reasonText: Record<Snapshot.Reason, string> = {
   restored: "It shows a result kept from an earlier session",

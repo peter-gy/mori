@@ -43,6 +43,11 @@ const fixture = notebook([
   { id: "strip", output: { mimetype: "image/svg+xml", data: tall } },
   { id: "broken", error: { name: "ValueError", message: "no cups" } },
   {
+    id: "after",
+    status: "skipped",
+    detail: "broken failed upstream with ValueError: no cups",
+  },
+  {
     id: "altair",
     output: {
       mimetype: "application/vnd.vegalite.v5+json",
@@ -166,6 +171,16 @@ describe("rendering a cell", () => {
         const broken = yield* render({ cell: "broken", format: "html" });
         expect(new TextDecoder().decode(broken.data)).toContain("ValueError: no cups");
         expect(broken.metadata.alt).toBe("broken failed with ValueError: no cups");
+      }),
+    );
+
+    it.effect("says why a skipped cell shows nothing, and which cell failed", () =>
+      Effect.gen(function* () {
+        const after = yield* render({ cell: "after", format: "html" });
+        const why = "Skipped: broken failed upstream with ValueError: no cups";
+        expect(new TextDecoder().decode(after.data)).toContain(why);
+        expect(after.metadata.alt).toBe(`after: ${why}`);
+        expect(after.metadata.notes).toContain(`after did not run. ${why}.`);
       }),
     );
 

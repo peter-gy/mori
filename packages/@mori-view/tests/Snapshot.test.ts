@@ -44,6 +44,24 @@ const line = (id: string, execution: string, text: string) =>
     content: { kind: "text", stream: "stdout", text },
   });
 
+/** `execution`, ended with `settled` instead of succeeding. */
+const outcome = (execution: ReturnType<typeof ran>, settled: unknown) =>
+  Schema.decodeUnknownSync(Schemas.Execution)({
+    ...execution,
+    state: { ...execution.state, outcome: settled },
+  });
+
+/** An execution skipped because `growth` failed, relating the cells involved. */
+const skipped = (id: string) => ({
+  kind: "skipped",
+  reason: "upstream-failed",
+  message: "A cell this one reads from did not complete.",
+  related: [
+    { cell_id: "growth", range: null, message: "raised ValueError" },
+    { cell_id: id, range: null, message: "skipped" },
+  ],
+});
+
 describe("Snapshot.fromState", () => {
   it("places cells in document order with their dependencies and current results", () => {
     const snapshot = Snapshot.fromState(settled);
@@ -289,6 +307,41 @@ describe("Snapshot.fromState", () => {
     expect(
       project([line("c1", "previous", "warming up\n"), line("c2", "next", "again\n")]),
     ).toMatchObject({ console: [{ text: "again\n" }] });
+  });
+
+  it("names the failed cell upstream of a skipped one, and its error", () => {
+    const snapshot = Snapshot.fromState(
+      state({
+        cells: [growth, forecast, summary],
+        graph,
+        executions: [
+          outcome(ran("e1", growth), {
+            kind: "failed",
+            error: {
+              source: "user",
+              kind: "exception",
+              severity: "error",
+              name: "ValueError",
+              message: "no growth",
+              range: null,
+              related: [],
+              traceback: null,
+            },
+          }),
+          outcome(ran("e2", forecast), skipped("forecast")),
+          outcome(ran("e3", summary), { ...skipped("summary"), related: [] }),
+        ],
+        runtime: live,
+      }),
+    );
+
+    expect(
+      snapshot.cells.map((item) => [item.label, item.status, item.detail]),
+    ).toEqual([
+      ["growth", "failed", null],
+      ["forecast", "skipped", "growth failed upstream with ValueError: no growth"],
+      ["summary", "skipped", "growth failed upstream with ValueError: no growth"],
+    ]);
   });
 
   it("finds the cells upstream and downstream of a selection", () => {

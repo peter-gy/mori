@@ -45,6 +45,7 @@ export const Status = Schema.Literals([
   "current",
   "outdated",
   "failed",
+  "skipped",
 ]);
 export type Status = typeof Status.Type;
 
@@ -629,11 +630,45 @@ function executionOf(execution: ExecutionOutput, engine: string | null): Executi
   };
 }
 
+/**
+ * Why a skipped cell did not run: the cell that failed upstream and its error, or the
+ * host's reason when no upstream cell failed. The host names the cause first among the
+ * cells it relates, and without one the nearest failed cell upstream is the cause.
+ */
+function skippedBecause(
+  cell: Cell,
+  cells: ReadonlyArray<Cell>,
+  cause: string | undefined,
+): string {
+  const byId = new Map(cells.map((candidate) => [candidate.id, candidate]));
+  const seen = new Set<string>();
+  const next = cause === undefined ? [...cell.parents] : [cause, ...cell.parents];
+  for (let id = next.shift(); id !== undefined; id = next.shift()) {
+    const parent = byId.get(id);
+    if (parent === undefined || seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    if (parent.error !== null) {
+      const error =
+        parent.error.name === null
+          ? parent.error.message
+          : `${parent.error.name}: ${parent.error.message}`;
+      return `${parent.label} failed upstream with ${error}`;
+    }
+    next.push(...parent.parents);
+  }
+  return cell.detail ?? "A cell it reads from did not complete";
+}
+
 function statusOf(freshness: Freshness.Freshness | undefined): Status {
   if (freshness === undefined) {
     return "unexecuted";
   }
 
+  if (freshness.status === "current" && freshness.outcome === "skipped") {
+    return "skipped";
+  }
   return Freshness.isFailed(freshness) && freshness.status === "current"
     ? "failed"
     : freshness.status;
@@ -967,13 +1002,21 @@ export function projector() {
     const inputs = byExecution(state.inputs);
 
     const described = syntaxOf(state.cells, state.syntax, state.previousSyntax);
-    const cells = ordered.map((cell, index): Cell => {
+    // The cell each skipped one names as its cause, the first the host relates.
+    const causes = new Map<string, string>();
+    const settled = ordered.map((cell, index): Cell => {
       const node = nodes.get(cell.id);
       const fresh = freshness.get(cell.id);
       const execution = latest.get(cell.id);
       const completed =
         execution?.state.status === "completed" ? execution.state : undefined;
       const outcome = completed?.outcome;
+      if (outcome?.kind === "skipped") {
+        const cause = outcome.related.find((related) => related.cell_id !== cell.id);
+        if (cause !== undefined) {
+          causes.set(cell.id, cause.cell_id);
+        }
+      }
       const defs = node?.defs ?? [];
       const result = results.get(cell.id);
       const currentOutput = execution && outputs.get(execution.id)?.[0];
@@ -1060,6 +1103,11 @@ export function projector() {
         }),
       };
     });
+    const cells = settled.map((cell) =>
+      cell.status === "skipped"
+        ? { ...cell, detail: skippedBecause(cell, settled, causes.get(cell.id)) }
+        : cell,
+    );
 
     const runtime = state.runtime;
     const document = state.document;
@@ -1289,7 +1337,8 @@ export function results(snapshot: Snapshot): ReadonlyMap<string, string> {
       cell.execution !== null &&
       (cell.status === "current" ||
         cell.status === "outdated" ||
-        cell.status === "failed")
+        cell.status === "failed" ||
+        cell.status === "skipped")
         ? [[cell.id, cell.execution] as const]
         : [],
     ),

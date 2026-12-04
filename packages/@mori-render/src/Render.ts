@@ -32,6 +32,7 @@ import * as Media from "./Media.ts";
 import * as Png from "./Png.ts";
 import * as Raster from "./Raster.ts";
 import { RenderProblem } from "./Raster.ts";
+import * as Result from "./Result.ts";
 import * as Root from "./Root.ts";
 import * as Svg from "./Svg.ts";
 import * as Vega from "./Vega.ts";
@@ -200,6 +201,9 @@ function notesOf(cells: ReadonlyArray<Snapshot.Cell>): ReadonlyArray<string> {
     if (cell.status === "outdated") {
       notes.push(`${cell.label} is outdated: the picture shows its last result.`);
     }
+    if (cell.status === "skipped") {
+      notes.push(`${cell.label} did not run. ${Result.skippedText(cell)}.`);
+    }
   }
   return notes;
 }
@@ -212,6 +216,9 @@ function altOf(cell: Snapshot.Cell, operations: ReadonlyArray<string>): string {
         ? cell.error.message
         : `${cell.error.name}: ${cell.error.message}`;
     return `${cell.label} failed with ${clip(error)}`;
+  }
+  if (cell.status === "skipped") {
+    return `${cell.label}: ${Result.skippedText(cell)}`;
   }
   if (cell.output === null) {
     return `${cell.label} shows no output`;

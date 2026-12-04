@@ -41,6 +41,7 @@ const revisionOf = (cell: Snapshot.Cell) => ({
   id: cell.id,
   label: cell.label,
   status: cell.status,
+  detail: cell.detail,
   execution: cell.execution,
   output:
     cell.output === null

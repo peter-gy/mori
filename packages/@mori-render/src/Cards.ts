@@ -16,7 +16,7 @@ import type * as Snapshot from "@mori/view/Snapshot";
 import * as Table from "@mori/view/Table";
 import * as Media from "./Media.ts";
 import * as Vega from "./Vega.ts";
-import { duration, statusText } from "./Result.ts";
+import { duration, skippedText, statusText } from "./Result.ts";
 
 /** What a cell's card shows, which sets how wide the card is. */
 export type Kind =
@@ -129,15 +129,20 @@ export const OutputView = <M>(h: Html.H<M>, context: Context, cell: Snapshot.Cel
                     .slice(-consoleEntries)
                     .map((entry) => Media.ConsoleEntryView(h, entry, context.form)),
                 )
-            : h.p
-                .class("canvas-node-empty")
-                .children(
-                  cell.status === "running" || cell.status === "queued"
-                    ? "Waiting for output…"
-                    : cell.status === "unexecuted"
-                      ? "Not run yet"
-                      : "No output",
-                ),
+            : cell.status === "skipped"
+              ? h.p
+                  .class("canvas-node-empty")
+                  .attr("data-status", "skipped")
+                  .children(skippedText(cell))
+              : h.p
+                  .class("canvas-node-empty")
+                  .children(
+                    cell.status === "running" || cell.status === "queued"
+                      ? "Waiting for output…"
+                      : cell.status === "unexecuted"
+                        ? "Not run yet"
+                        : "No output",
+                  ),
     );
 
 /** One cell's output in a frame, under a quiet label. */

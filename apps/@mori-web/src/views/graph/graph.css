@@ -148,16 +148,19 @@
   stroke-width: 2;
 }
 
-.graph-node[data-status="outdated"] .graph-node-box {
+.graph-node[data-status="outdated"] .graph-node-box,
+.graph-node[data-status="skipped"] .graph-node-box {
   fill: color-mix(in srgb, var(--tone-outdated) 4%, var(--surface));
   stroke: color-mix(in srgb, var(--tone-outdated) 70%, white);
 }
 
-.graph-node[data-status="outdated"] .graph-node-mark {
+.graph-node[data-status="outdated"] .graph-node-mark,
+.graph-node[data-status="skipped"] .graph-node-mark {
   fill: var(--tone-outdated);
 }
 
-.graph-node[data-status="outdated"] .graph-node-meta {
+.graph-node[data-status="outdated"] .graph-node-meta,
+.graph-node[data-status="skipped"] .graph-node-meta {
   fill: var(--signal-ink);
 }
 

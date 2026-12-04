@@ -34,7 +34,7 @@ import { LinkedSource } from "../../components/LinkedSource.ts";
 import { delayOf } from "../../components/Afterglow.ts";
 import { CellOutputView, ConsoleEntryView } from "@mori/render/Media";
 import { Reveal } from "../../components/Reveal.ts";
-import { duration, explain, statusText } from "@mori/render/Result";
+import { duration, explain, skippedText, statusText } from "@mori/render/Result";
 import { InputPrompt } from "../inputs/InputPrompt.ts";
 import { SourceParameter } from "../inputs/SourceParameter.ts";
 import { ScratchResult, scratchObservation } from "../database/ScratchResult.ts";
@@ -729,6 +729,8 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
       cell.status === "outdated" &&
       cell.detail !== null &&
       h.p.class("nb-reason").children(Icon(h, "freshness", 13), cell.detail),
+    cell.status === "skipped" &&
+      h.p.class("nb-reason").children(Icon(h, "freshness", 13), skippedText(cell)),
     cell.diagnostics.length > 0 &&
       h.ul.class("nb-diagnostics").children(
         cell.diagnostics.map((diagnostic, index) =>
