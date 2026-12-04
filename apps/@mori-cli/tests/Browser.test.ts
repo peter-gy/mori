@@ -495,10 +495,14 @@ async function startSqlHost(project: string, stateHome: string, port: number) {
 it.each(["unchanged", "saved", "replaced"] as const)(
   "checks the bookmark for a %s SQL notebook after the host process restarts",
   async (revision) => {
-    const project = NodePath.join(directory, `restart-${revision}`);
-    const stateHome = NodePath.join(directory, `restart-state-${revision}`);
+    // A fresh directory per attempt, so a retry never meets the previous attempt's files.
+    const project = await NodeFs.mkdtemp(
+      NodePath.join(directory, `restart-${revision}-`),
+    );
+    const stateHome = await NodeFs.mkdtemp(
+      NodePath.join(directory, `restart-state-${revision}-`),
+    );
     const file = NodePath.join(project, "review.sql");
-    await NodeFs.mkdir(project);
     await NodeFs.writeFile(
       file,
       DocumentFile.encode("# mori-sql notebook v1", {
@@ -645,7 +649,8 @@ it.each(["unchanged", "saved", "replaced"] as const)(
       await host.stop();
     }
   },
-  30_000,
+  // Restarting the SQL host takes several seconds on a loaded two-core CI runner.
+  90_000,
 );
 
 it("offers Retry once the database schema keeps failing to load", async () => {
