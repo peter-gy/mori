@@ -263,16 +263,20 @@ def _(mo):
     mo.md(r"""
     ## A word in context
 
-    The next cell asks for a word and lines up every place it appears, with the
-    module it came from. Answer it under **Pending prompts** in Inputs, or in the
-    cell itself.
+    The concordance lines up every place `word` appears, with the module it came
+    from. Change `word` in the cell below and run it to look up another.
     """)
     return
 
 
 @app.cell
-def concordance(corpus, counts, difflib, html, mo, re):
-    word = input("Word to look up: ").strip().lower()
+def _():
+    word = "iterator"
+    return (word,)
+
+
+@app.cell
+def concordance(corpus, counts, difflib, html, mo, re, word):
     _hits = []
     for _name, _text in corpus.items():
         _flat = " ".join(_text.split())
@@ -302,7 +306,7 @@ def concordance(corpus, counts, difflib, html, mo, re):
             + (f" Did you mean {', '.join(_close)}?" if _close else "")
         )
     _context
-    return (word,)
+    return
 
 
 if __name__ == "__main__":

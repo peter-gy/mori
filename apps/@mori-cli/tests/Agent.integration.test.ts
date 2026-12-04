@@ -1123,6 +1123,30 @@ describe("mori mcp drives every host type", () => {
   );
 
   it.skipIf(!checkout)(
+    "runs docstrings.py's concordance with the word its code sets",
+    async () => {
+      // marimo answers input() only in its own editor, so the example asks nobody.
+      const session = await mcp();
+      try {
+        const ran = await session.call(Ran, "runtime_run", {
+          host: "marimo",
+          notebook: "docstrings.py",
+          cells: ["concordance"],
+          timeout_ms: 120_000,
+        });
+        const concordance = ran.run.executions.find(
+          (run) => run.cell === "concordance",
+        );
+        expect(concordance?.outcome).toBe("succeeded");
+        expect(concordance?.output?.text).toMatch(/iterator appears \d+ times/);
+      } finally {
+        await session.close();
+      }
+    },
+    180_000,
+  );
+
+  it.skipIf(!checkout)(
     "reaches marimo's code mode and adds a Python cell on a marimo host",
     async () => {
       const session = await mcp();

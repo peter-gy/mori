@@ -73,7 +73,7 @@ notebook_render shows you what a person sees: a cell's output, a frame, or the w
 
 A failed tool returns the host's problem and a \`next\` step. An outcome of \`unknown\` means it may have applied, so read before you retry.
 
-On a marimo host, whose cells are Python, first call runtime_execute with \`import marimo._code_mode as cm; help(cm)\` and follow what it prints.
+On a marimo host, whose cells are Python, first call runtime_execute with \`import marimo._code_mode as cm; help(cm)\` and follow what it prints. marimo answers input() only in its own editor, so a cell there that calls it fails with EOFError when you run it: put the value in the code instead.
 
 The host's, engines', project's, and notebook's guidance follows. Where two disagree, the later and more specific one wins.`,
 };
