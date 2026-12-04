@@ -148,15 +148,17 @@ it.each(["duckdb", "sqlite"] as const)(
           const execution = state.executions.find(
             (item) => item.run_id === String(run.id),
           );
-          return JSON.stringify(
-            state.outputs.find((item) => item.execution_id === execution?.id),
+          return (
+            state.outputs.find((item) => item.execution_id === execution?.id)?.media
+              ?.data ?? ""
           );
         };
+        // Match whole table cells: the output's timing line can also hold these digits.
         const rows = await runJoin();
-        expect(rows).toContain("paper");
-        expect(rows).toContain("231");
-        expect(rows).not.toContain("ink");
-        expect(rows).not.toContain("789");
+        expect(rows).toMatch(/>\s*paper\s*</);
+        expect(rows).toMatch(/>\s*231\s*</);
+        expect(rows).not.toMatch(/>\s*ink\s*</);
+        expect(rows).not.toMatch(/>\s*789\s*</);
 
         const restart = data(await notebook.restart());
         await Effect.runPromise(handle.awaitRuntime(restart.id));
