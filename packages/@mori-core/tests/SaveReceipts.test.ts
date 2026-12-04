@@ -153,7 +153,11 @@ describe.runIf(birthTimes)("save receipts", () => {
       }
     };
 
-    expect(await save("a.py", "third")).toEqual({ kind: "conflict", gone: false });
+    expect(await save("a.py", "third")).toEqual({
+      kind: "conflict",
+      gone: false,
+      copies: [],
+    });
     expect(await NodeFs.readFile(NodePath.join(root, "a.py"), "utf8")).toBe("theirs");
     expect(await listed()).toEqual(before);
   });

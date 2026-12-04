@@ -100,17 +100,36 @@ const taken = (path: string) => (cause: unknown) =>
       })
     : internal(cause);
 
+const list = new Intl.ListFormat("en", { type: "conjunction" });
+
+/**
+ * A sentence that names the conflict copies a save or move kept, with each path in
+ * backticks, or an empty string when it kept none.
+ *
+ * @example
+ * ```ts
+ * keptCopies(["notes/a.py.7a6d27841c96eeba.conflict"]);
+ * // " Another program's version is kept in `notes/a.py.7a6d27841c96eeba.conflict`."
+ * ```
+ */
+export const keptCopies = (copies: ReadonlyArray<string>) =>
+  copies.length === 0
+    ? ""
+    : ` ${copies.length === 1 ? "Another program's version is" : "Other programs' versions are"} kept in ${list.format(copies.map((copy) => "`" + copy + "`"))}.`;
+
 /** Asks whether to reload or overwrite a notebook file that changed or was deleted. */
-const changed = (path: string, gone: boolean) =>
+const changed = (path: string, conflict: Files.Conflict) =>
   new Protocol.Problems.DecisionRequiredProblem({
-    detail: gone
-      ? "The notebook file was deleted since it was read."
-      : "The notebook file changed on disk since it was read.",
+    detail:
+      (conflict.gone
+        ? "The notebook file was deleted since it was read."
+        : "The notebook file changed on disk since it was read.") +
+      keptCopies(conflict.copies),
     decisions: [
       {
         id: "file",
         prompt: "Resolve the change to " + path,
-        options: gone
+        options: conflict.gone
           ? [{ id: "overwrite", label: "Save this revision as the file" }]
           : [
               { id: "reload", label: "Reload the file" },
@@ -173,7 +192,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         });
 
         if (result.kind === "conflict") {
-          return yield* changed(path, result.gone);
+          return yield* changed(path, result);
         }
 
         if (result.kind === "reloaded") {
@@ -245,9 +264,11 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           catch: taken(requested),
         });
 
-        if (!moved) {
+        if (moved.kind === "conflict") {
           return yield* new Protocol.Problems.ConflictProblem({
-            detail: `The file at ${from} changed on disk since the host read it. Save or reload the notebook, then move it.`,
+            detail:
+              `The file at ${from} changed on disk since the host read it. Save or reload the notebook, then move it.` +
+              keptCopies(moved.copies),
           });
         }
 

@@ -78,7 +78,7 @@ describe("a move while another editor replaces the file", () => {
     const file = await Files.create(root, "a.js", "a");
     barrier.steps.set("after", editorReplaces());
 
-    expect(await Files.move(root, "a.js", "b.js", file)).toBe(true);
+    expect(await Files.move(root, "a.js", "b.js", file)).toEqual({ kind: "moved" });
     expect(await files()).toEqual({ "a.js": "replacement", "b.js": "a" });
   });
 
@@ -86,7 +86,11 @@ describe("a move while another editor replaces the file", () => {
     const file = await Files.create(root, "a.js", "a");
     barrier.steps.set("before", editorReplaces());
 
-    expect(await Files.move(root, "a.js", "b.js", file)).toBe(false);
+    expect(await Files.move(root, "a.js", "b.js", file)).toEqual({
+      kind: "conflict",
+      gone: false,
+      copies: [],
+    });
     expect(await files()).toEqual({ "a.js": "replacement" });
   });
 
@@ -95,7 +99,19 @@ describe("a move while another editor replaces the file", () => {
     barrier.steps.set("before", editorReplaces());
     barrier.steps.set("after", editorReplaces("newer"));
 
-    expect(await Files.move(root, "a.js", "b.js", file)).toBe(false);
+    const moved = await Files.move(root, "a.js", "b.js", file);
+
+    expect(moved).toEqual({
+      kind: "conflict",
+      gone: false,
+      copies: [expect.stringMatching(/^a\.js\.[0-9a-f]{16}\.conflict$/)],
+    });
+    expect(
+      await NodeFs.readFile(
+        at(moved.kind === "conflict" ? (moved.copies[0] ?? "") : ""),
+        "utf8",
+      ),
+    ).toBe("replacement");
     expect(await files()).toEqual({
       "a.js": "newer",
       "a.js.*.conflict": "replacement",
@@ -105,7 +121,7 @@ describe("a move while another editor replaces the file", () => {
   it("keeps the moved file's identity", async () => {
     const file = await Files.create(root, "a.js", "a");
 
-    expect(await Files.move(root, "a.js", "b.js", file)).toBe(true);
+    expect(await Files.move(root, "a.js", "b.js", file)).toEqual({ kind: "moved" });
     const { dev, ino, birthtimeNs } = await NodeFs.lstat(at("b.js"), { bigint: true });
     expect({ dev, ino, birthtimeNs }).toEqual(file);
   });
@@ -150,7 +166,11 @@ describe("a move of an entry that is not a regular file", () => {
       await NodeFs.mkdir(at("a.js"));
     });
 
-    expect(await Files.move(root, "a.js", "b.js", file)).toBe(false);
+    expect(await Files.move(root, "a.js", "b.js", file)).toEqual({
+      kind: "conflict",
+      gone: false,
+      copies: [],
+    });
     expect(await kind("a.js")).toBe("directory");
     expect(await NodeFs.readdir(root)).toEqual(["a.js"]);
   });

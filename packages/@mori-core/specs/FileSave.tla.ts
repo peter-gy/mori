@@ -5,29 +5,34 @@
  * `Files.save` reads the file and writes the new text to a prepared file under a
  * private name beside it. `commitOver` then checks the file at the path, exchanges the
  * prepared file with it, and inspects what the exchange took. When that is not the
- * checked file holding the base, `yieldPath` exchanges the two back, inspects what came
- * back, exchanges once more when another program replaced the prepared file at the
- * path, and keeps any version it cannot remove as a conflict copy. Each of those calls
- * is one action here, so the other actors can act between any two of them.
+ * checked file holding the base, `yieldPath` looks at the path. While the path still
+ * holds the prepared file, it exchanges the two back and inspects what came back.
+ * Otherwise, and for whatever came back that is not its own unchanged file, it keeps a
+ * conflict copy, and it never changes the path again. Each of those calls is one action
+ * here, so the other actors can act between any two of them.
  *
  * mori's own saves and moves of files in one directory hold its lock, so this spec has
  * one save. The other program writes in three ways. It opens the file its path names
  * and later writes into the file it opened, as an editor that saves in place does. It
  * can rename a file of its own over the path, as an editor that saves atomically does,
- * or remove the path. A reader opens whatever the path names.
+ * or remove the path, twice in all. A reader opens whatever the path names.
+ *
+ * The exchange back cannot see a file renamed over the path between the save's look and
+ * the exchange, so that file comes back to the private name and stays as a conflict
+ * copy. Every other file the other program renamed last stays at the path.
  *
  * One limit of the protocol is stated by the rules rather than excluded. A write into a
  * file after the save read it for the last time and before the save removes it is lost
  * with the file, and so is a write into a file that no longer has a name. Both need a
  * descriptor opened before the save let go of the file.
  *
- * @covers packages/@mori-core/src/Files.ts 986e75d822f8ea3f
+ * @covers packages/@mori-core/src/Files.ts ffb512144ebc4189
  * @covers packages/@mori-core/src/internal/names.ts 13ea24051e64df31
- * @covers packages/@mori-core/src/FileStore.ts 5805f8c9423b4d42
- * @bounds one save, one program that opens the path twice, writes twice, and renames over or removes the path once, one reader
+ * @covers packages/@mori-core/src/FileStore.ts b20c3732cef960e5
+ * @bounds one save, one program that opens the path twice, writes twice, and renames over or removes the path twice, one reader
  * @module
  */
-type File = "original" | "prepared" | "editor";
+type File = "original" | "prepared" | "first" | "second";
 type Name = "path" | "private";
 type Text = "base" | "host" | "peer" | "editor";
 type Phase =
@@ -36,21 +41,22 @@ type Phase =
   | "exchanged"
   | "dropping"
   | "yielding"
+  | "returning"
   | "returned"
-  | "replacing"
   | "droppingOwn"
   | "keeping"
   | "saved"
   | "conflict"
   | "gone";
 
-const files: ReadonlyArray<File> = ["original", "prepared", "editor"];
+const files: ReadonlyArray<File> = ["original", "prepared", "first", "second"];
 
 // The text each file holds. The original holds what the store last read.
 const text = new Map<File, Text>([
   ["original", "base"],
   ["prepared", "host"],
-  ["editor", "editor"],
+  ["first", "editor"],
+  ["second", "editor"],
 ]);
 // The entry each name holds: the notebook's path and the save's private name.
 const names = new Map<Name, File | "none">([
@@ -65,13 +71,18 @@ let held: File | "none" = "none";
 // What the save answers once it removed its own file or kept a copy.
 let answer: "conflict" | "gone" = "conflict";
 
-// The other program: the file it opened, how often it opened and wrote, and whether it
-// already renamed over or removed the path.
+// The other program: the file it opened, how often it opened and wrote, how often it
+// renamed over the path, and whether it removed the path.
 let opened: File | "none" = "none";
 let opens = 0;
 let writes = 0;
-let renamed = false;
+let renames = 0;
 let removed = false;
+// The file the other program last renamed over the path, or none once it removed the
+// path after, and whether that rename landed after the save's look at the path and
+// before its exchange back, which cannot see it.
+let newest: File | "none" = "none";
+let unseen = false;
 
 // Whether the reader ever found no file at the path.
 let readerMissed = false;
@@ -157,9 +168,25 @@ export const drop = () => {
   phase = "saved";
 };
 
+// yieldPath(): lstat the path. Unless it still holds the prepared file, the path stays
+// as the other program left it, and the taken version is kept.
+export const look = () => {
+  if (phase !== "yielding") {
+    return;
+  }
+  const found = names.get("path") ?? "none";
+
+  if (found === "prepared") {
+    phase = "returning";
+    return;
+  }
+  answer = found === "none" ? "gone" : "conflict";
+  phase = "keeping";
+};
+
 // yieldPath(): exchange back. When the path names nothing, the taken version is kept.
 export const exchangeBack = () => {
-  if (phase !== "yielding") {
+  if (phase !== "returning") {
     return;
   }
   if (names.get("path") === "none") {
@@ -182,20 +209,6 @@ export const inspectReturned = () => {
     doomed.add(found);
     phase = "droppingOwn";
     return;
-  }
-  phase = found === "prepared" ? "keeping" : "replacing";
-};
-
-// yieldPath(): another program replaced the prepared file at the path, so its file is
-// the newest and goes back to the path. An empty path fails ENOENT.
-export const exchangeAgain = () => {
-  if (phase !== "replacing") {
-    return;
-  }
-  if (names.get("path") === "none") {
-    answer = "gone";
-  } else {
-    exchangeNames();
   }
   phase = "keeping";
 };
@@ -246,33 +259,38 @@ export const peerWrites = () => {
   }
 };
 
-// The other program renames a file of its own over the path, or creates it there.
+// The other program renames a new file of its own over the path, or creates it there.
 export const editorRenames = () => {
-  if (renamed || removed) {
+  if (renames + (removed ? 1 : 0) >= 2) {
     return;
   }
+  const file: File = renames === 0 ? "first" : "second";
   const found = names.get("path") ?? "none";
-  names.set("path", "editor");
+  names.set("path", file);
 
   if (found !== "none" && !named(found)) {
     discarded.add(found);
   }
-  theirs.add("editor");
-  renamed = true;
+  theirs.add(file);
+  renames += 1;
+  newest = file;
+  unseen = phase === "returning";
 };
 
 // The other program removes the path.
 export const editorRemoves = () => {
-  if (renamed || removed) {
+  const found = names.get("path") ?? "none";
+
+  if (renames + (removed ? 1 : 0) >= 2 || found === "none") {
     return;
   }
-  const found = names.get("path") ?? "none";
   names.set("path", "none");
 
-  if (found !== "none" && !named(found)) {
+  if (!named(found)) {
     discarded.add(found);
   }
   removed = true;
+  newest = "none";
 };
 
 // A reader opens whatever the path names.
@@ -323,7 +341,7 @@ export const yieldingLeavesNoTraceOfTheSave = () =>
 /** A write in place that makes the save answer conflict keeps the file's identity. */
 export const inPlaceWriteKeepsIdentity = () =>
   phase !== "conflict" ||
-  renamed ||
+  renames > 0 ||
   removed ||
   theirs.has("prepared") ||
   names.get("path") === "original";
@@ -341,3 +359,10 @@ export const settledLeavesNoPrivateFile = () =>
 
 /** A save answers gone only when another program removed the path. */
 export const goneOnlyWhenRemoved = () => phase !== "gone" || removed;
+
+/**
+ * A settled save leaves the file the other program last renamed over the path at the
+ * path, unless that rename landed where the exchange back could not see it.
+ */
+export const theirNewestFileStaysAtPath = () =>
+  !settled() || newest === "none" || unseen || names.get("path") === newest;

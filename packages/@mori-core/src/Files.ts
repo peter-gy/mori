@@ -217,27 +217,42 @@ export async function create(
  * `base` creates the file when none is there.
  *
  * A synced temporary file beside it is installed in its place, so a reader always finds
- * a whole file at the path. Answers null when another program changed or created the
- * file first, which keeps their version. See {@link commitOver} for the steps and their
- * limits.
+ * a whole file at the path. Answers a {@link Conflict}, whose copies are absolute paths,
+ * when another program changed or created the file first, which keeps their version.
+ * See {@link commitOver} for the steps and their limits.
  */
 export async function replaceAt(
   full: string,
   text: string,
   base: string | null,
-): Promise<Identity | null> {
+): Promise<{ readonly kind: "replaced"; readonly file: Identity } | Conflict> {
   try {
-    return await writeReplacement(full, text, (prepared) =>
+    const file = await writeReplacement(full, text, (prepared) =>
       Names.locked([NodePath.dirname(full)], () =>
         commitOver(full, prepared, base === null ? null : { text: base }),
       ),
     );
+    return { kind: "replaced", file };
   } catch (error) {
     if (isFileChanged(error)) {
-      return null;
+      return { kind: "conflict", gone: error.gone, copies: error.copies };
     }
     throw error;
   }
+}
+
+/**
+ * A save or move that left another program's version in place, with the conflict copies
+ * it kept of the versions it could not leave at the path.
+ *
+ * A copy may hold the only version of someone's work, so callers show every one.
+ */
+export interface Conflict {
+  readonly kind: "conflict";
+  /** Whether another program removed the file. */
+  readonly gone: boolean;
+  /** Where the copies are, empty when the save or move kept none. */
+  readonly copies: ReadonlyArray<string>;
 }
 
 const LEFTOVER = /\.[0-9a-f]{16}\.(?:tmp|conflict)$/;
@@ -305,10 +320,13 @@ export interface Revision {
 
 class FileChanged extends Error {
   readonly gone: boolean;
+  /** The absolute paths of the conflict copies the commit kept. */
+  readonly copies: ReadonlyArray<string>;
 
-  constructor(gone: boolean) {
+  constructor(gone: boolean, copies: ReadonlyArray<string> = []) {
     super("The notebook file changed while the host saved it");
     this.gone = gone;
+    this.copies = copies;
   }
 }
 
@@ -352,10 +370,14 @@ async function holds(name: string, prepared: Prepared) {
 
 /**
  * Renames the entry at the private name `name` to a conflict copy beside `full`, where
- * the user sees it and discovery passes over it.
+ * the user sees it and discovery passes over it, and answers the copy's path.
  */
-const keepCopy = (name: string, full: string) =>
-  Names.renameExclusive(name, `${full}.${random()}.conflict`);
+async function keepCopy(name: string, full: string) {
+  const copy = `${full}.${random()}.conflict`;
+
+  await Names.renameExclusive(name, copy);
+  return copy;
+}
 
 /**
  * Installs `prepared` at `full` only while the file there is `base`, and keeps every
@@ -372,15 +394,18 @@ const keepCopy = (name: string, full: string) =>
  *    checked file unless another program renamed its own over the path since the check.
  * 3. When the private name holds the checked file and its text is still the base, the
  *    commit removes it and the save is done.
- * 4. Otherwise it exchanges the two entries back, so the path holds their version again
- *    with its identity, and inspects what came back to the private name. When that is
- *    its own file, still holding its text, it removes it. A program that wrote into the
- *    prepared file while it was at the path keeps that version as a conflict copy. When
- *    another program renamed a file of its own over the path meanwhile, that file is the
- *    newest, so the commit exchanges once more to put it at the path, and keeps the
- *    version it displaced as a conflict copy. When another program removed the path
- *    meanwhile, the version the commit took stays beside it as a conflict copy, and the
- *    save answers that the file is gone.
+ * 4. Otherwise it gives the path back. When the path no longer holds the prepared file,
+ *    because another program renamed a file of its own over it or removed it since the
+ *    exchange, the commit leaves the path alone and keeps the version it took as a
+ *    conflict copy. Otherwise it exchanges the two entries back, so the path holds their
+ *    version again with its identity, and inspects what came back to the private name.
+ *    When that is its own file, still holding its text, it removes it. Anything else, a
+ *    write into the prepared file or a file another program renamed over the path just
+ *    before the exchange back, stays as a conflict copy.
+ *
+ * Once the commit exchanged back, it never changes the path again, so a file another
+ * program puts there afterwards stays. The order of a file that came back and a file at
+ * the path is unknown then, so the commit keeps both and the conflict names the copy.
  *
  * The path names a file at every instant, so a reader never finds the notebook missing
  * while it saves. The commit never renames over an entry, and removes only a file whose
@@ -432,7 +457,7 @@ async function commitOver(
       await NodeFs.unlink(prepared.name);
       return;
     }
-    throw new FileChanged(await yieldPath(full, prepared));
+    throw await yieldPath(full, prepared);
   } finally {
     await held.close();
   }
@@ -454,25 +479,24 @@ const swap = (name: string, full: string) =>
   );
 
 /**
- * Puts the entry the commit took from `full` back at the path, keeps every version that
- * reached either entry meanwhile, and answers whether another program removed the
- * notebook. See step 4 of {@link commitOver}.
+ * Gives the path back after a commit that found another program's version, keeps every
+ * version it cannot leave at the path as a conflict copy, and answers the conflict. See
+ * step 4 of {@link commitOver}.
  */
 async function yieldPath(full: string, prepared: Prepared) {
-  if (!(await swap(prepared.name, full))) {
-    await keepCopy(prepared.name, full);
-    return true;
-  }
+  const atPath = await NodeFs.lstat(full, { bigint: true }).catch(absent);
 
+  if (atPath === null || !same(atPath, prepared.file)) {
+    return new FileChanged(atPath === null, [await keepCopy(prepared.name, full)]);
+  }
+  if (!(await swap(prepared.name, full))) {
+    return new FileChanged(true, [await keepCopy(prepared.name, full)]);
+  }
   if (await holds(prepared.name, prepared)) {
     await NodeFs.unlink(prepared.name);
-    return false;
+    return new FileChanged(false);
   }
-  const returned = await NodeFs.lstat(prepared.name, { bigint: true });
-  const named = same(returned, prepared.file) || (await swap(prepared.name, full));
-
-  await keepCopy(prepared.name, full);
-  return !named;
+  return new FileChanged(false, [await keepCopy(prepared.name, full)]);
 }
 
 /**
@@ -480,9 +504,10 @@ async function yieldPath(full: string, prepared: Prepared) {
  * conflict.
  *
  * The save replaces only the file it read here: a write or a replacement by another
- * program that lands while the save commits makes it answer a conflict with their
- * version at the path, including after an `overwrite` decision. A file they wrote in
- * place keeps its identity. See {@link commitOver} for the steps and their limits.
+ * program that lands while the save commits makes it answer a {@link Conflict} with
+ * their version at the path, including after an `overwrite` decision. A file they wrote
+ * in place keeps its identity. The conflict's copies are paths inside `root`. See
+ * {@link commitOver} for the steps and their limits.
  */
 export async function save(
   root: string,
@@ -502,7 +527,7 @@ export async function save(
     }
 
     if (decision !== "overwrite") {
-      return { kind: "conflict", gone: onDisk === null } as const;
+      return { kind: "conflict", gone: onDisk === null, copies: [] } as const;
     }
   }
 
@@ -540,7 +565,11 @@ export async function save(
       await SaveReceipts.forget(bookmarkState, location, after);
     }
     if (isFileChanged(error)) {
-      return { kind: "conflict", gone: error.gone } as const;
+      return {
+        kind: "conflict",
+        gone: error.gone,
+        copies: error.copies.map((copy) => NodePath.relative(root, copy)),
+      } as const;
     }
     throw error;
   }
@@ -548,7 +577,7 @@ export async function save(
 
 /**
  * Moves the file at `from` to `to` without replacing another entry, while it is still
- * the file `expected` names, and answers whether it moved. It keeps its identity.
+ * the file `expected` names. It keeps its identity.
  *
  * The move holds the locks of both directories, so mori's own saves and moves there
  * take turns. It refuses an entry at `from` that is not a regular file before changing
@@ -562,16 +591,16 @@ export async function save(
  * The notebook has a visible name at every instant, so a process stopped during a move
  * leaves it at `from` or at `to`.
  *
- * Answers false, moving nothing, when another program replaced the file at `from`
- * since the store recorded it or during the move. Without `expected`, the file at
- * `from` moves.
+ * Answers a {@link Conflict}, moving nothing, when another program replaced the file at
+ * `from` since the store recorded it or during the move. Its copies are paths inside
+ * `root`. Without `expected`, the file at `from` moves.
  */
 export async function move(
   root: string,
   from: string,
   to: string,
   expected: Identity | undefined,
-): Promise<boolean> {
+): Promise<{ readonly kind: "moved" } | Conflict> {
   const source = await target(root, from);
   const destination = await target(root, to);
 
@@ -585,7 +614,7 @@ export async function move(
       }
 
       if (expected !== undefined && !same(checked, expected)) {
-        return false;
+        return { kind: "conflict", gone: false, copies: [] };
       }
 
       if ((await target(root, to)) !== destination) {
@@ -602,17 +631,20 @@ export async function move(
       const found = await NodeFs.lstat(destination, { bigint: true });
 
       if (same(found, checked)) {
-        return true;
+        return { kind: "moved" };
       }
 
-      await Names.renameExclusive(destination, source).catch((error: unknown) => {
-        if (errorCode(error) !== "EEXIST") {
-          throw error;
-        }
-        return keepCopy(destination, source);
-      });
+      const copies = await Names.renameExclusive(destination, source).then(
+        () => [],
+        async (error: unknown) => {
+          if (errorCode(error) !== "EEXIST") {
+            throw error;
+          }
+          return [NodePath.relative(root, await keepCopy(destination, source))];
+        },
+      );
 
-      return false;
+      return { kind: "conflict", gone: false, copies };
     },
   );
 }

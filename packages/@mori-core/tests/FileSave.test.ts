@@ -12,7 +12,7 @@ import type * as Names from "../src/internal/names.ts";
 
 /** A file operation of the save, as the barrier sees it. */
 interface Call {
-  readonly operation: "open" | "exchange" | "rename" | "unlink";
+  readonly operation: "open" | "lstat" | "exchange" | "rename" | "unlink";
   /** The file the call names first. */
   readonly file: string;
   /** Whether the call has returned. */
@@ -75,8 +75,9 @@ const barrier = vi.hoisted(() => {
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeFs>();
   const open = barrier.around("open", actual.open);
+  const lstat = barrier.around("lstat", actual.lstat);
   const unlink = barrier.around("unlink", actual.unlink);
-  const overrides = { open, unlink };
+  const overrides = { open, lstat, unlink };
 
   return { ...actual, ...overrides, default: { ...actual, ...overrides } };
 });
@@ -117,7 +118,13 @@ const temporaryOpened = (call: Call) =>
 /** Before the save exchanges its file with the path, which is where it starts to change the file. */
 const beforeExchange = (call: Call) =>
   call.operation === "exchange" && !call.done && barrier.exchanges === 1;
-/** Before the save exchanges the two files back. */
+/** Once the save exchanged its file in, before it looks at what the path holds. */
+const beforeLookingAtPath = (call: Call) =>
+  call.operation === "lstat" &&
+  !call.done &&
+  call.file === barrier.path &&
+  barrier.exchanges === 1;
+/** Before the save exchanges the two files back, once it saw its own file at the path. */
 const beforeExchangeBack = (call: Call) =>
   call.operation === "exchange" && !call.done && barrier.exchanges === 2;
 /** Once the save exchanged the two files back. */
@@ -138,6 +145,13 @@ const copies = async () =>
   (await NodeFs.readdir(root)).filter((name) =>
     /^a\.py\.[0-9a-f]{16}\.conflict$/.test(name),
   );
+/** The text of each conflict copy a save answered, which must be every copy it kept. */
+const reported = async (result: Awaited<ReturnType<typeof Files.save>>) => {
+  const named = result.kind === "conflict" ? result.copies : [];
+
+  expect([...named].sort()).toEqual((await copies()).sort());
+  return Promise.all(named.map((copy) => NodeFs.readFile(at(copy), "utf8")));
+};
 /** The text of every file in the project, sorted. */
 const versions = async () => {
   const names = await NodeFs.readdir(root);
@@ -203,7 +217,7 @@ describe("a save while another program writes the file in place", () => {
     expect(result).toMatchObject({ kind: "conflict", gone: false });
     expect(await contents()).toBe("peer");
     expect(await identityAt()).toEqual(base.file);
-    expect(await copies()).toHaveLength(1);
+    expect(await reported(result)).toEqual(["latest"]);
     expect(await versions()).toEqual(["latest", "peer"]);
   });
 
@@ -216,7 +230,7 @@ describe("a save while another program writes the file in place", () => {
 
     expect(result).toMatchObject({ kind: "conflict", gone: false });
     expect(await contents()).toBe("peer");
-    expect(await copies()).toHaveLength(1);
+    expect(await reported(result)).toEqual(["latest"]);
     expect(await versions()).toEqual(["latest", "peer"]);
   });
 
@@ -310,7 +324,20 @@ describe("a save while another editor renames its file over the path", () => {
     expect(await versions()).toEqual(["editor"]);
   });
 
-  it("puts their newest file at the path and keeps the write it displaced as a conflict copy", async () => {
+  it("leaves their file at the path and keeps the write it took as a conflict copy", async () => {
+    const base = await readBase();
+    when(beforeExchange, peerWrites("peer"));
+    when(beforeLookingAtPath, editorRenames("editor"));
+
+    const result = await Files.save(root, "a.py", "host", base, undefined);
+
+    expect(result).toMatchObject({ kind: "conflict", gone: false });
+    expect(await contents()).toBe("editor");
+    expect(await reported(result)).toEqual(["peer"]);
+    expect(await versions()).toEqual(["editor", "peer"]);
+  });
+
+  it("keeps their file as a conflict copy when it lands just before the save exchanges back", async () => {
     const base = await readBase();
     when(beforeExchange, peerWrites("peer"));
     when(beforeExchangeBack, editorRenames("editor"));
@@ -318,9 +345,23 @@ describe("a save while another editor renames its file over the path", () => {
     const result = await Files.save(root, "a.py", "host", base, undefined);
 
     expect(result).toMatchObject({ kind: "conflict", gone: false });
-    expect(await contents()).toBe("editor");
-    expect(await copies()).toHaveLength(1);
+    expect(await contents()).toBe("peer");
+    expect(await reported(result)).toEqual(["editor"]);
     expect(await versions()).toEqual(["editor", "peer"]);
+  });
+
+  it("leaves their newest file at the path when two of their saves bracket the exchange back", async () => {
+    const base = await readBase();
+    when(beforeExchange, peerWrites("first"));
+    when(beforeExchangeBack, editorRenames("second"));
+    when(afterExchangeBack, editorRenames("last"));
+
+    const result = await Files.save(root, "a.py", "host", base, undefined);
+
+    expect(result).toMatchObject({ kind: "conflict", gone: false });
+    expect(await contents()).toBe("last");
+    expect(await reported(result)).toEqual(["second"]);
+    expect(await versions()).toEqual(["last", "second"]);
   });
 });
 
@@ -353,13 +394,29 @@ describe("a SQL sidecar replaced while another program writes it", () => {
     when(beforeExchange, peerWrites("peer"));
     when(onceInstalled, peerWrites("latest"));
 
-    expect(await Files.replaceAt(at("a.py"), "host", "base")).toBeNull();
+    expect(await Files.replaceAt(at("a.py"), "host", "base")).toEqual({
+      kind: "conflict",
+      gone: false,
+      copies: [expect.stringMatching(/a\.py\.[0-9a-f]{16}\.conflict$/)],
+    });
     expect(await contents()).toBe("peer");
     expect(await versions()).toEqual(["latest", "peer"]);
   });
 });
 
 describe("a save while another program removes the file", () => {
+  it("leaves the path empty and keeps the version it took when the removal lands before the save looks", async () => {
+    const base = await readBase();
+    when(beforeExchange, peerWrites("peer"));
+    when(beforeLookingAtPath, () => NodeFs.rm(at("a.py")));
+
+    const result = await Files.save(root, "a.py", "host", base, undefined);
+
+    expect(result).toMatchObject({ kind: "conflict", gone: true });
+    expect(await reported(result)).toEqual(["peer"]);
+    expect(await versions()).toEqual(["peer"]);
+  });
+
   it("answers that the file is gone and keeps the version it took as a conflict copy", async () => {
     const base = await readBase();
     when(beforeExchange, peerWrites("peer"));
@@ -368,7 +425,7 @@ describe("a save while another program removes the file", () => {
     const result = await Files.save(root, "a.py", "host", base, undefined);
 
     expect(result).toMatchObject({ kind: "conflict", gone: true });
-    expect(await copies()).toHaveLength(1);
+    expect(await reported(result)).toEqual(["peer"]);
     expect(await versions()).toEqual(["peer"]);
   });
 });

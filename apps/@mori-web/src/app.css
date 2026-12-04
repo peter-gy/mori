@@ -538,6 +538,13 @@
   justify-content: flex-start;
 }
 
+.save-decision-path {
+  font-family: var(--font-mono);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
 /* Presence: one avatar per attached client */
 
 .presence {

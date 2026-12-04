@@ -124,7 +124,7 @@ describe("moving a notebook file", () => {
   it("moves the file the store recorded", async () => {
     const file = await Files.create(root, "a.js", "a");
 
-    expect(await Files.move(root, "a.js", "b.js", file)).toBe(true);
+    expect(await Files.move(root, "a.js", "b.js", file)).toEqual({ kind: "moved" });
     expect(await NodeFs.readFile(NodePath.join(root, "b.js"), "utf8")).toBe("a");
     expect(await exists("a.js")).toBe(false);
   });
@@ -135,7 +135,11 @@ describe("moving a notebook file", () => {
     await NodeFs.writeFile(replacement, "theirs");
     await NodeFs.rename(replacement, NodePath.join(root, "a.js"));
 
-    expect(await Files.move(root, "a.js", "b.js", file)).toBe(false);
+    expect(await Files.move(root, "a.js", "b.js", file)).toEqual({
+      kind: "conflict",
+      gone: false,
+      copies: [],
+    });
     expect(await NodeFs.readFile(NodePath.join(root, "a.js"), "utf8")).toBe("theirs");
     expect(await exists("b.js")).toBe(false);
   });

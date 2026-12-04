@@ -11,6 +11,11 @@
  * open, and an answer that asks for another decision opens the dialog again. The
  * document stays unsaved until a save succeeds.
  *
+ * The dialog shows each path the host's explanation marks in backticks as code that
+ * selects whole. A file host names a conflict copy that way, the file beside the
+ * notebook where it kept another program's version, which may be someone's only copy
+ * of their work.
+ *
  * @module
  */
 import { Command, UiSchema } from "effect/ui";
@@ -183,8 +188,16 @@ export const SaveDecisionDialog = Html.component({
               dialog
                 .description(h.p.class("md-caption"))
                 .children(
-                  pending?.detail ??
-                    "The host needs a choice before it saves this notebook.",
+                  (
+                    pending?.detail ??
+                    "The host needs a choice before it saves this notebook."
+                  )
+                    .split(/(`[^`\n]+`)/)
+                    .map((part, index) =>
+                      index % 2 === 1
+                        ? h.code.class("save-decision-path").children(part.slice(1, -1))
+                        : part,
+                    ),
                 ),
               (pending?.decisions ?? []).map((decision) =>
                 h.fieldset

@@ -2,6 +2,7 @@
 import * as Fs from "node:fs/promises";
 import * as Document from "@mori/core/Document";
 import * as Files from "@mori/core/Files";
+import * as FileStore from "@mori/core/FileStore";
 import type * as Backend from "@mori/core/Backend";
 import * as Protocol from "@mori/core/Protocol";
 import { Effect, Predicate, Schema, Semaphore } from "effect";
@@ -15,10 +16,13 @@ export const overlay = Schema.Struct({
   appConfig: Schema.Record(Schema.String, Schema.Json),
 });
 
-/** Another program wrote the sidecar since this host last read or wrote it. */
-const changed = () =>
+/**
+ * Another program wrote the sidecar since this host last read or wrote it, and the save
+ * kept `copies` of versions it could not leave at the sidecar's path.
+ */
+const changed = (copies: ReadonlyArray<string> = []) =>
   new Protocol.Problems.DecisionRequiredProblem({
-    detail: "The notebook sidecar changed on disk.",
+    detail: "The notebook sidecar changed on disk." + FileStore.keptCopies(copies),
     decisions: [
       {
         id: "sidecar",
@@ -112,8 +116,8 @@ export const open = Effect.fnUntraced(function* (
 
     const saved = yield* attempt(() => Files.replaceAt(file, raw, current));
 
-    if (saved === null) {
-      return yield* changed();
+    if (saved.kind === "conflict") {
+      return yield* changed(saved.copies);
     }
     previous = raw;
   }, lock.withPermits(1));
