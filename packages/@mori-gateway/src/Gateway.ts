@@ -21,6 +21,10 @@
  * Every host answers through the same marimo host protocol, so a client that renders
  * one renders them all, and switching hosts is switching an id in a URL.
  *
+ * With a {@link Options.render} function, the gateway also serves `POST
+ * /api/hosts/<id>/render`, which renders a notebook's cell, frame or canvas as an
+ * image or markup with the host's credentials, for the web app, agents and checks.
+ *
  * @example
  * ```ts
  * import { Effect } from "effect";
@@ -110,7 +114,30 @@ export interface Options {
   readonly stateDir?: string | undefined;
   /** The attachment name event streams announce when the client sends none. */
   readonly clientName?: string | undefined;
+  /** Answers `POST /api/hosts/<id>/render`. Without it, the route is not served. */
+  readonly render?: Render | undefined;
 }
+
+/** A host a render reaches, with the credentials the gateway holds for it. */
+export interface RenderHost {
+  readonly id: string;
+  readonly url: string;
+  readonly token: string;
+}
+
+/** Who a render's notebook stream says is attached, from the request's headers. */
+export interface RenderAttachment {
+  readonly kind?: string | undefined;
+  readonly name?: string | undefined;
+  readonly identity?: string | undefined;
+}
+
+/** Renders the request `body` on `host` and answers a status and a JSON body. */
+export type Render = (
+  host: RenderHost,
+  body: string,
+  attachment: RenderAttachment,
+) => Promise<{ readonly status: number; readonly body: unknown }>;
 
 /** A running gateway. */
 export interface Served {
@@ -1130,6 +1157,44 @@ export function createHandler(options: Options & { readonly origin: () => string
         layoutRoute[1],
         url.searchParams.get("notebook") ?? "",
       );
+      return;
+    }
+
+    const renderRoute = /^\/api\/hosts\/([A-Za-z0-9_-]{1,64})\/render$/.exec(
+      url.pathname,
+    );
+    if (renderRoute?.[1] !== undefined && options.render !== undefined) {
+      if (request.method !== "POST") {
+        json(response, 405, { error: "Render with POST." });
+        return;
+      }
+      const host = await connection(renderRoute[1]);
+      if (host === undefined) {
+        json(response, 404, {
+          code: "host-unavailable",
+          error: "This host is no longer available.",
+        });
+        return;
+      }
+      const body = await readBody(request, registrationLimit);
+      if (body === undefined) {
+        tooLarge(response, registrationLimit, false);
+        return;
+      }
+      const header = (name: string) => {
+        const value = request.headers[name];
+        return typeof value === "string" ? value : undefined;
+      };
+      const answer = await options.render(
+        { id: host.summary.id, url: host.summary.url, token: host.token },
+        body.toString("utf8"),
+        {
+          kind: header("marimo-attachment-kind") ?? "browser",
+          name: header("marimo-attachment-name") ?? clientName,
+          identity: header("marimo-attachment-identity"),
+        },
+      );
+      json(response, answer.status, answer.body);
       return;
     }
 

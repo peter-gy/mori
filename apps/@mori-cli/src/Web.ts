@@ -6,6 +6,10 @@
 import * as NodeFs from "node:fs";
 import * as NodePath from "node:path";
 import * as Gateway from "@mori/gateway/Gateway";
+import * as Endpoint from "@mori/render/Endpoint";
+import * as Raster from "@mori/render/Raster";
+import * as Render from "@mori/render/Render";
+import { Effect, Layer } from "effect";
 
 /** Where `@mori/web` builds to, next to this app in the workspace. */
 const webDist = NodePath.resolve(import.meta.dirname, "../../@mori-web/dist");
@@ -29,17 +33,24 @@ export interface Options {
 export const built = (web: string = webDist) =>
   NodeFs.existsSync(NodePath.join(web, "index.html")) ? web : undefined;
 
-/** Serves the web app until the scope closes. */
+/** Renders notebooks for the gateway's render endpoint. */
+const renderer = Render.layer.pipe(Layer.provide(Raster.layerSvg));
+
+/** Serves the web app, and renders for it, until the scope closes. */
 export const serve = (options: Options) =>
-  Gateway.serve({
-    web: options.web ?? webDist,
-    port: options.port,
-    launchKey: options.launchKey,
-    publicOrigins: options.publicOrigins,
-    hosts: options.hosts,
-    discover: options.discover,
-    stateDir: options.stateDir,
-    clientName: "mori-web",
+  Effect.gen(function* () {
+    const render = yield* Endpoint.make.pipe(Effect.provide(renderer));
+    return yield* Gateway.serve({
+      web: options.web ?? webDist,
+      port: options.port,
+      launchKey: options.launchKey,
+      publicOrigins: options.publicOrigins,
+      hosts: options.hosts,
+      discover: options.discover,
+      stateDir: options.stateDir,
+      clientName: "mori-web",
+      render,
+    });
   });
 
 /** Shows gateway addresses, including launch credentials when requested. */

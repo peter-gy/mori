@@ -20,7 +20,9 @@ import { Effect, Layer, Schema, Stream } from "effect";
 import { Tool } from "effect/ai";
 import * as Hosts from "./Hosts.ts";
 import * as Mcp from "./Mcp.ts";
+import * as Cache from "@mori/render/Cache";
 import * as Reads from "./Reads.ts";
+import * as Renders from "./Renders.ts";
 import * as Skill from "./Skill.ts";
 import * as Handlers from "./Handlers.ts";
 import * as Tools from "./Tools.ts";
@@ -62,6 +64,27 @@ const usage = (tools: ReadonlyArray<Name>) =>
     "",
     "Run `mori agent <tool> '<json>'`. `mori agent help <tool>` prints a tool's parameters, and `mori agent skill <dir>` writes the mori-notebooks skill.",
   ].join("\n");
+
+/**
+ * A result with its rendered bytes written to mori's render cache and replaced by the
+ * file's `path`, which a harness opens as an image. Other results pass unchanged.
+ */
+const written = (result: unknown) => {
+  const rendered = Renders.decodeResult(result);
+  if (rendered === undefined) {
+    return Effect.succeed(result);
+  }
+  const { data, ...metadata } = rendered;
+  const path = NodePath.join(
+    Cache.renders(),
+    `${metadata.key}.${Cache.extension(metadata.mime_type)}`,
+  );
+  return Effect.promise(async () => {
+    await NodeFs.mkdir(NodePath.dirname(path), { recursive: true });
+    await NodeFs.writeFile(path, Buffer.from(data, "base64"));
+    return { ...metadata, path };
+  });
+};
 
 /** Runs one command of `mori agent`. */
 export const run = (options: Options, args: ReadonlyArray<string>) =>
@@ -130,13 +153,13 @@ export const run = (options: Options, args: ReadonlyArray<string>) =>
     const toolkit = yield* Tools.toolkit;
     const outcome = yield* toolkit.handle(name, params).pipe(
       Effect.flatMap(Stream.runLast),
-      Effect.map((last) =>
+      Effect.flatMap((last) =>
         last._tag === "None"
-          ? { ok: false, output: "The tool returned nothing.\n" }
-          : {
+          ? Effect.succeed({ ok: false, output: "The tool returned nothing.\n" })
+          : Effect.map(written(last.value.encodedResult), (result) => ({
               ok: !last.value.isFailure,
-              output: `${JSON.stringify(last.value.encodedResult)}\n`,
-            },
+              output: `${JSON.stringify(result)}\n`,
+            })),
       ),
       Effect.catch((error) =>
         Effect.succeed({

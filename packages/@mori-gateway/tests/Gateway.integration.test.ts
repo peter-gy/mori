@@ -236,6 +236,53 @@ describe("Gateway.serve", () => {
     ]);
   });
 
+  it("renders on a host with its credentials and the caller's attachment", async () => {
+    const calls: Array<{
+      host: Gateway.RenderHost;
+      body: string;
+      attachment: Gateway.RenderAttachment;
+    }> = [];
+    const served = await start({
+      hosts: [
+        { id: "lab", name: "Lab book", url: "http://127.0.0.1:9/api", token: "secret" },
+      ],
+      render: async (host, body, attachment) => {
+        calls.push({ host, body, attachment });
+        return { status: 200, body: { render: "ok" } };
+      },
+    });
+    const refused = await fetch(`${served.origin}/api/hosts/lab/render`, {
+      method: "POST",
+      headers: { origin: served.origin },
+      body: "{}",
+    });
+    expect(refused.status).toBe(401);
+    const response = await fetch(`${served.origin}/api/hosts/lab/render`, {
+      method: "POST",
+      headers: {
+        ...(await session(served)),
+        "marimo-attachment-kind": "agent",
+        "marimo-attachment-identity": "agent-1",
+      },
+      body: '{"notebook":"n1","cell":"chart"}',
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ render: "ok" });
+    expect(calls).toEqual([
+      {
+        host: { id: "lab", url: "http://127.0.0.1:9/api", token: "secret" },
+        body: '{"notebook":"n1","cell":"chart"}',
+        attachment: { kind: "agent", name: "mori-web", identity: "agent-1" },
+      },
+    ]);
+    const missing = await fetch(`${served.origin}/api/hosts/gone/render`, {
+      method: "POST",
+      headers: await session(served),
+      body: "{}",
+    });
+    expect(missing.status).toBe(404);
+  });
+
   it("trades the launch key for a session and keeps host tokens on the server", async () => {
     const host = await upstream();
     const served = await start({

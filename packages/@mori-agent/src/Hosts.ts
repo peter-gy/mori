@@ -25,6 +25,8 @@ export interface Host {
   /** The program that published the host, such as `mori-sql` or `marimo`. */
   readonly name: string;
   readonly url: string;
+  /** The host's bearer token, which the renderer's gateway reaches the host with. */
+  readonly token: string;
   readonly client: Client;
   readonly catalog: Session.HostSession;
 }
@@ -198,6 +200,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           id: found.id,
           name: found.name,
           url: found.url,
+          token: found.token,
           client,
           catalog: new Session.HostSession(client),
         };

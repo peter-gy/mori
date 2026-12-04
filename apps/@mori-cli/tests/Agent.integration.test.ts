@@ -85,7 +85,7 @@ afterAll(async () => {
 async function agent(...args: ReadonlyArray<string>) {
   const child = NodeChild.spawn("bun", [main, "agent", ...args], {
     cwd: state,
-    env: { ...process.env, XDG_STATE_HOME: state },
+    env: { ...process.env, XDG_STATE_HOME: state, XDG_CACHE_HOME: state },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let stdout = "";
@@ -135,7 +135,7 @@ const Failed = Schema.Struct({
 async function mcp() {
   const child = NodeChild.spawn("bun", [main, "mcp", "--name", "test-agent"], {
     cwd: state,
-    env: { ...process.env, XDG_STATE_HOME: state },
+    env: { ...process.env, XDG_STATE_HOME: state, XDG_CACHE_HOME: state },
     stdio: ["pipe", "pipe", "pipe"],
   });
   children.add(child);
@@ -1318,5 +1318,181 @@ describe("mori agent", () => {
       }),
     );
     expect(edited.code).toBe(0);
+  }, 60_000);
+});
+
+const Block = Schema.Struct({
+  type: Schema.String,
+  text: Schema.optionalKey(Schema.String),
+  data: Schema.optionalKey(Schema.String),
+  mimeType: Schema.optionalKey(Schema.String),
+  resource: Schema.optionalKey(
+    Schema.Struct({ mimeType: Schema.String, text: Schema.String }),
+  ),
+});
+const Rendered = Schema.Struct({
+  target: Schema.Struct({ kind: Schema.String, id: Schema.String }),
+  format: Schema.String,
+  mime_type: Schema.String,
+  width: Schema.optionalKey(Schema.Number),
+  height: Schema.optionalKey(Schema.Number),
+  alt: Schema.String,
+  renderer: Schema.String,
+  key: Schema.String,
+});
+
+/** A PNG's size from its header. */
+const pngSize = (bytes: Buffer) => ({
+  signature: bytes.subarray(1, 4).toString("latin1"),
+  width: bytes.readUInt32BE(16),
+  height: bytes.readUInt32BE(20),
+});
+
+/** Runs a notebook, then renders one of its cells over MCP. */
+async function rendered(
+  target: { readonly host: string; readonly notebook: string },
+  cell: string,
+  options: Readonly<Record<string, Schema.Json>> = {},
+) {
+  const session = await mcp();
+  try {
+    await session.call(Schema.Json, "runtime_run", { ...target, timeout_ms: 180_000 });
+    const result = await session.request(
+      Schema.Struct({
+        content: Schema.Array(Block),
+        isError: Schema.optionalKey(Schema.Boolean),
+      }),
+      "tools/call",
+      { name: "notebook_render", arguments: { ...target, cell, ...options } },
+    );
+    expect(result.isError ?? false, result.content[0]?.text).toBe(false);
+    const [text, body] = result.content;
+    return {
+      metadata: Schema.decodeUnknownSync(Schema.fromJsonString(Rendered))(
+        text?.text ?? "",
+      ),
+      body,
+    };
+  } finally {
+    await session.close();
+  }
+}
+
+/** The image block of a render, checked against the size its metadata reports. */
+function image(render: Awaited<ReturnType<typeof rendered>>) {
+  expect(render.body?.type).toBe("image");
+  expect(render.body?.mimeType).toBe("image/png");
+  const size = pngSize(Buffer.from(render.body?.data ?? "", "base64"));
+  expect(size).toEqual({
+    signature: "PNG",
+    width: render.metadata.width,
+    height: render.metadata.height,
+  });
+  return size;
+}
+
+describe("notebook_render", () => {
+  it("draws a Lua scene with resvg and labels it with the scene's title", async () => {
+    const render = await rendered(
+      { host: "mori-lua", notebook: "automata.lua" },
+      "pattern",
+    );
+    expect(render.metadata).toMatchObject({ renderer: "resvg", format: "png" });
+    expect(render.metadata.alt).toContain("Rule 30");
+    expect(image(render).width).toBeGreaterThan(1000);
+  }, 120_000);
+
+  it("draws a JavaScript chart, which arrives as HTML holding one SVG", async () => {
+    const render = await rendered(
+      { host: "mori-js", notebook: "pricing.js" },
+      "trend",
+      {
+        width: 480,
+      },
+    );
+    expect(render.metadata.renderer).toBe("resvg");
+    expect(render.metadata.alt).toBe("Monthly recurring revenue and costs, USD");
+    expect(image(render).width).toBe(960);
+  }, 120_000);
+
+  it("draws a composite notebook's Lua chart from its Malloy and JavaScript cells", async () => {
+    const render = await rendered(
+      { host: "mori-compose", notebook: "coffee.mori" },
+      "chart",
+    );
+    expect(render.metadata).toMatchObject({
+      renderer: "resvg",
+      target: { id: "chart" },
+    });
+    image(render);
+  }, 120_000);
+
+  it("renders a SQL result's rows on the server, read through the host", async () => {
+    const render = await rendered(
+      { host: "mori-sql", notebook: "ecommerce_analytics.duckdb" },
+      "monthly",
+      { format: "html" },
+    );
+    expect(render.metadata).toMatchObject({
+      renderer: "server",
+      mime_type: "text/html",
+    });
+    expect(render.body?.resource?.mimeType).toBe("text/html");
+    expect(render.body?.resource?.text).toMatch(/role="gridcell"[^>]*>2024-01-01</);
+  }, 120_000);
+
+  it("renders a Malloy query's rows on the server", async () => {
+    const render = await rendered(
+      { host: "mori-malloy", notebook: "shop.malloynb" },
+      "regions",
+      { format: "html" },
+    );
+    expect(render.body?.resource?.text).toContain('role="gridcell"');
+  }, 120_000);
+
+  it.skipIf(!checkout)(
+    "draws a Python chart that marimo sends as an inline SVG",
+    async () => {
+      const render = await rendered(
+        { host: "marimo", notebook: "carbon_budget.py" },
+        "emissions_chart",
+      );
+      expect(render.metadata.renderer).toBe("resvg");
+      image(render);
+    },
+    180_000,
+  );
+
+  it("writes a render from the shell to a file and prints its path", async () => {
+    const target = { host: "mori-lua", notebook: "automata.lua" };
+    await agent("runtime_run", JSON.stringify(target));
+    const run = await agent(
+      "notebook_render",
+      JSON.stringify({ ...target, cell: "pattern" }),
+    );
+    expect(run.code, run.stderr).toBe(0);
+    const printed = Schema.decodeUnknownSync(
+      Schema.fromJsonString(Schema.Struct({ ...Rendered.fields, path: Schema.String })),
+    )(run.stdout);
+    expect(printed.path.startsWith(NodePath.join(state, "mori", "renders"))).toBe(true);
+    expect(pngSize(await NodeFs.readFile(printed.path))).toMatchObject({
+      signature: "PNG",
+      width: printed.width,
+    });
+  }, 120_000);
+
+  it("names the cell it can't find, with the step that lists cells", async () => {
+    const session = await mcp();
+    try {
+      const failed = await session.fail("notebook_render", {
+        host: "mori-lua",
+        notebook: "automata.lua",
+        cell: "nowhere",
+      });
+      expect(failed.problem.title).toBe("Unknown cell");
+      expect(failed.next).toContain("notebook_read");
+    } finally {
+      await session.close();
+    }
   }, 60_000);
 });

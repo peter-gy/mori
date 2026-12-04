@@ -20,7 +20,7 @@
 
 /** What an SVG root declares about itself. */
 export interface Metadata {
-  /** The text of the root's own `<title>`, whitespace collapsed. */
+  /** The text of the root's own `<title>`, or its `aria-label`, whitespace collapsed. */
   readonly title?: string;
   /** The text of the root's own `<desc>`, whitespace collapsed. */
   readonly description?: string;
@@ -146,7 +146,13 @@ export function metadata(document: string): Metadata {
   const width = pixels(attribute(root, "width"));
   const height = pixels(attribute(root, "height"));
   const declared: Mutable = {};
-  const title = found.get("title");
+  // A chart that labels its root with `aria-label` instead of a `<title>` names itself there.
+  const label = attribute(root, "aria-label");
+  const title =
+    found.get("title") ??
+    (label === undefined
+      ? undefined
+      : decodeText(label).trim().replaceAll(/\s+/g, " "));
   const description = found.get("desc");
   if (title) {
     declared.title = title;

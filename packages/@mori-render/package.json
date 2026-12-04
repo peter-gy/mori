@@ -7,15 +7,23 @@
   ],
   "exports": {
     "./Approach": "./src/Approach.ts",
+    "./Cache": "./src/Cache.ts",
+    "./Endpoint": "./src/Endpoint.ts",
     "./Frame": "./src/Frame.ts",
     "./Media": "./src/Media.ts",
+    "./Raster": "./src/Raster.ts",
     "./RelationTable": "./src/relation/RelationTable.ts",
+    "./Render": "./src/Render.ts",
+    "./Root": "./src/Root.ts",
+    "./Svg": "./src/Svg.ts",
     "./style.css": "./src/style.css"
   },
   "dependencies": {
+    "@mori/clients": "workspace:*",
     "@mori/design": "workspace:*",
     "@mori/protocol": "workspace:*",
     "@mori/view": "workspace:*",
+    "@resvg/resvg-js": "2.6.2",
     "effect": "4.2.0"
   }
 }

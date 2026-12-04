@@ -10,13 +10,16 @@
     "./Layouts": "./src/Layouts.ts",
     "./Mcp": "./src/Mcp.ts",
     "./Reads": "./src/Reads.ts",
+    "./Renders": "./src/Renders.ts",
     "./Shell": "./src/Shell.ts",
     "./Tools": "./src/Tools.ts"
   },
   "dependencies": {
     "@marimo-team/host-protocol": "file:../../vendor/host-protocol",
     "@mori/clients": "workspace:*",
+    "@mori/gateway": "workspace:*",
     "@mori/protocol": "workspace:*",
+    "@mori/render": "workspace:*",
     "apache-arrow": "^21.2.0",
     "effect": "4.2.0"
   }

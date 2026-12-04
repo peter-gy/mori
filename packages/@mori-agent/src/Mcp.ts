@@ -28,9 +28,11 @@ import {
   Stream,
 } from "effect";
 import { McpProtocol, McpServer } from "effect/ai";
+import type { McpSchema } from "effect/ai";
 import * as Guide from "@mori/protocol/Guide";
 import * as Hosts from "./Hosts.ts";
 import * as Reads from "./Reads.ts";
+import * as Renders from "./Renders.ts";
 import * as Skill from "./Skill.ts";
 import * as Handlers from "./Handlers.ts";
 import * as Tools from "./Tools.ts";
@@ -103,6 +105,39 @@ const json = (result: unknown) => [
   { type: "text" as const, text: JSON.stringify(result) },
 ];
 
+/**
+ * Returns a render as its metadata in a text block, then the image itself, or the SVG
+ * or HTML document as an embedded resource.
+ */
+const rendered = (result: Schema.Json): McpSchema.CallToolResult["content"] => {
+  const decoded = Renders.decodeResult(result);
+  if (decoded === undefined) {
+    return json(result);
+  }
+  const { data, ...metadata } = decoded;
+  const text = { type: "text" as const, text: JSON.stringify(metadata) };
+  return metadata.mime_type.startsWith("image/") && metadata.format === "png"
+    ? [
+        text,
+        {
+          type: "image" as const,
+          data: Buffer.from(data, "base64"),
+          mimeType: metadata.mime_type,
+        },
+      ]
+    : [
+        text,
+        {
+          type: "resource" as const,
+          resource: {
+            uri: `mori://renders/${metadata.key}`,
+            mimeType: metadata.mime_type,
+            text: Buffer.from(data, "base64").toString("utf8"),
+          },
+        },
+      ];
+};
+
 /** How `mori mcp` reaches hosts. */
 export type Options = Hosts.Options;
 
@@ -128,9 +163,12 @@ export const layer = (options: Options) =>
         onStdinEnd: "interrupt",
         registrations: Layer.mergeAll(
           McpServer.toolkit(Tools.toolkit, {
-            content: Object.fromEntries(
-              Object.keys(Tools.toolkit.tools).map((name) => [name, json]),
-            ),
+            content: {
+              ...Object.fromEntries(
+                Object.keys(Tools.toolkit.tools).map((name) => [name, json]),
+              ),
+              notebook_render: rendered,
+            },
           }).pipe(Layer.provide(Handlers.layer)),
           McpServer.resource({
             uri: "mori://guide",

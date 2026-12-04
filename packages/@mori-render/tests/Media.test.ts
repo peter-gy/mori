@@ -182,6 +182,12 @@ describe("SVG metadata", () => {
     ).toEqual({ title: "→ east" });
   });
 
+  it("takes a root's aria-label when it has no title", () => {
+    expect(Svg.metadata('<svg aria-label="Waits &amp; queues"><g/></svg>')).toEqual({
+      title: "Waits & queues",
+    });
+  });
+
   it("declares nothing for a document whose root isn't svg", () => {
     expect(Svg.metadata("<div><svg><title>inner</title></svg></div>")).toEqual({});
   });

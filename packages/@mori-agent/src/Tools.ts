@@ -15,6 +15,7 @@
 import { ClientApi } from "@mori/protocol";
 import * as Canvas from "@mori/protocol/Canvas";
 import { Query } from "@mori/protocol/Relations";
+import * as Render from "@mori/render/Render";
 import { Schemas } from "@mori/protocol/Schemas";
 import { Context, Option, Schema } from "effect";
 import { Tool, Toolkit } from "effect/ai";
@@ -401,6 +402,12 @@ export const ValueRead = tool(
   },
 ).annotate(Tool.Readonly, true);
 
+export const NotebookRender = tool(
+  "notebook_render",
+  "Renders what a person sees of a cell's output, a frame, or the whole canvas, as a PNG image. Pass one of `cell`, `frame`, and `canvas: true`. A tall output comes in bands: render again from `next_offset`.",
+  { ...target, ...Render.Request.fields },
+).annotate(Tool.Readonly, true);
+
 export const SqlCatalog = tool(
   "sql_catalog",
   describe(
@@ -474,6 +481,7 @@ export const toolkit = Toolkit.make(
   NotebookDelete,
   NotebookOpen,
   OutputRead,
+  NotebookRender,
   RelationQuery,
   RelationExport,
   ValueRead,

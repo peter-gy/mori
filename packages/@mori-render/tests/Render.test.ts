@@ -1,0 +1,143 @@
+import { describe, expect, it } from "@effect/vitest";
+import * as Gateway from "@mori/view/Gateway";
+import { Effect, Layer } from "effect";
+import * as Png from "../src/Png.ts";
+import * as Raster from "../src/Raster.ts";
+import * as Render from "../src/Render.ts";
+import { notebook, scene } from "./notebook.ts";
+
+const png =
+  "iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAYAAAC56t6BAAAAEklEQVR42mNk+M9QzwAEjDAGACCDAv8cI7IoAAAAAElFTkSuQmCC";
+
+const tall = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="1200"><title>A tall strip</title><rect width="400" height="1200" fill="#167e6c"/></svg>`;
+
+const fixture = notebook([
+  { id: "scene", output: { mimetype: "image/svg+xml", data: scene } },
+  { id: "chart", defs: ["figure"], output: { mimetype: "text/html", data: scene } },
+  { id: "plot", output: { mimetype: "image/png", data: png } },
+  {
+    id: "notes",
+    output: { mimetype: "text/markdown", data: "# Coffee\n\nCups by hour." },
+  },
+  { id: "strip", output: { mimetype: "image/svg+xml", data: tall } },
+  { id: "broken", error: { name: "ValueError", message: "no cups" } },
+]);
+
+const RenderLive = Render.layer.pipe(
+  Layer.provide(Raster.layerSvg),
+  Layer.provideMerge(Gateway.layer({ origin: "http://127.0.0.1:9" })),
+);
+
+const render = (request: Render.Request) =>
+  Effect.flatMap(Render.Service, (renderer) =>
+    renderer.render({
+      target: { host: "h", notebook: "n" },
+      snapshot: fixture,
+      request,
+    }),
+  );
+
+describe("rendering a cell", () => {
+  it.layer(RenderLive)((it) => {
+    it.effect("draws an SVG output with resvg at twice its CSS size", () =>
+      Effect.gen(function* () {
+        const rendered = yield* render({ cell: "scene" });
+        expect(rendered.metadata).toMatchObject({
+          format: "png",
+          renderer: "resvg",
+          width: 640,
+          height: 360,
+          scale: 2,
+          alt: "Fireflies at dusk. Twelve lights over a field",
+          clipped: false,
+        });
+        expect(Png.size(rendered.data)).toEqual({ width: 640, height: 360 });
+      }),
+    );
+
+    it.effect(
+      "finds a cell by a variable it defines and treats a lone inline SVG as SVG",
+      () =>
+        Effect.gen(function* () {
+          const rendered = yield* render({ cell: "figure", width: 240 });
+          expect(rendered.metadata.target).toMatchObject({ kind: "cell", id: "chart" });
+          expect(rendered.metadata.renderer).toBe("resvg");
+          expect(Png.size(rendered.data)).toEqual({ width: 480, height: 270 });
+        }),
+    );
+
+    it.effect("passes a PNG through unchanged", () =>
+      Effect.gen(function* () {
+        const rendered = yield* render({ cell: "plot" });
+        expect(rendered.metadata).toMatchObject({
+          renderer: "image",
+          width: 2,
+          height: 3,
+        });
+        expect(Buffer.from(rendered.data).toString("base64")).toBe(png);
+      }),
+    );
+
+    it.effect("cuts a tall output into bands at the long edge", () =>
+      Effect.gen(function* () {
+        const first = yield* render({ cell: "strip" });
+        expect(first.metadata).toMatchObject({
+          width: 800,
+          height: 1568,
+          clipped: true,
+          next_offset: 784,
+        });
+        const second = yield* render({ cell: "strip", offset: 784 });
+        expect(second.metadata).toMatchObject({ height: 832, clipped: false });
+        expect(second.metadata.key).not.toBe(first.metadata.key);
+      }),
+    );
+
+    it.effect("returns an SVG output's own document as svg", () =>
+      Effect.gen(function* () {
+        const rendered = yield* render({ cell: "chart", format: "svg" });
+        expect(rendered.metadata.mime_type).toBe("image/svg+xml");
+        expect(new TextDecoder().decode(rendered.data)).toContain(
+          "<title>Fireflies at dusk</title>",
+        );
+      }),
+    );
+
+    it.effect("saves Markdown and errors as a standalone HTML document", () =>
+      Effect.gen(function* () {
+        const notes = yield* render({ cell: "notes", format: "html" });
+        const page = new TextDecoder().decode(notes.data);
+        expect(notes.metadata.mime_type).toBe("text/html");
+        expect(page).toMatch(/<h1[^>]*>Coffee<\/h1>/);
+        expect(page).toContain("--surface");
+        expect(page).not.toContain("<script");
+        const broken = yield* render({ cell: "broken", format: "html" });
+        expect(new TextDecoder().decode(broken.data)).toContain("ValueError: no cups");
+      }),
+    );
+
+    it.effect("says what to do when an output needs a browser it doesn't have", () =>
+      Effect.gen(function* () {
+        const problem = yield* Effect.flip(render({ cell: "notes" }));
+        expect(problem.title).toBe("This output needs a browser to render");
+      }),
+    );
+
+    it.effect("names an unknown cell", () =>
+      Effect.gen(function* () {
+        const problem = yield* Effect.flip(render({ cell: "missing" }));
+        expect(problem.title).toBe("Unknown cell");
+      }),
+    );
+
+    it.effect("keys a render by what it depends on", () =>
+      Effect.gen(function* () {
+        const light = yield* render({ cell: "scene" });
+        const again = yield* render({ cell: "scene" });
+        const dark = yield* render({ cell: "scene", theme: "dark" });
+        expect(again.metadata.key).toBe(light.metadata.key);
+        expect(dark.metadata.key).not.toBe(light.metadata.key);
+      }),
+    );
+  });
+});
