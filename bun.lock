@@ -19,6 +19,7 @@
         "mori": "./src/main.ts",
       },
       "dependencies": {
+        "@mori/agent": "workspace:*",
         "@mori/clients": "workspace:*",
         "@mori/compose": "workspace:*",
         "@mori/core": "workspace:*",
@@ -54,6 +55,14 @@
       "devDependencies": {
         "@marimo-team/client": "file:../../vendor/client",
         "@mori/clients": "workspace:*",
+      },
+    },
+    "packages/@mori-agent": {
+      "name": "@mori/agent",
+      "dependencies": {
+        "@mori/clients": "workspace:*",
+        "@mori/protocol": "workspace:*",
+        "effect": "4.2.0",
       },
     },
     "packages/@mori-clients": {
@@ -334,6 +343,8 @@
     "@malloydata/motly-ts-parser": ["@malloydata/motly-ts-parser@0.9.1", "", {}, "sha512-D7wJCnF66NkYLdMHixZnHXBjssBNpSXJJ53Q5P1Kz5DqQfFNQ3Oe4DyQ1Tm9BAZqAiBLXavvTeOhsw3B61FWhQ=="],
 
     "@malloydata/syntax-highlight": ["@malloydata/syntax-highlight@0.0.441", "", {}, "sha512-Nzmmi2bvhxx2jajef6utcV3gSylmh1jwXkJ0A+kIVyr+lQwdJYnvSspULsmf8i5yQw/8VQ2ZpXEuWMdcJ8YROg=="],
+
+    "@mori/agent": ["@mori/agent@workspace:packages/@mori-agent"],
 
     "@mori/cli": ["@mori/cli@workspace:apps/@mori-cli"],
 

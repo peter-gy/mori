@@ -1,0 +1,91 @@
+/**
+ * How a tool tells an agent what went wrong and what to do next.
+ *
+ * Every failure carries the host's problem, or one the agent surface raises itself, and
+ * one `next` step. A request whose answer was lost after it was sent has the outcome
+ * `unknown`: the host may have applied it, so the agent reads before it retries.
+ *
+ * @module
+ */
+import type { Problem } from "@mori/clients/Client";
+import { Schema } from "effect";
+
+/** A failed tool call: the problem, the next step, and whether it may have applied. */
+export const Failure = Schema.Struct({
+  problem: Schema.Struct({
+    type: Schema.String,
+    title: Schema.String,
+    status: Schema.Number,
+    detail: Schema.NullOr(Schema.String),
+  }),
+  next: Schema.String,
+  /** `refused` when nothing changed, `unknown` when the host may have applied it. */
+  outcome: Schema.Literals(["refused", "unknown"]),
+  /** What the host holds now, when a precondition failed or a decision is needed. */
+  current: Schema.NullOr(Schema.Json),
+}).annotate({ identifier: "MoriAgentFailure" });
+export type Failure = typeof Failure.Type;
+
+const steps = new Map([
+  ["not-found", "Call catalog_read to list the hosts and their notebooks."],
+  [
+    "forbidden",
+    "This notebook does not permit the operation. Check its `operations` in catalog_read.",
+  ],
+  [
+    "unsupported-operation",
+    "This host does not offer the operation. Check the notebook's `operations` in catalog_read.",
+  ],
+  [
+    "precondition-failed",
+    "Someone changed it since you read it. Call notebook_read, apply your change to what is there now, and retry.",
+  ],
+  ["no-runtime", "Call runtime_start, then retry."],
+  ["conflict", "Call notebook_read to see the notebook's current state, then decide."],
+  [
+    "decision-required",
+    "Call the tool again with `decisions`, mapping each decision id in `current` to an option id.",
+  ],
+  ["invalid-request", "Change the request as the detail says and send it again."],
+  [
+    "stale-binding",
+    "The binding moved on. Call notebook_read for its current runtime_id and revision, then commit again.",
+  ],
+]);
+
+/** A failure from a problem the host answered with. */
+export function fromProblem(problem: Problem, current: Schema.Json = null): Failure {
+  const kind = problem.type.split(":").at(-1) ?? problem.type;
+  return {
+    problem: {
+      type: problem.type,
+      title: problem.title,
+      status: problem.status,
+      detail: problem.detail ?? null,
+    },
+    next: steps.get(kind) ?? "Call notebook_read to see the notebook's current state.",
+    outcome: "refused",
+    current,
+  };
+}
+
+/** A failure the agent surface found before asking a host. */
+export const local = (title: string, detail: string, next: string): Failure => ({
+  problem: { type: "urn:mori:agent:refused", title, status: 400, detail },
+  next,
+  outcome: "refused",
+  current: null,
+});
+
+/** A request whose answer never arrived, so the host may have applied it. */
+export const unknown = (error: unknown): Failure => ({
+  problem: {
+    type: "urn:mori:agent:unreachable",
+    title: "The host did not answer",
+    status: 0,
+    detail: error instanceof Error ? error.message : String(error),
+  },
+  next: "The host may have applied this request. Call notebook_read before you retry it.",
+  outcome: "unknown",
+  current: null,
+});

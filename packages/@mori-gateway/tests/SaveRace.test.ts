@@ -34,6 +34,7 @@ const catalog = (path = "book.js"): CatalogState => ({
   status: "connected",
   host: null,
   composites: new Map(),
+  guides: new Map(),
   runtimes: new Map(),
   attachments: new Map(),
   projects: new Map([

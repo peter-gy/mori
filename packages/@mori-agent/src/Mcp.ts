@@ -1,0 +1,127 @@
+/**
+ * Serves the agent toolkit as an MCP server over standard input and output.
+ *
+ * `mori mcp` runs {@link layer}. A harness launches it as a subprocess, reads the
+ * {@link instructions} at connect, and calls the same tools `mori agent` runs from a
+ * shell. The server finds hosts through local discovery when it starts and again on
+ * every `catalog_read`, so hosts started later appear without a restart.
+ *
+ * @example
+ * ```ts
+ * import { Effect, Layer } from "effect";
+ * import * as Mcp from "@mori/agent/Mcp";
+ *
+ * Layer.launch(Mcp.layer({ name: "claude-code" })).pipe(Effect.runFork);
+ * ```
+ *
+ * @module
+ */
+import { Effect, Layer, Logger, PlatformError, Sink, Stdio, Stream } from "effect";
+import { McpProtocol, McpServer } from "effect/ai";
+import * as Guide from "@mori/protocol/Guide";
+import * as Hosts from "./Hosts.ts";
+import * as Reads from "./Reads.ts";
+import * as Handlers from "./Handlers.ts";
+import * as Tools from "./Tools.ts";
+
+/** The server's name and version as MCP clients see them. */
+export const server = { name: "mori", version: "0.1.0" };
+
+/**
+ * What an agent reads when it connects: the protocol guide, the hosts running now with
+ * the guides each declares, and where to start.
+ */
+export function instructions(hosts: ReadonlyArray<Hosts.Host>): string {
+  const listed =
+    hosts.length === 0
+      ? "No hosts are running yet. Start one, such as `mori demo`, then call catalog_read."
+      : hosts
+          .map((host) => {
+            const guides = [...host.catalog.state.guides.values()].map(
+              (guide) => guide.title,
+            );
+            const notebooks = host.catalog.state.notebooks.size;
+            return `- \`${host.id}\`: ${notebooks} ${notebooks === 1 ? "notebook" : "notebooks"}${guides.length === 0 ? "" : `. Guides: ${guides.join("; ")}`}`;
+          })
+          .join("\n");
+  return [
+    `# ${Guide.protocol.title}`,
+    Guide.protocol.body,
+    "## Hosts running now",
+    listed,
+    "Call catalog_read first. notebook_read returns the full guide for the notebook you work on.",
+  ].join("\n\n");
+}
+
+/** Standard input and output of this process, as `McpServer.layerStdio` reads them. */
+const stdio = Layer.succeed(
+  Stdio.Stdio,
+  Stdio.make({
+    args: Effect.sync(() => process.argv.slice(2)),
+    stdout: () =>
+      Sink.forEach((chunk: string | Uint8Array) =>
+        Effect.callback<void>((resume) => {
+          process.stdout.write(chunk, () => resume(Effect.void));
+        }),
+      ),
+    stderr: () =>
+      Sink.forEach((chunk: string | Uint8Array) =>
+        Effect.sync(() => {
+          process.stderr.write(chunk);
+        }),
+      ),
+    stdin: Stream.fromAsyncIterable(
+      process.stdin as AsyncIterable<Uint8Array>,
+      (cause) =>
+        PlatformError.systemError({
+          _tag: "Unknown",
+          module: "Stdio",
+          method: "stdin",
+          cause,
+        }),
+    ),
+  }),
+);
+
+/** Returns each tool result as one block of JSON text. */
+const json = (result: unknown) => [
+  { type: "text" as const, text: JSON.stringify(result, null, 1) },
+];
+
+/** How `mori mcp` reaches hosts. */
+export type Options = Hosts.Options;
+
+/**
+ * Runs the MCP server on this process's standard input and output until the client
+ * closes it.
+ */
+export const layer = (options: Options) =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const hosts = yield* Hosts.Service;
+      const found = yield* hosts.hosts;
+      return McpServer.layerStdio({
+        ...server,
+        description:
+          "Work with the notebooks of every mori and marimo host on this machine",
+        instructions: instructions(found.hosts),
+        protocols: [
+          McpProtocol.v2025_11_25,
+          McpProtocol.v2025_06_18,
+          McpProtocol.v2025_03_26,
+        ],
+        onStdinEnd: "interrupt",
+        registrations: McpServer.toolkit(Tools.toolkit, {
+          content: Object.fromEntries(
+            Object.keys(Tools.toolkit.tools).map((name) => [name, json]),
+          ),
+        }).pipe(Layer.provide(Handlers.layer)),
+      });
+    }),
+  ).pipe(
+    Layer.provide(stdio),
+    // Standard output carries the protocol, so logs go to standard error.
+    Layer.provide(Layer.succeed(Logger.LogToStderr, true)),
+    Layer.provide(Reads.memory),
+    Layer.provideMerge(Hosts.layer(options)),
+  );

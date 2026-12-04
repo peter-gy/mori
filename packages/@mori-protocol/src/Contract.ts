@@ -14,6 +14,7 @@ import type { HttpApiGroup } from "effect/http-api";
 import bindings from "./features/bindings.ts";
 import composite from "./features/composite.ts";
 import files, { group as filesGroup } from "./features/files.ts";
+import guide from "./features/guide.ts";
 import output from "./features/output.ts";
 import relations from "./features/relations.ts";
 import sql, { group as sqlGroup } from "./features/sql.ts";
@@ -29,6 +30,7 @@ const core = [
   output,
   bindings,
   syntax,
+  guide,
 ] as const;
 const extensions = [...core, sql, files] as const;
 const contract = makeHostContract(core);

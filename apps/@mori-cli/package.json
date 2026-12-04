@@ -9,6 +9,7 @@
     "./Serve": "./src/Serve.ts"
   },
   "dependencies": {
+    "@mori/agent": "workspace:*",
     "@mori/clients": "workspace:*",
     "@mori/compose": "workspace:*",
     "@mori/core": "workspace:*",

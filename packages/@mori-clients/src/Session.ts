@@ -42,6 +42,7 @@ import { Schemas } from "@mori/protocol/Schemas";
 import type { Binding } from "@mori/protocol/Bindings";
 import type { OutputPreview } from "@mori/protocol/Output";
 import type { Composite, Links, Segment } from "@mori/protocol/Composite";
+import type { Guide } from "@mori/protocol/Guide";
 import type { Syntax } from "@mori/protocol/Syntax";
 import type {
   AnalysisOutput,
@@ -216,6 +217,8 @@ export interface CatalogState {
   readonly status: Status;
   readonly host: HostOutput | null;
   readonly composites: ReadonlyMap<string, typeof Composite.Type>;
+  /** The agent guides the host declares, by id. */
+  readonly guides: ReadonlyMap<string, Guide>;
   readonly projects: ReadonlyMap<string, ProjectOutput>;
   readonly notebooks: ReadonlyMap<string, NotebookOutput>;
   readonly runtimes: ReadonlyMap<string, RuntimeOutput>;
@@ -231,6 +234,7 @@ const emptyCatalog: CatalogReduced = {
   runtimes: new Map(),
   attachments: new Map(),
   composites: new Map(),
+  guides: new Map(),
 };
 function reduceCatalog(s: CatalogReduced, e: CatalogStreamEvent): CatalogReduced {
   switch (e.event) {
@@ -247,6 +251,10 @@ function reduceCatalog(s: CatalogReduced, e: CatalogStreamEvent): CatalogReduced
         composites: new Map(s.composites).set(composite.notebook_id, composite),
       };
     }
+    case "mori.guide":
+      return { ...s, guides: put(s.guides, e.data["mori.guide"]) };
+    case "mori.guide.removed":
+      return { ...s, guides: drop(s.guides, e.data.id) };
     case "project":
       return { ...s, projects: put(s.projects, e.data.project) };
     case "project.removed":
@@ -672,6 +680,7 @@ export class NotebookSession {
   #closed = false;
   #state: NotebookState;
   #failure: StreamFailure | undefined;
+  #cursor: string | null = null;
 
   constructor(client: NotebookClient, options: NotebookSessionOptions = {}) {
     this.client = client;
@@ -686,6 +695,11 @@ export class NotebookSession {
     this.#events.subscribe(
       (event) => {
         this.#reduced = reduceNotebook(this.#reduced, event, this.#customLimit);
+        if (event.event === "reset") {
+          this.#cursor = null;
+        } else if (event.id !== undefined && this.#reduced.phase !== "snapshot") {
+          this.#cursor = event.id;
+        }
         this.#publish(event);
       },
       (error) => {
@@ -701,6 +715,16 @@ export class NotebookSession {
   /** The state after the latest event. */
   get state(): NotebookState {
     return this.#state;
+  }
+
+  /**
+   * The id of the latest event since the snapshot ended, or null before then.
+   *
+   * A stream opened with this cursor, as `client.events({ cursor })` opens one, receives
+   * every later change and no snapshot.
+   */
+  get cursor(): string | null {
+    return this.#cursor;
   }
 
   /** Why the stream stopped, when it stopped on its own. */

@@ -9,7 +9,10 @@ import * as NodeFs from "node:fs";
 import * as NodeFiles from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
+import * as AgentMcp from "@mori/agent/Mcp";
+import * as AgentShell from "@mori/agent/Shell";
 import { ComposeHost, Engines, Marimo } from "@mori/compose";
+import { stateDir } from "@mori/protocol/Discovery";
 import type * as Host from "@mori/core/Host";
 import type * as Gateway from "@mori/gateway/Gateway";
 import { JsHost } from "@mori/js";
@@ -17,10 +20,11 @@ import { LuaHost, writeExamples as writeLuaExamples } from "@mori/lua";
 import { MalloyHost, writeExamples as writeMalloyExamples } from "@mori/malloy";
 import { checkSqliteNode, SqlHost } from "@mori/sql";
 import type { CellFormat } from "@mori/sql";
-import { Cause, Effect, Exit, Fiber } from "effect";
-import type { Layer, Scope } from "effect";
+import { Cause, Effect, Exit, Fiber, Layer } from "effect";
+import type { Scope } from "effect";
 import * as Sources from "./Sources.ts";
 import * as Commands from "./Commands.ts";
+import type * as Connect from "./Connect.ts";
 import { UsageError } from "./Connect.ts";
 import * as Examples from "./Examples.ts";
 import { serveHost } from "./Serve.ts";
@@ -126,6 +130,8 @@ const engineNames = [...engines.keys()].join("|");
 const usage = `mori serves marimo hosts and works with the notebooks they serve.
 
 Usage
+  mori mcp                                   serve every host's notebooks to an agent over MCP on stdio
+  mori agent [tool] [json]                   call the same tools from a shell, JSON in and JSON out
   mori demo [dir]                            serve example SQL, JavaScript, Lua, Malloy, composite, and Python hosts in the browser
   mori web                                   open every host on this machine in the browser
   mori serve <${engineNames}> <path>              serve a host's API and publish its record
@@ -139,6 +145,9 @@ Usage
 Connection flags
   --url <url>        a host's API URL or origin, instead of local discovery
   --token-file <path>  read the host's bearer token from a file
+
+Agent flags
+  mcp, agent  --host <id> (repeatable, only these hosts)  --name <name> (shown to people)
 
 Command flags
   query   --cell <id>  --no-start
@@ -185,6 +194,8 @@ const options = {
   marimo: { type: "string" },
   python: { type: "string" },
   web: { type: "string" },
+  host: { type: "string", multiple: true },
+  name: { type: "string" },
   help: { type: "boolean", short: "h" },
 } as const;
 
@@ -221,6 +232,8 @@ const commands = new Map<
   { flags: ReadonlyArray<string>; min: number; max: number }
 >([
   ["help", { flags: [], min: 0, max: 0 }],
+  ["mcp", { flags: [...connectionFlags, "host", "name"], min: 0, max: 0 }],
+  ["agent", { flags: [...connectionFlags, "host", "name"], min: 0, max: Infinity }],
   ["hosts", { flags: connectionFlags, min: 0, max: 0 }],
   ["inspect", { flags: connectionFlags, min: 0, max: 1 }],
   ["watch", { flags: connectionFlags, min: 0, max: 1 }],
@@ -384,10 +397,10 @@ function webBuild(values: Values) {
   return web;
 }
 
-/** Runs a scoped program until Ctrl-C or SIGTERM closes its scope. */
+/** Runs a scoped program until it ends or Ctrl-C or SIGTERM closes its scope. */
 async function untilSignal(
   command: string,
-  program: Effect.Effect<never, unknown, Scope.Scope>,
+  program: Effect.Effect<unknown, unknown, Scope.Scope>,
 ) {
   const fiber = Effect.runFork(program.pipe(Effect.scoped));
   const done = new AbortController();
@@ -801,6 +814,49 @@ async function demo(values: Values, target: string | undefined) {
   );
 }
 
+/** How `mori mcp` and `mori agent` reach hosts and introduce the agent. */
+const agentOptions = (values: Values, flags: Connect.Flags) => ({
+  url: flags.url,
+  token: flags.token,
+  only: values.host,
+  name: values.name ?? process.env.MORI_AGENT_NAME ?? "agent",
+});
+
+async function mcp(values: Values, flags: Connect.Flags) {
+  await untilSignal(
+    "mcp",
+    Layer.launch(AgentMcp.layer(agentOptions(values, flags))).pipe(
+      // The client ends the session by closing standard input.
+      Effect.raceFirst(
+        Effect.callback<void>((resume) => {
+          process.stdin.once("end", () => resume(Effect.sleep("200 millis")));
+        }),
+      ),
+    ),
+  );
+}
+
+async function agent(
+  values: Values,
+  flags: Connect.Flags,
+  args: ReadonlyArray<string>,
+) {
+  const outcome = await Effect.runPromise(
+    AgentShell.run(
+      {
+        ...agentOptions(values, flags),
+        identity: `${agentOptions(values, flags).name}-shell`,
+        reads: NodePath.join(NodePath.dirname(stateDir()), "mori", "agent-reads.json"),
+      },
+      args,
+    ),
+  );
+  (outcome.ok ? process.stdout : process.stderr).write(outcome.output);
+  if (!outcome.ok) {
+    process.exitCode = 1;
+  }
+}
+
 async function main(argv: ReadonlyArray<string>) {
   const { values, positionals } = parse(argv);
   const [command, ...rest] = positionals;
@@ -826,6 +882,10 @@ async function main(argv: ReadonlyArray<string>) {
   };
 
   switch (command) {
+    case "mcp":
+      return mcp(values, flags);
+    case "agent":
+      return agent(values, flags, rest);
     case "hosts":
       return Commands.hosts(flags);
     case "inspect":
@@ -872,7 +932,7 @@ async function main(argv: ReadonlyArray<string>) {
 if (import.meta.main) {
   try {
     await main(process.argv.slice(2));
-    process.exit(0);
+    process.exit(process.exitCode ?? 0);
   } catch (error) {
     const usageError = error instanceof UsageError;
     process.stderr.write(

@@ -30,6 +30,11 @@ interface Mutation {
 interface Follow {
   readonly kinds?: ReadonlyArray<string> | undefined;
   readonly runId?: string | undefined;
+  /**
+   * Resumes after this event id instead of opening with a snapshot. The host replays
+   * what followed it, or sends `reset` and a fresh snapshot when it no longer can.
+   */
+  readonly cursor?: string | undefined;
   readonly onStatus?:
     | ((status: "connecting" | "connected" | "closed") => void)
     | undefined;
@@ -67,8 +72,8 @@ function follow<A, E>(
   options: Follow,
 ) {
   const controller = new AbortController();
-  let cursor: string | undefined;
-  let snapshot = true;
+  let cursor = options.cursor;
+  let snapshot = options.cursor === undefined;
   return {
     close: () => controller.abort(),
     subscribe(onEvent: (event: A) => void, onEnd: (error?: unknown) => void) {
