@@ -101,10 +101,8 @@ beforeAll(async () => {
 }, 120_000);
 
 afterAll(async () => {
-  await Promise.race([
-    Promise.all([browser?.close(), Effect.runPromise(Scope.close(scope, Exit.void))]),
-    NodeTimers.setTimeout(5000, undefined, { ref: false }),
-  ]);
+  await browser?.close();
+  await Effect.runPromise(Scope.close(scope, Exit.void));
   if (directory) {
     await NodeFs.rm(directory, { recursive: true, force: true });
   }
