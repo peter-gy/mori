@@ -16,17 +16,15 @@ const scope = Scope.makeUnsafe();
 let browser: Playwright.Browser;
 let directory: string;
 let launch: string;
-/** The code around the SQL of the cell under edit, as its host declares the cell. */
-let around = { head: 'result = mo.sql(f"""', tail: '""")' };
-/** Takes the code around the SQL from a generated `mo.sql` cell. */
-const adopt = (code: string) => {
-  around = {
-    head: code.slice(0, code.indexOf('f"""') + 4),
-    tail: code.slice(code.lastIndexOf('"""')),
-  };
+/**
+ * Drafts of the generated `mo.sql` cell whose code is `code`, each with another query
+ * in place of its SQL, keeping the code around it as the host declares the cell.
+ */
+const wrapper = (code: string) => {
+  const head = code.slice(0, code.indexOf('f"""') + 4);
+  const tail = code.slice(code.lastIndexOf('"""'));
+  return (sql: string) => `${head}\n${sql}\n${tail}`;
 };
-/** A draft of the cell under edit with `sql` in place of its query. */
-const wrap = (sql: string) => `${around.head}\n${sql}\n${around.tail}`;
 
 beforeAll(async () => {
   directory = await Fs.mkdtemp(Path.join(Os.tmpdir(), "mori-sql-browser-"));
@@ -102,7 +100,7 @@ it.each(engines)(
         exact: true,
       });
       const original = await editor.inputValue();
-      adopt(original);
+      const wrap = wrapper(original);
       const completions = page.getByRole("listbox", { name: "SQL completions" });
 
       const prompt = async (marked: string) => {
@@ -177,7 +175,11 @@ it.each(engines)(
   30_000,
 );
 
-const selectSql = async (editor: Playwright.Locator, sql: string) => {
+const selectSql = async (
+  editor: Playwright.Locator,
+  wrap: (sql: string) => string,
+  sql: string,
+) => {
   await editor.fill(wrap(sql));
   await editor.evaluate((field: HTMLTextAreaElement, selection) => {
     const start = field.value.indexOf(selection);
@@ -197,8 +199,7 @@ const openEditor = async (page: Playwright.Page, engine: (typeof engines)[number
     exact: true,
   });
   await editor.waitFor();
-  adopt(await editor.inputValue());
-  return { pane, editor };
+  return { pane, editor, wrap: wrapper(await editor.inputValue()) };
 };
 
 it.each(engines)(
@@ -206,7 +207,7 @@ it.each(engines)(
   async (engine) => {
     const page = await browser.newPage();
     try {
-      const { pane, editor } = await openEditor(page, engine);
+      const { pane, editor, wrap } = await openEditor(page, engine);
       const original = await editor.inputValue();
       if (engine === "sqlite") {
         expect(await pane.getByRole("button", { name: "Live preview" }).count()).toBe(
@@ -216,11 +217,11 @@ it.each(engines)(
       const result = pane.getByRole("region", { name: "Selected SQL result" });
       const canCancel = result.getByRole("button", { name: "Cancel", exact: true });
 
-      await selectSql(editor, "SELECT 12345 AS picked_value");
+      await selectSql(editor, wrap, "SELECT 12345 AS picked_value");
       await result.getByText("12,345", { exact: true }).waitFor();
       expect(await canCancel.count()).toBe(0);
 
-      await selectSql(editor, "CREATE TABLE denied_selection(i INTEGER)");
+      await selectSql(editor, wrap, "CREATE TABLE denied_selection(i INTEGER)");
       await result
         .getByText(/Persistent changes require a read-write workspace/)
         .waitFor();
@@ -238,7 +239,7 @@ it.each(engines)(
           },
         }),
       );
-      await selectSql(editor, "SELECT 54321");
+      await selectSql(editor, wrap, "SELECT 54321");
       await result.getByText("This notebook refuses scratch requests.").waitFor();
       expect(await canCancel.count()).toBe(0);
       await page.unroute("**/runtime/execute");
@@ -247,7 +248,7 @@ it.each(engines)(
         engine === "duckdb"
           ? "SELECT sum(a.i * b.i) FROM range(1000000) a(i), range(1000000) b(i)"
           : "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM seq WHERE i < 999999999) SELECT sum(i) FROM seq";
-      await selectSql(editor, longQuery);
+      await selectSql(editor, wrap, longQuery);
       await canCancel.click();
       await result.getByText("Cancelled", { exact: true }).waitFor();
       expect(await canCancel.count()).toBe(0);
@@ -268,7 +269,7 @@ it("shows that a selected result expired after the filtered stream reconnects", 
   const replay = Promise.withResolvers<void>();
   let connections = 0;
   try {
-    const { pane, editor } = await openEditor(page, "duckdb");
+    const { pane, editor, wrap } = await openEditor(page, "duckdb");
     const result = pane.getByRole("region", { name: "Selected SQL result" });
     await page.route("**/runtime/execute", async (route) => {
       const response = await route.fetch();
@@ -301,7 +302,7 @@ it("shows that a selected result expired after the filtered stream reconnects", 
         }
       },
     );
-    await selectSql(editor, "SELECT 67890");
+    await selectSql(editor, wrap, "SELECT 67890");
     await result.getByText("Connecting to the SQL run…").waitFor();
     await expect.poll(() => connections).toBe(2);
     expect(
@@ -338,7 +339,7 @@ it("previews the latest opted-in DuckDB draft and keeps edits out of the noteboo
     }
   });
   try {
-    const { pane, editor } = await openEditor(page, "duckdb");
+    const { pane, editor, wrap } = await openEditor(page, "duckdb");
     const original = await editor.inputValue();
     const toggle = pane
       .locator(".nb-sql-editor")
