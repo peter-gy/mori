@@ -62,8 +62,6 @@
   "packages/@mori-lua/tests/Execution.integration.test.ts": 9.4,
   "packages/@mori-lua/tests/Runtime.integration.test.ts": 10.5,
   "packages/@mori-malloy/tests/Execution.integration.test.ts": 1,
-  "packages/@mori-protocol/tests/Composite.integration.test.ts": 0,
-  "packages/@mori-protocol/tests/Features.integration.test.ts": 0,
   "packages/@mori-sql/tests/Deletion.integration.test.ts": 1.1,
   "packages/@mori-sql/tests/DuckDbHost.integration.test.ts": 3.1,
   "packages/@mori-sql/tests/Engine.integration.test.ts": 13.3,
