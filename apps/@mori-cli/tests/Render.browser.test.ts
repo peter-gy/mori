@@ -13,8 +13,9 @@ import * as NodeHttp from "node:http";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { PNG } from "pngjs";
-import { Schema } from "effect";
+import { Effect, Exit, Schema, Scope } from "effect";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vite-plus/test";
+import * as Web from "../src/Web.ts";
 
 const root = NodePath.resolve(import.meta.dirname, "../../..");
 const main = NodePath.join(root, "apps/@mori-cli/src/main.ts");
@@ -144,6 +145,15 @@ afterAll(async () => {
   });
   await NodeFs.rm(directory, { recursive: true, force: true });
 });
+
+/** The headless browsers this process started, each a child of it. */
+const browsers = () =>
+  NodeChild.execFileSync("ps", ["-axo", "ppid=,command="], { encoding: "utf8" })
+    .split("\n")
+    .filter(
+      (line) =>
+        line.trim().startsWith(`${process.pid} `) && /headless[_-]shell/.test(line),
+    ).length;
 
 /** Renders through the demo gateway's endpoint, as the web app would. */
 async function render(
@@ -318,6 +328,56 @@ describe("the render endpoint", () => {
     const canvas = await render("compose", { notebook: "coffee.mori", canvas: true });
     expect(canvas).toMatchObject({ renderer: "chromium", width: 1520, height: 950 });
     expect(inked(canvas.image)).toBeGreaterThan(0.02);
+  });
+
+  it("closes the render browser once it sits idle, and with its gateway", async () => {
+    // A gateway in this process, on the demo's hosts, whose browser idles a second.
+    const scope = await Effect.runPromise(Scope.make());
+
+    try {
+      const served = await Effect.runPromise(
+        Web.serve({
+          port: 0,
+          web: inject("web"),
+          stateDir: NodePath.join(directory, "marimo"),
+          idle: "1 second",
+        }).pipe(Scope.provide(scope)),
+      );
+      const own = served.origin;
+      const key = await fetch(`${own}/api/session`, {
+        method: "POST",
+        headers: { origin: own, authorization: `Bearer ${served.launchKey}` },
+      });
+      const token = Schema.decodeUnknownSync(Schema.Struct({ token: Schema.String }))(
+        await key.json(),
+      ).token;
+      const auth = { origin: own, authorization: `Bearer ${token}` };
+      const listed = Schema.decodeUnknownSync(Hosts)(
+        await (await fetch(`${own}/api/hosts`, { headers: auth })).json(),
+      );
+      const sql = listed.find((host) => host.engine === "sql")?.id ?? "";
+      const drawn = await fetch(`${own}/api/hosts/${sql}/render`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({ notebook: "ecommerce_analytics.duckdb", cell: "intro" }),
+      });
+      expect(drawn.status).toBe(200);
+      expect(browsers()).toBe(1);
+      await expect.poll(browsers, { timeout: 10_000, interval: 250 }).toBe(0);
+      await fetch(`${own}/api/hosts/${sql}/render`, {
+        method: "POST",
+        headers: auth,
+        body: JSON.stringify({
+          notebook: "ecommerce_analytics.duckdb",
+          cell: "intro",
+          theme: "dark",
+        }),
+      });
+      expect(browsers()).toBe(1);
+    } finally {
+      await Effect.runPromise(Scope.close(scope, Exit.void));
+    }
+    await expect.poll(browsers, { timeout: 10_000, interval: 250 }).toBe(0);
   });
 
   it("renders output that reaches for the network without letting it", async () => {

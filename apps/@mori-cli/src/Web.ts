@@ -11,6 +11,7 @@ import * as Cache from "@mori/render/Cache";
 import * as Chromium from "@mori/render/Chromium";
 import * as Render from "@mori/render/Render";
 import { Effect, Layer } from "effect";
+import type { Duration } from "effect";
 
 /** Where `@mori/web` builds to, next to this app in the workspace. */
 const webDist = NodePath.resolve(import.meta.dirname, "../../@mori-web/dist");
@@ -25,6 +26,8 @@ export interface Options {
   readonly stateDir?: string | undefined;
   /** The built web app to serve. Defaults to {@link webDist}. */
   readonly web?: string | undefined;
+  /** How long the renderer's browser stays open after its last render. Defaults to a minute. */
+  readonly idle?: Duration.Input | undefined;
 }
 
 /**
@@ -37,16 +40,17 @@ export const built = (web: string = webDist) =>
 /** Serves the web app, and renders for it, until the scope closes. */
 export const serve = (options: Options) =>
   Effect.gen(function* () {
-    const render = yield* Endpoint.make.pipe(
-      Effect.provide(
-        Render.layer.pipe(
-          Layer.provide([
-            Chromium.layer({ web: options.web ?? webDist }),
-            Cache.layerMemory,
-          ]),
-        ),
+    // The renderer lives as long as the gateway, so its browser closes when idle
+    // and with the gateway, not when the endpoint is built.
+    const renderer = yield* Layer.build(
+      Render.layer.pipe(
+        Layer.provide([
+          Chromium.layer({ web: options.web ?? webDist, idle: options.idle }),
+          Cache.layerMemory,
+        ]),
       ),
     );
+    const render = yield* Endpoint.make.pipe(Effect.provide(renderer));
     return yield* Gateway.serve({
       web: options.web ?? webDist,
       port: options.port,
