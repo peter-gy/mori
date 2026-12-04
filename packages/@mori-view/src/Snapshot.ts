@@ -423,18 +423,21 @@ const bodyOf = (code: string) =>
  * How each cell reads, as the host's `mori.syntax` describes it, or by the marimo
  * convention for a host that describes none.
  *
- * A cell the record does not describe at its current etag, such as one the host has
- * not described yet, reads as code in the notebook's language, and as SQL throughout
- * in a SQL notebook.
+ * A cell takes the description at its current etag from the latest record, or from the
+ * one before while the latest describes code the cell has not received yet. A cell
+ * neither describes, such as one the host has not described yet, reads as code in the
+ * notebook's language, and as SQL throughout in a SQL notebook.
  */
 function describe(
   cells: State["cells"],
   syntax: State["syntax"],
+  previous: State["previousSyntax"],
 ): ReadonlyMap<string, Syntax.Description> {
   const described = new Map<string, Syntax.Description>();
 
   for (const cell of cells.values()) {
-    const held = syntax?.cells[cell.id];
+    const latest = syntax?.cells[cell.id];
+    const held = latest?.etag === cell.etag ? latest : previous?.cells[cell.id];
 
     if (cell.code === null) {
       described.set(cell.id, {
@@ -946,7 +949,7 @@ export function projector() {
     const consoles = byExecution(state.consoles);
     const inputs = byExecution(state.inputs);
 
-    const described = syntaxOf(state.cells, state.syntax);
+    const described = syntaxOf(state.cells, state.syntax, state.previousSyntax);
     const cells = ordered.map((cell, index): Cell => {
       const node = nodes.get(cell.id);
       const fresh = freshness.get(cell.id);

@@ -333,6 +333,43 @@ describe("NotebookSession", () => {
     ]);
   });
 
+  it("keeps the replaced syntax record until the edited cell arrives", async () => {
+    const served = await host([["anchor", "let x = 1"]], {
+      mock: {
+        syntax: {
+          language: "mock",
+          describe: () => ({ language: "mock", parameters: [], sql: null }),
+        },
+      },
+    });
+    const session = follow(served);
+    const before = await session.ready;
+    const described: Array<boolean> = [];
+    session.subscribe((state) => {
+      const etag = state.cells.get("anchor")?.etag;
+      described.push(
+        state.syntax?.cells["anchor"]?.etag === etag ||
+          state.previousSyntax?.cells["anchor"]?.etag === etag,
+      );
+    });
+    await session.client.edit([
+      {
+        kind: "replace_cell",
+        base_etag: "*",
+        cell: { id: "anchor", code: "let x = 2" },
+      },
+    ]);
+    const after = await session.waitFor(
+      (state) =>
+        state.document?.etag !== before.document?.etag &&
+        state.syntax?.document_etag === state.document?.etag,
+    );
+
+    expect(after.syntax?.cells["anchor"]?.etag).toBe(after.cells.get("anchor")?.etag);
+    expect(described.length).toBeGreaterThan(1);
+    expect(described.every(Boolean)).toBe(true);
+  });
+
   it("trusts the analysis only while it describes the current document", async () => {
     const served = await host(
       [

@@ -88,6 +88,8 @@ export function state(options: {
   readonly inputs?: ReadonlyArray<Protocol.InputOutput>;
   /** The host's `mori.syntax` record, as the stream carries it. */
   readonly syntax?: typeof Syntax.Syntax.Encoded;
+  /** The record `syntax` replaced. */
+  readonly previousSyntax?: typeof Syntax.Syntax.Encoded;
 }): State {
   const etag = "doc-1";
   const analysis = Schema.decodeUnknownSync(Schemas.Analysis)({
@@ -109,6 +111,10 @@ export function state(options: {
       options.syntax === undefined
         ? null
         : Schema.decodeUnknownSync(Syntax.Syntax)(options.syntax),
+    previousSyntax:
+      options.previousSyntax === undefined
+        ? null
+        : Schema.decodeUnknownSync(Syntax.Syntax)(options.previousSyntax),
     status: "connected",
     notebook: {
       id: "n1",

@@ -798,6 +798,16 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   ) {
     yield* Ref.set(document, applied.state);
     const state = applied.state;
+    const revised = state.etag !== previous.etag;
+
+    // A client draws between any two events and reads a cell by the description at its
+    // etag, so the description of a revision arrives before the cells it describes.
+    if (revised) {
+      yield* describe(state);
+      if (syntax !== null) {
+        publish("mori.syntax", syntax, requestId);
+      }
+    }
 
     for (const cell of applied.changed) {
       publish("cell", Document.cellRecord(state, cell), requestId);
@@ -810,11 +820,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
     refresh(requestId);
 
-    if (state.etag !== previous.etag) {
-      yield* describe(state);
-      if (syntax !== null) {
-        publish("mori.syntax", syntax, requestId);
-      }
+    if (revised) {
       yield* Queue.offer(analyses, requestId);
     }
   });

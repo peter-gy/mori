@@ -436,6 +436,11 @@ export interface NotebookState {
   readonly links: typeof Links.Type | null;
   /** How to read and edit each cell, or null while the host has described none. */
   readonly syntax: Syntax | null;
+  /**
+   * The record `syntax` replaced. A host publishes a revision's record just before the
+   * cells it describes, so until they arrive this record still describes them.
+   */
+  readonly previousSyntax: Syntax | null;
   readonly phase: "snapshot" | "replay" | "live";
   readonly status: Status;
   readonly notebook: NotebookOutput | null;
@@ -519,6 +524,7 @@ const emptyNotebook: NotebookReduced = {
   composite: null,
   links: null,
   syntax: null,
+  previousSyntax: null,
   cells: new Map(),
   attachments: new Map(),
   runs: new Map(),
@@ -560,7 +566,7 @@ function reduceNotebook(
     case "mori.links":
       return { ...s, links: e.data["mori.links"] };
     case "mori.syntax":
-      return { ...s, syntax: e.data["mori.syntax"] };
+      return { ...s, syntax: e.data["mori.syntax"], previousSyntax: s.syntax };
     case "mori.segment":
       return { ...s, segments: put(s.segments, e.data["mori.segment"]) };
     case "mori.segment.removed":
