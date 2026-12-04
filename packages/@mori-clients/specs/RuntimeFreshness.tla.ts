@@ -16,7 +16,7 @@
  * `Freshness.compute` to the invariant that a cell reads current only if the live
  * runtime executed it and holds the values it bound and read.
  *
- * @covers packages/@mori-clients/src/Freshness.ts 85a88662248bc220
+ * @covers packages/@mori-clients/src/Freshness.ts 00452530f3f24bff
  * @covers packages/@mori-core/src/Notebook.ts 3432a98c464d2528
  * @covers packages/@mori-core/src/internal/executions.ts e2d2df135274a449
  * @covers packages/@mori-js/src/internal/engine.ts 1152a2e689b7f6a8

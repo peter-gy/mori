@@ -44,6 +44,7 @@ const ansi = {
   updated: "\u001b[33m",
   edited: "\u001b[35m",
   replaced: "\u001b[36m",
+  restored: "\u001b[2m",
   ended: "\u001b[2m",
   running: "\u001b[34m",
   queued: "\u001b[2m",
@@ -202,4 +203,4 @@ export function draw(
 
 /** The glyphs {@link draw} uses, with what each one means. */
 export const legend =
-  "● current  ◐ outdated (updated)  ✎ outdated (edited)  ↻ outdated (replaced)  ◌ unexecuted  ⧗ queued  ▶ running  ✕ failed";
+  "● current  ○ outdated (ended or restored)  ◐ outdated (updated)  ✎ outdated (edited)  ↻ outdated (replaced)  ◌ unexecuted  ⧗ queued  ▶ running  ✕ failed";

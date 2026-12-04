@@ -142,6 +142,30 @@ describe("Snapshot.fromState", () => {
     ]);
   });
 
+  it("tells results a notebook opened with apart from results of a runtime that ended", () => {
+    const opened = Snapshot.fromState({ ...settled, runtime: null });
+    expect(opened.cells.map((item) => [item.id, item.status, item.reason])).toEqual([
+      ["growth", "outdated", "restored"],
+      ["forecast", "outdated", "restored"],
+      ["summary", "outdated", "restored"],
+    ]);
+    expect(Snapshot.stale(opened)).toHaveLength(3);
+
+    const stopped = Schema.decodeUnknownSync(Schemas.Runtime)({
+      ...live,
+      state: {
+        status: "ended",
+        ended_at: "2026-11-27T12:05:00.000Z",
+        outcome: { kind: "stopped" },
+      },
+    });
+    expect(
+      Snapshot.fromState({ ...settled, runtime: stopped }).cells.map(
+        (item) => item.reason,
+      ),
+    ).toEqual(["ended", "ended", "ended"]);
+  });
+
   it("updates a live projection when bindings and the document arrive independently", () => {
     const project = Snapshot.projector();
     expect(project(settled).cells[2]?.status).toBe("current");

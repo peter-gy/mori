@@ -94,7 +94,11 @@ describe("freshness over a live host", () => {
         state.runtime.id !== before &&
         state.runtime.state.status === "ready",
     );
-    expect(freshness().get("a")).toMatchObject({ status: "outdated", reason: "ended" });
+    expect(freshness().get("a")).toMatchObject({
+      status: "outdated",
+      reason: "ended",
+      detail: "Cell a ran in an earlier runtime",
+    });
     expect(freshness().get("b")).toMatchObject({ status: "outdated", reason: "ended" });
 
     await run(["a", "b"]);
@@ -264,6 +268,30 @@ const byId = <T extends { readonly id: string }>(...records: ReadonlyArray<T>) =
   new Map(records.map((record) => [record.id, record]));
 
 describe("freshness rules", () => {
+  it("reads the results a notebook kept without a runtime as restored, not ended", () => {
+    const result = Freshness.compute({
+      runtime: null,
+      cells: byId(cell("a", "fa"), cell("b", "fb")),
+      executions: byId(
+        execution("ea", "a", "fa", {}),
+        execution("eb", "b", "fb", { x: { execution_id: "ea", update: 0 } }),
+      ),
+      variables: byId(variable("x", "ea", { execution_id: "ea", update: 0 })),
+    });
+
+    expect(result.get("a")).toEqual({
+      status: "outdated",
+      reason: "restored",
+      detail: "Cell a shows a result kept from an earlier session",
+      executionId: "ea",
+      outcome: "succeeded",
+    });
+    expect(result.get("b")).toMatchObject({ status: "outdated", reason: "restored" });
+    expect(Freshness.describe(result.get("a") ?? { status: "unexecuted" })).toBe(
+      "outdated (restored)",
+    );
+  });
+
   it("prefers replaced over updated over edited when several apply", () => {
     const result = Freshness.compute({
       runtime: live,

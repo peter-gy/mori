@@ -6,13 +6,15 @@
  * has not ended, its code fingerprint matches its cell, every variable it read still
  * holds the revision it recorded in `depends_on`, every name it recorded as unbound is
  * still unbound, and the executions that bound those variables are current themselves.
- * Otherwise it is outdated, and the reason is the most severe of `ended`, `replaced`,
- * `updated`, and `edited` that applies anywhere upstream.
+ * Otherwise it is outdated, and the reason is the most severe of `restored`, `ended`,
+ * `replaced`, `updated`, and `edited` that applies anywhere upstream.
  *
  * The host protocol keeps a result and its variables after its runtime ends, and calls
- * such a result not live. A result that is not live is outdated with reason `ended`,
- * because the runtime that would run its readers holds none of its values, so a run of
- * the stale cells must run it again.
+ * such a result not live. A result that is not live is outdated, because the runtime
+ * that would run its readers holds none of its values, so a run of the stale cells must
+ * run it again. Its reason is `ended` once the notebook has had a runtime, and
+ * `restored` while it has none, as when a host opens a notebook with the results a
+ * session cache kept.
  *
  * @example
  * ```ts
@@ -31,9 +33,11 @@ import type { ExecutionOutput } from "@mori/protocol/Schemas";
 /**
  * Why an outdated result no longer describes the notebook, from most to least severe.
  *
- * `ended` means the runtime that produced the result has ended or was replaced.
+ * `restored` means the notebook has no runtime, so the result is one the host kept
+ * from an earlier session. `ended` means the runtime that produced the result has
+ * ended or was replaced.
  */
-export type Reason = "ended" | "replaced" | "updated" | "edited";
+export type Reason = "restored" | "ended" | "replaced" | "updated" | "edited";
 
 /** How a completed execution ended, such as `succeeded` or `failed`. */
 export type Outcome = Extract<
@@ -116,10 +120,11 @@ export interface Inputs {
 }
 
 const severity: Record<Reason, number> = {
-  ended: 0,
-  replaced: 1,
-  updated: 2,
-  edited: 3,
+  restored: 0,
+  ended: 1,
+  replaced: 2,
+  updated: 3,
+  edited: 4,
 };
 
 interface Verdict {
@@ -205,13 +210,21 @@ export function compute(inputs: Inputs): ReadonlyMap<string, Freshness> {
     const cell = execution.cell_id === null ? undefined : cells.get(execution.cell_id);
 
     if (execution.runtime_id !== liveRuntime) {
-      found.push({
-        reason: "ended",
-        detail:
-          cell === undefined
-            ? "It ran in a runtime that has ended"
-            : `${cellLabel(cell)} ran in a runtime that has ended`,
-      });
+      const subject = cell === undefined ? "It" : cellLabel(cell);
+      found.push(
+        runtime === null
+          ? {
+              reason: "restored",
+              detail: `${subject} shows a result kept from an earlier session`,
+            }
+          : {
+              reason: "ended",
+              detail:
+                liveRuntime === undefined
+                  ? `${subject} ran in a runtime that has ended`
+                  : `${subject} ran in an earlier runtime`,
+            },
+      );
     }
 
     if (cell === undefined) {
@@ -286,7 +299,13 @@ export function compute(inputs: Inputs): ReadonlyMap<string, Freshness> {
   // shortest explanation within it. Ties follow the execution's depends_on order.
   const verdicts = new Map<string, Verdict>();
   const distance = new Map<string, number>();
-  for (const reason of ["ended", "replaced", "updated", "edited"] as const) {
+  for (const reason of [
+    "restored",
+    "ended",
+    "replaced",
+    "updated",
+    "edited",
+  ] as const) {
     const queue: Array<string> = [];
     for (const [id, own] of direct) {
       if (own?.reason === reason && !verdicts.has(id)) {
@@ -406,7 +425,11 @@ export function describe(freshness: Freshness): string {
   return freshness.status;
 }
 
-/** The glyph clients show for a state: `●`, `○`, `◐`, `✎`, `↻`, `◌`, `▶`, `⧗`, or `✕`. */
+/**
+ * The glyph clients show for a state: `●`, `○`, `◐`, `✎`, `↻`, `◌`, `▶`, `⧗`, or `✕`.
+ *
+ * A result that is not live, `restored` or `ended`, shows `○`.
+ */
 export function glyph(freshness: Freshness): string {
   switch (freshness.status) {
     case "unexecuted":
@@ -419,6 +442,7 @@ export function glyph(freshness: Freshness): string {
       return freshness.outcome === "failed" ? "✕" : "●";
     case "outdated":
       switch (freshness.reason) {
+        case "restored":
         case "ended":
           return "○";
         case "updated":
