@@ -49,8 +49,7 @@ afterAll(async () => {
 
 /** Starts `mori demo` in a fresh directory and answers its launch link. */
 async function demo(name: string, marimo: string | undefined) {
-  const cwd = Path.join(directory, name);
-  await Fs.mkdir(cwd);
+  const cwd = await Fs.mkdtemp(Path.join(directory, `${name}-`));
   const args = [main, "demo", "examples", "--port", "0", "--no-discovery"];
   const child = Child.spawn(
     "bun",

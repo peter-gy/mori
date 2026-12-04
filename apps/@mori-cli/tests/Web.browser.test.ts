@@ -1733,11 +1733,13 @@ it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
           .filter({ has: page.getByRole("cell", { name, exact: false }) })
           .getByRole("img");
       // The first run starts the DuckDB and JavaScript engines, which takes several
-      // seconds on a two-core CI runner.
+      // seconds on a CI runner. Each label appears once its engine binds the variable.
       await expect
-        .poll(() => origin("width").getAttribute("alt"), { timeout: 30_000 })
+        .poll(() => origin("width").getAttribute("alt"), { timeout: 60_000 })
         .toBe("DuckDB");
-      await expect.poll(() => origin("area").getAttribute("alt")).toBe("JavaScript");
+      await expect
+        .poll(() => origin("area").getAttribute("alt"), { timeout: 30_000 })
+        .toBe("JavaScript");
     } finally {
       await page.close();
     }
