@@ -369,13 +369,16 @@ const Ran = Schema.Struct({ run: Run, next: Schema.NullOr(Schema.String) });
 const Edited = Schema.Struct({
   cells: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
   saved: Schema.Boolean,
-  run: Schema.optionalKey(Run),
-  runs: Schema.optionalKey(Schema.Array(Run)),
+  run: Schema.NullOr(Run),
 });
 
 const Committed = Schema.Struct({
-  binding: Schema.Struct({ value: Schema.Json, revision: Schema.Number }),
-  runs: Schema.Array(Run),
+  binding: Schema.Struct({
+    id: Schema.String,
+    value: Schema.Json,
+    revision: Schema.Number,
+  }),
+  run: Schema.NullOr(Run),
 });
 
 /** Stops a notebook's runtime when it has one. */
@@ -526,8 +529,7 @@ describe("mori mcp drives every host type", () => {
       });
       expect(edited.cells.map((cell) => cell.name)).toEqual(["top_customers"]);
       expect(edited.saved).toBe(false);
-      const result =
-        edited.run === undefined ? undefined : ran(edited.run, "top_customers");
+      const result = edited.run === null ? undefined : ran(edited.run, "top_customers");
       expect(result?.outcome).toBe("succeeded");
       expect(result?.table?.rows).toBe(5);
 
@@ -629,9 +631,9 @@ describe("mori mcp drives every host type", () => {
         value: 0.05,
       });
       expect(committed.binding.value).toBe(0.05);
-      expect(
-        committed.runs.flatMap((run) => run.executions.map((e) => e.cell)),
-      ).toContain("forecast");
+      expect(committed.run?.executions.map((execution) => execution.cell)).toContain(
+        "forecast",
+      );
     } finally {
       await session.close();
     }
@@ -686,17 +688,32 @@ describe("mori mcp drives every host type", () => {
         value: 120,
       });
       expect(committed.binding.revision).toBeGreaterThan(0);
-      expect(
-        committed.runs.flatMap((run) => run.executions.map((e) => e.cell)),
-      ).toContain("simulate");
+      expect(committed.run?.executions.map((execution) => execution.cell)).toContain(
+        "simulate",
+      );
+
+      // A commit answers with the value it set and the results of the cells it reran.
+      const again = await session.call(Committed, "binding_commit", {
+        ...target,
+        binding: "gravity",
+        value: 60,
+      });
+      expect(again.binding).toMatchObject({
+        id: "gravity",
+        value: 60,
+        revision: committed.binding.revision + 1,
+      });
+      expect(again.run?.outcome).toBe("succeeded");
+      const summary = again.run === null ? undefined : ran(again.run, "summary");
+      expect(summary?.outcome).toBe("succeeded");
+      expect(summary?.output?.text).toContain("bounces");
+
       const read = await session.call(Read, "notebook_read", {
         ...target,
         cells: ["gravity"],
       });
       expect(read.cells[0]?.code).toContain("mori.live(240");
-      expect(read.bindings.find((binding) => binding.id === "gravity")?.value).toBe(
-        120,
-      );
+      expect(read.bindings.find((binding) => binding.id === "gravity")?.value).toBe(60);
     } finally {
       await session.close();
     }
@@ -712,8 +729,7 @@ describe("mori mcp drives every host type", () => {
         run: true,
         changes: [{ kind: "set_parameter", name: "region", value: "North" }],
       });
-      const regulars =
-        edited.run === undefined ? undefined : ran(edited.run, "regulars");
+      const regulars = edited.run === null ? undefined : ran(edited.run, "regulars");
       expect(regulars?.outcome).toBe("succeeded");
       expect(regulars?.table?.rows).toBeGreaterThan(0);
     } finally {
@@ -834,8 +850,7 @@ describe("mori mcp drives every host type", () => {
           run: true,
           changes: [{ kind: "create_cell", cell: { name: "doubled", code: "21 * 2" } }],
         });
-        const doubled =
-          edited.run === undefined ? undefined : ran(edited.run, "doubled");
+        const doubled = edited.run === null ? undefined : ran(edited.run, "doubled");
         expect(doubled?.outcome).toBe("succeeded");
         expect(doubled?.output?.text).toContain("42");
       } finally {

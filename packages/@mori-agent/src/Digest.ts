@@ -320,6 +320,36 @@ export function run(state: State, record: RunOutput) {
   };
 }
 
+/**
+ * The runs one change caused, read as one run: every execution in order, the engines
+ * they used, and the worst outcome. Its id is the first run still going, or the last
+ * run once all completed, so notebook_follow can wait on it. Null for no runs.
+ */
+export function combined(state: State, records: ReadonlyArray<RunOutput>) {
+  const runs = records.map((record) => run(state, record));
+  const going = runs.find((entry) => entry.status !== "completed");
+  const last = runs.at(-1);
+  if (last === undefined) {
+    return null;
+  }
+  const ended = (kind: string) => runs.some((entry) => entry.outcome === kind);
+  return {
+    id: (going ?? last).id,
+    status: going?.status ?? "completed",
+    outcome:
+      going !== undefined
+        ? null
+        : ended("failed")
+          ? "failed"
+          : ended("cancelled")
+            ? "cancelled"
+            : "succeeded",
+    message: runs.find((entry) => entry.message !== null)?.message ?? null,
+    executions: runs.flatMap((entry) => entry.executions),
+    engines: [...new Set(runs.flatMap((entry) => entry.engines))],
+  };
+}
+
 /** The cells whose results are not current, in document order. */
 export function stale(state: State): ReadonlyArray<string> {
   const freshness = Freshness.compute(state);

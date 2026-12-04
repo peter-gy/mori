@@ -361,6 +361,12 @@ const finished = (opened: Hosts.Opened, runId: string, timeout: number) =>
     };
   });
 
+/** What to do about a run that has not completed, or null once it has. */
+const followed = (run: { readonly status: string }) =>
+  run.status === "completed"
+    ? null
+    : "The run is still going. Call notebook_follow with this cursor and run to wait for it.";
+
 /** Whether one of the run's executions waits for an answer. */
 const asking = (state: Hosts.Opened["session"]["state"], runId: string) =>
   state.inputs
@@ -372,8 +378,9 @@ const asking = (state: Hosts.Opened["session"]["state"], runId: string) =>
     );
 
 /**
- * The runs that started after `before`, once they complete: the reruns an edit or a
- * binding caused on a host that runs dependents on its own.
+ * The runs that started after `before`, once they complete, as one run: the reruns an
+ * edit or a binding caused on a host that runs dependents on its own. Null when none
+ * started.
  */
 const followups = (
   opened: Hosts.Opened,
@@ -385,7 +392,7 @@ const followups = (
       [...state.runs.values()].filter((run) => !before.has(run.id));
     const started = yield* until(opened, (state) => fresh(state).length > 0, 1500);
     if (!started) {
-      return [];
+      return null;
     }
     yield* until(
       opened,
@@ -393,7 +400,7 @@ const followups = (
       timeout,
     );
     const state = opened.session.state;
-    return fresh(state).map((run) => Digest.run(state, run));
+    return Digest.combined(state, fresh(state));
   });
 
 /**
@@ -837,15 +844,16 @@ export const layer = toolkit.toLayer(
               next: `${result.next ?? ""}${save}`.trim() || null,
             });
           }
-          const reruns = yield* followups(opened, before, timeout_ms ?? 60_000);
+          const rerun = yield* followups(opened, before, timeout_ms ?? 60_000);
           return json({
             cells,
             saved: !unsaved,
-            runs: reruns,
+            run: rerun,
+            cursor: opened.session.cursor,
             next:
-              reruns.length > 0
-                ? `The host ran the changed cells on its own, and their results are in runs.${save}`
-                : `Run the changed cells with runtime_run to see their results.${save}`,
+              rerun === null
+                ? `Run the changed cells with runtime_run to see their results.${save}`
+                : `${followed(rerun) ?? "The host ran the changed cells on its own."}${save}`,
           });
         }),
 
@@ -1052,20 +1060,20 @@ export const layer = toolkit.toLayer(
             const result = yield* finished(opened, started.id, timeout);
             return json({
               binding: committed,
-              runs: [result.run],
+              run: result.run,
               cursor: result.cursor,
               next: result.next,
             });
           }
-          const reruns = yield* followups(opened, before, timeout);
+          const rerun = yield* followups(opened, before, timeout);
           return json({
             binding: committed,
-            runs: reruns,
+            run: rerun,
             cursor: opened.session.cursor,
             next:
-              reruns.length === 0
-                ? "No cell reran on its own. Call notebook_follow with this cursor to see what changes next."
-                : null,
+              rerun === null
+                ? `No cell reads ${binding} in this runtime, so none reran.`
+                : followed(rerun),
           });
         }),
 
