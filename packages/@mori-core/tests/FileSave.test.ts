@@ -100,11 +100,15 @@ beforeEach(async () => {
     await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-save-")),
   );
   barrier.steps = [];
+  barrier.busy = false;
   barrier.path = at("a.py");
   barrier.exchanges = 0;
 });
 
 afterEach(async () => {
+  barrier.steps = [];
+  barrier.busy = false;
+  barrier.exchanges = 0;
   await NodeFs.rm(root, { recursive: true, force: true });
 });
 

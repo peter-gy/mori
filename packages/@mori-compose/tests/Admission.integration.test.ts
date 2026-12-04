@@ -5,14 +5,22 @@ import type { NotebookClient } from "@marimo-team/client";
 import * as Protocol from "@mori/core/Protocol";
 import type * as StreamLog from "@mori/core/StreamLog";
 import { Effect, Schema } from "effect";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { Engines } from "../src/index.ts";
-import { admissions, controlled, tick } from "./faults.ts";
+import { admissions, clock, controlled } from "./faults.ts";
 import type { Call, Controlled } from "./faults.ts";
 import { data, document, follow, latest, open, until } from "./host.ts";
 
 /** How many of the next deletions of JavaScript engine files the disk refuses as busy. */
 const disk = vi.hoisted(() => ({ busy: 0 }));
+
+// The fault ledger outlives a case, so every case starts and ends with it clear.
+beforeEach(() => {
+  disk.busy = 0;
+});
+afterEach(() => {
+  disk.busy = 0;
+});
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeFs>();
@@ -89,8 +97,9 @@ function journal(notebook: NotebookClient) {
 
 /** Opens a document on SQL and JavaScript engines whose hosts the test controls. */
 async function setup(text: string) {
-  const sql = controlled(Engines.sql());
-  const js = controlled(Engines.js());
+  const time = clock();
+  const sql = controlled(Engines.sql(), time);
+  const js = controlled(Engines.js(), time);
   const s = await open({ "doc.mori": text }, { engines: [sql.engine, js.engine] });
   const notebook = await s.notebook("doc.mori");
   const stream = follow(notebook.client);
@@ -105,7 +114,7 @@ async function setup(text: string) {
     await s.close();
   };
 
-  return { sql, js, notebook, stream, seen, close, root: s.root };
+  return { sql, js, notebook, stream, seen, close, root: s.root, tick: time.tick };
 }
 
 type Setup = Awaited<ReturnType<typeof setup>>;
@@ -269,11 +278,11 @@ async function at<A>(setup: Setup, gate: Gate, act: (runId: string) => Promise<A
 
     const ack = await acting;
 
-    return { run, ack, acked: tick() };
+    return { run, ack, acked: setup.tick() };
   }
 
   const ack = await act(run);
-  const acked = tick();
+  const acked = setup.tick();
 
   release.open();
 
@@ -905,8 +914,9 @@ describe("direct child control", () => {
   }, 60_000);
 
   it("answers another notebook while one notebook's engine call stalls", async () => {
-    const sql = controlled(Engines.sql());
-    const js = controlled(Engines.js());
+    const time = clock();
+    const sql = controlled(Engines.sql(), time);
+    const js = controlled(Engines.js(), time);
     const s = await open(
       { "a.mori": held("hold", 7, 300), "b.mori": document({ v: "%%sql\nv = 1" }) },
       { engines: [sql.engine, js.engine] },

@@ -3,7 +3,7 @@ import type * as StreamLog from "@mori/core/StreamLog";
 import { Effect } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 import { Engines } from "../src/index.ts";
-import { cancelled, controlled, edited } from "./faults.ts";
+import { cancelled, clock, controlled, edited } from "./faults.ts";
 import type { Call, Controlled } from "./faults.ts";
 import { data, document, follow, latest, open, until } from "./host.ts";
 
@@ -25,8 +25,9 @@ const held = (name: string, value: number, ms: number) =>
 
 /** Opens a document on SQL and JavaScript engines whose hosts the test controls. */
 async function setup(text: string) {
-  const sql = controlled(Engines.sql());
-  const js = controlled(Engines.js());
+  const time = clock();
+  const sql = controlled(Engines.sql(), time);
+  const js = controlled(Engines.js(), time);
   const s = await open({ "doc.mori": text }, { engines: [sql.engine, js.engine] });
   const notebook = await s.notebook("doc.mori");
   const stream = follow(notebook.client);
@@ -488,8 +489,9 @@ async function ended(engine: Controlled) {
 
 describe("a stop while a runtime prepares", () => {
   it("stops the child runtimes the preparation started, and publishes no runtime", async () => {
-    const sql = controlled(Engines.sql());
-    const js = controlled(Engines.js());
+    const time = clock();
+    const sql = controlled(Engines.sql(), time);
+    const js = controlled(Engines.js(), time);
     const { promise: held, resolve: answer } = Promise.withResolvers<void>();
 
     js.inject({ operation: "start", kind: "answer", until: held });

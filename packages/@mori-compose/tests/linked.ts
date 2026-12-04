@@ -10,6 +10,7 @@ import * as Document from "@mori/core/Document";
 import * as Ids from "@mori/core/Ids";
 import { Protocol } from "@mori/core";
 import { Deferred, Effect, Exit, Scope } from "effect";
+import { onTestFinished } from "vite-plus/test";
 import { open as openJs, notebookFile } from "../../@mori-js/tests/host.ts";
 import * as Links from "../src/Links.ts";
 import { Sources } from "../src/Sources.ts";
@@ -21,26 +22,23 @@ interface Request {
   readonly run: Protocol.RunId | null;
 }
 
-const closing: Array<() => Promise<void>> = [];
-
-/** Closes everything {@link linked} opened, newest first. */
-export const closeLinked = async () => {
-  for (const close of closing.splice(0).reverse()) {
-    await close();
-  }
-};
-
 /**
  * A composite notebook whose link cell binds `names` from a JS source with the cell
  * `growth`, which binds `growth`. The link binds `rate = growth` unless `names` says
  * otherwise, and `readers` names the cells that read its names. The notebook admits a
  * request while `admit(true)` is in effect, and a test completes an admitted run with
- * `complete`.
+ * `complete`. Everything it opens closes, newest first, when the calling test ends.
  */
 export async function linked(
   options: { readonly names?: string; readonly readers?: ReadonlyArray<string> } = {},
 ) {
   const readers = options.readers ?? [];
+  const closing: Array<() => Promise<void>> = [];
+  onTestFinished(async () => {
+    for (const close of closing.splice(0).reverse()) {
+      await close();
+    }
+  });
   const source = await openJs({
     "rates.js": notebookFile({ growth: "const growth = 2;" }),
   });

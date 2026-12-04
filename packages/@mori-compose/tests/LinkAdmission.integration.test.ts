@@ -4,11 +4,9 @@
  * notebook can decline a request or admit a run that a client cancels before it gets
  * there, and the link keeps asking for what it still lacks.
  */
-import { afterEach, expect, it } from "vite-plus/test";
+import { expect, it } from "vite-plus/test";
 import { until } from "../../@mori-js/tests/host.ts";
-import { closeLinked, linked } from "./linked.ts";
-
-afterEach(closeLinked);
+import { linked } from "./linked.ts";
 
 const settle = () =>
   new Promise((resolve) => {

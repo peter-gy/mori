@@ -1,7 +1,7 @@
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
-import { expect, it } from "@effect/vitest";
+import { afterEach, beforeEach, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import { Effect, Schema, Stream } from "effect";
 import * as Protocol from "@mori/core/Protocol";
@@ -9,6 +9,11 @@ import { Format, JsHost, writeExamples } from "../src/index.ts";
 import { attach, data, notebookFile, open } from "./host.ts";
 
 const disk = vi.hoisted(() => ({ skippedDirectoryUnreadable: false }));
+
+// The fault ledger outlives a case, so every case starts and ends with it clear.
+const clear = () => Object.assign(disk, { skippedDirectoryUnreadable: false });
+beforeEach(clear);
+afterEach(clear);
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeFs>();

@@ -44,6 +44,8 @@ let root: string;
 let state: string;
 
 beforeEach(async () => {
+  disk.open = undefined;
+  disk.exchange = undefined;
   const base = await NodeFs.realpath(
     await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-receipts-")),
   );

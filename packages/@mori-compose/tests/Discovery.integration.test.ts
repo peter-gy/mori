@@ -1,7 +1,7 @@
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { writeExamples } from "../src/index.ts";
 import { document, follow, open, until } from "./host.ts";
 
@@ -20,6 +20,9 @@ const swap = vi.hoisted(() => {
       next = change;
     },
     pending: () => next !== undefined,
+    clear: () => {
+      next = undefined;
+    },
     take: (path: string, when: "before" | "after") => {
       if (next?.path !== path || next.when !== when) {
         return undefined;
@@ -33,6 +36,10 @@ const swap = vi.hoisted(() => {
     },
   };
 });
+
+// The fault ledger outlives a case, so every case starts and ends with it clear.
+beforeEach(swap.clear);
+afterEach(swap.clear);
 
 // Opening a file is where the host checks it, so the test changes the filesystem
 // right around that open, as another process could.

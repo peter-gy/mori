@@ -2,7 +2,7 @@ import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "@effect/vitest";
 import { Engines } from "../src/index.ts";
-import { controlled } from "./faults.ts";
+import { clock, controlled } from "./faults.ts";
 import { data, document, follow, freshness, latest, open, until } from "./host.ts";
 
 /** Opens `text` as `doc.mori`, starts its runtime, and follows its stream. */
@@ -222,7 +222,7 @@ describe("composite runs", () => {
   }, 60_000);
 
   it("leaves a run that is cancelled before its first execution unstarted", async () => {
-    const js = controlled(Engines.js());
+    const js = controlled(Engines.js(), clock());
     const { s, notebook, stream } = await setup(
       document({
         threshold: "%%sql\nthreshold = 500",

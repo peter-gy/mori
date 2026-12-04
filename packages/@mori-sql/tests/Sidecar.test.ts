@@ -39,6 +39,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  exchanging.work = null;
   await NodeFs.rm(dir, { recursive: true, force: true });
 });
 

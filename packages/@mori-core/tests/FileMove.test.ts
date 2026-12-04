@@ -45,6 +45,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  barrier.steps.clear();
   await NodeFs.rm(root, { recursive: true, force: true });
 });
 

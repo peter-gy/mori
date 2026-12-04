@@ -3,7 +3,7 @@ import * as NodePath from "node:path";
 import * as NodeTimers from "node:timers/promises";
 import * as Protocol from "@mori/core/Protocol";
 import { Effect } from "effect";
-import { expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { document, open } from "./host.ts";
 
 /**
@@ -11,6 +11,11 @@ import { document, open } from "./host.ts";
  * does, and how many of the next reads of a document's metadata fail.
  */
 const disk = vi.hoisted(() => ({ busy: false, refused: 0, unreadable: 0 }));
+
+// The fault ledger outlives a case, so every case starts and ends with it clear.
+const clear = () => Object.assign(disk, { busy: false, refused: 0, unreadable: 0 });
+beforeEach(clear);
+afterEach(clear);
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeFs>();

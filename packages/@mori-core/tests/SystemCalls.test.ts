@@ -48,6 +48,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  library.loads = true;
+  library.exports = undefined;
   await NodeFs.rm(root, { recursive: true, force: true });
 });
 

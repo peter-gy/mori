@@ -20,7 +20,7 @@ export interface Call {
   readonly operation: Operation;
   readonly notebookId: string | null;
   readonly body: unknown;
-  /** When the call reached the host, on the clock {@link tick} reads, or null. */
+  /** When the call reached the host, on the test's {@link Clock}, or null. */
   reached: number | null;
   /** How the host answered, or null while it has not. */
   outcome: "succeeded" | "failed" | null;
@@ -66,10 +66,18 @@ export interface Controlled {
   readonly execution: () => string;
 }
 
-let clock = 0;
+/** A counter one test shares among its controlled engines, to order calls and events. */
+export interface Clock {
+  /** Advances the clock and answers the new reading. */
+  readonly tick: () => number;
+}
 
-/** A clock shared by every controlled engine, for ordering calls against other events. */
-export const tick = () => ++clock;
+/** A clock that starts at zero, for one test. */
+export const clock = (): Clock => {
+  let now = 0;
+
+  return { tick: () => ++now };
+};
 
 /** Whether a call cancelled a child run. */
 export const cancelled = (call: Call) => call.operation === "cancel";
@@ -95,8 +103,11 @@ export const edited = (
   return { ...entry, data };
 };
 
-/** Wraps the host an engine launches so a test can break it. */
-export function controlled(base: Engines.Engine): Controlled {
+/**
+ * Wraps the host an engine launches so a test can break it. Engines that share `time`
+ * order their calls on one clock.
+ */
+export function controlled(base: Engines.Engine, time: Clock): Controlled {
   const calls: Array<Call> = [];
   const faults: Array<Fault> = [];
   let holding: {
@@ -149,7 +160,7 @@ export function controlled(base: Engines.Engine): Controlled {
         yield* Effect.promise(() => fault.until ?? Promise.resolve());
       }
 
-      entry.reached = tick();
+      entry.reached = time.tick();
 
       const exit = yield* Effect.exit(work);
 

@@ -2,10 +2,8 @@
  * The spool bytes a link run adopts: the run holds what it commits and releases every
  * sample it read for a commit that never happens.
  */
-import { afterEach, expect, it } from "vite-plus/test";
-import { closeLinked, linked } from "./linked.ts";
-
-afterEach(closeLinked);
+import { expect, it } from "vite-plus/test";
+import { linked } from "./linked.ts";
 
 it("releases the sample of one name when the read of the next name fails", async () => {
   const link = await linked({ names: "rate = growth\nlimit = ceiling" });

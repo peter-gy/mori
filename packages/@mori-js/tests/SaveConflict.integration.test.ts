@@ -6,11 +6,16 @@
  */
 import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
-import { expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import type * as Names from "../../@mori-core/src/internal/names.ts";
 import { notebookFile, open } from "./host.ts";
 
 const writer = vi.hoisted(() => ({ path: "", armed: false }));
+
+// The fault ledger outlives a case, so every case starts and ends with it clear.
+const clear = () => Object.assign(writer, { path: "", armed: false });
+beforeEach(clear);
+afterEach(clear);
 
 vi.mock("../../@mori-core/src/internal/names.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof Names>();

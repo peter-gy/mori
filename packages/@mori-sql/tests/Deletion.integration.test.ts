@@ -11,6 +11,11 @@ import { setup } from "./host.ts";
  */
 const disk = vi.hoisted(() => ({ busy: false, refused: 0, unreadable: 0 }));
 
+// The fault ledger outlives a case, so every case starts and ends with it clear.
+const clear = () => Object.assign(disk, { busy: false, refused: 0, unreadable: 0 });
+beforeEach(clear);
+afterEach(clear);
+
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof Fs>();
 

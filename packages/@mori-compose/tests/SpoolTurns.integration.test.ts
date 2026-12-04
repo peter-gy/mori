@@ -3,7 +3,7 @@ import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTimers from "node:timers/promises";
 import { Effect, Fiber } from "effect";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import * as Spool from "../src/Spool.ts";
 import type * as Protocol from "@mori/core/Protocol";
 import { document, open } from "./host.ts";
@@ -27,6 +27,7 @@ const disk = vi.hoisted(() => {
     ) => {
       holds.set(call, wait);
     },
+    clear: () => holds.clear(),
     take: (call: "open" | "create" | "renamed" | "unlink" | "remove") => {
       const wait = holds.get(call);
 
@@ -36,6 +37,10 @@ const disk = vi.hoisted(() => {
     },
   };
 });
+
+// The fault ledger outlives a case, so every case starts and ends with it clear.
+beforeEach(disk.clear);
+afterEach(disk.clear);
 
 // An adoption reads the installed copy of a digest it already holds to verify it, so
 // holding that open stands in for a slow disk at that moment. A hold after a rename
