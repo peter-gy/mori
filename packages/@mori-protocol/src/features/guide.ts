@@ -59,7 +59,7 @@ export const protocol: Pick<Guide, "source" | "title" | "body"> = {
   title: "Working with mori notebooks",
   body: `The host is the only source of truth. Change notebooks only through these tools, never by editing their files, because people and other agents work in them too.
 
-Read before you write. notebook_edit checks each change against the etags your last notebook_read recorded, and refuses a change to a cell you have not read. A precondition-failed problem means someone changed it since: read again, reapply your change, and retry. A replaced cell keeps its name and settings unless you pass new ones. Name the cells you create, because cells, frames, and people refer to them by name.
+Read before you write. notebook_read gives an overview of every cell, and with \`cells\`, the code, etag, and full result of the cells you name. notebook_edit checks each change against the etags your reads recorded, and refuses to replace or delete a cell whose code you have not read. A precondition-failed problem means someone changed it since: read again, reapply your change, and retry. A replaced cell keeps its name and settings unless you pass new ones. Name the cells you create, because cells, frames, and people refer to them by name.
 
 runtime_run runs the cells you name, or every cell that is not current. It, runtime_execute, and notebook_edit with \`run: true\` wait for the run and return each execution's outcome, output, console, and error. A run paused at input() returns its pending input for input_reply, and one that outlasts the wait returns a cursor for notebook_follow. After an edit, every cell that reads a changed name is outdated until it runs again, and after a restart every cell is \`outdated (ended)\` until it runs in the new runtime.
 

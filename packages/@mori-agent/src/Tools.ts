@@ -155,16 +155,19 @@ export const GuideRead = tool(
 /** Reads one notebook through its stream. */
 export const NotebookRead = tool(
   "notebook_read",
-  "Reads a notebook as every client sees it: guidance you have not read yet, then each cell's code, language, etag, freshness, parameters, and latest result, the runtime, bindings, links, and canvas. Records the etags notebook_edit checks, and returns the cursor notebook_follow resumes from.",
+  "Reads a notebook as every client sees it: guidance you have not read yet, an overview of every cell with its language, status, the names it defines and reads, and a line about its output, then the runtime, bindings, links, and canvas. Pass `cells` for their code, etag, and full result. Records the etags notebook_edit checks, and returns the cursor notebook_follow resumes from.",
   {
     ...target,
     cells: Schema.optionalKey(
       Schema.Array(Schema.String).annotate({
-        description: "Only these cells, by id or name.",
+        description:
+          "Cells to read in full, by id or name. A read returns as many as fit and names the rest in `more`.",
       }),
     ),
-    code: Schema.optionalKey(
-      Schema.Boolean.annotate({ description: "Include code. Defaults to true." }),
+    full: Schema.optionalKey(
+      Schema.Boolean.annotate({
+        description: "Read every cell in full, a page at a time.",
+      }),
     ),
   },
 ).annotate(Tool.Readonly, true);
@@ -398,8 +401,19 @@ export const ValueRead = tool(
 
 export const SqlCatalog = tool(
   "sql_catalog",
-  describe("mori.sql.catalog", "Read it before you write SQL."),
-  target,
+  describe(
+    "mori.sql.catalog",
+    "Read it before you write SQL. Lists each relation with its column names. Pass `relations` for their column types, constraints, view definitions, and the reference sql_catalog_query takes.",
+  ),
+  {
+    ...target,
+    relations: Schema.optionalKey(
+      Schema.Array(Schema.String).annotate({
+        description:
+          "Relations to read in full, by name with or without the schema. A read returns as many as fit and names the rest in `more`.",
+      }),
+    ),
+  },
 ).annotate(Tool.Readonly, true);
 
 export const SqlCatalogQuery = tool(

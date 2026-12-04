@@ -239,55 +239,167 @@ export function languages(state: State): ReadonlyArray<string> {
   return [...found];
 }
 
-/** What to read for each cell. */
+/** What to read of a notebook. */
 export interface Options {
-  /** The cells to describe, by id or name. Defaults to every cell. */
+  /** The cells to read in full, by id or name. */
   readonly cells?: ReadonlyArray<string> | undefined;
-  /** Whether to include each cell's code. Defaults to true. */
-  readonly code?: boolean | undefined;
+  /** Whether to read every cell in full. */
+  readonly full?: boolean | undefined;
 }
 
-/** Each cell in document order with its code, freshness, and latest result. */
-export function cells(state: State, options: Options = {}) {
-  const wanted =
-    options.cells === undefined || options.cells.length === 0
-      ? undefined
-      : new Set(options.cells);
+/**
+ * How many characters of cells one read returns in full. The cells after the budget
+ * runs out are named for the next read, and the first cell always comes whole.
+ */
+export const budget = 12_000;
+
+/** The first line of a text, clipped to a line an overview can show. */
+const line = (text: string, limit = 120) => {
+  const first = text.trim().split("\n", 1)[0] ?? "";
+  return first.length > limit || text.trim().includes("\n")
+    ? `${first.slice(0, limit)}…`
+    : first;
+};
+
+/**
+ * One line about what an execution shows: a table's shape, its error, the input it
+ * waits for, or the start of its output or console.
+ */
+export function summary(state: State, execution: ExecutionOutput): string | null {
+  const error = failure(execution);
+  if (error !== null) {
+    return line(
+      error.name === null || error.name === ""
+        ? error.message
+        : `${error.name}: ${error.message}`,
+    );
+  }
+  const produced = Session.results(state, execution.id);
+  const waiting = produced.inputs.find((input) => input.status === "pending");
+  if (waiting !== undefined) {
+    return line(`waiting for input: ${waiting.prompt}`);
+  }
+  const output = produced.output;
+  const relation = output === null ? undefined : state.relations.get(output.id);
+  if (relation !== undefined) {
+    return `table, ${relation.rows}${relation.truncated === true ? "+" : ""} rows × ${relation.columns.length} columns`;
+  }
+  const shown = output === null ? null : media(output.media);
+  if (shown !== null && shown.text === null) {
+    return `${shown.mimetype}, ${"bytes" in shown ? shown.bytes : 0} bytes`;
+  }
+  if (shown !== null && shown.text.trim() !== "") {
+    return line(shown.text);
+  }
+  const console = produced.console
+    .flatMap((entry) => (entry.content.kind === "text" ? [entry.content.text] : []))
+    .join("")
+    .trim();
+  return console === "" ? null : line(console.split("\n").at(-1) ?? "");
+}
+
+/** The cells in document order with what each needs, read once for the whole notebook. */
+const described = (state: State) => {
   const freshness = Freshness.compute(state);
-  const { current, completed } = Freshness.cellExecutions(state.executions);
+  const executions = Freshness.cellExecutions(state.executions);
   const descriptions = syntax(state);
-  return Session.cells(state).flatMap((cell) => {
-    if (wanted !== undefined && !wanted.has(cell.id) && !wanted.has(cell.name)) {
-      return [];
-    }
-    const described = descriptions.get(cell.id);
+  return Session.cells(state).map((cell) => {
+    const description = descriptions.get(cell.id);
+    const analysis = state.analysis?.cells[cell.id];
     const fresh = freshness.get(cell.id) ?? { status: "unexecuted" as const };
-    const latest = current.get(cell.id);
-    const result = completed.get(cell.id) ?? latest;
-    return [
-      {
-        id: cell.id,
-        name: cell.name,
-        language: described?.language ?? MarimoSyntax.language,
-        embeds_sql: described?.sql !== null && described?.sql !== undefined,
-        code: options.code === false ? null : cell.code,
-        etag: cell.etag,
-        config: cell.config,
-        status: Freshness.describe(fresh),
-        outdated_because: fresh.status === "outdated" ? fresh.detail : null,
-        parameters: (described?.parameters ?? []).map((parameter) => ({
-          name: parameter.name,
-          value: parameter.literal.value,
-          kind: parameter.literal.kind,
-        })),
-        result: result === undefined ? null : results(state, result),
-        running:
-          latest !== undefined && latest !== result
-            ? { execution_id: latest.id, status: latest.state.status }
-            : null,
-      },
-    ];
+    const latest = executions.current.get(cell.id);
+    return {
+      cell,
+      description,
+      defines: analysis?.defs ?? [],
+      reads: analysis?.refs ?? [],
+      fresh,
+      latest,
+      result: executions.completed.get(cell.id) ?? latest,
+    };
   });
+};
+
+type Described = ReturnType<typeof described>[number];
+
+const parameters = (entry: Described) =>
+  (entry.description?.parameters ?? []).map((parameter) => ({
+    name: parameter.name,
+    value: parameter.literal.value,
+    kind: parameter.literal.kind,
+  }));
+
+/** A cell as the overview lists it: what it is, what it defines and reads, and a line about its result. */
+const outline = (state: State, entry: Described) => ({
+  id: entry.cell.id,
+  name: entry.cell.name,
+  language: entry.description?.language ?? MarimoSyntax.language,
+  status: Freshness.describe(entry.fresh),
+  defines: entry.defines,
+  reads: entry.reads,
+  parameters: parameters(entry),
+  output: entry.result === undefined ? null : summary(state, entry.result),
+});
+
+/** A cell read in full: its code, etag, settings, parameters, and latest result. */
+const detail = (state: State, entry: Described) => ({
+  id: entry.cell.id,
+  name: entry.cell.name,
+  language: entry.description?.language ?? MarimoSyntax.language,
+  embeds_sql: entry.description?.sql !== null && entry.description?.sql !== undefined,
+  code: entry.cell.code,
+  etag: entry.cell.etag,
+  config: entry.cell.config,
+  status: Freshness.describe(entry.fresh),
+  outdated_because: entry.fresh.status === "outdated" ? entry.fresh.detail : null,
+  defines: entry.defines,
+  reads: entry.reads,
+  parameters: parameters(entry),
+  result: entry.result === undefined ? null : results(state, entry.result),
+  running:
+    entry.latest !== undefined && entry.latest !== entry.result
+      ? { execution_id: entry.latest.id, status: entry.latest.state.status }
+      : null,
+});
+
+/**
+ * Takes items in order until their JSON outgrows {@link budget}, always taking the
+ * first, and returns the rest.
+ */
+export function page<A>(items: ReadonlyArray<A>, limit = budget) {
+  const taken: Array<A> = [];
+  let size = 0;
+  for (const [index, item] of items.entries()) {
+    size += JSON.stringify(item).length;
+    if (index > 0 && size > limit) {
+      return { taken, rest: items.slice(index) };
+    }
+    taken.push(item);
+  }
+  return { taken, rest: [] as ReadonlyArray<A> };
+}
+
+/**
+ * The cells a read returns. Without `cells` or `full`, an overview of every cell. With
+ * them, those cells in full, as many as {@link budget} allows, with the ids of the
+ * cells left for the next read in `more`.
+ */
+export function cells(state: State, options: Options = {}) {
+  const all = described(state);
+  const wanted = new Set(options.cells ?? []);
+  if (options.full !== true && wanted.size === 0) {
+    return {
+      overview: true,
+      cells: all.map((entry) => outline(state, entry)),
+      more: [] as ReadonlyArray<string>,
+    };
+  }
+  const chosen = all.filter(
+    (entry) =>
+      options.full === true || wanted.has(entry.cell.id) || wanted.has(entry.cell.name),
+  );
+  const { taken, rest } = page(chosen.map((entry) => detail(state, entry)));
+  return { overview: false, cells: taken, more: rest.map((cell) => cell.id) };
 }
 
 /** A run with each of its executions' results. */
@@ -438,9 +550,18 @@ export function canvas(state: State): Canvas.Canvas {
   return Canvas.read(state.document?.app_config ?? {});
 }
 
+/** What to call next after a read that left cells out or gave only the overview. */
+const next = (read: ReturnType<typeof cells>) =>
+  read.overview
+    ? "Pass `cells` with ids or names for their code, etag, and full result, which notebook_edit needs, or `full: true` for every cell."
+    : read.more.length === 0
+      ? null
+      : `${read.more.length} more ${read.more.length === 1 ? "cell" : "cells"} did not fit. Call notebook_read with \`cells\` set to \`more\` for them.`;
+
 /** The whole notebook as an agent reads it. */
 export function notebook(state: State, options: Options = {}) {
   const document = state.document;
+  const read = cells(state, options);
   return {
     notebook: state.notebook,
     document:
@@ -466,7 +587,8 @@ export function notebook(state: State, options: Options = {}) {
         ? null
         : { id: state.runtime.id, status: state.runtime.state.status },
     languages: languages(state),
-    cells: cells(state, options),
+    cells: read.cells,
+    more: read.more,
     bindings: [...state.bindings.values()],
     runs: state.runs
       .values()
@@ -491,5 +613,6 @@ export function notebook(state: State, options: Options = {}) {
       kind: attachment.kind,
       name: attachment.name,
     })),
+    next: next(read),
   };
 }

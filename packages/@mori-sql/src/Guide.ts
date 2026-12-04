@@ -15,7 +15,7 @@ export const guide: Guide.Guide = {
   title: "SQL notebooks on DuckDB and SQLite",
   body: `A SQL notebook belongs to one DuckDB or SQLite database, or to a scratch database. It opens with your query cells, then one cell per table and view, named like \`shop__orders\` for \`shop.orders\`.
 
-Read the schema with sql_catalog before you write SQL, and page a table's rows with sql_catalog_query. The dialect follows the file: DuckDB for .duckdb, SQLite for .sqlite. Try the exact code of a cell with sql_preview, which changes nothing and reads a parameter such as \`{since}\` from its cell.
+Read the schema with sql_catalog before you write SQL. It lists every relation with its column names, and with \`relations\`, their column types, view definitions, and the reference and revision sql_catalog_query pages rows with. The dialect follows the file: DuckDB for .duckdb, SQLite for .sqlite. Try the exact code of a cell with sql_preview, which changes nothing and reads a parameter such as \`{since}\` from its cell.
 
 Write a query cell in marimo's form, so later cells read its result by name, and give the cell the same name:
 

@@ -291,11 +291,14 @@ const unknownCell = (reference: string) =>
     "Call notebook_read to list its cells with their ids and names.",
   );
 
-const unread = (what: string) =>
+const unread = (
+  what: string,
+  next = "Call notebook_read with `cells` naming it, then retry the edit.",
+) =>
   Failure.local(
     "Read it first",
     `You have not read ${what} of this notebook, so the edit could replace a change you have not seen.`,
-    "Call notebook_read, then retry the edit.",
+    next,
   );
 
 /** A catalog column as one line of SQL: its name, type, and constraints. */
@@ -630,7 +633,9 @@ const plan = (opened: Hosts.Opened, changes: ReadonlyArray<Change>, read: Reads.
         case "set_order": {
           const base = change.base_etag ?? read.order;
           if (base === null) {
-            return yield* Effect.fail(unread("the cell order"));
+            return yield* Effect.fail(
+              unread("the cell order", "Call notebook_read, then retry the edit."),
+            );
           }
           order = [];
           for (const reference of change.order) {
@@ -707,13 +712,23 @@ export const layer = toolkit.toLayer(
           });
         }),
 
-      notebook_read: ({ host, notebook, cells, code }) =>
+      notebook_read: ({ host, notebook, cells, full }) =>
         Effect.gen(function* () {
           const opened = yield* hosts.open({ host, notebook });
           const state = opened.session.state;
-          const digest = Digest.notebook(state, { cells, code });
+          const digest = Digest.notebook(state, { cells, full });
+          // A read records the etag of each cell whose code it showed, and of each
+          // cell whose source parameters the overview showed for set_parameter.
           yield* reads.record(readKey(opened), {
-            cells: Object.fromEntries(digest.cells.map((cell) => [cell.id, cell.etag])),
+            cells: Object.fromEntries(
+              digest.cells.flatMap((cell) => {
+                const etag = state.cells.get(cell.id)?.etag;
+                return etag === undefined ||
+                  (!("code" in cell) && cell.parameters.length === 0)
+                  ? []
+                  : [[cell.id, etag]];
+              }),
+            ),
             order: state.document?.order_etag,
             appConfig: state.document?.app_config_etag,
           });
@@ -887,7 +902,9 @@ export const layer = toolkit.toLayer(
           const checked = keys.size > 0;
           let base = base_etag ?? (yield* reads.get(readKey(opened))).appConfig;
           if (checked && base === null) {
-            return yield* Effect.fail(unread("the app config"));
+            return yield* Effect.fail(
+              unread("the app config", "Call notebook_read, then retry the edit."),
+            );
           }
           for (let attempt = 0; ; attempt++) {
             const document = opened.session.state.document;
@@ -1379,20 +1396,60 @@ export const layer = toolkit.toLayer(
           return json({ name, revision: variable.revision, value: body, table: null });
         }),
 
-      sql_catalog: ({ host, notebook }) =>
+      sql_catalog: ({ host, notebook, relations }) =>
         Effect.gen(function* () {
           const opened = yield* hosts.open({ host, notebook });
           const catalog = yield* reply((signal) =>
             opened.session.client.sqlCatalog({ signal }),
           );
-          return json({
-            dialect: catalog.dialect,
-            version: catalog.version,
-            relations: catalog.relations.map((relation) => ({
-              name:
-                relation.schema === "main"
-                  ? relation.name
-                  : `${relation.schema}.${relation.name}`,
+          const named = catalog.relations.map((relation) => ({
+            relation,
+            name:
+              relation.schema === "main"
+                ? relation.name
+                : `${relation.schema}.${relation.name}`,
+          }));
+          if (relations === undefined || relations.length === 0) {
+            return json({
+              dialect: catalog.dialect,
+              version: catalog.version,
+              relations: named.map(({ relation, name }) => ({
+                name,
+                kind: relation.kind,
+                columns: relation.columns.map((entry) => entry.name).join(", "),
+                cell: relation.cell?.id ?? null,
+              })),
+              next: "Pass `relations` for column types, view definitions, and the reference and revision sql_catalog_query takes, or write a cell that selects from one.",
+            });
+          }
+          const chosen: Array<(typeof named)[number]> = [];
+          for (const wanted of relations) {
+            const matches = named.filter(
+              ({ relation, name }) =>
+                name === wanted ||
+                relation.reference === wanted ||
+                relation.name === wanted,
+            );
+            const exact = matches.find(({ name }) => name === wanted);
+            const found = exact ?? (matches.length === 1 ? matches[0] : undefined);
+            if (found === undefined) {
+              return yield* Effect.fail(
+                Failure.local(
+                  matches.length === 0 ? "Unknown relation" : "Which relation?",
+                  matches.length === 0
+                    ? `The catalog has no relation ${wanted}.`
+                    : `${wanted} names ${matches.map(({ name }) => name).join(" and ")}.`,
+                  "Call sql_catalog without `relations` for every relation's name.",
+                ),
+              );
+            }
+            if (!chosen.includes(found)) {
+              chosen.push(found);
+            }
+          }
+          const { taken, rest } = Digest.page(
+            chosen.map(({ relation, name }) => ({
+              name,
               kind: relation.kind,
               columns: relation.columns.map(column).join(", "),
               definition: relation.kind === "view" ? relation.definition : null,
@@ -1400,7 +1457,16 @@ export const layer = toolkit.toLayer(
               revision: relation.revision ?? null,
               cell: relation.cell?.id ?? null,
             })),
-            next: "Query a relation's rows with sql_catalog_query, or write a cell that selects from it.",
+          );
+          return json({
+            dialect: catalog.dialect,
+            version: catalog.version,
+            relations: taken,
+            more: rest.map((relation) => relation.name),
+            next:
+              rest.length === 0
+                ? "Query a relation's rows with sql_catalog_query, or write a cell that selects from it."
+                : `${rest.length} more did not fit. Call sql_catalog with \`relations\` set to \`more\` for them.`,
           });
         }),
 

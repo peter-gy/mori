@@ -77,6 +77,8 @@ basics guide it links and the guide for the task at hand.
 
 [@mori/agent](packages/@mori-agent/README.md) serves `mori mcp` and `mori agent` from one Effect toolkit in [Tools.ts](packages/@mori-agent/src/Tools.ts), implemented in [Handlers.ts](packages/@mori-agent/src/Handlers.ts). A tool that performs a protocol operation is named after its id with dots replaced by underscores, and its description starts with the contract's summary. Keep descriptions to what a caller needs to choose the tool, because a harness shows every tool at once, and put the workflow in a guide. Add the tool beside the operation when a feature adds one, and cover it through an MCP session in [Agent.test.ts](apps/@mori-cli/tests/Agent.test.ts).
 
+Keep every result short enough for a terminal to show whole, because a harness cuts a long one and the agent may then fail to parse it. A read that can grow with the notebook returns an overview first, such as `notebook_read`'s line per cell or `sql_catalog`'s relation names, and the details only for what the agent names, through `Digest.page`, which names what did not fit in `more` for the next call. Measure the largest demo notebooks' default reads when you change what a read returns.
+
 A host declares what agents need to know about its notebooks as a `Guide` from [@mori/protocol/Guide](packages/@mori-protocol/src/features/guide.ts), passed to `Host.make({ guides })` from its package's `Guide.ts`. A composite engine carries the guide for its cells. Agents read guides through `guide_read`, and `notebook_read` leads with the sections an agent has not read yet. Write guides from what you see when you drive the host through `mori agent`, and keep each one short enough to read in one pass.
 
 ## Lint

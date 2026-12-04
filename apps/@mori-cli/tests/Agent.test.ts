@@ -194,9 +194,14 @@ async function mcp() {
       result.content[0]?.text ?? "",
     );
   };
+  /** Calls a tool and returns its result as the harness receives it, as text. */
+  const text = async (name: string, args: Readonly<Record<string, Schema.Json>>) =>
+    (await request(Called, "tools/call", { name, arguments: args })).content[0]?.text ??
+    "";
   return {
     instructions,
     request,
+    text,
     listed: () => request(Listed, "tools/list"),
     tools: async () =>
       (await request(Listed, "tools/list")).tools.map((tool) => tool.name),
@@ -233,14 +238,20 @@ const Read = Schema.Struct({
     Schema.Struct({
       id: Schema.String,
       name: Schema.String,
-      code: Schema.NullOr(Schema.String),
-      etag: Schema.String,
       status: Schema.String,
+      defines: Schema.Array(Schema.String),
+      reads: Schema.Array(Schema.String),
       parameters: Schema.Array(
         Schema.Struct({ name: Schema.String, value: Schema.Json, kind: Schema.String }),
       ),
+      // A cell read in full has its code and etag, and an overview row a line of output.
+      code: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      etag: Schema.optionalKey(Schema.String),
+      output: Schema.optionalKey(Schema.NullOr(Schema.String)),
     }),
   ),
+  more: Schema.Array(Schema.String),
+  next: Schema.NullOr(Schema.String),
   bindings: Schema.Array(Schema.Struct({ id: Schema.String, value: Schema.Json })),
   guide: Schema.Struct({
     text: Schema.NullOr(Schema.String),
@@ -301,7 +312,6 @@ describe("mori mcp", () => {
       const again = await session.call(Read, "notebook_read", {
         host: "mori-sql",
         notebook: "ecommerce_analytics.duckdb",
-        code: false,
       });
       expect(again.guide).toEqual({
         text: null,
@@ -341,6 +351,107 @@ describe("mori mcp", () => {
       });
       expect(failed.problem.title).toBe("Unknown notebook");
       expect(failed.next).toContain("catalog_read");
+    } finally {
+      await session.close();
+    }
+  }, 60_000);
+
+  it("reads a large notebook as an overview, then the cells it names a page at a time", async () => {
+    const session = await mcp();
+    try {
+      const target = { host: "mori-sql", notebook: "ecommerce_analytics.duckdb" };
+      await session.call(Ran, "runtime_run", { ...target, cells: ["monthly"] });
+
+      const text = await session.text("notebook_read", target);
+      expect(Buffer.byteLength(text)).toBeLessThan(16_000);
+      const overview = Schema.decodeUnknownSync(Schema.fromJsonString(Read))(text);
+      expect(overview.cells.length).toBeGreaterThan(30);
+      expect(overview.cells.every((cell) => cell.code === undefined)).toBe(true);
+      expect(overview.next).toContain("cells");
+      const monthly = overview.cells.find((cell) => cell.name === "monthly");
+      expect(monthly).toMatchObject({ status: "current", defines: ["monthly"] });
+      expect(monthly?.reads).toContain("since");
+      expect(monthly?.output).toMatch(/^table, \d+ rows × 7 columns$/);
+
+      // An overview shows no code, so it is no read of a cell to replace.
+      const unread = await session.fail("notebook_edit", {
+        ...target,
+        changes: [
+          { kind: "replace_cell", cell: { id: "monthly", code: "monthly = 1" } },
+        ],
+      });
+      expect(unread.problem.title).toBe("Read it first");
+      expect(unread.next).toContain("cells");
+
+      const named = await session.call(Read, "notebook_read", {
+        ...target,
+        cells: ["monthly"],
+      });
+      expect(named.cells.map((cell) => cell.name)).toEqual(["monthly"]);
+      expect(named.cells[0]?.code).toContain("analytics.monthly_revenue");
+
+      const first = await session.text("notebook_read", { ...target, full: true });
+      expect(Buffer.byteLength(first)).toBeLessThan(20_000);
+      const page = Schema.decodeUnknownSync(Schema.fromJsonString(Read))(first);
+      expect(page.more.length).toBeGreaterThan(0);
+      expect(page.next).toContain("more");
+      const rest = await session.call(Read, "notebook_read", {
+        ...target,
+        cells: [...page.more],
+      });
+      expect(rest.cells[0]?.id).toBe(page.more[0]);
+      expect(rest.cells.every((cell) => typeof cell.code === "string")).toBe(true);
+    } finally {
+      await session.close();
+    }
+  }, 120_000);
+
+  it("lists a database's relations by name, then the ones it names in full", async () => {
+    const session = await mcp();
+    try {
+      const target = { host: "mori-sql", notebook: "ecommerce_analytics.duckdb" };
+      const Relations = Schema.Struct({
+        relations: Schema.Array(
+          Schema.Struct({
+            name: Schema.String,
+            columns: Schema.String,
+            reference: Schema.optionalKey(Schema.String),
+            revision: Schema.optionalKey(Schema.NullOr(Schema.String)),
+          }),
+        ),
+      });
+      const text = await session.text("sql_catalog", target);
+      expect(Buffer.byteLength(text)).toBeLessThan(10_000);
+      const listed = Schema.decodeUnknownSync(Schema.fromJsonString(Relations))(text);
+      const orders = listed.relations.find(
+        (relation) => relation.name === "shop.orders",
+      );
+      expect(orders?.columns).toContain("customer_id, placed_at");
+      expect(orders?.reference).toBeUndefined();
+
+      const full = await session.call(Relations, "sql_catalog", {
+        ...target,
+        relations: ["orders"],
+      });
+      expect(full.relations.map((relation) => relation.name)).toEqual(["shop.orders"]);
+      expect(full.relations[0]?.columns).toContain("customer_id INTEGER not null");
+      const rows = await session.call(
+        Schema.Struct({ rows: Schema.Array(Schema.Json) }),
+        "sql_catalog_query",
+        {
+          ...target,
+          reference: full.relations[0]?.reference ?? "",
+          revision: full.relations[0]?.revision ?? "",
+          query: { kind: "page", offset: 0, limit: 2 },
+        },
+      );
+      expect(rows.rows).toHaveLength(2);
+
+      const unknown = await session.fail("sql_catalog", {
+        ...target,
+        relations: ["shipments"],
+      });
+      expect(unknown.problem.title).toBe("Unknown relation");
     } finally {
       await session.close();
     }
@@ -441,7 +552,6 @@ describe("guides for agents", () => {
       const read = await session.call(Read, "notebook_read", {
         host: "mori-compose",
         notebook: "members.mori",
-        code: false,
       });
       expect(read.guide.already_read).toEqual(
         expect.arrayContaining(["Working with mori notebooks", "Composite notebooks"]),
@@ -567,7 +677,7 @@ describe("mori mcp drives every host type", () => {
     const session = await mcp();
     try {
       const target = { host: "mori-sql", notebook: "research_graph.sqlite" };
-      await session.call(Read, "notebook_read", { ...target, code: false });
+      await session.call(Read, "notebook_read", { ...target });
       const edited = await session.call(Edited, "notebook_edit", {
         ...target,
         run: true,
@@ -692,7 +802,6 @@ describe("mori mcp drives every host type", () => {
         await session.call(Schema.Json, "runtime_run", { ...target, timeout_ms });
         const before = await session.call(Read, "notebook_read", {
           ...target,
-          code: false,
         });
         const current = before.cells.filter((cell) => cell.status === "current");
         expect(current.length).toBeGreaterThan(0);
@@ -700,7 +809,6 @@ describe("mori mcp drives every host type", () => {
         await session.call(Schema.Json, "runtime_restart", { ...target, timeout_ms });
         const restarted = await session.call(Read, "notebook_read", {
           ...target,
-          code: false,
         });
         const ended = restarted.cells.filter(
           (cell) => cell.status === "outdated (ended)",
@@ -715,7 +823,6 @@ describe("mori mcp drives every host type", () => {
         }
         const after = await session.call(Read, "notebook_read", {
           ...target,
-          code: false,
         });
         expect(after.cells.map((cell) => cell.status)).not.toContain(
           "outdated (ended)",
@@ -779,7 +886,7 @@ describe("mori mcp drives every host type", () => {
     const session = await mcp();
     try {
       const target = { host: "mori-malloy", notebook: "shop.malloynb" };
-      await session.call(Read, "notebook_read", { ...target, code: false });
+      await session.call(Read, "notebook_read", { ...target });
       const edited = await session.call(Edited, "notebook_edit", {
         ...target,
         run: true,
@@ -839,7 +946,6 @@ describe("mori mcp drives every host type", () => {
       try {
         const read = await other.call(Shown, "notebook_read", {
           ...target,
-          code: false,
         });
         expect(read.canvas.arrangement).toBe("engines");
         expect(read.canvas.frames.map((frame) => frame.id)).toEqual(["bill"]);
@@ -879,7 +985,7 @@ describe("mori mcp drives every host type", () => {
         const read = await session.call(
           Schema.Struct({ canvas: Schema.Struct({ arrangement: Schema.String }) }),
           "notebook_read",
-          { host: "marimo", notebook: "carbon_budget.py", code: false },
+          { host: "marimo", notebook: "carbon_budget.py" },
         );
         expect(read.canvas.arrangement).toBe("across");
       } finally {
@@ -900,7 +1006,7 @@ describe("mori mcp drives every host type", () => {
           code: "import marimo._code_mode as cm\nhelp(cm)",
         });
         expect(help.run.executions[0]?.console).toContain("get_context");
-        await session.call(Read, "notebook_read", { ...target, code: false });
+        await session.call(Read, "notebook_read", { ...target });
         const edited = await session.call(Edited, "notebook_edit", {
           ...target,
           run: true,
@@ -1020,7 +1126,6 @@ describe("mori agent", () => {
     const target = JSON.stringify({
       host: "mori-lua",
       notebook: "physics.lua",
-      code: false,
     });
     const first = await agent("--name", "guided", "notebook_read", target);
     expect(first.code).toBe(0);
@@ -1043,7 +1148,7 @@ describe("mori agent", () => {
   it("calls a tool with JSON and prints its JSON result", async () => {
     const run = await agent(
       "notebook_read",
-      JSON.stringify({ host: "mori-lua", notebook: "physics.lua", code: false }),
+      JSON.stringify({ host: "mori-lua", notebook: "physics.lua" }),
     );
     expect(run.code).toBe(0);
     const read = Schema.decodeUnknownSync(Schema.fromJsonString(Read))(run.stdout);
@@ -1074,10 +1179,7 @@ describe("mori agent", () => {
     expect(
       Schema.decodeUnknownSync(Schema.fromJsonString(Failed))(refused.stderr).next,
     ).toContain("notebook_read");
-    const read = await agent(
-      "notebook_read",
-      JSON.stringify({ ...target, code: false }),
-    );
+    const read = await agent("notebook_read", JSON.stringify({ ...target }));
     expect(read.code).toBe(0);
     const parameter = Schema.decodeUnknownSync(Schema.fromJsonString(Read))(read.stdout)
       .cells.flatMap((cell) => cell.parameters)
