@@ -1,0 +1,21 @@
+{
+  "name": "@mori/render",
+  "private": true,
+  "type": "module",
+  "sideEffects": [
+    "**/*.css"
+  ],
+  "exports": {
+    "./Approach": "./src/Approach.ts",
+    "./Frame": "./src/Frame.ts",
+    "./Media": "./src/Media.ts",
+    "./RelationTable": "./src/relation/RelationTable.ts",
+    "./style.css": "./src/style.css"
+  },
+  "dependencies": {
+    "@mori/design": "workspace:*",
+    "@mori/protocol": "workspace:*",
+    "@mori/view": "workspace:*",
+    "effect": "4.2.0"
+  }
+}

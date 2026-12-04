@@ -4,12 +4,13 @@
  *
  * Elements count as near within {@link margin} of the container's visible area, so
  * their content is ready before it scrolls in. The container is the nearest ancestor
- * that scrolls, such as a pane's body, or the viewport.
+ * that scrolls, such as a pane's body, or the viewport. A renderer that captures a
+ * whole output at once provides {@link eager} as {@link Near}, so nothing waits.
  *
  * @module
  */
 import { Mount } from "effect/ui";
-import { Effect, Queue, Stream } from "effect";
+import { Context, Effect, Queue, Stream } from "effect";
 
 /** How far outside the visible area an element counts as near. */
 const margin = "800px 0px";
@@ -55,6 +56,18 @@ export const near = (node: Element): Effect.Effect<void> =>
 
     return Effect.sync(() => observer.disconnect());
   });
+
+/**
+ * How a view waits for an element to come near: {@link near} by default, or
+ * {@link eager}, which doesn't wait.
+ */
+export const Near = Context.Reference<(node: Element) => Effect.Effect<void>>(
+  "@mori/render/Approach/Near",
+  { defaultValue: () => near },
+);
+
+/** Counts every element as near at once, for a render that captures the whole page. */
+export const eager = (_node: Element): Effect.Effect<void> => Effect.void;
 
 /**
  * Reports the `data-near` value of each element under the node that comes near,

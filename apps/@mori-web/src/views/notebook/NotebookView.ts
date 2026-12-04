@@ -47,7 +47,7 @@ import * as View from "@mori/view/View";
 import { Effect, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { glows, initial, observe } from "../../components/Afterglow.ts";
-import { TrackNear } from "../../components/Approach.ts";
+import { TrackNear } from "@mori/render/Approach";
 import { failure, notice as toast } from "../../components/Notice.ts";
 import { SaveDecisionProvider, decide } from "../../components/SaveDecision.ts";
 import type { ScratchRequest } from "../database/ScratchResult.ts";

@@ -24,7 +24,7 @@
  */
 import { Mount } from "effect/ui";
 import { Effect, Queue, Schema, Stream } from "effect";
-import { scroller } from "../../components/Approach.ts";
+import { scroller } from "@mori/render/Approach";
 
 /** How far a mouse or pen travels before a press on a handle becomes a drag. */
 export const dragDistance = 5;

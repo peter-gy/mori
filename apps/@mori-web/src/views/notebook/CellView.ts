@@ -32,7 +32,7 @@ import * as Snapshot from "@mori/view/Snapshot";
 import * as View from "@mori/view/View";
 import { LinkedSource } from "../../components/LinkedSource.ts";
 import { delayOf } from "../../components/Afterglow.ts";
-import { CellOutputView, ConsoleEntryView } from "../../components/Media.ts";
+import { CellOutputView, ConsoleEntryView } from "@mori/render/Media";
 import { Reveal } from "../../components/Reveal.ts";
 import { duration, explain, statusText } from "../../components/Result.ts";
 import { InputPrompt } from "../inputs/InputPrompt.ts";

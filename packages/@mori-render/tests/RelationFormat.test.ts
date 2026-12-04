@@ -1,12 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
-import { bars, caption } from "../src/components/relation/distribution.ts";
-import { chips } from "../src/components/relation/filters.ts";
-import {
-  columnKind,
-  columnLayout,
-  display,
-  fit,
-} from "../src/components/relation/format.ts";
+import { bars, caption } from "../src/relation/distribution.ts";
+import { chips } from "../src/relation/filters.ts";
+import { columnKind, columnLayout, display, fit } from "../src/relation/format.ts";
 
 describe("relation column kinds", () => {
   it.each([

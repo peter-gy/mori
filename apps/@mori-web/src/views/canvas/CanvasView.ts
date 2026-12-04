@@ -43,7 +43,7 @@ import {
   observe,
   resultsOf,
 } from "../../components/Afterglow.ts";
-import { CellOutputView, ConsoleEntryView } from "../../components/Media.ts";
+import { CellOutputView, ConsoleEntryView } from "@mori/render/Media";
 import { duration, statusText } from "../../components/Result.ts";
 import { labelText } from "../graph/layout.ts";
 import { Arrangement, Position, arrange, engines, kindOf, widths } from "./arrange.ts";

@@ -1,27 +1,20 @@
 /**
- * Renders what a cell produced without letting the host's markup act on this page.
+ * Renders untrusted HTML in a sandboxed frame without letting it act on this page.
  *
  * HTML, and the HTML marimo sends for `mo.md` under `text/markdown`, renders in an
  * iframe whose `sandbox` leaves out `allow-same-origin`, so its document has an
- * opaque origin. The frame is created once its place comes near the visible part of
- * the pane, so a long notebook holds frames only for the outputs someone reaches. It can't read this page, its session token in `sessionStorage`, or
+ * opaque origin. It can't read this page, its session token in `sessionStorage`, or
  * call the gateway as this tab, which refuses the `null` origin such a frame sends.
- * SVG and other images render as `<img>`, which never runs script, Markdown text
- * through `effect/ui`'s parser, which keeps raw HTML as text, JSON indented, and
- * other text as it came.
+ * The frame is created once its place comes near the visible part of the pane, as
+ * {@link Approach.Near} decides, so a long notebook holds frames only for the outputs
+ * someone reaches. The node carries `data-settled` once its document has reported its
+ * height, which tells a renderer the frame is ready to capture.
  *
  * @module
  */
 import { Component, Mount } from "effect/ui";
-import type { Html } from "effect/ui/html";
-import { Markdown, MarkdownParser } from "effect/ui/html";
-import type { Accepted, Target } from "@mori/view/Notebook";
-import type * as Snapshot from "@mori/view/Snapshot";
-import * as Table from "@mori/view/Table";
 import { Effect, Option, Schema, Stream } from "effect";
-import { near } from "./Approach.ts";
-import { RelationTable } from "./relation/RelationTable.ts";
-import "./media.css";
+import * as Approach from "./Approach.ts";
 
 const blocked =
   "script, iframe, object, embed, frame, frameset, base, meta, link, noscript, template";
@@ -132,7 +125,7 @@ const reporter = `(() => {
 })();`;
 
 /** Parses in a template so output resources stay inert before the frame policy applies. */
-function sanitize(html: string) {
+export function sanitize(html: string) {
   const template = document.createElement("template");
   template.innerHTML = html;
   const parsed = template.content;
@@ -181,6 +174,33 @@ function frameDocument(html: string, nonce: string): string {
   const body = sanitize(html);
 
   return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy(nonce)}"><meta name="referrer" content="no-referrer"><meta name="color-scheme" content="light dark"><style>${sheet}</style><script nonce="${nonce}">${reporter}</script></head><body>${body}</body></html>`;
+}
+
+/** The policy of a static frame, which runs no script at all. */
+const staticPolicy = [
+  "default-src 'none'",
+  "style-src 'unsafe-inline'",
+  "img-src data:",
+  "font-src data:",
+  "base-uri 'none'",
+  "form-action 'none'",
+].join("; ");
+
+/** An empty `marimo-*` element, which needs marimo's frontend to show anything. */
+const marimoElement = /<(marimo-[a-z0-9-]+)\b[^>]*>\s*<\/\1>/gi;
+
+/**
+ * A frame's whole document for a page that runs no mori code, such as a rendered
+ * notebook saved as HTML: no script runs in it, so it needs no sanitizing, and it
+ * keeps the frame's sheet and the placeholders that name what needs marimo.
+ */
+export function staticDocument(html: string): string {
+  const body = html.replaceAll(
+    marimoElement,
+    (_element, tag: string) =>
+      `<span class="mori-placeholder">Interactive ${tag.toLowerCase().replace("marimo-", "")} · open in marimo to use it</span>`,
+  );
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${staticPolicy}"><meta name="referrer" content="no-referrer"><meta name="color-scheme" content="light dark"><style>${sheet}</style></head><body>${body}</body></html>`;
 }
 
 /** The tallest a frame grows, so content sized by the frame's own height settles. */
@@ -244,7 +264,7 @@ const createFrame = () => {
   return frame;
 };
 
-/** How long a loaded replacement waits for its reporter before it shows anyway. */
+/** How long a loaded document waits for its reporter before it shows, or counts as settled, anyway. */
 const settleAfterLoad = 400;
 
 /**
@@ -273,6 +293,13 @@ export const RenderFrame = Mount.make(
       let fallback: ReturnType<typeof setTimeout> | undefined;
       let html: string | undefined;
       let placed = false;
+      let readying: ReturnType<typeof setTimeout> | undefined;
+      const near = yield* Approach.Near;
+
+      const ready = () => {
+        clearTimeout(readying);
+        node.setAttribute("data-settled", "");
+      };
 
       const settle = (height: number | undefined) => {
         const next = incoming;
@@ -290,6 +317,7 @@ export const RenderFrame = Mount.make(
         frame.remove();
         frame = next;
         incoming = undefined;
+        ready();
       };
 
       const load = () => {
@@ -301,9 +329,18 @@ export const RenderFrame = Mount.make(
           if (known !== undefined) {
             frame.style.height = `${known}px`;
           }
+          frame.addEventListener(
+            "load",
+            () => {
+              clearTimeout(readying);
+              readying = setTimeout(ready, settleAfterLoad);
+            },
+            { once: true },
+          );
           frame.srcdoc = frameDocument(html, nonce);
           return;
         }
+        node.removeAttribute("data-settled");
         if (incoming === undefined) {
           const next = createFrame();
           next.setAttribute("data-incoming", "");
@@ -338,6 +375,7 @@ export const RenderFrame = Mount.make(
         } else if (event.source === frame.contentWindow) {
           frame.style.height = `${height}px`;
           remember(html, height);
+          ready();
         }
       };
 
@@ -358,6 +396,7 @@ export const RenderFrame = Mount.make(
         () =>
           Effect.sync(() => {
             clearTimeout(fallback);
+            clearTimeout(readying);
             globalThis.removeEventListener("message", listen);
             document.removeEventListener("pointermove", elsewhere);
           }),
@@ -384,220 +423,3 @@ export const RenderFrame = Mount.make(
       return Component.noop;
     }),
 );
-
-const isBase64 = (data: string) => /^[A-Za-z0-9+/=\s]+$/.test(data.slice(0, 200));
-
-// Read the header even for large plots, leaving the drawing in its image context.
-// A template parses character references while its contents stay in an inert document.
-const svgHeaderLimit = 16 * 1024;
-/** An image's size in CSS pixels, as `<img>` width and height attributes. */
-type Size = { width?: string; height?: string };
-type SvgImage = Size & {
-  src: string;
-  alt: string;
-  "aria-description"?: string;
-};
-const svgImages = new WeakMap<Snapshot.Media, SvgImage>();
-
-function svgImage(media: Snapshot.Media) {
-  const cached = svgImages.get(media);
-  if (cached) {
-    return cached;
-  }
-  const encoded = isBase64(media.data) && !media.data.trimStart().startsWith("<");
-  const payload = encoded ? media.data.replaceAll(/\s/g, "") : media.data;
-  const src = encoded
-    ? `data:image/svg+xml;base64,${payload}`
-    : `data:image/svg+xml;charset=utf-8,${encodeURIComponent(payload.toWellFormed())}`;
-  const attributes: SvgImage = { src, alt: "SVG output" };
-  if (typeof document !== "undefined") {
-    let header = payload.slice(0, svgHeaderLimit);
-    if (encoded) {
-      try {
-        const bytes = Uint8Array.from(atob(header), (c) => c.charCodeAt(0));
-        header = new TextDecoder().decode(bytes);
-      } catch {
-        header = "";
-      }
-    }
-    Object.assign(attributes, svgSize(header));
-    if (header.includes("</title>") || header.includes("</desc>")) {
-      const template = document.createElement("template");
-      template.innerHTML = header;
-      const root = template.content.firstElementChild;
-      if (
-        root?.namespaceURI === "http://www.w3.org/2000/svg" &&
-        root.localName === "svg"
-      ) {
-        const label = (tag: "title" | "desc") =>
-          header.includes(`</${tag}>`) &&
-          root
-            .querySelector(`:scope > ${tag}`)
-            ?.textContent?.trim()
-            .replaceAll(/\s+/g, " ");
-        const title = label("title");
-        const description = label("desc");
-        if (title) {
-          attributes.alt = title;
-        }
-        if (description) {
-          attributes["aria-description"] = description;
-        }
-      }
-    }
-  }
-  svgImages.set(media, attributes);
-  return attributes;
-}
-
-const pixels = (value: string | undefined) =>
-  value !== undefined && /^\s*\d+(\.\d+)?\s*(px)?\s*$/.test(value)
-    ? String(Math.round(Number.parseFloat(value)))
-    : undefined;
-
-/**
- * The size an SVG's root declares in absolute units. Given to the `<img>`, it
- * reserves the image's box before the image decodes, so a replaced chart keeps its
- * place.
- */
-function svgSize(header: string): Size {
-  const root = /<svg\b[^>]*>/i.exec(header)?.[0] ?? "";
-  const attribute = (name: string) =>
-    new RegExp(`\\s${name}\\s*=\\s*["']([^"']*)["']`, "i").exec(root)?.[1];
-  const width = pixels(attribute("width"));
-  const height = pixels(attribute("height"));
-  return width !== undefined && height !== undefined ? { width, height } : {};
-}
-
-/** A PNG's pixel size from its header, which reserves the image's box as `svgSize` does. */
-function imageSize(mimetype: string, data: string): Size {
-  if (mimetype !== "image/png") {
-    return {};
-  }
-  try {
-    const header = atob(data.slice(0, 32));
-    if (!header.startsWith("\u0089PNG")) {
-      return {};
-    }
-    const read = (at: number) =>
-      ((header.charCodeAt(at) << 24) |
-        (header.charCodeAt(at + 1) << 16) |
-        (header.charCodeAt(at + 2) << 8) |
-        header.charCodeAt(at + 3)) >>>
-      0;
-    const width = read(16);
-    const height = read(20);
-    return width > 0 && height > 0
-      ? { width: String(width), height: String(height) }
-      : {};
-  } catch {
-    return {};
-  }
-}
-
-const pretty = (data: string) => {
-  try {
-    return JSON.stringify(JSON.parse(data), null, 2);
-  } catch {
-    return data;
-  }
-};
-
-/** A cell's output or console media. */
-const MediaView = <M>(h: Html.H<M>, media: Snapshot.Media) => {
-  const { data, mimetype } = media;
-
-  // marimo sends `mo.md` already rendered, as HTML under `text/markdown`.
-  if (
-    mimetype === "text/html" ||
-    (mimetype === "text/markdown" && data.trimStart().startsWith("<"))
-  ) {
-    return h.div.class("media media-frame").onMount(RenderFrame({ html: data }));
-  }
-
-  if (mimetype === "image/svg+xml") {
-    return h.img.class("media media-image").attrs(svgImage(media));
-  }
-
-  if (mimetype.startsWith("image/")) {
-    return h.img.class("media media-image").attrs({
-      src: `data:${mimetype};base64,${data}`,
-      alt: "Image output",
-      ...imageSize(mimetype, data),
-    });
-  }
-
-  if (mimetype === "text/markdown") {
-    try {
-      return Markdown.view(h, MarkdownParser.parseMarkdown(data)).class(
-        "media media-markdown md-prose",
-      );
-    } catch {
-      return h.pre.class("media media-text").children(data);
-    }
-  }
-
-  if (mimetype === "application/json" || mimetype.endsWith("+json")) {
-    return h.pre.class("media media-json").children(pretty(data));
-  }
-
-  if (mimetype.startsWith("text/")) {
-    return h.pre.class("media media-text").children(data);
-  }
-
-  return h.p
-    .class("media media-other md-caption")
-    .children(`${mimetype} output, ${data.length} bytes`);
-};
-
-/** Renders a cell's current relation or its ordinary media output. */
-export const CellOutputView = <M>(
-  h: Html.H<M>,
-  target: typeof Target.Type,
-  cell: Pick<Snapshot.Cell, "id" | "output" | "label">,
-  operations: ReadonlyArray<string>,
-  addQuery?: (event: { cell: string; accepted: Accepted }) => M,
-  after: string | null = cell.id,
-) => {
-  if (cell.output === null) {
-    return null;
-  }
-  const data = Table.source(cell.output, operations);
-  if (data === null) {
-    return MediaView(h, cell.output);
-  }
-  const props = { target, data, label: cell.label };
-  // A rerun that returns the same columns updates the mounted grid, which keeps its
-  // column widths, scroll and filters and shows the earlier rows until the new
-  // ones load. A result with other columns starts a fresh grid.
-  return RelationTable(h, {
-    key: JSON.stringify([
-      cell.id,
-      target.host,
-      target.notebook,
-      data.source.kind,
-      data.columns,
-    ]),
-    props:
-      data.source.kind === "host" && operations.includes("mori.sql.selection")
-        ? {
-            ...props,
-            sqlSelection: {
-              after,
-              editable: addQuery !== undefined && operations.includes("notebook.edit"),
-            },
-          }
-        : props,
-    onEmit: { AddedQueryCell: (event) => addQuery?.(event) },
-  });
-};
-
-/** One entry an execution wrote: a line of stdout or stderr, or media. */
-export const ConsoleEntryView = <M>(h: Html.H<M>, entry: Snapshot.ConsoleEntry) =>
-  entry.media === null
-    ? h.pre
-        .key(entry.id)
-        .class("console-line")
-        .attr("data-stream", entry.stream)
-        .children(entry.text)
-    : h.div.key(entry.id).class("console-media").children(MediaView(h, entry.media));

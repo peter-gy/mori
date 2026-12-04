@@ -10,6 +10,7 @@
   "dependencies": {
     "@mori/design": "workspace:*",
     "@mori/protocol": "workspace:*",
+    "@mori/render": "workspace:*",
     "@mori/sql-language": "workspace:*",
     "@mori/view": "workspace:*",
     "effect": "4.2.0"

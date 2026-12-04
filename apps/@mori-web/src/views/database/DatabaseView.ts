@@ -11,7 +11,7 @@ import * as View from "@mori/view/View";
 import { Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { failure, notice } from "../../components/Notice.ts";
-import { RelationTable } from "../../components/relation/RelationTable.ts";
+import { RelationTable } from "@mori/render/RelationTable";
 import { decide, SaveDecisionProvider } from "../../components/SaveDecision.ts";
 import { AppRoute } from "../../routes.ts";
 import { ScratchRequest, ScratchResult, scratchObservation } from "./ScratchResult.ts";

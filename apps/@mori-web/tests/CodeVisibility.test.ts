@@ -4,7 +4,7 @@ import * as Notebook from "@mori/view/Notebook";
 import type * as Snapshot from "@mori/view/Snapshot";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { RenderFrame } from "../src/components/Media.ts";
+import { RenderFrame } from "@mori/render/Frame";
 import * as CodeVisibility from "../src/views/notebook/CodeVisibility.ts";
 import { NotebookView } from "../src/views/notebook/NotebookView.ts";
 import { SortCells } from "../src/views/notebook/SortCells.ts";

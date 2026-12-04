@@ -38,7 +38,6 @@ import { Inspector } from "./inspector.ts";
 import { ColumnPanel } from "./panel.ts";
 import { ResizeColumn } from "./resize.ts";
 import * as Viewport from "./viewport.ts";
-import "./relation-table.css";
 
 /** The active cell: a row index, or -1 for the header, and a position in the projection. */
 const Active = Schema.Struct({ row: Schema.Number, column: Schema.Number });

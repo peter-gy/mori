@@ -6,7 +6,7 @@ import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
 import { Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
-import { CellOutputView } from "../../components/Media.ts";
+import { CellOutputView } from "@mori/render/Media";
 
 /** Tracks a scratch submission until the host accepts or declines it. */
 export const ScratchRequest = Schema.Union([

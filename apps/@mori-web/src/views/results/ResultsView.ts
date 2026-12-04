@@ -5,7 +5,7 @@ import * as Notebook from "@mori/view/Notebook";
 import * as View from "@mori/view/View";
 import { Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
-import { CellOutputView } from "../../components/Media.ts";
+import { CellOutputView } from "@mori/render/Media";
 import "./results.css";
 
 const ResultsViewMessage = UiSchema.TaggedEnum({

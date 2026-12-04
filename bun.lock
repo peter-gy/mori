@@ -40,6 +40,7 @@
       "dependencies": {
         "@mori/design": "workspace:*",
         "@mori/protocol": "workspace:*",
+        "@mori/render": "workspace:*",
         "@mori/sql-language": "workspace:*",
         "@mori/view": "workspace:*",
         "effect": "4.2.0",
@@ -186,6 +187,15 @@
       "name": "@mori/relations",
       "dependencies": {
         "@mori/protocol": "workspace:*",
+        "effect": "4.2.0",
+      },
+    },
+    "packages/@mori-render": {
+      "name": "@mori/render",
+      "dependencies": {
+        "@mori/design": "workspace:*",
+        "@mori/protocol": "workspace:*",
+        "@mori/view": "workspace:*",
         "effect": "4.2.0",
       },
     },
@@ -374,6 +384,8 @@
     "@mori/protocol": ["@mori/protocol@workspace:packages/@mori-protocol"],
 
     "@mori/relations": ["@mori/relations@workspace:packages/@mori-relations"],
+
+    "@mori/render": ["@mori/render@workspace:packages/@mori-render"],
 
     "@mori/scripts": ["@mori/scripts@workspace:scripts"],
 
