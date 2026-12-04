@@ -77,8 +77,9 @@ it("runs a SQLite join notebook on a host served by Bun", async () => {
     const rendered = [...session.state.outputs.values()]
       .map((output) => output.media?.data ?? "")
       .join("");
-    expect(rendered).toContain("231");
-    expect(rendered).not.toContain("789");
+    // Match whole table cells: the output's timing line can also hold these digits.
+    expect(rendered).toMatch(/>\s*231\s*</);
+    expect(rendered).not.toMatch(/>\s*789\s*</);
   } finally {
     session?.close();
     if (host.exitCode === null && host.signalCode === null) {
