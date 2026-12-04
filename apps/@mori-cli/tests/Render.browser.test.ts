@@ -251,6 +251,17 @@ describe("the render endpoint", () => {
     expect(inked(scene.image)).toBeGreaterThan(0.1);
   });
 
+  it("draws a Lua scene that crashes resvg in Chromium instead", async () => {
+    await agent("runtime_run", { host: "mori-lua", notebook: "physics.lua" });
+    const scene = await render("lua", { notebook: "physics.lua", cell: "scene" });
+    expect(scene).toMatchObject({ renderer: "chromium", format: "png" });
+    expect(scene.alt).toContain("Bouncing balls");
+    expect(scene.notes.join(" ")).toContain("resvg panicked");
+    // The box's pale floor and the balls on it.
+    expect(share(scene.image, "#f7f8fa", 12)).toBeGreaterThan(0.2);
+    expect(inked(scene.image)).toBeGreaterThan(0.02);
+  });
+
   it("draws a JavaScript chart with resvg", async () => {
     await agent("runtime_run", { host: "mori-js", notebook: "pricing.js" });
     const chart = await render("js", {

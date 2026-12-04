@@ -61,7 +61,7 @@ export const Request = Schema.Struct({
   format: Schema.optionalKey(
     Schema.Literals(["png", "svg", "html"]).annotate({
       description:
-        "png, svg for an SVG output, or html for the markup with its styles. Defaults to png.",
+        "png, the image to look at, which every output renders as. svg returns an SVG output's document and html the page's markup with its styles, both as text. Defaults to png.",
     }),
   ),
   offset: Schema.optionalKey(

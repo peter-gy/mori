@@ -69,7 +69,7 @@ A notebook whose \`operations\` list notebook.save keeps edits in memory until n
 
 The canvas is part of the notebook, shown under \`canvas\` and changed with notebook_configure's \`canvas\` patch: the arrangement (down, across, engines, document, or free), frames that lay chosen cells' outputs out in rows, columns, and grids, and places keyed by cell name or \`frame:<id>\`. Place a frame with \`{"right_of": "cells"}\` or \`{"below": "frame:<id>"}\`, and every browser draws it there in every arrangement. A frame without a place goes below the frame before it, or right of the cells when it is first. An \`{x, y}\` place holds only in the free arrangement. Everyone viewing sees a change at once.
 
-notebook_render shows you what a person sees: a cell's output, a frame, or the whole canvas, as an image. Render a chart, a drawing, or a layout when its picture answers the question better than its data, and read exact numbers with relation_query or value_read. Its \`status\` says when the picture shows an outdated result, and its \`notes\` name what the picture leaves out.
+notebook_render shows you what a person sees: a cell's output, a frame, or the whole canvas, as an image. Render a chart, a drawing, or a layout when its picture answers the question better than its data, and read exact numbers with relation_query or value_read. Its \`status\` says when the picture shows an outdated result, and its \`notes\` name what the picture leaves out. Look at the PNG: \`svg\` and \`html\` return an output's document as text to read, not a picture.
 
 A failed tool returns the host's problem and a \`next\` step. An outcome of \`unknown\` means it may have applied, so read before you retry.
 
