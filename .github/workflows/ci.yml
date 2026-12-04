@@ -135,6 +135,12 @@ jobs:
         working-directory: apps/@mori-cli
         run: PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/mori/browsers" bunx playwright install chromium-headless-shell
 
+      # Renders keep Chromium's sandbox on, which needs unprivileged user namespaces.
+      # Ubuntu restricts them through AppArmor unless this is off.
+      - name: Allow Chromium's sandbox
+        if: matrix.suite == 'browser'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: Run the ${{ matrix.suite }} tests
         if: matrix.suite != 'conformance'
         env:

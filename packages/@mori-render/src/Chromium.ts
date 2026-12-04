@@ -7,7 +7,8 @@
  * own scripts and styles from the build and aborts every other request, blocks service
  * workers, downloads and popups, and emulates the requested color scheme. Output HTML
  * enters only through the web's sandboxed frames, whose policy runs none of its
- * scripts. Chromium keeps its own sandbox.
+ * scripts. Chromium keeps its own sandbox on, which on Linux needs unprivileged user
+ * namespaces, as Ubuntu allows once `kernel.apparmor_restrict_unprivileged_userns` is 0.
  *
  * @module
  */
@@ -194,14 +195,15 @@ export function driver(options: Options): Browser.Driver {
   const launch = Effect.gen(function* () {
     const { chromium } = yield* playwright;
     const browser = yield* Effect.tryPromise({
-      try: () => chromium.launch({ headless: true, args }),
+      // Playwright turns Chromium's sandbox off by default, and renders keep it on.
+      try: () => chromium.launch({ headless: true, chromiumSandbox: true, args }),
       catch: (cause) =>
         missing(cause)
           ? new Browser.Missing({ detail: String(cause) })
           : problem(
               "Chromium did not start",
               cause,
-              "Render with format html instead.",
+              "Render with format html instead. On Linux, Chromium's sandbox needs unprivileged user namespaces.",
             ),
     });
     return {
