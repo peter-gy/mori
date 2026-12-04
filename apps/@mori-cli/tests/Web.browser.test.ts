@@ -2218,38 +2218,6 @@ it("queries and exports a retained table in the normal notebook output", async (
       .getByRole("gridcell", { name: "50", exact: true })
       .waitFor();
 
-    const touch = await page.context().newCDPSession(page);
-    const box = await grid.boundingBox();
-    if (!box) {
-      throw new Error("Expected a visible result grid");
-    }
-    const previousTop = await grid.evaluate((node) => node.scrollTop);
-    // Linux Chromium turns `Input.synthesizeScrollGesture` into a touch without
-    // moves, so drag with touch events. The finger rests for a second before it
-    // lifts, which leaves no velocity for a fling to scroll past the next search.
-    const x = Math.round(box.x + box.width / 2);
-    const y = Math.round(box.y + box.height / 2);
-    const start = Date.now() / 1000;
-    const drag = (
-      type: "touchStart" | "touchMove" | "touchEnd",
-      distance: number,
-      timestamp: number,
-    ) =>
-      touch.send("Input.dispatchTouchEvent", {
-        type,
-        touchPoints: type === "touchEnd" ? [] : [{ x, y: y - distance }],
-        timestamp: start + timestamp,
-      });
-    await drag("touchStart", 0, 0);
-    for (let step = 1; step <= 8; step++) {
-      await drag("touchMove", step * 20, step * 0.016);
-    }
-    await drag("touchEnd", 160, 1);
-    await expect
-      .poll(() => grid.evaluate((node) => node.scrollTop))
-      .toBeGreaterThan(previousTop);
-    await touch.detach();
-
     await table.getByRole("button", { name: "Search rows" }).click();
     const search = table.getByRole("searchbox", { name: "Search rows" });
     const [superseded] = await Promise.all([
@@ -2369,6 +2337,66 @@ it("queries and exports a retained table in the normal notebook output", async (
       .waitFor();
   } finally {
     pending.resolve();
+    await page.close();
+  }
+}, 60_000);
+
+it("scrolls a table's rows with a touch drag on a phone", async () => {
+  const site = await serve({ js: ["records.js"] });
+  const page = await browser.newPage({
+    viewport: { width: 420, height: 850 },
+    hasTouch: true,
+  });
+  try {
+    await page.goto(site.open);
+    await page.getByRole("link", { name: /^records\.js/ }).click();
+    await page.getByRole("button", { name: /^Run notebook/ }).click();
+    const table = page.getByRole("region", { name: "Table output for records" });
+    const grid = table.getByRole("grid", { name: "Rows of records" });
+    await table.getByText(/^1–\d+ of 680 rows$/).waitFor();
+    /** The last row whose whole height the grid shows. */
+    const lastShown = () =>
+      grid.evaluate((node) => {
+        const bounds = node.getBoundingClientRect();
+        return Math.max(
+          ...[...node.querySelectorAll("[aria-rowindex]")].flatMap((row) => {
+            const box = row.getBoundingClientRect();
+            return box.top >= bounds.top && box.bottom <= bounds.bottom + 0.5
+              ? [Number(row.getAttribute("aria-rowindex"))]
+              : [];
+          }),
+        );
+      });
+    const before = await lastShown();
+    const touch = await page.context().newCDPSession(page);
+    const box = await grid.boundingBox();
+    if (!box) {
+      throw new Error("Expected a visible result grid");
+    }
+    // Linux Chromium turns `Input.synthesizeScrollGesture` into a touch without
+    // moves, so drag with touch events. The finger rests for a second before it
+    // lifts, which leaves no velocity for a fling.
+    const x = Math.round(box.x + box.width / 2);
+    const y = Math.round(box.y + box.height / 2);
+    const start = Date.now() / 1000;
+    const drag = (
+      type: "touchStart" | "touchMove" | "touchEnd",
+      distance: number,
+      timestamp: number,
+    ) =>
+      touch.send("Input.dispatchTouchEvent", {
+        type,
+        touchPoints: type === "touchEnd" ? [] : [{ x, y: y - distance }],
+        timestamp: start + timestamp,
+      });
+    await drag("touchStart", 0, 0);
+    for (let step = 1; step <= 8; step++) {
+      await drag("touchMove", step * 20, step * 0.016);
+    }
+    await drag("touchEnd", 160, 1);
+    await touch.detach();
+    await expect.poll(lastShown).toBeGreaterThan(before);
+  } finally {
     await page.close();
   }
 }, 60_000);
