@@ -203,11 +203,24 @@ export function syntax(state: State): ReadonlyMap<string, Syntax.Description> {
   return described;
 }
 
+/** The language each composite engine's cells are in. */
+const engineLanguages = new Map([
+  ["js", "javascript"],
+  ["md", "markdown"],
+  ["link", "plaintext"],
+]);
+
 /**
  * The languages a notebook's cells are written in, counting SQL a cell embeds, which
  * select the guides that apply to it.
  */
 export function languages(state: State): ReadonlyArray<string> {
+  if (state.composite !== null) {
+    // A composite notebook names the engines its cells use.
+    return Object.keys(state.composite.engines).map(
+      (engine) => engineLanguages.get(engine) ?? engine,
+    );
+  }
   const found = new Set<string>();
   for (const description of syntax(state).values()) {
     found.add(description.language);

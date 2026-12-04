@@ -1,3 +1,4 @@
+import * as Guides from "../src/Guide.ts";
 import * as NodeChild from "node:child_process";
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
@@ -641,6 +642,7 @@ function breakable() {
   const engine: Engines.Engine = {
     kind: "python",
     forms: Python.forms,
+    guide: Guides.engines.python,
     launch: (context) =>
       Marimo.engine({
         ...context,
@@ -858,6 +860,7 @@ function controlled(options: {
   const engine: Engines.Engine = {
     kind: "python",
     forms: Python.forms,
+    guide: Guides.engines.python,
     launch: (context) =>
       Marimo.engine({
         ...context,
@@ -916,6 +919,7 @@ live("a child notebook of the private marimo", () => {
     const python: Engines.Engine = {
       kind: "python",
       forms: Python.forms,
+      guide: Guides.engines.python,
       launch: (context) =>
         Marimo.engine({ ...context, checkout: checkout ?? "", fetch: recording }),
     };

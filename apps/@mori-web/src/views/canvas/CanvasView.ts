@@ -10,8 +10,11 @@
  * A frame shows a few cells' outputs laid out as its {@link Spec} describes, such as
  * a chart beside the table it summarizes, and follows every rerun. Selecting nodes
  * and pressing Frame makes one, and the spec editor writes any layout as JSON. The
- * arrangement, the free places, the frames and the camera are kept per notebook in
- * this browser, so a reload finds them where they were.
+ * arrangement, the free places, and the frames are the notebook's canvas in
+ * `app_config["mori.canvas"]`, so every browser and agent on the notebook sees a change
+ * at once, through `CanvasWrites`. Only the camera is kept per notebook in this
+ * browser. A notebook that does not permit `mori.notebook.configure` arranges for this
+ * view alone, and the toolbar says so.
  *
  * The canvas shares the workspace's selection. Selecting a node or a tile selects
  * its cell in every pane, and selecting a cell elsewhere brings its node into view.

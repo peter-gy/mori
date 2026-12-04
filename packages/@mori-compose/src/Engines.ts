@@ -31,6 +31,8 @@
  */
 import * as NodeFs from "node:fs/promises";
 import * as Host from "@mori/core/Host";
+import type * as Guide from "@mori/protocol/Guide";
+import * as Guides from "./Guide.ts";
 import * as Protocol from "@mori/core/Protocol";
 import type * as Transfer from "@mori/core/Transfer";
 import { Analysis, JsHost } from "@mori/js";
@@ -98,6 +100,8 @@ export interface Engine {
   /** Starts the engine's private host for the lifetime of the scope. */
   readonly launch: (context: Launch) => Effect.Effect<Connection, never, Scope.Scope>;
   readonly forms: Forms;
+  /** What an agent needs to know about this engine's cells, published as `mori.guide`. */
+  readonly guide: Guide.Guide;
 }
 
 const literal = (handle: string | null) =>
@@ -117,6 +121,7 @@ const build = (layer: Layer.Layer<Host.Service, unknown>) =>
  */
 export const sql = (): Engine => ({
   kind: "sql",
+  guide: Guides.engines.sql,
   launch: ({ spool }) =>
     Effect.map(
       build(SqlHost.layer({ scratchEngine: "duckdb", onCellChange: "lazy", spool })),
@@ -148,6 +153,7 @@ const sqlForms: Forms = {
 /** JavaScript, through a private `@mori/js` host whose projections are files in its folder. */
 export const js = (): Engine => ({
   kind: "js",
+  guide: Guides.engines.js,
   launch: ({ directory, spool }) =>
     Effect.gen(function* () {
       yield* Effect.promise(() =>
@@ -183,6 +189,7 @@ const jsForms: Forms = {
 /** Lua, through a private `@mori/lua` host whose projections are files in its folder. */
 export const lua = (): Engine => ({
   kind: "lua",
+  guide: Guides.engines.lua,
   launch: ({ directory, spool }) =>
     Effect.gen(function* () {
       yield* Effect.promise(() =>
@@ -226,6 +233,7 @@ const luaForms: Forms = {
  */
 export const malloy = (): Engine => ({
   kind: "malloy",
+  guide: Guides.engines.malloy,
   launch: ({ root, directory, spool }) =>
     Effect.gen(function* () {
       yield* Effect.promise(() =>
@@ -276,6 +284,7 @@ export interface PythonOptions {
  * runtime that needs Python starts a fresh one.
  */
 export const python = (options: PythonOptions): Engine => ({
+  guide: Guides.engines.python,
   kind: "python",
   launch: (context) => Marimo.engine({ ...context, checkout: options.checkout }),
   forms: Python.forms,

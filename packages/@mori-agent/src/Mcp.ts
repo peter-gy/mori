@@ -16,11 +16,22 @@
  *
  * @module
  */
-import { Effect, Layer, Logger, PlatformError, Sink, Stdio, Stream } from "effect";
+import * as Canvas from "@mori/protocol/Canvas";
+import {
+  Effect,
+  Layer,
+  Logger,
+  PlatformError,
+  Schema,
+  Sink,
+  Stdio,
+  Stream,
+} from "effect";
 import { McpProtocol, McpServer } from "effect/ai";
 import * as Guide from "@mori/protocol/Guide";
 import * as Hosts from "./Hosts.ts";
 import * as Reads from "./Reads.ts";
+import * as Skill from "./Skill.ts";
 import * as Handlers from "./Handlers.ts";
 import * as Tools from "./Tools.ts";
 
@@ -111,11 +122,54 @@ export const layer = (options: Options) =>
           McpProtocol.v2025_03_26,
         ],
         onStdinEnd: "interrupt",
-        registrations: McpServer.toolkit(Tools.toolkit, {
-          content: Object.fromEntries(
-            Object.keys(Tools.toolkit.tools).map((name) => [name, json]),
+        registrations: Layer.mergeAll(
+          McpServer.toolkit(Tools.toolkit, {
+            content: Object.fromEntries(
+              Object.keys(Tools.toolkit.tools).map((name) => [name, json]),
+            ),
+          }).pipe(Layer.provide(Handlers.layer)),
+          McpServer.resource({
+            uri: "mori://guide",
+            name: "mori guide",
+            description: "How to work with notebooks on mori and marimo hosts.",
+            mimeType: "text/markdown",
+            content: Effect.succeed(
+              `# ${Guide.protocol.title}\n\n${Guide.protocol.body}\n`,
+            ),
+          }),
+          McpServer.resource`mori://hosts/${Schema.String}/notebooks/${Schema.String}/guide`(
+            {
+              name: "notebook guide",
+              description:
+                "The guide composed for one notebook: the protocol, its host and engines, its project's AGENTS.md, and the notebook's own guidance.",
+              mimeType: "text/markdown",
+              content: (_uri, host, notebook) =>
+                hosts.open({ host, notebook }).pipe(
+                  Effect.map((opened) => Handlers.guideOf(opened).text),
+                  Effect.orElseSucceed(
+                    () => `No notebook ${notebook} on host ${host}.`,
+                  ),
+                ),
+            },
           ),
-        }).pipe(Layer.provide(Handlers.layer)),
+          McpServer.resource({
+            uri: "mori://canvas/schema",
+            name: "canvas schema",
+            description:
+              "The JSON Schema of mori.canvas and of the canvas patch notebook_configure takes.",
+            mimeType: "application/json",
+            content: Effect.sync(() =>
+              JSON.stringify({
+                canvas: Schema.toJsonSchemaDocument(Canvas.Canvas),
+                patch: Schema.toJsonSchemaDocument(Canvas.Patch),
+              }),
+            ),
+          }),
+          McpServer.skill({
+            uri: `skill://${Skill.name}/SKILL.md`,
+            files: { "SKILL.md": "", ...Skill.files(found.hosts) },
+          }),
+        ),
       });
     }),
   ).pipe(

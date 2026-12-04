@@ -14,11 +14,14 @@
  *
  * @module
  */
+import * as NodeFs from "node:fs/promises";
+import * as NodePath from "node:path";
 import { Effect, Layer, Schema, Stream } from "effect";
 import { Tool } from "effect/ai";
 import * as Hosts from "./Hosts.ts";
 import * as Mcp from "./Mcp.ts";
 import * as Reads from "./Reads.ts";
+import * as Skill from "./Skill.ts";
 import * as Handlers from "./Handlers.ts";
 import * as Tools from "./Tools.ts";
 
@@ -57,7 +60,7 @@ const usage = (tools: ReadonlyArray<Name>) =>
         `  ${name.padEnd(20)}${firstSentence(Tool.getDescription(Tools.toolkit.tools[name]))}`,
     ),
     "",
-    "Run `mori agent <tool> '<json>'`. `mori agent help <tool>` prints a tool's parameters.",
+    "Run `mori agent <tool> '<json>'`. `mori agent help <tool>` prints a tool's parameters, and `mori agent skill <dir>` writes the mori-notebooks skill.",
   ].join("\n");
 
 /** Runs one command of `mori agent`. */
@@ -70,6 +73,31 @@ export const run = (options: Options, args: ReadonlyArray<string>) =>
       return {
         ok: true,
         output: `${Mcp.instructions(found.hosts)}\n\n${usage(names)}\n`,
+      } satisfies Outcome;
+    }
+    if (first === "skill") {
+      const directory = rest[0];
+      if (directory === undefined) {
+        return {
+          ok: false,
+          output: "Usage: mori agent skill <directory>\n",
+        } satisfies Outcome;
+      }
+      const hosts = yield* Hosts.Service;
+      const found = yield* hosts.hosts;
+      const target = NodePath.resolve(directory, Skill.name);
+      const written = yield* Effect.promise(async () => {
+        const files = Skill.files(found.hosts);
+        for (const [path, text] of Object.entries(files)) {
+          const file = NodePath.join(target, path);
+          await NodeFs.mkdir(NodePath.dirname(file), { recursive: true });
+          await NodeFs.writeFile(file, text);
+        }
+        return Object.keys(files).length;
+      });
+      return {
+        ok: true,
+        output: `Wrote the ${Skill.name} skill to ${target}, ${written} files.\n`,
       } satisfies Outcome;
     }
     if (first === "help") {

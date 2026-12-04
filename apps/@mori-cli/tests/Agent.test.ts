@@ -190,6 +190,7 @@ async function mcp() {
   };
   return {
     instructions,
+    request,
     tools: async () =>
       (await request(Listed, "tools/list")).tools.map((tool) => tool.name),
     call,
@@ -353,6 +354,58 @@ const Committed = Schema.Struct({
 
 const ran = (run: typeof Run.Type, cell: string) =>
   run.executions.find((execution) => execution.cell === cell);
+
+describe("guides for agents", () => {
+  it("serves the protocol guide and each notebook's composed guide as resources", async () => {
+    const session = await mcp();
+    try {
+      const listed = await session.request(
+        Schema.Struct({
+          resources: Schema.Array(Schema.Struct({ uri: Schema.String })),
+        }),
+        "resources/list",
+      );
+      expect(listed.resources.map((resource) => resource.uri)).toEqual(
+        expect.arrayContaining(["mori://guide", "mori://canvas/schema"]),
+      );
+      const Contents = Schema.Struct({
+        contents: Schema.Array(Schema.Struct({ text: Schema.String })),
+      });
+      const guide = await session.request(Contents, "resources/read", {
+        uri: "mori://hosts/mori-compose/notebooks/conference.mori/guide",
+      });
+      const text = guide.contents[0]?.text ?? "";
+      expect(text).toContain("## Composite notebooks");
+      expect(text).toContain("## %%malloy cells");
+      expect(text).toContain("## %%lua cells");
+
+      const sql = await session.request(Contents, "resources/read", {
+        uri: "mori://hosts/mori-sql/notebooks/ecommerce_analytics.duckdb/guide",
+      });
+      expect(sql.contents[0]?.text).toContain("Read the schema with sql_catalog");
+      expect(sql.contents[0]?.text).not.toContain("Composite notebooks");
+    } finally {
+      await session.close();
+    }
+  }, 60_000);
+
+  it("writes the mori-notebooks skill with a reference for each host guide", async () => {
+    const target = NodePath.join(state, "skills");
+    const run = await agent("skill", target);
+    expect(run.code).toBe(0);
+    const skill = await NodeFs.readFile(
+      NodePath.join(target, "mori-notebooks", "SKILL.md"),
+      "utf8",
+    );
+    expect(skill).toMatch(/^---\nname: mori-notebooks\n/);
+    expect(skill).toContain("references/mori.sql.md");
+    const sql = await NodeFs.readFile(
+      NodePath.join(target, "mori-notebooks", "references", "mori.sql.md"),
+      "utf8",
+    );
+    expect(sql).toContain("SQL notebooks on DuckDB and SQLite");
+  }, 60_000);
+});
 
 describe("mori mcp drives every host type", () => {
   it("writes a named SQL cell that reads a parameter, runs it, and saves", async () => {

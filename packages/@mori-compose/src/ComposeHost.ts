@@ -43,6 +43,7 @@ import * as FileStore from "@mori/core/FileStore";
 import * as Host from "@mori/core/Host";
 import * as Http from "@mori/core/Http";
 import * as Ids from "@mori/core/Ids";
+import * as Guides from "./Guide.ts";
 import * as Protocol from "@mori/core/Protocol";
 import { Features } from "@mori/sql";
 import { Effect, Layer, Predicate, Schema } from "effect";
@@ -262,7 +263,11 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       (connection) => ({ engine, connection }),
     ),
   );
-  const host = yield* Host.make({ operations, features: [Features.sql] });
+  const host = yield* Host.make({
+    operations,
+    features: [Features.sql],
+    guides: [Guides.guide, ...options.engines.map((engine) => engine.guide)],
+  });
   const projectId = Protocol.Schemas.ProjectId.make("compose");
   // Composite notebooks link each other through the host's own API, served in process
   // to a token only the host holds, as any granted source is.

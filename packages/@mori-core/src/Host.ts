@@ -30,7 +30,10 @@
  */
 import type { Duration, Stream } from "effect";
 import { Context, Effect, Exit, Layer, Option, Scope, Semaphore } from "effect";
+import * as NodeFs from "node:fs";
+import * as NodePath from "node:path";
 import type * as Bindings from "@mori/protocol/Bindings";
+import type * as Guide from "@mori/protocol/Guide";
 import type * as Relations from "@mori/protocol/Relations";
 import type * as Backend from "./Backend.ts";
 import type * as Feature from "./Feature.ts";
@@ -374,6 +377,14 @@ export interface Options {
   readonly operations?: ReadonlyArray<string> | undefined;
   /** The features the host serves beside the core routes. Defaults to none. */
   readonly features?: ReadonlyArray<Feature.Feature> | undefined;
+  /**
+   * Guidance for agents that work with the host's notebooks, published on the catalog
+   * stream as `mori.guide`. Defaults to none.
+   *
+   * A project whose root holds an `AGENTS.md` adds a `project` guide with its text,
+   * which follows the file as it changes.
+   */
+  readonly guides?: ReadonlyArray<Guide.Guide> | undefined;
   /** How many events replay retains. Defaults to 1000. */
   readonly history?: number | undefined;
   /**
@@ -422,6 +433,27 @@ const guarded = (options: ProjectOptions): ProjectOptions => ({
   open: suspended(options.open),
 });
 
+/** How much of a project's `AGENTS.md` a guide carries. */
+const agentsLimit = 16_000;
+
+/**
+ * The text of the `AGENTS.md` at a project's root, and its size and time to tell a later
+ * read whether it changed, or null when there is none.
+ */
+const readAgents = (root: string) => {
+  const path = NodePath.join(root, "AGENTS.md");
+  try {
+    const stat = NodeFs.statSync(path);
+    if (!stat.isFile()) {
+      return null;
+    }
+    const text = NodeFs.readFileSync(path, "utf8").slice(0, agentsLimit).trim();
+    return text === "" ? null : { text, read: `${stat.size}:${stat.mtimeMs}` };
+  } catch {
+    return null;
+  }
+};
+
 /** Builds a host whose notebooks live in the current scope. */
 export const make = Effect.fnUntraced(function* (options: Options = {}) {
   const scope = yield* Scope.Scope;
@@ -443,6 +475,9 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
       ),
   );
   const hostObject: Protocol.HostObject = { operations: [...offered] };
+  const declared = options.guides ?? [];
+  /** Each project's `AGENTS.md` guide, and the file's size and time it was read at. */
+  const projectGuides = new Map<string, { guide: Guide.Guide; read: string }>();
 
   const projects = new Map<
     string,
@@ -490,6 +525,57 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
       notebookId,
       runId: null,
     });
+
+  /**
+   * Reads each project's `AGENTS.md` and publishes what changed: a new or edited file as
+   * its `project` guide, and a removed one as `mori.guide.removed`. Runs under the lock.
+   */
+  const refreshGuides = () => {
+    for (const { project: listed } of projects.values()) {
+      const id = `project:${listed.id}`;
+      const found = listed.root === null ? null : readAgents(listed.root);
+      const known = projectGuides.get(listed.id);
+      if (found === null) {
+        if (known !== undefined) {
+          projectGuides.delete(listed.id);
+          log.append({
+            event: "mori.guide.removed",
+            data: { id },
+            notebookId: null,
+            runId: null,
+          });
+        }
+        continue;
+      }
+      if (known?.read === found.read) {
+        continue;
+      }
+      const guide: Guide.Guide = {
+        id,
+        layer: "project",
+        project_id: listed.id,
+        languages: null,
+        source: "AGENTS.md",
+        title: `Project ${listed.name}`,
+        body: found.text,
+      };
+      projectGuides.set(listed.id, { guide, read: found.read });
+      log.append({
+        event: "mori.guide",
+        data: { "mori.guide": guide },
+        notebookId: null,
+        runId: null,
+      });
+    }
+  };
+
+  // The file can change at any time, so the host looks at it every second.
+  yield* Effect.forkIn(
+    Effect.forever(
+      Effect.andThen(Effect.sleep("1 second"), locked(Effect.sync(refreshGuides))),
+    ),
+    scope,
+  );
 
   const entry = Effect.fnUntraced(function* (id: string) {
     const found = notebooks.get(id);
@@ -693,6 +779,15 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
       StreamLog.snapshot("host", { host: hostObject }, { notebookId: null }),
     ];
 
+    for (const guide of [
+      ...declared,
+      ...[...projectGuides.values()].map(({ guide }) => guide),
+    ]) {
+      entries.push(
+        StreamLog.snapshot("mori.guide", { "mori.guide": guide }, { notebookId: null }),
+      );
+    }
+
     for (const { project } of projects.values()) {
       entries.push(StreamLog.snapshot("project", { project }, { notebookId: null }));
     }
@@ -845,6 +940,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
           if (JSON.stringify(previous) !== JSON.stringify(added)) {
             publish("project", added, null, null);
           }
+          refreshGuides();
         }),
       ),
     registerNotebook: (registration) =>

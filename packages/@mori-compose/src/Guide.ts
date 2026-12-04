@@ -1,0 +1,75 @@
+/**
+ * What an agent needs to know to work with composite notebooks, and with each engine's
+ * cells in them.
+ *
+ * @module
+ */
+import type * as Guide from "@mori/protocol/Guide";
+
+/** The guide a composite host publishes as `mori.guide`. */
+export const guide: Guide.Guide = {
+  id: "mori.compose",
+  layer: "host",
+  project_id: null,
+  languages: null,
+  source: "@mori/compose",
+  title: "Composite notebooks",
+  body: `A composite notebook's cells run in different engines, and the first line of each cell names it: \`%%sql\`, \`%%python\`, \`%%js\`, \`%%lua\`, \`%%malloy\`, \`%%md\`, or \`%%link\`. Keep that line when you replace a cell. Every engine shares one graph of names, so a \`%%js\` cell reads a table a \`%%sql\` cell defines as an array of row objects, and a \`%%malloy\` cell reads a JavaScript number as \`$attending\`. A name that starts with \`_\` stays private to its cell.
+
+A \`%%link\` cell binds names from a notebook on another host: \`%%link sql:../sql/research_graph.sqlite\` followed by lines such as \`papers = papers\`. Each line imports a name the source must bind, so read the source notebook to check it does. \`links\` in notebook_read shows each link's status and freshness, and a link resolves only for a source the host was granted. Change a linked notebook on its own host, not here.
+
+A run across engines returns \`engines\`, the engines its plan used in order, which answers which engines a change reran. Bindings from any engine show under \`bindings\`, and a \`%%python\` cell that calls input() pauses its run until you answer with input_reply.
+
+This host has no runtime_execute: explore with a new cell, run it, and delete it when you are done.`,
+};
+
+/** The guide for each engine's cells, published by a composite host that runs it. */
+export const engines: Readonly<
+  Record<"sql" | "js" | "lua" | "malloy" | "python", Guide.Guide>
+> = {
+  sql: {
+    id: "mori.compose.sql",
+    layer: "engine",
+    project_id: null,
+    languages: ["sql"],
+    source: "@mori/compose",
+    title: "%%sql cells",
+    body: `\`%%sql\` cells run on an in-memory DuckDB. A cell whose body is a query binds its result to the cell's name, and \`name = mo.sql(f"""...""")\` binds it to \`name\`. \`{venue}\` interpolates a value any engine bound, and a linked table is a relation under its local name. \`since_year = 2021\` declares a source parameter.`,
+  },
+  js: {
+    id: "mori.compose.js",
+    layer: "engine",
+    project_id: null,
+    languages: ["javascript"],
+    source: "@mori/compose",
+    title: "%%js cells",
+    body: `\`%%js\` cells are reactive JavaScript: a top-level \`const\` is a variable, tables from other engines arrive as arrays of row objects, and \`mori.live(value, { min, max, step })\` declares a runtime binding you change with binding_commit. \`md\` and \`html\` templates render the output.`,
+  },
+  lua: {
+    id: "mori.compose.lua",
+    layer: "engine",
+    project_id: null,
+    languages: ["lua"],
+    source: "@mori/compose",
+    title: "%%lua cells",
+    body: `\`%%lua\` cells share one Lua state per run. A top-level \`local\` is a variable, tables from other engines arrive as arrays of row tables, \`mori.live\` declares a runtime binding, and \`draw.canvas\` draws SVG whose labels notebook_read shows as text.`,
+  },
+  malloy: {
+    id: "mori.compose.malloy",
+    layer: "engine",
+    project_id: null,
+    languages: ["malloy"],
+    source: "@mori/compose",
+    title: "%%malloy cells",
+    body: `\`%%malloy\` cells define sources and queries over linked models, and read values from other engines as givens such as \`$attending\`. Givens declared in the notebook under \`##! experimental.givens\` are source parameters you change with notebook_edit set_parameter.`,
+  },
+  python: {
+    id: "mori.compose.python",
+    layer: "engine",
+    project_id: null,
+    languages: ["python"],
+    source: "@mori/compose",
+    title: "%%python cells",
+    body: `\`%%python\` cells run in a private marimo kernel. A top-level assignment binds a variable, tables from other engines arrive as lists of dicts, and \`input()\` asks a question that pauses the run until input_reply answers it.`,
+  },
+};

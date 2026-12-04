@@ -1,0 +1,63 @@
+/**
+ * The `mori-notebooks` Agent Skill, generated from the guides the protocol and the
+ * running hosts declare.
+ *
+ * `mori mcp` serves it under the MCP Skills extension, and `mori agent skill <dir>`
+ * writes the same files for a harness that installs skills from disk. `SKILL.md` holds
+ * the protocol guide and how to start. Each host guide and engine guide is a reference
+ * file, so the skill stays short until an agent needs one host's details.
+ *
+ * @module
+ */
+import * as Guide from "@mori/protocol/Guide";
+import type * as Hosts from "./Hosts.ts";
+
+/** The skill's name, which is also its directory. */
+export const name = "mori-notebooks";
+
+const fileOf = (guide: Guide.Guide) =>
+  `references/${guide.id.replaceAll(/[^a-z0-9.-]/gi, "-")}.md`;
+
+/** The skill's files by path relative to its directory, `SKILL.md` first. */
+export function files(
+  hosts: ReadonlyArray<Hosts.Host>,
+): Readonly<Record<string, string>> {
+  const guides = new Map<string, Guide.Guide>();
+  for (const host of hosts) {
+    for (const guide of host.catalog.state.guides.values()) {
+      if (guide.layer !== "project") {
+        guides.set(guide.id, guide);
+      }
+    }
+  }
+  const references = [...guides.values()].map(
+    (guide) => `- [${guide.title}](${fileOf(guide)}), from ${guide.source}`,
+  );
+  const skill = [
+    "---",
+    `name: ${name}`,
+    "description: Read, edit, run, and arrange notebooks on mori and marimo hosts through the mori MCP tools or `mori agent`. Use when a task names a notebook, a mori host, a SQL, JavaScript, Lua, Malloy, Python, or composite notebook, or the canvas.",
+    "---",
+    "",
+    `# ${Guide.protocol.title}`,
+    "",
+    Guide.protocol.body,
+    "",
+    "## Host and engine guides",
+    "",
+    "notebook_read returns the guide composed for the notebook you read, including its project's AGENTS.md and the notebook's own guidance. Read a host's guide here before you work on one of its notebooks.",
+    "",
+    ...(references.length === 0
+      ? ["No host was running when this skill was made."]
+      : references),
+    "",
+  ].join("\n");
+  const written = new Map<string, string>([["SKILL.md", skill]]);
+  for (const guide of guides.values()) {
+    written.set(
+      fileOf(guide),
+      `# ${guide.title}\n\n_From ${guide.source}_\n\n${guide.body}\n`,
+    );
+  }
+  return Object.fromEntries(written);
+}

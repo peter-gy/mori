@@ -28,6 +28,7 @@ import type * as Backend from "@mori/core/Backend";
 import * as Files from "@mori/core/Files";
 import * as FileStore from "@mori/core/FileStore";
 import * as Host from "@mori/core/Host";
+import * as Guides from "./Guide.ts";
 import * as Protocol from "@mori/core/Protocol";
 import type * as Transfer from "@mori/core/Transfer";
 import { Effect, Layer, Predicate } from "effect";
@@ -111,7 +112,7 @@ async function discover(root: string) {
 
 /** Builds a host whose project serves the Malloy files under `options.root`. */
 export const make = Effect.fnUntraced(function* (options: Options) {
-  const host = yield* Host.make({ operations });
+  const host = yield* Host.make({ operations, guides: [Guides.guide] });
   const root = yield* Effect.tryPromise({
     try: () => NodeFs.realpath(options.root),
     catch: internal,
