@@ -1123,6 +1123,44 @@ describe("mori mcp drives every host type", () => {
   );
 
   it.skipIf(!checkout)(
+    "describes carbon_budget.py's steady pathway with the numbers its series holds",
+    async () => {
+      const session = await mcp();
+      const target = { host: "marimo", notebook: "carbon_budget.py" };
+      const Cells = Schema.Struct({
+        cells: Schema.Array(Schema.Struct({ id: Schema.String, output: Schema.Json })),
+      });
+      try {
+        const overview = await session.call(Cells, "notebook_read", target);
+        const id = overview.cells.find((cell) =>
+          JSON.stringify(cell.output).includes("Three ways down"),
+        )?.id;
+        expect(id).toBeDefined();
+        const read = await session.call(
+          Schema.Struct({
+            cells: Schema.Array(
+              Schema.Struct({
+                result: Schema.Struct({
+                  output: Schema.Struct({ text: Schema.String }),
+                }),
+              }),
+            ),
+          }),
+          "notebook_read",
+          { ...target, cells: [id ?? ""] },
+        );
+        // 42 Gt a year falls by the same share each year to 4.62 Gt in 2049, then stops.
+        expect(read.cells[0]?.result.output.text.replaceAll(/\s+/g, " ")).toContain(
+          "down to 4.62 Gt CO2 in 2049, 11% of today's emissions, and stops",
+        );
+      } finally {
+        await session.close();
+      }
+    },
+    180_000,
+  );
+
+  it.skipIf(!checkout)(
     "runs docstrings.py's concordance with the word its code sets",
     async () => {
       // marimo answers input() only in its own editor, so the example asks nobody.

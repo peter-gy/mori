@@ -73,13 +73,16 @@ def _(limit_high, limit_low, limit_mid, mo, other_gases, tcre, warming_now):
 
 
 @app.cell
-def _(mo):
-    mo.md(r"""
+def _(emissions_now, mo, net_zero_year, pathways, start_year, years):
+    _year = max(start_year, net_zero_year - 1)
+    _last = pathways["steady percentage"][years.index(_year)]
+    mo.md(f"""
     ## Three ways down
 
     - **Straight line** cuts the same amount every year until net zero.
-    - **Steady percentage** cuts the same share every year, fast at first, and
-      lands on 10% of today's emissions in the net-zero year.
+    - **Steady percentage** cuts the same share every year, fast at first, down
+      to {_last:.2f} Gt CO2 in {_year}, {_last / emissions_now:.0%} of today's
+      emissions, and stops in the net-zero year.
     - **Delayed** holds emissions flat for `delay_years`, then falls in a
       straight line to reach net zero on time.
     """)
