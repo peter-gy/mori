@@ -119,27 +119,44 @@ afterAll(async () => {
 });
 
 /**
- * Opens a notebook from the launcher and runs it. A retried test finds the runtime an
- * earlier attempt started, where the button reads Run stale and is disabled while every
- * cell is current.
+ * Opens a notebook from the launcher, runs its stale cells, and waits until every cell
+ * is current, so a test measures a notebook whose run has reached the page.
+ *
+ * While the stream replays the notebook's history, every cell reads unexecuted and the
+ * button reads Run notebook, disabled. A retried test then finds every cell current in
+ * the runtime an earlier attempt ran, and the button stays disabled. The run waits for
+ * stale cells or only current ones, and clicks only when there is something to run.
  */
 const run = async (page: Playwright.Page, notebook: RegExp) => {
   await page.goto(launch);
   await page.getByRole("link", { name: notebook }).click();
+  const pane = page.getByRole("region", { name: "Notebook view" });
   const button = page.getByRole("button", { name: /^Run (notebook|stale)/ });
-  if (
-    (await button.textContent())?.startsWith("Run notebook") ||
-    (await button.isEnabled())
-  ) {
+  const stale = async () => (await button.getAttribute("data-stale")) !== null;
+  const current = () =>
+    pane
+      .getByRole("article")
+      .evaluateAll(
+        (cells) =>
+          cells.length > 0 &&
+          cells.every((cell) => cell.getAttribute("data-status") === "current"),
+      );
+  await expect
+    .poll(async () => (await stale()) || (await current()), { timeout: 30_000 })
+    .toBe(true);
+  if (await stale()) {
     await button.click();
   }
-  return page.getByRole("region", { name: "Notebook view" });
+  // A two-core CI runner takes several seconds to run every query of a SQL notebook,
+  // and a page whose events arrive apart draws them seconds later.
+  await expect.poll(current, { timeout: 60_000 }).toBe(true);
+  return pane;
 };
 
 /**
  * Hands the page each event of its notebook streams in a chunk of its own, 50 ms after
- * the one before, once the page sets `window.spaced`. A loaded runner splits the stream
- * this way, and the page then draws between any two events of one change.
+ * the one before. A loaded runner splits the stream this way, and the page then draws
+ * between any two events of one change and falls seconds behind a notebook's run.
  */
 const spaceEvents = (page: Playwright.Page) =>
   page.addInitScript(`(() => {
@@ -157,7 +174,7 @@ const spaceEvents = (page: Playwright.Page) =>
           for (;;) {
             const end = buffer.indexOf("\\n\\n");
             if (end >= 0) {
-              if (window.spaced) await new Promise((resolve) => setTimeout(resolve, 50));
+              await new Promise((resolve) => setTimeout(resolve, 50));
               controller.enqueue(encoder.encode(buffer.slice(0, end + 2)));
               buffer = buffer.slice(end + 2);
               return;
@@ -204,8 +221,8 @@ const saved = async (notebook: string) =>
 
 /**
  * Starts adding up the layout shifts the page reports, and counts the loading
- * placeholders a table draws and the times a frame on screen loads its document
- * again, which blanks it, from now on. The script runs in the page.
+ * placeholders any table on the page draws and the times a frame on screen loads its
+ * document again, which blanks it, from now on. The script runs in the page.
  */
 const watch = (page: Playwright.Page) =>
   page.evaluate(`(() => {
@@ -446,13 +463,11 @@ it("keeps the page still while a SQL parameter changes", async () => {
       .getByRole("article", { name: /: months_after$/ })
       .getByRole("spinbutton", { name: "months_after" });
     await retention.locator(".relation-data-row").first().waitFor();
-    await expect.poll(() => retention.getAttribute("data-status")).toBe("current");
     await retention.scrollIntoViewIfNeeded();
     await watch(page);
     await settle(page);
-    // A loaded runner delivers a rerun's events apart and answers its first page well
-    // after the new table arrives, so the page draws every state in between.
-    await page.evaluate("window.spaced = true");
+    // A loaded runner answers a rerun's first page well after the new table arrives, so
+    // the page draws every state in between.
     await page.route("**/relation/query", async (route) => {
       await NodeTimers.setTimeout(1500);
       await route.continue();
