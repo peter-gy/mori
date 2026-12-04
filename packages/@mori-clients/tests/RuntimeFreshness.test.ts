@@ -1,6 +1,6 @@
 /**
  * Cell freshness across runtimes against its model in `specs/RuntimeFreshness.tla.ts`:
- * a host started, stopped, exited, and restarted while its cells run and change shows
+ * a host started, stopped, exited, restarted, and reset while its cells run and change shows
  * the freshness the model shows, and no cell reads current unless the live runtime ran
  * it.
  */
@@ -10,13 +10,22 @@ import * as Freshness from "../src/Freshness.ts";
 import * as Session from "../src/Session.ts";
 import { notebookId, serve, token } from "./fixtures.ts";
 
-type Command = "Start" | "Stop" | "Exit" | "Restart" | "RunA" | "RunB" | "Edit";
+type Command =
+  | "Start"
+  | "Stop"
+  | "Exit"
+  | "Restart"
+  | "Reset"
+  | "RunA"
+  | "RunB"
+  | "Edit";
 
 const commands: ReadonlyArray<Command> = [
   "Start",
   "Stop",
   "Exit",
   "Restart",
+  "Reset",
   "RunA",
   "RunB",
   "Edit",
@@ -138,6 +147,24 @@ describe("cell freshness across runtimes", () => {
               }
               break;
             }
+            case "Reset": {
+              model.reset();
+              model.ready();
+              if (model.observe().runtimes !== before.runtimes) {
+                const previous = session.state.runtime?.id;
+                const instance = served.mock.instances.get(notebookId);
+                if (instance !== undefined) {
+                  yield* instance.reset("The worker ignored an interrupt");
+                }
+                yield* wait(
+                  (state) =>
+                    state.runtime !== null &&
+                    state.runtime.id !== previous &&
+                    state.runtime.state.status === "ready",
+                );
+              }
+              break;
+            }
             case "RunA":
             case "RunB": {
               const cell = step === "RunA" ? "a" : "b";
@@ -192,6 +219,47 @@ describe("cell freshness across runtimes", () => {
       }).pipe(Effect.scoped),
     { timeout: 120_000, arbitrary: { runs: 60, seed: 11 } },
   );
+
+  it("reads every result of a runtime that lost its namespace as ended", async () => {
+    const served = await serve([
+      ["a", "let x = 1"],
+      ["b", "use x"],
+    ]);
+    const session = new Session.NotebookSession(
+      Session.connect({ url: served.url, token }).notebook(notebookId),
+    );
+    try {
+      await session.ready;
+      expect((await session.client.start()).ok).toBe(true);
+      await session.waitFor((state) => state.runtime?.state.status === "ready");
+      const started = await session.client.run({ cells: [{ id: "a" }, { id: "b" }] });
+      expect(started.ok).toBe(true);
+      if (started.ok) {
+        await session.settled(started.data.id);
+      }
+      expect(words(session.state)).toEqual({ a: "current", b: "current" });
+      const previous = session.state.runtime?.id;
+
+      await Effect.runPromise(
+        served.mock.instances
+          .get(notebookId)
+          ?.reset("The worker ignored an interrupt") ?? Effect.void,
+      );
+      await session.waitFor(
+        (state) =>
+          state.runtime !== null &&
+          state.runtime.id !== previous &&
+          state.runtime.state.status === "ready",
+      );
+      expect(words(session.state)).toEqual({
+        a: "outdated (ended)",
+        b: "outdated (ended)",
+      });
+    } finally {
+      session.close();
+      await served.close();
+    }
+  });
 
   it("reports a run a stop cancelled as ended", async () => {
     const served = await serve([["a", "sleep 300\nlet x = 1"]]);

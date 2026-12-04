@@ -115,7 +115,11 @@ the decisions the old runtime started with. Runs reach
 `runCells` one at a time in the order the host accepted them, with the document
 as it was when each was accepted. Cancelling a run the backend has not received,
 or interrupting while runs wait, completes them without calling the backend.
-Reports apply in order, after the command that caused them.
+Reports apply in order, after the command that caused them. A backend that loses
+the values a ready runtime held, as an engine does when it terminates a worker that
+ignored an interrupt, reports `Reset` with the reason. The notebook ends that runtime
+`failed`, so no result it produced reads current, and calls `start` for a replacement
+without a `stop`.
 
 Omit `execute` and leave `runtime.execute` out of the host's operations when the
 engine has no scratch execution. Add `analyze` to publish each cell's definitions,

@@ -6,8 +6,9 @@
  * namespace survives. Code the checks cannot reach, such as a loop inside
  * `new Function`, keeps the worker busy. When the execution has not ended
  * {@link grace} milliseconds after the request, the engine terminates the worker and
- * starts a fresh one with an empty namespace, and calls {@link Handlers.reset} so the
- * runtime forgets what was bound.
+ * calls {@link Handlers.reset}, since the runtime lost its namespace with it. The
+ * runtime reports the reset, and the notebook replaces the runtime with one that
+ * starts a fresh engine.
  *
  * A worker that sends a message outside {@link Messages.Reply} is terminated, which
  * ends the runtime as if the worker had exited.
@@ -29,7 +30,10 @@ export interface Handlers {
     stream: "stdout" | "stderr",
     text: string,
   ) => void;
-  /** The worker was replaced after an interrupt, so the namespace is empty. */
+  /**
+   * The engine terminated a worker that ignored an interrupt, so the runtime lost its
+   * namespace and the engine has no worker left.
+   */
   readonly reset: () => void;
   /**
    * The worker exited without being asked to, as when cell code called `process.exit`,
@@ -59,7 +63,7 @@ export interface Engine {
     accept?: string,
   ) => Promise<ReadResult | null>;
   /**
-   * Evaluates an execution. Resolves `cancelled` when the worker stops or is replaced.
+   * Evaluates an execution. Resolves `cancelled` when the worker stops or is terminated.
    *
    * The execution stops at the next interrupt after this call.
    */
@@ -110,7 +114,6 @@ export async function spawn(handlers: Handlers): Promise<Engine> {
   let stopping = false;
   let timer: NodeJS.Timeout | undefined;
   let current: Launched | null = null;
-  let replacing: Promise<Launched> | null = null;
 
   const settle = (done: Done) => {
     const waiting = pending;
@@ -188,43 +191,26 @@ export async function spawn(handlers: Handlers): Promise<Engine> {
 
   current = first;
 
-  /** Replaces a worker that ignored an interrupt. */
-  const replace = (stuck: Launched) => {
+  /**
+   * Ends a worker that ignored an interrupt. The engine has no worker after it, and the
+   * runtime it served has lost its namespace.
+   */
+  const terminate = (stuck: Launched) => {
     if (current !== stuck) {
       return;
     }
 
     current = null;
     closeReaders();
-    replacing = launch();
     void stuck.worker.terminate();
-    void replacing.then(
-      (next) => {
-        replacing = null;
-
-        if (stopping) {
-          void next.worker.terminate();
-          return;
-        }
-
-        current = next;
-        settle(cancelled);
-        handlers.reset();
-      },
-      (error: unknown) => {
-        replacing = null;
-        settle(cancelled);
-        handlers.exit(String(error));
-      },
-    );
+    handlers.reset();
+    settle(cancelled);
   };
 
-  const ready = async () => current ?? (await replacing);
-
-  /** Replaces the worker when the execution in progress has not ended in time. */
+  /** Ends the worker when the execution in progress has not ended in time. */
   const escalate = (launched: Launched) => {
     clearTimeout(timer);
-    timer = setTimeout(() => replace(launched), grace);
+    timer = setTimeout(() => terminate(launched), grace);
   };
 
   return {
@@ -257,11 +243,11 @@ export async function spawn(handlers: Handlers): Promise<Engine> {
         readers.delete(id);
       }
     },
-    run: async (request) => {
-      const launched = await ready();
+    run: (request) => {
+      const launched = current;
 
       if (launched === null || stopping) {
-        return cancelled;
+        return Promise.resolve(cancelled);
       }
 
       const { promise, resolve } = Promise.withResolvers<Done>();
@@ -320,10 +306,6 @@ export async function spawn(handlers: Handlers): Promise<Engine> {
       current = null;
       settle(cancelled);
       await launched?.worker.terminate();
-      await replacing?.then(
-        (next) => next.worker.terminate(),
-        () => undefined,
-      );
     },
   };
 }

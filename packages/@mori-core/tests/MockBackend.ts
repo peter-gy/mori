@@ -51,6 +51,8 @@ export interface Instance {
   readonly runtime: () => Protocol.RuntimeId | null;
   /** Makes the live runtime exit on its own. */
   readonly crash: (reason: string) => Effect.Effect<void>;
+  /** Makes the live runtime lose its namespace, as an engine that ended a stuck worker. */
+  readonly reset: (reason: string) => Effect.Effect<void>;
 }
 
 const statements = (code: string) =>
@@ -258,6 +260,16 @@ export function make(options: Options = {}) {
 
             if (runtimeId) {
               yield* report(Backend.Event.Exited({ runtimeId, reason }));
+            }
+          }),
+        reset: (reason) =>
+          Effect.gen(function* () {
+            crashed = true;
+            yield* stopActive;
+            crashed = false;
+
+            if (runtimeId) {
+              yield* report(Backend.Event.Reset({ runtimeId, reason }));
             }
           }),
       };

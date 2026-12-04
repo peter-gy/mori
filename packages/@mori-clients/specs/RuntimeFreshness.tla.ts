@@ -1,6 +1,6 @@
 /**
  * Cell freshness across a notebook's runtimes: what `Freshness.compute` reports for each
- * cell while runtimes start, stop, exit, and restart, and cells run and change.
+ * cell while runtimes start, stop, exit, restart, and reset, and cells run and change.
  *
  * The records are the ones a host publishes, as `Notebook.ts` and `executions.ts` in
  * @mori/core keep them. A run plans the cell's execution, which takes its previous
@@ -8,15 +8,19 @@
  * defines and stamping `depends_on` with the revision the namespace holds for each name
  * it reads, or null. A runtime that ends completes its unfinished execution and forgets
  * every binding, while its results and their variables stay published. A restart ends
- * the runtime and publishes its replacement `starting`.
+ * the runtime and publishes its replacement `starting`. So does a reset, which an engine
+ * reports when it terminated a worker that ignored an interrupt and so lost every
+ * value the runtime held, as `engine.ts` in @mori/js and @mori/lua do.
  *
  * Cell `a` binds `x` and cell `b` reads it. The rules hold the shipped
  * `Freshness.compute` to the invariant that a cell reads current only if the live
  * runtime executed it and holds the values it bound and read.
  *
  * @covers packages/@mori-clients/src/Freshness.ts 85a88662248bc220
- * @covers packages/@mori-core/src/Notebook.ts ddf8efdee38983fe
+ * @covers packages/@mori-core/src/Notebook.ts 3432a98c464d2528
  * @covers packages/@mori-core/src/internal/executions.ts e2d2df135274a449
+ * @covers packages/@mori-js/src/internal/engine.ts 1152a2e689b7f6a8
+ * @covers packages/@mori-lua/src/internal/engine.ts 63bc91b28f470f4a
  * @bounds two cells, two runtimes, three executions, one edit of `a`
  * @module
  */
@@ -107,6 +111,19 @@ export const exit = () => {
 
 /** restart(): a ready runtime ends, and its replacement is published starting. */
 export const restart = () => {
+  if (status !== "ready" || runtimes === 2) {
+    return;
+  }
+  end();
+  begin();
+};
+
+/**
+ * The backend's Reset report, as an engine sends it once it terminated a worker that
+ * ignored an interrupt and lost the namespace: a ready runtime ends, and its
+ * replacement is published starting, as a restart's is.
+ */
+export const reset = () => {
   if (status !== "ready" || runtimes === 2) {
     return;
   }
@@ -252,8 +269,10 @@ export const currentReadsWhatTheRuntimeHolds = () => {
   );
 };
 
-/** After a restart, nothing reads current until it runs in the new runtime. */
-export const restartLeavesNothingCurrent = () =>
+/**
+ * After a restart or a reset, nothing reads current until it runs in the new runtime.
+ */
+export const replacementLeavesNothingCurrent = () =>
   status !== "starting" || cells.every((cell) => !current(cell));
 
 /**

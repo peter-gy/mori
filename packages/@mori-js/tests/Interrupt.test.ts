@@ -51,7 +51,7 @@ it("interrupts a synchronous infinite loop and keeps the namespace", async () =>
   }
 });
 
-it("replaces a worker that ignores the interrupt and forgets its namespace", async () => {
+it("replaces the runtime when a worker ignores the interrupt", async () => {
   const s = await open({
     "stuck.js": notebookFile({
       base: "const base = 2;",
@@ -64,6 +64,7 @@ it("replaces a worker that ignores the interrupt and forgets its namespace", asy
     const notebook = await s.notebook("stuck.js");
 
     await notebook.start();
+    const first = await notebook.runtime();
     await notebook.run("base");
     const submitted = data(await notebook.client.run({ cells: [{ id: "stuck" }] }));
 
@@ -74,15 +75,25 @@ it("replaces a worker that ignores the interrupt and forgets its namespace", asy
     );
     data(await notebook.client.interrupt());
     expect((await notebook.finish(submitted.id)).state).toMatchObject({
-      outcome: { kind: "cancelled" },
+      outcome: { kind: "failed", message: expect.stringContaining("did not stop") },
     });
-    expect((await notebook.state()).variables).toEqual([]);
+    // The terminated worker held the namespace, so the runtime that ran `base` ends
+    // and a replacement takes over, which every client reads as `base` not being live.
+    await until(async () => {
+      const runtime = await notebook.runtime();
+      return runtime?.id !== first?.id && runtime?.state.status === "ready";
+    });
+    const replaced = await notebook.runtime();
+    expect(result(await notebook.state(), "base").execution?.runtime_id).toBe(
+      first?.id,
+    );
+
     expect((await notebook.run("double")).state).toMatchObject({
       outcome: { kind: "succeeded" },
     });
     const state = await notebook.state();
 
-    expect(result(state, "base").outcome).toEqual({ kind: "succeeded" });
+    expect(result(state, "base").execution?.runtime_id).toBe(replaced?.id);
     expect(result(state, "double").variables[0]?.preview).toBe("4");
   } finally {
     await s.close();

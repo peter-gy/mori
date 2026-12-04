@@ -137,7 +137,7 @@ describe("interrupts", () => {
     }
   });
 
-  it("replaces a worker stuck where the hook cannot reach and forgets its namespace", async () => {
+  it("replaces the runtime when a worker is stuck where the hook cannot reach", async () => {
     const s = await open({
       "stuck.lua": notebookFile({
         base: "local base = 2",
@@ -151,6 +151,7 @@ describe("interrupts", () => {
       const notebook = await s.notebook("stuck.lua");
 
       await notebook.start();
+      const first = await notebook.runtime();
       await notebook.run("base");
       const submitted = data(await notebook.client.run({ cells: [{ id: "stuck" }] }));
 
@@ -158,13 +159,23 @@ describe("interrupts", () => {
       await until(async () => result(await notebook.state(), "stuck").console !== "");
       data(await notebook.client.interrupt());
       expect((await notebook.finish(submitted.id)).state).toMatchObject({
-        outcome: { kind: "cancelled" },
+        outcome: { kind: "failed", message: expect.stringContaining("did not stop") },
       });
-      expect((await notebook.state()).variables).toEqual([]);
+      await until(async () => {
+        const runtime = await notebook.runtime();
+        return runtime?.id !== first?.id && runtime?.state.status === "ready";
+      });
+      const replaced = await notebook.runtime();
+      expect(result(await notebook.state(), "base").execution?.runtime_id).toBe(
+        first?.id,
+      );
+
       expect((await notebook.run("double")).state).toMatchObject({
         outcome: { kind: "succeeded" },
       });
-      expect(result(await notebook.state(), "double").variables[0]?.preview).toBe("4");
+      const state = await notebook.state();
+      expect(result(state, "base").execution?.runtime_id).toBe(replaced?.id);
+      expect(result(state, "double").variables[0]?.preview).toBe("4");
     } finally {
       await s.close();
     }

@@ -196,11 +196,15 @@ export const make = (options: Options): Backend.Make =>
           return;
         }
 
-        for (const name of owners.keys()) {
-          report(Backend.Event.VariableUnbound({ runtimeId, name }));
-        }
-
+        engine = null;
         forgetAll();
+        report(
+          Backend.Event.Reset({
+            runtimeId,
+            reason:
+              "A cell did not stop within a second of being asked to, so its worker was terminated and the runtime replaced",
+          }),
+        );
       },
       exit: (reason) => {
         if (launch !== generation) {

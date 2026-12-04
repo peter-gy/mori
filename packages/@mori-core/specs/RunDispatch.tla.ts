@@ -10,7 +10,7 @@
  * The backend's `Exited` report is one of them: it closes the runner from a fiber of
  * its own, so a run reserved just before can still go to the exited backend.
  *
- * @covers packages/@mori-core/src/Notebook.ts ddf8efdee38983fe
+ * @covers packages/@mori-core/src/Notebook.ts 3432a98c464d2528
  * @covers packages/@mori-core/src/internal/executions.ts e2d2df135274a449
  * @bounds two runs, one runtime, each run accepted at most once
  * @module
@@ -153,7 +153,8 @@ export const backendStops = () => {
 // The backend's Exited report while the runner is open: endRuntime() interrupts every
 // run, and closeRunner() drops what the runner still had queued and lands the run in
 // flight. The runner's scope closes from a fiber of its own, so a reserved run can
-// still be sent.
+// still be sent. A Reset report ends the runtime through the same endRuntime() before
+// its replacement opens a runner of its own.
 export const backendExits = () => {
   if (!runnerOpen) {
     return;

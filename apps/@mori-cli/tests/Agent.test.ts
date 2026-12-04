@@ -3,6 +3,7 @@ import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";
+import * as NodeTimers from "node:timers/promises";
 import * as NodeUrl from "node:url";
 import { Schema } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
@@ -869,6 +870,94 @@ describe("mori mcp drives every host type", () => {
       }
     },
     240_000,
+  );
+
+  it.each([
+    {
+      host: "mori-js",
+      path: "wedged.js",
+      base: "const base = 2;",
+      double: "const double = base * 2;",
+      stuck: 'new Function("while (true) {}")();',
+    },
+    {
+      host: "mori-lua",
+      path: "wedged.lua",
+      base: "local base = 2",
+      double: "local double = base * 2",
+      stuck: 'string.find(string.rep("a", 40), string.rep("a*", 40) .. "b")',
+    },
+  ])(
+    "reads $host cells as outdated once an interrupt replaces a stuck worker, and runs them again",
+    async ({ host, path, base, double, stuck }) => {
+      const session = await mcp();
+      try {
+        const created = await session.call(
+          Schema.Struct({ notebook: Schema.Struct({ id: Schema.String }) }),
+          "notebook_create",
+          { host, path },
+        );
+        const target = { host, notebook: created.notebook.id };
+        await session.call(Read, "notebook_read", target);
+        await session.call(Edited, "notebook_edit", {
+          ...target,
+          changes: [
+            { kind: "create_cell", cell: { name: "base", code: base } },
+            { kind: "create_cell", cell: { name: "double", code: double } },
+            { kind: "create_cell", cell: { name: "stuck", code: stuck } },
+          ],
+        });
+        const first = await session.call(Ran, "runtime_run", {
+          ...target,
+          cells: ["base", "double"],
+        });
+        expect(first.run.outcome).toBe("succeeded");
+
+        await session.call(Schema.Json, "runtime_run", {
+          ...target,
+          cells: ["stuck"],
+          wait: false,
+        });
+        await session.call(Schema.Json, "runtime_interrupt", target);
+        const status = async () =>
+          new Map(
+            (await session.call(Read, "notebook_read", target)).cells.map((cell) => [
+              cell.name,
+              cell.status,
+            ]),
+          );
+        // The interrupt cannot stop the cell, so the engine ends the worker that held
+        // the namespace, and no result of the runtime it served stays current.
+        let shown = await status();
+        for (
+          let attempt = 0;
+          attempt < 50 && shown.get("base") === "current";
+          attempt++
+        ) {
+          await NodeTimers.setTimeout(100);
+          shown = await status();
+        }
+        expect(shown.get("base")).toBe("outdated (ended)");
+        expect(shown.get("double")).toBe("outdated (ended)");
+
+        await session.call(Read, "notebook_read", { ...target, cells: ["stuck"] });
+        await session.call(Edited, "notebook_edit", {
+          ...target,
+          changes: [{ kind: "delete_cell", id: "stuck" }],
+        });
+        const rerun = await session.call(Ran, "runtime_run", target);
+        expect(ran(rerun.run, "base")?.outcome).toBe("succeeded");
+        expect(ran(rerun.run, "double")?.outcome).toBe("succeeded");
+        const after = await status();
+        expect([after.get("base"), after.get("double")]).toEqual([
+          "current",
+          "current",
+        ]);
+      } finally {
+        await session.close();
+      }
+    },
+    60_000,
   );
 
   it("moves a Lua notebook's live gravity with no runtime running, keeping the source", async () => {

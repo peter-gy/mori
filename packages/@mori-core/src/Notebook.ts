@@ -1064,7 +1064,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const observeRuntime = Effect.fnUntraced(function* (
     event: Extract<
       Backend.Event,
-      { readonly _tag: "Starting" | "Running" | "Stopped" | "Exited" }
+      { readonly _tag: "Starting" | "Running" | "Stopped" | "Exited" | "Reset" }
     >,
   ) {
     if (runtime === null || event.runtimeId !== runtime.id) {
@@ -1128,6 +1128,20 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
         return;
       }
+      case "Reset": {
+        if (current.state.status !== "ready" || replacement !== null) {
+          return;
+        }
+        // The runtime lost its namespace, so it ends and a replacement takes over, as
+        // after a restart, and every result it produced reads `outdated (ended)`.
+        const next = newRuntime();
+        replacement = { runtime: next, requestId: null };
+        decided.set(next.id, decided.get(current.id));
+        yield* endRuntime(current, { kind: "failed", message: event.reason });
+        yield* takeOver();
+
+        return;
+      }
     }
   });
 
@@ -1167,6 +1181,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       case "Running":
       case "Stopped":
       case "Exited":
+      case "Reset":
         return yield* observeRuntime(event);
       case "Scheduled": {
         if (

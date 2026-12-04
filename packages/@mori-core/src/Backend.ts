@@ -109,6 +109,16 @@ export type Event = Data.TaggedEnum<{
     readonly reason?: string | null | undefined;
   };
   /**
+   * The ready runtime lost every value it held while the backend can go on, as when an
+   * engine terminated a worker that ignored an interrupt.
+   *
+   * The notebook ends the runtime `failed` with `reason` and starts a replacement under
+   * a new id, as a restart does, so no result of the lost runtime reads current. The
+   * backend has released what the runtime held by then, and receives `start` for the
+   * replacement without a `stop`. A report for a runtime that is not ready is dropped.
+   */
+  Reset: { readonly runtimeId: Protocol.RuntimeId; readonly reason: string };
+  /**
    * The runtime started a run of its own, as when a value it watches changed. A run a
    * runtime that is no longer live scheduled is dropped.
    */
