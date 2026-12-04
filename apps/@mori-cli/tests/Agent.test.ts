@@ -518,6 +518,99 @@ describe("mori mcp drives every host type", () => {
     }
   }, 120_000);
 
+  it("arranges a notebook's canvas, which every reader then sees", async () => {
+    const session = await mcp();
+    try {
+      const target = { host: "mori-compose", notebook: "conference.mori" };
+      const Configured = Schema.Struct({
+        canvas: Schema.Struct({
+          arrangement: Schema.String,
+          frames: Schema.Array(
+            Schema.Struct({ id: Schema.String, title: Schema.String }),
+          ),
+        }),
+        saved: Schema.Boolean,
+      });
+      const configured = await session.call(Configured, "notebook_configure", {
+        ...target,
+        canvas: {
+          arrangement: "engines",
+          frames: [
+            {
+              id: "bill",
+              title: "What the conference costs",
+              layout: {
+                row: [
+                  { cell: "travel", width: 620 },
+                  { column: ["journeys", "verdict"] },
+                ],
+              },
+            },
+          ],
+        },
+      });
+      expect(configured.canvas.arrangement).toBe("engines");
+      expect(configured.saved).toBe(false);
+
+      const Shown = Schema.Struct({
+        canvas: Schema.Struct({
+          arrangement: Schema.String,
+          frames: Schema.Array(Schema.Struct({ id: Schema.String })),
+        }),
+      });
+      const other = await mcp();
+      try {
+        const read = await other.call(Shown, "notebook_read", {
+          ...target,
+          code: false,
+        });
+        expect(read.canvas.arrangement).toBe("engines");
+        expect(read.canvas.frames.map((frame) => frame.id)).toEqual(["bill"]);
+      } finally {
+        await other.close();
+      }
+
+      // The tool's parameter schema refuses a frame id that cannot name a node.
+      await expect(
+        session.call(Configured, "notebook_configure", {
+          ...target,
+          canvas: { frames: [{ id: "has space", title: "x", layout: "travel" }] },
+        }),
+      ).rejects.toThrow(/frames/);
+    } finally {
+      await session.close();
+    }
+  }, 120_000);
+
+  it.skipIf(!checkout)(
+    "keeps a marimo notebook's canvas in a layout file beside it",
+    async () => {
+      const session = await mcp();
+      try {
+        const Stored = Schema.Struct({ stored: Schema.String });
+        const stored = await session.call(Stored, "notebook_configure", {
+          host: "marimo",
+          notebook: "carbon_budget.py",
+          canvas: { arrangement: "across" },
+        });
+        expect(stored.stored).toMatch(/layouts\/carbon_budget\.canvas\.json$/);
+        const file = Schema.decodeUnknownSync(
+          Schema.fromJsonString(Schema.Struct({ arrangement: Schema.String })),
+        )(await NodeFs.readFile(stored.stored, "utf8"));
+        expect(file.arrangement).toBe("across");
+        const read = await session.call(
+          Schema.Struct({ canvas: Schema.Struct({ arrangement: Schema.String }) }),
+          "notebook_read",
+          { host: "marimo", notebook: "carbon_budget.py", code: false },
+        );
+        expect(read.canvas.arrangement).toBe("across");
+      } finally {
+        await session.close();
+      }
+    },
+    120_000,
+  );
+
   it.skipIf(!checkout)(
     "reaches marimo's code mode and adds a Python cell on a marimo host",
     async () => {

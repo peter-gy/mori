@@ -13,6 +13,7 @@ import * as NodeFs from "node:fs/promises";
 import * as Problems from "@marimo-team/host-protocol/Problems";
 import type { NotebookStreamEvent, Result } from "@mori/clients/Client";
 import { StaleBindingProblem } from "@mori/protocol/Bindings";
+import * as Canvas from "@mori/protocol/Canvas";
 import * as Guide from "@mori/protocol/Guide";
 import { StaleRelationProblem } from "@mori/protocol/Relations";
 import * as Syntax from "@mori/protocol/Syntax";
@@ -22,6 +23,7 @@ import { Effect, Predicate, Schema } from "effect";
 import * as Digest from "./Digest.ts";
 import * as Failure from "./Failure.ts";
 import * as Hosts from "./Hosts.ts";
+import * as Layouts from "./Layouts.ts";
 import * as Reads from "./Reads.ts";
 import { toolkit } from "./Tools.ts";
 import type { Change } from "./Tools.ts";
@@ -294,6 +296,17 @@ const column = (entry: typeof Sql.Column.Type) =>
   ]
     .filter((part) => part !== "")
     .join(" ");
+
+/**
+ * The layout file that keeps the canvas of a notebook its host cannot configure, or
+ * null for a notebook without a file.
+ */
+const layoutOf = (opened: Hosts.Opened) => {
+  const root = opened.host.catalog.state.projects.get(opened.record.project_id)?.root;
+  return root === undefined || root === null || opened.record.path === null
+    ? null
+    : Layouts.path(root, opened.record.path);
+};
 
 /** A fresh id for a cell the agent creates. */
 const cellId = () => `cell-${NodeCrypto.randomBytes(5).toString("hex")}`;
@@ -649,12 +662,17 @@ export const layer = toolkit.toLayer(
             order: state.document?.order_etag,
             appConfig: state.document?.app_config_etag,
           });
+          const layout = opened.record.operations.includes("mori.notebook.configure")
+            ? null
+            : layoutOf(opened);
+          const canvas = layout === null ? digest.canvas : yield* Layouts.read(layout);
           const guide = guideOf(opened);
           const seen = delivered.get(readKey(opened));
           delivered.set(readKey(opened), guide.text);
           return json({
             host: opened.host.id,
             ...digest,
+            canvas,
             guide:
               seen === guide.text
                 ? {
@@ -775,6 +793,93 @@ export const layer = toolkit.toLayer(
                 ? `The host ran the changed cells on its own, and their results are in runs.${save}`
                 : `Run the changed cells with runtime_run to see their results.${save}`,
           });
+        }),
+
+      notebook_configure: ({ host, notebook, canvas, guide, set, base_etag }) =>
+        Effect.gen(function* () {
+          const opened = yield* hosts.open({ host, notebook });
+          if (!opened.record.operations.includes("mori.notebook.configure")) {
+            const file = layoutOf(opened);
+            if (
+              file === null ||
+              canvas === undefined ||
+              guide !== undefined ||
+              set !== undefined
+            ) {
+              return yield* Effect.fail(
+                Failure.local(
+                  "This notebook keeps no app config",
+                  `Host ${opened.host.id} does not offer mori.notebook.configure, so only a canvas can be kept, beside a notebook file.`,
+                  "Pass only `canvas`, for a notebook with a path.",
+                ),
+              );
+            }
+            const next = Canvas.apply(yield* Layouts.read(file), canvas);
+            yield* Layouts.write(file, next);
+            return json({ canvas: next, stored: file, next: null });
+          }
+          const keys = new Map<string, Schema.Json | null>(Object.entries(set ?? {}));
+          if (guide !== undefined) {
+            keys.set(Guide.key, guide);
+          }
+          const checked = keys.size > 0;
+          let base = base_etag ?? (yield* reads.get(readKey(opened))).appConfig;
+          if (checked && base === null) {
+            return yield* Effect.fail(unread("the app config"));
+          }
+          for (let attempt = 0; ; attempt++) {
+            const document = opened.session.state.document;
+            if (!checked) {
+              // A canvas patch applies to whatever canvas is current, so it rebases.
+              base = document?.app_config_etag ?? "*";
+            }
+            const payload = new Map(keys);
+            if (canvas !== undefined) {
+              payload.set(
+                Canvas.key,
+                json(Canvas.apply(Canvas.read(document?.app_config ?? {}), canvas)),
+              );
+            }
+            const sent = base ?? "*";
+            const outcome = yield* Effect.result(
+              reply((signal) =>
+                opened.session.client.configure(
+                  { base_etag: sent, set: Object.fromEntries(payload) },
+                  { signal, idempotencyKey: hosts.key() },
+                ),
+              ),
+            );
+            if (outcome._tag === "Success") {
+              const accepted = outcome.success;
+              yield* reads.record(readKey(opened), {
+                appConfig: accepted.document.app_config_etag,
+              });
+              yield* until(
+                opened,
+                (state) => (state.document?.version ?? 0) >= accepted.document.version,
+                5000,
+              );
+              const unsaved =
+                opened.record.operations.includes("notebook.save") &&
+                accepted.document.saved_etag !== accepted.document.etag;
+              return json({
+                canvas: Canvas.read(accepted.document.app_config),
+                guide: accepted.document.app_config[Guide.key] ?? null,
+                saved: !unsaved,
+                next: unsaved
+                  ? "Call notebook_save to keep the change in the file."
+                  : null,
+              });
+            }
+            if (checked || attempt >= 4 || outcome.failure.problem.status !== 412) {
+              return yield* Effect.fail(outcome.failure);
+            }
+            yield* until(
+              opened,
+              (state) => state.document?.app_config_etag !== sent,
+              2000,
+            );
+          }
         }),
 
       runtime_run: ({ host, notebook, cells, wait, timeout_ms }) =>

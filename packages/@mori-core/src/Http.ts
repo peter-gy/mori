@@ -441,6 +441,14 @@ const notebookGroup = (options: Options) =>
       const host = yield* Host.Service;
 
       return handlers.handleAll({
+        configure: ({ params, payload, headers }) =>
+          host
+            .configure({
+              key: headers.idempotencyKey,
+              notebookId: params.notebookId,
+              body: { baseEtag: payload.base_etag, set: payload.set },
+            })
+            .pipe(declared("PreconditionFailedProblem")),
         commitBinding: ({ params, payload, headers }) =>
           host
             .commitBinding({

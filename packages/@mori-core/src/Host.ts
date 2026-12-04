@@ -63,6 +63,7 @@ export const operations = [
   "mori.output.read",
   "mori.relation.query",
   "mori.relation.export",
+  "mori.notebook.configure",
 ] as const;
 
 /** A failure a host operation answers with. */
@@ -348,6 +349,13 @@ export interface Interface {
   readonly cancel: (
     call: Call<{ readonly runId: string }>,
   ) => Effect.Effect<Protocol.Run, Problem>;
+  /** Replaces app config keys if the app config is still the one the client read. */
+  readonly configure: (
+    call: Call<{
+      readonly baseEtag: string;
+      readonly set: Readonly<Record<string, Protocol.Json | null>>;
+    }>,
+  ) => Effect.Effect<Protocol.EditResponse, Problem>;
   /** Commits a value to a named binding if its runtime and revision still match. */
   readonly commitBinding: (
     call: Call<Bindings.Commit & { readonly id: string }>,
@@ -1160,6 +1168,17 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         { notebookId },
         withNotebook(notebookId, (handle) => handle.restart(key)),
         lifecycle(notebookId),
+      ),
+
+    configure: ({ key, notebookId, body }) =>
+      mutate(
+        "mori.notebook.configure",
+        notebookId,
+        key,
+        { notebookId, body },
+        withNotebook(notebookId, (handle) =>
+          handle.configure(body.baseEtag, body.set, key),
+        ),
       ),
 
     commitBinding: ({ key, notebookId, body }) =>

@@ -4,6 +4,7 @@
 import type * as Relations from "@mori/protocol/Relations";
 import { events, objectDefinitions } from "@mori/protocol";
 import { Commit, StaleBindingProblem } from "@mori/protocol/Bindings";
+import type { Configure } from "@mori/protocol/Config";
 import * as Contract from "@mori/protocol/Client";
 import { Schemas } from "@mori/protocol/Schemas";
 import type * as Sql from "@mori/protocol/Sql";
@@ -409,6 +410,8 @@ export class Client {
         this.#reply(api.emit({ ...call(options), payload }), options),
       execute: ({ code, ...options }: Mutation & { code: string }) =>
         this.#reply(api.execute({ ...call(options), payload: { code } }), options),
+      configure: (payload: typeof Configure.Type, options: Mutation = {}) =>
+        this.#reply(api.configure({ ...call(options), payload }), options),
       commitBinding: (
         id: string,
         payload: typeof Commit.Encoded,

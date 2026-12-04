@@ -13,23 +13,17 @@
 import { cellEngineLabel } from "@mori/design";
 import type * as Snapshot from "@mori/view/Snapshot";
 import * as Table from "@mori/view/Table";
-import { Schema } from "effect";
+import * as Canvas from "@mori/protocol/Canvas";
 import * as Layout from "../graph/layout.ts";
 import * as Spec from "./spec.ts";
 
 /** The arrangements, in toolbar order. */
-export const Arrangement = Schema.Literals([
-  "down",
-  "across",
-  "engines",
-  "document",
-  "free",
-]);
-export type Arrangement = typeof Arrangement.Type;
+export const Arrangement = Canvas.Arrangement;
+export type Arrangement = Canvas.Arrangement;
 
 /** A position in canvas units. */
-export const Position = Schema.Struct({ x: Schema.Finite, y: Schema.Finite });
-export type Position = typeof Position.Type;
+export const Position = Canvas.Position;
+export type Position = Canvas.Position;
 
 /** A node's size in canvas units. */
 export interface Size {
@@ -228,30 +222,28 @@ function arrangeCells(
 const frameGap = 160;
 
 /**
- * Places the cells of `snapshot` in `arrangement`, and each frame of `spec` in a
- * column beside them. A frame keeps the place `at` names, or in Free the place it
- * was dragged to.
+ * Places the cells of `snapshot` in `arrangement`, and each frame in a column beside
+ * them. In Free a frame sits where it was dragged.
  */
 export function arrange(
   snapshot: Pick<Snapshot.Snapshot, "cells" | "edges" | "operations">,
   arrangement: Arrangement,
   measured: ReadonlyMap<string, Size>,
   free: ReadonlyMap<string, Position>,
-  spec: Spec.Spec = Spec.empty,
+  frames: ReadonlyArray<Spec.Frame> = [],
 ): Arranged {
   const drawn = arrangeCells(snapshot, arrangement, measured, free);
-  if (spec.frames.length === 0) {
+  if (frames.length === 0) {
     return drawn;
   }
   const places = new Map(drawn.places);
   const boxes = [...places.values()];
   const left = Math.max(padding, ...boxes.map((box) => box.x + box.width)) + frameGap;
   let top = Math.min(padding, ...boxes.map((box) => box.y));
-  for (const [at, id] of Spec.ids(spec).entries()) {
-    const key = Spec.nodeOf(id);
+  for (const frame of frames) {
+    const key = Spec.nodeOf(frame.id);
     const size = measured.get(key) ?? { width: 720, height: 420 };
-    const kept =
-      (arrangement === "free" ? free.get(key) : undefined) ?? spec.frames[at]?.at;
+    const kept = arrangement === "free" ? free.get(key) : undefined;
     places.set(key, {
       id: key,
       ...size,

@@ -33,6 +33,7 @@
 import type { Problem, Result } from "@mori/clients/Client";
 import type { StaleBindingProblem } from "@mori/protocol/Bindings";
 import { Commit } from "@mori/protocol/Bindings";
+import * as Canvas from "@mori/protocol/Canvas";
 import * as Protocol from "@mori/protocol/Schemas";
 import * as Sql from "@mori/protocol/Sql";
 import { Command, Query } from "effect/ui";
@@ -668,6 +669,43 @@ export class Edit extends Command.Service<Edit>()("@mori/view/Notebook/Edit", {
 }
 
 /**
+ * Stores the notebook's canvas in its app config, if the app config is still the one
+ * `base` names.
+ *
+ * Succeeds with the new app config etag. A canvas another client changed first fails
+ * with a `412` {@link OperationFailed}, after which the view applies its change to the
+ * canvas the stream shows and sends it again.
+ */
+export class Configure extends Command.Service<Configure>()(
+  "@mori/view/Notebook/Configure",
+  {
+    args: { target: Target, base: Schema.String, canvas: Canvas.Canvas },
+    success: Schema.String,
+    error: OperationFailed,
+  },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const gateway = yield* Gateway.Service;
+
+      return ({ target, base, canvas }) =>
+        send("mori.notebook.configure", (signal) =>
+          gateway
+            .client(target.host)
+            .notebook(target.notebook)
+            .configure(
+              {
+                base_etag: base,
+                set: { [Canvas.key]: Schema.decodeUnknownSync(Schema.Json)(canvas) },
+              },
+              { signal },
+            ),
+        ).pipe(Effect.map(({ document }) => document.app_config_etag));
+    }),
+  );
+}
+
+/**
  * Writes the document to the notebook's storage if it is still the document `etag`
  * names, and returns the etag that reached storage.
  *
@@ -1035,6 +1073,7 @@ export const layer: Layer.Layer<
   | ScratchRun
   | PreviewSqlDraft
   | Edit
+  | Configure
   | Save
   | Run
   | Execute
@@ -1051,6 +1090,7 @@ export const layer: Layer.Layer<
   ScratchRun.layer,
   PreviewSqlDraft.layer,
   Edit.layer,
+  Configure.layer,
   Save.layer,
   Run.layer,
   Execute.layer,

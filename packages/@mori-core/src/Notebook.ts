@@ -31,6 +31,7 @@ import * as Bindings from "@mori/protocol/Bindings";
 import * as Relations from "@mori/protocol/Relations";
 import * as RuntimeBindings from "./internal/bindings.ts";
 import type * as Backend from "./Backend.ts";
+import * as AppConfig from "./internal/config.ts";
 import * as Document from "./Document.ts";
 import * as Ids from "./Ids.ts";
 import * as Value from "./Value.ts";
@@ -45,6 +46,7 @@ import * as StreamLog from "./StreamLog.ts";
 /** A failure a notebook command answers with. */
 export type Problem =
   | Protocol.Problems.InvalidRequestProblem
+  | Protocol.Problems.ForbiddenProblem
   | Protocol.Problems.NotFoundProblem
   | Protocol.Problems.ConflictProblem
   | Protocol.Problems.NoRuntimeProblem
@@ -161,6 +163,18 @@ export interface Interface {
    */
   readonly edit: (
     changes: ReadonlyArray<Protocol.Change>,
+    requestId: string | null,
+  ) => Effect.Effect<Protocol.EditResponse, Problem>;
+  /**
+   * Replaces top-level app config keys if the app config is still the one `baseEtag`
+   * names, and publishes the document.
+   *
+   * `mori.canvas` and `mori.guide` must match their schemas. Other `mori.` keys belong
+   * to the host and are refused. A null value removes its key.
+   */
+  readonly configure: (
+    baseEtag: string,
+    set: Readonly<Record<string, Protocol.Json | null>>,
     requestId: string | null,
   ) => Effect.Effect<Protocol.EditResponse, Problem>;
   /**
@@ -1911,6 +1925,32 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           yield* publishChanged(previous, result, requestId);
 
           return response(result.cells);
+        }),
+      ),
+
+    configure: (baseEtag, set, requestId) =>
+      locked(
+        Effect.gen(function* () {
+          yield* require();
+          const refused = AppConfig.check(set);
+          if (refused !== null) {
+            return yield* refused;
+          }
+          const previous = yield* Ref.get(document);
+          if (baseEtag !== "*" && baseEtag !== previous.appConfigEtag) {
+            return yield* stale(
+              0,
+              null,
+              "The app config has changed since it was read",
+            );
+          }
+          const applied = Document.replace(previous, {
+            cells: [...previous.cells.values()].map(Document.cellInput),
+            appConfig: AppConfig.apply(previous.appConfig, set),
+          });
+          yield* publishChanged(previous, applied, requestId);
+
+          return response({});
         }),
       ),
 

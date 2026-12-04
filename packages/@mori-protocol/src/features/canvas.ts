@@ -144,3 +144,82 @@ const decode = Schema.decodeUnknownOption(Canvas);
 /** The canvas an app config holds, or {@link empty} when it holds none or an invalid one. */
 export const read = (appConfig: Readonly<Record<string, Schema.Json>>): Canvas =>
   Option.getOrElse(decode(appConfig[key]), () => empty);
+
+/**
+ * A change to a canvas that applies to whatever canvas is current: set the arrangement,
+ * move or forget nodes, and add, replace, or remove frames by id.
+ *
+ * Two clients that change different nodes or frames never undo each other, so a client
+ * whose write meets a newer canvas applies its patch to that canvas and sends it again.
+ */
+export const Patch = Schema.Struct({
+  arrangement: Schema.optionalKey(Arrangement),
+  /** New places by node key. Null forgets a node's place. */
+  positions: Schema.optionalKey(Schema.Record(Schema.String, Schema.NullOr(Position))),
+  /** Frames to add, or to replace when a frame with the same id exists. */
+  frames: Schema.optionalKey(Schema.Array(Frame)),
+  /** Frames to remove by id, with their places. */
+  remove_frames: Schema.optionalKey(Schema.Array(Schema.String)),
+}).annotate({ identifier: "MoriCanvasPatch" });
+export type Patch = typeof Patch.Type;
+
+/** The canvas with `patch` applied. */
+export function apply(canvas: Canvas, patch: Patch): Canvas {
+  const removed = new Set(patch.remove_frames ?? []);
+  const positions = new Map(Object.entries(canvas.positions));
+  for (const [node, place] of Object.entries(patch.positions ?? {})) {
+    if (place === null) {
+      positions.delete(node);
+    } else {
+      positions.set(node, place);
+    }
+  }
+  for (const id of removed) {
+    positions.delete(nodeOf(id));
+  }
+  const frames = new Map(
+    canvas.frames.flatMap((frame) =>
+      removed.has(frame.id) ? [] : [[frame.id, frame]],
+    ),
+  );
+  for (const frame of patch.frames ?? []) {
+    frames.set(frame.id, frame);
+  }
+  return {
+    version: 1,
+    arrangement: patch.arrangement ?? canvas.arrangement,
+    positions: Object.fromEntries(positions),
+    frames: [...frames.values()],
+  };
+}
+
+/** One patch that does what `earlier` and then `later` do. */
+export function merge(earlier: Patch, later: Patch): Patch {
+  const removed = new Set([
+    ...(earlier.remove_frames ?? []),
+    ...(later.remove_frames ?? []),
+  ]);
+  const frames = new Map(
+    (earlier.frames ?? []).flatMap((frame) =>
+      later.remove_frames?.includes(frame.id) === true ? [] : [[frame.id, frame]],
+    ),
+  );
+  for (const frame of later.frames ?? []) {
+    frames.set(frame.id, frame);
+    removed.delete(frame.id);
+  }
+  const arrangement = later.arrangement ?? earlier.arrangement;
+  const merged: Patch = {
+    positions: { ...earlier.positions, ...later.positions },
+    frames: [...frames.values()],
+    remove_frames: [...removed],
+  };
+  return arrangement === undefined ? merged : { ...merged, arrangement };
+}
+
+/** Whether a patch changes nothing. */
+export const isEmpty = (patch: Patch) =>
+  patch.arrangement === undefined &&
+  Object.keys(patch.positions ?? {}).length === 0 &&
+  (patch.frames ?? []).length === 0 &&
+  (patch.remove_frames ?? []).length === 0;

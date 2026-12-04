@@ -11,6 +11,7 @@
  * @module
  */
 import { ClientApi } from "@mori/protocol";
+import * as Canvas from "@mori/protocol/Canvas";
 import { Query } from "@mori/protocol/Relations";
 import { Schemas } from "@mori/protocol/Schemas";
 import { Context, Option, Schema } from "effect";
@@ -244,6 +245,26 @@ export const NotebookEdit = tool(
   },
 );
 
+export const NotebookConfigure = tool(
+  "notebook_configure",
+  describe(
+    "mori.notebook.configure",
+    "`canvas` is a patch applied to the canvas as it is when the host receives it: set the arrangement, move nodes in `positions` keyed by cell name or `frame:<id>`, add or replace `frames` by id, and remove frames. A patch meets no conflict with other people's moves, so it needs no read first. `guide` sets this notebook's guidance for agents, and `set` replaces other keys, both checked against your last notebook_read. On a host without app config, such as marimo, the canvas is kept in layouts/<notebook>.canvas.json beside the notebook.",
+  ),
+  {
+    ...target,
+    canvas: Schema.optionalKey(Canvas.Patch),
+    guide: Schema.optionalKey(
+      Schema.NullOr(Schema.String).annotate({
+        description:
+          "Markdown guidance for agents working in this notebook, or null to remove it.",
+      }),
+    ),
+    set: Schema.optionalKey(Schema.Record(Schema.String, Schema.NullOr(Schema.Json))),
+    base_etag: etag("app config"),
+  },
+);
+
 export const NotebookSave = tool(
   "notebook_save",
   describe("notebook.save", "Saves the document as the host holds it now."),
@@ -466,6 +487,7 @@ export const toolkit = Toolkit.make(
   NotebookRead,
   NotebookFollow,
   NotebookEdit,
+  NotebookConfigure,
   RuntimeRun,
   RuntimeExecute,
   BindingCommit,
@@ -495,6 +517,7 @@ export const toolkit = Toolkit.make(
 /** The protocol operation each operation tool performs. */
 export const operations = new Map([
   ["notebook_edit", "notebook.edit"],
+  ["notebook_configure", "mori.notebook.configure"],
   ["notebook_save", "notebook.save"],
   ["notebook_create", "notebook.create"],
   ["notebook_update", "notebook.update"],

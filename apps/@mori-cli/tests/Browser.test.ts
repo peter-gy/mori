@@ -22,7 +22,11 @@ import { ComposeHost, Engines, Marimo, writeExamples } from "@mori/compose";
 import { JsHost } from "@mori/js";
 import { LuaHost, writeExamples as writeLuaExamples } from "@mori/lua";
 import { SqlHost } from "@mori/sql";
-import { Effect, Exit, Layer, Scope } from "effect";
+import * as AgentHandlers from "@mori/agent/Handlers";
+import * as AgentHosts from "@mori/agent/Hosts";
+import * as AgentReads from "@mori/agent/Reads";
+import * as AgentTools from "@mori/agent/Tools";
+import { Effect, Exit, Layer, Schema, Scope, Stream } from "effect";
 import * as Playwright from "playwright";
 import { afterAll, beforeAll, expect, it } from "vite-plus/test";
 import { serveHost } from "../src/Serve.ts";
@@ -92,6 +96,7 @@ let selectionOpen: string;
 let directory: string;
 let web: string;
 let upstream: { api: string; token: string };
+let javascript: { api: string; token: string };
 let stock: Marimo.Server | undefined;
 
 beforeAll(async () => {
@@ -212,6 +217,7 @@ beforeAll(async () => {
   await NodeFs.writeFile(NodePath.join(notebooks, "canvas.js"), canvasNotebook);
   await NodeFs.writeFile(NodePath.join(notebooks, "frames.js"), canvasNotebook);
   await NodeFs.writeFile(NodePath.join(notebooks, "cancel.js"), canvasNotebook);
+  await NodeFs.writeFile(NodePath.join(notebooks, "shared.js"), canvasNotebook);
   await NodeFs.writeFile(
     NodePath.join(notebooks, "unnamed.js"),
     canvasNotebook + '\n// @cell\n"first unnamed"\n\n// @cell\n"second unnamed"\n',
@@ -247,6 +253,7 @@ beforeAll(async () => {
         discovery: false,
         name: "mori-js",
       });
+      javascript = js;
 
       upstream = yield* serveHost({
         host: JsHost.layer({ root: manual }),
@@ -1284,6 +1291,98 @@ it("keeps a node dropped in the free arrangement where it was after a reload", a
   } finally {
     await stopRuntime(page);
     await page.close();
+  }
+}, 120_000);
+
+it("shows a person's drag and an agent's frame in every browser on the notebook", async () => {
+  const first = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const second = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+
+  try {
+    const canvas = await openCanvas(first, "canvas", "shared.js");
+    const other = await openCanvas(second, "canvas", "shared.js");
+    const doubled = canvas.getByRole("article", { name: /^doubled,/ });
+
+    // A person drags a node in the first browser, which switches the canvas to Free.
+    const start = await doubled.locator("header").boundingBox();
+    if (start === null) {
+      throw new Error("doubled is not on the canvas");
+    }
+    await first.mouse.move(start.x + 20, start.y + start.height / 2);
+    await first.mouse.down();
+    for (let step = 1; step <= 8; step++) {
+      await first.mouse.move(
+        start.x + 20 + step * 15,
+        start.y + start.height / 2 + step * 10,
+      );
+    }
+    await first.mouse.up();
+
+    // An agent adds a frame through the same notebook, as `mori mcp` would.
+    const configured = await Effect.runPromise(
+      Effect.gen(function* () {
+        const toolkit = yield* AgentTools.toolkit;
+        const results = yield* toolkit.handle("notebook_configure", {
+          host: "direct",
+          notebook: "shared.js",
+          canvas: {
+            frames: [
+              { id: "pair", title: "The pair", layout: { row: ["rate", "doubled"] } },
+            ],
+          },
+        });
+        return yield* Stream.runLast(results);
+      }).pipe(
+        Effect.provide(
+          AgentHandlers.layer.pipe(
+            Layer.provideMerge(AgentReads.memory),
+            Layer.provideMerge(
+              AgentHosts.layer({
+                url: javascript.api,
+                token: javascript.token,
+                name: "canvas-agent",
+              }),
+            ),
+          ),
+        ),
+        Effect.scoped,
+      ),
+    );
+    expect(configured._tag === "Some" && !configured.value.isFailure).toBe(true);
+
+    for (const view of [canvas, other]) {
+      await view
+        .getByRole("region", { name: "Frame: The pair" })
+        .waitFor({ timeout: 30_000 });
+      await expect
+        .poll(
+          () => view.getByRole("radio", { name: "Free" }).getAttribute("aria-checked"),
+          {
+            timeout: 30_000,
+          },
+        )
+        .toBe("true");
+    }
+    const Stored = Schema.Struct({
+      arrangement: Schema.String,
+      positions: Schema.Record(Schema.String, Schema.Struct({ x: Schema.Number })),
+      frames: Schema.Array(Schema.Struct({ id: Schema.String })),
+    });
+    const canvasOf = Schema.decodeUnknownSync(Schema.Struct({ canvas: Stored }));
+    const read = canvasOf(
+      configured._tag === "Some" ? configured.value.encodedResult : null,
+    ).canvas;
+    expect(read.frames.map((frame) => frame.id)).toEqual(["pair"]);
+    await second.screenshot({
+      path: NodePath.join(
+        process.env.MORI_CHECKS ?? NodeOs.tmpdir(),
+        "canvas-two-browsers-and-agent.png",
+      ),
+    });
+  } finally {
+    await stopRuntime(first);
+    await first.close();
+    await second.close();
   }
 }, 120_000);
 

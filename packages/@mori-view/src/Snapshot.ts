@@ -28,6 +28,8 @@ import { Schemas } from "@mori/protocol/Schemas";
 import * as Syntax from "@mori/protocol/Syntax";
 import * as Freshness from "@mori/clients/Freshness";
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
+import * as Canvas from "@mori/protocol/Canvas";
+import * as Guide from "@mori/protocol/Guide";
 import * as Graph from "@mori/clients/Graph";
 import * as Session from "@mori/clients/Session";
 import { DateTime, Option, Schema } from "effect";
@@ -335,6 +337,12 @@ export const Snapshot = Schema.Struct({
   /** The operations the notebook permits this client, such as `runtime.run`. */
   operations: Schema.Array(Schema.String),
   document: Schema.NullOr(Document),
+  /** The etag of the document's app config, the precondition for configuring it. */
+  appConfigEtag: Schema.NullOr(Schema.String),
+  /** The canvas the notebook keeps in `app_config["mori.canvas"]`, shared by every client. */
+  canvas: Canvas.Canvas,
+  /** The notebook's guidance for agents, from `app_config["mori.guide"]`. */
+  guide: Schema.NullOr(Schema.String),
   /** Whether the notebook uses the composite cell grammar. */
   composite: Schema.Boolean,
   /** The language of a new cell and of scratch code, as an LSP language identifier. */
@@ -393,6 +401,9 @@ export const empty: Snapshot = {
   path: null,
   operations: [],
   document: null,
+  appConfigEtag: null,
+  canvas: Canvas.empty,
+  guide: null,
   composite: false,
   language: MarimoSyntax.language,
   links: {},
@@ -1063,6 +1074,12 @@ export function projector() {
               savedEtag: document.saved_etag,
               saved: document.saved_etag === document.etag,
             },
+      appConfigEtag: document?.app_config_etag ?? null,
+      canvas: Canvas.read(document?.app_config ?? {}),
+      guide:
+        typeof document?.app_config[Guide.key] === "string"
+          ? document.app_config[Guide.key]
+          : null,
       composite,
       language: state.syntax?.language ?? MarimoSyntax.language,
       prompts: [...state.inputs.values()].flatMap((input) => {

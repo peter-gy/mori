@@ -8,6 +8,7 @@
     "./Output": "./src/features/output.ts",
     "./Values": "./src/features/values.ts",
     "./Composite": "./src/features/composite.ts",
+    "./Config": "./src/features/config.ts",
     "./Schemas": "./src/Schemas.ts",
     "./Discovery": "./src/Discovery.ts",
     "./Files": "./src/features/files.ts",

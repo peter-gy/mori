@@ -31,10 +31,10 @@ describe("canvas spec", () => {
       }),
     );
 
-    expect("spec" in parsed).toBe(true);
-    if ("spec" in parsed) {
-      expect(Spec.ids(parsed.spec)).toEqual(["overview", "inputs"]);
-      expect(Spec.cells(parsed.spec.frames[0]?.layout ?? "")).toEqual([
+    expect("frames" in parsed).toBe(true);
+    if ("frames" in parsed) {
+      expect(parsed.frames.map((frame) => frame.id)).toEqual(["overview", "inputs"]);
+      expect(Spec.cells(parsed.frames[0]?.layout ?? "")).toEqual([
         "forecast",
         "summary",
         "growth",
@@ -56,18 +56,28 @@ describe("canvas spec", () => {
     ).toHaveProperty("problem");
   });
 
-  it("keeps frames with the same title apart", () => {
+  it("gives each frame without an id one of its own from its title", () => {
     const frame = { title: "Same", layout: "growth" };
-    expect(Spec.ids({ frames: [frame, frame, { ...frame, id: "mine" }] })).toEqual([
+    const parsed = Spec.parse(
+      JSON.stringify({ frames: [frame, frame, { ...frame, id: "same-3" }] }),
+    );
+    expect("frames" in parsed && parsed.frames.map((entry) => entry.id)).toEqual([
       "same",
       "same-2",
-      "mine",
+      "same-3",
     ]);
   });
 
+  it("refuses two frames that name the same id", () => {
+    const frame = { id: "one", title: "One", layout: "growth" };
+    expect(Spec.parse(JSON.stringify({ frames: [frame, frame] }))).toHaveProperty(
+      "problem",
+    );
+  });
+
   it("frames picked cells as a row, or a grid three wide once there are more", () => {
-    expect(Spec.frameOf("Few", ["a", "b"]).layout).toEqual({ row: ["a", "b"] });
-    expect(Spec.frameOf("Many", ["a", "b", "c", "d"]).layout).toEqual({
+    expect(Spec.frameOf("few", "Few", ["a", "b"]).layout).toEqual({ row: ["a", "b"] });
+    expect(Spec.frameOf("many", "Many", ["a", "b", "c", "d"]).layout).toEqual({
       grid: ["a", "b", "c", "d"],
       columns: 3,
     });
@@ -75,15 +85,13 @@ describe("canvas spec", () => {
 });
 
 describe("frames on the canvas", () => {
-  const spec: Spec.Spec = {
-    frames: [
-      { title: "Overview", layout: { row: ["forecast", "summary"] } },
-      { title: "Inputs", layout: "growth" },
-    ],
-  };
+  const frames: ReadonlyArray<Spec.Frame> = [
+    { id: "overview", title: "Overview", layout: { row: ["forecast", "summary"] } },
+    { id: "inputs", title: "Inputs", layout: "growth" },
+  ];
 
   it("stacks frames in a column to the right of every cell", () => {
-    const { places } = arrange(snapshot, "down", sizes, new Map(), spec);
+    const { places } = arrange(snapshot, "down", sizes, new Map(), frames);
     const cells = ["growth", "forecast", "summary"].map((id) => places.get(id));
     const right = Math.max(...cells.map((box) => (box?.x ?? 0) + (box?.width ?? 0)));
     const overview = places.get("frame:overview");
@@ -94,29 +102,14 @@ describe("frames on the canvas", () => {
     expect(inputs?.y).toBeGreaterThan((overview?.y ?? 0) + 300);
   });
 
-  it("puts a frame where the spec or a drag in Free places it", () => {
-    const placed: Spec.Spec = {
-      frames: [
-        {
-          title: "Overview",
-          layout: { row: ["forecast", "summary"] },
-          at: { x: -500, y: 20 },
-        },
-        { title: "Inputs", layout: "growth" },
-      ],
-    };
+  it("puts a frame where a drag in Free left it, and beside the cells otherwise", () => {
     const dragged = new Map([["frame:inputs", { x: 10, y: 900 }]]);
 
     expect(
-      arrange(snapshot, "across", sizes, new Map(), placed).places.get(
-        "frame:overview",
-      ),
-    ).toMatchObject({ x: -500, y: 20 });
-    expect(
-      arrange(snapshot, "free", sizes, dragged, placed).places.get("frame:inputs"),
+      arrange(snapshot, "free", sizes, dragged, frames).places.get("frame:inputs"),
     ).toMatchObject({ x: 10, y: 900 });
     expect(
-      arrange(snapshot, "down", sizes, dragged, placed).places.get("frame:inputs"),
+      arrange(snapshot, "down", sizes, dragged, frames).places.get("frame:inputs"),
     ).not.toMatchObject({ x: 10, y: 900 });
   });
 });

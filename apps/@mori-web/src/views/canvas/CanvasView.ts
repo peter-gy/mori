@@ -46,6 +46,8 @@ import { Arrangement, Position, arrange, engines, kindOf, widths } from "./arran
 import type { Arranged } from "./arrange.ts";
 import * as Spec from "./spec.ts";
 import { stage } from "./stage.ts";
+import * as Canvas from "@mori/protocol/Canvas";
+import * as CanvasWrites from "@mori/view/CanvasWrites";
 import type { Report } from "./stage.ts";
 import "./canvas.css";
 
@@ -54,16 +56,7 @@ const Camera = Schema.Struct({
   y: Schema.Finite,
   zoom: Schema.Finite,
 });
-
-/** What the canvas keeps for a notebook between visits. */
-const Saved = Schema.Struct({
-  arrangement: Arrangement,
-  free: Schema.Array(Schema.Struct({ id: Schema.String, ...Position.fields })),
-  camera: Schema.NullOr(Camera),
-  spec: Schema.optionalKey(Spec.Spec),
-});
-type Saved = typeof Saved.Type;
-const SavedJson = Schema.fromJsonString(Saved);
+const CameraJson = Schema.fromJsonString(Camera);
 
 const Measured = Schema.Struct({
   id: Schema.String,
@@ -77,8 +70,10 @@ const CanvasViewMessage = UiSchema.TaggedEnum({
     /** The notebook's file, or null while the snapshot hasn't named it. */
     path: Schema.NullOr(Schema.String),
     named: Schema.Boolean,
+    /** The app config etag the stream shows, the base of the next canvas write. */
+    etag: Schema.NullOr(Schema.String),
   },
-  LoadedArrangement: { key: Schema.String, saved: Schema.NullOr(Saved) },
+  LoadedCamera: { key: Schema.String, camera: Schema.NullOr(Camera) },
   PickedArrangement: { arrangement: Arrangement },
   MeasuredNodes: { sizes: Schema.Array(Measured) },
   MovedNodes: {
@@ -89,10 +84,12 @@ const CanvasViewMessage = UiSchema.TaggedEnum({
   OpenedNode: { cell: Schema.String },
   SettledCamera: { camera: Camera },
   ClickedFrameSelection: {},
-  ClickedRemoveFrame: { at: Schema.Number },
+  ClickedRemoveFrame: { id: Schema.String },
   ClickedSpec: {},
   ChangedSpecDraft: { text: Schema.String },
   SubmittedSpec: {},
+  SucceededConfigure: {},
+  FailedConfigure: { stale: Schema.Boolean, reason: Schema.String },
 });
 type CanvasViewMessage = typeof CanvasViewMessage.Type;
 
@@ -103,48 +100,56 @@ const storage = () => {
     return undefined;
   }
 };
-const storageKey = (key: string) => `mori.canvas:${key}`;
+const cameraKey = (key: string) => `mori.camera:${key}`;
 
-/** Reads what the canvas kept for a notebook in this browser. */
-class ReadArrangement extends Command.Service<ReadArrangement>()(
-  "web/canvas/ReadArrangement",
-  { args: { key: Schema.String }, success: CanvasViewMessage },
-) {
+/** Reads where this browser last looked at a notebook's canvas. */
+class ReadCamera extends Command.Service<ReadCamera>()("web/canvas/ReadCamera", {
+  args: { key: Schema.String },
+  success: CanvasViewMessage,
+}) {
   static readonly layer = this.toLayer(
     Effect.succeed(({ key }: { readonly key: string }) =>
       Effect.sync(() => {
         const text = (() => {
           try {
-            return storage()?.getItem(storageKey(key)) ?? null;
+            return storage()?.getItem(cameraKey(key)) ?? null;
           } catch {
             return null;
           }
         })();
-        const saved =
-          text === null ? Option.none() : Schema.decodeUnknownOption(SavedJson)(text);
-        return CanvasViewMessage.LoadedArrangement({
+        const camera =
+          text === null ? Option.none() : Schema.decodeUnknownOption(CameraJson)(text);
+        return CanvasViewMessage.LoadedCamera({
           key,
-          saved: Option.getOrNull(saved),
+          camera: Option.getOrNull(camera),
         });
       }),
     ),
   );
 }
 
-/** Keeps the arrangement, the free places, the frames and the camera for a notebook. */
-class WriteArrangement extends Command.Service<WriteArrangement>()(
-  "web/canvas/WriteArrangement",
-  { args: { key: Schema.String, saved: Saved }, success: Schema.Void, mode: "switch" },
-) {
+/** Keeps where this browser looks at a notebook's canvas. The canvas itself is shared. */
+class WriteCamera extends Command.Service<WriteCamera>()("web/canvas/WriteCamera", {
+  args: { key: Schema.String, camera: Camera },
+  success: Schema.Void,
+  mode: "switch",
+}) {
   static readonly layer = this.toLayer(
-    Effect.succeed(({ key, saved }: { readonly key: string; readonly saved: Saved }) =>
-      Effect.sync(() => {
-        try {
-          storage()?.setItem(storageKey(key), Schema.encodeSync(SavedJson)(saved));
-        } catch {
-          // A browser that refuses storage keeps the arrangement for this visit.
-        }
-      }),
+    Effect.succeed(
+      ({
+        key,
+        camera,
+      }: {
+        readonly key: string;
+        readonly camera: typeof Camera.Type;
+      }) =>
+        Effect.sync(() => {
+          try {
+            storage()?.setItem(cameraKey(key), Schema.encodeSync(CameraJson)(camera));
+          } catch {
+            // A browser that refuses storage keeps the camera for this visit.
+          }
+        }),
     ),
   );
 }
@@ -252,18 +257,19 @@ const arrangements: ReadonlyArray<{
 
 const Model = Schema.Struct({
   ...AfterglowFields,
-  /** Where the arrangement is kept, once the snapshot names the notebook's file. */
+  /** Where this browser keeps its camera, once the snapshot names the notebook's file. */
   key: Schema.NullOr(Schema.String),
-  /** Whether the kept arrangement was read, so the canvas starts where it was left. */
+  /** Whether the kept camera was read, so the canvas starts where it was left. */
   restored: Schema.Boolean,
-  arrangement: Arrangement,
-  free: Schema.ReadonlyMap(Schema.String, Position),
   camera: Schema.NullOr(Camera),
   sizes: Schema.ReadonlyMap(
     Schema.String,
     Schema.Struct({ width: Schema.Finite, height: Schema.Finite }),
   ),
-  spec: Spec.Spec,
+  /** The canvas changes this view made that the stream does not show yet. */
+  writes: CanvasWrites.State,
+  /** Why the host refused the last canvas change. */
+  refused: Schema.NullOr(Schema.String),
   /** The cells picked with Shift or a marquee, which Frame composes. */
   picked: Schema.Array(Schema.String),
   /** The spec editor's text while it is open. */
@@ -273,7 +279,7 @@ const Model = Schema.Struct({
 });
 type Model = typeof Model.Type;
 
-/** Where a notebook's arrangement is kept: its file on the host, or its id for one without a file. */
+/** Where a notebook's camera is kept: its file on the host, or its id for one without a file. */
 const keyOf = (props: View.Props, path: string | null) =>
   `${props.host}:${path ?? props.notebook}`;
 
@@ -293,23 +299,44 @@ const CanvasViewDef = Html.component({
           results: resultsOf(result),
           path: AsyncResult.isSuccess(result) ? result.value.path : null,
           named: AsyncResult.isSuccess(result) && result.value.phase === "live",
+          etag: AsyncResult.isSuccess(result) ? result.value.appConfigEtag : null,
         }),
     },
   },
 });
 
-const save = (model: Model) =>
-  WriteArrangement.make({
-    key: model.key ?? "",
-    saved: {
-      arrangement: model.arrangement,
-      free: [...model.free].map(([id, at]) => ({ id, ...at })),
-      camera: model.camera,
-      spec: model.spec,
-    },
-  }).pipe(Command.asNoop);
-/** Whether the model holds what was kept, so writing it can't overwrite an unread arrangement. */
-const savable = (model: Model) => model.key !== null && model.restored;
+/** The canvas to show: the notebook's with this view's unsent changes on top. */
+const canvasOf = (snapshot: Snapshot.Snapshot, model: Model) =>
+  CanvasWrites.shown(snapshot.canvas, model.writes);
+
+/** The key a node's place uses in the canvas: a cell's name, or its id without one. */
+const nodeKey = (snapshot: Snapshot.Snapshot, node: string) => {
+  if (node.startsWith("frame:")) {
+    return node;
+  }
+  const cell = snapshot.cells.find((candidate) => candidate.id === node);
+  return cell === undefined || cell.name === "_" ? node : cell.name;
+};
+
+/** The free places by node id, read from the canvas's places by node key. */
+const freeOf = (snapshot: Snapshot.Snapshot, canvas: Canvas.Canvas) => {
+  const free = new Map<string, Position>();
+  for (const cell of snapshot.cells) {
+    const place =
+      canvas.positions[cell.name === "_" ? cell.id : cell.name] ??
+      canvas.positions[cell.id];
+    if (place !== undefined) {
+      free.set(cell.id, place);
+    }
+  }
+  for (const frame of canvas.frames) {
+    const place = canvas.positions[Spec.nodeOf(frame.id)];
+    if (place !== undefined) {
+      free.set(Spec.nodeOf(frame.id), place);
+    }
+  }
+  return free;
+};
 
 /**
  * The latest arrangements by their inputs, so a render that only moves the camera or
@@ -317,8 +344,10 @@ const savable = (model: Model) => model.key !== null && model.restored;
  */
 const kept = new Map<string, Arranged>();
 const arrangedFor = (snapshot: Snapshot.Snapshot, model: Model): Arranged => {
+  const canvas = canvasOf(snapshot, model);
+  const free = freeOf(snapshot, canvas);
   const key = JSON.stringify([
-    model.arrangement,
+    canvas.arrangement,
     snapshot.cells.map((cell) => [
       cell.id,
       cell.engine,
@@ -326,8 +355,8 @@ const arrangedFor = (snapshot: Snapshot.Snapshot, model: Model): Arranged => {
     ]),
     snapshot.edges.map((edge) => [edge.from, edge.to, edge.names]),
     [...model.sizes],
-    model.arrangement === "free" ? [...model.free] : [],
-    model.spec,
+    canvas.arrangement === "free" ? [...free] : [],
+    canvas.frames,
   ]);
   const found = kept.get(key);
   if (found !== undefined) {
@@ -337,10 +366,10 @@ const arrangedFor = (snapshot: Snapshot.Snapshot, model: Model): Arranged => {
   }
   const arranged = arrange(
     snapshot,
-    model.arrangement,
+    canvas.arrangement,
     model.sizes,
-    model.free,
-    model.spec,
+    free,
+    canvas.frames,
   );
   kept.set(key, arranged);
   if (kept.size > 8) {
@@ -540,7 +569,8 @@ const Tile = CanvasViewDef.fragment(
 );
 
 const Frame = CanvasViewDef.fragment(
-  (h, snapshot: Snapshot.Snapshot, frame: Spec.Frame, id: string, at: number) => {
+  (h, snapshot: Snapshot.Snapshot, frame: Spec.Frame) => {
+    const id = frame.id;
     const count = new Set(Spec.cells(frame.layout)).size;
     // A frame's layout: tiles in rows, columns and grids, as the spec nests them.
     const compose = (layout: Spec.Layout): ReturnType<typeof Tile> => {
@@ -582,7 +612,7 @@ const Frame = CanvasViewDef.fragment(
               "aria-label": `Remove frame ${frame.title}`,
               title: "Remove this frame",
             })
-            .on("click", CanvasViewMessage.ClickedRemoveFrame({ at }))
+            .on("click", CanvasViewMessage.ClickedRemoveFrame({ id }))
             .children(Icon(h, "close", 13)),
         ),
         h.div.class("canvas-frame-body").children(compose(frame.layout)),
@@ -590,65 +620,81 @@ const Frame = CanvasViewDef.fragment(
   },
 );
 
-const Toolbar = CanvasViewDef.fragment((h, model: Model, composite: boolean) => {
-  const picked = model.picked.filter((id) => !id.startsWith("frame:"));
-  return h.div
-    .class("canvas-toolbar")
-    .attr("data-canvas-chrome", "")
-    .children(
-      h.div
-        .class("canvas-arrangements")
-        .attrs({ role: "radiogroup", "aria-label": "Arrangement" })
-        .children(
-          arrangements.map((option) =>
-            h.button
-              .key(option.id)
-              .class("canvas-arrangement")
-              .attrs({
-                type: "button",
-                role: "radio",
-                "aria-label": option.label,
-                "aria-checked": model.arrangement === option.id ? "true" : "false",
-                title: option.hint,
-              })
-              .disabled(option.id === "engines" && !composite)
-              .on(
-                "click",
-                CanvasViewMessage.PickedArrangement({ arrangement: option.id }),
-              )
-              .children(Icon(h, option.icon, 15), h.span.children(option.label)),
+const Toolbar = CanvasViewDef.fragment(
+  (
+    h,
+    model: Model,
+    arrangement: Canvas.Arrangement,
+    composite: boolean,
+    shared: boolean,
+  ) => {
+    const picked = model.picked.filter((id) => !id.startsWith("frame:"));
+    return h.div
+      .class("canvas-toolbar")
+      .attr("data-canvas-chrome", "")
+      .children(
+        h.div
+          .class("canvas-arrangements")
+          .attrs({ role: "radiogroup", "aria-label": "Arrangement" })
+          .children(
+            arrangements.map((option) =>
+              h.button
+                .key(option.id)
+                .class("canvas-arrangement")
+                .attrs({
+                  type: "button",
+                  role: "radio",
+                  "aria-label": option.label,
+                  "aria-checked": arrangement === option.id ? "true" : "false",
+                  title: option.hint,
+                })
+                .disabled(option.id === "engines" && !composite)
+                .on(
+                  "click",
+                  CanvasViewMessage.PickedArrangement({ arrangement: option.id }),
+                )
+                .children(Icon(h, option.icon, 15), h.span.children(option.label)),
+            ),
           ),
-        ),
-      h.span.class("canvas-toolbar-sep").attr("aria-hidden", "true"),
-      h.button
-        .class("canvas-arrangement")
-        .attrs({
-          type: "button",
-          "aria-label":
-            picked.length === 0 ? "Frame" : `Frame ${picked.length} selected cells`,
-          title:
-            picked.length === 0
-              ? "Shift-click or Shift-drag cells, then frame them as a view of their own"
-              : "Frame the selected cells as a view of their own",
-        })
-        .disabled(picked.length === 0)
-        .on("click", CanvasViewMessage.ClickedFrameSelection())
-        .children(
-          Icon(h, "frame", 15),
-          h.span.children(picked.length === 0 ? "Frame" : `Frame ${picked.length}`),
-        ),
-      h.button
-        .class("canvas-arrangement")
-        .attrs({
-          type: "button",
-          "aria-label": "Spec",
-          "aria-pressed": model.draft === null ? "false" : "true",
-          title: "Write the canvas's frames as JSON",
-        })
-        .on("click", CanvasViewMessage.ClickedSpec())
-        .children(Icon(h, "code", 15), h.span.children("Spec")),
-    );
-});
+        h.span.class("canvas-toolbar-sep").attr("aria-hidden", "true"),
+        h.button
+          .class("canvas-arrangement")
+          .attrs({
+            type: "button",
+            "aria-label":
+              picked.length === 0 ? "Frame" : `Frame ${picked.length} selected cells`,
+            title:
+              picked.length === 0
+                ? "Shift-click or Shift-drag cells, then frame them as a view of their own"
+                : "Frame the selected cells as a view of their own",
+          })
+          .disabled(picked.length === 0)
+          .on("click", CanvasViewMessage.ClickedFrameSelection())
+          .children(
+            Icon(h, "frame", 15),
+            h.span.children(picked.length === 0 ? "Frame" : `Frame ${picked.length}`),
+          ),
+        h.button
+          .class("canvas-arrangement")
+          .attrs({
+            type: "button",
+            "aria-label": "Spec",
+            "aria-pressed": model.draft === null ? "false" : "true",
+            title: "Write the canvas's frames as JSON",
+          })
+          .on("click", CanvasViewMessage.ClickedSpec())
+          .children(Icon(h, "code", 15), h.span.children("Spec")),
+        (!shared || model.refused !== null) &&
+          h.span
+            .class("canvas-toolbar-note")
+            .attr("role", "status")
+            .children(
+              model.refused ??
+                "This notebook keeps no canvas, so changes stay in this browser",
+            ),
+      );
+  },
+);
 
 const Editor = CanvasViewDef.fragment((h, draft: string, problem: string | null) =>
   h.aside
@@ -751,7 +797,7 @@ const Board = CanvasViewDef.fragment((h, snapshot: Snapshot.Snapshot, model: Mod
   const arranged = arrangedFor(snapshot, model);
   const selected = h.props.selected;
   const byId = new Map(snapshot.cells.map((cell) => [cell.id, cell]));
-  const frameIds = Spec.ids(model.spec);
+  const canvas = canvasOf(snapshot, model);
   const up =
     selected === null ? new Set<string>() : Snapshot.upstream(snapshot, selected);
   const down =
@@ -794,7 +840,10 @@ const Board = CanvasViewDef.fragment((h, snapshot: Snapshot.Snapshot, model: Mod
           `reads ${route.names.join(", ")} from ${byId.get(route.from)?.label ?? route.from}`,
       )
       .join("; ");
-  const ids = [...snapshot.cells.map((cell) => cell.id), ...frameIds.map(Spec.nodeOf)];
+  const ids = [
+    ...snapshot.cells.map((cell) => cell.id),
+    ...canvas.frames.map((frame) => Spec.nodeOf(frame.id)),
+  ];
   const ready = ids.every((id) => model.sizes.has(id));
   const labelled = new Set<string>();
   const links = arranged.routes.map((route) => ({
@@ -808,7 +857,7 @@ const Board = CanvasViewDef.fragment((h, snapshot: Snapshot.Snapshot, model: Mod
 
   return h.div
     .class("canvas")
-    .attrs({ "data-arrangement": model.arrangement })
+    .attrs({ "data-arrangement": canvas.arrangement })
     .onMount(
       Stage({
         places: ids.flatMap((id) => {
@@ -818,8 +867,8 @@ const Board = CanvasViewDef.fragment((h, snapshot: Snapshot.Snapshot, model: Mod
             : [{ id, x: box.x, y: box.y, width: box.width, height: box.height }];
         }),
         links,
-        free: model.arrangement === "free",
-        arrangement: model.arrangement,
+        free: canvas.arrangement === "free",
+        arrangement: canvas.arrangement,
         selected,
         ready: ready && model.restored,
         camera: model.camera,
@@ -926,9 +975,7 @@ const Board = CanvasViewDef.fragment((h, snapshot: Snapshot.Snapshot, model: Mod
                   reads(cell),
                 ),
               ),
-              model.spec.frames.map((frame, at) =>
-                Frame(h, snapshot, frame, frameIds[at] ?? `frame-${at + 1}`, at),
-              ),
+              canvas.frames.map((frame) => Frame(h, snapshot, frame)),
               h.svg.class("canvas-guides").attrs({
                 "data-canvas-guides": "",
                 "aria-hidden": "true",
@@ -940,7 +987,13 @@ const Board = CanvasViewDef.fragment((h, snapshot: Snapshot.Snapshot, model: Mod
             .class("canvas-marquee")
             .attrs({ "data-canvas-marquee": "", "aria-hidden": "true" }),
         ),
-      Toolbar(h, model, snapshot.composite && engines(snapshot.cells).length > 1),
+      Toolbar(
+        h,
+        model,
+        canvas.arrangement,
+        snapshot.composite && engines(snapshot.cells).length > 1,
+        snapshot.operations.includes("mori.notebook.configure"),
+      ),
       Zoom(h),
       h.canvas.class("canvas-minimap").attrs({
         "data-canvas-minimap": "",
@@ -957,135 +1010,252 @@ const Board = CanvasViewDef.fragment((h, snapshot: Snapshot.Snapshot, model: Mod
     );
 });
 
-const withSave = <M>(next: M, model: Model, write: (model: Model) => M) =>
-  savable(model) ? write(model) : next;
+/** The notebook's snapshot once it is live, which canvas changes apply to. */
+const live = (result: AsyncResult.AsyncResult<Snapshot.Snapshot, unknown>) =>
+  AsyncResult.isSuccess(result) ? result.value : undefined;
+
+/**
+ * The next canvas write to send, when one is pending and the notebook permits it, based
+ * on the app config the stream shows.
+ */
+const flush = (
+  snapshot: Snapshot.Snapshot | undefined,
+  props: View.Props,
+  writes: CanvasWrites.State,
+) => {
+  const sent =
+    snapshot !== undefined && snapshot.operations.includes("mori.notebook.configure")
+      ? CanvasWrites.send(writes, snapshot.appConfigEtag)
+      : null;
+  if (sent === null || snapshot === undefined) {
+    return { writes, command: null };
+  }
+  return {
+    writes: sent.state,
+    command: Notebook.Configure.make({
+      target: View.target(props),
+      base: sent.write.base,
+      canvas: Canvas.apply(snapshot.canvas, sent.write.patch),
+    }).pipe(
+      Command.match({
+        onSuccess: () => CanvasViewMessage.SucceededConfigure(),
+        onFailure: (error) =>
+          CanvasViewMessage.FailedConfigure({
+            stale: error.status === 412,
+            reason: error.detail ?? error.title,
+          }),
+      }),
+    ),
+  };
+};
 
 const CanvasViewNoDeps = CanvasViewDef.make({
   init: () => ({
     ...initial,
     key: null,
     restored: false,
-    arrangement: "down",
-    free: new Map(),
     camera: null,
     sizes: new Map(),
-    spec: Spec.empty,
+    writes: CanvasWrites.initial,
+    refused: null,
     picked: [],
     draft: null,
     problem: null,
   }),
   update: {
-    ChangedNotebook: ($, { results, path, named }) => {
-      const next = $.evolve(observe($.model, results));
+    ChangedNotebook: ($, { results, path, named, etag }) => {
       const key = named ? keyOf($.props, path) : null;
+      const plan = flush(
+        live($.queries.notebook),
+        $.props,
+        CanvasWrites.observed($.model.writes, etag),
+      );
+      const evolved = $.evolve({ ...observe($.model, results), writes: plan.writes });
+      const next = plan.command === null ? evolved : evolved.run(plan.command);
       return key !== null && key !== $.model.key
-        ? next.evolve({ key, restored: false }).run(ReadArrangement.make({ key }))
+        ? next.evolve({ key, restored: false }).run(ReadCamera.make({ key }))
         : next;
     },
-    LoadedArrangement: ($, { key, saved }) =>
-      key !== $.model.key
-        ? $.model
-        : saved === null
-          ? $.evolve({ restored: true })
-          : $.evolve({
-              restored: true,
-              arrangement: saved.arrangement,
-              free: new Map(saved.free.map(({ id, x, y }) => [id, { x, y }])),
-              camera: saved.camera,
-              spec: saved.spec ?? Spec.empty,
-            }),
+    LoadedCamera: ($, { key, camera }) =>
+      key === $.model.key ? $.evolve({ restored: true, camera }) : $.model,
     PickedArrangement: ($, { arrangement }) => {
-      if (arrangement === $.model.arrangement) {
+      const snapshot = live($.queries.notebook);
+      if (snapshot === undefined) {
         return $.model;
       }
-      const snapshot = AsyncResult.isSuccess($.queries.notebook)
-        ? $.queries.notebook.value
-        : undefined;
+      const canvas = canvasOf(snapshot, $.model);
+      if (arrangement === canvas.arrangement) {
+        return $.model;
+      }
       // The first switch to Free keeps the places the user is looking at.
-      const free =
-        arrangement === "free" && $.model.free.size === 0 && snapshot !== undefined
-          ? new Map(
+      const positions =
+        arrangement === "free" && Object.keys(canvas.positions).length === 0
+          ? Object.fromEntries(
               [...arrangedFor(snapshot, $.model).places].map(([id, box]) => [
-                id,
+                nodeKey(snapshot, id),
                 { x: box.x, y: box.y },
               ]),
             )
-          : $.model.free;
-      const model = { ...$.model, arrangement, free };
-      const next = $.evolve({ arrangement, free });
-      return withSave(next, model, (kept) => next.run(save(kept)));
+          : {};
+      const plan = flush(
+        live($.queries.notebook),
+        $.props,
+        CanvasWrites.change($.model.writes, { arrangement, positions }),
+      );
+      const next = $.evolve({ writes: plan.writes });
+      return plan.command === null ? next : next.run(plan.command);
     },
     MeasuredNodes: ($, { sizes }) =>
       $.evolve({
         sizes: new Map(sizes.map(({ id, width, height }) => [id, { width, height }])),
       }),
     MovedNodes: ($, { positions }) => {
-      const free = new Map([
-        ...($.model.arrangement === "free" ? $.model.free : []),
-        ...positions.map(({ id, x, y }) => [id, { x, y }] as const),
-      ]);
-      const model = { ...$.model, arrangement: "free" as const, free };
-      const next = $.evolve({ arrangement: "free", free });
-      return withSave(next, model, (kept) => next.run(save(kept)));
+      const snapshot = live($.queries.notebook);
+      if (snapshot === undefined) {
+        return $.model;
+      }
+      const canvas = canvasOf(snapshot, $.model);
+      // A drag in another arrangement starts Free from the places on screen.
+      const start =
+        canvas.arrangement === "free"
+          ? []
+          : [...arrangedFor(snapshot, $.model).places].map(
+              ([id, box]) => [nodeKey(snapshot, id), { x: box.x, y: box.y }] as const,
+            );
+      const plan = flush(
+        live($.queries.notebook),
+        $.props,
+        CanvasWrites.change($.model.writes, {
+          arrangement: "free",
+          positions: Object.fromEntries([
+            ...start,
+            ...positions.map(
+              ({ id, x, y }) => [nodeKey(snapshot, id), { x, y }] as const,
+            ),
+          ]),
+        }),
+      );
+      const next = $.evolve({ writes: plan.writes });
+      return plan.command === null ? next : next.run(plan.command);
     },
     PickedNodes: ($, { ids }) => $.evolve({ picked: ids }),
     SelectedNode: ($, { cell }) => $.emit(View.Events.Selected({ cell })),
     OpenedNode: ($, { cell }) => $.emit(View.Events.Opened({ cell, view: "notebook" })),
-    SettledCamera: ($, { camera }) => {
-      const model = { ...$.model, camera };
-      const next = $.evolve({ camera });
-      return withSave(next, model, (kept) => next.run(save(kept)));
-    },
+    SettledCamera: ($, { camera }) =>
+      $.model.key === null || !$.model.restored
+        ? $.evolve({ camera })
+        : $.evolve({ camera }).run(
+            WriteCamera.make({ key: $.model.key, camera }).pipe(Command.asNoop),
+          ),
     ClickedFrameSelection: ($) => {
-      const snapshot = AsyncResult.isSuccess($.queries.notebook)
-        ? $.queries.notebook.value
-        : undefined;
-      // A frame made from a selection names its cells by id, which stays unique and
-      // survives a rename. Names are for frames a person writes in the spec.
+      const snapshot = live($.queries.notebook);
+      if (snapshot === undefined) {
+        return $.model;
+      }
+      // A frame names its cells by name, which every format keeps, or by id for a
+      // cell without a name.
       const names = $.model.picked.flatMap((id) => {
-        const cell = snapshot === undefined ? undefined : Snapshot.cell(snapshot, id);
-        return cell === undefined ? [] : [cell.id];
+        const cell = Snapshot.cell(snapshot, id);
+        return cell === undefined ? [] : [cell.name === "_" ? cell.id : cell.name];
       });
       if (names.length === 0) {
         return $.model;
       }
-      const spec = {
-        frames: [
-          ...$.model.spec.frames,
-          Spec.frameOf(`Frame ${$.model.spec.frames.length + 1}`, names),
-        ],
-      };
-      const model = { ...$.model, spec, picked: [] };
+      const frames = canvasOf(snapshot, $.model).frames;
+      const title = `Frame ${frames.length + 1}`;
+      const frame = Spec.frameOf(
+        Spec.idFor(title, new Set(frames.map((entry) => entry.id))),
+        title,
+        names,
+      );
+      const plan = flush(
+        live($.queries.notebook),
+        $.props,
+        CanvasWrites.change($.model.writes, { frames: [frame] }),
+      );
       const next = $.evolve({
-        spec,
         picked: [],
-        draft: $.model.draft === null ? null : Spec.print(spec),
+        draft: $.model.draft === null ? null : Spec.print([...frames, frame]),
+        writes: plan.writes,
       });
-      return withSave(next, model, (kept) => next.run(save(kept)));
+      return plan.command === null ? next : next.run(plan.command);
     },
-    ClickedRemoveFrame: ($, { at }) => {
-      const spec = { frames: $.model.spec.frames.filter((_, index) => index !== at) };
-      const model = { ...$.model, spec };
+    ClickedRemoveFrame: ($, { id }) => {
+      const snapshot = live($.queries.notebook);
+      const frames = snapshot === undefined ? [] : canvasOf(snapshot, $.model).frames;
+      const plan = flush(
+        live($.queries.notebook),
+        $.props,
+        CanvasWrites.change($.model.writes, { remove_frames: [id] }),
+      );
       const next = $.evolve({
-        spec,
-        draft: $.model.draft === null ? null : Spec.print(spec),
+        draft:
+          $.model.draft === null
+            ? null
+            : Spec.print(frames.filter((frame) => frame.id !== id)),
+        writes: plan.writes,
       });
-      return withSave(next, model, (kept) => next.run(save(kept)));
+      return plan.command === null ? next : next.run(plan.command);
     },
-    ClickedSpec: ($) =>
-      $.evolve({
-        draft: $.model.draft === null ? Spec.print($.model.spec) : null,
+    ClickedSpec: ($) => {
+      const snapshot = live($.queries.notebook);
+      return $.evolve({
+        draft:
+          $.model.draft === null
+            ? Spec.print(
+                snapshot === undefined ? [] : canvasOf(snapshot, $.model).frames,
+              )
+            : null,
         problem: null,
-      }),
+      });
+    },
     ChangedSpecDraft: ($, { text }) => $.evolve({ draft: text }),
     SubmittedSpec: ($) => {
       const parsed = Spec.parse($.model.draft ?? "");
       if ("problem" in parsed) {
         return $.evolve({ problem: parsed.problem });
       }
-      const model = { ...$.model, spec: parsed.spec };
-      const next = $.evolve({ spec: parsed.spec, problem: null });
-      return withSave(next, model, (kept) => next.run(save(kept)));
+      const snapshot = live($.queries.notebook);
+      const kept = new Set(parsed.frames.map((frame) => frame.id));
+      const removed = (snapshot === undefined ? [] : canvasOf(snapshot, $.model).frames)
+        .map((frame) => frame.id)
+        .filter((id) => !kept.has(id));
+      const plan = flush(
+        live($.queries.notebook),
+        $.props,
+        CanvasWrites.change($.model.writes, {
+          frames: parsed.frames,
+          remove_frames: removed,
+        }),
+      );
+      const next = $.evolve({
+        problem: null,
+        draft: Spec.print(parsed.frames),
+        writes: plan.writes,
+      });
+      return plan.command === null ? next : next.run(plan.command);
+    },
+    SucceededConfigure: ($) => {
+      const snapshot = live($.queries.notebook);
+      const plan = flush(
+        live($.queries.notebook),
+        $.props,
+        CanvasWrites.succeeded($.model.writes, snapshot?.appConfigEtag ?? null),
+      );
+      const next = $.evolve({ refused: null, writes: plan.writes });
+      return plan.command === null ? next : next.run(plan.command);
+    },
+    FailedConfigure: ($, { stale, reason }) => {
+      const plan = flush(
+        live($.queries.notebook),
+        $.props,
+        CanvasWrites.failed($.model.writes, stale),
+      );
+      const next = $.evolve({
+        refused: stale ? null : `The canvas was not saved: ${reason}`,
+        writes: plan.writes,
+      });
+      return plan.command === null ? next : next.run(plan.command);
     },
   },
   view: (h, model) =>
@@ -1106,7 +1276,7 @@ const CanvasViewNoDeps = CanvasViewDef.make({
     }),
 });
 
-/** The Canvas view, with the commands that keep its arrangement. */
+/** The Canvas view, with the commands that keep this browser's camera. */
 export const CanvasView = CanvasViewNoDeps.pipe(
-  Component.provide([ReadArrangement.layer, WriteArrangement.layer]),
+  Component.provide([ReadCamera.layer, WriteCamera.layer]),
 );

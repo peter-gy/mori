@@ -10,12 +10,16 @@
     "./Notebook": "./src/Notebook.ts",
     "./Snapshot": "./src/Snapshot.ts",
     "./View": "./src/View.ts",
-    "./Table": "./src/Table.ts"
+    "./Table": "./src/Table.ts",
+    "./CanvasWrites": "./src/CanvasWrites.ts"
   },
   "dependencies": {
     "@mori/clients": "workspace:*",
     "@mori/protocol": "workspace:*",
     "@mori/relations": "workspace:*",
     "effect": "4.2.0"
+  },
+  "devDependencies": {
+    "@mori/core": "workspace:*"
   }
 }

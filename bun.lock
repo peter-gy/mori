@@ -217,6 +217,9 @@
         "@mori/relations": "workspace:*",
         "effect": "4.2.0",
       },
+      "devDependencies": {
+        "@mori/core": "workspace:*",
+      },
     },
     "scripts": {
       "name": "@mori/scripts",
