@@ -223,3 +223,17 @@ export const isEmpty = (patch: Patch) =>
   Object.keys(patch.positions ?? {}).length === 0 &&
   (patch.frames ?? []).length === 0 &&
   (patch.remove_frames ?? []).length === 0;
+
+/**
+ * Where the canvas of a notebook whose host keeps no mori app config lives: the
+ * project-relative path `layouts/<notebook stem>.canvas.json` beside the notebook file,
+ * as marimo keeps grid and slide layouts.
+ */
+export function layoutFile(notebook: string): string {
+  const slash = notebook.lastIndexOf("/");
+  const directory = slash === -1 ? "" : notebook.slice(0, slash + 1);
+  const file = notebook.slice(slash + 1);
+  const dot = file.lastIndexOf(".");
+  const stem = dot <= 0 ? file : file.slice(0, dot);
+  return `${directory}layouts/${stem}.canvas.json`;
+}

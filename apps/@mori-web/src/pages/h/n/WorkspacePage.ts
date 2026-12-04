@@ -28,9 +28,10 @@ import {
 import * as Gateway from "@mori/view/Gateway";
 import * as Host from "@mori/view/Host";
 import * as Notebook from "@mori/view/Notebook";
+import * as Layout from "@mori/view/Layout";
 import * as Snapshot from "@mori/view/Snapshot";
 import * as View from "@mori/view/View";
-import { Schema } from "effect";
+import { Layer, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { NotebookMenu } from "../../../components/NotebookMenu.ts";
 import { failure, notice } from "../../../components/Notice.ts";
@@ -1047,4 +1048,8 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
 
 /** Builds the workspace with its notebook stream and commands. */
 export const makeLive = <R>(views: ReadonlyArray<View.View<R>>) =>
-  make(views).pipe(Component.provide(Notebook.layer));
+  make(views).pipe(
+    Component.provide(
+      Layer.mergeAll(Notebook.layer, Layout.Live.layer, Layout.Write.layer),
+    ),
+  );

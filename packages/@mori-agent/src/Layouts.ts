@@ -15,12 +15,7 @@ import { Effect, Option, Schema } from "effect";
 
 /** Where the canvas of the notebook at `path` in a project rooted at `root` lives. */
 export const path = (root: string, notebook: string) =>
-  NodePath.join(
-    root,
-    NodePath.dirname(notebook),
-    "layouts",
-    `${NodePath.basename(notebook, NodePath.extname(notebook))}.canvas.json`,
-  );
+  NodePath.join(root, Canvas.layoutFile(notebook));
 
 const decode = Schema.decodeUnknownOption(Schema.fromJsonString(Canvas.Canvas));
 

@@ -203,6 +203,25 @@ function requestWithHost(served: Gateway.Served, host: string) {
   });
 }
 
+/** A catalog record of a notebook at `path` in project `p1`. */
+const catalogNotebook = (
+  id: string,
+  path: string,
+  operations: ReadonlyArray<string>,
+) => ({
+  event: "notebook",
+  data: {
+    notebook: {
+      id,
+      project_id: "p1",
+      name: path,
+      path,
+      modified_at: null,
+      operations,
+    },
+  },
+});
+
 describe("Gateway.serve", () => {
   it("lists managed custom hosts whose runtime is unspecified", async () => {
     const host = await upstream();
@@ -598,6 +617,70 @@ describe("Gateway.serve", () => {
       expect(await retried.json()).toEqual({ reached: true });
     } finally {
       await NodeFs.rm(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the canvas of a notebook without mori app config in a layout file beside it", async () => {
+    const root = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-layouts-"));
+    try {
+      const project = {
+        id: "p1",
+        name: "Python",
+        root,
+        status: "indexed",
+        message: null,
+        operations: [],
+      };
+      const host = await upstream(undefined, () => [
+        { event: "project", data: { project } },
+        catalogNotebook("n1", "queueing.py", []),
+        catalogNotebook("n2", "shared.js", ["mori.notebook.configure"]),
+      ]);
+      const gateway = await start({
+        hosts: [{ id: "python", name: "marimo", url: host.url, token: "host-token" }],
+      });
+      const headers = await session(gateway);
+      const route = (id: string) =>
+        new URL(`/api/hosts/python/layouts/canvas?notebook=${id}`, gateway.origin);
+      const Answer = Schema.Struct({
+        canvas: Schema.Struct({ arrangement: Schema.String }),
+        etag: Schema.String,
+      });
+      const decode = Schema.decodeUnknownSync(Answer);
+      const canvas = { version: 1, arrangement: "across", positions: {}, frames: [] };
+      const put = (base: string) =>
+        fetch(route("n1"), {
+          method: "PUT",
+          headers: { ...headers, "content-type": "application/json" },
+          body: JSON.stringify({ base, canvas }),
+        });
+
+      const empty = decode(await (await fetch(route("n1"), { headers })).json());
+      expect(empty).toEqual({
+        canvas: expect.objectContaining({ arrangement: "down" }),
+        etag: "none",
+      });
+
+      const written = await put(empty.etag);
+      expect(written.status).toBe(200);
+      const stored = Schema.decodeUnknownSync(
+        Schema.fromJsonString(Schema.Struct({ arrangement: Schema.String })),
+      )(
+        await NodeFs.readFile(
+          NodePath.join(root, "layouts", "queueing.canvas.json"),
+          "utf8",
+        ),
+      );
+      expect(stored.arrangement).toBe("across");
+
+      const stale = await put(empty.etag);
+      expect(stale.status).toBe(412);
+      expect(decode(await stale.json()).canvas.arrangement).toBe("across");
+
+      const kept = await fetch(route("n2"), { headers });
+      expect(kept.status).toBe(409);
+    } finally {
+      await NodeFs.rm(root, { recursive: true, force: true });
     }
   });
 

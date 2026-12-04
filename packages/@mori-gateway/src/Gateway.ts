@@ -47,7 +47,8 @@ import * as Session from "@mori/clients/Session";
 import { discoverHosts, stateDir } from "@mori/protocol/Discovery";
 import { parquetMediaType } from "@mori/protocol/Relations";
 import type { HostRecordOutput } from "@mori/protocol/Schemas";
-import { Effect, Schema } from "effect";
+import * as Canvas from "@mori/protocol/Canvas";
+import { Effect, Option, Schema } from "effect";
 import * as NotebookLinks from "./NotebookLinks.ts";
 
 /** The gateway could not start. */
@@ -220,6 +221,11 @@ const ConnectInput = Schema.Struct({
 });
 const decodeConnectInput = Schema.decodeUnknownSync(
   Schema.fromJsonString(ConnectInput),
+);
+
+const decodeLayout = Schema.decodeUnknownOption(Schema.fromJsonString(Canvas.Canvas));
+const decodeLayoutWrite = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ base: Schema.String, canvas: Canvas.Canvas })),
 );
 
 const normalizeUrl = (input: string) => {
@@ -632,6 +638,90 @@ export function createHandler(options: Options & { readonly origin: () => string
     }
   }
 
+  /**
+   * Reads or writes the canvas of a notebook whose host keeps no mori app config, in the
+   * layout file beside the notebook. A write names the etag it read and answers 412 with
+   * the canvas as it now is when the file changed since.
+   */
+  async function layout(
+    request: NodeHttp.IncomingMessage,
+    response: NodeHttp.ServerResponse,
+    hostId: string,
+    notebookId: string,
+  ) {
+    const host = await connection(hostId);
+    if (host === undefined) {
+      json(response, 404, { code: "host-unavailable", error: "No such host." });
+      return;
+    }
+    const controller = new AbortController();
+    const catalog = await readCatalog(
+      host.summary.url,
+      host.token,
+      controller.signal,
+    ).catch(() => undefined);
+    const record = catalog?.notebooks.get(notebookId);
+    const root =
+      record === undefined
+        ? null
+        : (catalog?.projects.get(record.project_id)?.root ?? null);
+    if (record === undefined || root === null || record.path === null) {
+      json(response, 404, {
+        code: "layout-unavailable",
+        error: "The notebook has no file to keep a canvas beside.",
+      });
+      return;
+    }
+    if (record.operations.includes("mori.notebook.configure")) {
+      json(response, 409, {
+        code: "layout-in-notebook",
+        error: "The notebook keeps its canvas in its app config.",
+      });
+      return;
+    }
+    const file = NodePath.resolve(root, Canvas.layoutFile(record.path));
+    if (!isInside(NodePath.resolve(root), file)) {
+      json(response, 404, {
+        code: "layout-unavailable",
+        error: "No such notebook file.",
+      });
+      return;
+    }
+    const current = await NodeFs.readFile(file, "utf8").catch(() => null);
+    const etag =
+      current === null
+        ? "none"
+        : NodeCrypto.createHash("sha256").update(current).digest("hex").slice(0, 16);
+    const canvas =
+      current === null
+        ? Canvas.empty
+        : Option.getOrElse(decodeLayout(current), () => Canvas.empty);
+    if (request.method === "GET") {
+      json(response, 200, { canvas, etag });
+      return;
+    }
+    const body = await readBody(request, registrationLimit);
+    const write =
+      body === undefined ? undefined : decodeLayoutWrite(body.toString("utf8"));
+    if (write === undefined || Option.isNone(write)) {
+      json(response, 400, { error: "Send { base, canvas } with a valid canvas." });
+      return;
+    }
+    if (write.value.base !== "*" && write.value.base !== etag) {
+      json(response, 412, { canvas, etag });
+      return;
+    }
+    const text = `${JSON.stringify(write.value.canvas, null, 2)}\n`;
+    await NodeFs.mkdir(NodePath.dirname(file), { recursive: true });
+    const staged = `${file}.${process.pid}.tmp`;
+    await NodeFs.writeFile(staged, text);
+    await NodeFs.rename(staged, file);
+    json(response, 200, {
+      canvas: write.value.canvas,
+      etag: NodeCrypto.createHash("sha256").update(text).digest("hex").slice(0, 16),
+    });
+  }
+
   const origins = () => {
     const loopback = new URL(options.origin());
 
@@ -1024,6 +1114,22 @@ export function createHandler(options: Options & { readonly origin: () => string
         json(response, 400, { error: "Enter an HTTP or HTTPS API URL and its token." });
       }
 
+      return;
+    }
+
+    const layoutRoute = /^\/api\/hosts\/([A-Za-z0-9_-]{1,64})\/layouts\/canvas$/.exec(
+      url.pathname,
+    );
+    if (
+      layoutRoute?.[1] !== undefined &&
+      (request.method === "GET" || request.method === "PUT")
+    ) {
+      await layout(
+        request,
+        response,
+        layoutRoute[1],
+        url.searchParams.get("notebook") ?? "",
+      );
       return;
     }
 

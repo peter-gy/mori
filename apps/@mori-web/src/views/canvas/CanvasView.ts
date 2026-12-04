@@ -13,8 +13,9 @@
  * arrangement, the free places, and the frames are the notebook's canvas in
  * `app_config["mori.canvas"]`, so every browser and agent on the notebook sees a change
  * at once, through `CanvasWrites`. Only the camera is kept per notebook in this
- * browser. A notebook that does not permit `mori.notebook.configure` arranges for this
- * view alone, and the toolbar says so.
+ * browser. A notebook whose host keeps no mori app config, such as one on `marimo edit`,
+ * keeps its canvas in a layout file beside the notebook, which the gateway serves as
+ * `Layout`. A notebook with neither arranges for this view alone, and the toolbar says so.
  *
  * The canvas shares the workspace's selection. Selecting a node or a tile selects
  * its cell in every pane, and selecting a cell elsewhere brings its node into view.
@@ -51,6 +52,7 @@ import * as Spec from "./spec.ts";
 import { stage } from "./stage.ts";
 import * as Canvas from "@mori/protocol/Canvas";
 import * as CanvasWrites from "@mori/view/CanvasWrites";
+import * as Layout from "@mori/view/Layout";
 import type { Report } from "./stage.ts";
 import "./canvas.css";
 
@@ -76,6 +78,8 @@ const CanvasViewMessage = UiSchema.TaggedEnum({
     /** The app config etag the stream shows, the base of the next canvas write. */
     etag: Schema.NullOr(Schema.String),
   },
+  /** The notebook's layout file changed, for a notebook that keeps its canvas there. */
+  ChangedLayout: {},
   LoadedCamera: { key: Schema.String, camera: Schema.NullOr(Camera) },
   PickedArrangement: { arrangement: Arrangement },
   MeasuredNodes: { sizes: Schema.Array(Measured) },
@@ -304,6 +308,11 @@ const CanvasViewDef = Html.component({
           named: AsyncResult.isSuccess(result) && result.value.phase === "live",
           etag: AsyncResult.isSuccess(result) ? result.value.appConfigEtag : null,
         }),
+    },
+    layout: {
+      query: Layout.Live,
+      args: ({ props }) => View.target(props),
+      onChange: () => CanvasViewMessage.ChangedLayout(),
     },
   },
 });
@@ -995,7 +1004,8 @@ const Board = CanvasViewDef.fragment((h, snapshot: Snapshot.Snapshot, model: Mod
         model,
         canvas.arrangement,
         snapshot.composite && engines(snapshot.cells).length > 1,
-        snapshot.operations.includes("mori.notebook.configure"),
+        snapshot.operations.includes("mori.notebook.configure") ||
+          layoutOf(h.queries.layout) !== null,
       ),
       Zoom(h),
       h.canvas.class("canvas-minimap").attrs({
@@ -1013,9 +1023,37 @@ const Board = CanvasViewDef.fragment((h, snapshot: Snapshot.Snapshot, model: Mod
     );
 });
 
+/** The layout file's canvas, for a notebook that keeps its canvas in one. */
+const layoutOf = (result: AsyncResult.AsyncResult<Layout.Layout | null, unknown>) =>
+  AsyncResult.isSuccess(result) ? result.value : null;
+
+/**
+ * The snapshot with the canvas the notebook keeps: its app config's, or its layout
+ * file's with the file's etag as the base of the next write.
+ */
+const withLayout = (snapshot: Snapshot.Snapshot, layout: Layout.Layout | null) =>
+  layout === null
+    ? snapshot
+    : { ...snapshot, canvas: layout.canvas, appConfigEtag: layout.etag };
+
 /** The notebook's snapshot once it is live, which canvas changes apply to. */
-const live = (result: AsyncResult.AsyncResult<Snapshot.Snapshot, unknown>) =>
-  AsyncResult.isSuccess(result) ? result.value : undefined;
+const live = (
+  result: AsyncResult.AsyncResult<Snapshot.Snapshot, unknown>,
+  layout: AsyncResult.AsyncResult<Layout.Layout | null, unknown>,
+) =>
+  AsyncResult.isSuccess(result)
+    ? withLayout(result.value, layoutOf(layout))
+    : undefined;
+
+/** The messages a canvas write answers with, whichever store took it. */
+const answered = Command.match({
+  onSuccess: () => CanvasViewMessage.SucceededConfigure(),
+  onFailure: (error: Notebook.OperationFailed) =>
+    CanvasViewMessage.FailedConfigure({
+      stale: error.status === 412,
+      reason: error.detail ?? error.title,
+    }),
+});
 
 /**
  * The next canvas write to send, when one is pending and the notebook permits it, based
@@ -1023,32 +1061,29 @@ const live = (result: AsyncResult.AsyncResult<Snapshot.Snapshot, unknown>) =>
  */
 const flush = (
   snapshot: Snapshot.Snapshot | undefined,
+  layout: AsyncResult.AsyncResult<Layout.Layout | null, unknown>,
   props: View.Props,
   writes: CanvasWrites.State,
 ) => {
+  const file = layoutOf(layout) !== null;
   const sent =
-    snapshot !== undefined && snapshot.operations.includes("mori.notebook.configure")
+    snapshot !== undefined &&
+    (file || snapshot.operations.includes("mori.notebook.configure"))
       ? CanvasWrites.send(writes, snapshot.appConfigEtag)
       : null;
   if (sent === null || snapshot === undefined) {
     return { writes, command: null };
   }
+  const request = {
+    target: View.target(props),
+    base: sent.write.base,
+    canvas: Canvas.apply(snapshot.canvas, sent.write.patch),
+  };
   return {
     writes: sent.state,
-    command: Notebook.Configure.make({
-      target: View.target(props),
-      base: sent.write.base,
-      canvas: Canvas.apply(snapshot.canvas, sent.write.patch),
-    }).pipe(
-      Command.match({
-        onSuccess: () => CanvasViewMessage.SucceededConfigure(),
-        onFailure: (error) =>
-          CanvasViewMessage.FailedConfigure({
-            stale: error.status === 412,
-            reason: error.detail ?? error.title,
-          }),
-      }),
-    ),
+    command: file
+      ? Layout.Write.make(request).pipe(answered)
+      : Notebook.Configure.make(request).pipe(answered),
   };
 };
 
@@ -1066,12 +1101,14 @@ const CanvasViewNoDeps = CanvasViewDef.make({
     problem: null,
   }),
   update: {
-    ChangedNotebook: ($, { results, path, named, etag }) => {
+    ChangedNotebook: ($, { results, path, named }) => {
       const key = named ? keyOf($.props, path) : null;
+      const snapshot = live($.queries.notebook, $.queries.layout);
       const plan = flush(
-        live($.queries.notebook),
+        snapshot,
+        $.queries.layout,
         $.props,
-        CanvasWrites.observed($.model.writes, etag),
+        CanvasWrites.observed($.model.writes, snapshot?.appConfigEtag ?? null),
       );
       const evolved = $.evolve({ ...observe($.model, results), writes: plan.writes });
       const next = plan.command === null ? evolved : evolved.run(plan.command);
@@ -1079,10 +1116,21 @@ const CanvasViewNoDeps = CanvasViewDef.make({
         ? next.evolve({ key, restored: false }).run(ReadCamera.make({ key }))
         : next;
     },
+    ChangedLayout: ($) => {
+      const snapshot = live($.queries.notebook, $.queries.layout);
+      const plan = flush(
+        snapshot,
+        $.queries.layout,
+        $.props,
+        CanvasWrites.observed($.model.writes, snapshot?.appConfigEtag ?? null),
+      );
+      const next = $.evolve({ writes: plan.writes });
+      return plan.command === null ? next : next.run(plan.command);
+    },
     LoadedCamera: ($, { key, camera }) =>
       key === $.model.key ? $.evolve({ restored: true, camera }) : $.model,
     PickedArrangement: ($, { arrangement }) => {
-      const snapshot = live($.queries.notebook);
+      const snapshot = live($.queries.notebook, $.queries.layout);
       if (snapshot === undefined) {
         return $.model;
       }
@@ -1101,7 +1149,8 @@ const CanvasViewNoDeps = CanvasViewDef.make({
             )
           : {};
       const plan = flush(
-        live($.queries.notebook),
+        live($.queries.notebook, $.queries.layout),
+        $.queries.layout,
         $.props,
         CanvasWrites.change($.model.writes, { arrangement, positions }),
       );
@@ -1113,7 +1162,7 @@ const CanvasViewNoDeps = CanvasViewDef.make({
         sizes: new Map(sizes.map(({ id, width, height }) => [id, { width, height }])),
       }),
     MovedNodes: ($, { positions }) => {
-      const snapshot = live($.queries.notebook);
+      const snapshot = live($.queries.notebook, $.queries.layout);
       if (snapshot === undefined) {
         return $.model;
       }
@@ -1126,7 +1175,8 @@ const CanvasViewNoDeps = CanvasViewDef.make({
               ([id, box]) => [nodeKey(snapshot, id), { x: box.x, y: box.y }] as const,
             );
       const plan = flush(
-        live($.queries.notebook),
+        live($.queries.notebook, $.queries.layout),
+        $.queries.layout,
         $.props,
         CanvasWrites.change($.model.writes, {
           arrangement: "free",
@@ -1151,7 +1201,7 @@ const CanvasViewNoDeps = CanvasViewDef.make({
             WriteCamera.make({ key: $.model.key, camera }).pipe(Command.asNoop),
           ),
     ClickedFrameSelection: ($) => {
-      const snapshot = live($.queries.notebook);
+      const snapshot = live($.queries.notebook, $.queries.layout);
       if (snapshot === undefined) {
         return $.model;
       }
@@ -1172,7 +1222,8 @@ const CanvasViewNoDeps = CanvasViewDef.make({
         names,
       );
       const plan = flush(
-        live($.queries.notebook),
+        live($.queries.notebook, $.queries.layout),
+        $.queries.layout,
         $.props,
         CanvasWrites.change($.model.writes, { frames: [frame] }),
       );
@@ -1184,10 +1235,11 @@ const CanvasViewNoDeps = CanvasViewDef.make({
       return plan.command === null ? next : next.run(plan.command);
     },
     ClickedRemoveFrame: ($, { id }) => {
-      const snapshot = live($.queries.notebook);
+      const snapshot = live($.queries.notebook, $.queries.layout);
       const frames = snapshot === undefined ? [] : canvasOf(snapshot, $.model).frames;
       const plan = flush(
-        live($.queries.notebook),
+        live($.queries.notebook, $.queries.layout),
+        $.queries.layout,
         $.props,
         CanvasWrites.change($.model.writes, { remove_frames: [id] }),
       );
@@ -1201,7 +1253,7 @@ const CanvasViewNoDeps = CanvasViewDef.make({
       return plan.command === null ? next : next.run(plan.command);
     },
     ClickedSpec: ($) => {
-      const snapshot = live($.queries.notebook);
+      const snapshot = live($.queries.notebook, $.queries.layout);
       return $.evolve({
         draft:
           $.model.draft === null
@@ -1218,13 +1270,14 @@ const CanvasViewNoDeps = CanvasViewDef.make({
       if ("problem" in parsed) {
         return $.evolve({ problem: parsed.problem });
       }
-      const snapshot = live($.queries.notebook);
+      const snapshot = live($.queries.notebook, $.queries.layout);
       const kept = new Set(parsed.frames.map((frame) => frame.id));
       const removed = (snapshot === undefined ? [] : canvasOf(snapshot, $.model).frames)
         .map((frame) => frame.id)
         .filter((id) => !kept.has(id));
       const plan = flush(
-        live($.queries.notebook),
+        live($.queries.notebook, $.queries.layout),
+        $.queries.layout,
         $.props,
         CanvasWrites.change($.model.writes, {
           frames: parsed.frames,
@@ -1239,9 +1292,10 @@ const CanvasViewNoDeps = CanvasViewDef.make({
       return plan.command === null ? next : next.run(plan.command);
     },
     SucceededConfigure: ($) => {
-      const snapshot = live($.queries.notebook);
+      const snapshot = live($.queries.notebook, $.queries.layout);
       const plan = flush(
-        live($.queries.notebook),
+        live($.queries.notebook, $.queries.layout),
+        $.queries.layout,
         $.props,
         CanvasWrites.succeeded($.model.writes, snapshot?.appConfigEtag ?? null),
       );
@@ -1250,7 +1304,8 @@ const CanvasViewNoDeps = CanvasViewDef.make({
     },
     FailedConfigure: ($, { stale, reason }) => {
       const plan = flush(
-        live($.queries.notebook),
+        live($.queries.notebook, $.queries.layout),
+        $.queries.layout,
         $.props,
         CanvasWrites.failed($.model.writes, stale),
       );
@@ -1275,7 +1330,7 @@ const CanvasViewNoDeps = CanvasViewDef.make({
                   ? "This notebook has no cells yet."
                   : "Reading the notebook…",
               )
-          : Board(h, snapshot, model),
+          : Board(h, withLayout(snapshot, layoutOf(h.queries.layout)), model),
     }),
 });
 

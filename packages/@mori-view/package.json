@@ -11,7 +11,8 @@
     "./Snapshot": "./src/Snapshot.ts",
     "./View": "./src/View.ts",
     "./Table": "./src/Table.ts",
-    "./CanvasWrites": "./src/CanvasWrites.ts"
+    "./CanvasWrites": "./src/CanvasWrites.ts",
+    "./Layout": "./src/Layout.ts"
   },
   "dependencies": {
     "@mori/clients": "workspace:*",
