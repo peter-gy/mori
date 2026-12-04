@@ -47,6 +47,8 @@ export interface Unreachable {
 export interface Interface {
   /** The attachment identity the agent's streams and request keys carry. */
   readonly identity: string;
+  /** The name people see on the agent's attachment and messages. */
+  readonly name: string;
   /** The hosts that answer, after looking for new ones, each with a live catalog. */
   readonly hosts: Effect.Effect<{
     readonly hosts: ReadonlyArray<Host>;
@@ -276,6 +278,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
   return Service.of({
     identity,
+    name: options.name,
     hosts,
     host,
     open,

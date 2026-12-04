@@ -8,13 +8,23 @@
  *
  * @module
  */
-import type { NotebookStreamEvent } from "@mori/clients/Client";
+import * as NodeCrypto from "node:crypto";
+import * as NodeFs from "node:fs/promises";
+import * as Problems from "@marimo-team/host-protocol/Problems";
+import type { NotebookStreamEvent, Result } from "@mori/clients/Client";
+import { StaleBindingProblem } from "@mori/protocol/Bindings";
 import * as Guide from "@mori/protocol/Guide";
-import { Effect, Schema } from "effect";
+import { StaleRelationProblem } from "@mori/protocol/Relations";
+import * as Syntax from "@mori/protocol/Syntax";
+import type { Change as ProtocolChange } from "@mori/protocol/Schemas";
+import type * as Sql from "@mori/protocol/Sql";
+import { Effect, Predicate, Schema } from "effect";
 import * as Digest from "./Digest.ts";
+import * as Failure from "./Failure.ts";
 import * as Hosts from "./Hosts.ts";
 import * as Reads from "./Reads.ts";
 import { toolkit } from "./Tools.ts";
+import type { Change } from "./Tools.ts";
 
 /** A tool result, checked to be JSON. */
 const json = Schema.decodeUnknownSync(Schema.Json);
@@ -173,6 +183,442 @@ const collect = (
     return Effect.sync(() => finish(false));
   });
 
+/** The type every marimo agent message has, which pair's forwarder delivers too. */
+const agentMessage = "marimo.agents.message.v1";
+
+/** A host's problem as a tool failure, with what the host holds now when it says. */
+const failure = (error: unknown): Failure.Failure => {
+  if (Schema.is(Problems.PreconditionFailedProblem)(error)) {
+    return Failure.fromProblem(
+      error,
+      json({
+        index: error.index,
+        cell:
+          error.cell === null
+            ? null
+            : {
+                id: error.cell.id,
+                name: error.cell.name,
+                etag: error.cell.etag,
+                code: error.cell.code,
+              },
+        order_etag: error.document.order_etag,
+        app_config_etag: error.document.app_config_etag,
+      }),
+    );
+  }
+  if (Schema.is(Problems.DecisionRequiredProblem)(error)) {
+    return Failure.fromProblem(error, json(error.decisions));
+  }
+  if (Schema.is(StaleBindingProblem)(error)) {
+    return Failure.fromProblem(error, json(error.binding));
+  }
+  if (Schema.is(StaleRelationProblem)(error)) {
+    return Failure.fromProblem(error, json({ revision: error.revision }));
+  }
+  if (
+    Predicate.hasProperty(error, "type") &&
+    Predicate.hasProperty(error, "title") &&
+    Predicate.hasProperty(error, "status") &&
+    Predicate.isString(error.type) &&
+    Predicate.isString(error.title) &&
+    Predicate.isNumber(error.status)
+  ) {
+    return Failure.fromProblem({
+      type: error.type,
+      title: error.title,
+      status: error.status,
+      detail:
+        Predicate.hasProperty(error, "detail") && Predicate.isString(error.detail)
+          ? error.detail
+          : undefined,
+    });
+  }
+  return Failure.unreachable(error);
+};
+
+/** Sends a mutation and fails with the host's problem, or `unknown` when no answer came. */
+const reply = <A, P>(send: (signal: AbortSignal) => Promise<Result<A, P>>) =>
+  Effect.tryPromise({ try: send, catch: Failure.unknown }).pipe(
+    Effect.flatMap((result) =>
+      result.ok ? Effect.succeed(result.data) : Effect.fail(failure(result.problem)),
+    ),
+  );
+
+/** Sends a read and fails with the host's problem. */
+const read = <A, E>(effect: Effect.Effect<A, E>) => Effect.mapError(effect, failure);
+
+/** Waits for `predicate` on the notebook's stream, answering whether it held in time. */
+const until = (
+  opened: Hosts.Opened,
+  predicate: Parameters<Hosts.Opened["session"]["waitFor"]>[0],
+  timeout: number,
+) =>
+  Effect.promise(() =>
+    opened.session.waitFor(predicate, timeout).then(
+      () => true,
+      () => false,
+    ),
+  );
+
+/** The cell a reference names, by id or name. */
+const cellOf = (opened: Hosts.Opened, reference: string) => {
+  const cells = opened.session.state.cells;
+  return (
+    cells.get(reference) ?? [...cells.values()].find((cell) => cell.name === reference)
+  );
+};
+
+const unknownCell = (reference: string) =>
+  Failure.local(
+    "Unknown cell",
+    `The notebook has no cell ${reference}.`,
+    "Call notebook_read to list its cells with their ids and names.",
+  );
+
+const unread = (what: string) =>
+  Failure.local(
+    "Read it first",
+    `You have not read ${what} of this notebook, so the edit could replace a change you have not seen.`,
+    "Call notebook_read, then retry the edit.",
+  );
+
+/** A catalog column as one line of SQL: its name, type, and constraints. */
+const column = (entry: typeof Sql.Column.Type) =>
+  [
+    entry.name,
+    entry.type,
+    entry.primary === true ? "primary key" : "",
+    entry.required === true && entry.primary !== true ? "not null" : "",
+    entry.foreign === undefined ? "" : `references ${entry.foreign}`,
+  ]
+    .filter((part) => part !== "")
+    .join(" ");
+
+/** A fresh id for a cell the agent creates. */
+const cellId = () => `cell-${NodeCrypto.randomBytes(5).toString("hex")}`;
+
+/** A run the agent chose not to wait for, and how to follow it. */
+const pending = (opened: Hosts.Opened, runId: string, status: string) => ({
+  run: { id: runId, status, executions: [] },
+  cursor: opened.session.cursor,
+  next: "Call notebook_follow with this cursor and run to wait for its results.",
+});
+
+/** The run's results once it completes, or how to follow it when it outlasts the wait. */
+const finished = (opened: Hosts.Opened, runId: string, timeout: number) =>
+  Effect.gen(function* () {
+    yield* until(
+      opened,
+      (state) =>
+        state.runs.get(runId)?.state.status === "completed" || asking(state, runId),
+      timeout,
+    );
+    const state = opened.session.state;
+    const record = state.runs.get(runId);
+    if (record === undefined) {
+      return {
+        run: { id: runId, status: "unknown", executions: [] },
+        cursor: opened.session.cursor,
+        next: "The run is no longer retained. Call notebook_read for the cells' results.",
+      };
+    }
+    return {
+      run: Digest.run(state, record),
+      cursor: opened.session.cursor,
+      next:
+        record.state.status === "completed"
+          ? null
+          : asking(state, runId)
+            ? "The run waits for input. Answer it with input_reply, using an input id from the executions' pending_inputs."
+            : "The run is still going. Call notebook_follow with this cursor and run to wait for it.",
+    };
+  });
+
+/** Whether one of the run's executions waits for an answer. */
+const asking = (state: Hosts.Opened["session"]["state"], runId: string) =>
+  state.inputs
+    .values()
+    .some(
+      (input) =>
+        input.status === "pending" &&
+        state.executions.get(input.execution_id)?.run_id === runId,
+    );
+
+/**
+ * The runs that started after `before`, once they complete: the reruns an edit or a
+ * binding caused on a host that runs dependents on its own.
+ */
+const followups = (
+  opened: Hosts.Opened,
+  before: ReadonlySet<string>,
+  timeout: number,
+) =>
+  Effect.gen(function* () {
+    const fresh = (state: typeof opened.session.state) =>
+      [...state.runs.values()].filter((run) => !before.has(run.id));
+    const started = yield* until(opened, (state) => fresh(state).length > 0, 1500);
+    if (!started) {
+      return [];
+    }
+    yield* until(
+      opened,
+      (state) => fresh(state).every((run) => run.state.status === "completed"),
+      timeout,
+    );
+    const state = opened.session.state;
+    return fresh(state).map((run) => Digest.run(state, run));
+  });
+
+/**
+ * Makes sure the notebook has a ready runtime, starting one when it has none.
+ *
+ * A host that needs a decision first fails with the decisions it offers.
+ */
+const ready = (
+  opened: Hosts.Opened,
+  key: string,
+  decisions: Readonly<Record<string, string>> | undefined,
+  timeout: number,
+) =>
+  Effect.gen(function* () {
+    const runtime = opened.session.state.runtime;
+    if (runtime?.state.status === "ready") {
+      return runtime;
+    }
+    let id = runtime?.id;
+    if (runtime === null || runtime.state.status === "ended") {
+      if (!opened.record.operations.includes("runtime.start")) {
+        return yield* Effect.fail(
+          Failure.local(
+            "No runtime",
+            "The notebook has no runtime and does not permit runtime.start.",
+            "Ask someone with access to start it.",
+          ),
+        );
+      }
+      const started = yield* reply((signal) =>
+        opened.session.client.start(
+          decisions === undefined
+            ? { signal, idempotencyKey: key }
+            : { signal, idempotencyKey: key, decisions: { ...decisions } },
+        ),
+      );
+      id = started.id;
+    }
+    yield* until(
+      opened,
+      (state) =>
+        state.runtime !== null &&
+        state.runtime.id === id &&
+        (state.runtime.state.status === "ready" ||
+          state.runtime.state.status === "ended"),
+      timeout,
+    );
+    const now = opened.session.state.runtime;
+    if (now?.state.status !== "ready") {
+      const outcome = now?.state.status === "ended" ? now.state.outcome : null;
+      return yield* Effect.fail(
+        Failure.local(
+          "The runtime did not start",
+          outcome?.kind === "failed" && outcome.message !== null
+            ? outcome.message
+            : `The runtime is ${now?.state.status ?? "gone"}.`,
+          "Call notebook_read to see the runtime, then runtime_start or runtime_restart.",
+        ),
+      );
+    }
+    return now;
+  });
+
+/** The project a reference names on a host, or its only project. */
+const projectOf = (host: Hosts.Host, reference: string | undefined) => {
+  const projects = [...host.catalog.state.projects.values()];
+  const found =
+    reference === undefined
+      ? projects.length === 1
+        ? projects[0]
+        : undefined
+      : projects.find(
+          (project) => project.id === reference || project.name === reference,
+        );
+  return found === undefined
+    ? Effect.fail(
+        Failure.local(
+          "Which project?",
+          reference === undefined
+            ? `Host ${host.id} has ${projects.length} projects.`
+            : `Host ${host.id} has no project ${reference}.`,
+          "Pass `project` with an id or name from catalog_read.",
+        ),
+      )
+    : Effect.succeed(found);
+};
+
+/**
+ * Turns the agent's changes into protocol changes, filling etags from what it read
+ * and keeping each replaced cell's name and settings unless it passes new ones.
+ */
+const plan = (opened: Hosts.Opened, changes: ReadonlyArray<Change>, read: Reads.Read) =>
+  Effect.gen(function* () {
+    const state = opened.session.state;
+    let order = [...(state.document?.order ?? [])];
+    let placed = false;
+    const planned: Array<ProtocolChange> = [];
+    const touched: Array<string> = [];
+    const resolve = (reference: string) => {
+      const found = cellOf(opened, reference);
+      return found === undefined
+        ? planned.some(
+            (change) => change.kind === "create_cell" && change.cell.id === reference,
+          )
+          ? Effect.succeed(reference)
+          : Effect.fail(unknownCell(reference))
+        : Effect.succeed(found.id);
+    };
+    for (const change of changes) {
+      switch (change.kind) {
+        case "create_cell": {
+          const id = change.cell.id ?? cellId();
+          planned.push({
+            kind: "create_cell",
+            cell: {
+              id,
+              code: change.cell.code,
+              name: change.cell.name ?? "_",
+              config: change.cell.config ?? {},
+            },
+          });
+          touched.push(id);
+          const anchor = change.after ?? change.before;
+          if (anchor === undefined) {
+            order.push(id);
+          } else {
+            const at = order.indexOf(yield* resolve(anchor));
+            order.splice(change.after === undefined ? at : at + 1, 0, id);
+            placed = true;
+          }
+          break;
+        }
+        case "replace_cell": {
+          const current = cellOf(opened, change.cell.id);
+          if (current === undefined) {
+            return yield* Effect.fail(unknownCell(change.cell.id));
+          }
+          const base = change.base_etag ?? read.cells[current.id];
+          if (base === undefined) {
+            return yield* Effect.fail(unread(`cell ${change.cell.id}`));
+          }
+          const code = change.cell.code ?? current.code;
+          if (code === null) {
+            return yield* Effect.fail(
+              Failure.local(
+                "The host withholds this cell's code",
+                `Cell ${change.cell.id} has no readable code to keep.`,
+                "Pass the cell's full `code`.",
+              ),
+            );
+          }
+          planned.push({
+            kind: "replace_cell",
+            base_etag: base,
+            cell: {
+              id: current.id,
+              code,
+              name: change.cell.name ?? current.name,
+              config: change.cell.config ?? current.config,
+            },
+          });
+          touched.push(current.id);
+          break;
+        }
+        case "set_parameter": {
+          const described = Digest.syntax(state);
+          const declaring = [...state.cells.values()].filter(
+            (candidate) =>
+              (change.cell === undefined ||
+                candidate.id === change.cell ||
+                candidate.name === change.cell) &&
+              described
+                .get(candidate.id)
+                ?.parameters.some((parameter) => parameter.name === change.name) ===
+                true,
+          );
+          const current = declaring[0];
+          if (current === undefined || declaring.length > 1 || current.code === null) {
+            return yield* Effect.fail(
+              Failure.local(
+                current === undefined ? "Unknown parameter" : "Which cell?",
+                current === undefined
+                  ? `No cell declares the source parameter ${change.name}.`
+                  : `${declaring.length} cells declare ${change.name}.`,
+                "Call notebook_read and use a name from a cell's `parameters`, with `cell` when two cells declare it.",
+              ),
+            );
+          }
+          const parameter = described
+            .get(current.id)
+            ?.parameters.find((entry) => entry.name === change.name);
+          const code =
+            parameter === undefined
+              ? undefined
+              : Syntax.rewrite(current.code, parameter, change.value);
+          if (code === undefined) {
+            return yield* Effect.fail(
+              Failure.local(
+                "The value does not fit",
+                `${change.name} is a ${parameter?.literal.kind ?? "literal"}, and ${JSON.stringify(change.value)} is not.`,
+                "Pass a value of the parameter's kind.",
+              ),
+            );
+          }
+          const base = change.base_etag ?? read.cells[current.id];
+          if (base === undefined) {
+            return yield* Effect.fail(unread(`cell ${current.name}`));
+          }
+          planned.push({
+            kind: "replace_cell",
+            base_etag: base,
+            cell: { id: current.id, code, name: current.name, config: current.config },
+          });
+          touched.push(current.id);
+          break;
+        }
+        case "delete_cell": {
+          const id = yield* resolve(change.id);
+          const base = change.base_etag ?? read.cells[id];
+          if (base === undefined) {
+            return yield* Effect.fail(unread(`cell ${change.id}`));
+          }
+          planned.push({ kind: "delete_cell", id, base_etag: base });
+          order = order.filter((entry) => entry !== id);
+          break;
+        }
+        case "set_order": {
+          const base = change.base_etag ?? read.order;
+          if (base === null) {
+            return yield* Effect.fail(unread("the cell order"));
+          }
+          order = [];
+          for (const reference of change.order) {
+            order.push(yield* resolve(reference));
+          }
+          planned.push({ kind: "set_order", base_etag: base, order: [...order] });
+          placed = false;
+          break;
+        }
+      }
+    }
+    if (placed) {
+      planned.push({
+        kind: "set_order",
+        base_etag: state.document?.order_etag ?? "*",
+        order,
+      });
+    }
+    return { planned, touched };
+  });
+
 /** Implements every tool against {@link Hosts.Service} and {@link Reads.Service}. */
 export const layer = toolkit.toLayer(
   Effect.gen(function* () {
@@ -260,6 +706,527 @@ export const layer = toolkit.toLayer(
               collected.events.findLast((event) => event.id !== undefined)?.id ??
               cursor,
           });
+        }),
+      notebook_edit: ({ host, notebook, changes, run, timeout_ms }) =>
+        Effect.gen(function* () {
+          const opened = yield* hosts.open({ host, notebook });
+          const { planned, touched } = yield* plan(
+            opened,
+            changes,
+            yield* reads.get(readKey(opened)),
+          );
+          const before = new Set(opened.session.state.runs.keys());
+          const accepted = yield* reply((signal) =>
+            opened.session.client.edit(planned, {
+              signal,
+              idempotencyKey: hosts.key(),
+            }),
+          );
+          yield* reads.record(readKey(opened), {
+            cells: Object.fromEntries(
+              Object.entries(accepted.cells).map(([id, version]) => [
+                id,
+                version?.etag ?? null,
+              ]),
+            ),
+            order: accepted.document.order_etag,
+            appConfig: accepted.document.app_config_etag,
+          });
+          yield* until(
+            opened,
+            (state) => (state.document?.version ?? 0) >= accepted.document.version,
+            5000,
+          );
+          const cells = touched.flatMap((id) => {
+            const version = accepted.cells[id];
+            return version === null || version === undefined
+              ? []
+              : [{ id, name: cellOf(opened, id)?.name ?? "_", etag: version.etag }];
+          });
+          const unsaved =
+            opened.record.operations.includes("notebook.save") &&
+            accepted.document.saved_etag !== accepted.document.etag;
+          const save = unsaved ? " Call notebook_save when your change is done." : "";
+          if (run === true && cells.length > 0) {
+            yield* ready(opened, hosts.key(), undefined, timeout_ms ?? 60_000);
+            const started = yield* reply((signal) =>
+              opened.session.client.run({
+                cells: cells.map((entry) => ({ id: entry.id, etag: entry.etag })),
+                signal,
+                idempotencyKey: hosts.key(),
+              }),
+            );
+            const result = yield* finished(opened, started.id, timeout_ms ?? 60_000);
+            return json({
+              cells,
+              saved: !unsaved,
+              run: result.run,
+              cursor: result.cursor,
+              next: `${result.next ?? ""}${save}`.trim() || null,
+            });
+          }
+          const reruns = yield* followups(opened, before, timeout_ms ?? 60_000);
+          return json({
+            cells,
+            saved: !unsaved,
+            runs: reruns,
+            next:
+              reruns.length > 0
+                ? `The host ran the changed cells on its own, and their results are in runs.${save}`
+                : `Run the changed cells with runtime_run to see their results.${save}`,
+          });
+        }),
+
+      runtime_run: ({ host, notebook, cells, wait, timeout_ms }) =>
+        Effect.gen(function* () {
+          const opened = yield* hosts.open({ host, notebook });
+          const read = yield* reads.get(readKey(opened));
+          const requested: Array<{ readonly id: string; readonly etag?: string }> = [];
+          const named = cells ?? Digest.stale(opened.session.state);
+          if (named.length === 0) {
+            return json({
+              run: null,
+              next: "Every cell is current. Name the cells to run them again.",
+            });
+          }
+          for (const reference of named) {
+            const found = cellOf(opened, reference);
+            if (found === undefined) {
+              return yield* Effect.fail(unknownCell(reference));
+            }
+            const etag = read.cells[found.id];
+            requested.push(
+              etag === undefined ? { id: found.id } : { id: found.id, etag },
+            );
+          }
+          yield* ready(opened, hosts.key(), undefined, timeout_ms ?? 60_000);
+          const started = yield* reply((signal) =>
+            opened.session.client.run({
+              cells: requested,
+              signal,
+              idempotencyKey: hosts.key(),
+            }),
+          );
+          if (wait === false) {
+            return json(pending(opened, started.id, started.state.status));
+          }
+          return json(yield* finished(opened, started.id, timeout_ms ?? 60_000));
+        }),
+
+      runtime_execute: ({ host, notebook, code, wait, timeout_ms }) =>
+        Effect.gen(function* () {
+          const opened = yield* hosts.open({ host, notebook });
+          yield* ready(opened, hosts.key(), undefined, timeout_ms ?? 60_000);
+          const started = yield* reply((signal) =>
+            opened.session.client.execute({
+              code,
+              signal,
+              idempotencyKey: hosts.key(),
+            }),
+          );
+          if (wait === false) {
+            return json(pending(opened, started.id, started.state.status));
+          }
+          return json(yield* finished(opened, started.id, timeout_ms ?? 60_000));
+        }),
+
+      binding_commit: ({
+        host,
+        notebook,
+        binding,
+        value,
+        runtime_id,
+        revision,
+        timeout_ms,
+      }) =>
+        Effect.gen(function* () {
+          const opened = yield* hosts.open({ host, notebook });
+          const current = opened.session.state.bindings.get(binding);
+          const runtime = runtime_id ?? current?.runtime_id;
+          const at = revision ?? current?.revision;
+          if (runtime === undefined || at === undefined) {
+            return yield* Effect.fail(
+              Failure.local(
+                "Unknown binding",
+                `The notebook's runtime publishes no binding ${binding}.`,
+                "A running engine publishes its bindings. Call notebook_read to see them, and runtime_start or runtime_run first when there are none.",
+              ),
+            );
+          }
+          const before = new Set(opened.session.state.runs.keys());
+          const committed = yield* reply((signal) =>
+            opened.session.client.commitBinding(
+              binding,
+              { runtime_id: runtime, revision: at, value },
+              { signal, idempotencyKey: hosts.key() },
+            ),
+          );
+          const reruns = yield* followups(opened, before, timeout_ms ?? 60_000);
+          return json({
+            binding: committed,
+            runs: reruns,
+            cursor: opened.session.cursor,
+            next:
+              reruns.length === 0
+                ? "No cell reran on its own. Call notebook_follow with this cursor to see what changes next."
+                : null,
+          });
+        }),
+
+      input_reply: ({ host, notebook, input, value, wait, timeout_ms }) =>
+        Effect.gen(function* () {
+          const opened = yield* hosts.open({ host, notebook });
+          const asked = opened.session.state.inputs.get(input);
+          const answered = yield* reply((signal) =>
+            opened.session.client.input(
+              input,
+              { value },
+              { signal, idempotencyKey: hosts.key() },
+            ),
+          );
+          const runId =
+            asked === undefined
+              ? null
+              : (opened.session.state.executions.get(asked.execution_id)?.run_id ??
+                null);
+          if (wait === false || runId === null) {
+            return json({ input: answered, cursor: opened.session.cursor });
+          }
+          yield* until(
+            opened,
+            (state) => state.inputs.get(input)?.status !== "pending",
+            5000,
+          );
+          const result = yield* finished(opened, runId, timeout_ms ?? 60_000);
+          return json({ input: answered, ...result });
+        }),
+
+      notebook_save: ({ host, notebook, decisions }) =>
+        Effect.gen(function* () {
+          const opened = yield* hosts.open({ host, notebook });
+          const etag = opened.session.state.document?.etag ?? "*";
+          const saved = yield* reply((signal) =>
+            opened.session.client.save(
+              decisions === undefined
+                ? { signal, idempotencyKey: hosts.key(), ifMatch: `"${etag}"` }
+                : {
+                    signal,
+                    idempotencyKey: hosts.key(),
+                    ifMatch: `"${etag}"`,
+                    decisions: { ...decisions },
+                  },
+            ),
+          );
+          return json({
+            saved: saved.document.saved_etag === saved.document.etag,
+            document: {
+              etag: saved.document.etag,
+              saved_etag: saved.document.saved_etag,
+            },
+          });
+        }),
+
+      runtime_start: ({ host, notebook, decisions, timeout_ms }) =>
+        Effect.gen(function* () {
+          const opened = yield* hosts.open({ host, notebook });
+          const runtime = yield* ready(
+            opened,
+            hosts.key(),
+            decisions,
+            timeout_ms ?? 60_000,
+          );
+          return json({ runtime: { id: runtime.id, status: runtime.state.status } });
+        }),
+
+      runtime_stop: ({ host, notebook }) =>
+        Effect.gen(function* () {
+          const opened = yield* hosts.open({ host, notebook });
+          const stopped = yield* reply((signal) =>
+            opened.session.client.stop({ signal, idempotencyKey: hosts.key() }),
+          );
+          yield* until(
+            opened,
+            (state) =>
+              state.runtime?.id !== stopped.id ||
+              state.runtime.state.status === "ended",
+            15_000,
+          );
+          return json({
+            runtime: {
+              id: stopped.id,
+              status: opened.session.state.runtime?.state.status ?? "ended",
+            },
+          });
+        }),
+
+      runtime_restart: ({ host, notebook, timeout_ms }) =>
+        Effect.gen(function* () {
+          const opened = yield* hosts.open({ host, notebook });
+          const replacement = yield* reply((signal) =>
+            opened.session.client.restart({ signal, idempotencyKey: hosts.key() }),
+          );
+          yield* until(
+            opened,
+            (state) =>
+              state.runtime !== null &&
+              state.runtime.id === replacement.id &&
+              (state.runtime.state.status === "ready" ||
+                state.runtime.state.status === "ended"),
+            timeout_ms ?? 60_000,
+          );
+          return json({
+            runtime: {
+              id: replacement.id,
+              status: opened.session.state.runtime?.state.status ?? "unknown",
+            },
+          });
+        }),
+
+      runtime_interrupt: ({ host, notebook }) =>
+        Effect.gen(function* () {
+          const opened = yield* hosts.open({ host, notebook });
+          const runtime = yield* reply((signal) =>
+            opened.session.client.interrupt({ signal, idempotencyKey: hosts.key() }),
+          );
+          return json({ runtime: { id: runtime.id, status: runtime.state.status } });
+        }),
+
+      runtime_cancel: ({ host, notebook, run }) =>
+        Effect.gen(function* () {
+          const opened = yield* hosts.open({ host, notebook });
+          const cancelled = yield* reply((signal) =>
+            opened.session.client.cancel({
+              runId: run,
+              signal,
+              idempotencyKey: hosts.key(),
+            }),
+          );
+          return json({ run: { id: cancelled.id, status: cancelled.state.status } });
+        }),
+
+      notebook_emit: ({ host, notebook, message, to, type, data }) =>
+        Effect.gen(function* () {
+          const opened = yield* hosts.open({ host, notebook });
+          const payload =
+            type === undefined
+              ? {
+                  type: agentMessage,
+                  data: { message: message ?? "", to: to ?? null, sender: hosts.name },
+                }
+              : { type, data: data ?? null };
+          yield* reply((signal) =>
+            opened.session.client.emit(payload, {
+              signal,
+              idempotencyKey: hosts.key(),
+            }),
+          );
+          return json({ sent: payload });
+        }),
+
+      notebook_create: ({ host, project, path, name }) =>
+        Effect.gen(function* () {
+          const found = yield* hosts.host(host);
+          const target = yield* projectOf(found, project);
+          const request =
+            path === undefined
+              ? name === undefined
+                ? { project_id: target.id }
+                : { project_id: target.id, name }
+              : name === undefined
+                ? { project_id: target.id, path }
+                : { project_id: target.id, path, name };
+          const created = yield* reply((signal) =>
+            found.client.createNotebook(request, {
+              signal,
+              idempotencyKey: hosts.key(),
+            }),
+          );
+          return json({
+            notebook: created,
+            next: "Call notebook_read with its id to start working in it.",
+          });
+        }),
+
+      notebook_update: ({ host, notebook, path, name }) =>
+        Effect.gen(function* () {
+          const opened = yield* hosts.open({ host, notebook });
+          const request =
+            path === undefined
+              ? { name: name ?? opened.record.name }
+              : name === undefined
+                ? { path }
+                : { path, name };
+          const updated = yield* reply((signal) =>
+            opened.session.client.update(request, {
+              signal,
+              idempotencyKey: hosts.key(),
+            }),
+          );
+          return json({ notebook: updated });
+        }),
+
+      notebook_delete: ({ host, notebook }) =>
+        Effect.gen(function* () {
+          const opened = yield* hosts.open({ host, notebook });
+          yield* reply((signal) =>
+            opened.session.client.delete({ signal, idempotencyKey: hosts.key() }),
+          );
+          return json({ deleted: opened.record.id });
+        }),
+
+      notebook_open: ({ host, notebook }) =>
+        Effect.gen(function* () {
+          const opened = yield* hosts.open({ host, notebook });
+          const shown = yield* reply((signal) =>
+            opened.session.client.open({ signal, idempotencyKey: hosts.key() }),
+          );
+          return json(shown);
+        }),
+
+      output_read: ({ host, notebook, output_id, revision }) =>
+        Effect.gen(function* () {
+          const opened = yield* hosts.open({ host, notebook });
+          const text = yield* read(
+            opened.session.client.readOutput(output_id, revision),
+          );
+          return json({ text });
+        }),
+
+      relation_query: ({ host, notebook, execution_id, revision, query }) =>
+        Effect.gen(function* () {
+          const opened = yield* hosts.open({ host, notebook });
+          const page = yield* read(
+            opened.session.client.queryRelation(
+              execution_id,
+              revision,
+              query ?? { kind: "page", offset: 0, limit: 50 },
+            ),
+          );
+          return json(page);
+        }),
+
+      relation_export: ({ host, notebook, execution_id, revision, path, columns }) =>
+        Effect.gen(function* () {
+          const opened = yield* hosts.open({ host, notebook });
+          const response = yield* read(
+            opened.session.client.exportRelation(
+              execution_id,
+              revision,
+              columns === undefined ? {} : { columns: [...columns] },
+            ),
+          );
+          const bytes = yield* Effect.promise(() => response.arrayBuffer());
+          yield* Effect.tryPromise({
+            try: () => NodeFs.writeFile(path, new Uint8Array(bytes)),
+            catch: (error) =>
+              Failure.local(
+                "Could not write the file",
+                String(error),
+                "Pass a writable `path`.",
+              ),
+          });
+          return json({ path, bytes: bytes.byteLength });
+        }),
+
+      value_read: ({ host, notebook, name }) =>
+        Effect.gen(function* () {
+          const opened = yield* hosts.open({ host, notebook });
+          const variable = [...opened.session.state.variables.values()].findLast(
+            (entry) => entry.name === name,
+          );
+          if (variable === undefined) {
+            return yield* Effect.fail(
+              Failure.local(
+                "Unknown variable",
+                `No cell has bound ${name}.`,
+                "Run the cell that defines it, then retry.",
+              ),
+            );
+          }
+          const response = yield* read(
+            opened.session.client.readValue(
+              name,
+              variable.revision,
+              "application/json",
+            ),
+          );
+          const body: unknown = yield* Effect.promise(() => response.json());
+          if (!response.ok) {
+            return yield* Effect.fail(failure(body));
+          }
+          return json({ name, revision: variable.revision, value: body });
+        }),
+
+      sql_catalog: ({ host, notebook }) =>
+        Effect.gen(function* () {
+          const opened = yield* hosts.open({ host, notebook });
+          const catalog = yield* reply((signal) =>
+            opened.session.client.sqlCatalog({ signal }),
+          );
+          return json({
+            dialect: catalog.dialect,
+            version: catalog.version,
+            relations: catalog.relations.map((relation) => ({
+              name:
+                relation.schema === "main"
+                  ? relation.name
+                  : `${relation.schema}.${relation.name}`,
+              kind: relation.kind,
+              columns: relation.columns.map(column).join(", "),
+              definition: relation.kind === "view" ? relation.definition : null,
+              reference: relation.reference,
+              revision: relation.revision ?? null,
+              cell: relation.cell?.id ?? null,
+            })),
+            next: "Query a relation's rows with sql_catalog_query, or write a cell that selects from it.",
+          });
+        }),
+
+      sql_catalog_query: ({ host, notebook, reference, revision, query }) =>
+        Effect.gen(function* () {
+          const opened = yield* hosts.open({ host, notebook });
+          return json(
+            yield* read(
+              opened.session.client.querySqlCatalog({
+                reference,
+                revision,
+                query: query ?? { kind: "page", offset: 0, limit: 50 },
+              }),
+            ),
+          );
+        }),
+
+      sql_preview: ({ host, notebook, code }) =>
+        Effect.gen(function* () {
+          const opened = yield* hosts.open({ host, notebook });
+          const preview = yield* reply((signal) =>
+            opened.session.client.previewSqlDraft(code, { signal }),
+          );
+          return json({ output: Digest.media(preview) });
+        }),
+
+      sql_sources: ({ host, project }) =>
+        Effect.gen(function* () {
+          const found = yield* hosts.host(host);
+          const target = yield* projectOf(found, project);
+          return json({
+            sources: yield* reply((signal) =>
+              found.client.sqlSources(target.id, { signal }),
+            ),
+          });
+        }),
+
+      sql_join: ({ host, project, left, right }) =>
+        Effect.gen(function* () {
+          const found = yield* hosts.host(host);
+          const target = yield* projectOf(found, project);
+          const created = yield* reply((signal) =>
+            found.client.sqlJoin(target.id, left, right, {
+              signal,
+              idempotencyKey: hosts.key(),
+            }),
+          );
+          return json({ notebook: created });
         }),
     });
   }),

@@ -60,6 +60,7 @@
     "packages/@mori-agent": {
       "name": "@mori/agent",
       "dependencies": {
+        "@marimo-team/host-protocol": "file:../../vendor/host-protocol",
         "@mori/clients": "workspace:*",
         "@mori/protocol": "workspace:*",
         "effect": "4.2.0",
@@ -1077,6 +1078,8 @@
     "@malloydata/db-duckdb/@motherduck/wasm-client": ["@motherduck/wasm-client@0.6.6", "", { "peerDependencies": { "apache-arrow": "^17.0.0" } }, "sha512-6tx9VVYFcuz4EDMmowmWUD2OrstnSe/3vcYptsiHiTa7meNNC3LBDr1z2g3KhC09TO9fgKpIekyH7OQxqZGPfQ=="],
 
     "@malloydata/db-duckdb/apache-arrow": ["apache-arrow@17.0.0", "", { "dependencies": { "@swc/helpers": "^0.5.11", "@types/command-line-args": "^5.2.3", "@types/command-line-usage": "^5.0.4", "@types/node": "^20.13.0", "command-line-args": "^5.2.1", "command-line-usage": "^7.0.1", "flatbuffers": "^24.3.25", "json-bignum": "^0.0.3", "tslib": "^2.6.2" }, "bin": { "arrow2csv": "bin/arrow2csv.cjs" } }, "sha512-X0p7auzdnGuhYMVKYINdQssS4EcKec9TCXyez/qtJt32DrIMGbzqiaMiQ0X6fQlQpw8Fl0Qygcv4dfRAr5Gu9Q=="],
+
+    "@mori/agent/@marimo-team/host-protocol": ["@marimo-team/host-protocol@file:vendor/host-protocol", { "dependencies": { "effect": "4.1.0" } }],
 
     "@mori/compose/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
 

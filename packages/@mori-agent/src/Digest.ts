@@ -24,6 +24,12 @@ const tableLimit = 600;
 /** How many characters of console output a cell carries, from the end. */
 const consoleLimit = 2000;
 
+/**
+ * How many characters of console output scratch code carries, from the start, where
+ * output such as `help(cm)` puts what matters.
+ */
+const scratchLimit = 12_000;
+
 const clip = (text: string, limit = textLimit) =>
   text.length > limit
     ? { text: `${text.slice(0, limit)}…`, truncated: true }
@@ -59,7 +65,11 @@ export function media(value: MediaOutput | null, limit = textLimit) {
     return null;
   }
   const { mimetype, data } = value;
-  if (mimetype === "text/html") {
+  // marimo renders Markdown to HTML and sends it as text/markdown.
+  if (
+    mimetype === "text/html" ||
+    (mimetype === "text/markdown" && /^\s*</.test(data))
+  ) {
     return { mimetype, ...clip(htmlText(data), limit) };
   }
   if (
@@ -68,6 +78,10 @@ export function media(value: MediaOutput | null, limit = textLimit) {
     mimetype.endsWith("+json")
   ) {
     return { mimetype, ...clip(data, limit) };
+  }
+  if (mimetype === "image/svg+xml") {
+    // A drawing's titles, labels, and legends are text an agent can read.
+    return { mimetype, ...clip(htmlText(data), Math.min(limit, 600)) };
   }
   return { mimetype, text: null, truncated: false, bytes: data.length };
 }
@@ -145,9 +159,11 @@ export function results(state: State, execution: ExecutionOutput) {
     console:
       console === ""
         ? null
-        : console.length > consoleLimit
-          ? `…${console.slice(-consoleLimit)}`
-          : console,
+        : execution.cell_id === null
+          ? clip(console, scratchLimit).text
+          : console.length > consoleLimit
+            ? `…${console.slice(-consoleLimit)}`
+            : console,
     error: failure(execution),
     pending_inputs: produced.inputs.flatMap((input) =>
       input.status === "pending"
@@ -286,6 +302,17 @@ export function run(state: State, record: RunOutput) {
   };
 }
 
+/** The cells whose results are not current, in document order. */
+export function stale(state: State): ReadonlyArray<string> {
+  const freshness = Freshness.compute(state);
+  return Session.cells(state).flatMap((cell) => {
+    const fresh = freshness.get(cell.id);
+    return fresh === undefined || Freshness.isStale(fresh) || Freshness.isFailed(fresh)
+      ? [cell.id]
+      : [];
+  });
+}
+
 /** The canvas the notebook keeps in its app config, or the default arrangement. */
 export function canvas(state: State): Canvas.Canvas {
   return Canvas.read(state.document?.app_config ?? {});
@@ -322,7 +349,19 @@ export function notebook(state: State, options: Options = {}) {
       .filter((record) => record.state.status !== "completed")
       .map((record) => ({ id: record.id, status: record.state.status }))
       .toArray(),
-    links: state.links,
+    links:
+      state.links === null
+        ? []
+        : Object.entries(state.links.links).map(([cell, link]) => ({
+            cell,
+            locator: link.locator,
+            status: link.status,
+            message: link.message,
+            names: Object.entries(link.names).map(
+              ([name, bound]) =>
+                `${name} = ${bound.source} (${bound.state}, ${bound.freshness})`,
+            ),
+          })),
     canvas: canvas(state),
     attachments: [...state.attachments.values()].map((attachment) => ({
       kind: attachment.kind,

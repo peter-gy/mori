@@ -223,12 +223,17 @@ const Read = Schema.Struct({
   languages: Schema.Array(Schema.String),
   cells: Schema.Array(
     Schema.Struct({
+      id: Schema.String,
       name: Schema.String,
+      code: Schema.NullOr(Schema.String),
+      etag: Schema.String,
+      status: Schema.String,
       parameters: Schema.Array(
         Schema.Struct({ name: Schema.String, value: Schema.Json, kind: Schema.String }),
       ),
     }),
   ),
+  bindings: Schema.Array(Schema.Struct({ id: Schema.String, value: Schema.Json })),
   guide: Schema.Union([Schema.String, Schema.Struct({ unchanged: Schema.Boolean })]),
   cursor: Schema.NullOr(Schema.String),
 });
@@ -315,6 +320,263 @@ describe("mori mcp", () => {
   }, 60_000);
 });
 
+/** One execution of a run, as tool results report it. */
+const Execution = Schema.Struct({
+  cell: Schema.NullOr(Schema.String),
+  outcome: Schema.NullOr(Schema.String),
+  output: Schema.NullOr(Schema.Struct({ text: Schema.NullOr(Schema.String) })),
+  console: Schema.NullOr(Schema.String),
+  table: Schema.NullOr(Schema.Struct({ rows: Schema.Number })),
+  pending_inputs: Schema.Array(Schema.Struct({ id: Schema.String })),
+});
+
+const Run = Schema.Struct({
+  status: Schema.String,
+  outcome: Schema.NullOr(Schema.String),
+  executions: Schema.Array(Execution),
+  engines: Schema.optionalKey(Schema.Array(Schema.String)),
+});
+
+const Ran = Schema.Struct({ run: Run, next: Schema.NullOr(Schema.String) });
+
+const Edited = Schema.Struct({
+  cells: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
+  saved: Schema.Boolean,
+  run: Schema.optionalKey(Run),
+  runs: Schema.optionalKey(Schema.Array(Run)),
+});
+
+const Committed = Schema.Struct({
+  binding: Schema.Struct({ value: Schema.Json, revision: Schema.Number }),
+  runs: Schema.Array(Run),
+});
+
+const ran = (run: typeof Run.Type, cell: string) =>
+  run.executions.find((execution) => execution.cell === cell);
+
+describe("mori mcp drives every host type", () => {
+  it("writes a named SQL cell that reads a parameter, runs it, and saves", async () => {
+    const session = await mcp();
+    try {
+      await session.call(Read, "notebook_read", {
+        host: "mori-sql",
+        notebook: "ecommerce_analytics.duckdb",
+        cells: ["since"],
+      });
+      const edited = await session.call(Edited, "notebook_edit", {
+        host: "mori-sql",
+        notebook: "ecommerce_analytics.duckdb",
+        run: true,
+        changes: [
+          {
+            kind: "create_cell",
+            after: "since",
+            cell: {
+              name: "top_customers",
+              code: 'top_customers = mo.sql(f"""SELECT c.name, count(*) AS orders FROM shop.orders o JOIN shop.customers c ON c.id = o.customer_id WHERE o.placed_at >= {since}::DATE GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 5""")',
+            },
+          },
+        ],
+      });
+      expect(edited.cells.map((cell) => cell.name)).toEqual(["top_customers"]);
+      expect(edited.saved).toBe(false);
+      const result =
+        edited.run === undefined ? undefined : ran(edited.run, "top_customers");
+      expect(result?.outcome).toBe("succeeded");
+      expect(result?.table?.rows).toBe(5);
+
+      const saved = await session.call(
+        Schema.Struct({ saved: Schema.Boolean }),
+        "notebook_save",
+        { host: "mori-sql", notebook: "ecommerce_analytics.duckdb" },
+      );
+      expect(saved.saved).toBe(true);
+    } finally {
+      await session.close();
+    }
+  }, 120_000);
+
+  it("rewrites a SQLite source parameter and reruns the cells that read it", async () => {
+    const session = await mcp();
+    try {
+      const target = { host: "mori-sql", notebook: "research_graph.sqlite" };
+      await session.call(Read, "notebook_read", { ...target, code: false });
+      const edited = await session.call(Edited, "notebook_edit", {
+        ...target,
+        run: true,
+        changes: [{ kind: "set_parameter", name: "min_papers", value: 6 }],
+      });
+      expect(edited.run?.executions.map((execution) => execution.cell)).toEqual(
+        expect.arrayContaining(["min_papers", "leaders"]),
+      );
+      const read = await session.call(Read, "notebook_read", {
+        ...target,
+        cells: ["min_papers"],
+      });
+      expect(read.cells[0]?.parameters[0]?.value).toBe(6);
+      expect(read.cells[0]?.code).toContain("min_papers = 6");
+    } finally {
+      await session.close();
+    }
+  }, 120_000);
+
+  it("refuses to replace a cell it has not read, and reports a stale etag", async () => {
+    const session = await mcp();
+    try {
+      const target = { host: "mori-sql", notebook: "research_graph.sqlite" };
+      const unread = await session.fail("notebook_edit", {
+        ...target,
+        changes: [
+          {
+            kind: "replace_cell",
+            cell: { id: "since_year", code: "since_year = 2020" },
+          },
+        ],
+      });
+      expect(unread.problem.title).toBe("Read it first");
+      expect(unread.outcome).toBe("refused");
+
+      const stale = await session.fail("notebook_edit", {
+        ...target,
+        changes: [
+          {
+            kind: "replace_cell",
+            base_etag: "not-the-etag",
+            cell: { id: "since_year", code: "since_year = 2020" },
+          },
+        ],
+      });
+      expect(stale.problem.status).toBe(412);
+      expect(stale.next).toContain("notebook_read");
+    } finally {
+      await session.close();
+    }
+  }, 60_000);
+
+  it("commits a JavaScript binding and returns the cells it reran", async () => {
+    const session = await mcp();
+    try {
+      const committed = await session.call(Committed, "binding_commit", {
+        host: "mori-js",
+        notebook: "pricing.js",
+        binding: "churn",
+        value: 0.05,
+      });
+      expect(committed.binding.value).toBe(0.05);
+      expect(
+        committed.runs.flatMap((run) => run.executions.map((e) => e.cell)),
+      ).toContain("forecast");
+    } finally {
+      await session.close();
+    }
+  }, 120_000);
+
+  it("runs a Lua notebook and moves its live gravity without touching the source", async () => {
+    const session = await mcp();
+    try {
+      const target = { host: "mori-lua", notebook: "physics.lua" };
+      const first = await session.call(Ran, "runtime_run", target);
+      expect(first.run.outcome).toBe("succeeded");
+      const committed = await session.call(Committed, "binding_commit", {
+        ...target,
+        binding: "gravity",
+        value: 120,
+      });
+      expect(committed.binding.revision).toBeGreaterThan(0);
+      expect(
+        committed.runs.flatMap((run) => run.executions.map((e) => e.cell)),
+      ).toContain("simulate");
+      const read = await session.call(Read, "notebook_read", {
+        ...target,
+        cells: ["gravity"],
+      });
+      expect(read.cells[0]?.code).toContain("mori.live(240");
+      expect(read.bindings.find((binding) => binding.id === "gravity")?.value).toBe(
+        120,
+      );
+    } finally {
+      await session.close();
+    }
+  }, 120_000);
+
+  it("changes a Malloy given and reruns the queries that use it", async () => {
+    const session = await mcp();
+    try {
+      const target = { host: "mori-malloy", notebook: "shop.malloynb" };
+      await session.call(Read, "notebook_read", { ...target, code: false });
+      const edited = await session.call(Edited, "notebook_edit", {
+        ...target,
+        run: true,
+        changes: [{ kind: "set_parameter", name: "region", value: "North" }],
+      });
+      const regulars =
+        edited.run === undefined ? undefined : ran(edited.run, "regulars");
+      expect(regulars?.outcome).toBe("succeeded");
+      expect(regulars?.table?.rows).toBeGreaterThan(0);
+    } finally {
+      await session.close();
+    }
+  }, 120_000);
+
+  it.skipIf(!checkout)(
+    "reaches marimo's code mode and adds a Python cell on a marimo host",
+    async () => {
+      const session = await mcp();
+      try {
+        const target = { host: "marimo", notebook: "queueing.py" };
+        const help = await session.call(Ran, "runtime_execute", {
+          ...target,
+          code: "import marimo._code_mode as cm\nhelp(cm)",
+        });
+        expect(help.run.executions[0]?.console).toContain("get_context");
+        await session.call(Read, "notebook_read", { ...target, code: false });
+        const edited = await session.call(Edited, "notebook_edit", {
+          ...target,
+          run: true,
+          changes: [{ kind: "create_cell", cell: { name: "doubled", code: "21 * 2" } }],
+        });
+        const doubled =
+          edited.run === undefined ? undefined : ran(edited.run, "doubled");
+        expect(doubled?.outcome).toBe("succeeded");
+        expect(doubled?.output?.text).toContain("42");
+      } finally {
+        await session.close();
+      }
+    },
+    180_000,
+  );
+
+  it.skipIf(!checkout)(
+    "runs a composite notebook through its input across engines",
+    async () => {
+      const session = await mcp();
+      try {
+        const target = { host: "mori-compose", notebook: "checkout.mori" };
+        const first = await session.call(Ran, "runtime_run", {
+          ...target,
+          timeout_ms: 180_000,
+        });
+        expect(first.next).toContain("input_reply");
+        const asked = ran(first.run, "wage")?.pending_inputs[0]?.id ?? "";
+        const answered = await session.call(Ran, "input_reply", {
+          ...target,
+          input: asked,
+          value: "42",
+          timeout_ms: 180_000,
+        });
+        expect(answered.run.outcome).toBe("succeeded");
+        expect(answered.run.engines).toEqual(
+          expect.arrayContaining(["sql", "lua", "js"]),
+        );
+        expect(ran(answered.run, "verdict")?.output?.text).toContain("$");
+      } finally {
+        await session.close();
+      }
+    },
+    240_000,
+  );
+});
+
 describe("mori agent", () => {
   it("prints the connect instructions and the tools", async () => {
     const run = await agent();
@@ -342,5 +604,36 @@ describe("mori agent", () => {
     expect(run.code).toBe(1);
     const failed = Schema.decodeUnknownSync(Schema.fromJsonString(Failed))(run.stderr);
     expect(failed.next).toContain("catalog_read");
+  }, 60_000);
+
+  it("checks an edit against a read from an earlier call", async () => {
+    const target = { host: "mori-js", notebook: "orbits.js" };
+    const refused = await agent(
+      "notebook_edit",
+      JSON.stringify({
+        ...target,
+        changes: [{ kind: "set_parameter", name: "years", value: 2 }],
+      }),
+    );
+    expect(refused.code).toBe(1);
+    expect(
+      Schema.decodeUnknownSync(Schema.fromJsonString(Failed))(refused.stderr).next,
+    ).toContain("notebook_read");
+    const read = await agent(
+      "notebook_read",
+      JSON.stringify({ ...target, code: false }),
+    );
+    expect(read.code).toBe(0);
+    const parameter = Schema.decodeUnknownSync(Schema.fromJsonString(Read))(read.stdout)
+      .cells.flatMap((cell) => cell.parameters)
+      .find((entry) => entry.kind === "number");
+    const edited = await agent(
+      "notebook_edit",
+      JSON.stringify({
+        ...target,
+        changes: [{ kind: "set_parameter", name: parameter?.name ?? "", value: 2 }],
+      }),
+    );
+    expect(edited.code).toBe(0);
   }, 60_000);
 });

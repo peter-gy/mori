@@ -7,7 +7,6 @@
  *
  * @module
  */
-import type { Problem } from "@mori/clients/Client";
 import { Schema } from "effect";
 
 /** A failed tool call: the problem, the next step, and whether it may have applied. */
@@ -53,6 +52,14 @@ const steps = new Map([
   ],
 ]);
 
+/** A problem as a host answers one. */
+export interface Problem {
+  readonly type: string;
+  readonly title: string;
+  readonly status: number;
+  readonly detail?: string | undefined;
+}
+
 /** A failure from a problem the host answered with. */
 export function fromProblem(problem: Problem, current: Schema.Json = null): Failure {
   const kind = problem.type.split(":").at(-1) ?? problem.type;
@@ -73,6 +80,19 @@ export function fromProblem(problem: Problem, current: Schema.Json = null): Fail
 export const local = (title: string, detail: string, next: string): Failure => ({
   problem: { type: "urn:mori:agent:refused", title, status: 400, detail },
   next,
+  outcome: "refused",
+  current: null,
+});
+
+/** A read whose answer never arrived. Reads change nothing, so nothing applied. */
+export const unreachable = (error: unknown): Failure => ({
+  problem: {
+    type: "urn:mori:agent:unreachable",
+    title: "The host did not answer",
+    status: 0,
+    detail: error instanceof Error ? error.message : String(error),
+  },
+  next: "Call catalog_read to check the host is still running, then retry.",
   outcome: "refused",
   current: null,
 });

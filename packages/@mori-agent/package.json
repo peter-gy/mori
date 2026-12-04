@@ -13,6 +13,7 @@
     "./Tools": "./src/Tools.ts"
   },
   "dependencies": {
+    "@marimo-team/host-protocol": "file:../../vendor/host-protocol",
     "@mori/clients": "workspace:*",
     "@mori/protocol": "workspace:*",
     "effect": "4.2.0"

@@ -10,9 +10,54 @@
  *
  * @module
  */
-import { Schema } from "effect";
+import { ClientApi } from "@mori/protocol";
+import { Query } from "@mori/protocol/Relations";
+import { Schemas } from "@mori/protocol/Schemas";
+import { Context, Option, Schema } from "effect";
 import { Tool, Toolkit } from "effect/ai";
+import { HttpApi, OpenApi } from "effect/http-api";
 import * as Failure from "./Failure.ts";
+
+/** The summary and description the protocol contract gives each operation. */
+const contract = new Map<
+  string,
+  { readonly summary: string; readonly description: string }
+>();
+HttpApi.reflect(ClientApi, {
+  onGroup: () => {},
+  onEndpoint: ({ endpoint }) => {
+    const id = Context.getOption(endpoint.annotations, OpenApi.Identifier);
+    if (Option.isSome(id)) {
+      contract.set(id.value, {
+        summary: Option.getOrElse(
+          Context.getOption(endpoint.annotations, OpenApi.Summary),
+          () => id.value,
+        ),
+        description: Option.getOrElse(
+          Context.getOption(endpoint.annotations, OpenApi.Description),
+          () => "",
+        ),
+      });
+    }
+  },
+});
+
+/**
+ * Describes an operation's tool: the contract's summary and the first paragraph of
+ * its description, then what the tool adds.
+ */
+const describe = (operation: string, adds: string) => {
+  const found = contract.get(operation);
+  const first = found?.description.split("\n\n")[0]?.replaceAll("\n", " ") ?? "";
+  return [
+    found === undefined ? "" : `${found.summary}.`,
+    first,
+    adds,
+    `Protocol operation ${operation}.`,
+  ]
+    .filter((part) => part !== "")
+    .join(" ");
+};
 
 const tool = <const Name extends string, Fields extends Schema.Struct.Fields>(
   name: Name,
@@ -34,6 +79,103 @@ const notebook = Schema.String.annotate({
   description: "The notebook's id, or its path or name as catalog_read lists it.",
 });
 const target = { host, notebook };
+const cell = Schema.String.annotate({ description: "A cell's id or name." });
+const wait = Schema.optionalKey(
+  Schema.Boolean.annotate({
+    description:
+      "Wait for the run to complete and return its results. Defaults to true. Without waiting, follow the run with notebook_follow.",
+  }),
+);
+const timeout = Schema.optionalKey(
+  Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 600_000 })).annotate({
+    description: "How long to wait, in milliseconds. Defaults to 60000.",
+  }),
+);
+const decisions = Schema.optionalKey(
+  Schema.Record(Schema.String, Schema.String).annotate({
+    description:
+      "Answers to a decision-required problem: each decision's id mapped to the id of the option you choose.",
+  }),
+);
+const etag = (of: string) =>
+  Schema.optionalKey(
+    Schema.String.annotate({
+      description: `The ${of}'s etag as you last read it, or * to skip the check. Defaults to the etag from your last notebook_read.`,
+    }),
+  );
+
+/** A cell an edit creates. */
+const NewCell = Schema.Struct({
+  id: Schema.optionalKey(
+    Schema.String.annotate({ description: "Defaults to a new id." }),
+  ),
+  code: Schema.String,
+  name: Schema.optionalKey(
+    Schema.String.annotate({
+      description:
+        "The cell's name. Name every cell you create, because other cells, frames, and people refer to it by name.",
+    }),
+  ),
+  config: Schema.optionalKey(Schemas.CellConfigInput),
+});
+
+/** One change in a notebook_edit. */
+export const Change = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("create_cell"),
+    cell: NewCell,
+    after: Schema.optionalKey(
+      cell.annotate({
+        description: "Place the new cell after this one. Defaults to last.",
+      }),
+    ),
+    before: Schema.optionalKey(
+      cell.annotate({ description: "Place the new cell before this one." }),
+    ),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("replace_cell"),
+    cell: Schema.Struct({
+      id: cell,
+      code: Schema.optionalKey(
+        Schema.String.annotate({
+          description: "The new code. Defaults to the current code.",
+        }),
+      ),
+      name: Schema.optionalKey(
+        Schema.String.annotate({
+          description: "A new name. Defaults to the current name.",
+        }),
+      ),
+      config: Schema.optionalKey(Schemas.CellConfigInput),
+    }),
+    base_etag: etag("cell"),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("set_parameter"),
+    name: Schema.String.annotate({
+      description:
+        "The source parameter, as a cell's `parameters` in notebook_read names it.",
+    }),
+    value: Schema.Union([Schema.Finite, Schema.Boolean, Schema.String]),
+    cell: Schema.optionalKey(
+      cell.annotate({ description: "The cell that declares it, when two cells do." }),
+    ),
+    base_etag: etag("cell"),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("delete_cell"),
+    id: cell,
+    base_etag: etag("cell"),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("set_order"),
+    order: Schema.Array(cell).annotate({ description: "Every cell exactly once." }),
+    base_etag: etag("order"),
+  }),
+]);
+export type Change = typeof Change.Type;
+
 /** Lists every host, its projects and notebooks, and what each notebook permits. */
 export const CatalogRead = tool(
   "catalog_read",
@@ -84,5 +226,297 @@ export const NotebookFollow = tool(
   },
 ).annotate(Tool.Readonly, true);
 
+export const NotebookEdit = tool(
+  "notebook_edit",
+  describe(
+    "notebook.edit",
+    "Each change's base_etag defaults to your last notebook_read, and a change to a cell you have not read is refused. Changing a cell keeps its name and settings unless you pass new ones. set_parameter rewrites one source parameter's literal in place. A new cell gets an id unless you give one, and `after` or `before` places it. With `run`, runs the cells you created or changed and returns their results.",
+  ),
+  {
+    ...target,
+    changes: Schema.Array(Change),
+    run: Schema.optionalKey(
+      Schema.Boolean.annotate({
+        description: "Run the created and changed cells afterwards. Defaults to false.",
+      }),
+    ),
+    timeout_ms: timeout,
+  },
+);
+
+export const NotebookSave = tool(
+  "notebook_save",
+  describe("notebook.save", "Saves the document as the host holds it now."),
+  { ...target, decisions },
+);
+
+export const NotebookCreate = tool(
+  "notebook_create",
+  describe(
+    "notebook.create",
+    "The project defaults to the host's only project. Pass `path` in a project with a root, and `name` in one without.",
+  ),
+  {
+    host,
+    project: Schema.optionalKey(
+      Schema.String.annotate({ description: "The project's id or name." }),
+    ),
+    path: Schema.optionalKey(Schema.String),
+    name: Schema.optionalKey(Schema.String),
+  },
+);
+
+export const NotebookUpdate = tool("notebook_update", describe("notebook.update", ""), {
+  ...target,
+  path: Schema.optionalKey(Schema.String),
+  name: Schema.optionalKey(Schema.String),
+});
+
+export const NotebookDelete = tool(
+  "notebook_delete",
+  describe("notebook.delete", "Stop its runtime first."),
+  target,
+).annotate(Tool.Destructive, true);
+
+export const NotebookOpen = tool(
+  "notebook_open",
+  describe("notebook.open", ""),
+  target,
+);
+
+export const NotebookEmit = tool(
+  "notebook_emit",
+  describe(
+    "notebook.emit",
+    "Sends `message` as a marimo.agents.message.v1 event, which people and other agents following the notebook receive, or any namespaced `type` with `data`.",
+  ),
+  {
+    ...target,
+    message: Schema.optionalKey(Schema.String),
+    to: Schema.optionalKey(
+      Schema.String.annotate({ description: "Who the message is for, if anyone." }),
+    ),
+    type: Schema.optionalKey(Schema.String),
+    data: Schema.optionalKey(Schema.Json),
+  },
+);
+
+export const RuntimeStart = tool(
+  "runtime_start",
+  describe("runtime.start", "Waits until the runtime is ready."),
+  { ...target, decisions, timeout_ms: timeout },
+);
+
+export const RuntimeStop = tool("runtime_stop", describe("runtime.stop", ""), target);
+
+export const RuntimeRestart = tool(
+  "runtime_restart",
+  describe("runtime.restart", "Waits until the new runtime is ready."),
+  { ...target, timeout_ms: timeout },
+);
+
+export const RuntimeRun = tool(
+  "runtime_run",
+  describe(
+    "runtime.run",
+    "Names cells by id or name and checks each against your last read. Starts the runtime when the notebook has none. Waits for the run and returns each execution's outcome, output, console, and error.",
+  ),
+  {
+    ...target,
+    cells: Schema.optionalKey(
+      Schema.Array(cell).check(Schema.isMinLength(1)).annotate({
+        description:
+          "The cells to run, by id or name. Defaults to every cell that is not current.",
+      }),
+    ),
+    wait,
+    timeout_ms: timeout,
+  },
+);
+
+export const RuntimeExecute = tool(
+  "runtime_execute",
+  describe(
+    "runtime.execute",
+    "The code is in the notebook's language. On marimo hosts, start with `import marimo._code_mode as cm; help(cm)`. Starts the runtime when the notebook has none, and waits for the result.",
+  ),
+  { ...target, code: Schema.String, wait, timeout_ms: timeout },
+);
+
+export const RuntimeInterrupt = tool(
+  "runtime_interrupt",
+  describe("runtime.interrupt", ""),
+  target,
+);
+
+export const RuntimeCancel = tool("runtime_cancel", describe("runtime.cancel", ""), {
+  ...target,
+  run: Schema.String,
+});
+
+export const InputReply = tool(
+  "input_reply",
+  describe(
+    "input.reply",
+    "Find pending inputs under each cell's `pending_inputs` in notebook_read, or in a run's results.",
+  ),
+  { ...target, input: Schema.String, value: Schema.String, wait, timeout_ms: timeout },
+);
+
+export const BindingCommit = tool(
+  "binding_commit",
+  describe(
+    "mori.binding.commit",
+    "Takes the binding's runtime_id and revision from the notebook as it is now unless you pass them. Waits for the cells the new value reruns and returns their results. The notebook's source keeps its value.",
+  ),
+  {
+    ...target,
+    binding: Schema.String.annotate({
+      description: "The binding's id, such as gravity.",
+    }),
+    value: Schema.Json,
+    runtime_id: Schema.optionalKey(Schema.String),
+    revision: Schema.optionalKey(Schema.Int),
+    timeout_ms: timeout,
+  },
+);
+
+export const OutputRead = tool(
+  "output_read",
+  describe("mori.output.read", "Use the `full_output` a cell's result names."),
+  { ...target, output_id: Schema.String, revision: Schema.String },
+).annotate(Tool.Readonly, true);
+
+export const RelationQuery = tool(
+  "relation_query",
+  describe(
+    "mori.relation.query",
+    "Use a cell's `table` from notebook_read for execution_id and revision. The query defaults to the first 50 rows.",
+  ),
+  {
+    ...target,
+    execution_id: Schema.String,
+    revision: Schema.String,
+    query: Schema.optionalKey(Query),
+  },
+).annotate(Tool.Readonly, true);
+
+export const RelationExport = tool(
+  "relation_export",
+  describe(
+    "mori.relation.export",
+    "Writes the Parquet file to `path` on this machine.",
+  ),
+  {
+    ...target,
+    execution_id: Schema.String,
+    revision: Schema.String,
+    path: Schema.String,
+    columns: Schema.optionalKey(Schema.Array(Schema.Int)),
+  },
+);
+
+export const ValueRead = tool(
+  "value_read",
+  describe("mori.value.read", "Returns the variable's current value as JSON."),
+  { ...target, name: Schema.String },
+).annotate(Tool.Readonly, true);
+
+export const SqlCatalog = tool(
+  "sql_catalog",
+  describe("mori.sql.catalog", "Read it before you write SQL."),
+  target,
+).annotate(Tool.Readonly, true);
+
+export const SqlCatalogQuery = tool(
+  "sql_catalog_query",
+  describe(
+    "mori.sql.catalog.query",
+    "Use a relation's reference and revision from sql_catalog. The query defaults to the first 50 rows.",
+  ),
+  {
+    ...target,
+    reference: Schema.String,
+    revision: Schema.String,
+    query: Schema.optionalKey(Query),
+  },
+).annotate(Tool.Readonly, true);
+
+export const SqlPreview = tool(
+  "sql_preview",
+  describe("mori.sql.preview", "Changes nothing in the notebook."),
+  { ...target, code: Schema.String },
+).annotate(Tool.Readonly, true);
+
+export const SqlSources = tool("sql_sources", describe("mori.sql.sources", ""), {
+  host,
+  project: Schema.optionalKey(Schema.String),
+}).annotate(Tool.Readonly, true);
+
+export const SqlJoin = tool("sql_join", describe("mori.sql.join", ""), {
+  host,
+  project: Schema.optionalKey(Schema.String),
+  left: Schema.String,
+  right: Schema.String,
+});
+
 /** Every tool, in the order an agent meets them. */
-export const toolkit = Toolkit.make(CatalogRead, NotebookRead, NotebookFollow);
+export const toolkit = Toolkit.make(
+  CatalogRead,
+  NotebookRead,
+  NotebookFollow,
+  NotebookEdit,
+  RuntimeRun,
+  RuntimeExecute,
+  BindingCommit,
+  InputReply,
+  NotebookSave,
+  RuntimeStart,
+  RuntimeStop,
+  RuntimeRestart,
+  RuntimeInterrupt,
+  RuntimeCancel,
+  NotebookEmit,
+  NotebookCreate,
+  NotebookUpdate,
+  NotebookDelete,
+  NotebookOpen,
+  OutputRead,
+  RelationQuery,
+  RelationExport,
+  ValueRead,
+  SqlCatalog,
+  SqlCatalogQuery,
+  SqlPreview,
+  SqlSources,
+  SqlJoin,
+);
+
+/** The protocol operation each operation tool performs. */
+export const operations = new Map([
+  ["notebook_edit", "notebook.edit"],
+  ["notebook_save", "notebook.save"],
+  ["notebook_create", "notebook.create"],
+  ["notebook_update", "notebook.update"],
+  ["notebook_delete", "notebook.delete"],
+  ["notebook_open", "notebook.open"],
+  ["notebook_emit", "notebook.emit"],
+  ["runtime_start", "runtime.start"],
+  ["runtime_stop", "runtime.stop"],
+  ["runtime_restart", "runtime.restart"],
+  ["runtime_run", "runtime.run"],
+  ["runtime_execute", "runtime.execute"],
+  ["runtime_interrupt", "runtime.interrupt"],
+  ["runtime_cancel", "runtime.cancel"],
+  ["input_reply", "input.reply"],
+  ["binding_commit", "mori.binding.commit"],
+  ["output_read", "mori.output.read"],
+  ["relation_query", "mori.relation.query"],
+  ["relation_export", "mori.relation.export"],
+  ["value_read", "mori.value.read"],
+  ["sql_catalog", "mori.sql.catalog"],
+  ["sql_catalog_query", "mori.sql.catalog.query"],
+  ["sql_preview", "mori.sql.preview"],
+  ["sql_sources", "mori.sql.sources"],
+  ["sql_join", "mori.sql.join"],
+]);

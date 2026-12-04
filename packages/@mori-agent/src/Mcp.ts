@@ -85,7 +85,7 @@ const stdio = Layer.succeed(
 
 /** Returns each tool result as one block of JSON text. */
 const json = (result: unknown) => [
-  { type: "text" as const, text: JSON.stringify(result, null, 1) },
+  { type: "text" as const, text: JSON.stringify(result) },
 ];
 
 /** How `mori mcp` reaches hosts. */

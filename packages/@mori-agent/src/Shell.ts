@@ -107,7 +107,7 @@ export const run = (options: Options, args: ReadonlyArray<string>) =>
           ? { ok: false, output: "The tool returned nothing.\n" }
           : {
               ok: !last.value.isFailure,
-              output: `${JSON.stringify(last.value.encodedResult, null, 1)}\n`,
+              output: `${JSON.stringify(last.value.encodedResult)}\n`,
             },
       ),
       Effect.catch((error) =>
