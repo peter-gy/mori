@@ -118,13 +118,64 @@ afterAll(async () => {
   }
 });
 
-/** Opens a notebook from the launcher and runs it. */
+/**
+ * Opens a notebook from the launcher and runs it. A retried test finds the runtime an
+ * earlier attempt started, where the button reads Run stale and is disabled while every
+ * cell is current.
+ */
 const run = async (page: Playwright.Page, notebook: RegExp) => {
   await page.goto(launch);
   await page.getByRole("link", { name: notebook }).click();
-  await page.getByRole("button", { name: /^Run notebook/ }).click();
+  const button = page.getByRole("button", { name: /^Run (notebook|stale)/ });
+  if (
+    (await button.textContent())?.startsWith("Run notebook") ||
+    (await button.isEnabled())
+  ) {
+    await button.click();
+  }
   return page.getByRole("region", { name: "Notebook view" });
 };
+
+/**
+ * Hands the page each event of its notebook streams in a chunk of its own, 50 ms after
+ * the one before, once the page sets `window.spaced`. A loaded runner splits the stream
+ * this way, and the page then draws between any two events of one change.
+ */
+const spaceEvents = (page: Playwright.Page) =>
+  page.addInitScript(`(() => {
+    const fetch = window.fetch;
+    window.fetch = async (...args) => {
+      const response = await fetch(...args);
+      const type = response.headers.get("content-type") ?? "";
+      if (!type.startsWith("text/event-stream") || response.body === null) return response;
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      const encoder = new TextEncoder();
+      let buffer = "";
+      const body = new ReadableStream({
+        async pull(controller) {
+          for (;;) {
+            const end = buffer.indexOf("\\n\\n");
+            if (end >= 0) {
+              if (window.spaced) await new Promise((resolve) => setTimeout(resolve, 50));
+              controller.enqueue(encoder.encode(buffer.slice(0, end + 2)));
+              buffer = buffer.slice(end + 2);
+              return;
+            }
+            const { done, value } = await reader.read();
+            if (done) {
+              if (buffer) controller.enqueue(encoder.encode(buffer));
+              controller.close();
+              return;
+            }
+            buffer += decoder.decode(value, { stream: true });
+          }
+        },
+        cancel: (reason) => reader.cancel(reason),
+      });
+      return new Response(body, response);
+    };
+  })()`);
 
 /** Where `locator` draws on the page. */
 const box = async (locator: Playwright.Locator) => {
@@ -388,6 +439,7 @@ it("keeps the page still while a live value changes", async () => {
 it("keeps the page still while a SQL parameter changes", async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   try {
+    await spaceEvents(page);
     const pane = await run(page, /^ecommerce_analytics\.duckdb/);
     const retention = pane.getByRole("article", { name: /: retention$/ });
     const parameter = pane
@@ -398,8 +450,16 @@ it("keeps the page still while a SQL parameter changes", async () => {
     await retention.scrollIntoViewIfNeeded();
     await watch(page);
     await settle(page);
+    // A loaded runner delivers a rerun's events apart and answers its first page well
+    // after the new table arrives, so the page draws every state in between.
+    await page.evaluate("window.spaced = true");
+    await page.route("**/relation/query", async (route) => {
+      await NodeTimers.setTimeout(1500);
+      await route.continue();
+    });
 
-    for (const value of ["7", "8"]) {
+    const start = Number(await parameter.inputValue());
+    for (const value of [start + 1, start + 2].map(String)) {
       await parameter.focus();
       await page.keyboard.press("ArrowUp");
       await expect.poll(() => parameter.inputValue()).toBe(value);
