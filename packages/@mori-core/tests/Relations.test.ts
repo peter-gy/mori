@@ -163,11 +163,11 @@ it.live(
       const cursor = snapshot.at(-1)!.id!;
       expect(snapshot.map((entry) => entry.event)).toEqual([
         "execution",
-        "output",
         "mori.relation",
+        "output",
         "ready",
       ]);
-      expect(snapshot[1]?.data.output).toEqual({
+      expect(snapshot[2]?.data.output).toEqual({
         id: relation.id,
         execution_id: executionId,
         media: null,
@@ -194,11 +194,11 @@ it.live(
       });
       const replacement = yield* events(started.id, cursor);
       expect(replacement.map((entry) => entry.event)).toEqual([
-        "output",
         "mori.relation",
+        "output",
         "ready",
       ]);
-      expect(replacement[1]?.data["mori.relation"]).toMatchObject({
+      expect(replacement[0]?.data["mori.relation"]).toMatchObject({
         id: relation.id,
         revision: "v2",
       });
@@ -209,11 +209,11 @@ it.live(
       ).toBe("NotFoundProblem");
       const cleared = yield* events(started.id, replacement.at(-1)!.id);
       expect(cleared.map((entry) => entry.event)).toEqual([
-        "mori.relation.removed",
         "output",
+        "mori.relation.removed",
         "ready",
       ]);
-      expect(cleared[0]?.data.id).toBe(relation.id);
+      expect(cleared[1]?.data.id).toBe(relation.id);
       expect(
         (yield* events(started.id)).some((entry) => entry.event === "mori.relation"),
       ).toBe(false);

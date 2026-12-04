@@ -25,7 +25,7 @@ A host that retains the rows behind a table output publishes `mori.relation` bes
 
 ## Lifetime and reset
 
-A new display of the same execution publishes a new record with the same `id` and a new `revision`. A display that carries no table, such as plain media or a cleared output, sends `mori.relation.removed`, and so does an execution that leaves retention, just before its `execution.removed`. A snapshot carries the current record of each retained execution. A client that receives `reset` discards its records and rebuilds them from the snapshot. Select `execution` with `mori.relation` in a `kinds` filter, because a record names its execution.
+A client draws between any two events, so a host publishes `mori.relation` before the `output` it describes, and sends `mori.relation.removed` after the `output` that replaces the table. A client then never shows an output that carries a table without it. A new display of the same execution publishes a new record with the same `id` and a new `revision`. A display that carries no table, such as plain media or a cleared output, sends `mori.relation.removed`, and so does an execution that leaves retention, just before its `execution.removed`. A snapshot carries the current record of each retained execution. A client that receives `reset` discards its records and rebuilds them from the snapshot. Select `execution` with `mori.relation` in a `kinds` filter, because a record names its execution.
 
 ## Query
 

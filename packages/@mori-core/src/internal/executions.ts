@@ -489,31 +489,41 @@ export class Executions {
       }
     }
 
-    const changes = relation === undefined ? this.#clearRelation(result) : [];
+    const cleared = relation === undefined ? this.#clearRelation(result) : [];
     const execution_id = result.execution.id;
     if (relation !== undefined) {
       result.relation = { ...structuredClone(relation), id, execution_id };
     }
     result.output = { id, execution_id, media: shown };
 
-    return [...changes, ...this.#outputItems(result)];
+    // A table leaves only after the output that replaces it, so a client that draws
+    // between the two keeps the table it was showing.
+    return [...this.#outputItems(result), ...cleared];
   }
 
+  /**
+   * The output's items in the order a client must receive them. A client draws between
+   * any two events and pairs a table with its output by id, so the relation comes first:
+   * an output that carries a table never reaches a client without it.
+   */
   #outputItems(result: Result): Array<Change> {
     if (result.output === null) {
       return [];
     }
 
-    const changes = [this.#item("output", result, result.output)];
+    const changes: Array<Change> = [];
 
+    if (result.relation !== null) {
+      changes.push(this.#item("mori.relation", result, result.relation));
+    }
+
+    changes.push(this.#item("output", result, result.output));
+
+    // A client drops an output's preview when the output arrives, so it follows it.
     if (result.fullOutput !== null) {
       changes.push(
         this.#item("mori.output.preview", result, result.fullOutput.preview),
       );
-    }
-
-    if (result.relation !== null) {
-      changes.push(this.#item("mori.relation", result, result.relation));
     }
 
     return changes;

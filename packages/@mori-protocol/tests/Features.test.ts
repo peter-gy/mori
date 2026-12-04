@@ -29,11 +29,11 @@ async function notebookEvents(path: string) {
 }
 
 describe("the relations feature", () => {
-  it("publishes relations beside outputs and removes them by output id", async () => {
+  it("publishes relations before their outputs and removes them by output id", async () => {
     const decoded = await notebookEvents("relations/fixtures/notebook-events.sse");
     expect(decoded.map(({ event }) => event)).toEqual([
-      "output",
       "mori.relation",
+      "output",
       "mori.relation",
       "mori.relation.removed",
     ]);

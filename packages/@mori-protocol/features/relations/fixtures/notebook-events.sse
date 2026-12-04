@@ -1,8 +1,8 @@
-event: output
-data: {"output":{"id":"it-1","execution_id":"ex-1","media":{"mimetype":"text/plain","data":"region  revenue\nEU      120.50\nUS       98.00"}}}
-
 event: mori.relation
 data: {"mori.relation":{"id":"it-1","execution_id":"ex-1","revision":"r1","columns":[{"name":"region","type":"VARCHAR"},{"name":"revenue","type":"DECIMAL(18,2)"}],"rows":2}}
+
+event: output
+data: {"output":{"id":"it-1","execution_id":"ex-1","media":{"mimetype":"text/plain","data":"region  revenue\nEU      120.50\nUS       98.00"}}}
 
 event: mori.relation
 data: {"mori.relation":{"id":"it-2","execution_id":"ex-2","revision":"r2","columns":[{"name":"n","type":"BIGINT"}],"rows":1000000,"truncated":true}}
