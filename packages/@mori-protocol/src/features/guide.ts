@@ -57,25 +57,23 @@ export const key = "mori.guide";
 export const protocol: Pick<Guide, "source" | "title" | "body"> = {
   source: "@mori/protocol",
   title: "Working with mori notebooks",
-  body: `Hosts serve notebooks over the marimo host protocol. The host is the only source of truth: read state from it and change it only through these tools, never by editing notebook files.
+  body: `The host is the only source of truth. Change notebooks only through these tools, never by editing their files, because people and other agents work in them too.
 
-Start with catalog_read to see the hosts, their notebooks, and what each notebook permits in \`operations\`. Then call notebook_read on the notebook you work on. It returns each cell's code, language, etag, freshness, output, and error, and the guide composed for that notebook, which you follow.
+Read before you write. notebook_edit checks each change against the etags your last notebook_read recorded, and refuses a change to a cell you have not read. A precondition-failed problem means someone changed it since: read again, reapply your change, and retry. A replaced cell keeps its name and settings unless you pass new ones. Name the cells you create, because cells, frames, and people refer to them by name.
 
-Read before you write. notebook_edit fills each change's base_etag from your last read of that cell, the order, or the app config, and refuses a change to a cell you have not read. A precondition-failed problem means someone changed it since. Read again, apply your change to what is there now, and retry. Changing a cell keeps its name and settings unless you pass new ones. Name the cells you create, because other cells, frames, and people refer to cells by name.
+runtime_run runs the cells you name, or every cell that is not current. It, runtime_execute, and notebook_edit with \`run: true\` wait for the run and return each execution's outcome, output, console, and error. A run paused at input() returns its pending input for input_reply, and one that outlasts the wait returns a cursor for notebook_follow. After an edit, every cell that reads a changed name is outdated until it runs again.
 
-Runs are asynchronous. runtime_run runs the cells you name, or every cell that is not current, and like runtime_execute it waits for the run and returns each execution's outcome, output, console, and error. A run that stops at an input() returns at once with the pending input, which input_reply answers. A run that outlasts the wait returns a cursor: call notebook_follow with it. A result is current or outdated. After an edit, every cell that reads a changed name is outdated until it runs again.
+A source parameter is a literal in a cell's code, listed under its \`parameters\`: change it with notebook_edit's \`set_parameter\` and \`run: true\`. A runtime binding, declared with \`mori.live\`, is a live value listed under \`bindings\` while the runtime runs: binding_commit sets it in the running engine and leaves the source alone.
 
-An input changes in one of two ways. A source parameter is a literal in a cell's code, listed under the cell's \`parameters\`. Change it with notebook_edit's \`set_parameter\` change and \`run: true\`. A runtime binding is a live value an engine publishes under \`bindings\`. binding_commit changes it in the running engine and leaves the source alone.
+A notebook whose \`operations\` list notebook.save keeps edits in memory until notebook_save writes them. Save when your change is done unless told not to.
 
-A notebook that lists notebook.save keeps edits in memory until notebook_save writes them. Save when your change is done unless you were asked not to.
+The canvas is part of the notebook, shown under \`canvas\` and changed with notebook_configure's \`canvas\` patch: the arrangement (down, across, engines, document, or free), frames that lay chosen cells' outputs out in rows, columns, and grids, and places keyed by cell name or \`frame:<id>\`. Everyone viewing sees a change at once.
 
-The canvas is part of the notebook. notebook_read shows it under \`canvas\`, and notebook_configure changes it with a \`canvas\` patch: the arrangement (down, across, engines, document, or free), free positions keyed by cell name or \`frame:<id>\`, and frames by id that lay chosen cells out as rows, columns, and grids. Everyone viewing the notebook sees a change at once. Each viewer keeps their own pan and zoom.
+A failed tool returns the host's problem and a \`next\` step. An outcome of \`unknown\` means it may have applied, so read before you retry.
 
-A tool that fails returns the host's problem and a \`next\` step. An outcome of \`unknown\` means the request may have been applied: read the notebook before you retry it.
+On a marimo host, whose cells are Python, first call runtime_execute with \`import marimo._code_mode as cm; help(cm)\` and follow what it prints.
 
-On a host whose cells are Python (marimo), call runtime_execute with \`import marimo._code_mode as cm; help(cm)\` before anything else and follow what it prints.
-
-The sections below come from the host, its engines, the project, and the notebook. Where two disagree, the later and more specific one wins.`,
+The host's, engines', project's, and notebook's guidance follows. Where two disagree, the later and more specific one wins.`,
 };
 
 /** One section of a composed guide. */

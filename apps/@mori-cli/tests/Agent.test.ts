@@ -110,7 +110,9 @@ const Message = Schema.fromJsonString(
 );
 const Initialized = Schema.Struct({ instructions: Schema.String });
 const Listed = Schema.Struct({
-  tools: Schema.Array(Schema.Struct({ name: Schema.String })),
+  tools: Schema.Array(
+    Schema.Struct({ name: Schema.String, description: Schema.String }),
+  ),
 });
 const Called = Schema.Struct({
   content: Schema.Array(Schema.Struct({ type: Schema.String, text: Schema.String })),
@@ -191,6 +193,7 @@ async function mcp() {
   return {
     instructions,
     request,
+    listed: () => request(Listed, "tools/list"),
     tools: async () =>
       (await request(Listed, "tools/list")).tools.map((tool) => tool.name),
     call,
@@ -235,18 +238,32 @@ const Read = Schema.Struct({
     }),
   ),
   bindings: Schema.Array(Schema.Struct({ id: Schema.String, value: Schema.Json })),
-  guide: Schema.Union([Schema.String, Schema.Struct({ unchanged: Schema.Boolean })]),
+  guide: Schema.Struct({
+    text: Schema.NullOr(Schema.String),
+    already_read: Schema.Array(Schema.String),
+  }),
   cursor: Schema.NullOr(Schema.String),
+});
+
+/** What guide_read returns. */
+const Guided = Schema.Struct({
+  sections: Schema.Array(Schema.String),
+  text: Schema.String,
 });
 
 describe("mori mcp", () => {
   it("lists the hosts and reads a notebook with its guide", async () => {
     const session = await mcp();
     try {
-      expect(session.instructions).toContain("Working with mori notebooks");
       expect(session.instructions).toContain("`mori-sql`");
+      expect(session.instructions).toContain("guide_read");
       expect(await session.tools()).toEqual(
-        expect.arrayContaining(["catalog_read", "notebook_read", "notebook_follow"]),
+        expect.arrayContaining([
+          "catalog_read",
+          "guide_read",
+          "notebook_read",
+          "notebook_follow",
+        ]),
       );
 
       const catalog = await session.call(Catalog, "catalog_read", {});
@@ -273,9 +290,8 @@ describe("mori mcp", () => {
       expect(read.cells.find((cell) => cell.name === "since")?.parameters).toEqual([
         { name: "since", value: "2024-01-01", kind: "text" },
       ]);
-      expect(read.guide).toEqual(
-        expect.stringContaining("Working with mori notebooks"),
-      );
+      expect(read.guide.text).toContain("## Working with mori notebooks");
+      expect(read.guide.text).toContain("## SQL notebooks on DuckDB and SQLite");
       expect(read.cursor).toEqual(expect.any(String));
 
       const again = await session.call(Read, "notebook_read", {
@@ -283,7 +299,13 @@ describe("mori mcp", () => {
         notebook: "ecommerce_analytics.duckdb",
         code: false,
       });
-      expect(again.guide).toEqual(expect.objectContaining({ unchanged: true }));
+      expect(again.guide).toEqual({
+        text: null,
+        already_read: [
+          "Working with mori notebooks",
+          "SQL notebooks on DuckDB and SQLite",
+        ],
+      });
     } finally {
       await session.close();
     }
@@ -356,6 +378,58 @@ const ran = (run: typeof Run.Type, cell: string) =>
   run.executions.find((execution) => execution.cell === cell);
 
 describe("guides for agents", () => {
+  it("keeps first contact short enough to read whole", async () => {
+    const session = await mcp();
+    try {
+      expect(Buffer.byteLength(session.instructions)).toBeLessThan(2048);
+      const listed = await session.listed();
+      expect(Buffer.byteLength(JSON.stringify(listed))).toBeLessThan(30_000);
+      for (const tool of listed.tools) {
+        expect(tool.description.length, tool.name).toBeLessThan(500);
+      }
+    } finally {
+      await session.close();
+    }
+  }, 60_000);
+
+  it("reads the shared rules, a host's guides, and one notebook's guide", async () => {
+    const session = await mcp();
+    try {
+      const rules = await session.call(Guided, "guide_read", {});
+      expect(rules.sections).toEqual(["Working with mori notebooks"]);
+      expect(rules.text).toContain("Read before you write");
+
+      const lua = await session.call(Guided, "guide_read", { host: "mori-lua" });
+      expect(lua.sections).toEqual(["Lua notebooks with live inputs and drawings"]);
+
+      const conference = await session.call(Guided, "guide_read", {
+        host: "mori-compose",
+        notebook: "conference.mori",
+      });
+      expect(conference.sections).toEqual(
+        expect.arrayContaining([
+          "Working with mori notebooks",
+          "Composite notebooks",
+          "%%lua cells",
+          "%%malloy cells",
+        ]),
+      );
+
+      // A notebook read leads with only the guidance the agent has not read yet.
+      const read = await session.call(Read, "notebook_read", {
+        host: "mori-compose",
+        notebook: "members.mori",
+        code: false,
+      });
+      expect(read.guide.already_read).toEqual(
+        expect.arrayContaining(["Working with mori notebooks", "Composite notebooks"]),
+      );
+      expect(read.guide.text ?? "").not.toContain("## Composite notebooks");
+    } finally {
+      await session.close();
+    }
+  }, 60_000);
+
   it("serves the protocol guide and each notebook's composed guide as resources", async () => {
     const session = await mcp();
     try {
@@ -727,8 +801,33 @@ describe("mori agent", () => {
   it("prints the connect instructions and the tools", async () => {
     const run = await agent();
     expect(run.code).toBe(0);
-    expect(run.stdout).toContain("Working with mori notebooks");
+    expect(run.stdout).toContain("# mori notebooks");
+    expect(run.stdout).toContain("guide_read");
     expect(run.stdout).toContain("notebook_read");
+  }, 60_000);
+
+  it("gives each guide section once across separate calls", async () => {
+    const target = JSON.stringify({
+      host: "mori-lua",
+      notebook: "physics.lua",
+      code: false,
+    });
+    const first = await agent("--name", "guided", "notebook_read", target);
+    expect(first.code).toBe(0);
+    const read = Schema.decodeUnknownSync(Schema.fromJsonString(Read));
+    expect(read(first.stdout).guide.text).toContain("## Lua notebooks");
+    // The guide leads the result, so a reader that cuts a long result short keeps it.
+    expect(first.stdout.indexOf('"guide"')).toBeLessThan(
+      first.stdout.indexOf('"cells"'),
+    );
+    const second = await agent("--name", "guided", "notebook_read", target);
+    expect(read(second.stdout).guide).toEqual({
+      text: null,
+      already_read: [
+        "Working with mori notebooks",
+        "Lua notebooks with live inputs and drawings",
+      ],
+    });
   }, 60_000);
 
   it("calls a tool with JSON and prints its JSON result", async () => {

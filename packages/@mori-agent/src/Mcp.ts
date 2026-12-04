@@ -39,8 +39,9 @@ import * as Tools from "./Tools.ts";
 export const server = { name: "mori", version: "0.1.0" };
 
 /**
- * What an agent reads when it connects: the protocol guide, the hosts running now with
- * the guides each declares, and where to start.
+ * What an agent reads when it connects: what mori is, the hosts running now with the
+ * guides each declares, and where to start. The rules and guides themselves come from
+ * guide_read and notebook_read, so first contact stays short.
  */
 export function instructions(hosts: ReadonlyArray<Hosts.Host>): string {
   const listed =
@@ -48,19 +49,22 @@ export function instructions(hosts: ReadonlyArray<Hosts.Host>): string {
       ? "No hosts are running yet. Start one, such as `mori demo`, then call catalog_read."
       : hosts
           .map((host) => {
-            const guides = [...host.catalog.state.guides.values()].map(
-              (guide) => guide.title,
-            );
+            const guides = host.catalog.state.guides
+              .values()
+              .filter((guide) => guide.layer === "host")
+              .map((guide) => guide.title)
+              .toArray();
             const notebooks = host.catalog.state.notebooks.size;
-            return `- \`${host.id}\`: ${notebooks} ${notebooks === 1 ? "notebook" : "notebooks"}${guides.length === 0 ? "" : `. Guides: ${guides.join("; ")}`}`;
+            return `- \`${host.id}\`: ${notebooks} ${notebooks === 1 ? "notebook" : "notebooks"}${guides.length === 0 ? "" : `. ${guides.join("; ")}`}`;
           })
           .join("\n");
   return [
-    `# ${Guide.protocol.title}`,
-    Guide.protocol.body,
+    "# mori notebooks",
+    "These tools read and change the notebooks that mori and marimo hosts serve on this machine: SQL, JavaScript, Lua, Malloy, Python (marimo), and composite notebooks that mix them. People may be working in the same notebooks, so change them only through these tools.",
     "## Hosts running now",
     listed,
-    "Call catalog_read first. notebook_read returns the full guide for the notebook you work on.",
+    "## Where to start",
+    "catalog_read lists each host's notebooks and the operations each notebook permits. guide_read returns the rules every host shares, and with a host and notebook, everything that applies to that notebook from its host, engines, project, and the notebook itself. Read it before your first change to a notebook. notebook_read returns a notebook's cells, results, bindings, and canvas, led by any guidance you have not read yet. Pass `cells` or `code: false` to read less of a large notebook.",
   ].join("\n\n");
 }
 

@@ -12,6 +12,7 @@ import * as Freshness from "@mori/clients/Freshness";
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
 import * as Session from "@mori/clients/Session";
 import * as Canvas from "@mori/protocol/Canvas";
+import * as Guide from "@mori/protocol/Guide";
 import type * as Syntax from "@mori/protocol/Syntax";
 import type { ExecutionOutput, MediaOutput, RunOutput } from "@mori/protocol/Schemas";
 
@@ -346,7 +347,11 @@ export function notebook(state: State, options: Options = {}) {
             app_config_etag: document.app_config_etag,
             app_config: Object.fromEntries(
               Object.entries(document.app_config).filter(
-                ([key]) => key !== Canvas.key && !key.startsWith("mori.links"),
+                // The canvas and the guide have fields of their own.
+                ([key]) =>
+                  key !== Canvas.key &&
+                  key !== Guide.key &&
+                  !key.startsWith("mori.links"),
               ),
             ),
           },

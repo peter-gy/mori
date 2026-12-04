@@ -45,7 +45,7 @@ export function files(
     "",
     "## Host and engine guides",
     "",
-    "notebook_read returns the guide composed for the notebook you read, including its project's AGENTS.md and the notebook's own guidance. Read a host's guide here before you work on one of its notebooks.",
+    "guide_read with a host and notebook returns everything that applies to one notebook, including its project's AGENTS.md and the notebook's own guidance. Read a host's guide here before you work on one of its notebooks.",
     "",
     ...(references.length === 0
       ? ["No host was running when this skill was made."]

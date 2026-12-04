@@ -45,6 +45,18 @@ export const guideOf = (opened: Hosts.Opened) => {
   });
 };
 
+/** Guide sections as one Markdown document. */
+const markdown = (sections: ReadonlyArray<Guide.Section>) =>
+  sections
+    .map(
+      (section) => `## ${section.title}\n\n_From ${section.source}_\n\n${section.body}`,
+    )
+    .join("\n\n");
+
+/** The guides a host declares for itself and its engines. */
+const hostGuides = (entry: Hosts.Host): ReadonlyArray<Guide.Section> =>
+  [...entry.catalog.state.guides.values()].filter((guide) => guide.layer !== "project");
+
 /** What notebook_follow shows of one stream event. */
 const summarize = (event: NotebookStreamEvent) => {
   switch (event.event) {
@@ -637,8 +649,13 @@ export const layer = toolkit.toLayer(
   Effect.gen(function* () {
     const hosts = yield* Hosts.Service;
     const reads = yield* Reads.Service;
-    /** The guide text each notebook was last given, so a reread shows only a change. */
-    const delivered = new Map<string, string>();
+
+    /** Returns guide sections and records them as given to the agent. */
+    const give = (sections: ReadonlyArray<Guide.Section>) =>
+      Effect.as(reads.see(sections.map(Reads.sectionKey)), {
+        sections: sections.map((section) => section.title),
+        text: markdown(sections),
+      });
 
     return toolkit.of({
       catalog_read: ({ host: only }) =>
@@ -651,6 +668,36 @@ export const layer = toolkit.toLayer(
             next: "Call notebook_read with a host id and a notebook's id or path.",
           }),
         ),
+
+      guide_read: ({ host, notebook }) =>
+        Effect.gen(function* () {
+          if (notebook !== undefined) {
+            if (host === undefined) {
+              return yield* Effect.fail(
+                Failure.local(
+                  "Which host?",
+                  `Notebook ${notebook} needs its host.`,
+                  "Pass `host` with the notebook, as catalog_read lists them.",
+                ),
+              );
+            }
+            const opened = yield* hosts.open({ host, notebook });
+            return json(yield* give(guideOf(opened).sections));
+          }
+          if (host !== undefined) {
+            return json(yield* give(hostGuides(yield* hosts.host(host))));
+          }
+          const found = yield* hosts.hosts;
+          const given = yield* give([{ layer: "protocol", ...Guide.protocol }]);
+          return json({
+            ...given,
+            hosts: found.hosts.map((entry) => ({
+              host: entry.id,
+              guides: hostGuides(entry).map((guide) => guide.title),
+            })),
+            next: "Call guide_read with a host and notebook before you change that notebook.",
+          });
+        }),
 
       notebook_read: ({ host, notebook, cells, code }) =>
         Effect.gen(function* () {
@@ -666,20 +713,26 @@ export const layer = toolkit.toLayer(
             ? null
             : layoutOf(opened);
           const canvas = layout === null ? digest.canvas : yield* Layouts.read(layout);
-          const guide = guideOf(opened);
-          const seen = delivered.get(readKey(opened));
-          delivered.set(readKey(opened), guide.text);
+          // Guidance comes first so a reader that cuts a long result short keeps it,
+          // and each section comes once, so later reads show only what changed.
+          const seen = yield* reads.seen;
+          const sections = guideOf(opened).sections;
+          const unseen = sections.filter(
+            (section) => !seen.has(Reads.sectionKey(section)),
+          );
+          const given = yield* give(unseen);
+          const { notebook: record, ...rest } = digest;
           return json({
             host: opened.host.id,
-            ...digest,
+            notebook: record,
+            guide: {
+              text: unseen.length === 0 ? null : given.text,
+              already_read: sections.flatMap((section) =>
+                unseen.includes(section) ? [] : [section.title],
+              ),
+            },
+            ...rest,
             canvas,
-            guide:
-              seen === guide.text
-                ? {
-                    unchanged: true,
-                    sections: guide.sections.map((section) => section.title),
-                  }
-                : guide.text,
             cursor: opened.session.cursor,
           });
         }),
