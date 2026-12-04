@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, onTestFinished } from "@effect/vitest";
 import { Effect, Layer, Schema } from "effect";
 import * as Host from "../src/Host.ts";
 import * as Http from "../src/Http.ts";
@@ -10,7 +10,10 @@ const token = "secret-token";
 const base = "http://127.0.0.1:2718/api/marimo/v1";
 const loopback: Http.Connection = { remoteAddress: "127.0.0.1", localPort: 2718 };
 
-/** A host with one notebook whose operations are `permitted`, served in process. */
+/**
+ * A host with one notebook whose operations are `permitted`, served in process for the
+ * calling test, which disposes of it when it ends.
+ */
 function serve(permitted?: ReadonlyArray<string>) {
   const { backend } = MockBackend.make();
   const seeded = Layer.effectDiscard(
@@ -29,7 +32,7 @@ function serve(permitted?: ReadonlyArray<string>) {
     }),
   );
   const app = Http.toWebHandler(Layer.provideMerge(seeded, Host.layer()), { token });
-  afterAll(() => app.dispose());
+  onTestFinished(() => app.dispose());
   return (path: string, init: RequestInit = {}) => {
     const headers = new Headers(init.headers);
     headers.set("host", "127.0.0.1:2718");
@@ -82,9 +85,8 @@ async function documentOf(request: ReturnType<typeof serve>) {
 }
 
 describe("mori.notebook.configure", () => {
-  const request = serve();
-
   it("stores the canvas in the app config and publishes the document", async () => {
+    const request = serve();
     const before = await documentOf(request);
     const response = await request(
       "/notebooks/n1/app-config",
@@ -100,6 +102,7 @@ describe("mori.notebook.configure", () => {
   });
 
   it("answers a stale app config etag with the document as it now is", async () => {
+    const request = serve();
     const current = await documentOf(request);
     const response = await request(
       "/notebooks/n1/app-config",
@@ -120,6 +123,7 @@ describe("mori.notebook.configure", () => {
   });
 
   it("removes a key set to null and leaves the others", async () => {
+    const request = serve();
     const response = await request(
       "/notebooks/n1/app-config",
       post({ base_etag: "*", set: { width: null } }),
@@ -130,6 +134,7 @@ describe("mori.notebook.configure", () => {
   });
 
   it("refuses an invalid canvas and keys the host owns", async () => {
+    const request = serve();
     const invalid = await request(
       "/notebooks/n1/app-config",
       post({
@@ -155,6 +160,7 @@ describe("mori.notebook.configure", () => {
   });
 
   it("answers a retry with the first outcome", async () => {
+    const request = serve();
     const key = crypto.randomUUID();
     const body = { base_etag: "*", set: { "mori.guide": "Name new cells." } };
     const first = Schema.decodeUnknownSync(Accepted)(
@@ -168,9 +174,8 @@ describe("mori.notebook.configure", () => {
 });
 
 describe("a notebook that does not permit mori.notebook.configure", () => {
-  const request = serve(["notebook.edit"]);
-
   it("refuses the change", async () => {
+    const request = serve(["notebook.edit"]);
     const response = await request(
       "/notebooks/n1/app-config",
       post({ base_etag: "*", set: { "mori.canvas": canvas } }),

@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import * as NodeHttp from "node:http";
 import { Client } from "@marimo-team/client";
-import { afterAll, beforeAll, describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, onTestFinished } from "@effect/vitest";
 import { Effect, Layer } from "effect";
 import { OpenApi } from "effect/http-api";
 import * as Host from "../src/Host.ts";
@@ -12,27 +12,34 @@ import { cell, project, projectId } from "./fixtures.ts";
 import * as MockBackend from "./MockBackend.ts";
 
 const token = "contract-token";
-const mock = MockBackend.make();
-
-const seeded = Layer.effectDiscard(
-  Effect.gen(function* () {
-    const host = yield* Host.Service;
-    yield* host.addProject(project, { backend: mock.backend });
-    yield* host.registerNotebook({
-      projectId,
-      id: Schemas.NotebookId.make("n1"),
-      name: "Revenue",
-      cells: [cell("a", "let x = 1\nshow one"), cell("b", "use x\nprint two")],
-      backend: mock.backend,
+/**
+ * Serves a host with one notebook over HTTP for the calling test, which closes it when
+ * it ends, and answers the protocol's base URL.
+ */
+async function listen() {
+  const mock = MockBackend.make();
+  const seeded = Layer.effectDiscard(
+    Effect.gen(function* () {
+      const host = yield* Host.Service;
+      yield* host.addProject(project, { backend: mock.backend });
+      yield* host.registerNotebook({
+        projectId,
+        id: Schemas.NotebookId.make("n1"),
+        name: "Revenue",
+        cells: [cell("a", "let x = 1\nshow one"), cell("b", "use x\nprint two")],
+        backend: mock.backend,
+      });
+    }),
+  );
+  const app = Http.toWebHandler(Layer.provideMerge(seeded, Host.layer()), { token });
+  const server = NodeHttp.createServer(Http.nodeListener(app));
+  onTestFinished(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => {
+      server.close(resolve);
     });
-  }),
-);
-
-const app = Http.toWebHandler(Layer.provideMerge(seeded, Host.layer()), { token });
-const server = NodeHttp.createServer(Http.nodeListener(app));
-let base = "";
-
-beforeAll(async () => {
+    await app.dispose();
+  });
   await new Promise<void>((resolve) => {
     server.listen(0, "127.0.0.1", resolve);
   });
@@ -41,16 +48,8 @@ beforeAll(async () => {
     throw new Error("Expected a TCP listener");
   }
 
-  base = `http://127.0.0.1:${address.port}${Protocol.basePath}`;
-});
-
-afterAll(async () => {
-  server.closeAllConnections();
-  await new Promise((resolve) => {
-    server.close(resolve);
-  });
-  await app.dispose();
-});
+  return `http://127.0.0.1:${address.port}${Protocol.basePath}`;
+}
 
 const spec = OpenApi.fromApi(Protocol.Host.Api, {
   referencePolicy: Protocol.Host.referencePolicy,
@@ -77,6 +76,7 @@ describe("protocol drift", () => {
   });
 
   it("routes every operation in the OpenAPI document", async () => {
+    const base = await listen();
     for (const operation of operations) {
       const path = operation.path.replaceAll(/\{[a-z_]+\}/g, (name) =>
         name === "{notebook_id}" ? "n1" : "unknown",
@@ -106,7 +106,7 @@ describe("protocol drift", () => {
 
 describe("marimo client", () => {
   it("reads the catalog, edits, and runs cells through @marimo-team/client", async () => {
-    const client = new Client(base, { token });
+    const client = new Client(await listen(), { token });
     const catalog = [];
 
     for await (const event of client.events()) {

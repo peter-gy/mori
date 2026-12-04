@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import * as NodeHttp from "node:http";
-import { afterAll, describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, onTestFinished } from "@effect/vitest";
 import { Effect, Layer, Schema } from "effect";
 import * as Backend from "../src/Backend.ts";
 import * as Host from "../src/Host.ts";
@@ -42,7 +42,7 @@ function serve(
     ...options,
   });
 
-  afterAll(() => app.dispose());
+  onTestFinished(() => app.dispose());
 
   return (
     path: string,
@@ -104,17 +104,17 @@ async function readUntil(response: Response, marker: string) {
 }
 
 describe("value read authority", () => {
-  const absent = serve();
-  const forbidden = serve(
-    {},
-    { operations: [...Host.operations, "mori.value.read"] },
-    Host.operations,
-  );
   it("checks the host operation before inspecting the requested revision", async () => {
+    const absent = serve();
     const response = await absent("/notebooks/n1/value");
     expect(response.status).toBe(501);
   });
   it("checks notebook permission before disclosing a binding or validating the query", async () => {
+    const forbidden = serve(
+      {},
+      { operations: [...Host.operations, "mori.value.read"] },
+      Host.operations,
+    );
     const response = await forbidden("/notebooks/n1/value");
     expect(response.status).toBe(403);
     expect(await problem(response)).not.toHaveProperty("variable");
@@ -167,24 +167,16 @@ describe("runtime binding commits", () => {
     );
     return { request, calls };
   }
-  const { request, calls } = withBindings();
-  const typed = withBindings();
-  const refusing = withBindings((value) =>
-    value === false
-      ? Effect.fail(
-          new Problems.InvalidRequestProblem({ detail: "Cannot pause this scene" }),
-        )
-      : Effect.die("Lost contact with engine"),
-  );
 
-  const absent = serve();
-  const forbidden = serve({}, { operations }, Host.operations);
   it("checks operation and notebook permission before decoding a write", async () => {
+    const absent = serve();
+    const forbidden = serve({}, { operations }, Host.operations);
     expect((await absent(endpoint, { method: "POST" })).status).toBe(501);
     expect((await forbidden(endpoint, { method: "POST" })).status).toBe(403);
   });
 
   it("preserves typed inputs and compares structured values by content", async () => {
+    const typed = withBindings();
     const started = await typed.request("/notebooks/n1/runtime", {
       ...json({}),
       method: "PUT",
@@ -220,6 +212,13 @@ describe("runtime binding commits", () => {
   });
 
   it("keeps a refused binding editable and retires an engine whose write outcome is unknown", async () => {
+    const refusing = withBindings((value) =>
+      value === false
+        ? Effect.fail(
+            new Problems.InvalidRequestProblem({ detail: "Cannot pause this scene" }),
+          )
+        : Effect.die("Lost contact with engine"),
+    );
     const response = await refusing.request("/notebooks/n1/runtime", {
       ...json({}),
       method: "PUT",
@@ -244,6 +243,7 @@ describe("runtime binding commits", () => {
   });
 
   it("publishes the accepted engine value, rejects stale editors, and replays the original receipt", async () => {
+    const { request, calls } = withBindings();
     const started = await request("/notebooks/n1/runtime", {
       ...json({}),
       method: "PUT",
@@ -284,9 +284,8 @@ describe("runtime binding commits", () => {
 });
 
 describe("access", () => {
-  const request = serve();
-
   it("refuses a missing or wrong token, and cookies, with a bearer challenge", async () => {
+    const request = serve();
     for (const headers of [
       { authorization: "" },
       { authorization: "Bearer wrong" },
@@ -303,6 +302,7 @@ describe("access", () => {
   });
 
   it("accepts the bearer scheme in any case", async () => {
+    const request = serve();
     const response = await request("/events", {
       headers: { authorization: `bEaReR ${token}` },
     });
@@ -312,6 +312,7 @@ describe("access", () => {
   });
 
   it("refuses peers off this machine and names other than its own address", async () => {
+    const request = serve();
     for (const init of [
       { connection: { remoteAddress: "10.0.0.5", localPort: port } },
       { connection: {} },
@@ -338,6 +339,7 @@ describe("access", () => {
   });
 
   it("sends no CORS headers by default", async () => {
+    const request = serve();
     const preflight = await request("/events", {
       method: "OPTIONS",
       headers: {
@@ -359,9 +361,8 @@ describe("access", () => {
 });
 
 describe("cors", () => {
-  const request = serve({ origins: ["https://app.example"] });
-
   it("answers preflights from an allowed origin before authentication", async () => {
+    const request = serve({ origins: ["https://app.example"] });
     const preflight = await request("/notebooks/n1/edits", {
       method: "OPTIONS",
       headers: {
@@ -382,6 +383,7 @@ describe("cors", () => {
   });
 
   it("echoes only the exact allowed origin", async () => {
+    const request = serve({ origins: ["https://app.example"] });
     const allowed = await request("/notebooks/n1/edits", json({ changes: [] }));
     expect(allowed.headers.get("access-control-allow-origin")).toBeNull();
 
@@ -404,12 +406,11 @@ describe("cors", () => {
 });
 
 describe("routing", () => {
-  const request = serve(
-    {},
-    { operations: Host.operations.filter((op) => op !== "runtime.execute") },
-  );
-
   it("answers an unknown route with a not-found problem", async () => {
+    const request = serve(
+      {},
+      { operations: Host.operations.filter((op) => op !== "runtime.execute") },
+    );
     const response = await request("/conformance-missing-route");
     expect(response.status).toBe(404);
     expect(await problem(response)).toMatchObject({
@@ -419,6 +420,10 @@ describe("routing", () => {
   });
 
   it("answers another method with method-not-allowed and the methods it accepts", async () => {
+    const request = serve(
+      {},
+      { operations: Host.operations.filter((op) => op !== "runtime.execute") },
+    );
     const response = await request("/notebooks/n1/runtime", { method: "POST" });
     expect(response.status).toBe(405);
     expect(response.headers.get("allow")).toBe("DELETE, PUT");
@@ -428,6 +433,10 @@ describe("routing", () => {
   });
 
   it("refuses HEAD on a stream without attaching to the notebook", async () => {
+    const request = serve(
+      {},
+      { operations: Host.operations.filter((op) => op !== "runtime.execute") },
+    );
     const head = await request("/notebooks/n1/events", { method: "HEAD" });
     expect(head.status).toBe(405);
     expect(head.headers.get("allow")).toBe("GET");
@@ -441,6 +450,10 @@ describe("routing", () => {
   });
 
   it("answers an unsupported operation before decoding the request", async () => {
+    const request = serve(
+      {},
+      { operations: Host.operations.filter((op) => op !== "runtime.execute") },
+    );
     const response = await request("/notebooks/n1/runtime/execute", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -454,6 +467,10 @@ describe("routing", () => {
   });
 
   it("answers a missing or empty key and an unknown body member as invalid", async () => {
+    const request = serve(
+      {},
+      { operations: Host.operations.filter((op) => op !== "runtime.execute") },
+    );
     for (const init of [
       json({ changes: [] }, ""),
       { ...json({ changes: [] }), headers: { "content-type": "application/json" } },
@@ -469,6 +486,10 @@ describe("routing", () => {
   });
 
   it("answers a key reused for another request with a conflict", async () => {
+    const request = serve(
+      {},
+      { operations: Host.operations.filter((op) => op !== "runtime.execute") },
+    );
     const first = await request("/notebooks/n1/edits", json({ changes: [] }, "same"));
     expect(first.status).toBe(200);
     const second = await request("/notebooks/n1/save", json({}, "same"));
@@ -479,6 +500,10 @@ describe("routing", () => {
   });
 
   it("serves JSON successes and problem errors", async () => {
+    const request = serve(
+      {},
+      { operations: Host.operations.filter((op) => op !== "runtime.execute") },
+    );
     const created = await request(
       "/notebooks",
       json({ project_id: "p1", name: "Draft" }),
@@ -502,6 +527,10 @@ describe("routing", () => {
   });
 
   it("answers a start with 202 and a later start with 200", async () => {
+    const request = serve(
+      {},
+      { operations: Host.operations.filter((op) => op !== "runtime.execute") },
+    );
     const started = await request("/notebooks/n1/runtime", {
       ...json({}),
       method: "PUT",
@@ -521,9 +550,8 @@ describe("routing", () => {
 });
 
 describe("custom events", () => {
-  const request = serve();
-
   it("publishes an event of any type with its data, and leaves the keys it names alone", async () => {
+    const request = serve();
     const stream = await request("/notebooks/n1/events?kinds=custom");
     const emitted = await request(
       "/notebooks/n1/emit",
@@ -550,9 +578,8 @@ describe("custom events", () => {
 });
 
 describe("streams", () => {
-  const request = serve();
-
   it("serves the catalog as server-sent events and pings when idle", async () => {
+    const request = serve();
     const response = await request("/events");
     expect(response.headers.get("content-type")).toContain("text/event-stream");
     const text = await readUntil(response, ": ping");
@@ -565,6 +592,7 @@ describe("streams", () => {
   });
 
   it("validates stream parameters", async () => {
+    const request = serve();
     for (const [path, headers] of [
       ["/events?kinds=nope", {}],
       ["/events", { "last-event-id": "" }],
@@ -583,6 +611,7 @@ describe("streams", () => {
   });
 
   it("attaches a notebook stream with its headers and resets a foreign cursor", async () => {
+    const request = serve();
     const response = await request("/notebooks/n1/events", {
       headers: {
         "last-event-id": "ffffffff-1",
@@ -598,15 +627,13 @@ describe("streams", () => {
 });
 
 describe("start decisions", () => {
-  const request = serve();
-
-  const start = (decisions: Record<string, string>) =>
-    request("/notebooks/n1/runtime", {
-      ...json({ decisions }, "start-with-decisions"),
-      method: "PUT",
-    });
-
   it("hands the decisions of a start to the backend and fingerprints them", async () => {
+    const request = serve();
+    const start = (decisions: Record<string, string>) =>
+      request("/notebooks/n1/runtime", {
+        ...json({ decisions }, "start-with-decisions"),
+        method: "PUT",
+      });
     expect((await start({ store: "overwrite" })).status).toBe(202);
     const changed = await start({ store: "reload" });
     expect(changed.status).toBe(409);
