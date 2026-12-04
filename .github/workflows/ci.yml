@@ -66,9 +66,17 @@ jobs:
         run: bun run verify:drift
 
   test:
-    name: Test
+    name: Test (${{ matrix.suite }})
     runs-on: "${{ vars.CI_RUNNER_SMALL || 'ubuntu-latest' }}"
-    timeout-minutes: 15
+    timeout-minutes: ${{ matrix.minutes }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { suite: pure, minutes: 15 }
+          - { suite: integration, minutes: 35 }
+          - { suite: browser, minutes: 30 }
+          - { suite: conformance, minutes: 35 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
@@ -86,54 +94,66 @@ jobs:
           key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
           restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
 
-      - name: Prepare the pinned marimo checkout for integration and conformance
+      - name: Prepare the pinned marimo checkout
         run: |
           bun setup --checks
           echo "MARIMO_CHECKOUT=$(bun -p 'require("node:path").resolve(".cache/marimo", require("./package.json").marimo.revision)')" >> "$GITHUB_ENV"
+          echo "CPUs: $(nproc), Node availableParallelism: $(node -p 'require("node:os").availableParallelism()')"
 
       - name: Install uv
+        if: matrix.suite != 'pure'
         run: |
           python3 -m venv "$RUNNER_TEMP/uv"
           "$RUNNER_TEMP/uv/bin/pip" install uv==0.13.10
           echo "$RUNNER_TEMP/uv/bin" >> "$GITHUB_PATH"
 
       - name: Prepare the Python engine
+        if: matrix.suite != 'pure'
         run: uv sync --no-dev --extra sql --python 3.13 --project "$MARIMO_CHECKOUT"
 
-      - name: Test with coverage
-        run: |
-          bun run test:coverage --reporter=default --reporter=junit --outputFile.junit="$RUNNER_TEMP/tests.xml"
-          python3 - <<'PYTHON'
-          import os, pathlib, xml.etree.ElementTree as ET
-          report = ET.parse(pathlib.Path(os.environ["RUNNER_TEMP"], "tests.xml"))
-          cases = [case for suite in report.iter("testsuite") if "Python.test.ts" in suite.attrib["name"] for case in suite.iter("testcase")]
-          assert cases and all(case.find("skipped") is None for case in cases), "Python integration suite did not run"
-          PYTHON
-
-      - name: Install Chromium for browser tests
+      - name: Install Chromium
+        if: matrix.suite == 'browser'
         working-directory: apps/@mori-cli
         run: bunx playwright install --with-deps chromium
 
-      - name: Browser tests
-        run: bun run test:browser
+      - name: Run the ${{ matrix.suite }} tests
+        if: matrix.suite != 'conformance'
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          flags=(--project "$SUITE" --reporter=default --reporter=junit --outputFile.junit="$RUNNER_TEMP/tests.xml")
+          if [[ "$SUITE" == pure ]]; then flags+=(--coverage); fi
+          bunx vp test run "${flags[@]}"
 
-      - name: Run DuckDB host conformance
-        run: python3 scripts/conformance.py sql
+      - name: Require the live Python tests
+        if: matrix.suite == 'integration'
+        run: |
+          python3 - <<'PYTHON'
+          import os, pathlib, xml.etree.ElementTree as ET
+          report = ET.parse(pathlib.Path(os.environ["RUNNER_TEMP"], "tests.xml"))
+          cases = [case for suite in report.iter("testsuite") if "Python.integration.test.ts" in suite.attrib["name"] for case in suite.iter("testcase")]
+          assert cases and all(case.find("skipped") is None for case in cases), "Python integration suite did not run"
+          PYTHON
 
-      - name: Run Python-enabled Compose host conformance
-        run: python3 scripts/conformance.py compose
+      - name: Run host conformance
+        if: matrix.suite == 'conformance'
+        run: |
+          for engine in sql compose js lua malloy; do
+            echo "::group::$engine"
+            python3 scripts/conformance.py "$engine"
+            echo "::endgroup::"
+          done
 
-      - name: Run JavaScript host conformance
-        run: python3 scripts/conformance.py js
-
-      - name: Run Lua host conformance
-        run: python3 scripts/conformance.py lua
-
-      - name: Run Malloy host conformance
-        run: python3 scripts/conformance.py malloy
+      - name: Upload the test report
+        if: ${{ !cancelled() && matrix.suite != 'conformance' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: tests-${{ matrix.suite }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/tests.xml
+          retention-days: 14
 
       - name: Coverage summary
-        if: ${{ !cancelled() && hashFiles('coverage/coverage-summary.json') != '' }}
+        if: ${{ !cancelled() && matrix.suite == 'pure' && hashFiles('coverage/coverage-summary.json') != '' }}
         run: |
           node --input-type=module <<'JS'
           import * as NodeFs from "node:fs";
@@ -142,11 +162,11 @@ jobs:
             (name) => `| ${name} | ${total[name].pct}% | ${total[name].covered}/${total[name].total} |`,
           );
           NodeFs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
-            ["## Coverage", "", "| Metric | Coverage | Covered |", "| --- | ---: | ---: |", ...rows, ""].join("\n"));
+            ["## Coverage of the pure tests", "", "| Metric | Coverage | Covered |", "| --- | ---: | ---: |", ...rows, ""].join("\n"));
           JS
 
       - name: Upload coverage report
-        if: ${{ !cancelled() && hashFiles('coverage/coverage-summary.json') != '' }}
+        if: ${{ !cancelled() && matrix.suite == 'pure' && hashFiles('coverage/coverage-summary.json') != '' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: coverage
