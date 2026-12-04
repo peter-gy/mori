@@ -239,9 +239,82 @@ export function languages(state: State): ReadonlyArray<string> {
   return [...found];
 }
 
+/**
+ * The ids of the cells a reference names: the cell with that id, else the cells with
+ * that name, else the cells whose code defines a variable of that name.
+ */
+export function named(state: State, reference: string): ReadonlyArray<string> {
+  if (state.cells.has(reference)) {
+    return [reference];
+  }
+  const cells = Session.cells(state);
+  const byName = cells.filter((cell) => cell.name === reference);
+  if (byName.length > 0) {
+    return byName.map((cell) => cell.id);
+  }
+  return cells.flatMap((cell) =>
+    state.analysis?.cells[cell.id]?.defs.includes(reference) === true ? [cell.id] : [],
+  );
+}
+
+/** How many single-character edits turn one name into another. */
+const distance = (from: string, to: string) => {
+  let previous = Array.from({ length: to.length + 1 }, (_, index) => index);
+  for (let row = 0; row < from.length; row++) {
+    const next = [row + 1];
+    for (let column = 0; column < to.length; column++) {
+      next.push(
+        Math.min(
+          (previous[column + 1] ?? 0) + 1,
+          (next[column] ?? 0) + 1,
+          (previous[column] ?? 0) + (from[row] === to[column] ? 0 : 1),
+        ),
+      );
+    }
+    previous = next;
+  }
+  return previous[to.length] ?? 0;
+};
+
+/**
+ * Says what a reference that names no cell could have meant: the closest cell name or
+ * defined variable and the cell that defines it, or the cells there are.
+ */
+export function unmatched(state: State, reference: string): string {
+  const cells = Session.cells(state);
+  const candidates = cells.flatMap((cell) => [
+    ...(cell.name === "_" ? [] : [{ text: cell.name, cell, variable: false }]),
+    ...(state.analysis?.cells[cell.id]?.defs ?? []).map((text) => ({
+      text,
+      cell,
+      variable: true,
+    })),
+  ]);
+  const lower = reference.toLowerCase();
+  const scored = candidates
+    .map((candidate) => ({
+      ...candidate,
+      score: distance(lower, candidate.text.toLowerCase()),
+    }))
+    .toSorted((left, right) => left.score - right.score);
+  const best = scored[0];
+  const label = (cell: (typeof cells)[number]) =>
+    cell.name === "_" ? `cell ${cell.id}` : `cell \`${cell.name}\``;
+  if (
+    best !== undefined &&
+    best.score <= Math.max(2, Math.floor(reference.length / 3))
+  ) {
+    return best.variable
+      ? `No cell is named \`${reference}\` or defines it. The closest match is \`${best.text}\`, which ${label(best.cell)} defines.`
+      : `No cell is named \`${reference}\` or defines it. The closest match is ${label(best.cell)}.`;
+  }
+  const names = cells.map((cell) => (cell.name === "_" ? cell.id : cell.name));
+  return `No cell is named \`${reference}\` or defines it. The cells are ${names.slice(0, 30).join(", ")}${names.length > 30 ? ", …" : ""}.`;
+}
+
 /** What to read of a notebook. */
 export interface Options {
-  /** The cells to read in full, by id or name. */
+  /** The ids of the cells to read in full. */
   readonly cells?: ReadonlyArray<string> | undefined;
   /** Whether to read every cell in full. */
   readonly full?: boolean | undefined;
@@ -395,8 +468,7 @@ export function cells(state: State, options: Options = {}) {
     };
   }
   const chosen = all.filter(
-    (entry) =>
-      options.full === true || wanted.has(entry.cell.id) || wanted.has(entry.cell.name),
+    (entry) => options.full === true || wanted.has(entry.cell.id),
   );
   const { taken, rest } = page(chosen.map((entry) => detail(state, entry)));
   return { overview: false, cells: taken, more: rest.map((cell) => cell.id) };

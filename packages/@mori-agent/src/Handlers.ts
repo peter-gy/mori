@@ -276,20 +276,29 @@ const until = (
     ),
   );
 
-/** The cell a reference names, by id or name. */
+/** The one cell a reference names by id, name, or a variable it defines. */
 const cellOf = (opened: Hosts.Opened, reference: string) => {
-  const cells = opened.session.state.cells;
-  return (
-    cells.get(reference) ?? [...cells.values()].find((cell) => cell.name === reference)
-  );
+  const state = opened.session.state;
+  const found = Digest.named(state, reference);
+  return found.length === 1 ? state.cells.get(found[0] ?? "") : undefined;
 };
 
-const unknownCell = (reference: string) =>
-  Failure.local(
-    "Unknown cell",
-    `The notebook has no cell ${reference}.`,
-    "Call notebook_read to list its cells with their ids and names.",
-  );
+/** Why a reference names no one cell, with what it could have meant. */
+const unknownCell = (opened: Hosts.Opened, reference: string) => {
+  const state = opened.session.state;
+  const found = Digest.named(state, reference);
+  return found.length > 1
+    ? Failure.local(
+        "Which cell?",
+        `${found.length} cells define \`${reference}\`: ${found.map((id) => state.cells.get(id)?.name ?? id).join(", ")}.`,
+        "Name the cell by its id.",
+      )
+    : Failure.local(
+        "Unknown cell",
+        Digest.unmatched(state, reference),
+        "Call notebook_read for every cell's name and the names it defines.",
+      );
+};
 
 const unread = (
   what: string,
@@ -509,7 +518,7 @@ const plan = (opened: Hosts.Opened, changes: ReadonlyArray<Change>, read: Reads.
             (change) => change.kind === "create_cell" && change.cell.id === reference,
           )
           ? Effect.succeed(reference)
-          : Effect.fail(unknownCell(reference))
+          : Effect.fail(unknownCell(opened, reference))
         : Effect.succeed(found.id);
     };
     for (const change of changes) {
@@ -539,7 +548,7 @@ const plan = (opened: Hosts.Opened, changes: ReadonlyArray<Change>, read: Reads.
         case "replace_cell": {
           const current = cellOf(opened, change.cell.id);
           if (current === undefined) {
-            return yield* Effect.fail(unknownCell(change.cell.id));
+            return yield* Effect.fail(unknownCell(opened, change.cell.id));
           }
           const base = change.base_etag ?? read.cells[current.id];
           if (base === undefined) {
@@ -573,8 +582,7 @@ const plan = (opened: Hosts.Opened, changes: ReadonlyArray<Change>, read: Reads.
           const declaring = [...state.cells.values()].filter(
             (candidate) =>
               (change.cell === undefined ||
-                candidate.id === change.cell ||
-                candidate.name === change.cell) &&
+                Digest.named(state, change.cell).includes(candidate.id)) &&
               described
                 .get(candidate.id)
                 ?.parameters.some((parameter) => parameter.name === change.name) ===
@@ -716,7 +724,15 @@ export const layer = toolkit.toLayer(
         Effect.gen(function* () {
           const opened = yield* hosts.open({ host, notebook });
           const state = opened.session.state;
-          const digest = Digest.notebook(state, { cells, full });
+          const ids: Array<string> = [];
+          for (const reference of cells ?? []) {
+            const found = Digest.named(state, reference);
+            if (found.length === 0) {
+              return yield* Effect.fail(unknownCell(opened, reference));
+            }
+            ids.push(...found);
+          }
+          const digest = Digest.notebook(state, { cells: ids, full });
           // A read records the etag of each cell whose code it showed, and of each
           // cell whose source parameters the overview showed for set_parameter.
           yield* reads.record(readKey(opened), {
@@ -976,7 +992,7 @@ export const layer = toolkit.toLayer(
           for (const reference of named) {
             const found = cellOf(opened, reference);
             if (found === undefined) {
-              return yield* Effect.fail(unknownCell(reference));
+              return yield* Effect.fail(unknownCell(opened, reference));
             }
             const etag = read.cells[found.id];
             requested.push(

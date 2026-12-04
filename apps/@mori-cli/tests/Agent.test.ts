@@ -406,6 +406,43 @@ describe("mori mcp", () => {
     }
   }, 120_000);
 
+  it("finds a cell by a variable it defines, and names the cell that defines the closest one", async () => {
+    const session = await mcp();
+    try {
+      const target = { host: "mori-js", notebook: "pricing.js" };
+      const read = await session.call(Read, "notebook_read", {
+        ...target,
+        cells: ["effectiveChurn"],
+      });
+      expect(read.cells.map((cell) => cell.name)).toEqual(["economics"]);
+      expect(read.cells[0]?.defines).toContain("effectiveChurn");
+
+      const ran = await session.call(Ran, "runtime_run", {
+        ...target,
+        cells: ["effectiveChurn"],
+      });
+      expect(ran.run.executions.map((execution) => execution.cell)).toContain(
+        "economics",
+      );
+
+      const missing = await session.fail("notebook_read", {
+        ...target,
+        cells: ["effectiveChrun"],
+      });
+      expect(missing.problem.title).toBe("Unknown cell");
+      expect(missing.problem.detail).toContain(
+        "`effectiveChurn`, which cell `economics` defines",
+      );
+      const unrun = await session.fail("runtime_run", {
+        ...target,
+        cells: ["effectiveChrun"],
+      });
+      expect(unrun.problem.detail).toContain("which cell `economics` defines");
+    } finally {
+      await session.close();
+    }
+  }, 60_000);
+
   it("lists a database's relations by name, then the ones it names in full", async () => {
     const session = await mcp();
     try {

@@ -58,7 +58,9 @@ const notebook = Schema.String.annotate({
   description: "A notebook's id, path, or name.",
 });
 const target = { host, notebook };
-const cell = Schema.String.annotate({ description: "A cell's id or name." });
+const cell = Schema.String.annotate({
+  description: "A cell's id or name, or a variable it defines.",
+});
 const wait = Schema.optionalKey(
   Schema.Boolean.annotate({
     description: "Wait for the results. Defaults to true.",
@@ -161,7 +163,7 @@ export const NotebookRead = tool(
     cells: Schema.optionalKey(
       Schema.Array(Schema.String).annotate({
         description:
-          "Cells to read in full, by id or name. A read returns as many as fit and names the rest in `more`.",
+          "Cells to read in full, by id, name, or a variable they define. A read returns as many as fit and names the rest in `more`.",
       }),
     ),
     full: Schema.optionalKey(
