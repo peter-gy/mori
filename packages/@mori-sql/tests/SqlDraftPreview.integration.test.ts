@@ -157,7 +157,7 @@ it("interrupts timed-out DuckDB drafts and frees the slot on client abort", asyn
   } finally {
     await host.close();
   }
-}, 10_000);
+});
 
 it("refuses draft preview on a SQLite notebook", async () => {
   const host = await setup("sqlite");

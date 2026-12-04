@@ -73,7 +73,7 @@ describe("SQLite host", () => {
     );
     await s.add("b", "SELECT * FROM seed");
     expect(await s.run("b")).toMatchObject({ outcome: { kind: "succeeded" } });
-  }, 20_000);
+  });
   it("publishes an external update to every attachment and outdates a direct consumer", async () => {
     const initial = await snapshot(s.notebook);
     const id = initial.cells.find((c) => c.name === "paper_metrics")!.id;

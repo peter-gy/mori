@@ -201,7 +201,7 @@ it("stops a cancelled in-memory SQLite catalog read and keeps the session's temp
       }),
     ),
   );
-}, 15_000);
+});
 
 it("reads the in-memory SQLite session's committed rows through the catalog", async () => {
   await Effect.runPromise(
@@ -603,7 +603,7 @@ describe.each([
         expect(await total(db, result.relation)).toBe(5000);
       },
     );
-  }, 20_000);
+  });
 
   it("stops an endless wide result near the byte budget", async () => {
     const bytes = 8 * 1024 * 1024;
@@ -618,7 +618,7 @@ describe.each([
       expect(relation.rows).toBeLessThan(10_000);
       expect(await total(db, relation)).toBe(relation.rows);
     });
-  }, 20_000);
+  });
 
   it("retains a result that ends exactly at the row budget in full", async () => {
     await retained(exact, { rows: 5000, bytes: 64 * 1024 * 1024 }, async (result) => {
@@ -759,5 +759,5 @@ describe.each([
       await Effect.runPromise(Scope.close(scope, Exit.void));
       await Fs.rm(dir, { recursive: true, force: true });
     }
-  }, 20_000);
+  });
 });

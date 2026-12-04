@@ -179,7 +179,7 @@ describe("interrupts", () => {
     } finally {
       await s.close();
     }
-  }, 20_000);
+  });
 });
 
 describe("live values", () => {

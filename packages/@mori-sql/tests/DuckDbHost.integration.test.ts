@@ -124,7 +124,7 @@ describe("DuckDB host", () => {
       "SELECT sum(sin(i+j)) FROM range(1000000) a(i),range(1000000) b(j)",
       "interrupt",
     );
-  }, 20_000);
+  });
   it("updates bound table revisions on writes to a fork", async () => {
     const fork = await Effect.runPromise(s.sql.forkDatabase(s.handle.id));
     const peer = s.client.notebook(fork.id);

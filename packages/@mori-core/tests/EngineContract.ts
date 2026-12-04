@@ -150,6 +150,5 @@ export const suite = (
           yield* backend.stop(second);
           yield* reported(ending(second));
         }).pipe(Effect.scoped),
-      20_000,
     );
   });
