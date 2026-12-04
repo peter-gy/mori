@@ -671,6 +671,62 @@ describe("mori mcp drives every host type", () => {
     }
   }, 120_000);
 
+  it.each([
+    { host: "mori-js", notebook: "pricing.js" },
+    { host: "mori-lua", notebook: "physics.lua" },
+    { host: "mori-sql", notebook: "research_graph.sqlite" },
+    { host: "mori-malloy", notebook: "shop.malloynb" },
+    ...(checkout
+      ? [
+          { host: "mori-compose", notebook: "members.mori" },
+          { host: "marimo", notebook: "queueing.py" },
+        ]
+      : []),
+  ])(
+    "runs the cells of $notebook again once its runtime restarts",
+    async (target) => {
+      const session = await mcp();
+      try {
+        const timeout_ms = 180_000;
+        // Every cell runs, so each one reads current before the restart.
+        await session.call(Schema.Json, "runtime_run", { ...target, timeout_ms });
+        const before = await session.call(Read, "notebook_read", {
+          ...target,
+          code: false,
+        });
+        const current = before.cells.filter((cell) => cell.status === "current");
+        expect(current.length).toBeGreaterThan(0);
+
+        await session.call(Schema.Json, "runtime_restart", { ...target, timeout_ms });
+        const restarted = await session.call(Read, "notebook_read", {
+          ...target,
+          code: false,
+        });
+        const ended = restarted.cells.filter(
+          (cell) => cell.status === "outdated (ended)",
+        );
+        expect(ended.map((cell) => cell.name)).toEqual(
+          expect.arrayContaining(current.map((cell) => cell.name)),
+        );
+
+        const rerun = await session.call(Ran, "runtime_run", { ...target, timeout_ms });
+        for (const cell of current) {
+          expect(ran(rerun.run, cell.name)?.outcome, cell.name).toBe("succeeded");
+        }
+        const after = await session.call(Read, "notebook_read", {
+          ...target,
+          code: false,
+        });
+        expect(after.cells.map((cell) => cell.status)).not.toContain(
+          "outdated (ended)",
+        );
+      } finally {
+        await session.close();
+      }
+    },
+    240_000,
+  );
+
   it("moves a Lua notebook's live gravity with no runtime running, keeping the source", async () => {
     const session = await mcp();
     try {
@@ -874,6 +930,45 @@ describe("mori mcp drives every host type", () => {
           timeout_ms: 180_000,
         });
         expect(committed.binding).toMatchObject({ value: 12, revision: 1 });
+      } finally {
+        await session.close();
+      }
+    },
+    240_000,
+  );
+
+  it.skipIf(!checkout)(
+    "links growth from pricing.js again after pricing.js restarts",
+    async () => {
+      const session = await mcp();
+      try {
+        const pricing = { host: "mori-js", notebook: "pricing.js" };
+        const members = { host: "mori-compose", notebook: "members.mori" };
+        await session.call(Schema.Json, "runtime_run", pricing);
+        const linked = await session.call(Ran, "runtime_run", {
+          ...members,
+          cells: ["assumptions"],
+          timeout_ms: 180_000,
+        });
+        expect(ran(linked.run, "assumptions")?.outcome).toBe("succeeded");
+
+        await session.call(Schema.Json, "runtime_restart", pricing);
+        const unbound = await session.call(Schema.Json, "runtime_run", {
+          ...members,
+          cells: ["assumptions"],
+          timeout_ms: 180_000,
+        });
+        expect(JSON.stringify(unbound)).toContain(
+          "pricing.js does not bind growth yet",
+        );
+        const stale = await session.call(Ran, "runtime_run", pricing);
+        expect(ran(stale.run, "growth")?.outcome).toBe("succeeded");
+        const relinked = await session.call(Ran, "runtime_run", {
+          ...members,
+          cells: ["assumptions"],
+          timeout_ms: 180_000,
+        });
+        expect(ran(relinked.run, "assumptions")?.outcome).toBe("succeeded");
       } finally {
         await session.close();
       }

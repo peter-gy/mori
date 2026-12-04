@@ -44,6 +44,7 @@ const ansi = {
   updated: "\u001b[33m",
   edited: "\u001b[35m",
   replaced: "\u001b[36m",
+  ended: "\u001b[2m",
   running: "\u001b[34m",
   queued: "\u001b[2m",
   unexecuted: "\u001b[2m",

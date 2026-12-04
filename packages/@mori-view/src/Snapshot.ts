@@ -49,7 +49,7 @@ export const Status = Schema.Literals([
 export type Status = typeof Status.Type;
 
 /** Why an outdated result no longer describes the notebook, from most to least severe. */
-export const Reason = Schema.Literals(["replaced", "updated", "edited"]);
+export const Reason = Schema.Literals(["ended", "replaced", "updated", "edited"]);
 export type Reason = typeof Reason.Type;
 
 /** Rendered data with its media type, such as `text/html` or `image/png` in base64. */

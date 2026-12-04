@@ -2,7 +2,7 @@ import { Schema } from "effect";
 import { Schemas } from "@mori/protocol/Schemas";
 import { describe, expect, it } from "@effect/vitest";
 import * as Snapshot from "../src/Snapshot.ts";
-import { bound, cell, ran, state } from "./fixtures.ts";
+import { bound, cell, live, ran, state } from "./fixtures.ts";
 
 const growth = cell("growth", "growth = 0.08");
 const forecast = cell("forecast", "forecast = [growth * month for month in range(12)]");
@@ -23,6 +23,7 @@ const settled = state({
     ran("e3", summary, { forecast: { execution_id: "e2", update: 0 } }),
   ],
   variables: [bound("growth", "e1"), bound("forecast", "e2"), bound("summary", "e3")],
+  runtime: live,
 });
 
 const prompt = (id: string, execution: string) =>
@@ -62,13 +63,7 @@ describe("Snapshot.fromState", () => {
   });
 
   it("keeps live bindings and scratch prompts when the cell source is withheld", () => {
-    const runtime = Schema.decodeUnknownSync(Schemas.Runtime)({
-      id: "rt1",
-      notebook_id: "n1",
-      marimo_version: null,
-      created_at: "2026-11-27T12:00:01.000Z",
-      state: { status: "ready" },
-    });
+    const runtime = live;
     const before = ran("previous", growth);
     const scratch = Schema.decodeUnknownSync(Schemas.Execution)({
       ...before,
@@ -120,6 +115,26 @@ describe("Snapshot.fromState", () => {
       ["summary", "outdated", "edited"],
     ]);
     expect(snapshot.cells[2]?.detail).toContain("forecast comes from cell forecast");
+    expect(Snapshot.stale(snapshot).map((item) => item.id)).toEqual([
+      "growth",
+      "forecast",
+      "summary",
+    ]);
+  });
+
+  it("marks every result of a runtime that ended as stale until it runs again", () => {
+    const restarted = Schema.decodeUnknownSync(Schemas.Runtime)({
+      ...live,
+      id: "rt2",
+      state: { status: "ready" },
+    });
+    const snapshot = Snapshot.fromState({ ...settled, runtime: restarted });
+
+    expect(snapshot.cells.map((item) => [item.id, item.status, item.reason])).toEqual([
+      ["growth", "outdated", "ended"],
+      ["forecast", "outdated", "ended"],
+      ["summary", "outdated", "ended"],
+    ]);
     expect(Snapshot.stale(snapshot).map((item) => item.id)).toEqual([
       "growth",
       "forecast",

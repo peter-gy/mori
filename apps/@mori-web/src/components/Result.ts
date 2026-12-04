@@ -22,6 +22,7 @@ export function statusText(cell: Pick<Snapshot.Cell, "status" | "reason">): stri
 
 /** What the reason for an outdated result means, in a phrase. */
 export const reasonText: Record<Snapshot.Reason, string> = {
+  ended: "It ran in a runtime that has ended",
   edited: "Its code changed since it ran",
   updated: "A value it read was updated",
   replaced: "A value it read was bound again",

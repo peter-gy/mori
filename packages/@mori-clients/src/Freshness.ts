@@ -2,11 +2,17 @@
  * Decides whether each cell's result is current, following the host protocol's rules
  * for variables and result freshness.
  *
- * A completed cell execution is current while its code fingerprint matches its cell,
- * every variable it read still holds the revision it recorded in `depends_on`, every
- * name it recorded as unbound is still unbound, and the executions that bound those
- * variables are current themselves. Otherwise it is outdated, and the reason is the
- * most severe of `replaced`, `updated`, and `edited` that applies anywhere upstream.
+ * A completed cell execution is current while the notebook's runtime produced it and
+ * has not ended, its code fingerprint matches its cell, every variable it read still
+ * holds the revision it recorded in `depends_on`, every name it recorded as unbound is
+ * still unbound, and the executions that bound those variables are current themselves.
+ * Otherwise it is outdated, and the reason is the most severe of `ended`, `replaced`,
+ * `updated`, and `edited` that applies anywhere upstream.
+ *
+ * The host protocol keeps a result and its variables after its runtime ends, and calls
+ * such a result not live. A result that is not live is outdated with reason `ended`,
+ * because the runtime that would run its readers holds none of its values, so a run of
+ * the stale cells must run it again.
  *
  * @example
  * ```ts
@@ -20,15 +26,14 @@
  *
  * @module
  */
-import type {
-  CellOutput,
-  ExecutionOutput,
-  RuntimeOutput,
-  VariableOutput,
-} from "@mori/protocol/Schemas";
+import type { ExecutionOutput } from "@mori/protocol/Schemas";
 
-/** Why an outdated result no longer describes the notebook, from most to least severe. */
-export type Reason = "replaced" | "updated" | "edited";
+/**
+ * Why an outdated result no longer describes the notebook, from most to least severe.
+ *
+ * `ended` means the runtime that produced the result has ended or was replaced.
+ */
+export type Reason = "ended" | "replaced" | "updated" | "edited";
 
 /** How a completed execution ended, such as `succeeded` or `failed`. */
 export type Outcome = Extract<
@@ -44,8 +49,6 @@ export type Freshness =
   | {
       readonly status: "current";
       readonly executionId: string;
-      /** Whether the result came from the notebook's runtime while it has not ended. */
-      readonly live: boolean;
       readonly outcome: Outcome;
     }
   | {
@@ -54,20 +57,70 @@ export type Freshness =
       /** A sentence naming the variable or cell that made the result outdated. */
       readonly detail: string;
       readonly executionId: string;
-      readonly live: boolean;
       readonly outcome: Outcome;
     };
 
-/** The notebook state freshness reads, keyed by object id as a notebook stream delivers it. */
-export interface Inputs {
-  readonly cells: ReadonlyMap<string, CellOutput>;
-  readonly executions: ReadonlyMap<string, ExecutionOutput>;
-  readonly variables: ReadonlyMap<string, VariableOutput>;
-  /** The notebook's runtime. Missing or null when it has none. */
-  readonly runtime?: RuntimeOutput | null | undefined;
+/** A variable's revision: the execution that produced its value and the updates since. */
+export interface Revision {
+  readonly execution_id: string;
+  readonly update: number;
 }
 
-const severity: Record<Reason, number> = { replaced: 0, updated: 1, edited: 2 };
+/** The fields of a protocol `Cell` that freshness reads. */
+export interface Cell {
+  readonly id: string;
+  readonly name: string;
+  readonly code_fingerprint: string;
+}
+
+/** The fields of a protocol `Execution` that freshness reads. */
+export interface Execution {
+  readonly id: string;
+  readonly cell_id: string | null;
+  readonly runtime_id: string | null;
+  readonly code_fingerprint: string;
+  readonly state:
+    | { readonly status: "queued" | "running" }
+    | {
+        readonly status: "completed";
+        readonly outcome: { readonly kind: Outcome; readonly reason?: string };
+        readonly depends_on: Readonly<Record<string, Revision | null>>;
+      };
+}
+
+/** The fields of a protocol `Variable` that freshness reads. */
+export interface Variable {
+  readonly name: string;
+  readonly execution_id: string;
+  readonly revision: Revision;
+}
+
+/** The fields of a protocol `Runtime` that freshness reads. */
+export interface Runtime {
+  readonly id: string;
+  readonly state: { readonly status: string };
+}
+
+/**
+ * The notebook state freshness reads, keyed by object id as a notebook stream delivers it.
+ *
+ * A notebook stream's records satisfy these types, and so do the plain records of the
+ * model in `specs/RuntimeFreshness.tla.ts`, which checks {@link compute} itself.
+ */
+export interface Inputs {
+  readonly cells: ReadonlyMap<string, Cell>;
+  readonly executions: ReadonlyMap<string, Execution>;
+  readonly variables: ReadonlyMap<string, Variable>;
+  /** The notebook's runtime, or null when it has none. */
+  readonly runtime: Runtime | null;
+}
+
+const severity: Record<Reason, number> = {
+  ended: 0,
+  replaced: 1,
+  updated: 2,
+  edited: 3,
+};
 
 interface Verdict {
   readonly reason: Reason;
@@ -81,9 +134,11 @@ interface Verdict {
  * The unfinished execution takes precedence regardless of snapshot order. A
  * superseded attempt never replaces the cell’s result.
  */
-export function cellExecutions(executions: ReadonlyMap<string, ExecutionOutput>) {
-  const current = new Map<string, ExecutionOutput>();
-  const completed = new Map<string, ExecutionOutput>();
+export function cellExecutions<E extends Execution>(
+  executions: ReadonlyMap<string, E>,
+) {
+  const current = new Map<string, E>();
+  const completed = new Map<string, E>();
 
   for (const execution of executions.values()) {
     const id = execution.cell_id;
@@ -109,21 +164,21 @@ export function cellExecutions(executions: ReadonlyMap<string, ExecutionOutput>)
 /** A variable an execution read whose value another execution bound. */
 interface Edge {
   readonly name: string;
-  readonly binder: ExecutionOutput;
+  readonly binder: Execution;
 }
 
 /**
  * Computes the freshness of every cell.
  *
  * Cells without an execution are `unexecuted`. Scratch executions are not compared.
- * Each execution's own reasons come first: its code changed, or a variable it read
- * was bound again, unbound, or updated. Outdatedness then flows from binders to
+ * Each execution's own reasons come first: its runtime is not the notebook's live one,
+ * its code changed, or a variable it read was bound again, unbound, or updated. Outdatedness then flows from binders to
  * readers until nothing changes, so executions in a dependency cycle share the most
  * severe reason that reaches the cycle, whichever cell is judged first.
  */
 export function compute(inputs: Inputs): ReadonlyMap<string, Freshness> {
   const { cells, executions, variables, runtime } = inputs;
-  const byName = new Map<string, Array<VariableOutput>>();
+  const byName = new Map<string, Array<Variable>>();
 
   for (const variable of variables.values()) {
     const named = byName.get(variable.name);
@@ -148,6 +203,16 @@ export function compute(inputs: Inputs): ReadonlyMap<string, Freshness> {
     const found: Array<Verdict> = [];
     const upstream: Array<Edge> = [];
     const cell = execution.cell_id === null ? undefined : cells.get(execution.cell_id);
+
+    if (execution.runtime_id !== liveRuntime) {
+      found.push({
+        reason: "ended",
+        detail:
+          cell === undefined
+            ? "It ran in a runtime that has ended"
+            : `${cellLabel(cell)} ran in a runtime that has ended`,
+      });
+    }
 
     if (cell === undefined) {
       found.push({ reason: "edited", detail: "Its cell was deleted" });
@@ -221,7 +286,7 @@ export function compute(inputs: Inputs): ReadonlyMap<string, Freshness> {
   // shortest explanation within it. Ties follow the execution's depends_on order.
   const verdicts = new Map<string, Verdict>();
   const distance = new Map<string, number>();
-  for (const reason of ["replaced", "updated", "edited"] as const) {
+  for (const reason of ["ended", "replaced", "updated", "edited"] as const) {
     const queue: Array<string> = [];
     for (const [id, own] of direct) {
       if (own?.reason === reason && !verdicts.has(id)) {
@@ -275,7 +340,6 @@ export function compute(inputs: Inputs): ReadonlyMap<string, Freshness> {
       continue;
     }
 
-    const live = liveRuntime !== undefined && execution.runtime_id === liveRuntime;
     const verdict = verdicts.get(execution.id);
     result.set(
       cell.id,
@@ -283,14 +347,12 @@ export function compute(inputs: Inputs): ReadonlyMap<string, Freshness> {
         ? {
             status: "current",
             executionId: execution.id,
-            live,
             outcome: state.outcome.kind,
           }
         : {
             status: "outdated",
             ...verdict,
             executionId: execution.id,
-            live,
             outcome: state.outcome.kind,
           },
     );
@@ -299,11 +361,11 @@ export function compute(inputs: Inputs): ReadonlyMap<string, Freshness> {
   return result;
 }
 
-function cellLabel(cell: CellOutput): string {
+function cellLabel(cell: Cell): string {
   return cell.name === "_" ? `Cell ${cell.id}` : `Cell ${cell.name}`;
 }
 
-function nameOf(cells: ReadonlyMap<string, CellOutput>, cellId: string): string {
+function nameOf(cells: ReadonlyMap<string, Cell>, cellId: string): string {
   const cell = cells.get(cellId);
 
   return cell === undefined ? `cell ${cellId}` : cellLabel(cell).toLowerCase();
@@ -344,7 +406,7 @@ export function describe(freshness: Freshness): string {
   return freshness.status;
 }
 
-/** The glyph clients show for a state: `●`, `◐`, `✎`, `↻`, `◌`, `▶`, `⧗`, or `✕`. */
+/** The glyph clients show for a state: `●`, `○`, `◐`, `✎`, `↻`, `◌`, `▶`, `⧗`, or `✕`. */
 export function glyph(freshness: Freshness): string {
   switch (freshness.status) {
     case "unexecuted":
@@ -356,11 +418,16 @@ export function glyph(freshness: Freshness): string {
     case "current":
       return freshness.outcome === "failed" ? "✕" : "●";
     case "outdated":
-      return freshness.reason === "updated"
-        ? "◐"
-        : freshness.reason === "edited"
-          ? "✎"
-          : "↻";
+      switch (freshness.reason) {
+        case "ended":
+          return "○";
+        case "updated":
+          return "◐";
+        case "edited":
+          return "✎";
+        case "replaced":
+          return "↻";
+      }
   }
 }
 

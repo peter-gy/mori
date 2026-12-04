@@ -1,0 +1,279 @@
+/**
+ * Cell freshness across a notebook's runtimes: what `Freshness.compute` reports for each
+ * cell while runtimes start, stop, exit, and restart, and cells run and change.
+ *
+ * The records are the ones a host publishes, as `Notebook.ts` and `executions.ts` in
+ * @mori/core keep them. A run plans the cell's execution, which takes its previous
+ * execution's variables out of the namespace, and later completes it, binding what it
+ * defines and stamping `depends_on` with the revision the namespace holds for each name
+ * it reads, or null. A runtime that ends completes its unfinished execution and forgets
+ * every binding, while its results and their variables stay published. A restart ends
+ * the runtime and publishes its replacement `starting`.
+ *
+ * Cell `a` binds `x` and cell `b` reads it. The rules hold the shipped
+ * `Freshness.compute` to the invariant that a cell reads current only if the live
+ * runtime executed it and holds the values it bound and read.
+ *
+ * @covers packages/@mori-clients/src/Freshness.ts 85a88662248bc220
+ * @covers packages/@mori-core/src/Notebook.ts ddf8efdee38983fe
+ * @covers packages/@mori-core/src/internal/executions.ts e2d2df135274a449
+ * @bounds two cells, two runtimes, three executions, one edit of `a`
+ * @module
+ */
+import * as Freshness from "../src/Freshness.ts";
+
+type CellId = "a" | "b";
+type Status = "starting" | "ready" | "ended";
+
+interface Execution {
+  readonly id: string;
+  readonly runtime: string;
+  readonly fingerprint: number;
+  readonly status: "running" | "completed";
+  readonly dependsOn: Record<string, Freshness.Revision | null>;
+}
+
+const cells: ReadonlyArray<CellId> = ["a", "b"];
+
+// The notebook's runtime as `setRuntime` publishes it, with how many have started.
+let runtime = "none";
+let status: Status = "ended";
+let runtimes = 0;
+// Each cell's code, as an edit count, and its latest execution.
+const fingerprint = new Map<CellId, number>([
+  ["a", 0],
+  ["b", 0],
+]);
+const latest = new Map<CellId, Execution | null>([
+  ["a", null],
+  ["b", null],
+]);
+let executions = 0;
+// The published variable `x`, retained after its runtime ends, and the execution the
+// live namespace binds `x` to, as `Executions` keeps `#names`.
+let variable: string | "none" = "none";
+let namespace: string | "none" = "none";
+
+const running = () => cells.find((cell) => latest.get(cell)?.status === "running");
+
+/** endRuntime(): completes the unfinished execution and forgets every binding. */
+const end = () => {
+  const cell = running();
+  const execution = cell === undefined ? null : (latest.get(cell) ?? null);
+  if (cell !== undefined && execution !== null) {
+    latest.set(cell, { ...execution, status: "completed" });
+  }
+  namespace = "none";
+  status = "ended";
+};
+
+const begin = () => {
+  runtimes += 1;
+  runtime = "rt" + String(runtimes);
+  status = "starting";
+};
+
+/** start(): a notebook without a live runtime starts one. */
+export const start = () => {
+  if (status !== "ended" || runtimes === 2) {
+    return;
+  }
+  begin();
+};
+
+/** The backend's Running report. */
+export const ready = () => {
+  if (status !== "starting") {
+    return;
+  }
+  status = "ready";
+};
+
+/** stop(): only a ready runtime stops. */
+export const stop = () => {
+  if (status !== "ready") {
+    return;
+  }
+  end();
+};
+
+/** The backend's Exited report, from a runtime that is starting or ready. */
+export const exit = () => {
+  if (status === "ended") {
+    return;
+  }
+  end();
+};
+
+/** restart(): a ready runtime ends, and its replacement is published starting. */
+export const restart = () => {
+  if (status !== "ready" || runtimes === 2) {
+    return;
+  }
+  end();
+  begin();
+};
+
+/**
+ * plan(): a ready runtime runs one cell at a time. The cell's previous execution gives
+ * up its variables, in the namespace and in the published records.
+ */
+export const run = (cell: CellId) => {
+  if (status !== "ready" || running() !== undefined || executions === 3) {
+    return;
+  }
+  executions += 1;
+  const id = "e" + String(executions);
+  const previous = latest.get(cell);
+  if (cell === "a" && previous !== null && previous !== undefined) {
+    if (variable === previous.id) {
+      variable = "none";
+    }
+    if (namespace === previous.id) {
+      namespace = "none";
+    }
+  }
+  latest.set(cell, {
+    id,
+    runtime,
+    fingerprint: fingerprint.get(cell) ?? 0,
+    status: "running",
+    dependsOn: {},
+  });
+};
+
+/** complete(): `a` binds `x`, and `b` records the revision of `x` the namespace holds. */
+export const finish = () => {
+  const cell = running();
+  const execution = cell === undefined ? null : (latest.get(cell) ?? null);
+  if (cell === undefined || execution === null) {
+    return;
+  }
+  if (cell === "a") {
+    variable = execution.id;
+    namespace = execution.id;
+    latest.set(cell, { ...execution, status: "completed" });
+    return;
+  }
+  latest.set(cell, {
+    ...execution,
+    status: "completed",
+    dependsOn: {
+      x: namespace === "none" ? null : { execution_id: namespace, update: 0 },
+    },
+  });
+};
+
+/** An edit changes the code of `a` once, which outdates `b` through `x`. */
+export const edit = () => {
+  if ((fingerprint.get("a") ?? 0) === 1) {
+    return;
+  }
+  fingerprint.set("a", 1);
+};
+
+/** What a client's stream holds, as `Freshness.compute` reads it. */
+const inputs = (): Freshness.Inputs => {
+  const records = new Map<string, Freshness.Execution>();
+  for (const cell of cells) {
+    const execution = latest.get(cell);
+    if (execution !== null && execution !== undefined) {
+      records.set(execution.id, {
+        id: execution.id,
+        cell_id: cell,
+        runtime_id: execution.runtime,
+        code_fingerprint: "f" + String(execution.fingerprint),
+        state:
+          execution.status === "running"
+            ? { status: "running" }
+            : {
+                status: "completed",
+                outcome: { kind: "succeeded" },
+                depends_on: execution.dependsOn,
+              },
+      });
+    }
+  }
+  return {
+    runtime: runtime === "none" ? null : { id: runtime, state: { status } },
+    cells: new Map(
+      cells.map((cell) => [
+        cell,
+        { id: cell, name: cell, code_fingerprint: "f" + String(fingerprint.get(cell)) },
+      ]),
+    ),
+    executions: records,
+    variables:
+      variable === "none"
+        ? new Map()
+        : new Map([
+            [
+              "x",
+              {
+                name: "x",
+                execution_id: variable,
+                revision: { execution_id: variable, update: 0 },
+              },
+            ],
+          ]),
+  };
+};
+
+const current = (cell: CellId) =>
+  Freshness.compute(inputs()).get(cell)?.status === "current";
+
+/** @terminating */
+export const exhausted = () => executions === 3 || runtimes === 2;
+
+// Rules
+
+/** A cell reads current only while the runtime that executed it is live. */
+export const currentOnlyFromTheLiveRuntime = () =>
+  cells.every(
+    (cell) =>
+      !current(cell) || (latest.get(cell)?.runtime === runtime && status !== "ended"),
+  );
+
+/** A current `a` is the execution the live namespace binds `x` to. */
+export const currentHoldsItsBindings = () =>
+  !current("a") || namespace === latest.get("a")?.id;
+
+/**
+ * A current `b` read what the live namespace holds now: the revision of `x` it
+ * recorded, or nothing when it recorded `x` as unbound.
+ */
+export const currentReadsWhatTheRuntimeHolds = () => {
+  const read = latest.get("b")?.dependsOn.x;
+  return (
+    !current("b") ||
+    (read === null || read === undefined
+      ? namespace === "none"
+      : namespace === read.execution_id)
+  );
+};
+
+/** After a restart, nothing reads current until it runs in the new runtime. */
+export const restartLeavesNothingCurrent = () =>
+  status !== "starting" || cells.every((cell) => !current(cell));
+
+/**
+ * The model's observable state, which property tests compare with a real notebook: each
+ * cell's freshness as `status (reason)`, and the runtime's status with the runtimes and
+ * executions the bounds count. It returns a record, not a boolean, so tla-ts evaluates
+ * it without treating it as a rule.
+ */
+export const observe = () => {
+  const freshness = Freshness.compute(inputs());
+  const of = (cell: CellId) => {
+    const state = freshness.get(cell);
+    return state?.status === "outdated"
+      ? state.status + " (" + state.reason + ")"
+      : (state?.status ?? "unexecuted");
+  };
+  return {
+    cells: { a: of("a"), b: of("b") },
+    runtime: runtime === "none" ? "none" : status,
+    runtimes,
+    executions,
+  };
+};

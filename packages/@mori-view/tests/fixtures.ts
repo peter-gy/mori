@@ -64,6 +64,15 @@ export const ran = (
     },
   });
 
+/** The ready runtime `rt1`, which produced every result {@link ran} makes. */
+export const live = Schema.decodeUnknownSync(Schemas.Runtime)({
+  id: "rt1",
+  notebook_id: "n1",
+  marimo_version: null,
+  created_at: "2026-11-27T12:00:01.000Z",
+  state: { status: "ready" },
+});
+
 /** A variable `name` that `execution` bound. */
 export const bound = (name: string, execution: string, update = 0) =>
   Schema.decodeUnknownSync(Schemas.Variable)({
@@ -90,6 +99,8 @@ export function state(options: {
   readonly syntax?: typeof Syntax.Syntax.Encoded;
   /** The record `syntax` replaced. */
   readonly previousSyntax?: typeof Syntax.Syntax.Encoded;
+  /** The notebook's runtime. Defaults to none. */
+  readonly runtime?: Protocol.RuntimeOutput;
 }): State {
   const etag = "doc-1";
   const analysis = Schema.decodeUnknownSync(Schemas.Analysis)({
@@ -136,7 +147,7 @@ export function state(options: {
     }),
     cells: new Map(options.cells.map((item) => [item.id, item])),
     analysis,
-    runtime: null,
+    runtime: options.runtime ?? null,
     attachments: new Map(),
     runs: new Map(),
     executions: new Map((options.executions ?? []).map((item) => [item.id, item])),

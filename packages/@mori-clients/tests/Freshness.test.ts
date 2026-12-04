@@ -57,22 +57,49 @@ describe("freshness over a live host", () => {
     ]);
   });
 
-  it("reports fresh results as current and live while the runtime runs", async () => {
+  it("reports results as current only while the runtime that produced them runs", async () => {
     await started([
       ["a", "let x = 1"],
       ["b", "use x\nshow done"],
     ]);
     await run(["a", "b"]);
-    expect(freshness().get("a")).toMatchObject({ status: "current", live: true });
+    expect(freshness().get("a")).toMatchObject({ status: "current" });
     expect(freshness().get("b")).toMatchObject({
       status: "current",
-      live: true,
       outcome: "succeeded",
     });
 
     expect((await session!.client.stop()).ok).toBe(true);
     await session!.waitFor((state) => state.runtime?.state.status === "ended");
-    expect(freshness().get("b")).toMatchObject({ status: "current", live: false });
+    expect(freshness().get("a")).toMatchObject({
+      status: "outdated",
+      reason: "ended",
+      detail: "Cell a ran in a runtime that has ended",
+    });
+    expect(freshness().get("b")).toMatchObject({ status: "outdated", reason: "ended" });
+    expect(Freshness.isStale(freshness().get("b")!)).toBe(true);
+  });
+
+  it("reports results from before a restart as ended until they run again", async () => {
+    await started([
+      ["a", "let x = 1"],
+      ["b", "use x\nshow done"],
+    ]);
+    await run(["a", "b"]);
+    const before = session!.state.runtime?.id;
+    expect((await session!.client.restart()).ok).toBe(true);
+    await session!.waitFor(
+      (state) =>
+        state.runtime !== null &&
+        state.runtime.id !== before &&
+        state.runtime.state.status === "ready",
+    );
+    expect(freshness().get("a")).toMatchObject({ status: "outdated", reason: "ended" });
+    expect(freshness().get("b")).toMatchObject({ status: "outdated", reason: "ended" });
+
+    await run(["a", "b"]);
+    expect(freshness().get("a")).toMatchObject({ status: "current" });
+    expect(freshness().get("b")).toMatchObject({ status: "current" });
   });
 
   it("marks an edited cell and everything that read from it as edited", async () => {
@@ -225,12 +252,21 @@ const variable = (
     preview: null,
   });
 
+const live = Schema.decodeUnknownSync(Schemas.Runtime)({
+  id: "rt1",
+  notebook_id: "n1",
+  marimo_version: null,
+  created_at: "2026-11-27T12:00:01.000Z",
+  state: { status: "ready" },
+});
+
 const byId = <T extends { readonly id: string }>(...records: ReadonlyArray<T>) =>
   new Map(records.map((record) => [record.id, record]));
 
 describe("freshness rules", () => {
   it("prefers replaced over updated over edited when several apply", () => {
     const result = Freshness.compute({
+      runtime: live,
       cells: byId(cell("a", "fa"), cell("b", "fb2")),
       executions: byId(
         execution("ea", "a", "fa", {}),
@@ -254,6 +290,7 @@ describe("freshness rules", () => {
 
   it("matches a revision carried forward from an earlier execution", () => {
     const result = Freshness.compute({
+      runtime: live,
       cells: byId(cell("a", "fa"), cell("b", "fb")),
       executions: byId(
         execution("ea2", "a", "fa", {}),
@@ -262,11 +299,12 @@ describe("freshness rules", () => {
       variables: byId(variable("np", "ea2", { execution_id: "ea1", update: 0 })),
     });
 
-    expect(result.get("b")).toMatchObject({ status: "current", live: false });
+    expect(result.get("b")).toMatchObject({ status: "current" });
   });
 
   it("judges executions in a dependency cycle by their other dependencies", () => {
     const result = Freshness.compute({
+      runtime: live,
       cells: byId(cell("a", "fa"), cell("b", "fb")),
       executions: byId(
         execution("ea", "a", "fa", { q: { execution_id: "eb", update: 0 } }),
@@ -305,6 +343,7 @@ describe("freshness rules", () => {
         reversed ? [...list].reverse() : list;
 
       const result = Freshness.compute({
+        runtime: live,
         cells: byId(...order(records.cells)),
         executions: byId(...order(records.executions)),
         variables: byId(...order(records.variables)),
@@ -347,6 +386,7 @@ describe("freshness rules", () => {
         reversed ? [...list].reverse() : list;
 
       const result = Freshness.compute({
+        runtime: live,
         cells: byId(...order(records.cells)),
         executions: byId(...order(records.executions)),
         variables: byId(...order(records.variables)),

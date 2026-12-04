@@ -49,6 +49,11 @@ const groups: ReadonlyArray<{
   readonly title: string;
   readonly matches: (cell: Snapshot.Cell) => boolean;
 }> = [
+  {
+    key: "ended",
+    title: "Runtime ended",
+    matches: (cell) => cell.reason === "ended",
+  },
   { key: "edited", title: "Code changed", matches: (cell) => cell.reason === "edited" },
   {
     key: "replaced",
