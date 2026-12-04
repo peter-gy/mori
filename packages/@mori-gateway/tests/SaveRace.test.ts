@@ -1,11 +1,14 @@
 /**
  * Readers and bookmark resolutions of a notebook file while several mori saves race to
  * replace it. The file system is real and the interleavings are whatever the system
- * schedules, so each round checks what must hold in all of them.
+ * schedules, so each round checks what must hold in all of them. Resolutions run in this
+ * Node process and in Bun processes, whose file systems resolve real paths differently.
  */
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
+import * as NodeReadline from "node:readline";
 import type { CatalogState } from "@mori/clients/Session";
 import * as Files from "@mori/core/Files";
 import { afterEach, beforeEach, expect, it } from "vite-plus/test";
@@ -26,7 +29,7 @@ afterEach(async () => {
   await NodeFs.rm(stateDir, { recursive: true, force: true });
 });
 
-const catalog = (): CatalogState => ({
+const catalog = (path = "book.js"): CatalogState => ({
   phase: "live",
   status: "connected",
   host: null,
@@ -52,8 +55,8 @@ const catalog = (): CatalogState => ({
       {
         id: "n1",
         project_id: "p1",
-        name: "book.js",
-        path: "book.js",
+        name: NodePath.basename(path),
+        path,
         modified_at: null,
         operations: [],
       },
@@ -145,3 +148,103 @@ it("finds the notebook from every reader and bookmark while four saves race each
   expect(seen.resolutions).toBeGreaterThan(80);
   expect(await NodeFs.readdir(root)).toEqual(["book.js"]);
 }, 60_000);
+
+/**
+ * Starts `resolver.worker.ts` under Bun, whose `realpath` of a file reads the name the
+ * file has when the call lands, which a save's exchange changes for a moment.
+ */
+async function bunResolver(source: string) {
+  const child = NodeChildProcess.spawn(
+    "bun",
+    [NodePath.join(import.meta.dirname, "resolver.worker.ts"), stateDir, root, source],
+    { stdio: ["pipe", "pipe", "inherit"] },
+  );
+  const lines = NodeReadline.createInterface({ input: child.stdout })[
+    Symbol.asyncIterator
+  ]();
+  const next = async () => {
+    const line = await lines.next();
+
+    if (line.done === true) {
+      throw new Error("The Bun resolver exited early");
+    }
+    return line.value;
+  };
+
+  expect(await next()).toBe("ready");
+
+  return async () => {
+    child.stdin.end();
+    const counts: Record<string, number> = JSON.parse(await next());
+
+    return counts;
+  };
+}
+
+it("finds the notebook from Bun resolutions while four saves race each round", async () => {
+  await NodeFs.writeFile(NodePath.join(root, "book.js"), "round 0");
+  const host = NotebookLinks.hostKey("js", "http://127.0.0.1:2718");
+  const issued = await NotebookLinks.resolve(catalog(), host, stateDir, "n1");
+
+  if (issued.status !== "found") {
+    throw new Error("The notebook is missing before the race");
+  }
+  const stops = await Promise.all([
+    bunResolver(issued.source),
+    bunResolver(issued.source),
+  ]);
+
+  for (let round = 1; round <= 300; round++) {
+    const base = await Files.read(root, "book.js");
+
+    if (base === null) {
+      break;
+    }
+    await Promise.all(
+      [1, 2, 3, 4].map((saver) =>
+        Files.save(
+          root,
+          "book.js",
+          `round ${round} saver ${saver}`,
+          base,
+          undefined,
+          stateDir,
+        ),
+      ),
+    );
+  }
+  const counts = await Promise.all(stops.map((stop) => stop()));
+
+  expect(counts.map((count) => Object.keys(count))).toEqual([["found"], ["found"]]);
+  expect(counts.every((count) => (count["found"] ?? 0) > 100)).toBe(true);
+}, 60_000);
+
+it("answers missing once the notebook's name or a directory above it is a symbolic link", async () => {
+  await NodeFs.mkdir(NodePath.join(root, "real"));
+  await NodeFs.writeFile(NodePath.join(root, "real", "book.js"), "text");
+  const host = NotebookLinks.hostKey("js", "http://127.0.0.1:2718");
+  const nested = catalog("real/book.js");
+  const issued = await NotebookLinks.resolve(nested, host, stateDir, "n1");
+  const locator =
+    issued.status === "found" ? NotebookLinks.parse(issued.source) : undefined;
+
+  if (locator === undefined) {
+    throw new Error("The notebook is missing before the links");
+  }
+
+  await NodeFs.rename(NodePath.join(root, "real"), NodePath.join(root, "elsewhere"));
+  await NodeFs.symlink(NodePath.join(root, "elsewhere"), NodePath.join(root, "real"));
+  expect(await NotebookLinks.resolve(nested, host, stateDir, locator)).toEqual({
+    status: "missing",
+  });
+
+  await NodeFs.rm(NodePath.join(root, "real"));
+  await NodeFs.mkdir(NodePath.join(root, "real"));
+  await NodeFs.symlink(
+    NodePath.join(root, "elsewhere", "book.js"),
+    NodePath.join(root, "real", "book.js"),
+  );
+  expect(await NotebookLinks.resolve(nested, host, stateDir, "n1")).toEqual({
+    status: "missing",
+  });
+});

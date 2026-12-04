@@ -39,6 +39,11 @@ const LOOKS = 20;
  * The origin of the save lineage of the file at `path`, undefined when the path names
  * no regular file of its own, or `changing` when saves kept replacing the file faster
  * than the resolution could read it.
+ *
+ * Only the directory is resolved to its real path. A save exchanges the file with a
+ * private one beside it, and Bun reads a file's real path from the file itself, so a
+ * real path of the file can name the private file for a moment. The file is opened
+ * without following a symbolic link and compared with the entry at its name instead.
  */
 async function fileOrigin(root: string, path: string, key: string, stateDir: string) {
   const full = NodePath.join(root, path);
@@ -54,9 +59,13 @@ async function fileOrigin(root: string, path: string, key: string, stateDir: str
   return "changing" as const;
 }
 
+/** Whether the directory of `full` is its own real path, with no symbolic link in it. */
+const realDirectory = async (full: string) =>
+  (await NodeFs.realpath(NodePath.dirname(full))) === NodePath.dirname(full);
+
 async function lookOnce(full: string, key: string, stateDir: string) {
   try {
-    if ((await NodeFs.realpath(full)) !== full) {
+    if (!(await realDirectory(full))) {
       return undefined;
     }
 
@@ -73,7 +82,7 @@ async function lookOnce(full: string, key: string, stateDir: string) {
         return undefined;
       }
       const origin = await SaveReceipts.origin(stateDir, key, identity);
-      if ((await NodeFs.realpath(full)) !== full) {
+      if (!(await realDirectory(full))) {
         return undefined;
       }
       const current = await NodeFs.lstat(full, { bigint: true });

@@ -10,7 +10,8 @@
   ],
   "workspaces": {
     // tla-ts loads every spec by path, and tests load some through a dynamic import.
-    "packages/*": { "entry": ["specs/*.tla.ts"] },
+    // Tests start each `*.worker.ts` as a process of its own.
+    "packages/*": { "entry": ["specs/*.tla.ts", "tests/*.worker.ts"] },
     "scripts": { "entry": ["fixtures/*.tla.ts"] },
   },
 }
