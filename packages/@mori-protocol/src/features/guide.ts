@@ -63,7 +63,7 @@ Read before you write. notebook_edit checks each change against the etags your l
 
 runtime_run runs the cells you name, or every cell that is not current. It, runtime_execute, and notebook_edit with \`run: true\` wait for the run and return each execution's outcome, output, console, and error. A run paused at input() returns its pending input for input_reply, and one that outlasts the wait returns a cursor for notebook_follow. After an edit, every cell that reads a changed name is outdated until it runs again.
 
-A source parameter is a literal in a cell's code, listed under its \`parameters\`: change it with notebook_edit's \`set_parameter\` and \`run: true\`. A runtime binding, declared with \`mori.live\`, is a live value listed under \`bindings\` while the runtime runs: binding_commit sets it in the running engine and leaves the source alone.
+A source parameter is a literal in a cell's code, listed under its \`parameters\`: change it with notebook_edit's \`set_parameter\` and \`run: true\`. A runtime binding, declared with \`mori.live\`, is a live value listed under \`bindings\` while the runtime runs: binding_commit sets it, starting the runtime when none runs, reruns the cells downstream, and leaves the source alone.
 
 A notebook whose \`operations\` list notebook.save keeps edits in memory until notebook_save writes them. Save when your change is done unless told not to.
 

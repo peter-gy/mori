@@ -121,7 +121,11 @@ const Called = Schema.Struct({
 
 /** A tool's failure, as every tool reports one. */
 const Failed = Schema.Struct({
-  problem: Schema.Struct({ title: Schema.String, status: Schema.Number }),
+  problem: Schema.Struct({
+    title: Schema.String,
+    status: Schema.Number,
+    detail: Schema.NullOr(Schema.String),
+  }),
   next: Schema.String,
   outcome: Schema.String,
 });
@@ -374,6 +378,21 @@ const Committed = Schema.Struct({
   runs: Schema.Array(Run),
 });
 
+/** Stops a notebook's runtime when it has one. */
+const stopped = async (
+  session: Awaited<ReturnType<typeof mcp>>,
+  target: { readonly host: string; readonly notebook: string },
+) => {
+  const read = await session.call(
+    Schema.Struct({ runtime: Schema.NullOr(Schema.Struct({ status: Schema.String })) }),
+    "notebook_read",
+    { ...target, cells: [] },
+  );
+  if (read.runtime !== null && read.runtime.status !== "ended") {
+    await session.call(Schema.Json, "runtime_stop", target);
+  }
+};
+
 const ran = (run: typeof Run.Type, cell: string) =>
   run.executions.find((execution) => execution.cell === cell);
 
@@ -602,9 +621,10 @@ describe("mori mcp drives every host type", () => {
   it("commits a JavaScript binding and returns the cells it reran", async () => {
     const session = await mcp();
     try {
+      const target = { host: "mori-js", notebook: "pricing.js" };
+      await stopped(session, target);
       const committed = await session.call(Committed, "binding_commit", {
-        host: "mori-js",
-        notebook: "pricing.js",
+        ...target,
         binding: "churn",
         value: 0.05,
       });
@@ -617,12 +637,17 @@ describe("mori mcp drives every host type", () => {
     }
   }, 120_000);
 
-  it("runs a Lua notebook and moves its live gravity without touching the source", async () => {
+  it("moves a Lua notebook's live gravity with no runtime running, keeping the source", async () => {
     const session = await mcp();
     try {
       const target = { host: "mori-lua", notebook: "physics.lua" };
-      const first = await session.call(Ran, "runtime_run", target);
-      expect(first.run.outcome).toBe("succeeded");
+      await stopped(session, target);
+      const unknown = await session.fail("binding_commit", {
+        ...target,
+        binding: "gravitas",
+        value: 120,
+      });
+      expect(unknown.problem.detail).toContain("gravity");
       const committed = await session.call(Committed, "binding_commit", {
         ...target,
         binding: "gravity",
@@ -786,6 +811,27 @@ describe("mori mcp drives every host type", () => {
       }
     },
     180_000,
+  );
+
+  it.skipIf(!checkout)(
+    "commits a composite notebook's live fee with no runtime running",
+    async () => {
+      const session = await mcp();
+      try {
+        const target = { host: "mori-compose", notebook: "members.mori" };
+        await stopped(session, target);
+        const committed = await session.call(Committed, "binding_commit", {
+          ...target,
+          binding: "fee",
+          value: 12,
+          timeout_ms: 180_000,
+        });
+        expect(committed.binding).toMatchObject({ value: 12, revision: 1 });
+      } finally {
+        await session.close();
+      }
+    },
+    240_000,
   );
 
   it.skipIf(!checkout)(

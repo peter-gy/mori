@@ -9,6 +9,7 @@
  * @module
  */
 import * as Freshness from "@mori/clients/Freshness";
+import * as Graph from "@mori/clients/Graph";
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
 import * as Session from "@mori/clients/Session";
 import * as Canvas from "@mori/protocol/Canvas";
@@ -325,6 +326,34 @@ export function stale(state: State): ReadonlyArray<string> {
       ? [cell.id]
       : [];
   });
+}
+
+/** Whether an execution of the notebook's current runtime bound `name`. */
+export function boundInRuntime(state: State, name: string): boolean {
+  const runtime = state.runtime?.id;
+  return state.variables.values().some((variable) => {
+    const execution = state.executions.get(variable.revision.execution_id);
+    return (
+      variable.name === name &&
+      runtime !== undefined &&
+      state.runs.get(execution?.run_id ?? "")?.runtime_id === runtime
+    );
+  });
+}
+
+/** The cells that define `name` and every cell downstream of them, in document order. */
+export function downstream(state: State, name: string): ReadonlyArray<string> {
+  const graph = Graph.build(state.document?.order ?? [], state.analysis);
+  const children = new Map(graph.nodes.map((node) => [node.id, node.children]));
+  const found = new Set(
+    graph.nodes.flatMap((node) => (node.defs.includes(name) ? [node.id] : [])),
+  );
+  for (const id of found) {
+    for (const child of children.get(id) ?? []) {
+      found.add(child);
+    }
+  }
+  return graph.nodes.flatMap((node) => (found.has(node.id) ? [node.id] : []));
 }
 
 /** The canvas the notebook keeps in its app config, or the default arrangement. */

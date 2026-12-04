@@ -999,19 +999,34 @@ export const layer = toolkit.toLayer(
       }) =>
         Effect.gen(function* () {
           const opened = yield* hosts.open({ host, notebook });
+          const timeout = timeout_ms ?? 60_000;
+          if (
+            runtime_id === undefined &&
+            !opened.session.state.bindings.has(binding) &&
+            opened.session.state.runtime?.state.status !== "ready"
+          ) {
+            // An engine publishes the bindings its cells declare when its runtime
+            // starts, so a notebook without one has none to commit to yet.
+            yield* ready(opened, hosts.key(), undefined, timeout);
+            yield* until(opened, (state) => state.bindings.has(binding), 5000);
+          }
           const current = opened.session.state.bindings.get(binding);
           const runtime = runtime_id ?? current?.runtime_id;
           const at = revision ?? current?.revision;
           if (runtime === undefined || at === undefined) {
+            const published = [...opened.session.state.bindings.keys()];
             return yield* Effect.fail(
               Failure.local(
                 "Unknown binding",
-                `The notebook's runtime publishes no binding ${binding}.`,
-                "A running engine publishes its bindings. Call notebook_read to see them, and runtime_start or runtime_run first when there are none.",
+                published.length === 0
+                  ? `The notebook's runtime publishes no bindings, so it has no ${binding}.`
+                  : `The notebook's runtime publishes ${published.join(", ")}, and no ${binding}.`,
+                "Pass a binding id from `bindings` in notebook_read.",
               ),
             );
           }
           const before = new Set(opened.session.state.runs.keys());
+          const declared = Digest.boundInRuntime(opened.session.state, binding);
           const committed = yield* reply((signal) =>
             opened.session.client.commitBinding(
               binding,
@@ -1019,7 +1034,29 @@ export const layer = toolkit.toLayer(
               { signal, idempotencyKey: hosts.key() },
             ),
           );
-          const reruns = yield* followups(opened, before, timeout_ms ?? 60_000);
+          // A host reruns a binding's readers once the cell that declares it has run in
+          // this runtime. Before then the commit only sets the value, so that cell and
+          // every cell downstream of it run with the new value.
+          const downstream = declared
+            ? []
+            : Digest.downstream(opened.session.state, binding);
+          if (downstream.length > 0) {
+            const started = yield* reply((signal) =>
+              opened.session.client.run({
+                cells: downstream.map((id) => ({ id })),
+                signal,
+                idempotencyKey: hosts.key(),
+              }),
+            );
+            const result = yield* finished(opened, started.id, timeout);
+            return json({
+              binding: committed,
+              runs: [result.run],
+              cursor: result.cursor,
+              next: result.next,
+            });
+          }
+          const reruns = yield* followups(opened, before, timeout);
           return json({
             binding: committed,
             runs: reruns,

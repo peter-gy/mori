@@ -330,7 +330,7 @@ export const BindingCommit = tool(
   "binding_commit",
   describe(
     "mori.binding.commit",
-    "Leaves the source alone. Waits for the cells the new value reruns and returns their results.",
+    "Starts the runtime when none runs, waits for the cells the new value reruns, and returns their results. Leaves the source alone.",
   ),
   {
     ...target,
