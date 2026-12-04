@@ -674,14 +674,15 @@ describe("mori query", () => {
       const query = await spawn([
         "query",
         notebook,
-        "SELECT 42 AS answer",
+        "SELECT 'forty two' AS answer",
         "--url",
         url,
         "--token-file",
         tokenFile,
       ]);
       expect(await query.exited, query.output()).toBe(0);
-      expect(query.output()).toContain("42");
+      // A value no timing or count line prints, so only the query's result matches.
+      expect(query.output()).toContain("forty two");
 
       const session = new Session.NotebookSession(
         Session.connect({ url, token }).notebook(notebook),
@@ -689,7 +690,7 @@ describe("mori query", () => {
 
       try {
         expect((await session.ready).cells.get("mori_query")?.code).toBe(
-          "%%sql\nSELECT 42 AS answer",
+          "%%sql\nSELECT 'forty two' AS answer",
         );
       } finally {
         session.close();
