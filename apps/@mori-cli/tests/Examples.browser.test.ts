@@ -130,34 +130,55 @@ const unsettled = (page: Playwright.Page) =>
 /**
  * Opens a notebook, runs it, answers any `input()` prompt, and answers the cells that
  * did not end current once nothing is left to run.
+ *
+ * The page replays the notebook's history before it knows what is stale, so the run
+ * waits until the button is marked stale, or every cell is already current, before it
+ * decides whether to click.
  */
 async function run(page: Playwright.Page, href: string) {
   await page.goto(new URL(href, launch).toString());
   const button = page.getByRole("button", { name: /^Run (notebook|stale)/ });
-  await button.waitFor({ timeout: 30_000 });
-  if (await button.isEnabled()) {
+  const stale = async () => (await button.getAttribute("data-stale")) !== null;
+  const current = () =>
+    page
+      .locator("article.nb-cell")
+      .evaluateAll(
+        (cells) =>
+          cells.length > 0 &&
+          cells.every((cell) => cell.getAttribute("data-status") === "current"),
+      );
+  await expect
+    .poll(async () => (await stale()) || (await current()), {
+      timeout: 30_000,
+      message: `${href} shows what to run`,
+    })
+    .toBe(true);
+  if (await stale()) {
     await button.click();
   }
   const prompt = page.locator("article.nb-cell input[name=answer]");
-  await expect
-    .poll(
-      async () => {
-        if (await prompt.count()) {
-          await prompt.first().fill("28");
-          await prompt.first().press("Enter");
-        }
-        const settled = await page.getByRole("button", { name: "Run stale 0" }).count();
-        const busy = await page
-          .locator(
-            'article.nb-cell:is([data-status="queued"], [data-status="running"], [data-status="unexecuted"])',
-          )
-          .count();
+  const finished = async () => {
+    if (await prompt.count()) {
+      await prompt.first().fill("28");
+      await prompt.first().press("Enter");
+    }
+    const settled = await page.getByRole("button", { name: "Run stale 0" }).count();
+    const busy = await page
+      .locator(
+        'article.nb-cell:is([data-status="queued"], [data-status="running"], [data-status="unexecuted"])',
+      )
+      .count();
 
-        return settled === 1 && busy === 0;
-      },
-      { timeout: 120_000, interval: 500 },
-    )
-    .toBe(true);
+    return settled === 1 && busy === 0;
+  };
+  try {
+    await expect.poll(finished, { timeout: 120_000, interval: 500 }).toBe(true);
+  } catch (error) {
+    throw new Error(
+      `${href} did not finish its run. Its unsettled cells: ${JSON.stringify(await unsettled(page))}`,
+      { cause: error },
+    );
+  }
 
   return unsettled(page);
 }
