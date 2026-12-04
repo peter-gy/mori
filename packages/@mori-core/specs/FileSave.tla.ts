@@ -27,7 +27,7 @@
  * descriptor opened before the save let go of the file.
  *
  * @covers packages/@mori-core/src/Files.ts ffb512144ebc4189
- * @covers packages/@mori-core/src/internal/names.ts 13ea24051e64df31
+ * @covers packages/@mori-core/src/internal/names.ts 87e955a6b4bce953
  * @covers packages/@mori-core/src/FileStore.ts b20c3732cef960e5
  * @bounds one save, one program that opens the path twice, writes twice, and renames over or removes the path twice, one reader
  * @module

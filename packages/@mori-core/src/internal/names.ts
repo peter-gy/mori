@@ -3,10 +3,16 @@
  * keeps mori's own changes to one directory apart.
  *
  * Node and Bun rename only over whatever the new name holds, so these calls reach the
- * C library through [koffi](https://koffi.dev), a foreign function interface that
- * runs in both: `renamex_np` on macOS and `renameat2` on Linux. Each call is one
+ * system through [koffi](https://koffi.dev), a foreign function interface that runs in
+ * both. On macOS they call `renamex_np` and `flock` from the C library. On Linux they
+ * call the kernel's `renameat2` and `flock` through the C library's `syscall`
+ * function, which glibc and musl both export, by their system call numbers. musl before
+ * 1.2.6, as in Alpine 3.22, has no `renameat2` function of its own. Each call is one
  * system call on the calling thread, which returns as soon as the file system has
  * changed the names.
+ *
+ * The first call binds these functions. When that fails, every call fails with one
+ * error that names the system mori needs.
  *
  * A file system that cannot exchange names or rename without replacing, as some
  * network and FAT volumes, fails the call with code `ENOTSUP`, and nothing changes. A
@@ -35,53 +41,87 @@ interface Calls {
 
 let loaded: Promise<Calls> | undefined;
 
+/**
+ * The Linux system call numbers of `renameat2` and `flock` on each architecture koffi
+ * ships for, from the kernel's syscall tables. arm64, riscv64, and loong64 share the
+ * generic table.
+ */
+const linuxCalls: Partial<
+  Record<NodeJS.Architecture, { readonly renameat2: number; readonly flock: number }>
+> = {
+  x64: { renameat2: 316, flock: 73 },
+  ia32: { renameat2: 353, flock: 143 },
+  arm: { renameat2: 382, flock: 143 },
+  ppc64: { renameat2: 357, flock: 143 },
+  arm64: { renameat2: 276, flock: 32 },
+  riscv64: { renameat2: 276, flock: 32 },
+  loong64: { renameat2: 276, flock: 32 },
+};
+
 const load = () =>
-  (loaded ??= (async () => {
-    const { default: koffi } = await import("koffi");
+  (loaded ??= bind().catch((error: unknown) => {
+    throw new Error(
+      `mori saves and moves notebook files through the system's C library, which it could not reach on ${process.platform} ${process.arch}: ${Predicate.isError(error) ? error.message : String(error)}. It needs macOS, or Linux with glibc or musl on ${Object.keys(linuxCalls).join(", ")}.`,
+      { cause: error },
+    );
+  }));
 
-    if (process.platform === "darwin") {
-      const libc = koffi.load("libSystem.B.dylib");
-      const rename: Rename = libc.func(
-        "int renamex_np(const char *from, const char *to, unsigned int flags)",
-      );
-      const flock: Flock = libc.func("int flock(int fd, int operation)");
+async function bind(): Promise<Calls> {
+  const { default: koffi } = await import("koffi");
 
-      return {
-        rename,
-        flock,
-        errno: () => koffi.errno(),
-        // RENAME_SWAP and RENAME_EXCL from <stdio.h>.
-        exchange: 0x2,
-        exclusive: 0x4,
-      };
-    }
+  if (process.platform === "darwin") {
+    const libc = koffi.load("libSystem.B.dylib");
+    const rename: Rename = libc.func(
+      "int renamex_np(const char *from, const char *to, unsigned int flags)",
+    );
+    const flock: Flock = libc.func("int flock(int fd, int operation)");
 
-    if (process.platform === "linux") {
-      const libc = koffi.load("libc.so.6");
-      const renameat2: (
-        fromDirectory: number,
-        from: string,
-        toDirectory: number,
-        to: string,
-        flags: number,
-      ) => number = libc.func(
-        "int renameat2(int olddirfd, const char *from, int newdirfd, const char *to, unsigned int flags)",
-      );
-      const flock: Flock = libc.func("int flock(int fd, int operation)");
-      const AT_FDCWD = -100;
+    return {
+      rename,
+      flock,
+      errno: () => koffi.errno(),
+      // RENAME_SWAP and RENAME_EXCL from <stdio.h>.
+      exchange: 0x2,
+      exclusive: 0x4,
+    };
+  }
 
-      return {
-        rename: (from, to, flags) => renameat2(AT_FDCWD, from, AT_FDCWD, to, flags),
-        flock,
-        errno: () => koffi.errno(),
-        // RENAME_EXCHANGE and RENAME_NOREPLACE from <linux/fs.h>.
-        exchange: 0x2,
-        exclusive: 0x1,
-      };
-    }
+  const numbers = process.platform === "linux" ? linuxCalls[process.arch] : undefined;
 
-    throw new Error("Saving notebook files needs macOS or Linux");
-  })());
+  if (numbers !== undefined) {
+    // musl's loader answers this name with musl itself.
+    const libc = koffi.load("libc.so.6");
+    // Every argument passes as a long, the width the kernel reads each one at.
+    const call: (number: number, ...args: Array<unknown>) => number | bigint =
+      libc.func("long syscall(long number, ...)");
+    const syscall = (...args: Parameters<typeof call>) => Number(call(...args));
+    const AT_FDCWD = -100;
+
+    return {
+      rename: (from, to, flags) =>
+        syscall(
+          numbers.renameat2,
+          "long",
+          AT_FDCWD,
+          "const char *",
+          from,
+          "long",
+          AT_FDCWD,
+          "const char *",
+          to,
+          "long",
+          flags,
+        ),
+      flock: (fd, operation) => syscall(numbers.flock, "long", fd, "long", operation),
+      errno: () => koffi.errno(),
+      // RENAME_EXCHANGE and RENAME_NOREPLACE from <linux/fs.h>.
+      exchange: 0x2,
+      exclusive: 0x1,
+    };
+  }
+
+  throw new Error("no system calls are known for this system");
+}
 
 /** A Node-style error for the `errno` a call of `syscall` failed with. */
 function failure(errno: number, syscall: string, path: string, dest?: string) {
@@ -92,6 +132,15 @@ function failure(errno: number, syscall: string, path: string, dest?: string) {
     code === "ENOTSUP" ||
     code === "EOPNOTSUPP" ||
     (process.platform === "linux" && code === "EINVAL");
+
+  if (code === "ENOSYS") {
+    return Object.assign(
+      new Error(
+        `This Linux kernel has no ${syscall === "flock" ? "flock" : "renameat2"} system call, which mori needs to save notebook files. Linux 3.15 and later have both.`,
+      ),
+      { code, errno, syscall, path },
+    );
+  }
 
   if (unsupported) {
     return Object.assign(

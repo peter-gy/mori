@@ -13,7 +13,7 @@
  * file, a directory, or a symbolic link, and creates an entry at either name.
  *
  * @covers packages/@mori-core/src/Files.ts ffb512144ebc4189
- * @covers packages/@mori-core/src/internal/names.ts 13ea24051e64df31
+ * @covers packages/@mori-core/src/internal/names.ts 87e955a6b4bce953
  * @bounds one move, one program that renames over the old name once and creates an entry at either name once
  * @module
  */
