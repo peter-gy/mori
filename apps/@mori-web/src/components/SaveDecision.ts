@@ -188,16 +188,8 @@ export const SaveDecisionDialog = Html.component({
               dialog
                 .description(h.p.class("md-caption"))
                 .children(
-                  (
-                    pending?.detail ??
-                    "The host needs a choice before it saves this notebook."
-                  )
-                    .split(/(`[^`\n]+`)/)
-                    .map((part, index) =>
-                      index % 2 === 1
-                        ? h.code.class("save-decision-path").children(part.slice(1, -1))
-                        : part,
-                    ),
+                  pending?.detail ??
+                    "The host needs a choice before it saves this notebook.",
                 ),
               (pending?.decisions ?? []).map((decision) =>
                 h.fieldset

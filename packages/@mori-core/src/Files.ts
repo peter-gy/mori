@@ -257,7 +257,7 @@ export interface Conflict {
   readonly copies: ReadonlyArray<string>;
 }
 
-const RESERVED = /^(?:\..+\.[0-9a-f]{16}\.tmp|.+\.[0-9a-f]{16}\.conflict)$/;
+const RESERVED = /^(?:\..+\.[0-9a-f]{16}\.tmp|.+\.[0-9a-f]{16}\.conflict)$/s;
 
 /**
  * Whether `name` has the shape of a name that saves and moves give the files they keep
@@ -302,11 +302,28 @@ function refuseReserved(root: string, full: string) {
   }
 }
 
-const random = () => NodeCrypto.randomBytes(8).toString("hex");
+/**
+ * A {@link reserved} name beside `full`: `prefix`, the notebook's name, a random part and
+ * `suffix`. The notebook's name is cut at a character boundary when the whole would pass
+ * the 255 bytes APFS and ext4 allow in one name, so a notebook with a long name still
+ * gets its temporary file and conflict copies.
+ */
+const beside = (full: string, prefix: string, suffix: string) => {
+  const random = NodeCrypto.randomBytes(8).toString("hex");
+  const characters = Array.from(NodePath.basename(full));
+  const room = 255 - Buffer.byteLength(`${prefix}..${random}${suffix}`);
+
+  while (Buffer.byteLength(characters.join("")) > room) {
+    characters.pop();
+  }
+  return NodePath.join(
+    NodePath.dirname(full),
+    `${prefix}${characters.join("")}.${random}${suffix}`,
+  );
+};
 
 /** A private name beside `full`, which no other program knows. */
-const privateName = (full: string) =>
-  NodePath.join(NodePath.dirname(full), `.${NodePath.basename(full)}.${random()}.tmp`);
+const privateName = (full: string) => beside(full, ".", ".tmp");
 
 /** The file a save wrote beside the notebook, ready to install. */
 interface Prepared {
@@ -406,7 +423,7 @@ async function holds(name: string, prepared: Prepared) {
  * the user sees it and discovery passes over it, and answers the copy's path.
  */
 async function keepCopy(name: string, full: string) {
-  const copy = `${full}.${random()}.conflict`;
+  const copy = beside(full, "", ".conflict");
 
   await Names.renameExclusive(name, copy);
   return copy;

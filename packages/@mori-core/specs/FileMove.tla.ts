@@ -12,7 +12,7 @@
  * one move. The other program renames an entry of its own over the old name, such as a
  * file, a directory, or a symbolic link, and creates an entry at either name.
  *
- * @covers packages/@mori-core/src/Files.ts c704f5936074be00
+ * @covers packages/@mori-core/src/Files.ts a692cbc416d80736
  * @covers packages/@mori-core/src/internal/names.ts 87e955a6b4bce953
  * @bounds one move, one program that renames over the old name once and creates an entry at either name once
  * @module

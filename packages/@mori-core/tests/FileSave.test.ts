@@ -429,3 +429,27 @@ describe("a save while another program removes the file", () => {
     expect(await versions()).toEqual(["peer"]);
   });
 });
+
+describe("a save of a notebook whose name is near the file system's limit", () => {
+  it("keeps their write as a conflict copy it names", async () => {
+    const name = `${"n".repeat(228)}.py`;
+    barrier.path = at(name);
+    await NodeFs.writeFile(at(name), "base");
+    const base = await Files.read(root, name);
+
+    if (base === null) {
+      throw new Error("The test file is missing");
+    }
+    when(beforeExchange, () => NodeFs.writeFile(at(name), "peer"));
+    when(onceInstalled, () => NodeFs.writeFile(at(name), "latest"));
+
+    const result = await Files.save(root, name, "host", base, undefined);
+
+    expect(result).toMatchObject({ kind: "conflict", gone: false });
+    expect(await NodeFs.readFile(at(name), "utf8")).toBe("peer");
+    const named = result.kind === "conflict" ? result.copies : [];
+    expect(named).toHaveLength(1);
+    expect(Files.reserved(NodePath.basename(named[0] ?? ""))).toBe(true);
+    expect(await NodeFs.readFile(at(named[0] ?? ""), "utf8")).toBe("latest");
+  });
+});

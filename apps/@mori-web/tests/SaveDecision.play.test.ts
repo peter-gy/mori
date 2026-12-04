@@ -157,30 +157,18 @@ it.layer(layer, { buildPerTest: true })("the save decision dialog", (it) => {
       }),
   );
 
-  it.effect("shows the conflict copy a save kept as a path to select", () =>
+  it.effect("shows the conflict copy a save kept exactly as the host named it", () =>
     Effect.gen(function* () {
       saves.length = 0;
       const play = yield* HtmlPlay.make(Page, {});
+      const detail =
+        "The notebook file changed on disk since it was read. Another program's version is kept in `notes/Alice`s notes.js.7a6d27841c96eeba.conflict`.";
 
       yield* play.click(button("A"));
       yield* play.click(button("Overwrite"));
-      yield* settle(
-        Exit.fail(
-          conflict(
-            "The notebook file changed on disk since it was read. Another program's version is kept in `notes/a.py.7a6d27841c96eeba.conflict`.",
-          ),
-        ),
-      );
+      yield* settle(Exit.fail(conflict(detail)));
 
-      yield* play
-        .expect(
-          Locator.and(
-            Locator.tag("code"),
-            Locator.text("notes/a.py.7a6d27841c96eeba.conflict", { exact: true }),
-          ),
-        )
-        .toExist();
-      yield* play.expect(explained("Another program's version is kept in")).toExist();
+      yield* play.expect(explained(detail)).toExist();
     }),
   );
 });

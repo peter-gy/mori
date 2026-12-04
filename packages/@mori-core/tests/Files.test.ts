@@ -144,3 +144,11 @@ describe("moving a notebook file", () => {
     expect(await exists("b.js")).toBe(false);
   });
 });
+
+describe("the names saves keep beside a notebook", () => {
+  it("are reserved whatever characters the notebook's own name holds", () => {
+    expect(Files.reserved("a\nb.js.0123456789abcdef.conflict")).toBe(true);
+    expect(Files.reserved(".a\nb.js.0123456789abcdef.tmp")).toBe(true);
+    expect(Files.reserved("a\nb.js")).toBe(false);
+  });
+});
