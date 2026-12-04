@@ -120,6 +120,10 @@ it evaluates. A host's own parser produces it with each document revision. The
 [cell syntax spec](features/syntax/spec.md) defines the record, the rewrite rules,
 and the marimo convention clients follow when a host publishes none.
 
+A notebook's `document` carries the state mori clients share beside its cells in `app_config`: the canvas under `mori.canvas`, defined by `@mori/protocol/Canvas`, and the notebook's guidance for agents under `mori.guide`. When the notebook permits `mori.notebook.configure`, send `POST /notebooks/<notebook_id>/app-config` with the `app_config_etag` you read and the keys to replace, such as `{"base_etag": "ac-1", "set": {"mori.canvas": {...}}}`. A stale etag answers `412` with the document as it now is, and every client receives the new document on its stream. The [config spec](features/config/spec.md) defines the request and the canvas.
+
+The catalog stream carries a `mori.guide` record for each guide a host declares: one for the host, one for each engine it runs, and one for each project whose root holds an `AGENTS.md`. `Guide.compose` from `@mori/protocol/Guide` layers them for one notebook under the protocol guide every client prepends, and adds the notebook's own `mori.guide`.
+
 A project that offers `mori.file.import` also answers
 `GET /projects/<project_id>/files/formats` with the extensions it imports, a name
 for each, and `max_bytes`, the largest file it accepts. The [file import spec](features/files/spec.md)

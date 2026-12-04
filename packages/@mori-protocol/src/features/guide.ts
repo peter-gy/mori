@@ -63,13 +63,13 @@ Start with catalog_read to see the hosts, their notebooks, and what each noteboo
 
 Read before you write. notebook_edit fills each change's base_etag from your last read of that cell, the order, or the app config, and refuses a change to a cell you have not read. A precondition-failed problem means someone changed it since. Read again, apply your change to what is there now, and retry. Changing a cell keeps its name and settings unless you pass new ones. Name the cells you create, because other cells, frames, and people refer to cells by name.
 
-Runs are asynchronous. runtime_run and runtime_execute wait for the run and return each execution's outcome, output, console, and error. A run that outlasts the wait returns a cursor: call notebook_follow with it. A result is current or outdated. After an edit, every cell that reads a changed name is outdated until it runs again.
+Runs are asynchronous. runtime_run runs the cells you name, or every cell that is not current, and like runtime_execute it waits for the run and returns each execution's outcome, output, console, and error. A run that stops at an input() returns at once with the pending input, which input_reply answers. A run that outlasts the wait returns a cursor: call notebook_follow with it. A result is current or outdated. After an edit, every cell that reads a changed name is outdated until it runs again.
 
-An input changes in one of two ways. A source parameter is a literal in a cell's code, listed under the cell's \`parameters\`. Rewrite it with notebook_edit and run the cell. A runtime binding is a live value an engine publishes under \`bindings\`. binding_commit changes it in the running engine and leaves the source alone.
+An input changes in one of two ways. A source parameter is a literal in a cell's code, listed under the cell's \`parameters\`. Change it with notebook_edit's \`set_parameter\` change and \`run: true\`. A runtime binding is a live value an engine publishes under \`bindings\`. binding_commit changes it in the running engine and leaves the source alone.
 
 A notebook that lists notebook.save keeps edits in memory until notebook_save writes them. Save when your change is done unless you were asked not to.
 
-The canvas is part of the notebook. notebook_read shows it under \`canvas\` and notebook_configure changes it with the \`mori.canvas\` key: the arrangement (down, across, engines, document, or free), free positions keyed by cell name or \`frame:<id>\`, and frames that lay chosen cells out as rows, columns, and grids. Everyone viewing the notebook sees a change at once. Each viewer keeps their own pan and zoom.
+The canvas is part of the notebook. notebook_read shows it under \`canvas\`, and notebook_configure changes it with a \`canvas\` patch: the arrangement (down, across, engines, document, or free), free positions keyed by cell name or \`frame:<id>\`, and frames by id that lay chosen cells out as rows, columns, and grids. Everyone viewing the notebook sees a change at once. Each viewer keeps their own pan and zoom.
 
 A tool that fails returns the host's problem and a \`next\` step. An outcome of \`unknown\` means the request may have been applied: read the notebook before you retry it.
 

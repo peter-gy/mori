@@ -73,6 +73,12 @@ directly. Before writing a component, read the "Building user interfaces with
 `effect/ui`" section of `apps/@mori-web/node_modules/effect/AGENTS.md`, then the
 basics guide it links and the guide for the task at hand.
 
+## Agent toolkit
+
+[@mori/agent](packages/@mori-agent/README.md) serves `mori mcp` and `mori agent` from one Effect toolkit in [Tools.ts](packages/@mori-agent/src/Tools.ts), implemented in [Handlers.ts](packages/@mori-agent/src/Handlers.ts). A tool that performs a protocol operation is named after its id with dots replaced by underscores and takes its description from the contract. Add the tool beside the operation when a feature adds one, and cover it through an MCP session in [Agent.test.ts](apps/@mori-cli/tests/Agent.test.ts).
+
+A host declares what agents need to know about its notebooks as a `Guide` from [@mori/protocol/Guide](packages/@mori-protocol/src/features/guide.ts), passed to `Host.make({ guides })` from its package's `Guide.ts`. A composite engine carries the guide for its cells. Write guides from what you see when you drive the host through `mori agent`, and keep each one short enough to read in one pass.
+
 ## Lint
 
 `bun run check` lints with [@cloudflare/oxlint-config](https://github.com/cloudflare/oxlint-config)

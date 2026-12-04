@@ -10,6 +10,8 @@ Start with the [local demo](../../README.md#getting-started), then follow the [d
 
 | Command                        | What it does                                                                                                                                                                                            |
 | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mori mcp`                     | An MCP server on stdio that gives an agent every host's notebooks as tools. `--host <id>` (repeatable), `--name <name>`, `--url`, `--token-file`                                                        |
+| `mori agent [tool] [json]`     | The same tools from a shell, JSON in and JSON out. `mori agent help <tool>` and `mori agent skill <dir>`. Takes the `mcp` flags                                                                         |
 | `mori demo [dir]`              | Example hosts in the web app. Takes the `web` flags and `--marimo <checkout>`                                                                                                                           |
 | `mori web`                     | The web app for every host that published a discovery record: `--port` (2780), `--key-file <path>`, `--print-launch-link`, `--public-origin`, `--no-discovery`, `--web <dir>`                           |
 | `mori serve sql <path>`        | A SQL database, tabular file, or directory of sources as a host. `--read-write`, `--cell-format <mo-sql\|raw>`, `--scratch-engine <duckdb\|sqlite>`, `--data-engine <duckdb\|sqlite>`, `--allow-import` |
@@ -23,6 +25,16 @@ Start with the [local demo](../../README.md#getting-started), then follow the [d
 | `mori watch [notebook]`        | Streams attachments, edits, runs, and custom events                                                                                                                                                     |
 | `mori query <notebook> <code>` | Writes a query cell, runs it, and prints the result                                                                                                                                                     |
 | `mori audit [notebook]`        | Runs the auditor agent and prints its report                                                                                                                                                            |
+
+## Connect an agent
+
+`mori mcp` serves the agent toolkit over MCP on stdio for a harness to launch, and `mori agent` runs the same tools from a shell. Both find hosts through local discovery, or connect to one host with `--url` and `--token-file`. `--host <id>` limits them to the hosts you name, and `--name` sets the name people see on the agent's attachment, which defaults to `MORI_AGENT_NAME` or `agent`.
+
+```sh
+mori agent catalog_read '{"host": "mori-sql"}'
+```
+
+prints the SQL host's projects and notebooks, each with its runtime, who is attached, and the operations it permits, and the guides the host declares. [Connecting an agent](../../README.md#connect-an-agent) shows how to register `mori mcp` with a harness.
 
 ## Open data
 

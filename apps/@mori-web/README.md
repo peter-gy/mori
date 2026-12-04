@@ -146,7 +146,7 @@ A frame composes chosen outputs into a view of their own. Select cells with Shif
 }
 ```
 
-Frames sit beside the arrangement, or at the `at` position a frame names, and in Free they stay where you drag them. The arrangement, the free positions, the frames, and the camera are kept per notebook in this browser's local storage.
+Frames sit beside the arrangement, and in Free they stay where you drag them. A frame you write without an `id` gets one from its title. The arrangement, the free positions, and the frames are the notebook's canvas, kept in its app config under `mori.canvas`, so every browser and agent on the notebook sees a change at once and `notebook.save` writes it with the notebook. A notebook that does not permit `mori.notebook.configure`, such as one on `marimo edit`, arranges for your view alone, and the toolbar says so. Each browser keeps its own pan and zoom per notebook. [The canvas contract](../../packages/@mori-protocol/features/config/spec.md)
 
 Each parameter button submits a run with the cell revision the host accepted. While a cell waits to rerun or runs, its previous output, console, and error stay in place, dimmed, until the new result arrives. A table keeps its column widths, scroll, and filters through a rerun that returns the same columns, and its earlier rows stay until the new rows load. An HTML output loads its new document behind the current one and swaps once it has sized itself. The Notebook, Graph, and Flow views mark a cell with a short seafoam glow when it gets a new result, staggered by dependency layer. The Variables view flashes a row whose revision changed. The Runs view draws each run's executions as a timeline, and the Freshness view groups stale cells by reason as their state changes.
 

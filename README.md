@@ -35,13 +35,51 @@ The demo now also serves marimo's own host with `queueing.py`, `carbon_budget.py
 
 Set `MARIMO_CHECKOUT` to build the vendored packages from a marimo checkout of your own. [AGENTS.md](AGENTS.md#local-marimo-checkout) describes that workflow.
 
+## Connect an agent
+
+`mori mcp` gives a coding agent the notebooks of every host on this machine as MCP tools over stdio. With the demo running, register it with your harness. For Claude Code, run this at the repository root:
+
+```sh
+claude mcp add mori -- bun "$PWD/apps/@mori-cli/src/main.ts" mcp --name claude
+```
+
+For Codex, add the server to `~/.codex/config.toml`:
+
+```toml
+[mcp_servers.mori]
+command = "bun"
+args = ["/path/to/mori/apps/@mori-cli/src/main.ts", "mcp", "--name", "codex"]
+```
+
+The server finds hosts through the same discovery records as `mori hosts`, so it reaches the demo's hosts and any `mori serve` or `marimo edit` you start later. At connect it sends instructions that list the running hosts and tell the agent to call `catalog_read` first. Each protocol operation is a tool named after it, such as `runtime_run` for `runtime.run`, beside `catalog_read`, `notebook_read`, and `notebook_follow`, which read the streams. The agent appears on each notebook it opens as an attachment of kind `agent`, named by `--name`, so people looking at the same notebook see it. The server holds the host tokens and never returns one.
+
+The same tools run from a shell. In the commands that follow, `mori` means `bun apps/@mori-cli/src/main.ts` run at the repository root. `mori agent` prints the instructions and the tools, `mori agent help <tool>` prints a tool's parameters, and `mori agent <tool> '<json>'` calls one and prints its JSON result. With the demo running, run the Lua physics notebook and change its gravity:
+
+```sh
+mori agent runtime_run '{"host": "mori-lua", "notebook": "physics.lua"}'
+mori agent binding_commit '{"host": "mori-lua", "notebook": "physics.lua", "binding": "gravity", "value": 120}'
+```
+
+The second command prints the binding at revision 1 with value 120, and under `runs` the `simulate`, `scene`, `heights`, and `summary` cells it reran, each with outcome `succeeded`. The source of the `gravity` cell keeps its starting value of 240. A failed call prints the host's problem and a `next` step on stderr and exits with status 1. Shell calls share what the agent read through a private file in `~/.local/state/mori`, or `$XDG_STATE_HOME/mori` when that is set, so an edit in one call is checked against the read in an earlier one.
+
+Every notebook an agent reads comes with a guide composed for it: how to work with mori hosts, then the guide its host declares, the guides of the engines its cells use, its project's root `AGENTS.md`, and its own guidance in `app_config["mori.guide"]`, which `notebook_configure` sets. `mori mcp` also serves the guides as resources and as a `mori-notebooks` skill, which `mori agent skill <dir>` writes to disk for harnesses that install skills from files. [How the toolkit works](packages/@mori-agent/README.md)
+
+An agent arranges the Canvas with `notebook_configure`, and every browser open on the notebook shows the change at once:
+
+```sh
+mori agent notebook_configure '{"host": "mori-compose", "notebook": "conference.mori", "canvas": {"arrangement": "engines", "frames": [{"id": "bill", "title": "What the conference costs", "layout": {"row": ["travel", {"column": ["journeys", "verdict"]}]}}]}}'
+```
+
+Through `mori mcp` or `mori agent`, an agent can edit and run code on every host it finds with your user's privileges, as a launch link can. Pass `--host <id>` once per host to limit it to those hosts.
+
 ## Choose an integration
 
 | What you want to do                                                                           | Where it belongs                                                                                                                                                                                                |
 | --------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Publish an interactive explanation that a reader can use offline                              | Put the calculation and controls in the page itself, for example with [vangle](https://koaning.github.io/vangle/docs/javascript.html) reactive HTML. A static page needs no host.                               |
 | Show a running notebook in a different way                                                    | Register a [view](#add-a-view). The app supplies the same live notebook and selection to each pane.                                                                                                             |
-| Drive an existing notebook from a terminal or an agent                                        | Use a [protocol client](packages/@mori-clients/README.md). It can follow state, submit an edit and run its accepted revision.                                                                                   |
+| Let a coding agent work with the notebooks on this machine                                    | Run [`mori mcp`](#connect-an-agent), or `mori agent` from a shell. Each protocol operation is a tool, and every read carries the guide for that notebook.                                                       |
+| Drive an existing notebook from your own program                                              | Use a [protocol client](packages/@mori-clients/README.md). It can follow state, submit an edit and run its accepted revision.                                                                                   |
 | Let independent clients operate the same database, language runtime, or mixed-engine notebook | Provide a [host](#write-a-custom-host). Its backend evaluates or persists the notebook and the host publishes the accepted state. [@mori/lua](packages/@mori-lua/README.md) serves a language runtime this way. |
 
 ## Add a view
@@ -142,6 +180,7 @@ The composite host coordinates one document and run history across SQL, JavaScri
 | [@mori/compose](packages/@mori-compose/)           | Host for composite notebooks whose cells run in DuckDB, JavaScript, Lua, Malloy, and a marimo Python process the host owns |
 | [@mori/gateway](packages/@mori-gateway/)           | One browser origin for every host on the machine, holding host tokens on the server                                        |
 | [@mori/clients](packages/@mori-clients/)           | Client sessions, freshness, the dependency graph, and the auditor agent                                                    |
+| [@mori/agent](packages/@mori-agent/)               | The agent toolkit behind `mori mcp` and `mori agent`: one tool per protocol operation, stream reads, and guides            |
 | [@mori/view](packages/@mori-view/)                 | The custom view contract and the live notebook models views read                                                           |
 | [@mori/design](packages/@mori-design/)             | Design tokens and styled primitives for views                                                                              |
 | [@mori/web](apps/@mori-web/)                       | The browser app: a launcher of hosts and side-by-side panes, each showing one notebook through a different view            |
