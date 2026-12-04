@@ -10,6 +10,7 @@
  *
  * @module
  */
+import * as Chromium from "@mori/render/Chromium";
 import * as Endpoint from "@mori/render/Endpoint";
 import * as Raster from "@mori/render/Raster";
 import * as Render from "@mori/render/Render";
@@ -174,8 +175,30 @@ export const make = Effect.gen(function* () {
   return Service.of({ render });
 });
 
-/** Renders with resvg and, when present, a headless browser. */
-export const layer: Layer.Layer<Service> = Layer.effect(Service, make).pipe(
-  Layer.provide(Render.layer),
-  Layer.provide(Raster.layerSvg),
+/**
+ * Where the renderer finds the built web app, whose render page draws tables,
+ * Markdown, HTML and layouts in Chromium. Without one, those render as html only.
+ */
+export const Web = Context.Reference<string | undefined>("@mori/agent/Renders/Web", {
+  defaultValue: () => undefined,
+});
+
+/** Renders with resvg and, given the web build, a headless Chromium. */
+export const layer: Layer.Layer<Service> = Layer.unwrap(
+  Effect.map(Web, (web) =>
+    Layer.effect(Service, make).pipe(
+      Layer.provide(Render.layer),
+      Layer.provide(
+        web === undefined
+          ? Raster.layerSvg
+          : Chromium.layer({
+              web,
+              onInstall: (directory) =>
+                process.stderr.write(
+                  `mori: installing Chromium's headless shell into ${directory} to render this output. This happens once.\n`,
+                ),
+            }),
+      ),
+    ),
+  ),
 );

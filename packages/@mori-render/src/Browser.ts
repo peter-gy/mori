@@ -1,0 +1,228 @@
+/**
+ * One headless browser per process, started on the first render that needs it,
+ * shared by every render after, and closed once no render has used it for a while.
+ *
+ * The browser's lifecycle runs under one lock. The first render takes it to launch the
+ * browser, and installs it first when the {@link Driver} reports it missing, so renders
+ * that arrive together share one install and one launch. Each render then holds the
+ * browser until its capture ends, and at most {@link Options.pages} captures run at
+ * once. When the last render lets go, a timer closes the browser after
+ * {@link Options.idle}, unless a render took it again in between. A browser that exits
+ * on its own is forgotten, and the next render launches a new one.
+ *
+ * @module
+ */
+import {
+  Context,
+  Duration,
+  Effect,
+  Layer,
+  Schema,
+  Semaphore,
+  SynchronizedRef,
+} from "effect";
+import type * as Raster from "./Raster.ts";
+import { RenderProblem } from "./Raster.ts";
+
+/** The driver found no browser to launch, so it has to install one first. */
+export class Missing extends Schema.TaggedError<Missing>()("BrowserMissing", {
+  detail: Schema.String,
+}) {}
+
+/** A launched browser. */
+export interface Instance {
+  /** Draws a page the server rendered. */
+  readonly capture: (
+    page: Raster.Page,
+    options: Raster.Options,
+  ) => Effect.Effect<Raster.Image, RenderProblem>;
+  readonly close: Effect.Effect<void>;
+  /** Completes when the browser exits on its own. */
+  readonly exited: Effect.Effect<void>;
+}
+
+/** How the lifecycle gets a browser. */
+export interface Driver {
+  readonly launch: Effect.Effect<Instance, Missing | RenderProblem>;
+  /** Installs the browser `launch` reported missing. */
+  readonly install: Effect.Effect<void, RenderProblem>;
+}
+
+/** The browser's lifecycle as a render can see it. */
+export interface Status {
+  readonly phase: "closed" | "open";
+  /** Renders holding the browser now. */
+  readonly users: number;
+  readonly launches: number;
+  readonly installs: number;
+}
+
+export interface Interface {
+  /** Draws a page in the shared browser, launching or installing it first if needed. */
+  readonly page: Raster.Interface["page"];
+  readonly status: Effect.Effect<Status>;
+}
+
+export class Service extends Context.Service<Service, Interface>()(
+  "@mori/render/Browser",
+) {}
+
+/** How the shared browser behaves. */
+export interface Options {
+  /** Captures that run at once. Defaults to 2. */
+  readonly pages?: number | undefined;
+  /** How long the browser stays open after its last render. Defaults to 60 seconds. */
+  readonly idle?: Duration.Input | undefined;
+  /** How long one capture may take. Defaults to 20 seconds. */
+  readonly deadline?: Duration.Input | undefined;
+}
+
+type State =
+  | { readonly phase: "closed"; readonly generation: number }
+  | {
+      readonly phase: "open";
+      readonly generation: number;
+      readonly instance: Instance;
+      readonly users: number;
+    };
+
+/** Builds the lifecycle over `driver`. Closing the scope closes the browser. */
+export const make = Effect.fnUntraced(function* (
+  driver: Driver,
+  options: Options = {},
+) {
+  const scope = yield* Effect.scope;
+  const idle = Duration.fromInputUnsafe(options.idle ?? "60 seconds");
+  const deadline = Duration.fromInputUnsafe(options.deadline ?? "20 seconds");
+  const captures = yield* Semaphore.make(options.pages ?? 2);
+  const state = yield* SynchronizedRef.make<State>({ phase: "closed", generation: 0 });
+  const counts = { launches: 0, installs: 0 };
+
+  // closeIdle(): only a browser no render holds closes, and only the one the timer was
+  // armed for, so a render that took it again keeps it.
+  const closeIdle = (generation: number) =>
+    SynchronizedRef.updateEffect(state, (current) =>
+      current.phase === "open" &&
+      current.generation === generation &&
+      current.users === 0
+        ? Effect.as(current.instance.close, {
+            phase: "closed" as const,
+            generation: current.generation,
+          })
+        : Effect.succeed(current),
+    );
+
+  // exited(): a browser that exits on its own is forgotten, if it is still the current one.
+  const exited = (generation: number) =>
+    SynchronizedRef.update(state, (current) =>
+      current.phase === "open" && current.generation === generation
+        ? { phase: "closed" as const, generation }
+        : current,
+    );
+
+  // launch(): installs once when the driver reports the browser missing.
+  const launch = driver.launch.pipe(
+    Effect.catchTag("BrowserMissing", () =>
+      Effect.gen(function* () {
+        counts.installs += 1;
+        yield* driver.install;
+        return yield* driver.launch.pipe(
+          Effect.catchTag("BrowserMissing", (missing) =>
+            Effect.fail(
+              new RenderProblem({
+                title: "The browser did not install",
+                detail: missing.detail,
+                next: "Render with format html, or check the network and render again.",
+              }),
+            ),
+          ),
+        );
+      }),
+    ),
+    Effect.tap(() => Effect.sync(() => (counts.launches += 1))),
+  );
+
+  // acquire(): the first render launches, later ones join, all under the lock.
+  const acquire = SynchronizedRef.modifyEffect(state, (current) =>
+    current.phase === "open"
+      ? Effect.succeed([
+          { instance: current.instance, generation: current.generation },
+          { ...current, users: current.users + 1 },
+        ] as const)
+      : Effect.gen(function* () {
+          const instance = yield* launch;
+          const generation = current.generation + 1;
+          yield* Effect.forkIn(
+            Effect.andThen(instance.exited, exited(generation)),
+            scope,
+          );
+          return [
+            { instance, generation },
+            { phase: "open" as const, generation, instance, users: 1 },
+          ] as const;
+        }),
+  );
+
+  // release(): the last render out arms the idle timer for this browser.
+  const release = (generation: number) =>
+    SynchronizedRef.updateEffect(state, (current) => {
+      if (current.phase !== "open" || current.generation !== generation) {
+        return Effect.succeed(current);
+      }
+      const users = current.users - 1;
+      return Effect.as(
+        users === 0
+          ? Effect.forkIn(
+              Effect.andThen(Effect.sleep(idle), closeIdle(generation)),
+              scope,
+            )
+          : Effect.void,
+        { ...current, users },
+      );
+    });
+
+  yield* Effect.addFinalizer(() =>
+    SynchronizedRef.updateEffect(state, (current) =>
+      current.phase === "open"
+        ? Effect.as(current.instance.close, {
+            phase: "closed" as const,
+            generation: current.generation,
+          })
+        : Effect.succeed(current),
+    ),
+  );
+
+  const page: Interface["page"] = (rendered, options) =>
+    Effect.acquireUseRelease(
+      acquire,
+      ({ instance }) =>
+        captures.withPermits(1)(
+          instance.capture(rendered, options).pipe(
+            Effect.timeoutOrElse({
+              duration: deadline,
+              orElse: () =>
+                Effect.fail(
+                  new RenderProblem({
+                    title: "The render took too long",
+                    detail: `The page did not finish within ${Duration.format(deadline)}.`,
+                    next: "Render it with format html, or render a smaller target.",
+                  }),
+                ),
+            }),
+          ),
+        ),
+      ({ generation }) => release(generation),
+    );
+
+  const status = Effect.map(SynchronizedRef.get(state), (current) => ({
+    phase: current.phase,
+    users: current.phase === "open" ? current.users : 0,
+    ...counts,
+  }));
+
+  return Service.of({ page, status });
+});
+
+/** Provides {@link Service} over `driver` for the layer's lifetime. */
+export const layer = (driver: Driver, options: Options = {}): Layer.Layer<Service> =>
+  Layer.effect(Service, make(driver, options));

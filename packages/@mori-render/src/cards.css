@@ -1,0 +1,192 @@
+/* The canvas's cards: a cell's output, its tile in a frame, and the frame that
+   composes tiles. The Canvas view places them on its stage, and a render draws a
+   frame on its own. */
+
+.canvas-node-output > .media-image {
+  max-width: 100%;
+  max-height: 420px;
+  margin: 0 auto;
+  object-fit: contain;
+}
+
+.canvas-node-output > .media-text,
+.canvas-node-output > .media-json {
+  max-height: 420px;
+  overflow: hidden;
+}
+
+.canvas-node-error {
+  margin: 0;
+  color: var(--tone-failed);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.canvas-node-console {
+  display: grid;
+  gap: 2px;
+}
+
+.canvas-node-empty {
+  margin: 0;
+  color: var(--ink-faint);
+  font-size: 12px;
+}
+
+.canvas-frame {
+  width: max-content;
+  box-sizing: border-box;
+  border: 1px solid var(--hairline-strong);
+  border-radius: 10px;
+  background: var(--surface);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 5%, transparent);
+}
+
+.canvas-frame-head {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 0 2px 8px;
+  white-space: nowrap;
+  cursor: grab;
+}
+
+.canvas-frame-title {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: max(14px, min(calc(13px / var(--canvas-zoom, 1)), 56px));
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-overflow: ellipsis;
+}
+
+.canvas-frame-count {
+  color: var(--ink-muted);
+  font-size: max(12px, min(calc(11px / var(--canvas-zoom, 1)), 40px));
+}
+
+.canvas-frame-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--ink-faint);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--duration-fast) var(--ease);
+}
+
+.canvas-frame:is(:hover, :focus-within, [data-picked]) .canvas-frame-remove {
+  opacity: 1;
+}
+
+.canvas-frame-remove:hover {
+  background: var(--hover-wash);
+  color: var(--ink);
+}
+
+.canvas-frame-body {
+  padding: 20px;
+}
+
+.canvas-frame-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 20px;
+}
+
+.canvas-frame-column {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 20px;
+}
+
+.canvas-frame-grid {
+  display: grid;
+  align-items: start;
+  gap: 20px;
+}
+
+.canvas-tile {
+  --relation-grid-height: 300px;
+  position: relative;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 10px 12px 12px;
+  border-radius: var(--radius);
+  box-shadow: inset 0 0 0 1px var(--hairline-faint);
+}
+
+.canvas-tile[aria-current="true"] {
+  box-shadow: inset 0 0 0 1.5px var(--ink);
+}
+
+.canvas-tile[data-status="outdated"] {
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--tone-outdated) 50%, var(--surface));
+}
+
+.canvas-tile:not([data-live]) .canvas-node-output {
+  pointer-events: none;
+}
+
+.canvas-tile[data-live] .canvas-node-output {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.canvas-tile-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  margin-bottom: 8px;
+}
+
+.canvas-tile-head .md-dot {
+  width: 6px;
+  height: 6px;
+}
+
+.canvas-tile-label {
+  overflow: hidden;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.canvas-tile-meta {
+  margin-left: auto;
+  color: var(--ink-faint);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.canvas-tile .canvas-node-output > .media-image {
+  max-width: 100%;
+  margin: 0 auto;
+}
+
+.canvas-tile[data-missing] {
+  box-shadow: inset 0 0 0 1px var(--tone-failed-wash);
+}
+
+.canvas-tile-missing {
+  margin: 0;
+  color: var(--tone-failed);
+  font-size: 12px;
+}

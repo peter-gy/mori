@@ -76,6 +76,9 @@ export default Vite.defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     rolldownOptions: {
+      // render.html is the page a renderer loads into headless Chromium to hydrate one
+      // server-rendered cell, frame or canvas.
+      input: { index: "index.html", render: "render.html" },
       output: {
         codeSplitting: {
           groups: [

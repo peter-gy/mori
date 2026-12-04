@@ -25,7 +25,7 @@ import * as View from "@mori/view/View";
 import { Clock, Effect, Schedule, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { failure, notice } from "../../components/Notice.ts";
-import { duration, transferText } from "../../components/Result.ts";
+import { duration, transferText } from "@mori/render/Result";
 import "./runs.css";
 
 const RunsViewMessage = UiSchema.TaggedEnum({

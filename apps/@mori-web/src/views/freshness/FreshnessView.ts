@@ -18,7 +18,7 @@ import * as View from "@mori/view/View";
 import { Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { failure, notice } from "../../components/Notice.ts";
-import { explain, reasonText, statusText } from "../../components/Result.ts";
+import { explain, reasonText, statusText } from "@mori/render/Result";
 import "./freshness.css";
 
 const FreshnessViewMessage = UiSchema.TaggedEnum({

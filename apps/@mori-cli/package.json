@@ -23,6 +23,8 @@
     "effect": "4.2.0"
   },
   "devDependencies": {
-    "playwright": "1.64.0"
+    "@types/pngjs": "6.0.5",
+    "playwright": "1.64.0",
+    "pngjs": "7.0.0"
   }
 }

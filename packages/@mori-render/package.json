@@ -7,13 +7,17 @@
   ],
   "exports": {
     "./Approach": "./src/Approach.ts",
+    "./Browser": "./src/Browser.ts",
     "./Cache": "./src/Cache.ts",
+    "./Cards": "./src/Cards.ts",
+    "./Chromium": "./src/Chromium.ts",
     "./Endpoint": "./src/Endpoint.ts",
     "./Frame": "./src/Frame.ts",
     "./Media": "./src/Media.ts",
     "./Raster": "./src/Raster.ts",
     "./RelationTable": "./src/relation/RelationTable.ts",
     "./Render": "./src/Render.ts",
+    "./Result": "./src/Result.ts",
     "./Root": "./src/Root.ts",
     "./Svg": "./src/Svg.ts",
     "./style.css": "./src/style.css"
@@ -24,6 +28,7 @@
     "@mori/protocol": "workspace:*",
     "@mori/view": "workspace:*",
     "@resvg/resvg-js": "2.6.2",
-    "effect": "4.2.0"
+    "effect": "4.2.0",
+    "playwright-core": "1.64.0"
   }
 }

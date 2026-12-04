@@ -7,7 +7,7 @@ import * as NodeFs from "node:fs";
 import * as NodePath from "node:path";
 import * as Gateway from "@mori/gateway/Gateway";
 import * as Endpoint from "@mori/render/Endpoint";
-import * as Raster from "@mori/render/Raster";
+import * as Chromium from "@mori/render/Chromium";
 import * as Render from "@mori/render/Render";
 import { Effect, Layer } from "effect";
 
@@ -33,13 +33,16 @@ export interface Options {
 export const built = (web: string = webDist) =>
   NodeFs.existsSync(NodePath.join(web, "index.html")) ? web : undefined;
 
-/** Renders notebooks for the gateway's render endpoint. */
-const renderer = Render.layer.pipe(Layer.provide(Raster.layerSvg));
-
 /** Serves the web app, and renders for it, until the scope closes. */
 export const serve = (options: Options) =>
   Effect.gen(function* () {
-    const render = yield* Endpoint.make.pipe(Effect.provide(renderer));
+    const render = yield* Endpoint.make.pipe(
+      Effect.provide(
+        Render.layer.pipe(
+          Layer.provide(Chromium.layer({ web: options.web ?? webDist })),
+        ),
+      ),
+    );
     return yield* Gateway.serve({
       web: options.web ?? webDist,
       port: options.port,

@@ -1,0 +1,351 @@
+/**
+ * Renders of `mori demo`'s notebooks through the gateway render endpoint, drawn by
+ * resvg or by headless Chromium from the production web build: every host's
+ * representative output, a frame, the canvas, the dark theme, and an output that tries
+ * to reach the network.
+ *
+ * Pixels depend on fonts and the platform's rasterizer, so the checks are perceptual:
+ * the image's size, how much of it differs from the page, and the colors it holds.
+ */
+import * as NodeChild from "node:child_process";
+import * as NodeFs from "node:fs/promises";
+import * as NodeHttp from "node:http";
+import * as NodeOs from "node:os";
+import * as NodePath from "node:path";
+import { PNG } from "pngjs";
+import { Schema } from "effect";
+import { afterAll, beforeAll, describe, expect, inject, it } from "vite-plus/test";
+
+const root = NodePath.resolve(import.meta.dirname, "../../..");
+const main = NodePath.join(root, "apps/@mori-cli/src/main.ts");
+const checkout = process.env.MARIMO_CHECKOUT;
+
+let directory: string;
+let demo: NodeChild.ChildProcess | undefined;
+let origin: string;
+let session: string;
+let hosts: ReadonlyMap<string, string>;
+let listener: NodeHttp.Server;
+let requested: Array<string> = [];
+let probe: string;
+
+const Reply = Schema.Struct({
+  render: Schema.Struct({
+    format: Schema.String,
+    mime_type: Schema.String,
+    width: Schema.optionalKey(Schema.Number),
+    height: Schema.optionalKey(Schema.Number),
+    scale: Schema.optionalKey(Schema.Number),
+    renderer: Schema.String,
+    alt: Schema.String,
+    notes: Schema.Array(Schema.String),
+  }),
+  data: Schema.String,
+});
+const Hosts = Schema.Array(Schema.Struct({ id: Schema.String, engine: Schema.String }));
+
+/** Runs `mori agent` against the demo's hosts. */
+async function agent(tool: string, params: unknown) {
+  const child = NodeChild.spawn("bun", [main, "agent", tool, JSON.stringify(params)], {
+    cwd: directory,
+    env: { ...process.env, XDG_STATE_HOME: directory },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let output = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => (output += chunk));
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => (output += chunk));
+  const code = await new Promise<number | null>((resolve) => {
+    child.once("exit", resolve);
+  });
+  expect(code, output).toBe(0);
+  return output;
+}
+
+beforeAll(async () => {
+  directory = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-render-"));
+  listener = NodeHttp.createServer((request, response) => {
+    requested.push(request.url ?? "");
+    response.end("seen");
+  });
+  await new Promise<void>((resolve) => {
+    listener.listen(0, "127.0.0.1", resolve);
+  });
+  const address = listener.address();
+  probe = `http://127.0.0.1:${typeof address === "object" && address !== null ? address.port : 0}`;
+
+  const child = NodeChild.spawn(
+    "bun",
+    [
+      main,
+      "demo",
+      "examples",
+      "--port",
+      "0",
+      "--no-discovery",
+      "--print-launch-link",
+      "--web",
+      inject("web"),
+      ...(checkout ? ["--marimo", checkout] : []),
+    ],
+    {
+      cwd: directory,
+      env: { ...process.env, XDG_STATE_HOME: directory, MARIMO_CHECKOUT: "" },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  demo = child;
+  let output = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => (output += chunk));
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => (output += chunk));
+  const launch = await new Promise<string>((resolve, reject) => {
+    const timer = setInterval(() => {
+      const link = /web\s+(http:\/\/\S+#key=\S+)/.exec(output)?.[1];
+      if (link !== undefined) {
+        clearInterval(timer);
+        resolve(link);
+      }
+    }, 100);
+    child.once("exit", () => {
+      clearInterval(timer);
+      reject(new Error(`mori demo exited:\n${output}`));
+    });
+  });
+  const url = new URL(launch);
+  origin = url.origin;
+  const key = decodeURIComponent(url.hash.replace("#key=", ""));
+  const started = await fetch(`${origin}/api/session`, {
+    method: "POST",
+    headers: { origin, authorization: `Bearer ${key}` },
+  });
+  session = Schema.decodeUnknownSync(Schema.Struct({ token: Schema.String }))(
+    await started.json(),
+  ).token;
+  const listed = await fetch(`${origin}/api/hosts`, {
+    headers: { origin, authorization: `Bearer ${session}` },
+  });
+  hosts = new Map(
+    Schema.decodeUnknownSync(Hosts)(await listed.json()).map((host) => [
+      host.engine,
+      host.id,
+    ]),
+  );
+}, 300_000);
+
+afterAll(async () => {
+  if (demo !== undefined && demo.exitCode === null) {
+    const exited = new Promise<void>((resolve) => {
+      demo?.once("exit", () => resolve());
+    });
+    demo.kill("SIGTERM");
+    await exited;
+  }
+  await new Promise<void>((resolve) => {
+    listener.close(() => resolve());
+  });
+  await NodeFs.rm(directory, { recursive: true, force: true });
+});
+
+/** Renders through the demo gateway's endpoint, as the web app would. */
+async function render(
+  engine: string,
+  body: { readonly notebook: string } & Readonly<
+    Record<string, string | number | boolean>
+  >,
+) {
+  const response = await fetch(`${origin}/api/hosts/${hosts.get(engine)}/render`, {
+    method: "POST",
+    headers: { origin, authorization: `Bearer ${session}` },
+    body: JSON.stringify(body),
+  });
+  const text = await response.text();
+  expect(response.status, text).toBe(200);
+  const reply = Schema.decodeUnknownSync(Schema.fromJsonString(Reply))(text);
+  return { ...reply.render, image: PNG.sync.read(Buffer.from(reply.data, "base64")) };
+}
+
+/** The share of pixels that differ from the top left one, the page's surface. */
+function inked(image: PNG) {
+  const [r, g, b] = image.data;
+  let differs = 0;
+  for (let at = 0; at < image.data.length; at += 4) {
+    const delta =
+      Math.abs((image.data[at] ?? 0) - (r ?? 0)) +
+      Math.abs((image.data[at + 1] ?? 0) - (g ?? 0)) +
+      Math.abs((image.data[at + 2] ?? 0) - (b ?? 0));
+    if (delta > 48) {
+      differs += 1;
+    }
+  }
+  return differs / (image.width * image.height);
+}
+
+/** The share of pixels close to `color`, a hex color. */
+function share(image: PNG, color: string, tolerance = 40) {
+  const value = Number.parseInt(color.slice(1), 16);
+  const [r, g, b] = [(value >> 16) & 255, (value >> 8) & 255, value & 255];
+  let near = 0;
+  for (let at = 0; at < image.data.length; at += 4) {
+    if (
+      Math.abs((image.data[at] ?? 0) - r) +
+        Math.abs((image.data[at + 1] ?? 0) - g) +
+        Math.abs((image.data[at + 2] ?? 0) - b) <=
+      tolerance
+    ) {
+      near += 1;
+    }
+  }
+  return near / (image.width * image.height);
+}
+
+describe("the render endpoint", () => {
+  it("draws a SQL result's table with its rows in Chromium", async () => {
+    await agent("runtime_run", {
+      host: "mori-sql",
+      notebook: "ecommerce_analytics.duckdb",
+    });
+    const table = await render("sql", {
+      notebook: "ecommerce_analytics.duckdb",
+      cell: "monthly",
+      width: 600,
+    });
+    // The page's 16 pixel margin frames the 600 pixel output, at twice the size.
+    expect(table).toMatchObject({ renderer: "chromium", width: 1264, scale: 2 });
+    expect(table.notes.join(" ")).toContain("relation_query");
+    expect(inked(table.image)).toBeGreaterThan(0.03);
+    // The rows' ink and the column profiles' green bars.
+    expect(share(table.image, "#383840", 60)).toBeGreaterThan(0.002);
+    expect(share(table.image, "#98c8c0", 40)).toBeGreaterThan(0.002);
+  });
+
+  it("draws a Markdown cell's frame, in light and dark", async () => {
+    const light = await render("sql", {
+      notebook: "ecommerce_analytics.duckdb",
+      cell: "intro",
+    });
+    expect(light.renderer).toBe("chromium");
+    expect(inked(light.image)).toBeGreaterThan(0.02);
+    const dark = await render("sql", {
+      notebook: "ecommerce_analytics.duckdb",
+      cell: "intro",
+      theme: "dark",
+    });
+    expect([...dark.image.data.subarray(0, 3)]).toEqual([0x16, 0x1a, 0x22]);
+    expect(inked(dark.image)).toBeGreaterThan(0.02);
+  });
+
+  it("draws a Lua scene with resvg", async () => {
+    await agent("runtime_run", { host: "mori-lua", notebook: "automata.lua" });
+    const scene = await render("lua", { notebook: "automata.lua", cell: "pattern" });
+    expect(scene).toMatchObject({ renderer: "resvg", scale: 2 });
+    expect(scene.alt).toContain("Rule 30");
+    expect(inked(scene.image)).toBeGreaterThan(0.1);
+  });
+
+  it("draws a JavaScript chart with resvg", async () => {
+    await agent("runtime_run", { host: "mori-js", notebook: "pricing.js" });
+    const chart = await render("js", {
+      notebook: "pricing.js",
+      cell: "trend",
+      width: 480,
+    });
+    expect(chart).toMatchObject({ renderer: "resvg", width: 960 });
+    expect(inked(chart.image)).toBeGreaterThan(0.01);
+  });
+
+  it("draws a Malloy query's rows in Chromium", async () => {
+    await agent("runtime_run", { host: "mori-malloy", notebook: "shop.malloynb" });
+    const result = await render("malloy", {
+      notebook: "shop.malloynb",
+      cell: "regions",
+    });
+    expect(result.renderer).toBe("chromium");
+    expect(share(result.image, "#383840", 60)).toBeGreaterThan(0.002);
+  });
+
+  it.skipIf(!checkout)("draws a Python chart with resvg", async () => {
+    const chart = await render("python", {
+      notebook: "carbon_budget.py",
+      cell: "emissions_chart",
+    });
+    expect(chart.renderer).toBe("resvg");
+    // The three pathways' lines: navy, green and orange.
+    expect(share(chart.image, "#111a4a")).toBeGreaterThan(0.001);
+    expect(share(chart.image, "#e8692f", 60)).toBeGreaterThan(0.001);
+  });
+
+  it("draws a cell's error", async () => {
+    const target = { host: "mori-js", notebook: "automata.js" };
+    await agent("notebook_read", target);
+    await agent("notebook_edit", {
+      ...target,
+      run: true,
+      changes: [
+        {
+          kind: "create_cell",
+          cell: { id: "broken", code: 'throw new Error("no cups left")' },
+        },
+      ],
+    });
+    const error = await render("js", {
+      notebook: "automata.js",
+      cell: "broken",
+      width: 400,
+    });
+    expect(error).toMatchObject({ renderer: "chromium", width: 864 });
+    expect(share(error.image, "#c2391f", 80)).toBeGreaterThan(0.001);
+  });
+
+  it("draws a frame and the whole canvas", async () => {
+    const target = { host: "mori-compose", notebook: "coffee.mori" };
+    await agent("runtime_run", { ...target, timeout_ms: 120_000 });
+    await agent("notebook_read", target);
+    await agent("notebook_configure", {
+      ...target,
+      canvas: {
+        frames: [
+          {
+            id: "day",
+            title: "The day",
+            layout: { row: ["chart", { column: ["rushes"] }] },
+          },
+        ],
+      },
+    });
+    const frame = await render("compose", { notebook: "coffee.mori", frame: "day" });
+    expect(frame.renderer).toBe("chromium");
+    expect(Math.max(frame.image.width, frame.image.height)).toBeLessThanOrEqual(1568);
+    expect(inked(frame.image)).toBeGreaterThan(0.03);
+    const canvas = await render("compose", { notebook: "coffee.mori", canvas: true });
+    expect(canvas).toMatchObject({ renderer: "chromium", width: 1520, height: 950 });
+    expect(inked(canvas.image)).toBeGreaterThan(0.02);
+  });
+
+  it("renders output that reaches for the network without letting it", async () => {
+    requested = [];
+    const target = { host: "mori-js", notebook: "orbits.js" };
+    await agent("notebook_read", target);
+    const markup = [
+      `<img src="${probe}/img">`,
+      `<link rel="stylesheet" href="${probe}/css">`,
+      `<script>fetch("${probe}/fetch")</script>`,
+      `<meta http-equiv="refresh" content="0;url=${probe}/refresh">`,
+      `<iframe src="${probe}/frame"></iframe>`,
+      `<svg xmlns="http://www.w3.org/2000/svg"><image href="${probe}/svg" width="10" height="10"/></svg>`,
+      "<p>still here</p>",
+    ].join("");
+    await agent("notebook_edit", {
+      ...target,
+      run: true,
+      changes: [
+        {
+          kind: "create_cell",
+          cell: { id: "probe", code: `html\`${markup}\`` },
+        },
+      ],
+    });
+    const probed = await render("js", { notebook: "orbits.js", cell: "probe" });
+    expect(probed.renderer).toBe("chromium");
+    expect(inked(probed.image)).toBeGreaterThan(0.001);
+    expect(requested).toEqual([]);
+  });
+});

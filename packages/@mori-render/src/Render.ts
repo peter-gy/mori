@@ -24,6 +24,8 @@ import type * as Notebook from "@mori/view/Notebook";
 import type * as Snapshot from "@mori/view/Snapshot";
 import * as Table from "@mori/view/Table";
 import { Context, Effect, Layer, Schema } from "effect";
+import * as Canvas from "@mori/protocol/Canvas";
+import * as Cards from "./Cards.ts";
 import * as Media from "./Media.ts";
 import * as Png from "./Png.ts";
 import * as Raster from "./Raster.ts";
@@ -111,6 +113,8 @@ export interface Input {
   readonly target: Notebook.Target;
   readonly snapshot: Snapshot.Snapshot;
   readonly request: Request;
+  /** Answers the relation queries of tables a browser draws. */
+  readonly relay?: Raster.Relay | undefined;
 }
 
 export interface Interface {
@@ -247,62 +251,164 @@ const document = (html: string, theme: Raster.Theme, title: string, css: string)
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
+/** Everything a cell's picture depends on. */
+const revisionOf = (cell: Snapshot.Cell) => ({
+  id: cell.id,
+  label: cell.label,
+  status: cell.status,
+  execution: cell.execution,
+  output:
+    cell.output === null
+      ? null
+      : [
+          cell.output.mimetype,
+          cell.output.relation?.revision ?? digest(cell.output.data),
+        ],
+  error: cell.error,
+  console: cell.console.map((entry) => entry.id),
+});
+
+/** What a request shows: the target it names, its cells, and what the server renders. */
+interface Plan {
+  readonly target: Metadata["target"];
+  readonly cells: ReadonlyArray<Snapshot.Cell>;
+  /** What {@link Root.Root} shows, or undefined for the canvas, which a browser lays out. */
+  readonly shown: Root.Shown | undefined;
+  readonly alt: string;
+  readonly notes: ReadonlyArray<string>;
+}
+
+/** Resolves the one target a request names. */
+const planOf = Effect.fnUntraced(function* (
+  snapshot: Snapshot.Snapshot,
+  request: Request,
+): Effect.fn.Return<Plan, RenderProblem> {
+  const named = [request.cell, request.frame, request.canvas].filter(
+    (value) => value !== undefined,
+  ).length;
+  if (named !== 1) {
+    return yield* new RenderProblem({
+      title: "Name one target",
+      detail: "A render takes exactly one of `cell`, `frame` and `canvas`.",
+      next: "Pass a cell's id or name, a frame id, or canvas: true.",
+    });
+  }
+  if (request.cell !== undefined) {
+    const cell = yield* cellOf(snapshot, request.cell);
+    return {
+      target: {
+        kind: "cell",
+        id: cell.id,
+        label: cell.label,
+        status: cell.status,
+        execution: cell.execution,
+      },
+      cells: [cell],
+      shown: { _tag: "Cell", cell },
+      alt: altOf(cell),
+      notes: [...notesOf([cell]), ...tableNotes([cell], snapshot.operations)],
+    };
+  }
+  if (request.frame !== undefined) {
+    const frame = snapshot.canvas.frames.find((entry) => entry.id === request.frame);
+    if (frame === undefined) {
+      const ids = snapshot.canvas.frames.map((entry) => entry.id);
+      return yield* new RenderProblem({
+        title: "Unknown frame",
+        detail:
+          ids.length === 0
+            ? "This notebook's canvas has no frames."
+            : `The canvas has the frames ${ids.join(", ")}.`,
+        next: "Call notebook_read for the canvas and its frames.",
+      });
+    }
+    const names = Canvas.cells(frame.layout);
+    const cells = names.flatMap((name) => {
+      const cell = Cards.resolve(snapshot.cells, name);
+      return cell === undefined ? [] : [cell];
+    });
+    const unique = [...new Map(cells.map((cell) => [cell.id, cell])).values()];
+    return {
+      target: { kind: "frame", id: frame.id, label: frame.title, cells: unique.length },
+      cells: unique,
+      shown: { _tag: "Frame", frame, cells: unique },
+      alt: `${frame.title}: ${unique.map((cell) => cell.label).join(", ")}`,
+      notes: [...notesOf(unique), ...tableNotes(unique, snapshot.operations)],
+    };
+  }
+  const frames = snapshot.canvas.frames.length;
+  return {
+    target: {
+      kind: "canvas",
+      id: snapshot.name ?? "canvas",
+      label: snapshot.name ?? "canvas",
+      cells: snapshot.cells.length,
+    },
+    cells: snapshot.cells,
+    shown: undefined,
+    alt: `The canvas of ${snapshot.name ?? "the notebook"}: ${snapshot.cells.length} cells and ${frames} ${frames === 1 ? "frame" : "frames"}, arranged ${snapshot.canvas.arrangement}.`,
+    notes: notesOf(snapshot.cells),
+  };
+});
+
+/** The rows a table shows at least, in a cell or in a frame's tile. */
+const shownRows = 8;
+
+/** Tables show their first rows, and the rest are a query away. */
+const tableNotes = (
+  cells: ReadonlyArray<Snapshot.Cell>,
+  operations: ReadonlyArray<string>,
+) =>
+  cells.flatMap((cell) => {
+    const table = Table.source(cell.output, operations);
+    return table === null || (table.rows !== null && table.rows <= shownRows)
+      ? []
+      : [
+          `${cell.label} shows the first rows of ${table.rows === null ? "its" : table.rows.toLocaleString("en")} rows. Read every row with relation_query.`,
+        ];
+  });
+
 /** Builds the service over a raster. */
 export const make = Effect.gen(function* () {
   const raster = yield* Raster.Service;
   const css = yield* stylesheet;
 
-  const render = Effect.fnUntraced(function* ({ target, snapshot, request }: Input) {
+  const render = Effect.fnUntraced(function* ({
+    target,
+    snapshot,
+    request,
+    relay,
+  }: Input) {
     const width = request.width ?? defaultWidth;
     const theme = request.theme ?? "light";
     const format = request.format ?? "png";
     const offset = request.offset ?? 0;
     const scale = scaleFor(width);
 
-    const named = [request.cell, request.frame, request.canvas].filter(
-      (value) => value !== undefined,
-    ).length;
-    if (named !== 1 || request.cell === undefined) {
-      return yield* new RenderProblem({
-        title: "Name one target",
-        detail: "A render takes exactly one of `cell`, `frame` and `canvas`.",
-        next: "Pass a cell's id or name, a frame id, or canvas: true.",
-      });
-    }
-    const cell = yield* cellOf(snapshot, request.cell);
-
-    const shown = {
-      kind: "cell" as const,
-      id: cell.id,
-      label: cell.label,
-      status: cell.status,
-      execution: cell.execution,
-    };
+    const plan = yield* planOf(snapshot, request);
     const key = digest({
       version,
       target,
-      cell: cell.id,
-      execution: cell.execution,
-      status: cell.status,
-      output: cell.output?.preview?.revision ?? cell.output?.data.length ?? null,
-      relation: cell.output?.relation?.revision ?? null,
-      error: cell.error,
-      console: cell.console.map((entry) => entry.id),
+      plan: plan.target,
+      cells: plan.cells.map(revisionOf),
+      canvas: request.canvas === true ? snapshot.canvas : null,
       width,
       theme,
       format,
       offset,
     });
-    const alt = altOf(cell);
-    const notes = notesOf([cell]);
-    const leaf = leafOf(cell, snapshot.operations);
-    const base = { target: shown, alt, notes: [...notes], key };
+    const leaf =
+      plan.shown?._tag === "Cell"
+        ? leafOf(plan.shown.cell, snapshot.operations)
+        : undefined;
+    const base = { target: plan.target, alt: plan.alt, notes: [...plan.notes], key };
+    const label = plan.target.label;
 
     if (format === "svg") {
       if (leaf?.raster !== "svg") {
         return yield* new RenderProblem({
           title: "This output isn't an SVG",
-          detail: `${cell.label} shows ${cell.output?.mimetype ?? "no output"}.`,
+          detail: `${label} shows no SVG output.`,
           next: "Render it as png or html.",
         });
       }
@@ -350,15 +456,29 @@ export const make = Effect.gen(function* () {
         theme,
         offset,
       });
-      return imageResult(base, image, scale, "resvg");
+      return imageResult(base, image, "resvg");
     }
 
+    if (plan.shown === undefined) {
+      if (format !== "png") {
+        return yield* new RenderProblem({
+          title: "The canvas renders as an image only",
+          detail: "Its layout comes from the browser that arranges it.",
+          next: "Render it as png, or render its frames and cells as html.",
+        });
+      }
+      const image = yield* raster.page(
+        { html: "", state: {}, relay, canvas: { target, snapshot } },
+        { width, scale: 1, theme, offset },
+      );
+      return imageResult(base, image, "chromium");
+    }
     const props = {
       target,
       operations: snapshot.operations,
       form: format === "html" ? ("static" as const) : ("live" as const),
       width,
-      shown: { _tag: "Cell" as const, cell },
+      shown: plan.shown,
     };
     const rendered = yield* HtmlServer.renderToHtml(Root.Root, props, {
       budget: "2 seconds",
@@ -366,9 +486,7 @@ export const make = Effect.gen(function* () {
     }).pipe(Effect.scoped);
 
     if (format === "html") {
-      const data = new TextEncoder().encode(
-        document(rendered.html, theme, cell.label, css),
-      );
+      const data = new TextEncoder().encode(document(rendered.html, theme, label, css));
       return {
         metadata: {
           ...base,
@@ -383,10 +501,10 @@ export const make = Effect.gen(function* () {
     }
 
     const image = yield* raster.page(
-      { html: rendered.html, state: rendered.state },
+      { html: rendered.html, state: rendered.state, relay },
       { width, scale, theme, offset },
     );
-    return imageResult(base, image, scale, "chromium");
+    return imageResult(base, image, "chromium");
   });
 
   return Service.of({ render });
@@ -395,7 +513,6 @@ export const make = Effect.gen(function* () {
 function imageResult(
   base: Pick<Metadata, "target" | "alt" | "notes" | "key">,
   image: Raster.Image,
-  scale: number,
   renderer: "resvg" | "chromium",
 ): Rendered {
   const metadata: Mutable<Metadata> = {
@@ -404,7 +521,7 @@ function imageResult(
     mime_type: "image/png",
     width: image.width,
     height: image.height,
-    scale,
+    scale: image.scale,
     bytes: image.png.length,
     renderer,
     clipped: image.clipped,

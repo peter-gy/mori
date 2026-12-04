@@ -121,6 +121,20 @@ jobs:
         working-directory: apps/@mori-cli
         run: bunx playwright install --with-deps chromium
 
+      # The renderer installs Playwright's headless shell into mori's cache on first
+      # use. CI installs it there ahead of the tests, from a cache when it can.
+      - name: Cache the render browser
+        if: matrix.suite == 'browser'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: ~/.cache/mori/browsers
+          key: mori-browsers-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/@mori-render/package.json') }}
+
+      - name: Install the render browser
+        if: matrix.suite == 'browser'
+        working-directory: apps/@mori-cli
+        run: PLAYWRIGHT_BROWSERS_PATH="$HOME/.cache/mori/browsers" bunx playwright install chromium-headless-shell
+
       - name: Run the ${{ matrix.suite }} tests
         if: matrix.suite != 'conformance'
         env:

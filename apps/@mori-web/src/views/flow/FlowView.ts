@@ -25,7 +25,7 @@ import {
   resultsOf,
 } from "../../components/Afterglow.ts";
 import { Reveal } from "../../components/Reveal.ts";
-import { statusText } from "../../components/Result.ts";
+import { statusText } from "@mori/render/Result";
 import "./flow.css";
 
 const FlowViewMessage = UiSchema.TaggedEnum({

@@ -34,7 +34,7 @@ import { LinkedSource } from "../../components/LinkedSource.ts";
 import { delayOf } from "../../components/Afterglow.ts";
 import { CellOutputView, ConsoleEntryView } from "@mori/render/Media";
 import { Reveal } from "../../components/Reveal.ts";
-import { duration, explain, statusText } from "../../components/Result.ts";
+import { duration, explain, statusText } from "@mori/render/Result";
 import { InputPrompt } from "../inputs/InputPrompt.ts";
 import { SourceParameter } from "../inputs/SourceParameter.ts";
 import { ScratchResult, scratchObservation } from "../database/ScratchResult.ts";

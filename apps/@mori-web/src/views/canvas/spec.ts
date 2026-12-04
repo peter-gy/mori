@@ -34,7 +34,6 @@
 import * as Canvas from "@mori/protocol/Canvas";
 import { Option, Schema } from "effect";
 
-export type Layout = Canvas.Layout;
 export type Frame = Canvas.Frame;
 
 /** The frames as the spec editor takes them: each with an `id`, or a title to make one from. */

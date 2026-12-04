@@ -12,7 +12,8 @@
  */
 import { cellEngineLabel } from "@mori/design";
 import type * as Snapshot from "@mori/view/Snapshot";
-import * as Table from "@mori/view/Table";
+import { kindOf, widths } from "@mori/render/Cards";
+import type { Kind } from "@mori/render/Cards";
 import * as Canvas from "@mori/protocol/Canvas";
 import * as Layout from "../graph/layout.ts";
 import * as Spec from "./spec.ts";
@@ -30,57 +31,6 @@ export interface Size {
   readonly width: number;
   readonly height: number;
 }
-
-/** What a cell's node shows, which sets how wide the node is. */
-export type Kind =
-  | "table"
-  | "frame"
-  | "image"
-  | "prose"
-  | "text"
-  | "error"
-  | "console"
-  | "empty";
-
-/** What `cell` displays. */
-export function kindOf(cell: Snapshot.Cell, operations: ReadonlyArray<string>): Kind {
-  if (cell.error !== null) {
-    return "error";
-  }
-  const output = cell.output;
-  if (output === null) {
-    return cell.console.length > 0 ? "console" : "empty";
-  }
-  if (Table.source(output, operations) !== null) {
-    return "table";
-  }
-  const { mimetype, data } = output;
-  if (
-    mimetype === "text/html" ||
-    (mimetype === "text/markdown" && data.trimStart().startsWith("<"))
-  ) {
-    return "frame";
-  }
-  if (mimetype.startsWith("image/")) {
-    return "image";
-  }
-  if (mimetype === "text/markdown") {
-    return "prose";
-  }
-  return "text";
-}
-
-/** How wide a node of each kind is, so a table shows its columns and a value stays compact. */
-export const widths: Record<Kind, number> = {
-  table: 600,
-  frame: 520,
-  image: 540,
-  prose: 460,
-  text: 400,
-  error: 420,
-  console: 420,
-  empty: 260,
-};
 
 /** How tall a node is expected to be before it is measured. */
 const heights: Record<Kind, number> = {

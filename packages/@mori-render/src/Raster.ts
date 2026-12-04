@@ -18,6 +18,8 @@ import * as NodePath from "node:path";
 import { Context, Effect, Layer, Schema } from "effect";
 import type { Renderer } from "effect/ui";
 import type * as Resvg from "@resvg/resvg-js";
+import type * as Notebook from "@mori/view/Notebook";
+import type * as Snapshot from "@mori/view/Snapshot";
 import * as Png from "./Png.ts";
 
 /** The longest edge of an image, in device pixels, that a model reads without scaling it down. */
@@ -60,6 +62,8 @@ export interface Image {
   /** Device pixels. */
   readonly width: number;
   readonly height: number;
+  /** Device pixels per CSS pixel. */
+  readonly scale: number;
   /** Whether content continues below this band. */
   readonly clipped: boolean;
   /** The CSS offset of the next band, when clipped. */
@@ -68,10 +72,26 @@ export interface Image {
   readonly total: number;
 }
 
+/** A relation query the render page sends, and the host's answer. */
+export type Relay = (
+  path: string,
+  body: string,
+) => Promise<{ readonly status: number; readonly type: string; readonly body: string }>;
+
 /** A page the server rendered: its markup and the state that hydrates it. */
 export interface Page {
   readonly html: string;
   readonly state: Renderer.State;
+  /**
+   * Answers the page's relation queries, a host path such as
+   * `/notebooks/n1/executions/e1/relation/query`, from the host the server read. Tables
+   * read their rows again once they hydrate. Without it, they fail to.
+   */
+  readonly relay?: Relay | undefined;
+  /** A whole canvas, which the page lays out with the web's Canvas view. */
+  readonly canvas?:
+    | { readonly target: Notebook.Target; readonly snapshot: Snapshot.Snapshot }
+    | undefined;
 }
 
 /** Draws SVG documents and pages. */
@@ -181,6 +201,7 @@ const svg = (loaded: Effect.Effect<typeof Resvg, RenderProblem>) =>
       png,
       width: drawn.width,
       height: band.height,
+      scale: options.scale,
       clipped: band.clipped,
       next: band.next,
       total: Math.round(drawn.height / options.scale),

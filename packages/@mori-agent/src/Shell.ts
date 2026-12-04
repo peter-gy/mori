@@ -37,6 +37,8 @@ export interface Outcome {
 export interface Options extends Hosts.Options {
   /** The file that keeps the etags earlier calls read. */
   readonly reads: string;
+  /** The built web app. Without it, notebook_render draws only images and SVG. */
+  readonly web?: string | undefined;
 }
 
 type Name = keyof typeof Tools.toolkit.tools;
@@ -184,6 +186,7 @@ export const run = (options: Options, args: ReadonlyArray<string>) =>
     Effect.provide(
       Handlers.layer.pipe(
         Layer.provideMerge(Reads.file(options.reads)),
+        Layer.provideMerge(Layer.succeed(Renders.Web, options.web)),
         Layer.provideMerge(Hosts.layer(options)),
       ),
     ),

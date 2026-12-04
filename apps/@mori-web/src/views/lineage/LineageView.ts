@@ -17,7 +17,7 @@ import * as Snapshot from "@mori/view/Snapshot";
 import * as View from "@mori/view/View";
 import { Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
-import { statusText, transferText } from "../../components/Result.ts";
+import { statusText, transferText } from "@mori/render/Result";
 import "./lineage.css";
 
 const Message = UiSchema.TaggedEnum({

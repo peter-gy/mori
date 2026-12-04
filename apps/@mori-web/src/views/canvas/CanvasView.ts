@@ -43,10 +43,11 @@ import {
   observe,
   resultsOf,
 } from "../../components/Afterglow.ts";
-import { CellOutputView, ConsoleEntryView } from "@mori/render/Media";
-import { duration, statusText } from "../../components/Result.ts";
+import type * as Cards from "@mori/render/Cards";
+import { FrameView, OutputView, kindOf, metaOf, widths } from "@mori/render/Cards";
+import { statusText } from "@mori/render/Result";
 import { labelText } from "../graph/layout.ts";
-import { Arrangement, Position, arrange, engines, kindOf, widths } from "./arrange.ts";
+import { Arrangement, Position, arrange, engines } from "./arrange.ts";
 import type { Arranged } from "./arrange.ts";
 import * as Spec from "./spec.ts";
 import { stage } from "./stage.ts";
@@ -407,12 +408,6 @@ const arrangedFor = (snapshot: Snapshot.Snapshot, model: Model): Arranged => {
   return arranged;
 };
 
-/** The cell a spec names, by id, by name, or by the label the views show. */
-const resolve = (snapshot: Snapshot.Snapshot, name: string) =>
-  snapshot.cells.find((cell) => cell.id === name) ??
-  snapshot.cells.find((cell) => cell.name === name) ??
-  snapshot.cells.find((cell) => cell.label === name);
-
 const summaryOf = (cell: Snapshot.Cell, operations: ReadonlyArray<string>) => {
   if (cell.error !== null) {
     return cell.error.name ?? "Error";
@@ -441,50 +436,16 @@ const summaryOf = (cell: Snapshot.Cell, operations: ReadonlyArray<string>) => {
 const clip = (text: string, length: number) =>
   text.length > length ? `${text.slice(0, length - 1)}…` : text;
 
-const metaOf = (cell: Snapshot.Cell) => {
-  if (
-    cell.status === "current" &&
-    cell.startedAt !== null &&
-    cell.completedAt !== null
-  ) {
-    return duration(cell.completedAt - cell.startedAt);
-  }
-  return cell.status === "outdated" ? "outdated" : statusText(cell);
-};
-
-/** What a cell shows: its error, its output, its console, or why it shows nothing yet. */
-const Output = CanvasViewDef.fragment(
-  (h, snapshot: Snapshot.Snapshot, cell: Snapshot.Cell) =>
-    h.div
-      .class("canvas-node-output")
-      .children(
-        cell.error !== null
-          ? h.pre
-              .class("canvas-node-error")
-              .children(
-                cell.error.name === null
-                  ? cell.error.message
-                  : `${cell.error.name}: ${cell.error.message}`,
-              )
-          : cell.output !== null
-            ? CellOutputView(h, View.target(h.props), cell, snapshot.operations)
-            : cell.console.length > 0
-              ? h.div
-                  .class("canvas-node-console")
-                  .children(
-                    cell.console.slice(-8).map((entry) => ConsoleEntryView(h, entry)),
-                  )
-              : h.p
-                  .class("canvas-node-empty")
-                  .children(
-                    cell.status === "running" || cell.status === "queued"
-                      ? "Waiting for output…"
-                      : cell.status === "unexecuted"
-                        ? "Not run yet"
-                        : "No output",
-                  ),
-      ),
-);
+/** What the cards on this canvas draw with. */
+const cardsOf = (
+  h: { readonly props: View.Props },
+  snapshot: Snapshot.Snapshot,
+): Cards.Context => ({
+  target: View.target(h.props),
+  operations: snapshot.operations,
+  selected: h.props.selected,
+  form: "live",
+});
 
 const Node = CanvasViewDef.fragment(
   (
@@ -539,7 +500,9 @@ const Node = CanvasViewDef.fragment(
         cell.status === "outdated" &&
           cell.detail !== null &&
           h.p.class("canvas-node-reason").children(clip(cell.detail, 120)),
-        h.div.class("canvas-node-body").children(Output(h, snapshot, cell)),
+        h.div
+          .class("canvas-node-body")
+          .children(OutputView(h, cardsOf(h, snapshot), cell)),
         h.div
           .class("canvas-node-summary")
           .attr("aria-hidden", "true")
@@ -555,96 +518,6 @@ const Node = CanvasViewDef.fragment(
             .class("canvas-node-glow")
             .attr("aria-hidden", "true")
             .style({ animationDelay: delayOf(cell.layer) }),
-      );
-  },
-);
-
-/** One cell's output in a frame, under a quiet label. */
-const Tile = CanvasViewDef.fragment(
-  (h, snapshot: Snapshot.Snapshot, name: string, width: number | undefined) => {
-    const cell = resolve(snapshot, name);
-    if (cell === undefined) {
-      return h.div
-        .class("canvas-tile")
-        .attr("data-missing", "")
-        .style({ width: `${width ?? 260}px` })
-        .children(h.p.class("canvas-tile-missing").children(`No cell named “${name}”`));
-    }
-    const selected = h.props.selected === cell.id;
-    const kind = kindOf(cell, snapshot.operations);
-    return h.div
-      .class("canvas-tile")
-      .attrs({
-        "data-cell": cell.id,
-        "data-status": cell.status,
-        "data-kind": kind,
-        "data-live": selected ? "" : undefined,
-        "aria-current": selected ? "true" : undefined,
-        role: "group",
-        "aria-label": `${cell.label}, ${cell.status === "outdated" ? "outdated" : statusText(cell)}`,
-      })
-      .style({ width: `${width ?? widths[kind]}px` })
-      .children(
-        h.div
-          .class("canvas-tile-head")
-          .children(
-            Dot(h, cell.status),
-            h.span.class("canvas-tile-label").children(cell.label),
-            h.span.class("canvas-tile-meta").children(metaOf(cell)),
-          ),
-        Output(h, snapshot, cell),
-      );
-  },
-);
-
-const Frame = CanvasViewDef.fragment(
-  (h, snapshot: Snapshot.Snapshot, frame: Spec.Frame) => {
-    const id = frame.id;
-    const count = new Set(Spec.cells(frame.layout)).size;
-    // A frame's layout: tiles in rows, columns and grids, as the spec nests them.
-    const compose = (layout: Spec.Layout): ReturnType<typeof Tile> => {
-      if (typeof layout === "string") {
-        return Tile(h, snapshot, layout, undefined);
-      }
-      if ("cell" in layout) {
-        return Tile(h, snapshot, layout.cell, layout.width);
-      }
-      if ("row" in layout) {
-        return h.div.class("canvas-frame-row").children(layout.row.map(compose));
-      }
-      if ("column" in layout) {
-        return h.div.class("canvas-frame-column").children(layout.column.map(compose));
-      }
-      return h.div
-        .class("canvas-frame-grid")
-        .style({ gridTemplateColumns: `repeat(${layout.columns ?? 3}, auto)` })
-        .children(layout.grid.map(compose));
-    };
-    return h.section
-      .key(Spec.nodeOf(id))
-      .class("canvas-frame")
-      .attrs({
-        "data-node": Spec.nodeOf(id),
-        "aria-label": `Frame: ${frame.title}`,
-        tabindex: "-1",
-      })
-      .children(
-        h.header.class("canvas-frame-head").children(
-          h.span.class("canvas-frame-title").children(frame.title),
-          h.span
-            .class("canvas-frame-count")
-            .children(`${count} ${count === 1 ? "cell" : "cells"}`),
-          h.button
-            .class("canvas-frame-remove")
-            .attrs({
-              type: "button",
-              "aria-label": `Remove frame ${frame.title}`,
-              title: "Remove this frame",
-            })
-            .on("click", CanvasViewMessage.ClickedRemoveFrame({ id }))
-            .children(Icon(h, "close", 13)),
-        ),
-        h.div.class("canvas-frame-body").children(compose(frame.layout)),
       );
   },
 );
@@ -1004,7 +877,15 @@ const Board = CanvasViewDef.fragment((h, snapshot: Snapshot.Snapshot, model: Mod
                   reads(cell),
                 ),
               ),
-              canvas.frames.map((frame) => Frame(h, snapshot, frame)),
+              canvas.frames.map((frame) =>
+                FrameView(
+                  h,
+                  cardsOf(h, snapshot),
+                  snapshot.cells,
+                  frame,
+                  CanvasViewMessage.ClickedRemoveFrame({ id: frame.id }),
+                ),
+              ),
               h.svg.class("canvas-guides").attrs({
                 "data-canvas-guides": "",
                 "aria-hidden": "true",

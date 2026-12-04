@@ -820,6 +820,7 @@ const agentOptions = (values: Values, flags: Connect.Flags) => ({
   token: flags.token,
   only: values.host,
   name: values.name ?? process.env.MORI_AGENT_NAME ?? "agent",
+  web: Web.built(),
 });
 
 async function mcp(values: Values, flags: Connect.Flags) {

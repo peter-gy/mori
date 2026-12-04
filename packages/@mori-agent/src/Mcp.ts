@@ -138,8 +138,11 @@ const rendered = (result: Schema.Json): McpSchema.CallToolResult["content"] => {
       ];
 };
 
-/** How `mori mcp` reaches hosts. */
-export type Options = Hosts.Options;
+/** How `mori mcp` reaches hosts, and the web build its renders draw pages with. */
+export interface Options extends Hosts.Options {
+  /** The built web app. Without it, notebook_render draws only images and SVG. */
+  readonly web?: string | undefined;
+}
 
 /**
  * Runs the MCP server on this process's standard input and output until the client
@@ -219,5 +222,6 @@ export const layer = (options: Options) =>
     // Standard output carries the protocol, so logs go to standard error.
     Layer.provide(Layer.succeed(Logger.LogToStderr, true)),
     Layer.provide(Reads.memory),
+    Layer.provide(Layer.succeed(Renders.Web, options.web)),
     Layer.provideMerge(Hosts.layer(options)),
   );

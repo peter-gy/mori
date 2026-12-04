@@ -33,7 +33,7 @@ import {
   reasonText,
   statusText,
   transferText,
-} from "../../components/Result.ts";
+} from "@mori/render/Result";
 import { fit, graphLayout, nodeHeight, nodeWidth } from "./layout.ts";
 import "./graph.css";
 

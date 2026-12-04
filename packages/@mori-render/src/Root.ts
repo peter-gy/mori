@@ -10,14 +10,21 @@
  */
 import { Component } from "effect/ui";
 import { Html } from "effect/ui/html";
+import * as Canvas from "@mori/protocol/Canvas";
 import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
 import { Layer, Schema } from "effect";
+import * as Cards from "./Cards.ts";
 import * as Media from "./Media.ts";
 
 /** What a render shows. */
 export const Shown = Schema.Union([
   Schema.TaggedStruct("Cell", { cell: Snapshot.Cell }),
+  /** A frame, with the cells its layout names. */
+  Schema.TaggedStruct("Frame", {
+    frame: Canvas.Frame,
+    cells: Schema.Array(Snapshot.Cell),
+  }),
 ]);
 export type Shown = typeof Shown.Type;
 
@@ -81,19 +88,30 @@ export const Root = Html.component({
   .make({
     init: () => ({}),
     update: ($) => $.model,
-    view: (h) =>
-      h.div
+    view: (h) => {
+      const { shown } = h.props;
+      const root = h.div
         .class("render-root")
-        .attrs({ "data-render": h.props.shown._tag.toLowerCase() })
-        .style({ width: `${h.props.width}px` })
-        .children(
-          CellView(
-            h,
-            h.props.target,
-            h.props.operations,
-            h.props.shown.cell,
-            h.props.form,
-          ),
-        ),
+        .attrs({ "data-render": shown._tag.toLowerCase() });
+      return shown._tag === "Cell"
+        ? root
+            .style({ width: `${h.props.width}px` })
+            .children(
+              CellView(h, h.props.target, h.props.operations, shown.cell, h.props.form),
+            )
+        : root.children(
+            Cards.FrameView(
+              h,
+              {
+                target: h.props.target,
+                operations: h.props.operations,
+                selected: null,
+                form: h.props.form,
+              },
+              shown.cells,
+              shown.frame,
+            ),
+          );
+    },
   })
   .pipe(Component.provide(Layer.mergeAll(Notebook.Live.layer, Notebook.Edit.layer)));

@@ -2,8 +2,6 @@
  * How the views name a cell's result: its state in a word, why it is outdated, and
  * how long it took.
  *
- * The views load lazily, so these stay out of the pages' first chunk.
- *
  * @module
  */
 import type * as Snapshot from "@mori/view/Snapshot";

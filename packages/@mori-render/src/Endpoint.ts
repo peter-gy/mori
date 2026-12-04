@@ -227,6 +227,21 @@ export const make: Effect.Effect<Handler, never, Render.Service | Scope.Scope> =
               },
               snapshot,
               request,
+              relay: async (path, query) => {
+                const response = await fetch(`${host.url}${path}`, {
+                  method: "POST",
+                  headers: {
+                    authorization: `Bearer ${host.token}`,
+                    "content-type": "application/json",
+                  },
+                  body: query,
+                });
+                return {
+                  status: response.status,
+                  type: response.headers.get("content-type") ?? "application/json",
+                  body: await response.text(),
+                };
+              },
             })
             .pipe(Effect.provideService(Gateway.Service, gateway));
           return {
