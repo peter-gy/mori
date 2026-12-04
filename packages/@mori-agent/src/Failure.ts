@@ -47,6 +47,10 @@ const steps = new Map([
   ],
   ["invalid-request", "Change the request as the detail says and send it again."],
   [
+    "not-acceptable",
+    "The host cannot send this value as JSON or as a table. Read what its cell shows in notebook_read, or bind a copy made of lists, records, and scalars in a new cell and read that.",
+  ],
+  [
     "stale-binding",
     "The binding moved on. Call notebook_read for its current runtime_id and revision, then commit again.",
   ],

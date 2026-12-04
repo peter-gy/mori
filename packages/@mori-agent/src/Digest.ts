@@ -8,6 +8,9 @@
  *
  * @module
  */
+import * as Arrow from "apache-arrow";
+import { Predicate } from "effect";
+import type { Schema } from "effect";
 import * as Freshness from "@mori/clients/Freshness";
 import * as Graph from "@mori/clients/Graph";
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
@@ -326,6 +329,50 @@ export function stale(state: State): ReadonlyArray<string> {
       ? [cell.id]
       : [];
   });
+}
+
+/** A cell of an Arrow table as JSON: integers as numbers when exact, dates as text. */
+const cellJson = (value: unknown): Schema.Json => {
+  if (value === null || value === undefined) {
+    return null;
+  }
+  if (typeof value === "bigint") {
+    return Number.isSafeInteger(Number(value)) ? Number(value) : value.toString();
+  }
+  if (Predicate.isDate(value)) {
+    return value.toISOString();
+  }
+  if (Predicate.isUint8Array(value)) {
+    return `<${value.byteLength} bytes>`;
+  }
+  if (
+    typeof value === "number" ||
+    typeof value === "string" ||
+    typeof value === "boolean"
+  ) {
+    return value;
+  }
+  return String(value);
+};
+
+/** A page of an Arrow IPC stream's rows as JSON objects, with its columns and row count. */
+export function arrow(bytes: Uint8Array, offset: number, limit: number) {
+  const table = Arrow.tableFromIPC(bytes);
+  const fields = table.schema.fields;
+  const rows: Array<Record<string, Schema.Json>> = [];
+  for (let index = offset; index < Math.min(table.numRows, offset + limit); index++) {
+    const row = table.get(index);
+    rows.push(
+      Object.fromEntries(
+        fields.map((field) => [field.name, cellJson(row?.[field.name])]),
+      ),
+    );
+  }
+  return {
+    columns: fields.map((field) => `${field.name}: ${String(field.type)}`),
+    count: table.numRows,
+    rows,
+  };
 }
 
 /** Whether an execution of the notebook's current runtime bound `name`. */

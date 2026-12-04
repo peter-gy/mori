@@ -16,6 +16,7 @@ import { StaleBindingProblem } from "@mori/protocol/Bindings";
 import * as Canvas from "@mori/protocol/Canvas";
 import * as Guide from "@mori/protocol/Guide";
 import { StaleRelationProblem } from "@mori/protocol/Relations";
+import * as Values from "@mori/protocol/Values";
 import * as Syntax from "@mori/protocol/Syntax";
 import type { Change as ProtocolChange } from "@mori/protocol/Schemas";
 import type * as Sql from "@mori/protocol/Sql";
@@ -1323,7 +1324,7 @@ export const layer = toolkit.toLayer(
           return json({ path, bytes: bytes.byteLength });
         }),
 
-      value_read: ({ host, notebook, name }) =>
+      value_read: ({ host, notebook, name, offset, limit }) =>
         Effect.gen(function* () {
           const opened = yield* hosts.open({ host, notebook });
           const variable = [...opened.session.state.variables.values()].findLast(
@@ -1338,18 +1339,36 @@ export const layer = toolkit.toLayer(
               ),
             );
           }
+          // A host encodes a table, such as an array of row objects, as Arrow.
           const response = yield* read(
             opened.session.client.readValue(
               name,
               variable.revision,
-              "application/json",
+              `${Values.mediaTypes.json}, ${Values.mediaTypes.arrow};q=0.9`,
             ),
           );
-          const body: unknown = yield* Effect.promise(() => response.json());
           if (!response.ok) {
+            const body: unknown = yield* Effect.promise(() => response.json());
             return yield* Effect.fail(failure(body));
           }
-          return json({ name, revision: variable.revision, value: body });
+          if (
+            response.headers.get("content-type")?.startsWith(Values.mediaTypes.arrow)
+          ) {
+            const bytes = yield* Effect.promise(() => response.arrayBuffer());
+            const table = Digest.arrow(new Uint8Array(bytes), offset ?? 0, limit ?? 50);
+            return json({
+              name,
+              revision: variable.revision,
+              value: table.rows,
+              table: {
+                columns: table.columns,
+                rows: table.count,
+                offset: offset ?? 0,
+              },
+            });
+          }
+          const body: unknown = yield* Effect.promise(() => response.json());
+          return json({ name, revision: variable.revision, value: body, table: null });
         }),
 
       sql_catalog: ({ host, notebook }) =>

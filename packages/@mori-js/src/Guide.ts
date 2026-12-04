@@ -17,5 +17,5 @@ export const guide: Guide.Guide = {
 
 A literal declaration such as \`const growth = 0.06;\` is a source parameter: change it with notebook_edit set_parameter. \`mori.live(0.03, { min: 0, max: 0.12, step: 0.0025 })\` declares a runtime binding, which shows under \`bindings\` while the runtime runs: change it with binding_commit, which reruns its readers and leaves the source as written.
 
-runtime_execute runs scratch JavaScript against the current values, and value_read returns a variable as JSON. notebook_save writes the .js file with each cell under a \`// @cell <name>\` line.`,
+runtime_execute runs scratch JavaScript against the current values, and value_read returns a variable as JSON, with an array of row objects as a page of rows. notebook_save writes the .js file with each cell under a \`// @cell <name>\` line.`,
 };

@@ -637,6 +637,38 @@ describe("mori mcp drives every host type", () => {
     }
   }, 120_000);
 
+  it("reads a JavaScript table value as rows, a page at a time", async () => {
+    const session = await mcp();
+    try {
+      const target = { host: "mori-js", notebook: "pricing.js" };
+      await session.call(Ran, "runtime_run", { ...target, cells: ["forecast"] });
+      const Value = Schema.Struct({
+        value: Schema.Array(
+          Schema.Struct({ month: Schema.Number, mrr: Schema.Number }),
+        ),
+        table: Schema.Struct({
+          rows: Schema.Number,
+          columns: Schema.Array(Schema.String),
+        }),
+      });
+      const first = await session.call(Value, "value_read", {
+        ...target,
+        name: "forecast",
+        limit: 2,
+      });
+      expect(first.value.map((row) => row.month)).toEqual([1, 2]);
+      expect(first.table.columns).toContain("mrr: Float64");
+      const last = await session.call(Value, "value_read", {
+        ...target,
+        name: "forecast",
+        offset: first.table.rows - 1,
+      });
+      expect(last.value.map((row) => row.month)).toEqual([first.table.rows]);
+    } finally {
+      await session.close();
+    }
+  }, 120_000);
+
   it("moves a Lua notebook's live gravity with no runtime running, keeping the source", async () => {
     const session = await mcp();
     try {

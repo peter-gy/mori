@@ -376,8 +376,24 @@ export const RelationExport = tool(
 
 export const ValueRead = tool(
   "value_read",
-  describe("mori.value.read", "Returns its current value as JSON."),
-  { ...target, name: Schema.String },
+  describe(
+    "mori.value.read",
+    "Returns its current value as JSON. A table, such as an array of row objects, comes back as a page of rows.",
+  ),
+  {
+    ...target,
+    name: Schema.String,
+    offset: Schema.optionalKey(
+      Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+        description: "The first row of a table. Defaults to 0.",
+      }),
+    ),
+    limit: Schema.optionalKey(
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000 })).annotate({
+        description: "How many rows of a table. Defaults to 50.",
+      }),
+    ),
+  },
 ).annotate(Tool.Readonly, true);
 
 export const SqlCatalog = tool(

@@ -17,6 +17,7 @@
     "@marimo-team/host-protocol": "file:../../vendor/host-protocol",
     "@mori/clients": "workspace:*",
     "@mori/protocol": "workspace:*",
+    "apache-arrow": "^21.2.0",
     "effect": "4.2.0"
   }
 }
