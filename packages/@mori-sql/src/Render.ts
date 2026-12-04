@@ -3,6 +3,7 @@ import { isUint8Array } from "node:util/types";
 import * as Path from "node:path";
 import { escapeHtml as escape, markdown } from "./internal/markdown.ts";
 import type * as Protocol from "@mori/core/Protocol";
+import * as Bundle from "@mori/protocol/Bundle";
 import type { Descriptor } from "@mori/protocol/Relations";
 
 /** A result column and its database constraints. */
@@ -88,11 +89,12 @@ function display(v: unknown) {
   return escape(previewValue(value));
 }
 
-/** Renders a Markdown cell as HTML media for stock notebook clients. */
-export const markdownCell = (source: string): Protocol.Media => ({
-  mimetype: "text/html",
-  data: markdown(source),
-});
+/**
+ * Renders a Markdown cell as HTML for stock notebook clients, with its source beside
+ * it for clients that draw Markdown themselves.
+ */
+export const markdownCell = (source: string): Protocol.Media =>
+  Bundle.make({ "text/html": markdown(source), "text/markdown": source });
 
 function table(headers: Array<string>, rows: Array<Array<string>>) {
   const style =

@@ -164,6 +164,38 @@ describe("how each kind becomes pixels", () => {
   });
 });
 
+const bundle = (representations: Record<string, string>) =>
+  Media.pick({
+    mimetype: "application/vnd.marimo+mimebundle",
+    data: JSON.stringify(representations),
+  });
+
+describe("bundles", () => {
+  it("picks an SVG over the HTML around it", () => {
+    expect(
+      bundle({ "text/html": `<div>${scene}</div>`, "image/svg+xml": scene }),
+    ).toEqual({
+      mimetype: "image/svg+xml",
+      data: scene,
+    });
+  });
+
+  it("picks Markdown source over its HTML, unless the source holds raw HTML", () => {
+    expect(
+      bundle({ "text/html": "<h1>Hi</h1>", "text/markdown": "# Hi" }).mimetype,
+    ).toBe("text/markdown");
+    expect(
+      bundle({ "text/html": "<h1>Hi</h1><img>", "text/markdown": "# Hi\n\n<img>" })
+        .mimetype,
+    ).toBe("text/html");
+  });
+
+  it("leaves media that isn't a bundle as it is", () => {
+    const media = { mimetype: "text/plain", data: "3" };
+    expect(Media.pick(media)).toBe(media);
+  });
+});
+
 describe("SVG metadata", () => {
   it("reads only the root's own title and description", () => {
     expect(Svg.metadata(scene)).toEqual({

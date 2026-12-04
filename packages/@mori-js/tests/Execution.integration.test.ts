@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import type * as Protocol from "@mori/core/Protocol";
+import * as Bundle from "@mori/protocol/Bundle";
 import { notebookFile, open, result, until } from "./host.ts";
 import type { Notebook, Opened, State } from "./host.ts";
 
@@ -96,11 +97,15 @@ describe("evaluation", () => {
         `chart.${kind}(${rows}, { x: "k", y: ["v", "w"], title: "Chart <${kind}>" })`,
       );
 
-      expect(chart.output?.mimetype).toBe("text/html");
-      expect(chart.output?.data).toMatch(/^<svg /);
-      expect(chart.output?.data).toContain("Chart &lt;" + kind + "&gt;");
-      expect(chart.output?.data).toContain("#111a4a");
-      expect(chart.output?.data).toContain("#44b48b");
+      // Stock clients draw the HTML, and the SVG beside it draws as an image.
+      const shown =
+        chart.output === null ? undefined : Bundle.representations(chart.output);
+      const html = shown?.get("text/html") ?? "";
+      expect(shown?.get("image/svg+xml")).toBe(html);
+      expect(html).toMatch(/^<svg /);
+      expect(html).toContain("Chart &lt;" + kind + "&gt;");
+      expect(html).toContain("#111a4a");
+      expect(html).toContain("#44b48b");
     }
 
     expect((await evaluate("misuse", "chart.bar(3, {})")).outcome).toMatchObject({

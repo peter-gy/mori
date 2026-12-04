@@ -17,8 +17,11 @@
  *
  * @module
  */
+import { Component, Mount } from "effect/ui";
 import type { View } from "effect/ui";
+import { Effect, Schema, Stream } from "effect";
 import type { Scope } from "effect";
+import * as Bundle from "@mori/protocol/Bundle";
 import type { Html } from "effect/ui/html";
 import { Markdown, MarkdownParser } from "effect/ui/html";
 import type { Accepted, Target } from "@mori/view/Notebook";
@@ -27,6 +30,7 @@ import * as Table from "@mori/view/Table";
 import { RenderFrame, staticDocument } from "./Frame.ts";
 import { RelationTable } from "./relation/RelationTable.ts";
 import * as Svg from "./Svg.ts";
+import * as Vega from "./Vega.ts";
 
 /**
  * How a kind's view becomes pixels: `none` for bytes that are already an image, `svg`
@@ -146,6 +150,81 @@ const pretty = (data: string) => {
   }
 };
 
+/** Whether Markdown source parses, which it doesn't when it holds raw HTML. */
+const parses = (source: string) => {
+  try {
+    MarkdownParser.parseMarkdown(source);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** The representations of a bundle mori draws best, most preferred first. */
+const preferred: ReadonlyArray<(type: string, data: string) => boolean> = [
+  (type) => type === "image/png" || type === "image/jpeg",
+  (type) => type === "image/svg+xml",
+  (type) => Vega.matches({ mimetype: type }),
+  (type, data) =>
+    type === "text/markdown" && !data.trimStart().startsWith("<") && parses(data),
+  (type) => type === "text/html",
+];
+
+/**
+ * The one representation of a bundle that mori draws: an image, then SVG, then a
+ * Vega chart, then Markdown source, then HTML, then the bundle's first. Media that
+ * isn't a bundle comes back as it is.
+ */
+export function pick(media: Snapshot.Media): Snapshot.Media {
+  const all = Bundle.representations(media);
+  if (all === undefined || all.size === 0) {
+    return media;
+  }
+  for (const accepts of preferred) {
+    for (const [mimetype, data] of all) {
+      if (accepts(mimetype, data)) {
+        return { ...media, mimetype, data };
+      }
+    }
+  }
+  const [mimetype, data] = [...all][0] ?? [media.mimetype, media.data];
+  return { ...media, mimetype, data };
+}
+
+/**
+ * Draws a Vega or Vega-Lite spec as an SVG image once Vega loads, and marks the node
+ * `data-settled` when it shows the chart or why it can't.
+ */
+export const RenderVega = Mount.make(
+  "RenderVega",
+  { args: { mimetype: Schema.String, data: Schema.String } },
+  (node: HTMLElement, _args, changes) =>
+    Effect.as(
+      Stream.runForEach(changes, (spec) =>
+        Effect.promise(() =>
+          Vega.svg(spec).then(
+            (drawn) => {
+              const image = document.createElement("img");
+              image.className = "media media-image";
+              image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(drawn)}`;
+              image.alt = Svg.metadata(drawn).title ?? "Chart";
+              node.replaceChildren(image);
+            },
+            (error: unknown) => {
+              const note = document.createElement("p");
+              note.className = "media media-other md-caption";
+              note.textContent = `The chart did not render: ${String(error)}`;
+              node.replaceChildren(note);
+            },
+          ),
+        ).pipe(
+          Effect.andThen(Effect.sync(() => node.setAttribute("data-settled", ""))),
+        ),
+      ),
+      Component.noop,
+    ),
+);
+
 /** Whether media is HTML: `text/html`, or marimo's `mo.md`, which it sends rendered. */
 export const isHtml = ({ mimetype, data }: Snapshot.Media) =>
   mimetype === "text/html" ||
@@ -205,6 +284,17 @@ export const Kinds: ReadonlyArray<Kind> = [
         : "browser",
   },
   {
+    id: "vega",
+    matches: Vega.matches,
+    view: (h, media, form) =>
+      form === "live"
+        ? h.div
+            .class("media media-vega")
+            .onMount(RenderVega({ mimetype: media.mimetype, data: media.data }))
+        : h.pre.class("media media-json").children(pretty(media.data)),
+    raster: () => "browser",
+  },
+  {
     id: "markdown",
     matches: (media) => media.mimetype === "text/markdown",
     view: (h, { data }) => {
@@ -239,9 +329,11 @@ export const Kinds: ReadonlyArray<Kind> = [
 export const kindOf = (media: Snapshot.Media): Kind =>
   Kinds.find((kind) => kind.matches(media)) ?? other;
 
-/** A cell's output or console media, drawn by its kind. */
-const MediaView = <M>(h: Html.H<M>, media: Snapshot.Media, form: Form) =>
-  kindOf(media).view(h, media, form);
+/** A cell's output or console media, drawn by its kind, a bundle by the one it picks. */
+const MediaView = <M>(h: Html.H<M>, media: Snapshot.Media, form: Form) => {
+  const shown = pick(media);
+  return kindOf(shown).view(h, shown, form);
+};
 
 /** Renders a cell's current relation or its ordinary media output. */
 export const CellOutputView = <M>(

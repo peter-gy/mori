@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
+import * as Bundle from "@mori/protocol/Bundle";
 import { data, setup, snapshot } from "./host.ts";
 import { formatMarkdownCell } from "../src/index.ts";
 
@@ -124,7 +125,7 @@ for (const engine of ["sqlite", "duckdb"] as const) {
   });
 }
 
-it("renders Markdown blocks and inline formatting as escaped HTML media", async () => {
+it("renders Markdown as escaped HTML for stock clients, beside its source", async () => {
   const s = await setup("duckdb");
 
   try {
@@ -152,9 +153,11 @@ it("renders Markdown blocks and inline formatting as escaped HTML media", async 
     );
     expect(await s.run("doc")).toMatchObject({ outcome: { kind: "succeeded" } });
     const media = (await snapshot(s.notebook)).outputs[0].media!;
-    expect(media.mimetype).toBe("text/html");
+    const shown = Bundle.representations(media);
+    expect(shown?.get("text/markdown")).toContain("# Overview");
+    const html = shown?.get("text/html") ?? "";
 
-    for (const html of [
+    for (const part of [
       "<h1>Overview</h1>",
       "<strong>Bold</strong>",
       "<em>italic</em>",
@@ -165,7 +168,7 @@ it("renders Markdown blocks and inline formatting as escaped HTML media", async 
       "<td>two</td>",
       "<p>&lt;img&gt;</p>",
     ]) {
-      expect(media.data).toContain(html);
+      expect(html).toContain(part);
     }
   } finally {
     await s.close();

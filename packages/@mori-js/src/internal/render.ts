@@ -8,6 +8,7 @@
  *
  * @module
  */
+import * as Bundle from "@mori/protocol/Bundle";
 import * as Rows from "@mori/relations";
 import * as Arrow from "apache-arrow";
 import * as Util from "node:util";
@@ -21,10 +22,13 @@ type Json = typeof Schema.Json.Type;
 const isArrowTable = Schema.is(Schema.instanceOf(Arrow.Table));
 
 const brand: unique symbol = Symbol("html");
+const representations: unique symbol = Symbol("representations");
 
 /** Markup that renders as HTML, made by the `md`, `html`, `svg`, and `chart` helpers. */
 export interface Html {
   readonly [brand]: string;
+  /** Simpler forms of the same output, such as a chart's SVG, by media type. */
+  readonly [representations]: Readonly<Record<string, string>> | undefined;
   readonly toString: () => string;
   readonly [Util.inspect.custom]: () => string;
 }
@@ -35,9 +39,17 @@ const Row = Schema.Record(Schema.String, Schema.Unknown);
 /** A row of a table or chart. */
 type Row = typeof Row.Type;
 
-/** Wraps markup so a cell's output, or a template it is interpolated in, renders it. */
-export const html = (markup: string): Html => ({
+/**
+ * Wraps markup so a cell's output, or a template it is interpolated in, renders it.
+ * `alternatives` are simpler forms of the same output, such as a chart's SVG, which
+ * the cell's output carries beside the HTML.
+ */
+export const html = (
+  markup: string,
+  alternatives?: Readonly<Record<string, string>>,
+): Html => ({
   [brand]: markup,
+  [representations]: alternatives,
   toString: () => markup,
   [Util.inspect.custom]: () =>
     "Html(" + (markup.length > 40 ? markup.slice(0, 40) + "…" : markup) + ")",
@@ -303,7 +315,10 @@ function media(value: unknown): Media | null {
   }
 
   if (isHtml(value)) {
-    return { mimetype: "text/html", data: markup(value) };
+    const alternatives = value[representations];
+    return alternatives === undefined
+      ? { mimetype: "text/html", data: markup(value) }
+      : Bundle.make({ "text/html": markup(value), ...alternatives });
   }
 
   if (Predicate.isString(value)) {

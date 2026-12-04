@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Protocol from "@mori/core/Protocol";
+import * as Bundle from "@mori/protocol/Bundle";
 import { Effect } from "effect";
 import { notebookFile, open, ordersCsv, result } from "./host.ts";
 
@@ -196,10 +197,9 @@ describe("runs", () => {
       const state = await notebook.state();
       const scratch = state.executions.find((item) => item.run_id === run.id);
 
-      expect(result(state, "intro").output).toEqual({
-        mimetype: "text/html",
-        data: "<h1>Orders</h1>",
-      });
+      expect(result(state, "intro").output).toEqual(
+        Bundle.make({ "text/html": "<h1>Orders</h1>", "text/markdown": "# Orders" }),
+      );
       expect(scratch?.state).toMatchObject({ outcome: { kind: "succeeded" } });
       const page = await Effect.runPromise(
         s.host.queryRelation(

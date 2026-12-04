@@ -32,6 +32,7 @@ import * as Raster from "./Raster.ts";
 import { RenderProblem } from "./Raster.ts";
 import * as Root from "./Root.ts";
 import * as Svg from "./Svg.ts";
+import * as Vega from "./Vega.ts";
 
 export { RenderProblem } from "./Raster.ts";
 
@@ -166,14 +167,14 @@ export function cellOf(
 
 /** What a cell's result shows when it is a single image the renderer can draw alone. */
 function leafOf(cell: Snapshot.Cell, operations: ReadonlyArray<string>) {
-  const media = cell.output;
   if (
     cell.error !== null ||
-    media === null ||
-    Table.source(media, operations) !== null
+    cell.output === null ||
+    Table.source(cell.output, operations) !== null
   ) {
     return undefined;
   }
+  const media = Media.pick(cell.output);
   const raster = Media.kindOf(media).raster(media);
   return raster === "browser" ? undefined : { media, raster };
 }
@@ -182,11 +183,12 @@ const marimoWidget = /<marimo-([a-z0-9-]+)\b[^>]*>\s*<\/marimo-[a-z0-9-]+>/gi;
 
 /** What the picture of `cells` can't show, such as widgets that need marimo. */
 function notesOf(cells: ReadonlyArray<Snapshot.Cell>): ReadonlyArray<string> {
-  const widgets = cells.flatMap((cell) =>
-    cell.output !== null && Media.isHtml(cell.output)
-      ? [...cell.output.data.matchAll(marimoWidget)].map((match) => match[1] ?? "")
-      : [],
-  );
+  const widgets = cells.flatMap((cell) => {
+    const shown = cell.output === null ? null : Media.pick(cell.output);
+    return shown !== null && Media.isHtml(shown)
+      ? [...shown.data.matchAll(marimoWidget)].map((match) => match[1] ?? "")
+      : [];
+  });
   const notes: Array<string> = [];
   if (widgets.length > 0) {
     notes.push(
@@ -204,7 +206,7 @@ function notesOf(cells: ReadonlyArray<Snapshot.Cell>): ReadonlyArray<string> {
 /** The text an image stands for, from an SVG's own title and description or the cell. */
 function altOf(cell: Snapshot.Cell): string {
   if (cell.output !== null) {
-    const media = cell.output;
+    const media = Media.pick(cell.output);
     const text = media.mimetype === "image/svg+xml" ? Media.svgText(media) : media.data;
     if (media.mimetype === "image/svg+xml" || Svg.only(text) !== undefined) {
       const declared = Svg.metadata(text);
@@ -354,6 +356,33 @@ const planOf = Effect.fnUntraced(function* (
 /** The rows a table shows at least, in a cell or in a frame's tile. */
 const shownRows = 8;
 
+/**
+ * The snapshot with each Vega and Vega-Lite chart drawn as the SVG a browser would
+ * show, so the server renders and rasterizes it as an image.
+ */
+const drawCharts = Effect.fnUntraced(function* (snapshot: Snapshot.Snapshot) {
+  const notes: Array<string> = [];
+  const cells = yield* Effect.forEach(snapshot.cells, (cell) => {
+    const shown = cell.output === null ? null : Media.pick(cell.output);
+    if (shown === null || !Vega.matches(shown)) {
+      return Effect.succeed(cell);
+    }
+    return Effect.tryPromise(() => Vega.svg(shown)).pipe(
+      Effect.map((svg) => ({
+        ...cell,
+        output: { ...shown, mimetype: "image/svg+xml", data: svg },
+      })),
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          notes.push(`${cell.label}'s chart did not render: ${String(error.cause)}`);
+          return cell;
+        }),
+      ),
+    );
+  });
+  return { snapshot: { ...snapshot, cells }, notes };
+});
+
 /** Tables show their first rows, and the rest are a query away. */
 const tableNotes = (
   cells: ReadonlyArray<Snapshot.Cell>,
@@ -385,7 +414,8 @@ export const make = Effect.gen(function* () {
     const offset = request.offset ?? 0;
     const scale = scaleFor(width);
 
-    const plan = yield* planOf(snapshot, request);
+    const charted = yield* drawCharts(snapshot);
+    const plan = yield* planOf(charted.snapshot, request);
     const key = digest({
       version,
       target,
@@ -401,7 +431,12 @@ export const make = Effect.gen(function* () {
       plan.shown?._tag === "Cell"
         ? leafOf(plan.shown.cell, snapshot.operations)
         : undefined;
-    const base = { target: plan.target, alt: plan.alt, notes: [...plan.notes], key };
+    const base = {
+      target: plan.target,
+      alt: plan.alt,
+      notes: [...charted.notes, ...plan.notes],
+      key,
+    };
     const label = plan.target.label;
 
     if (format === "svg") {

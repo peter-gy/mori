@@ -39,6 +39,7 @@ import type * as Bindings from "@mori/protocol/Bindings";
 import { Features } from "@mori/sql";
 import { Context, Deferred, Effect, Exit, Result, Scope, Semaphore } from "effect";
 import { marked } from "marked";
+import * as Bundle from "@mori/protocol/Bundle";
 import * as Analysis from "./Analysis.ts";
 import * as Child from "./Child.ts";
 import type * as Engines from "./Engines.ts";
@@ -765,10 +766,11 @@ export const make =
           yield* report(
             Backend.Event.OutputDisplayed({
               executionId: exec.id,
-              media: {
-                mimetype: "text/html",
-                data: `<div class="markdown">${html}</div>`,
-              },
+              // The source rides beside the HTML for clients that draw Markdown.
+              media: Bundle.make({
+                "text/html": `<div class="markdown">${html}</div>`,
+                "text/markdown": body,
+              }),
             }),
           );
           yield* completed(exec, { kind: "succeeded" });

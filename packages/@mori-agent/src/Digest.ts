@@ -15,6 +15,7 @@ import * as Freshness from "@mori/clients/Freshness";
 import * as Graph from "@mori/clients/Graph";
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
 import * as Session from "@mori/clients/Session";
+import * as Bundle from "@mori/protocol/Bundle";
 import * as Canvas from "@mori/protocol/Canvas";
 import * as Guide from "@mori/protocol/Guide";
 import type * as Syntax from "@mori/protocol/Syntax";
@@ -64,12 +65,29 @@ export const htmlText = (html: string) =>
     .replaceAll(/[ ]{2,}/g, " ")
     .trim();
 
+/** The media types an agent reads best, most readable first. */
+const readableTypes = ["text/markdown", "text/plain", "text/html", "image/svg+xml"];
+
+/** The one representation of a bundle an agent reads best, or the output itself. */
+function readable(value: MediaOutput): {
+  readonly mimetype: string;
+  readonly data: string;
+} {
+  const all = Bundle.representations(value);
+  if (all === undefined) {
+    return value;
+  }
+  const type =
+    readableTypes.find((candidate) => all.has(candidate)) ?? [...all.keys()][0];
+  return type === undefined ? value : { mimetype: type, data: all.get(type) ?? "" };
+}
+
 /** What an output shows, as text an agent can read. */
 export function media(value: MediaOutput | null, limit = textLimit) {
   if (value === null) {
     return null;
   }
-  const { mimetype, data } = value;
+  const { mimetype, data } = readable(value);
   // marimo renders Markdown to HTML and sends it as text/markdown.
   if (
     mimetype === "text/html" ||

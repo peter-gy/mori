@@ -12,6 +12,7 @@
  *
  * @module
  */
+import { pick } from "@mori/render/Media";
 import type * as Snapshot from "@mori/view/Snapshot";
 
 /** Overrides set in this view, by cell id: `true` shows the code, `false` hides it. */
@@ -23,7 +24,9 @@ const displaysOutput = (cell: Snapshot.Cell) =>
   cell.error === null &&
   cell.console.length === 0 &&
   cell.inputs.length === 0 &&
-  /^(text\/html|text\/markdown|image\/)/.test(cell.output.mimetype);
+  /^(text\/html|text\/markdown|image\/|application\/vnd\.vega)/.test(
+    pick(cell.output).mimetype,
+  );
 
 /** Whether the code shows by default, from the cell's setting and its output. */
 const shownByDefault = (cell: Snapshot.Cell, hideCode = cell.config.hideCode) =>

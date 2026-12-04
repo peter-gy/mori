@@ -21,6 +21,36 @@ const fixture = notebook([
   },
   { id: "strip", output: { mimetype: "image/svg+xml", data: tall } },
   { id: "broken", error: { name: "ValueError", message: "no cups" } },
+  {
+    id: "altair",
+    output: {
+      mimetype: "application/vnd.vegalite.v5+json",
+      data: JSON.stringify({
+        title: "Cups by hour",
+        mark: "bar",
+        data: {
+          values: [
+            { hour: 8, cups: 40 },
+            { hour: 9, cups: 78 },
+          ],
+        },
+        encoding: {
+          x: { field: "hour", type: "ordinal" },
+          y: { field: "cups", type: "quantitative" },
+        },
+      }),
+    },
+  },
+  {
+    id: "charted",
+    output: {
+      mimetype: "application/vnd.marimo+mimebundle",
+      data: JSON.stringify({
+        "text/html": `<div>${scene}</div>`,
+        "image/svg+xml": scene,
+      }),
+    },
+  },
 ]);
 
 const RenderLive = Render.layer.pipe(
@@ -120,6 +150,30 @@ describe("rendering a cell", () => {
       Effect.gen(function* () {
         const problem = yield* Effect.flip(render({ cell: "notes" }));
         expect(problem.title).toBe("This output needs a browser to render");
+      }),
+    );
+
+    it.effect("draws a Vega-Lite chart as SVG, titled from its spec", () =>
+      Effect.gen(function* () {
+        const rendered = yield* render({ cell: "altair" });
+        expect(rendered.metadata).toMatchObject({
+          renderer: "resvg",
+          alt: "Cups by hour",
+        });
+        const svg = yield* render({ cell: "altair", format: "svg" });
+        expect(new TextDecoder().decode(svg.data)).toContain(
+          "<title>Cups by hour</title>",
+        );
+      }),
+    );
+
+    it.effect("draws the SVG a bundle carries beside its HTML", () =>
+      Effect.gen(function* () {
+        const rendered = yield* render({ cell: "charted" });
+        expect(rendered.metadata).toMatchObject({
+          renderer: "resvg",
+          alt: "Fireflies at dusk. Twelve lights over a field",
+        });
       }),
     );
 

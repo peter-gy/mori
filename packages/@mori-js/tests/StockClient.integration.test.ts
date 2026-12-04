@@ -1,6 +1,7 @@
 import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
 import { expect, it } from "@effect/vitest";
+import * as Bundle from "@mori/protocol/Bundle";
 import { Format, writeExamples } from "../src/index.ts";
 import { data, open, result } from "./host.ts";
 
@@ -31,9 +32,13 @@ it("runs every example notebook through the stock client", async () => {
       expect(ran.executions.map((item) => item.cell_id ?? "").toSorted(byText)).toEqual(
         ids.toSorted(byText),
       );
-      expect(ran.outputs.some((item) => item.media?.data.startsWith("<svg"))).toBe(
-        true,
+      // A stock client draws a chart from the HTML, alone or in its bundle.
+      const html = ran.outputs.map((item) =>
+        item.media === null || item.media === undefined
+          ? ""
+          : (Bundle.representations(item.media)?.get("text/html") ?? item.media.data),
       );
+      expect(html.some((markup) => markup.startsWith("<svg"))).toBe(true);
     }
   } finally {
     await s.close();

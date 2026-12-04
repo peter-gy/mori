@@ -1,4 +1,5 @@
 /** Read self-contained table media without asking the host to execute code or fetch a file. @module */
+import * as Bundle from "@mori/protocol/Bundle";
 import type * as Relations from "@mori/protocol/Relations";
 import { Predicate, Schema } from "effect";
 import * as Query from "./Query.ts";
@@ -12,7 +13,7 @@ interface Inline extends Relations.Descriptor {
 
 const resourceType = "application/vnd.dataresource+json";
 const jsonType = "application/json";
-const bundleType = "application/vnd.marimo+mimebundle";
+const bundleType = Bundle.mimetype;
 const maxInlineBytes = 8 * 1024 * 1024;
 const encoder = new TextEncoder();
 const decoded = new WeakMap<Media, Inline | null>();

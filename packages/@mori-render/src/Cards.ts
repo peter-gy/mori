@@ -15,6 +15,7 @@ import type * as Notebook from "@mori/view/Notebook";
 import type * as Snapshot from "@mori/view/Snapshot";
 import * as Table from "@mori/view/Table";
 import * as Media from "./Media.ts";
+import * as Vega from "./Vega.ts";
 import { duration, statusText } from "./Result.ts";
 
 /** What a cell's card shows, which sets how wide the card is. */
@@ -33,12 +34,15 @@ export function kindOf(cell: Snapshot.Cell, operations: ReadonlyArray<string>): 
   if (cell.error !== null) {
     return "error";
   }
-  const output = cell.output;
-  if (output === null) {
+  if (cell.output === null) {
     return cell.console.length > 0 ? "console" : "empty";
   }
-  if (Table.source(output, operations) !== null) {
+  if (Table.source(cell.output, operations) !== null) {
     return "table";
+  }
+  const output = Media.pick(cell.output);
+  if (Vega.matches(output)) {
+    return "image";
   }
   if (Media.isHtml(output)) {
     return "frame";

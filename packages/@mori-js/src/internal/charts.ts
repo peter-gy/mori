@@ -128,22 +128,23 @@ function svg(options: Options, area: Frame, body: string): Render.Html {
         Render.escape(options.title) +
         "</text>";
 
-  return Render.html(
+  const drawing =
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' +
-      area.width +
-      " " +
-      area.height +
-      '" width="' +
-      area.width +
-      '" height="' +
-      area.height +
-      '" role="img" aria-label="' +
-      Render.escape(options.title ?? "Chart") +
-      '" style="max-width:100%;height:auto;font-family:system-ui,-apple-system,sans-serif">' +
-      title +
-      body +
-      "</svg>",
-  );
+    area.width +
+    " " +
+    area.height +
+    '" width="' +
+    area.width +
+    '" height="' +
+    area.height +
+    '" role="img" aria-label="' +
+    Render.escape(options.title ?? "Chart") +
+    '" style="max-width:100%;height:auto;font-family:system-ui,-apple-system,sans-serif">' +
+    title +
+    body +
+    "</svg>";
+  // The SVG beside the HTML lets a client draw the chart as an image.
+  return Render.html(drawing, { "image/svg+xml": drawing });
 }
 
 function legend(options: Options, columns: ReadonlyArray<string>, area: Frame): string {
