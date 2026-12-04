@@ -1,10 +1,26 @@
 /**
- * Reads and writes the PNG images a render produces: their size, a horizontal band
- * of their pixels, and an encoding of raw pixels.
+ * Reads and writes the PNG images a render produces: their size, the bands a tall one
+ * is cut into, and an encoding of raw pixels.
  *
  * @module
  */
 import * as NodeZlib from "node:zlib";
+
+/** The longest edge of an image, in device pixels, that a model reads without scaling it down. */
+export const longEdge = 1568;
+
+/** The band of `total` device rows an image shows from `offset`, at most {@link longEdge} tall. */
+export function cut(total: number, scale: number, offset: number) {
+  const top = Math.min(Math.round(offset * scale), Math.max(0, total - 1));
+  const height = Math.max(1, Math.min(longEdge, total - top));
+  const clipped = top + height < total;
+  return {
+    top,
+    height,
+    clipped,
+    next: clipped ? Math.round((top + height) / scale) : null,
+  };
+}
 
 /** An image's size in device pixels. */
 export interface Size {

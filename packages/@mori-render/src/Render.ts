@@ -10,7 +10,7 @@
  * through the `@mori/view/Gateway` service in context, so the caller decides whose
  * connection a render uses.
  *
- * Images are at most {@link Raster.longEdge} device pixels on their long edge. A cell
+ * Images are at most {@link Png.longEdge} device pixels on their long edge. A cell
  * renders at twice its CSS width while that fits, and a taller output comes in bands
  * that say where the next one starts.
  *
@@ -136,7 +136,7 @@ export const defaultWidth = 720;
 
 /** Device pixels per CSS pixel: 2 while the image fits the long edge, less for wide ones. */
 export const scaleFor = (width: number) =>
-  Math.min(2, Math.floor((Raster.longEdge / width) * 100) / 100);
+  Math.min(2, Math.floor((Png.longEdge / width) * 100) / 100);
 
 /** Bumped when a change to the renderer changes its pictures, so cached ones expire. */
 const version = "1";
@@ -438,8 +438,8 @@ export const make = Effect.gen(function* () {
   const css = yield* stylesheet;
 
   /** Draws a band no larger than {@link maxBytes}, smaller when it must be. */
-  const fitted = (
-    draw: (scale: number) => Effect.Effect<Raster.Image, RenderProblem>,
+  const fitted = <E>(
+    draw: (scale: number) => Effect.Effect<Raster.Image, E>,
     scale: number,
   ) =>
     Effect.flatMap(draw(scale), (image) =>
@@ -523,17 +523,30 @@ export const make = Effect.gen(function* () {
       return { metadata, data: passed } satisfies Rendered;
     }
 
+    // An SVG resvg crashed on draws in the browser instead, as any other output does.
+    let crashed: Raster.Crashed | undefined;
     if (format === "png" && leaf?.raster === "svg") {
       const text = Svg.only(Media.svgText(leaf.media)) ?? Media.svgText(leaf.media);
       const drawn = yield* fitted(
         (at) => raster.svg(text, { width, scale: at, theme, offset }),
         scale,
+      ).pipe(
+        Effect.map((fit) => ({ fit, crash: undefined })),
+        Effect.catchTag("Crashed", (crash) =>
+          Effect.succeed({ fit: undefined, crash }),
+        ),
       );
-      return imageResult(
-        { ...base, notes: drawn.shrunk ? [...base.notes, shrunkNote] : base.notes },
-        drawn.image,
-        "resvg",
-      );
+      if (drawn.fit !== undefined) {
+        return imageResult(
+          {
+            ...base,
+            notes: drawn.fit.shrunk ? [...base.notes, shrunkNote] : base.notes,
+          },
+          drawn.fit.image,
+          "resvg",
+        );
+      }
+      crashed = drawn.crash;
     }
 
     if (plan.shown === undefined) {
@@ -586,14 +599,29 @@ export const make = Effect.gen(function* () {
           { width, scale: at, theme, offset },
         ),
       passed === undefined ? scale : 1,
+    ).pipe(
+      Effect.mapError((problem) =>
+        crashed === undefined
+          ? problem
+          : new RenderProblem({
+              title: "The SVG did not render",
+              detail: `${crashed.detail} ${problem.title}: ${problem.detail}`,
+              next: "Read the output's source with output_read.",
+            }),
+      ),
     );
     return imageResult(
       {
         ...base,
-        notes:
-          drawn.shrunk || passed !== undefined
-            ? [...base.notes, shrunkNote]
-            : base.notes,
+        notes: [
+          ...base.notes,
+          ...(drawn.shrunk || passed !== undefined ? [shrunkNote] : []),
+          ...(crashed === undefined
+            ? []
+            : [
+                `Drawn in Chromium because resvg failed on this SVG. ${crashed.detail}`,
+              ]),
+        ],
       },
       drawn.image,
       "chromium",

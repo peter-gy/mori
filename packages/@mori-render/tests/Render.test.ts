@@ -1,3 +1,6 @@
+import * as NodeFs from "node:fs";
+import * as NodePath from "node:path";
+import * as NodeZlib from "node:zlib";
 import { describe, expect, it } from "@effect/vitest";
 import * as Gateway from "@mori/view/Gateway";
 import { Effect, Layer } from "effect";
@@ -16,7 +19,19 @@ const tall = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="1200">
 const noise =
   '<svg xmlns="http://www.w3.org/2000/svg" width="760" height="300"><filter id="grain"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="4"/></filter><rect width="760" height="300" filter="url(#grain)"/></svg>';
 
+/**
+ * The scene of `physics.lua`, whose 120 animation frames sit side by side off the
+ * canvas with translucent trails. Its layered groups far past the edge make resvg
+ * 2.6.2 panic and abort the process it runs in.
+ */
+const physics = new TextDecoder().decode(
+  NodeZlib.gunzipSync(
+    NodeFs.readFileSync(NodePath.join(import.meta.dirname, "physics-scene.svg.gz")),
+  ),
+);
+
 const fixture = notebook([
+  { id: "physics", output: { mimetype: "image/svg+xml", data: physics } },
   { id: "noise", output: { mimetype: "image/svg+xml", data: noise } },
   { id: "scene", output: { mimetype: "image/svg+xml", data: scene } },
   { id: "chart", defs: ["figure"], output: { mimetype: "text/html", data: scene } },
@@ -214,4 +229,68 @@ describe("rendering a cell", () => {
       }),
     );
   });
+});
+
+/** A browser that draws every page as a 4 by 2 image and records what it was given. */
+const pages = () => {
+  const drawn: Array<Raster.Page> = [];
+  const page: Raster.Interface["page"] = (shown, options) =>
+    Effect.sync(() => {
+      drawn.push(shown);
+      return {
+        png: Png.encode(new Uint8Array(4 * 2 * 4).fill(255), 4, 2),
+        width: 4,
+        height: 2,
+        scale: options.scale,
+        clipped: false,
+        next: null,
+        total: 1,
+      };
+    });
+  return { drawn, page };
+};
+
+describe("an SVG that crashes resvg", () => {
+  it.effect("fails the draw and leaves the renderer running", () =>
+    Effect.gen(function* () {
+      const raster = yield* Raster.Service;
+      const crash = yield* Effect.flip(
+        raster.svg(physics, { width: 900, scale: 1.74, theme: "light", offset: 0 }),
+      );
+      expect(crash).toMatchObject({ _tag: "Crashed" });
+      expect(crash.detail).toContain("resvg panicked");
+      expect((yield* render({ cell: "scene" })).metadata.renderer).toBe("resvg");
+    }).pipe(Effect.provide(RenderLive), Effect.provide(Raster.layerSvg)),
+  );
+
+  it.effect("draws the output in the browser instead", () =>
+    Effect.gen(function* () {
+      const browser = pages();
+      const rendered = yield* render({ cell: "physics", width: 900 }).pipe(
+        Effect.provide(
+          Render.layer.pipe(
+            Layer.provide([
+              Layer.succeed(Raster.Service, Raster.make(browser.page)),
+              Cache.layerMemory,
+            ]),
+            Layer.provideMerge(Gateway.layer({ origin: "http://127.0.0.1:9" })),
+          ),
+        ),
+      );
+      expect(rendered.metadata).toMatchObject({ format: "png", renderer: "chromium" });
+      expect(rendered.metadata.alt).toBe(
+        "Bouncing balls at gravity 240. 7 balls of radius 12 units in a 640 by 280 box, losing 14% of their speed at each bounce.",
+      );
+      expect(rendered.metadata.notes.join(" ")).toContain("resvg failed");
+      expect(browser.drawn).toHaveLength(1);
+    }),
+  );
+
+  it.effect("says why when no browser can draw it either", () =>
+    Effect.gen(function* () {
+      const problem = yield* Effect.flip(render({ cell: "physics", width: 900 }));
+      expect(problem.title).toBe("The SVG did not render");
+      expect(problem.detail).toContain("resvg");
+    }).pipe(Effect.provide(RenderLive)),
+  );
 });

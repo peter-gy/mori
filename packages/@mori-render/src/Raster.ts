@@ -3,27 +3,26 @@
  *
  * {@link Interface.svg} draws an SVG with resvg, which runs no script and loads no
  * file or URL the document names, using the Inter and JetBrains Mono faces this
- * package ships, so an SVG renders the same on every machine. {@link Interface.page}
- * draws a page the server rendered in a headless Chromium, which {@link layer} starts
- * on the first render that needs it. {@link layerSvg} draws SVG alone, and its pages
- * fail with a problem that says what to install.
+ * package ships, so an SVG renders the same on every machine. resvg runs in a process
+ * of its own for each SVG, because a document that makes its native code panic aborts
+ * the process it runs in. That draw fails with {@link Crashed}, and the renderer stays
+ * up. {@link Interface.page} draws a page the server rendered in a headless Chromium,
+ * which {@link layer} starts on the first render that needs it. {@link layerSvg} draws
+ * SVG alone, and its pages fail with a problem that says what to install.
  *
- * Every image is at most {@link longEdge} device pixels on its long edge. A taller
+ * Every image is at most `Png.longEdge` device pixels on its long edge. A taller
  * image is cut into bands: the result says it was clipped and at which CSS offset the
  * next band starts.
  *
  * @module
  */
+import * as NodeChild from "node:child_process";
 import * as NodePath from "node:path";
 import { Context, Effect, Layer, Schema } from "effect";
 import type { Renderer } from "effect/ui";
-import type * as Resvg from "@resvg/resvg-js";
 import type * as Notebook from "@mori/view/Notebook";
 import type * as Snapshot from "@mori/view/Snapshot";
-import * as Png from "./Png.ts";
-
-/** The longest edge of an image, in device pixels, that a model reads without scaling it down. */
-export const longEdge = 1568;
+import type * as Resvg from "./internal/resvg.ts";
 
 /** The largest SVG document the rasterizer reads. */
 export const maxSvgBytes = 8 * 1024 * 1024;
@@ -44,6 +43,14 @@ export class RenderProblem extends Schema.TaggedError<RenderProblem>()(
     next: Schema.String,
   },
 ) {}
+
+/**
+ * resvg's process ended without drawing an SVG, as when the document made its native
+ * code panic. A browser may still draw the document.
+ */
+export class Crashed extends Schema.TaggedError<Crashed>()("Crashed", {
+  detail: Schema.String,
+}) {}
 
 /** How to draw an image. */
 export interface Options {
@@ -96,7 +103,10 @@ export interface Page {
 
 /** Draws SVG documents and pages. */
 export interface Interface {
-  readonly svg: (svg: string, options: Options) => Effect.Effect<Image, RenderProblem>;
+  readonly svg: (
+    svg: string,
+    options: Options,
+  ) => Effect.Effect<Image, RenderProblem | Crashed>;
   readonly page: (page: Page, options: Options) => Effect.Effect<Image, RenderProblem>;
 }
 
@@ -116,19 +126,6 @@ export const fontFiles = [
   "JetBrainsMono-Bold.ttf",
 ].map((file) => NodePath.join(fonts, file));
 
-/** The band of `total` device rows an image shows from `offset`, at most {@link longEdge} tall. */
-export function cut(total: number, scale: number, offset: number) {
-  const top = Math.min(Math.round(offset * scale), Math.max(0, total - 1));
-  const height = Math.max(1, Math.min(longEdge, total - top));
-  const clipped = top + height < total;
-  return {
-    top,
-    height,
-    clipped,
-    next: clipped ? Math.round((top + height) / scale) : null,
-  };
-}
-
 /** The width an SVG's root declares in pixels, from `width` or else its view box. */
 function declaredWidth(svg: string): number | undefined {
   const root = /<svg\b[^>]*>/i.exec(svg)?.[0] ?? "";
@@ -138,75 +135,120 @@ function declaredWidth(svg: string): number | undefined {
   return width === undefined ? undefined : Number.parseFloat(width);
 }
 
-const resvg = Effect.cached(
-  Effect.tryPromise({
-    try: () => import("@resvg/resvg-js"),
-    catch: (cause) =>
-      new RenderProblem({
-        title: "SVG rendering is unavailable",
-        detail: `resvg did not load: ${String(cause)}`,
-        next: "Reinstall mori's dependencies with `bun install` and try again.",
-      }),
-  }),
-);
+/** How long resvg may take to draw one SVG. */
+const drawTimeout = 30_000;
+
+const child = new URL("./internal/resvg.ts", import.meta.url);
+
+/** Draws `request` in a new resvg process, which ends after its one reply. */
+const drawn = (request: Resvg.Request) =>
+  Effect.callback<Image, RenderProblem | Crashed>((resume) => {
+    const worker = NodeChild.fork(child, [], {
+      execPath: process.execPath,
+      execArgv: [],
+      // Bun and Node.js share only the JSON wire format.
+      serialization: "json",
+      stdio: ["ignore", "ignore", "pipe", "ipc"],
+    });
+    let errors = "";
+    let replied = false;
+    let late = false;
+    worker.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
+      errors = (errors + chunk).slice(-4096);
+    });
+    const timer = setTimeout(() => {
+      late = true;
+      worker.kill("SIGKILL");
+    }, drawTimeout);
+    worker.once("message", (reply: Resvg.Reply) => {
+      replied = true;
+      clearTimeout(timer);
+      if ("error" in reply) {
+        resume(
+          Effect.fail(
+            new RenderProblem({
+              title: "The SVG did not render",
+              detail: reply.error,
+              next: "Read the output's source with output_read.",
+            }),
+          ),
+        );
+        return;
+      }
+      const { png, ...image } = reply.image;
+      resume(
+        Effect.succeed({
+          ...image,
+          png: new Uint8Array(Buffer.from(png, "base64")),
+          scale: request.scale,
+        }),
+      );
+    });
+    worker.once("exit", (code, signal) => {
+      clearTimeout(timer);
+      if (replied) {
+        return;
+      }
+      // resvg prints a panic's message to stderr before the process aborts.
+      const panic = /panicked at [^\n]*\n([^\n]+)/.exec(errors)?.[1];
+      resume(
+        Effect.fail(
+          new Crashed({
+            detail: late
+              ? `resvg took longer than ${drawTimeout / 1000} seconds.`
+              : panic === undefined
+                ? `resvg exited with ${signal ?? `code ${code}`}.`
+                : `resvg panicked: ${panic.trim()}`,
+          }),
+        ),
+      );
+    });
+    worker.once("error", (cause) => {
+      clearTimeout(timer);
+      if (!replied) {
+        replied = true;
+        resume(
+          Effect.fail(
+            new RenderProblem({
+              title: "SVG rendering is unavailable",
+              detail: `resvg did not start: ${cause.message}`,
+              next: "Reinstall mori's dependencies with `bun install` and try again.",
+            }),
+          ),
+        );
+      }
+    });
+    worker.send(request);
+    return Effect.sync(() => {
+      clearTimeout(timer);
+      worker.kill("SIGKILL");
+    });
+  });
 
 /**
  * Draws `svg` at the width it declares, or the layout width when it declares none or
  * a wider one, as an `<img>` with `max-width: 100%` shows it.
  */
-const svg = (loaded: Effect.Effect<typeof Resvg, RenderProblem>) =>
-  Effect.fnUntraced(function* (document: string, options: Options) {
-    if (document.length > maxSvgBytes) {
-      return yield* new RenderProblem({
+const svg: Interface["svg"] = (document, options) => {
+  if (document.length > maxSvgBytes) {
+    return Effect.fail(
+      new RenderProblem({
         title: "The SVG is too large",
         detail: `It has ${document.length} characters, and the renderer reads at most ${maxSvgBytes}.`,
         next: "Read the data behind the chart with relation_query or value_read.",
-      });
-    }
-    const { Resvg } = yield* loaded;
-    const css = Math.min(declaredWidth(document) ?? options.width, options.width);
-    const drawn = yield* Effect.try({
-      try: () =>
-        new Resvg(document, {
-          fitTo: { mode: "width", value: Math.max(1, Math.round(css * options.scale)) },
-          background: surfaces[options.theme],
-          font: {
-            fontFiles,
-            loadSystemFonts: false,
-            defaultFontFamily: "Inter",
-            sansSerifFamily: "Inter",
-            serifFamily: "Inter",
-            cursiveFamily: "Inter",
-            fantasyFamily: "Inter",
-            monospaceFamily: "JetBrains Mono",
-          },
-        }).render(),
-      catch: (cause) =>
-        new RenderProblem({
-          title: "The SVG did not render",
-          detail: String(cause),
-          next: "Read the output's source with output_read.",
-        }),
-    });
-    const band = cut(drawn.height, options.scale, options.offset);
-    const png =
-      band.top === 0 && !band.clipped
-        ? new Uint8Array(drawn.asPng())
-        : Png.encode(
-            Png.band(new Uint8Array(drawn.pixels), drawn.width, band.top, band.height),
-            drawn.width,
-            band.height,
-          );
-    return {
-      png,
-      width: drawn.width,
-      height: band.height,
-      scale: options.scale,
-      clipped: band.clipped,
-      next: band.next,
-      total: Math.round(drawn.height / options.scale),
-    } satisfies Image;
+      }),
+    );
+  }
+  const css = Math.min(declaredWidth(document) ?? options.width, options.width);
+  return drawn({
+    svg: document,
+    width: Math.max(1, Math.round(css * options.scale)),
+    background: surfaces[options.theme],
+    fonts: fontFiles,
+    scale: options.scale,
+    offset: options.offset,
   });
+};
 
 /** Pages need a browser this layer doesn't have. */
 const noBrowser = (): Effect.Effect<Image, RenderProblem> =>
@@ -220,11 +262,10 @@ const noBrowser = (): Effect.Effect<Image, RenderProblem> =>
   );
 
 /** Draws SVG with resvg. Pages fail with a problem that names what to do instead. */
-export const layerSvg: Layer.Layer<Service> = Layer.effect(
+export const layerSvg: Layer.Layer<Service> = Layer.succeed(
   Service,
-  Effect.map(resvg, (loaded) => Service.of({ svg: svg(loaded), page: noBrowser })),
+  Service.of({ svg, page: noBrowser }),
 );
 
 /** Builds a raster service whose pages go to `page`. */
-export const make = (page: Interface["page"]) =>
-  Effect.map(resvg, (loaded) => Service.of({ svg: svg(loaded), page }));
+export const make = (page: Interface["page"]) => Service.of({ svg, page });

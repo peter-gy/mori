@@ -7,6 +7,7 @@ import * as NodeTimers from "node:timers/promises";
 import * as NodeUrl from "node:url";
 import { Schema } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import * as Web from "../src/Web.ts";
 
 const main = NodeUrl.fileURLToPath(new URL("../src/main.ts", import.meta.url));
 const checkout = process.env.MARIMO_CHECKOUT;
@@ -1512,6 +1513,38 @@ describe("notebook_render", () => {
       const rerun = await draw();
       expect(rerun.key).not.toBe(first.key);
       expect(rerun.cached).toBe(false);
+    } finally {
+      await session.close();
+    }
+  }, 120_000);
+
+  it("keeps serving after an SVG that crashes resvg", async () => {
+    const target = { host: "mori-lua", notebook: "physics.lua" };
+    const session = await mcp();
+    try {
+      await session.call(Schema.Json, "runtime_run", target);
+      const scene = await session.request(Drawn, "tools/call", {
+        name: "notebook_render",
+        arguments: { ...target, cell: "scene" },
+      });
+      const text = scene.content[0]?.text ?? "";
+      // Chromium draws the scene in resvg's place when `mori mcp` finds the web build.
+      if (Web.built() === undefined) {
+        expect(scene.isError).toBe(true);
+        const failed = Schema.decodeUnknownSync(Schema.fromJsonString(Failed))(text);
+        expect(failed.problem.title).toBe("The SVG did not render");
+        expect(failed.problem.detail).toContain("resvg panicked");
+      } else {
+        expect(
+          Schema.decodeUnknownSync(Schema.fromJsonString(Rendered))(text),
+        ).toMatchObject({ renderer: "chromium", format: "png" });
+        expect(scene.content[1]?.type).toBe("image");
+      }
+      const heights = await session.request(Drawn, "tools/call", {
+        name: "notebook_render",
+        arguments: { ...target, cell: "heights" },
+      });
+      expect(heights.content[1]?.type).toBe("image");
     } finally {
       await session.close();
     }

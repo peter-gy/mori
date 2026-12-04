@@ -332,11 +332,11 @@ async function shoot(
       throw new Error("The render page shows nothing.");
     }
     // A layout wider than an image may be draws again at the scale that fits it.
-    const fits = Math.floor((Raster.longEdge / box.width) * 100) / 100;
-    if (box.width * options.scale > Raster.longEdge + 0.5) {
+    const fits = Math.floor((Png.longEdge / box.width) * 100) / 100;
+    if (box.width * options.scale > Png.longEdge + 0.5) {
       return { refit: fits };
     }
-    const band = Raster.cut(
+    const band = Png.cut(
       Math.round(box.height * options.scale),
       options.scale,
       options.offset,
@@ -380,6 +380,6 @@ export const layer = (
     Raster.Service,
     Effect.gen(function* () {
       const browser = yield* Browser.make(driver(options), options);
-      return yield* Raster.make(browser.page);
+      return Raster.make(browser.page);
     }),
   );
