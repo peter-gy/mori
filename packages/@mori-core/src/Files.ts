@@ -192,13 +192,15 @@ async function overwrite(handle: NodeFs.FileHandle, text: string) {
 
 /**
  * Writes a new file at `path` and answers its identity. Fails with code `EEXIST` when
- * a file is already there.
+ * a file is already there, and with an error {@link isReservedName} accepts when the
+ * path names a {@link reserved} file or directory.
  */
 export async function create(
   root: string,
   path: string,
   text: string,
 ): Promise<Identity> {
+  refuseReserved(root, await target(root, path));
   const handle = await openVerified(root, path, O_RDWR | O_CREAT | O_EXCL);
 
   try {
@@ -255,19 +257,50 @@ export interface Conflict {
   readonly copies: ReadonlyArray<string>;
 }
 
-const LEFTOVER = /\.[0-9a-f]{16}\.(?:tmp|conflict)$/;
+const RESERVED = /^(?:\..+\.[0-9a-f]{16}\.tmp|.+\.[0-9a-f]{16}\.conflict)$/;
 
 /**
- * Whether `name` is a file that a save or move left beside a notebook rather than a
- * notebook itself.
+ * Whether `name` has the shape of a name that saves and moves give the files they keep
+ * beside a notebook, so no notebook or directory of notebooks may take it.
  *
- * A save that loses a race keeps a version another program wrote into its file as a
- * conflict copy named `<name>.<random>.conflict`. A process stopped in the middle of a
- * save can leave a private file named `.<name>.<random>.tmp`, which may hold the only
- * copy of a version another program wrote. Discovery passes over both, so no host lists
- * one as a notebook, and nothing removes them.
+ * A save or move that loses a race keeps another program's version as a conflict copy
+ * named `<name>.<random>.conflict`, where `<random>` is 16 hexadecimal digits. A process
+ * stopped in the middle of a save can leave its private file `.<name>.<random>.tmp`,
+ * which may hold the only copy of a version another program wrote. Discovery passes
+ * over both before it looks inside, so no host lists one as a notebook, and nothing
+ * removes them. {@link create} and {@link move} refuse these names.
+ *
+ * @example
+ * ```ts
+ * Files.reserved("book.js.0123456789abcdef.conflict"); // true
+ * Files.reserved(".book.js.0123456789abcdef.tmp"); // true
+ * Files.reserved("book.0123456789abcdef.tmp"); // false
+ * ```
  */
-export const leftover = (name: string) => LEFTOVER.test(name);
+export const reserved = (name: string) => RESERVED.test(name);
+
+class ReservedName extends Error {
+  constructor(name: string) {
+    super(
+      `${name} has the shape of a name saves give the conflict copies and temporary files they keep beside a notebook, which hosts never list. Choose another name.`,
+    );
+  }
+}
+
+/**
+ * Whether `error` refused a create or move whose path names a {@link reserved} file or
+ * directory.
+ */
+export const isReservedName = Schema.is(Schema.instanceOf(ReservedName));
+
+/** Fails with a reserved name error when a name on `full`'s path inside `root` is reserved. */
+function refuseReserved(root: string, full: string) {
+  const name = NodePath.relative(root, full).split(NodePath.sep).find(reserved);
+
+  if (name !== undefined) {
+    throw new ReservedName(name);
+  }
+}
 
 const random = () => NodeCrypto.randomBytes(8).toString("hex");
 
@@ -593,7 +626,9 @@ export async function save(
  *
  * Answers a {@link Conflict}, moving nothing, when another program replaced the file at
  * `from` since the store recorded it or during the move. Its copies are paths inside
- * `root`. Without `expected`, the file at `from` moves.
+ * `root`. Without `expected`, the file at `from` moves. Fails with an error
+ * {@link isReservedName} accepts, moving nothing, when `to` names a {@link reserved} file
+ * or directory.
  */
 export async function move(
   root: string,
@@ -603,6 +638,8 @@ export async function move(
 ): Promise<{ readonly kind: "moved" } | Conflict> {
   const source = await target(root, from);
   const destination = await target(root, to);
+
+  refuseReserved(root, destination);
 
   return Names.locked(
     [NodePath.dirname(source), NodePath.dirname(destination)],

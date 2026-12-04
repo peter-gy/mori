@@ -89,7 +89,7 @@ async function discover(root: string) {
       if (
         entry.name.startsWith(".") ||
         entry.name === "node_modules" ||
-        Files.leftover(entry.name)
+        Files.reserved(entry.name)
       ) {
         continue;
       }

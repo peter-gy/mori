@@ -7,7 +7,7 @@
  * inside the root again and refuses symbolic links. A save writes a hidden file
  * beside the notebook and exchanges it with the notebook file in one step, so the path
  * always names a whole notebook and a failed save leaves the old file. Discovery
- * passes over the files a save leaves beside a notebook, which {@link Files.leftover}
+ * passes over the files a save leaves beside a notebook, which {@link Files.reserved}
  * names. Deleting a notebook removes its
  * file only while it is the file the host last created, read, or wrote there, so a
  * file another program put at the path stays. Each notebook's runtime is a worker
@@ -87,7 +87,7 @@ async function discover(root: string) {
       if (
         entry.name.startsWith(".") ||
         entry.name === "node_modules" ||
-        Files.leftover(entry.name)
+        Files.reserved(entry.name)
       ) {
         continue;
       }

@@ -807,6 +807,9 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
           const path = Path.join(directory, entry.name);
 
+          if (Files.reserved(entry.name)) {
+            continue;
+          }
           if (entry.isDirectory() && !uploaded && indexedDirectory(entry.name)) {
             const scanned = yield* scan(path, false, true).pipe(Effect.result);
             if (scanned._tag === "Failure") {
@@ -817,7 +820,6 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
           if (
             !entry.isFile() ||
             entry.name.endsWith(".mori.json") ||
-            Files.leftover(entry.name) ||
             (uploaded && !uploadName(entry.name))
           ) {
             continue;

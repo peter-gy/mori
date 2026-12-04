@@ -92,13 +92,18 @@ const backendError = (cause: unknown) =>
 const invalidPath = (cause: unknown) =>
   new Protocol.Problems.InvalidRequestProblem({ detail: message(cause) });
 
-/** A conflict when a file is already at `path`, or an internal problem. */
+/**
+ * A conflict when a file is already at `path`, an invalid request for a reserved name,
+ * or an internal problem.
+ */
 const taken = (path: string) => (cause: unknown) =>
-  Predicate.hasProperty(cause, "code") && cause.code === "EEXIST"
-    ? new Protocol.Problems.ConflictProblem({
-        detail: "A file already exists at " + path,
-      })
-    : internal(cause);
+  Files.isReservedName(cause)
+    ? invalidPath(cause)
+    : Predicate.hasProperty(cause, "code") && cause.code === "EEXIST"
+      ? new Protocol.Problems.ConflictProblem({
+          detail: "A file already exists at " + path,
+        })
+      : internal(cause);
 
 const list = new Intl.ListFormat("en", { type: "conjunction" });
 

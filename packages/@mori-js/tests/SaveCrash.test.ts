@@ -116,7 +116,6 @@ it("lists none of the files a save leaves beside a notebook", async () => {
     "book.js",
     "book.js.0123456789abcdef.conflict",
     ".book.js.0123456789abcdef.tmp",
-    "book.js.fedcba9876543210.tmp",
   ]) {
     await NodeFs.writeFile(NodePath.join(root, name), text);
   }
