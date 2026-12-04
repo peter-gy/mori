@@ -207,22 +207,50 @@ function notesOf(cells: ReadonlyArray<Snapshot.Cell>): ReadonlyArray<string> {
 }
 
 /** The text an image stands for, from an SVG's own title and description or the cell. */
-function altOf(cell: Snapshot.Cell): string {
-  if (cell.output !== null) {
-    const media = Media.pick(cell.output);
-    const text = media.mimetype === "image/svg+xml" ? Media.svgText(media) : media.data;
-    if (media.mimetype === "image/svg+xml" || Svg.only(text) !== undefined) {
-      const declared = Svg.metadata(text);
-      const parts = [declared.title, declared.description].filter(
-        (part) => part !== undefined,
-      );
-      if (parts.length > 0) {
-        return parts.join(". ");
-      }
+function altOf(cell: Snapshot.Cell, operations: ReadonlyArray<string>): string {
+  if (cell.error !== null) {
+    const error =
+      cell.error.name === null
+        ? cell.error.message
+        : `${cell.error.name}: ${cell.error.message}`;
+    return `${cell.label} failed with ${clip(error)}`;
+  }
+  if (cell.output === null) {
+    return `${cell.label} shows no output`;
+  }
+  const table = Table.source(cell.output, operations);
+  if (table !== null) {
+    const names = table.columns.map((column) => column.name);
+    const rows =
+      table.rows === null ? "" : `${table.rows.toLocaleString("en")} rows of `;
+    return `${cell.label}: a table of ${rows}${names.length} columns, ${clip(names.join(", "))}`;
+  }
+  const media = Media.pick(cell.output);
+  const text = media.mimetype === "image/svg+xml" ? Media.svgText(media) : media.data;
+  if (media.mimetype === "image/svg+xml" || Svg.only(text) !== undefined) {
+    const declared = Svg.metadata(text);
+    const parts = [declared.title, declared.description].filter(
+      (part) => part !== undefined,
+    );
+    if (parts.length > 0) {
+      return parts.join(". ");
+    }
+  }
+  if (media.mimetype.startsWith("text/") || Media.isHtml(media)) {
+    const words = Svg.decodeText(text.replaceAll(/<[^>]*>/g, " "))
+      .replaceAll(/[#*_`>|-]+/g, " ")
+      .replaceAll(/\s+/g, " ")
+      .trim();
+    if (words !== "") {
+      return `${cell.label}: ${clip(words)}`;
     }
   }
   return `The output of ${cell.label}`;
 }
+
+/** At most a sentence's worth of `text`. */
+const clip = (text: string, length = 160) =>
+  text.length > length ? `${text.slice(0, length - 1)}…` : text;
 
 const digest = (value: unknown) =>
   NodeCrypto.createHash("sha256")
@@ -310,7 +338,7 @@ const planOf = Effect.fnUntraced(function* (
       },
       cells: [cell],
       shown: { _tag: "Cell", cell },
-      alt: altOf(cell),
+      alt: altOf(cell, snapshot.operations),
       notes: [...notesOf([cell]), ...tableNotes([cell], snapshot.operations)],
     };
   }

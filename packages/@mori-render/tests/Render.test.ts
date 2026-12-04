@@ -147,8 +147,10 @@ describe("rendering a cell", () => {
         expect(page).toMatch(/<h1[^>]*>Coffee<\/h1>/);
         expect(page).toContain("--surface");
         expect(page).not.toContain("<script");
+        expect(notes.metadata.alt).toBe("notes: Coffee Cups by hour.");
         const broken = yield* render({ cell: "broken", format: "html" });
         expect(new TextDecoder().decode(broken.data)).toContain("ValueError: no cups");
+        expect(broken.metadata.alt).toBe("broken failed with ValueError: no cups");
       }),
     );
 

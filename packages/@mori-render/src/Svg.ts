@@ -52,7 +52,7 @@ const named = new Map([
 ]);
 
 /** Text with its character references replaced by the characters they name. */
-const decodeText = (text: string) =>
+export const decodeText = (text: string) =>
   text.replaceAll(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (reference, body: string) => {
     if (body.startsWith("#")) {
       const code =
