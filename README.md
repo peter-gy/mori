@@ -69,6 +69,14 @@ An agent arranges the Canvas with `notebook_configure`, and every browser open o
 mori agent notebook_configure '{"host": "mori-compose", "notebook": "conference.mori", "canvas": {"arrangement": "engines", "positions": {"frame:bill": {"right_of": "cells"}}, "frames": [{"id": "bill", "title": "What the conference costs", "layout": {"row": ["travel", {"column": ["journeys", "verdict"]}]}}]}}'
 ```
 
+An agent sees what a person sees with `notebook_render`. It draws a cell's output, a frame, or the whole canvas as a PNG, which `mori mcp` returns as an image beside a line of metadata and `mori agent` writes to a file whose path it prints, for the harness to open:
+
+```sh
+mori agent notebook_render '{"host": "mori-compose", "notebook": "coffee.mori", "cell": "chart"}'
+```
+
+It prints the cell's freshness, the image's size, its alt text, notes on what the picture leaves out, and `path`, a PNG under `~/.cache/mori/renders`. Drawings in SVG, such as Lua scenes and JavaScript, Python and Altair charts, draw in the process with resvg. Tables, HTML, Markdown, frames and the canvas draw in a headless Chromium from the built web app, which the first such render installs into `~/.cache/mori/browsers`. Pass `"format": "html"` for the rendered markup instead, which needs no browser. `mori web` serves the same renderer at `POST /api/hosts/<id>/render`. [How rendering works](packages/@mori-render/README.md)
+
 Through `mori mcp` or `mori agent`, an agent can edit and run code on every host it finds with your user's privileges, as a launch link can. Pass `--host <id>` once per host to limit it to those hosts.
 
 ## Choose an integration
@@ -180,6 +188,7 @@ The composite host coordinates one document and run history across SQL, JavaScri
 | [@mori/gateway](packages/@mori-gateway/)           | One browser origin for every host on the machine, holding host tokens on the server                                        |
 | [@mori/clients](packages/@mori-clients/)           | Client sessions, freshness, the dependency graph, and the auditor agent                                                    |
 | [@mori/agent](packages/@mori-agent/)               | The agent toolkit behind `mori mcp` and `mori agent`: one tool per protocol operation, stream reads, and guides            |
+| [@mori/render](packages/@mori-render/)             | The output components the web and the renderer share, and renders of cells, frames and the canvas as images or markup      |
 | [@mori/view](packages/@mori-view/)                 | The custom view contract and the live notebook models views read                                                           |
 | [@mori/design](packages/@mori-design/)             | Design tokens and styled primitives for views                                                                              |
 | [@mori/web](apps/@mori-web/)                       | The browser app: a launcher of hosts and side-by-side panes, each showing one notebook through a different view            |

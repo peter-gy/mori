@@ -23,7 +23,7 @@ Write a query cell in marimo's form, so later cells read its result by name, and
 
 \`{since}\` reads a parameter cell such as \`since = '2024-01-01'\`. Change a parameter with notebook_edit set_parameter and \`run: true\`, and every query that reads it reruns in the same run.
 
-A result is a table. Its \`table\` names the columns and counts the rows, and the output text shows only the first rows, so page the rest with relation_query.
+A result is a table. Its \`table\` names the columns and counts the rows, and the output text shows only the first rows, so page the rest with relation_query. notebook_render draws a result as people see it, with each column's distribution above its first rows.
 
 The database opens read-only. notebook_save writes your cells to \`<database>.mori.json\` beside it and leaves the data as it is.`,
 };

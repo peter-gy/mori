@@ -79,6 +79,8 @@ basics guide it links and the guide for the task at hand.
 
 Keep every result short enough for a terminal to show whole, because a harness cuts a long one and the agent may then fail to parse it. A read that can grow with the notebook returns an overview first, such as `notebook_read`'s line per cell or `sql_catalog`'s relation names, and the details only for what the agent names, through `Digest.page`, which names what did not fit in `more` for the next call. Measure the largest demo notebooks' default reads when you change what a read returns.
 
+`notebook_render` shows an agent what the web shows of a cell, a frame, or the canvas, through [@mori/render](packages/@mori-render/README.md) and the gateway's render endpoint. Keep outputs drawable on a server: a host that can show an output more simply than as HTML, such as a chart as SVG or a Markdown cell as its source, sends that form beside the HTML in a marimo mimebundle made with `@mori/protocol/Bundle`, and a new kind of output is an entry in `Media.Kinds` rather than code in a host. Cover renders that need a browser through the endpoint in [Render.browser.test.ts](apps/@mori-cli/tests/Render.browser.test.ts), with checks on an image's size and colors rather than on pixels.
+
 A host declares what agents need to know about its notebooks as a `Guide` from [@mori/protocol/Guide](packages/@mori-protocol/src/features/guide.ts), passed to `Host.make({ guides })` from its package's `Guide.ts`. A composite engine carries the guide for its cells. Agents read guides through `guide_read`, and `notebook_read` leads with the sections an agent has not read yet. Write guides from what you see when you drive the host through `mori agent`, and keep each one short enough to read in one pass.
 
 ## Lint

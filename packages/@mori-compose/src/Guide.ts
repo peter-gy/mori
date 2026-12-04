@@ -18,7 +18,7 @@ export const guide: Guide.Guide = {
 
 A \`%%link\` cell binds names from a notebook on another host: \`%%link sql:../sql/research_graph.sqlite\` followed by lines such as \`papers = papers\`. Each line imports a name the source must bind, so read the source notebook to check it does. \`links\` in notebook_read shows each link's status and freshness, and a link resolves only for a source the host was granted. Change a linked notebook on its own host, not here.
 
-A run across engines returns \`engines\`, the engines its plan used in order, which answers which engines a change reran. Bindings from any engine show under \`bindings\`, and a \`%%python\` cell that calls input() pauses its run until you answer with input_reply.
+A run across engines returns \`engines\`, the engines its plan used in order, which answers which engines a change reran. notebook_render draws a frame or the whole canvas, every engine's results side by side as people see them. Bindings from any engine show under \`bindings\`, and a \`%%python\` cell that calls input() pauses its run until you answer with input_reply.
 
 This host has no runtime_execute: explore with a new cell, run it, and delete it when you are done.`,
 };
@@ -52,7 +52,7 @@ export const engines: Readonly<
     languages: ["lua"],
     source: "@mori/compose",
     title: "%%lua cells",
-    body: `\`%%lua\` cells share one Lua state per run. A top-level \`local\` is a variable, tables from other engines arrive as arrays of row tables, \`mori.live\` declares a runtime binding, and \`draw.canvas\` draws SVG whose labels notebook_read shows as text.`,
+    body: `\`%%lua\` cells share one Lua state per run. A top-level \`local\` is a variable, tables from other engines arrive as arrays of row tables, \`mori.live\` declares a runtime binding, and \`draw.canvas\` draws SVG whose labels notebook_read shows as text and whose picture notebook_render shows.`,
   },
   malloy: {
     id: "mori.compose.malloy",
