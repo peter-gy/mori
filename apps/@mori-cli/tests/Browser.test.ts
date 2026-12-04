@@ -1163,6 +1163,19 @@ async function openCanvas(page: Playwright.Page, panes: string, file = "canvas.j
       { timeout: 30_000 },
     )
     .toMatch(/^\d+$/);
+  // A notebook an earlier test stopped shows its kept outputs before the run replaces
+  // them, so wait for the run to bring every node up to date.
+  await expect
+    .poll(
+      () =>
+        canvas
+          .locator(
+            '.canvas-node:is([data-status="outdated"], [data-status="queued"], [data-status="running"])',
+          )
+          .count(),
+      { timeout: 30_000 },
+    )
+    .toBe(0);
   // Outputs that just arrived resize their nodes, which glide to their places.
   await settled(canvas.getByRole("article", { name: /^page,/ }));
   return canvas;
