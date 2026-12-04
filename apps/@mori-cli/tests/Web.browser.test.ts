@@ -2270,7 +2270,25 @@ it("queries and exports a retained table in the normal notebook output", async (
     await grid.getByRole("button", { name: "Sort by score" }).tap();
     const summary = table.getByRole("dialog", { name: "Column score" });
     await summary.getByRole("group", { name: "Distribution of score" }).waitFor();
-    expect(await summary.getByText("340", { exact: true }).count()).toBe(2);
+    // The odd scores 1 to 679 that match the search: 340 rows, each its own value.
+    await expect
+      .poll(() =>
+        summary
+          .locator(".relation-stats > div")
+          .evaluateAll((stats) =>
+            stats.map((stat) => [
+              stat.querySelector("dt")?.textContent,
+              stat.querySelector("dd")?.textContent,
+            ]),
+          ),
+      )
+      .toEqual([
+        ["Rows", "340"],
+        ["Distinct", "340"],
+        ["Null", "0"],
+        ["Min", "1"],
+        ["Max", "679"],
+      ]);
     await summary
       .getByRole("combobox", { name: "Filter operator for score" })
       .selectOption("gte");

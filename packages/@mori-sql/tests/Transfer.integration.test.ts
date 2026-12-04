@@ -99,9 +99,17 @@ it("fails a form whose handle is not staged, and a relation export", async () =>
     expect(failure("missing")).toMatchObject({
       outcome: { kind: "failed", error: { kind: "transfer" } },
     });
-    expect(JSON.stringify(failure("exported"))).toContain(
-      "table is a relation, and only scalar parameters cross engines",
-    );
+    expect(failure("exported")).toMatchObject({
+      outcome: {
+        kind: "failed",
+        error: {
+          kind: "transfer",
+          message: expect.stringContaining(
+            "table is a relation, and only scalar parameters cross engines",
+          ),
+        },
+      },
+    });
   } finally {
     await s.close();
   }

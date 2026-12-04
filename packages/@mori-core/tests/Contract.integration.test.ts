@@ -160,6 +160,8 @@ describe("marimo client", () => {
     await settled;
     events.close();
     expect(seen).toContain("run:completed");
+    expect(seen).toContain("ready");
+    expect(seen).toContain("run:queued");
     expect(seen.indexOf("ready")).toBeLessThan(seen.indexOf("run:queued"));
 
     const stale = await notebook.save({ ifMatch: '"0000000000000000"' });

@@ -258,6 +258,8 @@ describe("prototype keys", () => {
     expect(Object.hasOwn(result.cells, "__proto__")).toBe(true);
     expect(Object.getPrototypeOf(result.cells)).toBe(Object.prototype);
     expect(Object.keys(result.cells)).toEqual(["__proto__"]);
-    expect(JSON.stringify(result.cells)).toContain('"__proto__":');
+    // The key survives serialization as data, not as the object's prototype.
+    const serialized = JSON.stringify(result.cells);
+    expect(Object.keys(JSON.parse(serialized))).toEqual(["__proto__"]);
   });
 });

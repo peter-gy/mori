@@ -620,9 +620,21 @@ describe("streams", () => {
       },
     });
 
-    const text = await readUntil(response, "event: ready");
-    expect(text.startsWith("event: reset\ndata: {}\n\nevent: notebook\n")).toBe(true);
-    expect(text).toMatch(/"kind":"agent","name":"Notebook CLI"/);
+    const frames = (await readUntil(response, "event: ready"))
+      .split("\n\n")
+      .filter((frame) => frame !== "")
+      .map((frame) => ({
+        event: /^event: (.*)$/m.exec(frame)?.[1],
+        data: JSON.parse(/^data: (.*)$/m.exec(frame)?.[1] ?? "null"),
+      }));
+    // A foreign cursor resets the stream, which then replays the notebook.
+    expect(frames.slice(0, 2).map((frame) => frame.event)).toEqual([
+      "reset",
+      "notebook",
+    ]);
+    expect(frames.find((frame) => frame.event === "attachment")?.data).toMatchObject({
+      attachment: { notebook_id: "n1", kind: "agent", name: "Notebook CLI" },
+    });
   });
 });
 
