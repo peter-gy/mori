@@ -50,7 +50,10 @@ export const Request = Schema.Struct({
     Schema.String.annotate({ description: "A frame id from the notebook's canvas." }),
   ),
   canvas: Schema.optionalKey(
-    Schema.Literal(true).annotate({ description: "Render the whole canvas." }),
+    Schema.Literal(true).annotate({
+      description:
+        "Render the whole canvas, at a zoom its text reads at when it fits, in bands.",
+    }),
   ),
   width: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 240, maximum: 1600 })).annotate({
@@ -549,7 +552,20 @@ export const make = Effect.gen(function* () {
         { html: "", state: {}, relay, canvas: { target, snapshot: charted.snapshot } },
         { width, scale: 1, theme, offset },
       );
-      return imageResult(base, image, "chromium");
+      const zoom = image.zoom ?? 1;
+      return imageResult(
+        {
+          ...base,
+          notes: [
+            ...base.notes,
+            zoom < Raster.readableZoom - 0.01
+              ? `Drawn at ${Math.round(zoom * 100)}% zoom so the whole canvas fits. Render a frame or a cell to read small text.`
+              : `Drawn at ${Math.round(zoom * 100)}% zoom.`,
+          ],
+        },
+        image,
+        "chromium",
+      );
     }
     const props = {
       target,

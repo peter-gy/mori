@@ -218,6 +218,61 @@ export function driver(options: Options): Browser.Driver {
   return { launch, install };
 }
 
+/** The margin the Canvas view keeps around the nodes when it fits them, in CSS pixels. */
+const fitMargin = 56;
+
+/** The tallest board a canvas lays out on, a few image bands, in CSS pixels. */
+const maxBoardHeight = 12_000;
+
+/** The zoom at which content `width` canvas units wide fills an image's width. */
+const boardZoom = (width: number) =>
+  (Png.longEdge - 2 * fitMargin) / Math.max(1, width);
+
+/**
+ * Presses Zoom to fit once the stage has the window's size, waits for the camera to
+ * come to rest, and reads the zoom it chose and the size of the nodes it framed in
+ * canvas units.
+ */
+const fitCanvas = (tab: Playwright.Page) =>
+  tab.evaluate(async () => {
+    // The stage reads a new window size from a resize observer, which reports it
+    // before the next frame paints.
+    for (const _ of [1, 2]) {
+      await new Promise((resolve) => {
+        requestAnimationFrame(resolve);
+      });
+    }
+    document.querySelector<HTMLElement>('[data-camera="fit"]')?.click();
+    // The camera flies to its fit, so read it once it holds still for a few frames.
+    const layer = document.querySelector<HTMLElement>("[data-canvas-layer]");
+    const transform = () => (layer === null ? "" : getComputedStyle(layer).transform);
+    let last = transform();
+    let still = 0;
+    for (let waited = 0; waited < 10_000 && still < 4; waited += 100) {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 100);
+      });
+      const now = transform();
+      still = now === last ? still + 1 : 0;
+      last = now;
+    }
+    const zoom = layer === null ? 1 : new DOMMatrixReadOnly(last).a;
+    const boxes = [...document.querySelectorAll("[data-canvas-layer] [data-node]")].map(
+      (node) => node.getBoundingClientRect(),
+    );
+    const left = Math.min(...boxes.map((box) => box.left));
+    const right = Math.max(...boxes.map((box) => box.right));
+    const top = Math.min(...boxes.map((box) => box.top));
+    const bottom = Math.max(...boxes.map((box) => box.bottom));
+    return {
+      zoom,
+      content:
+        boxes.length === 0
+          ? { width: 0, height: 0 }
+          : { width: (right - left) / zoom, height: (bottom - top) / zoom },
+    };
+  });
+
 /** Loads `document` in a fresh context, waits for it to settle, and screenshots its band. */
 async function shoot(
   browser: Playwright.Browser,
@@ -316,15 +371,25 @@ async function shoot(
         next: "Render it with format html, or read the output with output_read.",
       });
     }
+    let zoom: number | undefined;
     if (page.canvas !== undefined) {
       // The stage fitted its camera to the nodes' first sizes. Tables and charts have
       // their final sizes now, so fit again, as a person would press Zoom to fit.
-      await tab.evaluate(async () => {
-        document.querySelector<HTMLElement>('[data-camera="fit"]')?.click();
-        await new Promise((resolve) => {
-          setTimeout(resolve, 400);
+      const fitted = await fitCanvas(tab);
+      zoom = fitted.zoom;
+      // A canvas whose fit leaves its text small lays out on a board as large as the
+      // content at a readable zoom, as wide as an image may be and banded below.
+      const at = Math.min(Raster.readableZoom, boardZoom(fitted.content.width));
+      if (fitted.zoom < at - 0.01) {
+        await tab.setViewportSize({
+          width: Math.ceil(fitted.content.width * at + 2 * fitMargin),
+          height: Math.min(
+            maxBoardHeight,
+            Math.ceil(fitted.content.height * at + 2 * fitMargin),
+          ),
         });
-      });
+        zoom = (await fitCanvas(tab)).zoom;
+      }
     }
     const root = tab.locator(".render-root").first();
     const box = await root.boundingBox();
@@ -363,6 +428,7 @@ async function shoot(
       clipped: band.clipped,
       next: band.next,
       total: Math.round(box.height),
+      zoom,
     };
   } finally {
     await close();

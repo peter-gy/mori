@@ -41,6 +41,8 @@ const Reply = Schema.Struct({
     alt: Schema.String,
     notes: Schema.Array(Schema.String),
     cached: Schema.Boolean,
+    clipped: Schema.Boolean,
+    next_offset: Schema.optionalKey(Schema.Number),
   }),
   data: Schema.String,
 });
@@ -370,8 +372,38 @@ describe("the render endpoint", () => {
     expect(wider.cached).toBe(false);
     expect(wider.image.width).not.toBe(frame.image.width);
     const canvas = await render("compose", { notebook: "coffee.mori", canvas: true });
-    expect(canvas).toMatchObject({ renderer: "chromium", width: 1520, height: 950 });
+    expect(canvas.renderer).toBe("chromium");
+    expect(canvas.image.width).toBeLessThanOrEqual(1568);
+    expect(canvas.notes.join(" ")).toMatch(/Drawn at \d+% zoom/);
     expect(inked(canvas.image)).toBeGreaterThan(0.02);
+    // Cells stacked in one column make a tall canvas, which draws at a readable zoom in
+    // bands rather than shrinking to fit one image.
+    const read = Schema.decodeUnknownSync(
+      Schema.fromJsonString(
+        Schema.Struct({ cells: Schema.Array(Schema.Struct({ name: Schema.String })) }),
+      ),
+    )(await agent("notebook_read", target));
+    await agent("notebook_configure", {
+      ...target,
+      canvas: {
+        arrangement: "free",
+        positions: Object.fromEntries(
+          [...read.cells.map((cell) => cell.name), "frame:day"].map((name, index) => [
+            name,
+            { x: 0, y: index * 420 },
+          ]),
+        ),
+      },
+    });
+    const top = await render("compose", { notebook: "coffee.mori", canvas: true });
+    expect(top).toMatchObject({ clipped: true, notes: ["Drawn at 80% zoom."] });
+    expect(top.image.height).toBe(1568);
+    const below = await render("compose", {
+      notebook: "coffee.mori",
+      canvas: true,
+      offset: top.next_offset ?? 0,
+    });
+    expect(inked(below.image)).toBeGreaterThan(0.005);
   });
 
   it("closes the render browser once it sits idle, and with its gateway", async () => {

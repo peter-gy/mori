@@ -27,6 +27,9 @@ import type * as Resvg from "./internal/resvg.ts";
 /** The largest SVG document the rasterizer reads. */
 export const maxSvgBytes = 8 * 1024 * 1024;
 
+/** The zoom at which a canvas's text reads in an image at one device pixel per CSS pixel. */
+export const readableZoom = 0.8;
+
 /** Light or dark, as `prefers-color-scheme` emulates it. */
 export const Theme = Schema.Literals(["light", "dark"]);
 export type Theme = typeof Theme.Type;
@@ -77,6 +80,8 @@ export interface Image {
   readonly next: number | null;
   /** The content's full height in CSS pixels. */
   readonly total: number;
+  /** The zoom a whole canvas was drawn at, as its Zoom control reads it. */
+  readonly zoom?: number | undefined;
 }
 
 /** A relation query the render page sends, and the host's answer. */
