@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Gateway from "@mori/view/Gateway";
 import { Effect, Layer } from "effect";
+import * as Cache from "../src/Cache.ts";
 import * as Png from "../src/Png.ts";
 import * as Raster from "../src/Raster.ts";
 import * as Render from "../src/Render.ts";
@@ -11,7 +12,12 @@ const png =
 
 const tall = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="1200"><title>A tall strip</title><rect width="400" height="1200" fill="#167e6c"/></svg>`;
 
+/** An SVG of noise, which compresses badly: past a megabyte at twice its size, under at its own. */
+const noise =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="760" height="300"><filter id="grain"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="4"/></filter><rect width="760" height="300" filter="url(#grain)"/></svg>';
+
 const fixture = notebook([
+  { id: "noise", output: { mimetype: "image/svg+xml", data: noise } },
   { id: "scene", output: { mimetype: "image/svg+xml", data: scene } },
   { id: "chart", defs: ["figure"], output: { mimetype: "text/html", data: scene } },
   { id: "plot", output: { mimetype: "image/png", data: png } },
@@ -54,7 +60,7 @@ const fixture = notebook([
 ]);
 
 const RenderLive = Render.layer.pipe(
-  Layer.provide(Raster.layerSvg),
+  Layer.provide([Raster.layerSvg, Cache.layerMemory]),
   Layer.provideMerge(Gateway.layer({ origin: "http://127.0.0.1:9" })),
 );
 
@@ -184,13 +190,25 @@ describe("rendering a cell", () => {
       }),
     );
 
-    it.effect("keys a render by what it depends on", () =>
+    it.effect("keeps a render by what it depends on, and answers it again", () =>
       Effect.gen(function* () {
-        const light = yield* render({ cell: "scene" });
-        const again = yield* render({ cell: "scene" });
-        const dark = yield* render({ cell: "scene", theme: "dark" });
-        expect(again.metadata.key).toBe(light.metadata.key);
+        const light = yield* render({ cell: "scene", width: 300 });
+        const again = yield* render({ cell: "scene", width: 300 });
+        const dark = yield* render({ cell: "scene", width: 300, theme: "dark" });
+        expect(light.metadata.cached).toBe(false);
+        expect(again.metadata).toEqual({ ...light.metadata, cached: true });
+        expect(again.data).toEqual(light.data);
+        expect(dark.metadata).toMatchObject({ cached: false });
         expect(dark.metadata.key).not.toBe(light.metadata.key);
+      }),
+    );
+
+    it.effect("draws a large picture at one device pixel per CSS pixel", () =>
+      Effect.gen(function* () {
+        const rendered = yield* render({ cell: "noise", width: 760 });
+        expect(rendered.metadata.bytes).toBeLessThanOrEqual(Render.maxBytes);
+        expect(rendered.metadata.scale).toBe(1);
+        expect(rendered.metadata.notes.join(" ")).toContain("one device pixel");
       }),
     );
   });

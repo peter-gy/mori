@@ -1330,6 +1330,11 @@ const Block = Schema.Struct({
     Schema.Struct({ mimeType: Schema.String, text: Schema.String }),
   ),
 });
+/** A notebook_render result as MCP carries it: metadata text, then an image or a resource. */
+const Drawn = Schema.Struct({
+  content: Schema.Array(Block),
+  isError: Schema.optionalKey(Schema.Boolean),
+});
 const Rendered = Schema.Struct({
   target: Schema.Struct({ kind: Schema.String, id: Schema.String }),
   format: Schema.String,
@@ -1339,6 +1344,7 @@ const Rendered = Schema.Struct({
   alt: Schema.String,
   renderer: Schema.String,
   key: Schema.String,
+  cached: Schema.Boolean,
 });
 
 /** A PNG's size from its header. */
@@ -1357,14 +1363,10 @@ async function rendered(
   const session = await mcp();
   try {
     await session.call(Schema.Json, "runtime_run", { ...target, timeout_ms: 180_000 });
-    const result = await session.request(
-      Schema.Struct({
-        content: Schema.Array(Block),
-        isError: Schema.optionalKey(Schema.Boolean),
-      }),
-      "tools/call",
-      { name: "notebook_render", arguments: { ...target, cell, ...options } },
-    );
+    const result = await session.request(Drawn, "tools/call", {
+      name: "notebook_render",
+      arguments: { ...target, cell, ...options },
+    });
     expect(result.isError ?? false, result.content[0]?.text).toBe(false);
     const [text, body] = result.content;
     return {
@@ -1479,6 +1481,40 @@ describe("notebook_render", () => {
       signature: "PNG",
       width: printed.width,
     });
+    // A later call, in a process of its own, answers from the render cache on disk.
+    const again = await agent(
+      "notebook_render",
+      JSON.stringify({ ...target, cell: "pattern" }),
+    );
+    expect(
+      Schema.decodeUnknownSync(Schema.fromJsonString(Rendered))(again.stdout),
+    ).toMatchObject({ key: printed.key, cached: true });
+  }, 120_000);
+
+  it("draws a picture once and answers it again until the cell reruns", async () => {
+    const target = { host: "mori-lua", notebook: "automata.lua" };
+    const session = await mcp();
+    try {
+      await session.call(Schema.Json, "runtime_run", { ...target });
+      const draw = async () => {
+        const result = await session.request(Drawn, "tools/call", {
+          name: "notebook_render",
+          arguments: { ...target, cell: "pattern", width: 320 },
+        });
+        return Schema.decodeUnknownSync(Schema.fromJsonString(Rendered))(
+          result.content[0]?.text ?? "",
+        );
+      };
+      const first = await draw();
+      const second = await draw();
+      expect(second).toMatchObject({ key: first.key, cached: true });
+      await session.call(Schema.Json, "runtime_run", { ...target, cells: ["pattern"] });
+      const rerun = await draw();
+      expect(rerun.key).not.toBe(first.key);
+      expect(rerun.cached).toBe(false);
+    } finally {
+      await session.close();
+    }
   }, 120_000);
 
   it("names the cell it can't find, with the step that lists cells", async () => {

@@ -26,6 +26,7 @@ import * as Table from "@mori/view/Table";
 import { Context, Effect, Layer, Schema } from "effect";
 import * as Canvas from "@mori/protocol/Canvas";
 import * as Cards from "./Cards.ts";
+import * as Cache from "./Cache.ts";
 import * as Media from "./Media.ts";
 import * as Png from "./Png.ts";
 import * as Raster from "./Raster.ts";
@@ -100,6 +101,8 @@ export const Metadata = Schema.Struct({
   notes: Schema.Array(Schema.String),
   /** A digest of everything the image depends on, the same for the same picture. */
   key: Schema.String,
+  /** Whether the picture was drawn before, for an earlier request with the same key. */
+  cached: Schema.Boolean,
 });
 export type Metadata = typeof Metadata.Type;
 
@@ -397,17 +400,33 @@ const tableNotes = (
         ];
   });
 
-/** Builds the service over a raster. */
+/** The most bytes an image keeps before it draws again at one device pixel per CSS pixel. */
+export const maxBytes = 1024 * 1024;
+
+/** Builds the service over a raster and a cache. */
 export const make = Effect.gen(function* () {
   const raster = yield* Raster.Service;
+  const cache = yield* Cache.Service;
   const css = yield* stylesheet;
 
-  const render = Effect.fnUntraced(function* ({
-    target,
-    snapshot,
-    request,
-    relay,
-  }: Input) {
+  /** Draws a band no larger than {@link maxBytes}, smaller when it must be. */
+  const fitted = (
+    draw: (scale: number) => Effect.Effect<Raster.Image, RenderProblem>,
+    scale: number,
+  ) =>
+    Effect.flatMap(draw(scale), (image) =>
+      image.png.length > maxBytes && scale > 1
+        ? Effect.map(draw(1), (smaller) => ({ image: smaller, shrunk: true }))
+        : Effect.succeed({ image, shrunk: false }),
+    );
+
+  const shrunkNote = `Drawn at one device pixel per CSS pixel to stay under ${maxBytes / 1024 / 1024} MB.`;
+
+  /** Draws `request` after the cache missed `key`. */
+  const draw = Effect.fnUntraced(function* (
+    { target, snapshot, request, relay }: Input,
+    key: string,
+  ): Effect.fn.Return<Rendered, RenderProblem, Gateway.Service> {
     const width = request.width ?? defaultWidth;
     const theme = request.theme ?? "light";
     const format = request.format ?? "png";
@@ -416,17 +435,6 @@ export const make = Effect.gen(function* () {
 
     const charted = yield* drawCharts(snapshot);
     const plan = yield* planOf(charted.snapshot, request);
-    const key = digest({
-      version,
-      target,
-      plan: plan.target,
-      cells: plan.cells.map(revisionOf),
-      canvas: request.canvas === true ? snapshot.canvas : null,
-      width,
-      theme,
-      format,
-      offset,
-    });
     const leaf =
       plan.shown?._tag === "Cell"
         ? leafOf(plan.shown.cell, snapshot.operations)
@@ -436,6 +444,7 @@ export const make = Effect.gen(function* () {
       alt: plan.alt,
       notes: [...charted.notes, ...plan.notes],
       key,
+      cached: false,
     };
     const label = plan.target.label;
 
@@ -462,36 +471,41 @@ export const make = Effect.gen(function* () {
       } satisfies Rendered;
     }
 
-    if (format === "png" && leaf?.raster === "none") {
-      const data = Uint8Array.from(atob(leaf.media.data.replaceAll(/\s/g, "")), (c) =>
-        c.charCodeAt(0),
-      );
+    const passed =
+      format === "png" && leaf?.raster === "none"
+        ? Uint8Array.from(atob(leaf.media.data.replaceAll(/\s/g, "")), (c) =>
+            c.charCodeAt(0),
+          )
+        : undefined;
+    if (leaf !== undefined && passed !== undefined && passed.length <= maxBytes) {
       const metadata: Mutable<Metadata> = {
         ...base,
-        format,
+        format: "png",
         mime_type: leaf.media.mimetype,
         scale: 1,
-        bytes: data.length,
+        bytes: passed.length,
         renderer: "image",
         clipped: false,
       };
-      const size = Png.size(data);
+      const size = Png.size(passed);
       if (size !== undefined) {
         metadata.width = size.width;
         metadata.height = size.height;
       }
-      return { metadata, data } satisfies Rendered;
+      return { metadata, data: passed } satisfies Rendered;
     }
 
     if (format === "png" && leaf?.raster === "svg") {
-      const text = Media.svgText(leaf.media);
-      const image = yield* raster.svg(Svg.only(text) ?? text, {
-        width,
+      const text = Svg.only(Media.svgText(leaf.media)) ?? Media.svgText(leaf.media);
+      const drawn = yield* fitted(
+        (at) => raster.svg(text, { width, scale: at, theme, offset }),
         scale,
-        theme,
-        offset,
-      });
-      return imageResult(base, image, "resvg");
+      );
+      return imageResult(
+        { ...base, notes: drawn.shrunk ? [...base.notes, shrunkNote] : base.notes },
+        drawn.image,
+        "resvg",
+      );
     }
 
     if (plan.shown === undefined) {
@@ -503,7 +517,7 @@ export const make = Effect.gen(function* () {
         });
       }
       const image = yield* raster.page(
-        { html: "", state: {}, relay, canvas: { target, snapshot } },
+        { html: "", state: {}, relay, canvas: { target, snapshot: charted.snapshot } },
         { width, scale: 1, theme, offset },
       );
       return imageResult(base, image, "chromium");
@@ -535,18 +549,67 @@ export const make = Effect.gen(function* () {
       } satisfies Rendered;
     }
 
-    const image = yield* raster.page(
-      { html: rendered.html, state: rendered.state, relay },
-      { width, scale, theme, offset },
+    // An image too large to pass through draws again in the browser, at one device
+    // pixel per CSS pixel when that keeps it small enough.
+    const drawn = yield* fitted(
+      (at) =>
+        raster.page(
+          { html: rendered.html, state: rendered.state, relay },
+          { width, scale: at, theme, offset },
+        ),
+      passed === undefined ? scale : 1,
     );
-    return imageResult(base, image, "chromium");
+    return imageResult(
+      {
+        ...base,
+        notes:
+          drawn.shrunk || passed !== undefined
+            ? [...base.notes, shrunkNote]
+            : base.notes,
+      },
+      drawn.image,
+      "chromium",
+    );
   });
+
+  const render: Interface["render"] = (input) =>
+    Effect.gen(function* () {
+      const width = input.request.width ?? defaultWidth;
+      const plan = yield* planOf(input.snapshot, input.request);
+      const key = digest({
+        version,
+        target: input.target,
+        plan: plan.target,
+        cells: plan.cells.map(revisionOf),
+        canvas: input.request.canvas === true ? input.snapshot.canvas : null,
+        width,
+        theme: input.request.theme ?? "light",
+        format: input.request.format ?? "png",
+        offset: input.request.offset ?? 0,
+      });
+      const found = yield* cache.lookup(
+        key,
+        Effect.map(draw(input, key), (rendered) => ({
+          metadata: encodeMetadata(rendered.metadata),
+          mimeType: rendered.metadata.mime_type,
+          data: rendered.data,
+        })),
+      );
+      const metadata = decodeMetadata(found.picture.metadata);
+      return {
+        metadata: { ...metadata, cached: found.cached },
+        data: found.picture.data,
+      } satisfies Rendered;
+    });
 
   return Service.of({ render });
 });
 
+const encodeMetadata = Schema.encodeSync(Metadata);
+const decodeMetadata = Schema.decodeUnknownSync(Metadata);
+
 function imageResult(
-  base: Pick<Metadata, "target" | "alt" | "notes" | "key">,
+  base: Pick<Metadata, "target" | "alt" | "notes" | "key" | "cached">,
   image: Raster.Image,
   renderer: "resvg" | "chromium",
 ): Rendered {
@@ -567,8 +630,6 @@ function imageResult(
   return { metadata, data: image.png };
 }
 
-/** Provides {@link Service} over the raster in context. */
-export const layer: Layer.Layer<Service, never, Raster.Service> = Layer.effect(
-  Service,
-  make,
-);
+/** Provides {@link Service} over the raster and the cache in context. */
+export const layer: Layer.Layer<Service, never, Raster.Service | Cache.Service> =
+  Layer.effect(Service, make);

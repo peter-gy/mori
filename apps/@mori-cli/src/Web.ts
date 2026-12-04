@@ -7,6 +7,7 @@ import * as NodeFs from "node:fs";
 import * as NodePath from "node:path";
 import * as Gateway from "@mori/gateway/Gateway";
 import * as Endpoint from "@mori/render/Endpoint";
+import * as Cache from "@mori/render/Cache";
 import * as Chromium from "@mori/render/Chromium";
 import * as Render from "@mori/render/Render";
 import { Effect, Layer } from "effect";
@@ -39,7 +40,10 @@ export const serve = (options: Options) =>
     const render = yield* Endpoint.make.pipe(
       Effect.provide(
         Render.layer.pipe(
-          Layer.provide(Chromium.layer({ web: options.web ?? webDist })),
+          Layer.provide([
+            Chromium.layer({ web: options.web ?? webDist }),
+            Cache.layerMemory,
+          ]),
         ),
       ),
     );

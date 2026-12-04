@@ -10,6 +10,7 @@
  *
  * @module
  */
+import * as Cache from "@mori/render/Cache";
 import * as Chromium from "@mori/render/Chromium";
 import * as Endpoint from "@mori/render/Endpoint";
 import * as Raster from "@mori/render/Raster";
@@ -188,6 +189,8 @@ export const layer: Layer.Layer<Service> = Layer.unwrap(
   Effect.map(Web, (web) =>
     Layer.effect(Service, make).pipe(
       Layer.provide(Render.layer),
+      // Every `mori agent` call shares the pictures earlier calls kept on disk.
+      Layer.provide(Cache.layerDisk),
       Layer.provide(
         web === undefined
           ? Raster.layerSvg
