@@ -23,6 +23,7 @@ it("reconnects to a source catalog after its stream gave up on refusals", async 
     url: source.url,
     token: "js",
     root,
+    waits: [],
     fetch: async (url, init) => {
       requests += 1;
       return refusing ? new Response(null, { status: 503 }) : fetch(url, init);
@@ -68,6 +69,7 @@ it("follows a source notebook with a new session once the shared one gave up, an
     url: source.url,
     token: "js",
     root,
+    waits: [],
     fetch: async (url, init) => {
       if (!/\/notebooks\/[^/]+\/events/.test(String(url))) {
         return fetch(url, init);

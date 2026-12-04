@@ -226,6 +226,77 @@ it("runs a composite on its own host for a name the link reads", async () => {
   }
 });
 
+/** A JavaScript cell defining `name` as `value` after keeping its engine busy for `ms`. */
+const slow = (name: string, value: string, ms: number) =>
+  `%%js\nconst ${name} = (() => {\n  const until = Date.now() + ${ms};\n  while (Date.now() < until) {}\n  return ${value};\n})();`;
+
+/** Resolves once `notebook` on `compose` has a run that has not completed. */
+async function running(compose: Awaited<ReturnType<typeof open>>, notebook: string) {
+  const session = new Session.NotebookSession(
+    Session.connect({ url: compose.client.url, token: "compose" }).notebook(notebook),
+  );
+  try {
+    await session.waitFor((state) =>
+      [...state.runs.values()].some((run) => run.state.status !== "completed"),
+    );
+  } finally {
+    session.close();
+  }
+}
+
+it("waits for a linked composite's run in progress before a subset run reads it", async () => {
+  // An agent ran members.mori and, at once, a cell of checkout.mori downstream of its
+  // link, which read members.mori mid-run and failed.
+  const compose = await open({
+    "rates.mori": document({
+      base: "%%sql\nbase = 2",
+      rate: slow("rate", "base * 3", 1500),
+    }),
+    "reader.mori": document({
+      link: "%%link ./rates.mori\nrate = rate",
+      total: "%%js\nconst total = rate * 2;",
+    }),
+  });
+  try {
+    const rates = await compose.notebook("rates.mori");
+    const reader = await compose.notebook("reader.mori");
+    await rates.start();
+    await reader.start();
+    const source = rates.run("rate");
+    await running(compose, rates.id);
+    const read = await reader.run("total");
+    expect(read.state).toMatchObject({ outcome: { kind: "succeeded" } });
+    expect((await source).state).toMatchObject({ outcome: { kind: "succeeded" } });
+  } finally {
+    await compose.close();
+  }
+});
+
+it("lets two composites that link each other run at once", async () => {
+  const compose = await open({
+    "left.mori": document({
+      x: slow("x", "1", 500),
+      link: "%%link ./right.mori\ny = y",
+      sum: "%%js\nconst sum = x + y;",
+    }),
+    "right.mori": document({
+      y: slow("y", "2", 500),
+      link: "%%link ./left.mori\nx = x",
+      sum: "%%js\nconst sum = x + y;",
+    }),
+  });
+  try {
+    const left = await compose.notebook("left.mori");
+    const right = await compose.notebook("right.mori");
+    await left.start();
+    await right.start();
+    const runs = await Promise.all([left.run("sum"), right.run("sum")]);
+    expect(runs.map((run) => run.state.status)).toEqual(["completed", "completed"]);
+  } finally {
+    await compose.close();
+  }
+});
+
 it("fails a link whose path has no grant", async () => {
   const compose = await open({
     "denied.mori": document({ link: "%%link ../source.js\nvalue = value" }),

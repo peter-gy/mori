@@ -280,6 +280,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   );
   const own: Sources.Own = {
     name: "mori-compose",
+    waits: [],
     url: "http://127.0.0.1/api/marimo/v1",
     token,
     root,

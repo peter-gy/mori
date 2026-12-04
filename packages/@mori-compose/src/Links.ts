@@ -520,7 +520,11 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       yield* options.publish;
       return yield* problem(link.message);
     }
-    yield* Sources.prepare(resolved.binding, [...definition.names.values()]);
+    yield* Sources.prepare(
+      resolved.binding,
+      [...definition.names.values()],
+      options.context.notebookId,
+    );
     yield* traced(resolved.binding, [...definition.names.values()]);
     for (const source of definition.names.values()) {
       if (Sources.variable(resolved.binding, source) === undefined) {

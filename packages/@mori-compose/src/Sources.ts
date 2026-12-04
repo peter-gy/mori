@@ -12,8 +12,9 @@
  * spool, so the source must share its filesystem.
  *
  * A composite host's own composite notebooks are always sources of each other, since
- * every client of the host already reads and runs both. A link to one that does not bind
- * a name yet runs the cells that bind it, with {@link prepare}.
+ * every client of the host already reads and runs both. A link to one waits for its run
+ * in progress, and runs the cells that bind a name it does not bind yet, with
+ * {@link prepare}.
  *
  * @module
  */
@@ -52,12 +53,38 @@ export interface Own {
   readonly fetch: typeof globalThis.fetch;
   /** The absolute directory whose composite documents the host serves. */
   readonly root: string;
+  /** Which of the host's notebooks wait for a run of which, shared by all of them. */
+  readonly waits: Waits;
 }
+
+/**
+ * The host's notebooks that wait for another's run to finish before a link reads it,
+ * one entry per wait, by notebook id.
+ */
+export type Waits = Array<{ readonly waiter: string; readonly source: string }>;
+
+/** Whether `from` waits, directly or through other waits, for `to`. */
+const reaches = (waits: Waits, from: string, to: string) => {
+  const seen = new Set<string>();
+  const next = [from];
+  for (let at = next.pop(); at !== undefined; at = next.pop()) {
+    if (at === to) {
+      return true;
+    }
+    if (!seen.has(at)) {
+      seen.add(at);
+      next.push(
+        ...waits.filter((wait) => wait.waiter === at).map((wait) => wait.source),
+      );
+    }
+  }
+  return false;
+};
 
 type Source = Grant & {
   readonly fetch?: typeof globalThis.fetch | undefined;
-  /** Whether the source is the composite host itself. */
-  readonly own?: boolean;
+  /** The waits of the composite host itself, when the source is that host. */
+  readonly own?: Waits | undefined;
   readonly covers: (path: string) => boolean;
 };
 
@@ -72,8 +99,11 @@ export interface Binding {
   readonly path: string;
   /** How samples are taken: through the value endpoint, or by the scratch sampler. */
   readonly read: "value" | "sampler";
-  /** Whether the notebook is a composite on the link's own host, which it may run. */
-  readonly own: boolean;
+  /**
+   * The waits of the link's own host when the notebook is a composite on it, which the
+   * link may run, or undefined.
+   */
+  readonly own: Waits | undefined;
   readonly session: Session.NotebookSession;
   readonly admitted: () => boolean;
   readonly close: () => void;
@@ -127,7 +157,7 @@ export class Sources {
               paths: [],
               operations: ["mori.value.read" as const],
               fetch: own.fetch,
-              own: true,
+              own: own.waits,
               covers: (path: string) =>
                 path.startsWith(own.root + Path.sep) || path === own.root,
             },
@@ -265,7 +295,7 @@ export class Sources {
           notebook,
           path,
           read,
-          own: source.own === true,
+          own: source.own,
           session: watcher.session,
           close,
           admitted: () => {
@@ -468,15 +498,32 @@ const running = (state: Session.NotebookState) =>
 /**
  * Runs the cells of a composite on the link's own host that bind any of `names` it does
  * not bind yet, starting its runtime first, so a link can read a notebook nobody has
- * run. A source with a run in progress is left to finish it, which keeps two composites
- * that link each other from waiting on each other's runs. Whatever the run leaves
- * unbound, the link reports when it reads the name.
+ * run. A source with a run in progress may be about to bind them, so the link waits for
+ * that run first, as `waiter`, unless the source already waits, directly or through
+ * others, for the waiter's own run, which would make both wait forever. Whatever the
+ * runs leave unbound, the link reports when it reads the name.
  */
-export const prepare = (binding: Binding, names: ReadonlyArray<string>) =>
+export const prepare = (
+  binding: Binding,
+  names: ReadonlyArray<string>,
+  waiter: string,
+) =>
   Effect.gen(function* () {
     const session = binding.session;
+    const waits = binding.own;
+    const source = binding.notebook.id;
+    if (waits === undefined) {
+      return;
+    }
+    if (running(session.state) && !reaches(waits, source, waiter)) {
+      const wait = { waiter, source };
+      waits.push(wait);
+      yield* Effect.tryPromise(() =>
+        session.waitFor((current) => !running(current), 300_000),
+      ).pipe(Effect.ensuring(Effect.sync(() => waits.splice(waits.indexOf(wait), 1))));
+    }
     const missing = () => names.filter((name) => variable(binding, name) === undefined);
-    if (!binding.own || missing().length === 0 || running(session.state)) {
+    if (missing().length === 0 || running(session.state)) {
       return;
     }
     const runtime = yield* Session.readyRuntime(session, { timeout: 30_000 });
@@ -549,7 +596,7 @@ function read(
   return Effect.gen(function* () {
     const began = Date.now();
     const sampled = yield* Effect.tryPromise({
-      try: (signal) => fetchValue(binding, name, signal),
+      try: (signal) => settledValue(binding, name, signal),
       catch: failed,
     });
     const target = { notebookId: "link-" + crypto.randomUUID(), name: local };
@@ -580,6 +627,28 @@ function read(
   });
 }
 
+/**
+ * Reads `name` from the source. A source that binds the name again while the link
+ * reads it, as a run in progress does, refuses the older revision, so the link waits
+ * until the source holds a newer one and no run of it is in progress, then reads that.
+ */
+async function settledValue(binding: Binding, name: string, signal: AbortSignal) {
+  for (let attempt = 1; ; attempt++) {
+    const read = await fetchValue(binding, name, signal);
+    if (read.moved === undefined) {
+      return read;
+    }
+    if (attempt === 3) {
+      throw new Error(read.moved);
+    }
+    const tried = read.revision;
+    await binding.session.waitFor(
+      (state) => !running(state) && !same(variable(binding, name)?.revision, tried),
+      60_000,
+    );
+  }
+}
+
 async function fetchValue(binding: Binding, name: string, signal: AbortSignal) {
   const v = variable(binding, name);
   const generation = binding.session.state.runtime?.id;
@@ -599,6 +668,9 @@ async function fetchValue(binding: Binding, name: string, signal: AbortSignal) {
   };
   signal.addEventListener("abort", cancel, { once: true });
   try {
+    if (response.status === 412) {
+      return { moved: "Source read returned HTTP 412", revision: v.revision } as const;
+    }
     if (!response.ok) {
       throw new Error("Source read returned HTTP " + response.status);
     }
@@ -647,9 +719,13 @@ async function fetchValue(binding: Binding, name: string, signal: AbortSignal) {
       now?.revision.execution_id !== v.revision.execution_id ||
       now.revision.update !== v.revision.update
     ) {
-      throw new Error("Source revision changed during transfer");
+      return {
+        moved: "Source revision changed during transfer",
+        revision: v.revision,
+      } as const;
     }
     return {
+      moved: undefined,
       encoding,
       chunks,
       capture: mode,
