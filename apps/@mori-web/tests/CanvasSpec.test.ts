@@ -102,14 +102,58 @@ describe("frames on the canvas", () => {
     expect(inputs?.y).toBeGreaterThan((overview?.y ?? 0) + 300);
   });
 
-  it("puts a frame where a drag in Free left it, and beside the cells otherwise", () => {
-    const dragged = new Map([["frame:inputs", { x: 10, y: 900 }]]);
+  it("puts a frame at its point in Free, and beside the cells otherwise", () => {
+    const dragged = { "frame:inputs": { x: 10, y: 900 } };
 
     expect(
-      arrange(snapshot, "free", sizes, dragged, frames).places.get("frame:inputs"),
+      arrange(snapshot, "free", sizes, new Map(), frames, dragged).places.get(
+        "frame:inputs",
+      ),
     ).toMatchObject({ x: 10, y: 900 });
     expect(
-      arrange(snapshot, "down", sizes, dragged, frames).places.get("frame:inputs"),
+      arrange(snapshot, "down", sizes, new Map(), frames, dragged).places.get(
+        "frame:inputs",
+      ),
     ).not.toMatchObject({ x: 10, y: 900 });
+  });
+
+  it("keeps a relative place in every arrangement", () => {
+    const positions = {
+      "frame:overview": { below: "summary" },
+      "frame:inputs": { right_of: "frame:overview" },
+    };
+    for (const arrangement of [
+      "down",
+      "across",
+      "engines",
+      "document",
+      "free",
+    ] as const) {
+      const { places } = arrange(
+        snapshot,
+        arrangement,
+        sizes,
+        new Map(),
+        frames,
+        positions,
+      );
+      const summary = places.get("summary");
+      const overview = places.get("frame:overview");
+      expect(overview, arrangement).toMatchObject({
+        x: summary?.x,
+        y: (summary?.y ?? 0) + (summary?.height ?? 0) + 80,
+      });
+      expect(places.get("frame:inputs"), arrangement).toMatchObject({
+        x: (overview?.x ?? 0) + 900 + 160,
+        y: overview?.y,
+      });
+    }
+  });
+
+  it("stacks a frame without a place below the one before it, wherever that one sits", () => {
+    const { places } = arrange(snapshot, "free", sizes, new Map(), frames, {
+      "frame:overview": { x: 2000, y: 1500 },
+    });
+    expect(places.get("frame:inputs")).toMatchObject({ x: 2000, y: 1500 + 300 + 80 });
   });
 });

@@ -218,6 +218,7 @@ beforeAll(async () => {
   await NodeFs.writeFile(NodePath.join(notebooks, "frames.js"), canvasNotebook);
   await NodeFs.writeFile(NodePath.join(notebooks, "cancel.js"), canvasNotebook);
   await NodeFs.writeFile(NodePath.join(notebooks, "shared.js"), canvasNotebook);
+  await NodeFs.writeFile(NodePath.join(notebooks, "beside.js"), canvasNotebook);
   await NodeFs.writeFile(
     NodePath.join(notebooks, "unnamed.js"),
     canvasNotebook + '\n// @cell\n"first unnamed"\n\n// @cell\n"second unnamed"\n',
@@ -1167,6 +1168,34 @@ async function openCanvas(page: Playwright.Page, panes: string, file = "canvas.j
   return canvas;
 }
 
+/** Patches a notebook's canvas through the agent toolkit, as `mori mcp` would. */
+const configureAsAgent = (notebook: string, canvas: Schema.Json) =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const toolkit = yield* AgentTools.toolkit;
+      const results = yield* toolkit.handle("notebook_configure", {
+        host: "direct",
+        notebook,
+        canvas,
+      });
+      return yield* Stream.runLast(results);
+    }).pipe(
+      Effect.provide(
+        AgentHandlers.layer.pipe(
+          Layer.provideMerge(AgentReads.memory),
+          Layer.provideMerge(
+            AgentHosts.layer({
+              url: javascript.api,
+              token: javascript.token,
+              name: "canvas-agent",
+            }),
+          ),
+        ),
+      ),
+      Effect.scoped,
+    ),
+  );
+
 /** Stops canvas.js's runtime, so the notebook is cold for whoever opens it next. */
 async function stopRuntime(page: Playwright.Page) {
   const trigger = page.getByRole("button", { name: "Runtime" });
@@ -1319,35 +1348,9 @@ it("shows a person's drag and an agent's frame in every browser on the notebook"
     await first.mouse.up();
 
     // An agent adds a frame through the same notebook, as `mori mcp` would.
-    const configured = await Effect.runPromise(
-      Effect.gen(function* () {
-        const toolkit = yield* AgentTools.toolkit;
-        const results = yield* toolkit.handle("notebook_configure", {
-          host: "direct",
-          notebook: "shared.js",
-          canvas: {
-            frames: [
-              { id: "pair", title: "The pair", layout: { row: ["rate", "doubled"] } },
-            ],
-          },
-        });
-        return yield* Stream.runLast(results);
-      }).pipe(
-        Effect.provide(
-          AgentHandlers.layer.pipe(
-            Layer.provideMerge(AgentReads.memory),
-            Layer.provideMerge(
-              AgentHosts.layer({
-                url: javascript.api,
-                token: javascript.token,
-                name: "canvas-agent",
-              }),
-            ),
-          ),
-        ),
-        Effect.scoped,
-      ),
-    );
+    const configured = await configureAsAgent("shared.js", {
+      frames: [{ id: "pair", title: "The pair", layout: { row: ["rate", "doubled"] } }],
+    });
     expect(configured._tag === "Some" && !configured.value.isFailure).toBe(true);
 
     for (const view of [canvas, other]) {
@@ -1383,6 +1386,71 @@ it("shows a person's drag and an agent's frame in every browser on the notebook"
     await stopRuntime(first);
     await first.close();
     await second.close();
+  }
+}, 120_000);
+
+it("draws an agent's frame to the right of the cells in every arrangement", async () => {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+
+  try {
+    const canvas = await openCanvas(page, "canvas", "beside.js");
+    const frame = canvas.getByRole("region", { name: "Frame: The pair" });
+    /** How far the frame's left edge sits past every cell's right edge on screen. */
+    const clearance = async () => {
+      const cells = await Promise.all(
+        (await canvas.getByRole("article").all()).map((node) => node.boundingBox()),
+      );
+      const shown = await frame.boundingBox();
+      const right = Math.max(...cells.map((box) => (box?.x ?? 0) + (box?.width ?? 0)));
+      return (shown?.x ?? -Infinity) - right;
+    };
+
+    const placed = await configureAsAgent("beside.js", {
+      arrangement: "down",
+      positions: { "frame:pair": { right_of: "cells" } },
+      frames: [{ id: "pair", title: "The pair", layout: { row: ["rate", "doubled"] } }],
+    });
+    expect(placed._tag === "Some" && !placed.value.isFailure).toBe(true);
+    await frame.waitFor({ timeout: 30_000 });
+    await expect.poll(clearance, { timeout: 30_000 }).toBeGreaterThan(0);
+
+    // The place follows the cells when the arrangement moves them.
+    await configureAsAgent("beside.js", { arrangement: "across" });
+    await expect
+      .poll(() =>
+        page.getByRole("radio", { name: "Across" }).getAttribute("aria-checked"),
+      )
+      .toBe("true");
+    await settled(canvas.getByRole("article", { name: /^page,/ }));
+    await expect.poll(clearance, { timeout: 30_000 }).toBeGreaterThan(0);
+
+    // A person's drag switches the canvas to Free, and the frame keeps its place.
+    const doubled = canvas.getByRole("article", { name: /^doubled,/ });
+    const start = await doubled.locator("header").boundingBox();
+    if (start === null) {
+      throw new Error("doubled is not on the canvas");
+    }
+    await page.mouse.move(start.x + 20, start.y + start.height / 2);
+    await page.mouse.down();
+    for (let step = 1; step <= 8; step++) {
+      await page.mouse.move(start.x + 20 + step * 20, start.y + start.height / 2);
+    }
+    await page.mouse.up();
+    await expect
+      .poll(() =>
+        page.getByRole("radio", { name: "Free" }).getAttribute("aria-checked"),
+      )
+      .toBe("true");
+    await expect.poll(clearance, { timeout: 30_000 }).toBeGreaterThan(0);
+    await page.screenshot({
+      path: NodePath.join(
+        process.env.MORI_CHECKS ?? NodeOs.tmpdir(),
+        "canvas-agent-frame-beside-cells.png",
+      ),
+    });
+  } finally {
+    await stopRuntime(page);
+    await page.close();
   }
 }, 120_000);
 

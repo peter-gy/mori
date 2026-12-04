@@ -32,7 +32,10 @@ Other keys, such as marimo's `width` or `app_title`, take any JSON value.
 {
   "version": 1,
   "arrangement": "free",
-  "positions": { "community": { "x": 0, "y": 0 }, "frame:bill": { "x": 1100, "y": 0 } },
+  "positions": {
+    "community": { "x": 0, "y": 0 },
+    "frame:bill": { "right_of": "cells" }
+  },
   "frames": [
     {
       "id": "bill",
@@ -48,7 +51,7 @@ Other keys, such as marimo's `width` or `app_title`, take any JSON value.
 }
 ```
 
-`arrangement` is one of `down`, `across`, `engines`, `document`, and `free`. In the free arrangement each node sits at its entry in `positions`, keyed by the cell's name, by its id when it has no name, or by `frame:<id>` for a frame. A frame's `layout` is a cell name, `{ "cell", "width" }`, or a `row`, `column`, or `grid` of layouts, where a grid takes `columns`. Frame ids are unique within the canvas. A frame that names a missing cell keeps it and shows it as missing, so renaming a cell never drops a frame.
+`arrangement` is one of `down`, `across`, `engines`, `document`, and `free`. `positions` holds places keyed by the cell's name, by its id when it has no name, or by `frame:<id>` for a frame. A point `{ "x", "y" }` places a node in the free arrangement. A frame's place may instead be relative, `{ "right_of": anchor }` or `{ "below": anchor }`, where the anchor is `cells` for the box around every cell, a cell's key, or `frame:<id>`. A relative place holds in every arrangement, 160 units to the right of the anchor and top-aligned, or 80 units below it and left-aligned. A frame without a place that holds, or whose relative place names no node, sits 80 units below the frame before it, or to the right of the cells when it comes first. `placeFrames` in the [Effect module](../../src/features/canvas.ts) resolves these rules for every client. A frame's `layout` is a cell name, `{ "cell", "width" }`, or a `row`, `column`, or `grid` of layouts, where a grid takes `columns`. Frame ids are unique within the canvas. A frame that names a missing cell keeps it and shows it as missing, so renaming a cell never drops a frame.
 
 A notebook without `mori.canvas` shows dependency layers down with no frames. Each viewer keeps their own pan and zoom.
 

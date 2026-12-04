@@ -203,7 +203,7 @@ export const NotebookConfigure = tool(
   "notebook_configure",
   describe(
     "mori.notebook.configure",
-    "`canvas` patches the canvas as the host holds it, so it needs no read first: the arrangement, places by cell name or `frame:<id>`, and frames to add, replace, or remove. `guide` sets the notebook's guidance for agents, and `set` replaces other keys, both checked against your last read. A marimo notebook keeps its canvas in layouts/<notebook>.canvas.json beside it.",
+    '`canvas` patches the canvas as the host holds it, so it needs no read first: the arrangement, places by cell name or `frame:<id>`, such as `{"right_of": "cells"}`, and frames to add, replace, or remove. `guide` sets the notebook\'s guidance for agents, and `set` replaces other keys, both checked against your last read. A marimo notebook keeps its canvas in layouts/<notebook>.canvas.json beside it.',
   ),
   {
     ...target,

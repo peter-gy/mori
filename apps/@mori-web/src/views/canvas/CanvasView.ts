@@ -330,25 +330,40 @@ const nodeKey = (snapshot: Snapshot.Snapshot, node: string) => {
   return cell === undefined || cell.name === "_" ? node : cell.name;
 };
 
-/** The free places by node id, read from the canvas's places by node key. */
+/** The cells' free places by cell id, read from the canvas's places by node key. */
 const freeOf = (snapshot: Snapshot.Snapshot, canvas: Canvas.Canvas) => {
   const free = new Map<string, Position>();
   for (const cell of snapshot.cells) {
     const place =
       canvas.positions[cell.name === "_" ? cell.id : cell.name] ??
       canvas.positions[cell.id];
-    if (place !== undefined) {
+    if (place !== undefined && Canvas.isPosition(place)) {
       free.set(cell.id, place);
-    }
-  }
-  for (const frame of canvas.frames) {
-    const place = canvas.positions[Spec.nodeOf(frame.id)];
-    if (place !== undefined) {
-      free.set(Spec.nodeOf(frame.id), place);
     }
   }
   return free;
 };
+
+/** The places frames take relative to other nodes, which hold in every arrangement. */
+const relativeOf = (canvas: Canvas.Canvas) =>
+  Object.entries(canvas.positions).filter(([, place]) => !Canvas.isPosition(place));
+
+/**
+ * The places on screen as points by node key, leaving out frames placed relative to
+ * other nodes, so they keep following them.
+ */
+const pointsOf = (
+  snapshot: Snapshot.Snapshot,
+  canvas: Canvas.Canvas,
+  places: ReadonlyMap<string, { readonly x: number; readonly y: number }>,
+) =>
+  [...places].flatMap(([id, box]) => {
+    const key = nodeKey(snapshot, id);
+    const place = canvas.positions[key];
+    return place === undefined || Canvas.isPosition(place)
+      ? [[key, { x: box.x, y: box.y }] as const]
+      : [];
+  });
 
 /**
  * The latest arrangements by their inputs, so a render that only moves the camera or
@@ -369,6 +384,7 @@ const arrangedFor = (snapshot: Snapshot.Snapshot, model: Model): Arranged => {
     [...model.sizes],
     canvas.arrangement === "free" ? [...free] : [],
     canvas.frames,
+    canvas.arrangement === "free" ? canvas.positions : relativeOf(canvas),
   ]);
   const found = kept.get(key);
   if (found !== undefined) {
@@ -382,6 +398,7 @@ const arrangedFor = (snapshot: Snapshot.Snapshot, model: Model): Arranged => {
     model.sizes,
     free,
     canvas.frames,
+    canvas.positions,
   );
   kept.set(key, arranged);
   if (kept.size > 8) {
@@ -1142,10 +1159,7 @@ const CanvasViewNoDeps = CanvasViewDef.make({
       const positions =
         arrangement === "free" && Object.keys(canvas.positions).length === 0
           ? Object.fromEntries(
-              [...arrangedFor(snapshot, $.model).places].map(([id, box]) => [
-                nodeKey(snapshot, id),
-                { x: box.x, y: box.y },
-              ]),
+              pointsOf(snapshot, canvas, arrangedFor(snapshot, $.model).places),
             )
           : {};
       const plan = flush(
@@ -1171,9 +1185,7 @@ const CanvasViewNoDeps = CanvasViewDef.make({
       const start =
         canvas.arrangement === "free"
           ? []
-          : [...arrangedFor(snapshot, $.model).places].map(
-              ([id, box]) => [nodeKey(snapshot, id), { x: box.x, y: box.y }] as const,
-            );
+          : pointsOf(snapshot, canvas, arrangedFor(snapshot, $.model).places);
       const plan = flush(
         live($.queries.notebook, $.queries.layout),
         $.queries.layout,

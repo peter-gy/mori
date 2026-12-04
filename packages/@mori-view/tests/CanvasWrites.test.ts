@@ -22,7 +22,8 @@ const move = (client: Client, node: Node): Canvas.Patch => ({
 
 /** Which client's place a node holds in a canvas, as the model names values. */
 const holder = (canvas: Canvas.Canvas, node: Node) => {
-  const x = canvas.positions[node]?.x;
+  const place = canvas.positions[node];
+  const x = place !== undefined && Canvas.isPosition(place) ? place.x : undefined;
   return x === 1 ? "a" : x === 2 ? "b" : "start";
 };
 

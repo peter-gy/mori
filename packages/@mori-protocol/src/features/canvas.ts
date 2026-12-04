@@ -7,12 +7,17 @@
  * laid out as rows, columns, and grids. Positions and frames name cells by cell name,
  * or by id for a cell without one, so they survive formats that keep names but not ids.
  *
+ * A frame's place is either a point, which holds in the free arrangement, or a place
+ * relative to the cells or another node, which follows every arrangement. Every client
+ * resolves frame places with {@link placeFrames}, so a frame an agent puts to the right
+ * of the cells shows there in each browser, whatever size each one measures.
+ *
  * @example
  * ```json
  * {
  *   "version": 1,
  *   "arrangement": "free",
- *   "positions": { "community": { "x": 0, "y": 0 }, "frame:bill": { "x": 1100, "y": 0 } },
+ *   "positions": { "community": { "x": 0, "y": 0 }, "frame:bill": { "right_of": "cells" } },
  *   "frames": [
  *     {
  *       "id": "bill",
@@ -45,6 +50,28 @@ export type Arrangement = typeof Arrangement.Type;
 /** A place in canvas units. */
 export const Position = Schema.Struct({ x: Schema.Finite, y: Schema.Finite });
 export type Position = typeof Position.Type;
+
+/**
+ * A node a relative place names: `cells` for the box around every cell, a cell's name,
+ * or `frame:<id>`.
+ */
+const Anchor = Schema.String.annotate({
+  description: "cells, a cell name, or frame:<id>",
+});
+
+/** A frame's place beside a node, which follows the arrangement. */
+export const Relative = Schema.Union([
+  Schema.Struct({ right_of: Anchor }),
+  Schema.Struct({ below: Anchor }),
+]);
+export type Relative = typeof Relative.Type;
+
+/** Where a node sits: a point, or for a frame, a place relative to another node. */
+export const Place = Schema.Union([Position, Relative]);
+export type Place = typeof Place.Type;
+
+/** Whether a place is a point rather than relative to another node. */
+export const isPosition = (place: Place): place is Position => "x" in place;
 
 /** A cell's tile, with an optional width in canvas units. */
 interface Tile {
@@ -103,8 +130,11 @@ export type Frame = typeof Frame.Type;
 export const Canvas = Schema.Struct({
   version: Schema.Literal(1),
   arrangement: Arrangement,
-  /** Places by cell name, by id for a cell without a name, or by `frame:<id>`. */
-  positions: Schema.Record(Schema.String, Position),
+  /**
+   * Places by cell name, by id for a cell without a name, or by `frame:<id>`. A point
+   * holds in the free arrangement, and a relative frame place holds in every one.
+   */
+  positions: Schema.Record(Schema.String, Place),
   frames: Schema.Array(Frame).check(
     Schema.makeFilter(
       (frames) =>
@@ -155,7 +185,7 @@ export const read = (appConfig: Readonly<Record<string, Schema.Json>>): Canvas =
 export const Patch = Schema.Struct({
   arrangement: Schema.optionalKey(Arrangement),
   /** New places by node key. Null forgets a node's place. */
-  positions: Schema.optionalKey(Schema.Record(Schema.String, Schema.NullOr(Position))),
+  positions: Schema.optionalKey(Schema.Record(Schema.String, Schema.NullOr(Place))),
   /** Frames to add, or to replace when a frame with the same id exists. */
   frames: Schema.optionalKey(Schema.Array(Frame)),
   /** Frames to remove by id, with their places. */
@@ -215,6 +245,110 @@ export function merge(earlier: Patch, later: Patch): Patch {
     remove_frames: [...removed],
   };
   return arrangement === undefined ? merged : { ...merged, arrangement };
+}
+
+/** A node's box in canvas units. */
+export interface Box {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** How far a frame sits to the right of what it is placed beside. */
+export const besideGap = 160;
+
+/** How far a frame sits below what it is placed under. */
+export const belowGap = 80;
+
+/** What {@link placeFrames} places frames among. */
+export interface Placing {
+  /** The box the arrangement gave each cell, by the key its places use. */
+  readonly cells: ReadonlyMap<string, Box>;
+  /** The frames in canvas order, each with its size. */
+  readonly frames: ReadonlyArray<{
+    readonly id: string;
+    readonly width: number;
+    readonly height: number;
+  }>;
+  readonly positions: Canvas["positions"];
+  /** Whether the arrangement is free, where a frame's point holds. */
+  readonly free: boolean;
+}
+
+/**
+ * Where each frame sits, by frame id.
+ *
+ * A frame with a relative place sits beside or below the node it names. A frame with a
+ * point sits there in the free arrangement. Any other frame, or one whose relative
+ * place names no node or a cycle, sits below the frame before it, and the first one
+ * sits to the right of the cells.
+ */
+export function placeFrames(placing: Placing): ReadonlyMap<string, Box> {
+  const cells = [...placing.cells.values()];
+  const around: Box =
+    cells.length === 0
+      ? { x: 40, y: 40, width: 0, height: 0 }
+      : (() => {
+          const left = Math.min(...cells.map((box) => box.x));
+          const top = Math.min(...cells.map((box) => box.y));
+          return {
+            x: left,
+            y: top,
+            width: Math.max(...cells.map((box) => box.x + box.width)) - left,
+            height: Math.max(...cells.map((box) => box.y + box.height)) - top,
+          };
+        })();
+  const placed = new Map<string, Box>();
+  const resolving = new Set<string>();
+  const rightOf = (box: Box): Position => ({
+    x: box.x + box.width + besideGap,
+    y: box.y,
+  });
+  const under = (box: Box): Position => ({
+    x: box.x,
+    y: box.y + box.height + belowGap,
+  });
+  const frameAt = (index: number): Box | undefined => {
+    const frame = placing.frames[index];
+    if (frame === undefined) {
+      return undefined;
+    }
+    const known = placed.get(frame.id);
+    if (known !== undefined || resolving.has(frame.id)) {
+      return known;
+    }
+    resolving.add(frame.id);
+    const place = placing.positions[nodeOf(frame.id)];
+    let at: Position | undefined;
+    if (place !== undefined && isPosition(place)) {
+      at = placing.free ? place : undefined;
+    } else if (place !== undefined) {
+      const anchor = boxOf("right_of" in place ? place.right_of : place.below);
+      at =
+        anchor === undefined
+          ? undefined
+          : "right_of" in place
+            ? rightOf(anchor)
+            : under(anchor);
+    }
+    if (at === undefined) {
+      const previous = index === 0 ? undefined : frameAt(index - 1);
+      at = previous === undefined ? rightOf(around) : under(previous);
+    }
+    resolving.delete(frame.id);
+    const box = { ...at, width: frame.width, height: frame.height };
+    placed.set(frame.id, box);
+    return box;
+  };
+  const boxOf = (anchor: string): Box | undefined =>
+    anchor === "cells"
+      ? around
+      : anchor.startsWith("frame:")
+        ? frameAt(placing.frames.findIndex((frame) => nodeOf(frame.id) === anchor))
+        : placing.cells.get(anchor);
+  placing.frames.forEach((_, index) => frameAt(index));
+  return placed;
 }
 
 /** Whether a patch changes nothing. */

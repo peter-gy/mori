@@ -681,6 +681,7 @@ describe("mori mcp drives every host type", () => {
         ...target,
         canvas: {
           arrangement: "engines",
+          positions: { "frame:bill": { right_of: "cells" } },
           frames: [
             {
               id: "bill",
@@ -701,6 +702,7 @@ describe("mori mcp drives every host type", () => {
       const Shown = Schema.Struct({
         canvas: Schema.Struct({
           arrangement: Schema.String,
+          positions: Schema.Record(Schema.String, Schema.Json),
           frames: Schema.Array(Schema.Struct({ id: Schema.String })),
         }),
       });
@@ -712,6 +714,7 @@ describe("mori mcp drives every host type", () => {
         });
         expect(read.canvas.arrangement).toBe("engines");
         expect(read.canvas.frames.map((frame) => frame.id)).toEqual(["bill"]);
+        expect(read.canvas.positions["frame:bill"]).toEqual({ right_of: "cells" });
       } finally {
         await other.close();
       }

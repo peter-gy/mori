@@ -218,12 +218,9 @@ function arrangeCells(
   }
 }
 
-/** How far frames sit to the right of the cells, and apart from each other. */
-const frameGap = 160;
-
 /**
- * Places the cells of `snapshot` in `arrangement`, and each frame in a column beside
- * them. In Free a frame sits where it was dragged.
+ * Places the cells of `snapshot` in `arrangement`, where `free` holds the cells' points
+ * in Free, and places each frame as `positions` says with `Canvas.placeFrames`.
  */
 export function arrange(
   snapshot: Pick<Snapshot.Snapshot, "cells" | "edges" | "operations">,
@@ -231,29 +228,32 @@ export function arrange(
   measured: ReadonlyMap<string, Size>,
   free: ReadonlyMap<string, Position>,
   frames: ReadonlyArray<Spec.Frame> = [],
+  positions: Canvas.Canvas["positions"] = {},
 ): Arranged {
   const drawn = arrangeCells(snapshot, arrangement, measured, free);
   if (frames.length === 0) {
     return drawn;
   }
-  const places = new Map(drawn.places);
-  const boxes = [...places.values()];
-  const left = Math.max(padding, ...boxes.map((box) => box.x + box.width)) + frameGap;
-  let top = Math.min(padding, ...boxes.map((box) => box.y));
-  for (const frame of frames) {
-    const key = Spec.nodeOf(frame.id);
-    const size = measured.get(key) ?? { width: 720, height: 420 };
-    const kept = arrangement === "free" ? free.get(key) : undefined;
-    places.set(key, {
-      id: key,
-      ...size,
-      x: kept?.x ?? left,
-      y: kept?.y ?? top,
-      layer: 0,
-    });
-    if (kept === undefined) {
-      top += size.height + frameGap / 2;
+  // A relative place names a cell by its name, or by its id when it has none.
+  const cells = new Map<string, Canvas.Box>();
+  for (const cell of snapshot.cells) {
+    const box = drawn.places.get(cell.id);
+    if (box !== undefined) {
+      cells.set(cell.name === "_" ? cell.id : cell.name, box);
     }
+  }
+  const placed = Canvas.placeFrames({
+    cells,
+    frames: frames.map((frame) => ({
+      id: frame.id,
+      ...(measured.get(Spec.nodeOf(frame.id)) ?? { width: 720, height: 420 }),
+    })),
+    positions,
+    free: arrangement === "free",
+  });
+  const places = new Map(drawn.places);
+  for (const [id, box] of placed) {
+    places.set(Spec.nodeOf(id), { ...box, id: Spec.nodeOf(id), layer: 0 });
   }
   return { ...drawn, places };
 }

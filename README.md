@@ -67,7 +67,7 @@ The second command prints the binding at revision 1 with value 120, and under `r
 An agent arranges the Canvas with `notebook_configure`, and every browser open on the notebook shows the change at once:
 
 ```sh
-mori agent notebook_configure '{"host": "mori-compose", "notebook": "conference.mori", "canvas": {"arrangement": "engines", "frames": [{"id": "bill", "title": "What the conference costs", "layout": {"row": ["travel", {"column": ["journeys", "verdict"]}]}}]}}'
+mori agent notebook_configure '{"host": "mori-compose", "notebook": "conference.mori", "canvas": {"arrangement": "engines", "positions": {"frame:bill": {"right_of": "cells"}}, "frames": [{"id": "bill", "title": "What the conference costs", "layout": {"row": ["travel", {"column": ["journeys", "verdict"]}]}}]}}'
 ```
 
 Through `mori mcp` or `mori agent`, an agent can edit and run code on every host it finds with your user's privileges, as a launch link can. Pass `--host <id>` once per host to limit it to those hosts.

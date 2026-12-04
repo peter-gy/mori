@@ -67,7 +67,7 @@ A source parameter is a literal in a cell's code, listed under its \`parameters\
 
 A notebook whose \`operations\` list notebook.save keeps edits in memory until notebook_save writes them. Save when your change is done unless told not to.
 
-The canvas is part of the notebook, shown under \`canvas\` and changed with notebook_configure's \`canvas\` patch: the arrangement (down, across, engines, document, or free), frames that lay chosen cells' outputs out in rows, columns, and grids, and places keyed by cell name or \`frame:<id>\`. Everyone viewing sees a change at once.
+The canvas is part of the notebook, shown under \`canvas\` and changed with notebook_configure's \`canvas\` patch: the arrangement (down, across, engines, document, or free), frames that lay chosen cells' outputs out in rows, columns, and grids, and places keyed by cell name or \`frame:<id>\`. Place a frame with \`{"right_of": "cells"}\` or \`{"below": "frame:<id>"}\`, and every browser draws it there in every arrangement. A frame without a place goes below the frame before it, or right of the cells when it is first. An \`{x, y}\` place holds only in the free arrangement. Everyone viewing sees a change at once.
 
 A failed tool returns the host's problem and a \`next\` step. An outcome of \`unknown\` means it may have applied, so read before you retry.
 
