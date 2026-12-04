@@ -9,8 +9,7 @@
  * @module
  */
 import * as Arrow from "apache-arrow";
-import { Predicate } from "effect";
-import type { Schema } from "effect";
+import { Predicate, Schema } from "effect";
 import * as Freshness from "@mori/clients/Freshness";
 import * as Graph from "@mori/clients/Graph";
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
@@ -18,6 +17,7 @@ import * as Session from "@mori/clients/Session";
 import * as Bundle from "@mori/protocol/Bundle";
 import * as Canvas from "@mori/protocol/Canvas";
 import * as Guide from "@mori/protocol/Guide";
+import * as Svg from "@mori/render/Svg";
 import type * as Syntax from "@mori/protocol/Syntax";
 import type { ExecutionOutput, MediaOutput, RunOutput } from "@mori/protocol/Schemas";
 
@@ -352,17 +352,70 @@ const line = (text: string, limit = 120) => {
     : first;
 };
 
+/** `1 row` or `4 rows`. */
+const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+
+/** Whether a media type is a Vega or Vega-Lite spec, as marimo sends Altair charts. */
+const vega = /^application\/vnd\.vega(?:-?lite)?\.v\d+\+json$/;
+
+/** The mark and title of a Vega or Vega-Lite spec, which is all an overview names. */
+const decodeSpec = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      mark: Schema.optionalKey(
+        Schema.Union([
+          Schema.String,
+          Schema.Struct({ type: Schema.optionalKey(Schema.String) }),
+        ]),
+      ),
+      title: Schema.optionalKey(
+        Schema.Union([
+          Schema.String,
+          Schema.Struct({ text: Schema.optionalKey(Schema.String) }),
+        ]),
+      ),
+    }),
+  ),
+);
+
+/** What a chart spec or drawing shows, as `bar chart: Cups by hour`, or null for neither. */
+function picture(value: MediaOutput): string | null {
+  const all = Bundle.representations(value) ?? new Map([[value.mimetype, value.data]]);
+  const spec = [...all.entries()].find(([mimetype]) => vega.test(mimetype))?.[1];
+  if (spec !== undefined) {
+    const parsed = decodeSpec(spec);
+    if (parsed._tag === "None") {
+      return "chart: a Vega spec that does not parse";
+    }
+    const { mark, title } = parsed.value;
+    const type = typeof mark === "string" ? mark : mark?.type;
+    const text = typeof title === "string" ? title : title?.text;
+    return `${type === undefined ? "chart" : `${type} chart`}: ${text ?? "untitled"}`;
+  }
+  const html = all.get("text/html");
+  const svg =
+    all.get("image/svg+xml") ?? (html === undefined ? undefined : Svg.only(html));
+  if (svg === undefined) {
+    return null;
+  }
+  const declared = Svg.metadata(svg);
+  const named = [declared.title, declared.description]
+    .filter((part) => part !== undefined)
+    .join(". ");
+  return `${declared.kind ?? "drawing"}: ${named === "" ? htmlText(svg.replaceAll("<", " <")).replaceAll(/\s+/g, " ") : named}`;
+}
+
 /**
- * One line about what an execution shows: a table's shape, its error, the input it
- * waits for, or the start of its output or console.
+ * One line that says what an execution shows and names it, so an agent can tell cells
+ * apart before it reads or renders one: `table: 4 rows × 3 columns (region, orders,
+ * revenue)`, `line chart: Monthly recurring revenue`, `text: Subscription pricing`, the
+ * error, the input it waits for, or its console's last line.
  */
 export function summary(state: State, execution: ExecutionOutput): string | null {
   const error = failure(execution);
   if (error !== null) {
     return line(
-      error.name === null || error.name === ""
-        ? error.message
-        : `${error.name}: ${error.message}`,
+      `error: ${error.name === null || error.name === "" ? error.message : `${error.name}: ${error.message}`}`,
     );
   }
   const produced = Session.results(state, execution.id);
@@ -373,20 +426,27 @@ export function summary(state: State, execution: ExecutionOutput): string | null
   const output = produced.output;
   const relation = output === null ? undefined : state.relations.get(output.id);
   if (relation !== undefined) {
-    return `table, ${relation.rows}${relation.truncated === true ? "+" : ""} rows × ${relation.columns.length} columns`;
+    const names = relation.columns.map((column) => column.name);
+    return line(
+      `table: ${relation.truncated === true ? `${relation.rows}+ rows` : count(relation.rows, "row")} × ${count(names.length, "column")} (${names.join(", ")})`,
+    );
+  }
+  const drawn = output === null || output.media === null ? null : picture(output.media);
+  if (drawn !== null) {
+    return line(drawn);
   }
   const shown = output === null ? null : media(output.media);
   if (shown !== null && shown.text === null) {
-    return `${shown.mimetype}, ${"bytes" in shown ? shown.bytes : 0} bytes`;
+    return `image: ${shown.mimetype}, ${"bytes" in shown ? shown.bytes : 0} bytes`;
   }
   if (shown !== null && shown.text.trim() !== "") {
-    return line(shown.text);
+    return line(`text: ${shown.text.trim().replace(/^#+\s*/, "")}`);
   }
   const console = produced.console
     .flatMap((entry) => (entry.content.kind === "text" ? [entry.content.text] : []))
     .join("")
     .trim();
-  return console === "" ? null : line(console.split("\n").at(-1) ?? "");
+  return console === "" ? null : line(`console: ${console.split("\n").at(-1) ?? ""}`);
 }
 
 /** The cells in document order with what each needs, read once for the whole notebook. */
@@ -420,7 +480,7 @@ const parameters = (entry: Described) =>
     kind: parameter.literal.kind,
   }));
 
-/** A cell as the overview lists it: what it is, what it defines and reads, and a line about its result. */
+/** A cell as the overview lists it: what it is, what it defines and reads, and what its result is. */
 const outline = (state: State, entry: Described) => ({
   id: entry.cell.id,
   name: entry.cell.name,

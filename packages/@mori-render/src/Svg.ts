@@ -1,6 +1,6 @@
 /**
  * Reads what an SVG document says about itself without a DOM: its `<title>`,
- * `<desc>`, and the pixel size of its root.
+ * `<desc>`, the kind of drawing its root names, and the pixel size of its root.
  *
  * The web reads these in the browser and the renderer reads them on a server, so both
  * call the same scanner and give the same `<img>` the same `alt`, description, and
@@ -24,6 +24,8 @@ export interface Metadata {
   readonly title?: string;
   /** The text of the root's own `<desc>`, whitespace collapsed. */
   readonly description?: string;
+  /** What the drawing is, such as "bar chart", from the root's `aria-roledescription`. */
+  readonly kind?: string;
   /** The root's `width`, when it and `height` are plain pixel lengths. */
   readonly width?: number;
   readonly height?: number;
@@ -154,6 +156,10 @@ export function metadata(document: string): Metadata {
       ? undefined
       : decodeText(label).trim().replaceAll(/\s+/g, " "));
   const description = found.get("desc");
+  const kind = attribute(root, "aria-roledescription")?.trim();
+  if (kind) {
+    declared.kind = decodeText(kind);
+  }
   if (title) {
     declared.title = title;
   }

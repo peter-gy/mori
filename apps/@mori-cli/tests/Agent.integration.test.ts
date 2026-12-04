@@ -373,7 +373,7 @@ describe("mori mcp", () => {
       const monthly = overview.cells.find((cell) => cell.name === "monthly");
       expect(monthly).toMatchObject({ status: "current", defines: ["monthly"] });
       expect(monthly?.reads).toContain("since");
-      expect(monthly?.output).toMatch(/^table, \d+ rows × 7 columns$/);
+      expect(monthly?.output).toMatch(/^table: \d+ rows × 7 columns \(month, /);
 
       // An overview shows no code, so it is no read of a cell to replace.
       const unread = await session.fail("notebook_edit", {
@@ -403,6 +403,36 @@ describe("mori mcp", () => {
       });
       expect(rest.cells[0]?.id).toBe(page.more[0]);
       expect(rest.cells.every((cell) => typeof cell.code === "string")).toBe(true);
+    } finally {
+      await session.close();
+    }
+  }, 120_000);
+
+  it("says what each output shows in the overview, so similar names read apart", async () => {
+    const session = await mcp();
+    const Overview = Schema.Struct({
+      cells: Schema.Array(
+        Schema.Struct({ name: Schema.String, output: Schema.NullOr(Schema.String) }),
+      ),
+    });
+    const outputs = async (host: string, notebook: string) => {
+      await session.call(Ran, "runtime_run", { host, notebook, timeout_ms: 120_000 });
+      const read = await session.call(Overview, "notebook_read", { host, notebook });
+      return new Map(read.cells.map((cell) => [cell.name, cell.output]));
+    };
+    try {
+      const pricing = await outputs("mori-js", "pricing.js");
+      expect(pricing.get("trend")).toBe(
+        "line chart: Monthly recurring revenue and costs, USD",
+      );
+      expect(pricing.get("forecast")).toBe(
+        "table: 36 rows × 8 columns (month, customers, signups, churned, mrr, costs, profit, cash)",
+      );
+      const shop = await outputs("mori-malloy", "shop.malloynb");
+      expect(shop.get("regions")).toBe(
+        "table: 4 rows × 4 columns (region, revenue, order_count, by_category)",
+      );
+      expect(shop.get("regional")).toMatch(/^text: regional source · 9 dimensions/);
     } finally {
       await session.close();
     }

@@ -116,7 +116,11 @@ function frame(options: Options, series: number): Frame {
   return { width, height, left: 52, right: width - 16, top, bottom: height - 30 };
 }
 
-function svg(options: Options, area: Frame, body: string): Render.Html {
+/**
+ * A chart's SVG, whose root names what it is in `aria-roledescription`, such as
+ * "bar chart", as screen readers and agents' overviews read it.
+ */
+function svg(kind: string, options: Options, area: Frame, body: string): Render.Html {
   const title =
     options.title === undefined
       ? ""
@@ -137,7 +141,9 @@ function svg(options: Options, area: Frame, body: string): Render.Html {
     area.width +
     '" height="' +
     area.height +
-    '" role="img" aria-label="' +
+    '" role="img" aria-roledescription="' +
+    kind +
+    '" aria-label="' +
     Render.escape(options.title ?? "Chart") +
     '" style="max-width:100%;height:auto;font-family:system-ui,-apple-system,sans-serif">' +
     title +
@@ -289,6 +295,7 @@ export function bar(rows: unknown, options: unknown): Render.Html {
     .join("");
 
   return svg(
+    "bar chart",
     decoded.options,
     area,
     yAxis(scaleTicks, y, area) + bars + legend(decoded.options, columns, area),
@@ -376,6 +383,7 @@ function plot(kind: "line" | "scatter", rows: unknown, options: unknown): Render
     .join("");
 
   return svg(
+    kind === "line" ? "line chart" : "scatter plot",
     decoded.options,
     area,
     yAxis(scaleTicks, y, area) +

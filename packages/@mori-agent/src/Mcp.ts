@@ -66,7 +66,7 @@ export function instructions(hosts: ReadonlyArray<Hosts.Host>): string {
     "## Hosts running now",
     listed,
     "## Where to start",
-    "catalog_read lists each host's notebooks and the operations each notebook permits. guide_read returns the rules every host shares, and with a host and notebook, everything that applies to that notebook from its host, engines, project, and the notebook itself. Read it before your first change to a notebook. notebook_read returns an overview of a notebook's cells with their status, the names they define and read, and a line about each result, then its bindings and canvas, led by any guidance you have not read yet. Pass `cells` for the code and full results of the cells you work on. notebook_render shows a cell's output, a frame, or the canvas as an image.",
+    "catalog_read lists each host's notebooks and the operations each notebook permits. guide_read returns the rules every host shares, and with a host and notebook, everything that applies to that notebook from its host, engines, project, and the notebook itself. Read it before your first change to a notebook. notebook_read returns an overview of a notebook's cells with their status, the names they define and read, and a line that says what each result is, such as `table: 4 rows × 3 columns (region, orders, revenue)` or `line chart: Monthly revenue`, then its bindings and canvas, led by any guidance you have not read yet. Pass `cells` for the code and full results of the cells you work on. notebook_render shows a cell's output, a frame, or the canvas as an image.",
   ].join("\n\n");
 }
 

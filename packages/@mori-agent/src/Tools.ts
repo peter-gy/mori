@@ -158,7 +158,7 @@ export const GuideRead = tool(
 /** Reads one notebook through its stream. */
 export const NotebookRead = tool(
   "notebook_read",
-  "Reads a notebook as every client sees it: guidance you have not read yet, an overview of every cell with its language, status, the names it defines and reads, and a line about its output, then the runtime, bindings, links, and canvas. Pass `cells` for their code, etag, and full result. Records the etags notebook_edit checks, and returns the cursor notebook_follow resumes from.",
+  "Reads a notebook as every client sees it: guidance you have not read yet, an overview of every cell with its language, status, the names it defines and reads, and a line that says what its output is and names it, then the runtime, bindings, links, and canvas. Pass `cells` for their code, etag, and full result. Records the etags notebook_edit checks, and returns the cursor notebook_follow resumes from.",
   {
     ...target,
     cells: Schema.optionalKey(
