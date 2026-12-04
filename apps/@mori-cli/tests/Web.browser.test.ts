@@ -1497,6 +1497,8 @@ it("draws an agent's frame to the right of the cells in every arrangement", asyn
 
     // A person's drag switches the canvas to Free, and the frame keeps its place.
     const doubled = canvas.getByRole("article", { name: /^doubled,/ });
+    // The drag starts where the node rests, after it glides to its place across.
+    await settled(doubled);
     const start = await doubled.locator("header").boundingBox();
     if (start === null) {
       throw new Error("doubled is not on the canvas");
