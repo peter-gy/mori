@@ -114,17 +114,15 @@ afterAll(async () => {
  * Opens a notebook from the launcher, runs its stale cells, and waits until every cell
  * is current, so a test measures a notebook whose run has reached the page.
  *
- * While the stream replays the notebook's history, every cell reads unexecuted and the
- * button reads Run notebook, disabled. A retried test then finds every cell current in
- * the runtime an earlier attempt ran, and the button stays disabled. The run waits for
- * stale cells or only current ones, and clicks only when there is something to run.
+ * Each test opens a notebook no other test opens, so its cells start stale. The button
+ * is marked stale once the stream has replayed the notebook and the page knows what to
+ * run, and its click waits until the button is enabled.
  */
 const run = async (page: Playwright.Page, notebook: RegExp) => {
   await page.goto(launch);
   await page.getByRole("link", { name: notebook }).click();
   const pane = page.getByRole("region", { name: "Notebook view" });
   const button = page.getByRole("button", { name: /^Run (notebook|stale)/ });
-  const stale = async () => (await button.getAttribute("data-stale")) !== null;
   const current = () =>
     pane
       .getByRole("article")
@@ -134,11 +132,9 @@ const run = async (page: Playwright.Page, notebook: RegExp) => {
           cells.every((cell) => cell.getAttribute("data-status") === "current"),
       );
   await expect
-    .poll(async () => (await stale()) || (await current()), { timeout: 30_000 })
-    .toBe(true);
-  if (await stale()) {
-    await button.click();
-  }
+    .poll(() => button.getAttribute("data-stale"), { timeout: 30_000 })
+    .not.toBeNull();
+  await button.click();
   // A two-core CI runner takes several seconds to run every query of a SQL notebook,
   // and a page whose events arrive apart draws them seconds later.
   await expect.poll(current, { timeout: 60_000 }).toBe(true);
@@ -212,37 +208,51 @@ const saved = async (notebook: string) =>
     .filter((line) => line.startsWith("// @cell "));
 
 /**
- * Starts adding up the layout shifts the page reports, and counts the loading
- * placeholders any table on the page draws and the times a frame on screen loads its
- * document again, which blanks it, from now on. The script runs in the page.
+ * Starts adding up the layout shifts the page reports, and, inside the given cells
+ * only, counts the loading placeholders their tables draw, the times their frames load
+ * their document again, which blanks them, and every status the cells pass through,
+ * from now on.
  */
-const watch = (page: Playwright.Page) =>
-  page.evaluate(`(() => {
-    const seen = { shift: 0, placeholders: 0, reloads: 0, last: performance.now() };
+const watch = async (
+  page: Playwright.Page,
+  cells: ReadonlyArray<Playwright.Locator>,
+) => {
+  const handles = await Promise.all(cells.map((cell) => cell.elementHandle()));
+  await page.evaluate((nodes) => Reflect.set(window, "watched", nodes), handles);
+  await page.evaluate(`(() => {
+    const seen = { shift: 0, placeholders: 0, reloads: 0, statuses: [], last: performance.now() };
     window.seen = seen;
-    const loaded = new WeakSet(document.querySelectorAll("iframe"));
-    document.addEventListener("load", ({ target }) => {
-      if (target.tagName !== "IFRAME") return;
-      if (loaded.has(target) && !target.hasAttribute("data-incoming")) seen.reloads++;
-      loaded.add(target);
-    }, true);
+    const loaded = new WeakSet(window.watched.flatMap((cell) => [...cell.querySelectorAll("iframe")]));
     new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) {
         seen.shift += entry.value;
         seen.last = performance.now();
       }
     }).observe({ type: "layout-shift" });
-    new MutationObserver((records) => {
-      for (const record of records)
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        if (record.type === "attributes" && window.watched.includes(record.target))
+          seen.statuses.push(record.target.getAttribute("data-status"));
         for (const node of record.addedNodes)
           if (node.nodeType === 1) seen.placeholders += node.matches(".relation-loading") ? 1 : node.querySelectorAll(".relation-loading").length;
-    }).observe(document.body, { childList: true, subtree: true });
+      }
+    });
+    for (const cell of window.watched) {
+      cell.addEventListener("load", ({ target }) => {
+        if (target.tagName !== "IFRAME") return;
+        if (loaded.has(target) && !target.hasAttribute("data-incoming")) seen.reloads++;
+        loaded.add(target);
+      }, true);
+      observer.observe(cell, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-status"] });
+    }
   })()`);
+};
 
 const Seen = Schema.Struct({
   shift: Schema.Number,
   placeholders: Schema.Number,
   reloads: Schema.Number,
+  statuses: Schema.Array(Schema.String),
   last: Schema.Number,
 });
 const seen = async (page: Playwright.Page) =>
@@ -259,7 +269,7 @@ const settle = async (page: Playwright.Page) => {
     );
   await expect.poll(quiet, { timeout: 15_000 }).toBeGreaterThan(1000);
   await page.evaluate(
-    "window.seen.shift = 0; window.seen.placeholders = 0; window.seen.reloads = 0",
+    "window.seen.shift = 0; window.seen.placeholders = 0; window.seen.reloads = 0; window.seen.statuses = []",
   );
 };
 
@@ -416,14 +426,13 @@ it("keeps the page still while a live value changes", async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   try {
     const pane = await run(page, /^inputs\.js/);
+    const bars = pane.getByRole("article", { name: "Cell 2: bars" });
+    const rows = pane.getByRole("article", { name: "Cell 3: rows" });
     const total = pane.getByRole("article", { name: "Cell 4: total" });
-    await pane
-      .getByRole("article", { name: "Cell 2: bars" })
-      .locator("iframe")
-      .waitFor();
+    await bars.locator("iframe").waitFor();
     await expect.poll(() => total.locator(".nb-output").textContent()).toBe("30");
-    await pane.getByRole("article", { name: "Cell 3: rows" }).scrollIntoViewIfNeeded();
-    await watch(page);
+    await rows.scrollIntoViewIfNeeded();
+    await watch(page, [bars, rows, total]);
     await settle(page);
 
     const speed = page
@@ -447,39 +456,61 @@ it("keeps the page still while a live value changes", async () => {
 
 it("keeps the page still while a SQL parameter changes", async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+  let held = Promise.withResolvers<void>();
   try {
     await spaceEvents(page);
     const pane = await run(page, /^ecommerce_analytics\.duckdb/);
     const retention = pane.getByRole("article", { name: /: retention$/ });
+    const output = retention.locator(".nb-output");
     const parameter = pane
       .getByRole("article", { name: /: months_after$/ })
       .getByRole("spinbutton", { name: "months_after" });
-    await retention.locator(".relation-data-row").first().waitFor();
+    await output.locator(".relation-data-row").first().waitFor();
     await retention.scrollIntoViewIfNeeded();
-    await watch(page);
+    await watch(page, [retention]);
     await settle(page);
-    // A loaded runner answers a rerun's first page well after the new table arrives, so
-    // the page draws every state in between.
+
+    // A loaded runner answers a rerun's first page well after the new table arrives.
+    // The route holds each page query until the test has looked at the retained table.
+    let entered = Promise.withResolvers<void>();
     await page.route("**/relation/query", async (route) => {
-      await NodeTimers.setTimeout(1500);
+      entered.resolve();
+      await held.promise;
       await route.continue();
     });
 
     const start = Number(await parameter.inputValue());
     for (const value of [start + 1, start + 2].map(String)) {
+      entered = Promise.withResolvers<void>();
+      held = Promise.withResolvers<void>();
+      await page.evaluate("window.seen.statuses = []");
       await parameter.focus();
       await page.keyboard.press("ArrowUp");
       await expect.poll(() => parameter.inputValue()).toBe(value);
+
+      // The rerun asks for the first page of its new table. Until it arrives, the
+      // retention cell keeps showing the rows it had.
+      await entered.promise;
+      expect(await output.locator(".relation-data-row").count()).toBeGreaterThan(0);
+      expect((await seen(page)).placeholders).toBe(0);
+      held.resolve();
+
       // Each step reruns every query that reads months_after, which takes several
-      // seconds on a two-core CI runner.
+      // seconds on a CI runner. The statuses recorded since the key press show that
+      // the cell left and came back to current in this rerun.
       await expect
-        .poll(() => retention.getAttribute("data-status"), { timeout: 30_000 })
-        .toBe("current");
-      await expect
-        .poll(() => retention.locator(".relation-scroll[data-stale]").count(), {
-          timeout: 30_000,
-        })
-        .toBe(0);
+        .poll(
+          async () => {
+            const { statuses } = await seen(page);
+            return (
+              statuses.some((status) => status !== "current") &&
+              (await retention.getAttribute("data-status")) === "current" &&
+              (await output.locator(".relation-scroll[data-stale]").count()) === 0
+            );
+          },
+          { timeout: 30_000 },
+        )
+        .toBe(true);
     }
     await NodeTimers.setTimeout(500);
 
@@ -488,6 +519,7 @@ it("keeps the page still while a SQL parameter changes", async () => {
     expect(placeholders).toBe(0);
     expect(reloads).toBe(0);
   } finally {
+    held.resolve();
     await page.close();
   }
 }, 120_000);
