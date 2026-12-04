@@ -25,9 +25,17 @@ import * as AgentHandlers from "@mori/agent/Handlers";
 import * as AgentHosts from "@mori/agent/Hosts";
 import * as AgentReads from "@mori/agent/Reads";
 import * as AgentTools from "@mori/agent/Tools";
+import type * as Gateway from "@mori/gateway/Gateway";
 import { Effect, Exit, Layer, Schema, Scope, Stream } from "effect";
 import * as Playwright from "playwright";
-import { afterAll, beforeAll, expect, inject, it } from "vite-plus/test";
+import {
+  afterAll,
+  beforeAll,
+  expect,
+  inject,
+  it,
+  onTestFinished,
+} from "vite-plus/test";
 import { serveHost } from "../src/Serve.ts";
 import * as Web from "../src/Web.ts";
 
@@ -87,351 +95,384 @@ const canvasNotebook = [
   "",
 ].join("\n");
 
-let scope: Scope.Closeable;
+/** The JavaScript notebooks a case can ask its host to serve, by file name. */
+const notebooks = {
+  "model.js": notebook,
+  "conflict.js": notebook,
+  "slider.js": notebook,
+  "slider-conflict.js": notebook,
+  "live.js": [
+    "// @cell rate",
+    "const rate = 2;",
+    "",
+    "// @cell speed",
+    live,
+    "",
+    "// @cell product",
+    "`product ${rate * speed}`",
+    "",
+  ].join("\n"),
+  "records.js":
+    '// @cell records\nconst records = Array.from({ length: 680 }, (_, score) => ({ group: score % 2 ? "odd" : "even", score, note: score === 2 ? null : "sample" }));\nrecords;\n',
+  "long.js": long,
+  "canvas.js": canvasNotebook,
+  "unnamed.js":
+    canvasNotebook + '\n// @cell\n"first unnamed"\n\n// @cell\n"second unnamed"\n',
+  "variables.js": "// @cell rate\nconst rate = 2;\n",
+  "large-output.js": '// @cell output\n"abc🌱".repeat(7000) + "end of output";\n',
+  "named-source.js":
+    '// @cell second {"column":1,"disabled":true,"hide_code":true}\n"original"\n\n// @cell first\n42\n',
+  "named-settings.js": '// @app {"title":"Source"}\n\n// @cell sample\n42\n',
+} as const;
+
+/** The hosts a case starts behind its own gateway. */
+interface Hosts {
+  /** JavaScript notebooks for the `js` host, by file name. */
+  readonly js?: ReadonlyArray<keyof typeof notebooks>;
+  /** The Lua examples as the `game` host. */
+  readonly lua?: boolean;
+  /** Scripted image outputs and two memory projects as the `images` host. */
+  readonly images?: boolean;
+  /** The composite examples and three notebooks of the tests as the `compose` host. */
+  readonly compose?: boolean;
+  /** marimo's own server with the carbon budget example as the `python` host. */
+  readonly python?: boolean;
+  /** A DuckDB and a SQLite host over CSV files, for the SQL workbench. */
+  readonly sql?: boolean;
+  /** A JavaScript host the gateway does not know, for adding by hand. */
+  readonly manual?: boolean;
+}
+
+/** What one case serves, stopped and removed when the case finishes. */
+interface Site {
+  /** The gateway's launch link. */
+  readonly open: string;
+  readonly origin: string;
+  /** The case's own directory, holding every file its hosts serve. */
+  readonly directory: string;
+  readonly scope: Scope.Closeable;
+  readonly javascript: { readonly api: string; readonly token: string } | undefined;
+  readonly upstream: { readonly api: string; readonly token: string } | undefined;
+  readonly stock: Marimo.Server | undefined;
+}
+
 let browser: Playwright.Browser;
-let open: string;
-let selectionOpen: string;
-let directory: string;
-let web: string;
-let upstream: { api: string; token: string };
-let javascript: { api: string; token: string };
-let stock: Marimo.Server | undefined;
+const web = inject("web");
+const checkout = process.env.MARIMO_CHECKOUT;
 
 beforeAll(async () => {
-  directory = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-browser-"));
-  web = inject("web");
-  const notebooks = NodePath.join(directory, "notebooks");
-  const manual = NodePath.join(directory, "manual");
+  browser = await Playwright.chromium.launch();
+});
 
-  await NodeFs.mkdir(notebooks);
-  await NodeFs.mkdir(manual);
-  const selectionEngines = ["duckdb", "sqlite"] as const;
-  await Promise.all(
-    selectionEngines.map(async (engine) => {
-      const sources = NodePath.join(directory, engine);
-      await NodeFs.mkdir(sources);
-      await NodeFs.writeFile(
-        NodePath.join(sources, engine + "-selection.csv"),
-        '"record""id","Sort by",label\n7,2,match\n4,2,match\n9,3,MATCH\n6,,match\n3,5,match\n8,4,other\n',
-      );
-      await NodeFs.writeFile(NodePath.join(sources, engine + "-typed.csv"), "id\n1\n");
-      await NodeFs.writeFile(NodePath.join(sources, engine + "-export.csv"), "id\n1\n");
-      await NodeFs.writeFile(
-        NodePath.join(sources, engine + "-preview.csv"),
-        "city,score\nVienna,21\nBudapest,19\nGraz,17\n",
-      );
-      if (engine === "duckdb") {
-        await NodeFs.writeFile(NodePath.join(sources, "scroll.csv"), "id\n1\n");
-        await NodeFs.writeFile(NodePath.join(sources, "scroll-cap.csv"), "id\n1\n");
-        await NodeFs.writeFile(NodePath.join(sources, "truncated.csv"), "id\n1\n");
-      }
-      await NodeFs.writeFile(
-        NodePath.join(sources, engine + "-inventory.csv"),
-        '"record""id","stock"\n7,231\n5,789\n',
-      );
-    }),
+afterAll(async () => {
+  await browser?.close();
+});
+
+/**
+ * Makes a directory and a scope for the current case, which close and go away when the
+ * case finishes, whether it passed or failed.
+ */
+const own = async () => {
+  const directory = await NodeFs.mkdtemp(
+    NodePath.join(NodeOs.tmpdir(), "mori-web-case-"),
   );
-  const checkout = process.env.MARIMO_CHECKOUT;
+  const scope = await Effect.runPromise(Scope.make());
+  onTestFinished(async () => {
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+    await NodeFs.rm(directory, { recursive: true, force: true });
+  });
+  return { directory, scope };
+};
+
+/** The image host's outputs, named by the code of the cell that shows them. */
+const images = new Map([
+  [
+    "plain",
+    '<svg xmlns="http://www.w3.org/2000/svg"><title>Mass &amp; énergie</title><desc>Measured at 20 °C.</desc><g><title>Nested mark</title></g></svg>',
+  ],
+  [
+    "encoded",
+    Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg"><title>Mass &amp; énergie</title><desc>Measured at 20 °C.</desc><g><title>Nested mark</title></g></svg>',
+    ).toString("base64"),
+  ],
+  ["invalid", "<svg><g>\ud800</g></svg>"],
+  [
+    "large",
+    '<svg xmlns="http://www.w3.org/2000/svg"><!--' +
+      "x".repeat(24_000) +
+      "--><title>Late title</title></svg>",
+  ],
+  [
+    "untitled",
+    '<svg xmlns="http://www.w3.org/2000/svg"><g><title>Nested mark</title></g></svg>',
+  ],
+]);
+
+const imageHost = Layer.effect(
+  Host.Service,
+  Effect.gen(function* () {
+    const host = yield* Host.make();
+    const mock = MockBackend.make();
+    const backend: Backend.Make = (context) =>
+      mock.backend({
+        ...context,
+        report: (event) =>
+          context.report(
+            event._tag === "OutputDisplayed" && event.media
+              ? Backend.Event.OutputDisplayed({
+                  ...event,
+                  media: {
+                    mimetype: "image/svg+xml",
+                    data: images.get(event.media.data) ?? "",
+                  },
+                })
+              : event,
+          ),
+      });
+    yield* host.addProject(Fixture.project, { backend });
+    yield* host.addProject(
+      { ...Fixture.project, id: Schemas.ProjectId.make("drafts"), name: "Drafts" },
+      { backend },
+    );
+    yield* host.registerNotebook({
+      projectId: Fixture.projectId,
+      name: "Image samples",
+      backend,
+      cells: [...images.keys()].map((id) => Fixture.cell(id, "show " + id)),
+    });
+    return host;
+  }),
+);
+
+/** Writes the composite notebooks: the examples and the cases' own three. */
+const writeComposite = async (composite: string) => {
+  await writeExamples(composite);
+  const write = (name: string, cells: ReadonlyArray<{ name: string; code: string }>) =>
+    NodeFs.writeFile(
+      NodePath.join(composite, name),
+      DocumentFile.encode("# mori-compose notebook v1", {
+        cells: cells.map((cell) => ({ id: Schemas.CellId.make(cell.name), ...cell })),
+      }),
+    );
+  await write("inputs.mori", [
+    { name: "rate", code: "%%sql\nrate = 2" },
+    { name: "speed", code: `%%js\n${live}` },
+    { name: "product", code: "%%js\n`product ${rate * speed}`" },
+  ]);
+  await write("engines.mori", [
+    { name: "width", code: "%%sql\nwidth = 3" },
+    { name: "area", code: "%%js\nconst area = width * width" },
+  ]);
+  await write("prompt.mori", [
+    {
+      name: "greeting",
+      code: '%%python\ncustomer = input("Who is this plan for? ")\nprint(f"Welcome, {customer}")',
+    },
+  ]);
+};
+
+/** Writes the CSV files each SQL workbench case opens, in a directory per engine. */
+const writeSelections = async (directory: string, engine: "duckdb" | "sqlite") => {
+  const sources = NodePath.join(directory, engine);
+  await NodeFs.mkdir(sources);
+  const files = [
+    [
+      engine + "-selection.csv",
+      '"record""id","Sort by",label\n7,2,match\n4,2,match\n9,3,MATCH\n6,,match\n3,5,match\n8,4,other\n',
+    ],
+    [engine + "-typed.csv", "id\n1\n"],
+    [engine + "-export.csv", "id\n1\n"],
+    [engine + "-preview.csv", "city,score\nVienna,21\nBudapest,19\nGraz,17\n"],
+    [engine + "-inventory.csv", '"record""id","stock"\n7,231\n5,789\n'],
+  ];
+  if (engine === "duckdb") {
+    files.push(
+      ["scroll.csv", "id\n1\n"],
+      ["scroll-cap.csv", "id\n1\n"],
+      ["truncated.csv", "id\n1\n"],
+    );
+  }
+  await Promise.all(
+    files.map(([name, text]) => NodeFs.writeFile(NodePath.join(sources, name), text)),
+  );
+  return sources;
+};
+
+/**
+ * Starts the hosts a case names, each over files in the case's own directory, behind a
+ * gateway of its own. Everything stops when the case finishes.
+ */
+const serve = async (hosts: Hosts): Promise<Site> => {
+  const { directory, scope } = await own();
+  const files = NodePath.join(directory, "notebooks");
+  await NodeFs.mkdir(files);
+  await Promise.all(
+    (hosts.js ?? []).map((name) =>
+      NodeFs.writeFile(NodePath.join(files, name), notebooks[name]),
+    ),
+  );
   const composite = NodePath.join(directory, "composite");
   const python = NodePath.join(directory, "python");
-
-  if (checkout) {
-    await writeExamples(composite);
-    await NodeFs.writeFile(
-      NodePath.join(composite, "inputs.mori"),
-      DocumentFile.encode("# mori-compose notebook v1", {
-        cells: [
-          { id: Schemas.CellId.make("rate"), name: "rate", code: "%%sql\nrate = 2" },
-          { id: Schemas.CellId.make("speed"), name: "speed", code: `%%js\n${live}` },
-          {
-            id: Schemas.CellId.make("product"),
-            name: "product",
-            code: "%%js\n`product ${rate * speed}`",
-          },
-        ],
-      }),
-    );
-    await NodeFs.writeFile(
-      NodePath.join(composite, "engines.mori"),
-      DocumentFile.encode("# mori-compose notebook v1", {
-        cells: [
-          { id: Schemas.CellId.make("width"), name: "width", code: "%%sql\nwidth = 3" },
-          {
-            id: Schemas.CellId.make("area"),
-            name: "area",
-            code: "%%js\nconst area = width * width",
-          },
-        ],
-      }),
-    );
-    await NodeFs.writeFile(
-      NodePath.join(composite, "prompt.mori"),
-      DocumentFile.encode("# mori-compose notebook v1", {
-        cells: [
-          {
-            id: Schemas.CellId.make("greeting"),
-            name: "greeting",
-            code: '%%python\ncustomer = input("Who is this plan for? ")\nprint(f"Welcome, {customer}")',
-          },
-        ],
-      }),
-    );
+  const manual = NodePath.join(directory, "manual");
+  if (hosts.manual === true) {
+    await NodeFs.mkdir(manual);
+  }
+  if (hosts.compose === true) {
+    await writeComposite(composite);
+  }
+  if (hosts.python === true) {
     await NodeFs.mkdir(python);
     await NodeFs.copyFile(
       NodePath.join(root, "examples/python/carbon_budget.py"),
       NodePath.join(python, "carbon_budget.py"),
     );
   }
-  await NodeFs.writeFile(
-    NodePath.join(notebooks, "named-source.js"),
-    '// @cell second {"column":1,"disabled":true,"hide_code":true}\n"original"\n\n// @cell first\n42\n',
-  );
-  await NodeFs.writeFile(
-    NodePath.join(notebooks, "named-settings.js"),
-    '// @app {"title":"Source"}\n\n// @cell sample\n42\n',
-  );
-  await NodeFs.writeFile(NodePath.join(notebooks, "model.js"), notebook);
-  await NodeFs.writeFile(
-    NodePath.join(notebooks, "live.js"),
-    [
-      "// @cell rate",
-      "const rate = 2;",
-      "",
-      "// @cell speed",
-      live,
-      "",
-      "// @cell product",
-      "`product ${rate * speed}`",
-      "",
-    ].join("\n"),
-  );
-  await NodeFs.writeFile(
-    NodePath.join(notebooks, "records.js"),
-    '// @cell records\nconst records = Array.from({ length: 680 }, (_, score) => ({ group: score % 2 ? "odd" : "even", score, note: score === 2 ? null : "sample" }));\nrecords;\n',
-  );
-  await NodeFs.writeFile(NodePath.join(notebooks, "long.js"), long);
-  // The canvas tests each open their own copy, so one test's runtime or edit can't
-  // reach another.
-  await NodeFs.writeFile(NodePath.join(notebooks, "canvas.js"), canvasNotebook);
-  await NodeFs.writeFile(NodePath.join(notebooks, "frames.js"), canvasNotebook);
-  await NodeFs.writeFile(NodePath.join(notebooks, "cancel.js"), canvasNotebook);
-  await NodeFs.writeFile(NodePath.join(notebooks, "shared.js"), canvasNotebook);
-  await NodeFs.writeFile(NodePath.join(notebooks, "beside.js"), canvasNotebook);
-  await NodeFs.writeFile(
-    NodePath.join(notebooks, "unnamed.js"),
-    canvasNotebook + '\n// @cell\n"first unnamed"\n\n// @cell\n"second unnamed"\n',
-  );
-  await NodeFs.writeFile(NodePath.join(notebooks, "conflict.js"), notebook);
-  await NodeFs.writeFile(NodePath.join(notebooks, "slider.js"), notebook);
-  await NodeFs.writeFile(NodePath.join(notebooks, "slider-conflict.js"), notebook);
-  await NodeFs.writeFile(
-    NodePath.join(notebooks, "variables.js"),
-    "// @cell rate\nconst rate = 2;\n",
-  );
-  await NodeFs.writeFile(
-    NodePath.join(notebooks, "large-output.js"),
-    '// @cell output\n"abc🌱".repeat(7000) + "end of output";\n',
-  );
+  const lua =
+    hosts.lua === true ? await writeLuaExamples(NodePath.join(directory, "lua")) : "";
+  const selections =
+    hosts.sql === true
+      ? await Promise.all(
+          (["duckdb", "sqlite"] as const).map(async (engine) => ({
+            engine,
+            sources: await writeSelections(directory, engine),
+          })),
+        )
+      : [];
 
-  const lua = await writeLuaExamples(NodePath.join(directory, "lua"));
-
-  scope = await Effect.runPromise(Scope.make());
-  const served = await Effect.runPromise(
+  return Effect.runPromise(
     Effect.gen(function* () {
-      const js = yield* serveHost({
-        host: JsHost.layer({ root: notebooks }),
-        port: 0,
-        discovery: false,
-        name: "mori-js",
-      });
-      javascript = js;
-
-      upstream = yield* serveHost({
-        host: JsHost.layer({ root: manual }),
-        port: 0,
-        discovery: false,
-        name: "manual-fixture",
-      });
-
-      const game = yield* serveHost({
-        host: LuaHost.layer({ root: lua }),
-        port: 0,
-        discovery: false,
-        name: "mori-lua",
-      });
-      const compose = checkout
-        ? yield* serveHost({
-            host: ComposeHost.layer({
-              root: composite,
-              state: NodePath.join(directory, "state"),
-              engines: [
-                Engines.sql(),
-                Engines.python({ checkout }),
-                Engines.js(),
-                Engines.lua(),
-              ],
-            }),
-            port: 0,
-            discovery: false,
-            name: "mori-compose",
-          })
-        : undefined;
-
-      if (checkout !== undefined) {
-        stock = yield* Marimo.serve({
-          checkout,
-          notebooks: python,
-          state: NodePath.join(directory, "python-state"),
+      const listed: Array<Gateway.ManagedHost> = [];
+      if (hosts.images === true) {
+        const served = yield* serveHost({
+          host: imageHost,
+          port: 0,
+          discovery: false,
+          name: "images",
+        });
+        listed.push({
+          id: "images",
+          name: "Images",
+          url: served.api,
+          token: served.token,
+          engine: "custom",
         });
       }
-
-      const samples = yield* serveHost({
-        host: Layer.effect(
-          Host.Service,
-          Effect.gen(function* () {
-            const host = yield* Host.make();
-            const mock = MockBackend.make();
-            const svg =
-              '<svg xmlns="http://www.w3.org/2000/svg"><title>Mass &amp; énergie</title><desc>Measured at 20 °C.</desc><g><title>Nested mark</title></g></svg>';
-            const images = new Map([
-              ["plain", svg],
-              ["encoded", Buffer.from(svg).toString("base64")],
-              ["invalid", "<svg><g>\ud800</g></svg>"],
-              [
-                "large",
-                '<svg xmlns="http://www.w3.org/2000/svg"><!--' +
-                  "x".repeat(24_000) +
-                  "--><title>Late title</title></svg>",
-              ],
-              [
-                "untitled",
-                '<svg xmlns="http://www.w3.org/2000/svg"><g><title>Nested mark</title></g></svg>',
-              ],
-            ]);
-            const backend: Backend.Make = (context) =>
-              mock.backend({
-                ...context,
-                report: (event) =>
-                  context.report(
-                    event._tag === "OutputDisplayed" && event.media
-                      ? Backend.Event.OutputDisplayed({
-                          ...event,
-                          media: {
-                            mimetype: "image/svg+xml",
-                            data: images.get(event.media.data) ?? "",
-                          },
-                        })
-                      : event,
-                  ),
-              });
-            yield* host.addProject(Fixture.project, { backend });
-            yield* host.addProject(
-              {
-                ...Fixture.project,
-                id: Schemas.ProjectId.make("drafts"),
-                name: "Drafts",
-              },
-              { backend },
-            );
-            yield* host.registerNotebook({
-              projectId: Fixture.projectId,
-              name: "Image samples",
-              backend,
-              cells: [...images.keys()].map((id) => Fixture.cell(id, "show " + id)),
+      if (hosts.lua === true) {
+        const served = yield* serveHost({
+          host: LuaHost.layer({ root: lua }),
+          port: 0,
+          discovery: false,
+          name: "mori-lua",
+        });
+        listed.push({
+          id: "game",
+          name: "mori-lua",
+          url: served.api,
+          token: served.token,
+          engine: "lua",
+        });
+      }
+      const javascript =
+        hosts.js === undefined
+          ? undefined
+          : yield* serveHost({
+              host: JsHost.layer({ root: files }),
+              port: 0,
+              discovery: false,
+              name: "mori-js",
             });
-            return host;
+      if (javascript !== undefined) {
+        listed.push({
+          id: "js",
+          name: "JavaScript",
+          url: javascript.api,
+          token: javascript.token,
+          engine: "js",
+        });
+      }
+      const stock =
+        hosts.python === true && checkout !== undefined
+          ? yield* Marimo.serve({
+              checkout,
+              notebooks: python,
+              state: NodePath.join(directory, "python-state"),
+            })
+          : undefined;
+      if (stock !== undefined) {
+        listed.push({ id: "python", name: "Python", ...stock, engine: "python" });
+      }
+      if (hosts.compose === true && checkout !== undefined) {
+        const served = yield* serveHost({
+          host: ComposeHost.layer({
+            root: composite,
+            state: NodePath.join(directory, "state"),
+            engines: [
+              Engines.sql(),
+              Engines.python({ checkout }),
+              Engines.js(),
+              Engines.lua(),
+            ],
           }),
-        ),
-        port: 0,
-        discovery: false,
-        name: "images",
-      });
-
-      const selections = yield* Effect.forEach(selectionEngines, (engine) =>
-        serveHost({
+          port: 0,
+          discovery: false,
+          name: "mori-compose",
+        });
+        listed.push({
+          id: "compose",
+          name: "Composite",
+          url: served.api,
+          token: served.token,
+          engine: "compose",
+        });
+      }
+      for (const { engine, sources } of selections) {
+        const served = yield* serveHost({
           host: SqlHost.layer({
-            directory: NodePath.join(directory, engine),
+            directory: sources,
             dataEngine: engine,
             cellFormat: "raw",
           }),
           port: 0,
           discovery: false,
           name: engine + "-selection",
-        }).pipe(
-          Effect.map((served) => ({
-            id: engine + "-selection",
-            name: engine + " selection",
-            url: served.api,
-            token: served.token,
-            engine: "sql",
-          })),
-        ),
-      );
-
-      const selectionGateway = yield* Web.serve({
+        });
+        listed.push({
+          id: engine + "-selection",
+          name: engine + " selection",
+          url: served.api,
+          token: served.token,
+          engine: "sql",
+        });
+      }
+      const upstream =
+        hosts.manual === true
+          ? yield* serveHost({
+              host: JsHost.layer({ root: manual }),
+              port: 0,
+              discovery: false,
+              name: "manual-fixture",
+            })
+          : undefined;
+      const gateway = yield* Web.serve({
         port: 0,
         web,
         launchKey: "browser-key",
         discover: false,
-        hosts: selections,
+        hosts: listed,
       });
-      selectionOpen = selectionGateway.open;
-
-      return yield* Web.serve({
-        port: 0,
-        web,
-        launchKey: "browser-key",
-        discover: false,
-        hosts: [
-          {
-            id: "images",
-            name: "Images",
-            url: samples.api,
-            token: samples.token,
-            engine: "custom",
-          },
-          {
-            id: "game",
-            name: "mori-lua",
-            engine: "lua",
-            url: game.api,
-            token: game.token,
-          },
-          {
-            id: "js",
-            name: "JavaScript",
-            url: js.api,
-            token: js.token,
-            engine: "js",
-          },
-          ...(stock === undefined
-            ? []
-            : [{ id: "python", name: "Python", ...stock, engine: "python" }]),
-          ...(compose === undefined
-            ? []
-            : [
-                {
-                  id: "compose",
-                  name: "Composite",
-                  url: compose.api,
-                  token: compose.token,
-                  engine: "compose",
-                },
-              ]),
-        ],
-      });
+      return {
+        open: gateway.open,
+        origin: new URL(gateway.open).origin,
+        directory,
+        scope,
+        javascript,
+        upstream,
+        stock,
+      };
     }).pipe(Scope.provide(scope)),
   );
-
-  open = served.open;
-  browser = await Playwright.chromium.launch();
-}, 120_000);
-
-afterAll(async () => {
-  await browser?.close();
-  await Effect.runPromise(Scope.close(scope, Exit.void));
-  await NodeFs.rm(directory, { recursive: true, force: true });
-});
+};
 
 async function startSqlHost(project: string, stateHome: string, port: number) {
   const child = NodeChild.spawn(
@@ -485,13 +526,10 @@ async function startSqlHost(project: string, stateHome: string, port: number) {
 it.each(["unchanged", "saved", "replaced"] as const)(
   "checks the bookmark for a %s SQL notebook after the host process restarts",
   async (revision) => {
-    // A fresh directory per attempt, so a retry never meets the previous attempt's files.
-    const project = await NodeFs.mkdtemp(
-      NodePath.join(directory, `restart-${revision}-`),
-    );
-    const stateHome = await NodeFs.mkdtemp(
-      NodePath.join(directory, `restart-state-${revision}-`),
-    );
+    const { directory, scope } = await own();
+    const project = NodePath.join(directory, "project");
+    const stateHome = NodePath.join(directory, "state");
+    await Promise.all([NodeFs.mkdir(project), NodeFs.mkdir(stateHome)]);
     const file = NodePath.join(project, "review.sql");
     await NodeFs.writeFile(
       file,
@@ -644,6 +682,7 @@ it.each(["unchanged", "saved", "replaced"] as const)(
 );
 
 it("offers Retry once the database schema keeps failing to load", async () => {
+  const site = await serve({ sql: true });
   const page = await browser.newPage();
   let reads = 0;
   try {
@@ -651,7 +690,7 @@ it("offers Retry once the database schema keeps failing to load", async () => {
       reads += 1;
       return route.fulfill(unreachable);
     });
-    await page.goto(selectionOpen);
+    await page.goto(site.open);
     await page.getByRole("link", { name: /^duckdb-preview[.]csv/ }).click();
     const database = page.getByRole("region", { name: "Database view" });
     await database
@@ -670,7 +709,8 @@ it("offers Retry once the database schema keeps failing to load", async () => {
 }, 20_000);
 
 it("serves the marks' and fonts' notices with the built app", async () => {
-  const response = await fetch(new URL("/THIRD-PARTY-NOTICES.txt", open));
+  const site = await serve({});
+  const response = await fetch(new URL("/THIRD-PARTY-NOTICES.txt", site.open));
   expect(response.status).toBe(200);
   const notices = await response.text();
   for (const notice of [
@@ -687,6 +727,7 @@ it("serves the marks' and fonts' notices with the built app", async () => {
 });
 
 it("launches, edits and runs a cell from the keyboard, and isolates HTML output", async () => {
+  const site = await serve({ js: ["model.js"] });
   const page = await browser.newPage();
   const errors: Array<string> = [];
   const imageRequests: Array<string> = [];
@@ -700,7 +741,7 @@ it("launches, edits and runs a cell from the keyboard, and isolates HTML output"
   page.on("pageerror", (error) => errors.push(error.message));
 
   try {
-    await page.goto(open);
+    await page.goto(site.open);
     await expect.poll(() => page.url()).not.toContain("key=");
     await page.getByRole("link", { name: /^model\.js/ }).click();
 
@@ -757,6 +798,8 @@ it("launches, edits and runs a cell from the keyboard, and isolates HTML output"
 it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
   "runs an edited stock Python cell on the first click and preserves a peer edit",
   async () => {
+    const site = await serve({ python: true });
+    const { stock } = site;
     if (stock === undefined) {
       throw new Error("Expected a stock Python host");
     }
@@ -764,7 +807,7 @@ it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
     const peer = await browser.newPage();
     let stream: NotebookSession | undefined;
     try {
-      await page.goto(open);
+      await page.goto(site.open);
       const [following] = await Promise.all([
         page.waitForRequest((request) =>
           /\/python\/marimo\/notebooks\/[^/]+\/events$/.test(
@@ -774,29 +817,42 @@ it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
         page.getByRole("link", { name: /^carbon_budget/ }).click(),
       ]);
       const path = new URL(following.url()).pathname;
-      const id = decodeURIComponent(path.split("/").at(-2) ?? "");
+      const segment = path.split("/").at(-2) ?? "";
       stream = new NotebookSession(
-        new Client(stock.url, { token: stock.token }).notebook(id),
+        new Client(stock.url, { token: stock.token }).notebook(
+          decodeURIComponent(segment),
+        ),
       );
-      expect((await stream.ready).runtime).toBeNull();
+      const ready = await stream.ready;
+      expect(ready.runtime).toBeNull();
+      const known = new Set(ready.cells.keys());
       const pane = page.getByRole("region", { name: "Notebook view" });
-      const cells = pane.getByRole("article");
-      await cells.first().waitFor();
-      const count = await cells.count();
+      await pane.getByRole("article").first().waitFor();
       const [savedCreation] = await Promise.all([
         page.waitForResponse(responds("/save")),
         pane.getByRole("button", { name: "Add a cell", exact: true }).click(),
       ]);
       expect(savedCreation.status()).toBe(200);
-      await expect.poll(() => cells.count()).toBe(count + 1);
-      const cell = cells.last();
+      // Both clients find the new cell by the id the host gave it.
+      const created = [
+        ...(
+          await stream.waitFor((state) =>
+            [...state.cells.keys()].some((id) => !known.has(id)),
+          )
+        ).cells.keys(),
+      ].find((id) => !known.has(id));
+      const cell = pane.locator(`article[data-cell="${created}"]`);
       const editor = cell.getByRole("textbox", { name: /^Code of / });
       const source = 'print("Hello, " + input("Name? "))';
       await editor.fill(source);
+      // The operations this page sends to this notebook, by their path under it.
       const writes: Array<string> = [];
+      const under = `/notebooks/${segment}/`;
       page.on("request", (request) => {
-        if (request.method() !== "GET") {
-          writes.push(new URL(request.url()).pathname.split("/").at(-1) ?? "");
+        const requested = new URL(request.url()).pathname;
+        const at = requested.indexOf(under);
+        if (request.method() !== "GET" && at >= 0) {
+          writes.push(requested.slice(at + under.length));
         }
       });
       const [edit, run, save] = await Promise.all([
@@ -806,7 +862,7 @@ it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
         cell.getByRole("button", { name: "Save and run" }).click(),
       ]);
       expect([edit.status(), run.status(), save.status()]).toEqual([200, 202, 200]);
-      expect(writes).toEqual(["edits", "runtime", "runs", "save"]);
+      expect(writes).toEqual(["edits", "runtime", "runtime/runs", "save"]);
       const saved = await stream.waitFor(
         (state) =>
           state.document?.etag === state.document?.saved_etag &&
@@ -826,12 +882,11 @@ it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
       await cell.getByRole("button", { name: "Send" }).click();
       await cell.getByText("Hello, Ada").waitFor();
 
-      await peer.goto(open);
+      await peer.goto(site.open);
       await peer.getByRole("link", { name: /^carbon_budget/ }).click();
       const peerCell = peer
         .getByRole("region", { name: "Notebook view" })
-        .getByRole("article")
-        .last();
+        .locator(`article[data-cell="${created}"]`);
       const peerEditor = peerCell.getByRole("textbox", { name: /^Code of / });
       await expect.poll(() => peerEditor.inputValue()).toBe(source);
       await editor.fill('print("Stale draft")');
@@ -863,6 +918,7 @@ it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
 );
 
 it("opens the game and its inputs together, runs its scene, and navigates directly to a view", async () => {
+  const site = await serve({ lua: true, js: ["model.js"] });
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   const streams: Array<string> = [];
   const runs: Array<number> = [];
@@ -876,7 +932,7 @@ it("opens the game and its inputs together, runs its scene, and navigates direct
     }
   });
   try {
-    await page.goto(open);
+    await page.goto(site.open);
     await page.getByRole("link", { name: /^physics\.lua/ }).click();
     const game = page.getByRole("region", { name: "Notebook view" });
     const inputs = page.getByRole("region", { name: "Inputs view" });
@@ -918,10 +974,11 @@ it("opens the game and its inputs together, runs its scene, and navigates direct
 }, 30_000);
 
 it("mounts a long notebook's editors and output frames as they come near", async () => {
+  const site = await serve({ js: ["long.js"] });
   const page = await browser.newPage();
 
   try {
-    await page.goto(open);
+    await page.goto(site.open);
     await page.getByRole("link", { name: /^long\.js/ }).click();
 
     const notebookPane = page.getByRole("region", { name: "Notebook view" });
@@ -963,10 +1020,11 @@ it("mounts a long notebook's editors and output frames as they come near", async
 }, 120_000);
 
 it("keeps edits, reloads the file, or overwrites it when a save finds an external change", async () => {
+  const site = await serve({ js: ["conflict.js"] });
   const page = await browser.newPage();
-  const path = NodePath.join(directory, "notebooks", "conflict.js");
+  const path = NodePath.join(site.directory, "notebooks", "conflict.js");
   try {
-    await page.goto(open);
+    await page.goto(site.open);
     await page.getByRole("link", { name: /^conflict\.js/ }).click();
     const code = page.getByRole("textbox", { name: "Code of rate" });
     const keepEditing = page.getByRole("button", { name: "Keep editing" });
@@ -1002,9 +1060,10 @@ it("keeps edits, reloads the file, or overwrites it when a save finds an externa
 }, 120_000);
 
 it("filters the notebook catalog while keeping a direct link to each match", async () => {
+  const site = await serve({ js: ["model.js", "slider-conflict.js"] });
   const page = await browser.newPage();
   try {
-    await page.goto(open);
+    await page.goto(site.open);
     await page.getByRole("link", { name: /^model\.js/ }).waitFor();
     const filter = page.getByRole("searchbox", { name: "Filter notebooks or hosts" });
     await filter.fill("SLIDER-CONFLICT");
@@ -1024,7 +1083,17 @@ it("filters the notebook catalog while keeping a direct link to each match", asy
 it.each([390, 1440])(
   "keeps every host card's header and actions apart at %i px",
   async (width) => {
-    for (const link of [open, selectionOpen]) {
+    const sites = [
+      await serve({
+        images: true,
+        lua: true,
+        js: ["model.js"],
+        python: true,
+        compose: true,
+      }),
+      await serve({ sql: true }),
+    ];
+    for (const link of sites.map((site) => site.open)) {
       const page = await browser.newPage({ viewport: { width, height: 900 } });
 
       try {
@@ -1083,15 +1152,16 @@ it.each([390, 1440])(
 );
 
 it("accepts a launch link in an already-open tab", async () => {
+  const site = await serve({ js: ["model.js"] });
   const page = await browser.newPage();
 
   try {
-    const origin = new URL(open).origin;
+    const origin = new URL(site.open).origin;
     await page.goto(origin);
     await page
       .getByRole("heading", { name: "Open mori from its launch link" })
       .waitFor();
-    await page.goto(open);
+    await page.goto(site.open);
     await page.getByRole("link", { name: /^model\.js/ }).waitFor();
     expect(page.url()).toBe(origin + "/");
   } finally {
@@ -1100,11 +1170,12 @@ it("accepts a launch link in an already-open tab", async () => {
 }, 120_000);
 
 it("retries a launch exchange after the address bar has been cleared", async () => {
+  const site = await serve({ js: ["model.js"] });
   const page = await browser.newPage();
 
   try {
     await page.route("**/api/session", (route) => route.abort(), { times: 1 });
-    await page.goto(open);
+    await page.goto(site.open);
     await page.getByRole("heading", { name: "The gateway is not answering" }).waitFor();
     expect(new URL(page.url()).hash).toBe("");
     await page.getByRole("button", { name: "Check again" }).click();
@@ -1125,14 +1196,23 @@ async function settled(target: Playwright.Locator) {
         last = box;
         return same;
       },
-      { interval: 300 },
+      // Nodes glide to their places for up to a few seconds after their outputs arrive.
+      { interval: 300, timeout: 10_000 },
     )
     .toBe(true);
 }
 
-/** Opens `file` with `panes` and runs it, so every node shows its output. */
-async function openCanvas(page: Playwright.Page, panes: string, file = "canvas.js") {
-  await page.goto(open);
+/**
+ * Opens `file` with `panes` and waits until every node shows its output, after running
+ * the notebook unless another page of the case already has.
+ */
+async function openCanvas(
+  page: Playwright.Page,
+  site: Site,
+  panes: string,
+  { file = "canvas.js", run = true } = {},
+) {
+  await page.goto(site.open);
   const link = page.getByRole("link", {
     name: new RegExp(`^${file.replace(".", String.raw`\.`)}`),
   });
@@ -1140,13 +1220,12 @@ async function openCanvas(page: Playwright.Page, panes: string, file = "canvas.j
   if (path === null) {
     throw new Error("Expected a workspace link");
   }
-  const workspace = new URL(path, open);
+  const workspace = new URL(path, site.open);
   workspace.searchParams.set("panes", panes);
   await page.goto(workspace.toString());
   const canvas = page.getByRole("region", { name: "Canvas view" });
-  const run = page.getByRole("button", { name: /^Run (notebook|stale)/ });
-  if (await run.isEnabled()) {
-    await run.click();
+  if (run) {
+    await page.getByRole("button", { name: /^Run (notebook|stale)/ }).click();
   }
   await expect
     .poll(
@@ -1158,8 +1237,7 @@ async function openCanvas(page: Playwright.Page, panes: string, file = "canvas.j
       { timeout: 30_000 },
     )
     .toMatch(/^\d+$/);
-  // A notebook an earlier test stopped shows its kept outputs before the run replaces
-  // them, so wait for the run to bring every node up to date.
+  // Wait for the run to bring every node up to date.
   await expect
     .poll(
       () =>
@@ -1177,7 +1255,7 @@ async function openCanvas(page: Playwright.Page, panes: string, file = "canvas.j
 }
 
 /** Patches a notebook's canvas through the agent toolkit, as `mori mcp` would. */
-const configureAsAgent = (notebook: string, canvas: Schema.Json) =>
+const configureAsAgent = (site: Site, notebook: string, canvas: Schema.Json) =>
   Effect.runPromise(
     Effect.gen(function* () {
       const toolkit = yield* AgentTools.toolkit;
@@ -1193,8 +1271,8 @@ const configureAsAgent = (notebook: string, canvas: Schema.Json) =>
           Layer.provideMerge(AgentReads.memory),
           Layer.provideMerge(
             AgentHosts.layer({
-              url: javascript.api,
-              token: javascript.token,
+              url: site.javascript?.api ?? "",
+              token: site.javascript?.token ?? "",
               name: "canvas-agent",
             }),
           ),
@@ -1204,27 +1282,12 @@ const configureAsAgent = (notebook: string, canvas: Schema.Json) =>
     ),
   );
 
-/** Stops canvas.js's runtime, so the notebook is cold for whoever opens it next. */
-async function stopRuntime(page: Playwright.Page) {
-  const trigger = page.getByRole("button", { name: "Runtime" });
-  if ((await trigger.count()) === 0) {
-    return;
-  }
-  await trigger.click();
-  const stop = page.getByRole("menuitem", { name: "Stop runtime" });
-  if ((await stop.count()) > 0 && (await stop.isEnabled())) {
-    await stop.click();
-    await expect
-      .poll(() => page.getByText(/^(No runtime|Stopped)$/).count(), { timeout: 30_000 })
-      .toBeGreaterThan(0);
-  }
-}
-
 it("shows each cell's live output on the canvas and lays it out down or across", async () => {
+  const site = await serve({ js: ["canvas.js"] });
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 
   try {
-    const canvas = await openCanvas(page, "canvas");
+    const canvas = await openCanvas(page, site, "canvas");
     const node = (name: string) =>
       canvas.getByRole("article", { name: new RegExp(`^${name},`) });
 
@@ -1276,16 +1339,16 @@ it("shows each cell's live output on the canvas and lays it out down or across",
       )
       .toBe(true);
   } finally {
-    await stopRuntime(page);
     await page.close();
   }
 }, 120_000);
 
 it("keeps a node dropped in the free arrangement where it was after a reload", async () => {
+  const site = await serve({ js: ["canvas.js"] });
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 
   try {
-    const canvas = await openCanvas(page, "canvas");
+    const canvas = await openCanvas(page, site, "canvas");
     const doubled = canvas.getByRole("article", { name: /^doubled,/ });
 
     await canvas.getByRole("radio", { name: "Free" }).click();
@@ -1326,18 +1389,18 @@ it("keeps a node dropped in the free arrangement where it was after a reload", a
       })
       .toBeLessThan(2);
   } finally {
-    await stopRuntime(page);
     await page.close();
   }
 }, 120_000);
 
 it("shows a person's drag and an agent's frame in every browser on the notebook", async () => {
+  const site = await serve({ js: ["canvas.js"] });
   const first = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   const second = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 
   try {
-    const canvas = await openCanvas(first, "canvas", "shared.js");
-    const other = await openCanvas(second, "canvas", "shared.js");
+    const canvas = await openCanvas(first, site, "canvas");
+    const other = await openCanvas(second, site, "canvas", { run: false });
     const doubled = canvas.getByRole("article", { name: /^doubled,/ });
 
     // A person drags a node in the first browser, which switches the canvas to Free.
@@ -1356,7 +1419,7 @@ it("shows a person's drag and an agent's frame in every browser on the notebook"
     await first.mouse.up();
 
     // An agent adds a frame through the same notebook, as `mori mcp` would.
-    const configured = await configureAsAgent("shared.js", {
+    const configured = await configureAsAgent(site, "canvas.js", {
       frames: [{ id: "pair", title: "The pair", layout: { row: ["rate", "doubled"] } }],
     });
     expect(configured._tag === "Some" && !configured.value.isFailure).toBe(true);
@@ -1391,17 +1454,17 @@ it("shows a person's drag and an agent's frame in every browser on the notebook"
       ),
     });
   } finally {
-    await stopRuntime(first);
     await first.close();
     await second.close();
   }
 }, 120_000);
 
 it("draws an agent's frame to the right of the cells in every arrangement", async () => {
+  const site = await serve({ js: ["canvas.js"] });
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 
   try {
-    const canvas = await openCanvas(page, "canvas", "beside.js");
+    const canvas = await openCanvas(page, site, "canvas");
     const frame = canvas.getByRole("region", { name: "Frame: The pair" });
     /** How far the frame's left edge sits past every cell's right edge on screen. */
     const clearance = async () => {
@@ -1413,7 +1476,7 @@ it("draws an agent's frame to the right of the cells in every arrangement", asyn
       return (shown?.x ?? -Infinity) - right;
     };
 
-    const placed = await configureAsAgent("beside.js", {
+    const placed = await configureAsAgent(site, "canvas.js", {
       arrangement: "down",
       positions: { "frame:pair": { right_of: "cells" } },
       frames: [{ id: "pair", title: "The pair", layout: { row: ["rate", "doubled"] } }],
@@ -1423,7 +1486,7 @@ it("draws an agent's frame to the right of the cells in every arrangement", asyn
     await expect.poll(clearance, { timeout: 30_000 }).toBeGreaterThan(0);
 
     // The place follows the cells when the arrangement moves them.
-    await configureAsAgent("beside.js", { arrangement: "across" });
+    await configureAsAgent(site, "canvas.js", { arrangement: "across" });
     await expect
       .poll(() =>
         page.getByRole("radio", { name: "Across" }).getAttribute("aria-checked"),
@@ -1457,16 +1520,16 @@ it("draws an agent's frame to the right of the cells in every arrangement", asyn
       ),
     });
   } finally {
-    await stopRuntime(page);
     await page.close();
   }
 }, 120_000);
 
 it("puts dragged nodes back and keeps the arrangement when the browser cancels the drag", async () => {
+  const site = await serve({ js: ["canvas.js"] });
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 
   try {
-    const canvas = await openCanvas(page, "canvas", "cancel.js");
+    const canvas = await openCanvas(page, site, "canvas");
     const doubled = canvas.getByRole("article", { name: /^doubled,/ });
     const start = await doubled.locator("header").boundingBox();
     if (start === null) {
@@ -1500,16 +1563,16 @@ it("puts dragged nodes back and keeps the arrangement when the browser cancels t
       await canvas.getByRole("radio", { name: "Down" }).getAttribute("aria-checked"),
     ).toBe("true");
   } finally {
-    await stopRuntime(page);
     await page.close();
   }
 }, 120_000);
 
 it("frames the unnamed cell it was given, not the first cell of its name", async () => {
+  const site = await serve({ js: ["unnamed.js"] });
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 
   try {
-    const canvas = await openCanvas(page, "canvas", "unnamed.js");
+    const canvas = await openCanvas(page, site, "canvas", { file: "unnamed.js" });
     const second = canvas.getByRole("article").filter({ hasText: "second unnamed" });
     await expect.poll(() => second.count(), { timeout: 30_000 }).toBe(1);
 
@@ -1522,16 +1585,16 @@ it("frames the unnamed cell it was given, not the first cell of its name", async
       .toBeGreaterThan(0);
     expect(await frame.getByText("first unnamed").count()).toBe(0);
   } finally {
-    await stopRuntime(page);
     await page.close();
   }
 }, 120_000);
 
 it("shares the selection between Canvas and Notebook and opens a cell from the canvas", async () => {
+  const site = await serve({ js: ["canvas.js"] });
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
 
   try {
-    const canvas = await openCanvas(page, "canvas,notebook");
+    const canvas = await openCanvas(page, site, "canvas,notebook");
     const notebook = page.getByRole("region", { name: "Notebook view" });
     const node = (name: string) =>
       canvas.getByRole("article", { name: new RegExp(`^${name},`) });
@@ -1566,16 +1629,17 @@ it("shares the selection between Canvas and Notebook and opens a cell from the c
     expect(url.searchParams.get("panes")).toBe("canvas,notebook");
     expect(url.searchParams.get("cell")).toBe("page");
   } finally {
-    await stopRuntime(page);
     await page.close();
   }
 }, 120_000);
 
 it("composes chosen outputs into a frame that follows the notebook", async () => {
+  const site = await serve({ js: ["canvas.js"] });
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const answer = Promise.withResolvers<void>();
 
   try {
-    const canvas = await openCanvas(page, "canvas,notebook", "frames.js");
+    const canvas = await openCanvas(page, site, "canvas,notebook");
     const node = (name: string) =>
       canvas.getByRole("article", { name: new RegExp(`^${name},`) });
 
@@ -1620,16 +1684,17 @@ it("composes chosen outputs into a frame that follows the notebook", async () =>
     await canvas.getByRole("alert").waitFor();
     await canvas.getByRole("button", { name: "Close the spec editor" }).click();
 
-    // A rerun reaches the frame's tile. The host's answer to the run is held back past
-    // its output, as on a loaded machine.
+    // A rerun reaches the frame's tile through the event stream. The host's answer to
+    // the run is held until the tile shows the new value, as on a loaded machine where
+    // the output arrives first.
+    const answered = Promise.withResolvers<void>();
     await page.route(
       "**/runtime/runs",
       async (route) => {
         const response = await route.fetch();
-        await new Promise((resolve) => {
-          setTimeout(resolve, 1500);
-        });
+        await answer.promise;
         await route.fulfill({ response });
+        answered.resolve();
       },
       { times: 1 },
     );
@@ -1644,25 +1709,23 @@ it("composes chosen outputs into a frame that follows the notebook", async () =>
       .getByRole("group", { name: /^doubled,/ })
       .locator(".media-text");
     await expect.poll(() => doubled.textContent(), { timeout: 30_000 }).toBe("6");
-    // Put the source back, so a retry starts from the same notebook. The editor is read
-    // only until the host answers the last run, which can come after its output.
+    answer.resolve();
+    await answered.promise;
+    // The editor is read only until the host answers the run.
     await expect.poll(() => code.isEditable(), { timeout: 30_000 }).toBe(true);
-    await code.click();
-    await page.keyboard.press("ControlOrMeta+A");
-    await page.keyboard.type("const rate = 2;");
-    await page.keyboard.press("Shift+Enter");
-    await expect.poll(() => doubled.textContent(), { timeout: 30_000 }).toBe("4");
+    expect(await doubled.textContent()).toBe("6");
   } finally {
-    await stopRuntime(page);
+    answer.resolve();
     await page.close();
   }
 }, 120_000);
 
 it("selects the cell that bound a variable with the keyboard", async () => {
+  const site = await serve({ js: ["variables.js"] });
   const page = await browser.newPage();
 
   try {
-    await page.goto(open);
+    await page.goto(site.open);
     const notebook = page.getByRole("link", { name: /^variables\.js/ });
     const path = await notebook.getAttribute("href");
 
@@ -1670,7 +1733,7 @@ it("selects the cell that bound a variable with the keyboard", async () => {
       throw new Error("Expected a workspace link");
     }
 
-    const workspace = new URL(path, open);
+    const workspace = new URL(path, site.open);
     workspace.searchParams.set("panes", "variables,graph");
     await page.goto(workspace.toString());
     await page.getByRole("button", { name: /^Run (notebook|stale)/ }).click();
@@ -1699,10 +1762,11 @@ it("selects the cell that bound a variable with the keyboard", async () => {
 it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
   "names the engine that bound each variable in a composite notebook",
   async () => {
+    const site = await serve({ compose: true });
     const page = await browser.newPage();
 
     try {
-      await page.goto(open);
+      await page.goto(site.open);
       const path = await page
         .getByRole("link", { name: /^engines\.mori/ })
         .getAttribute("href");
@@ -1711,7 +1775,7 @@ it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
         throw new Error("Expected a workspace link");
       }
 
-      const workspace = new URL(path, open);
+      const workspace = new URL(path, site.open);
       workspace.searchParams.set("panes", "variables");
       await page.goto(workspace.toString());
       await page.getByRole("button", { name: /^Run (notebook|stale)/ }).click();
@@ -1740,10 +1804,11 @@ it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
 it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
   "spreads a composite notebook's engine logos in its launcher row on hover",
   async () => {
+    const site = await serve({ compose: true });
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
 
     try {
-      await page.goto(open);
+      await page.goto(site.open);
       const row = page.getByRole("link", { name: /^checkout\.mori/ });
       const engines = ["DuckDB", "Python", "Lua", "JavaScript"];
       // A logo is in view when the topmost element at its center is the logo itself.
@@ -1787,10 +1852,11 @@ async function openAddHost(page: Playwright.Page) {
 }
 
 it("keeps focus in the host field selected while the dialog opens", async () => {
+  const site = await serve({ js: ["model.js"] });
   const page = await browser.newPage();
 
   try {
-    await page.goto(open);
+    await page.goto(site.open);
     await page.evaluate(() => {
       const observer = new MutationObserver(() => {
         const field = document.querySelector<HTMLInputElement>(
@@ -1814,13 +1880,18 @@ it("keeps focus in the host field selected while the dialog opens", async () => 
 }, 120_000);
 
 it("keeps the Add host form open when the token is refused", async () => {
+  const site = await serve({ js: ["model.js"], manual: true });
   const page = await browser.newPage();
 
   try {
-    await page.goto(open);
+    await page.goto(site.open);
     const dialog = await openAddHost(page);
     const url = dialog.getByLabel("API URL");
     expect(await url.evaluate((field) => field === document.activeElement)).toBe(true);
+    const upstream = site.upstream;
+    if (upstream === undefined) {
+      throw new Error("Expected a host outside the gateway");
+    }
     await url.fill(upstream.api);
     await dialog.getByLabel("Name").fill("Verified host");
     await dialog.getByLabel("Token").fill("incorrect-test-token");
@@ -1840,10 +1911,11 @@ it("keeps the Add host form open when the token is refused", async () => {
 }, 120_000);
 
 it("downloads the full UTF-8 text behind a bounded preview after reload", async () => {
+  const site = await serve({ js: ["large-output.js"] });
   const page = await browser.newPage();
 
   try {
-    await page.goto(open);
+    await page.goto(site.open);
     await page.getByRole("link", { name: /^large-output\.js/ }).click();
     await page.getByRole("button", { name: /^Run (notebook|stale)/ }).click();
     const downloadButton = page.getByRole("button", { name: "Download full text" });
@@ -1869,7 +1941,8 @@ it("downloads the full UTF-8 text behind a bounded preview after reload", async 
 }, 120_000);
 
 it("proxies Vite's API to the gateway named by the development environment", async () => {
-  const origin = new URL(open).origin;
+  const site = await serve({});
+  const { origin } = site;
   const dev = NodeChild.spawn(
     NodePath.join(root, "node_modules/.bin/vp"),
     ["dev", "--host", "127.0.0.1", "--port", "0", "--strictPort"],
@@ -1907,9 +1980,10 @@ it("proxies Vite's API to the gateway named by the development environment", asy
 it.skipIf(!process.env.MARIMO_CHECKOUT)(
   "answers a Python cell's input() in a composite notebook",
   async () => {
+    const site = await serve({ compose: true });
     const page = await browser.newPage();
     try {
-      await page.goto(open);
+      await page.goto(site.open);
       await page.getByRole("link", { name: /prompt\.mori/ }).click();
 
       const greeting = page
@@ -1931,11 +2005,12 @@ it.skipIf(!process.env.MARIMO_CHECKOUT)(
 it.skipIf(!process.env.MARIMO_CHECKOUT)(
   "redraws the fireflies scene in Lua when a JavaScript or a Lua live value changes",
   async () => {
+    const site = await serve({ compose: true });
     const page = await browser.newPage();
     const errors: Array<string> = [];
     try {
       page.on("pageerror", (error) => errors.push(error.message));
-      const { notebook, bindings } = await openInputs(page, /^fireflies\.mori/);
+      const { notebook, bindings } = await openInputs(page, site, /^fireflies\.mori/);
       await page.getByRole("button", { name: /^Run (notebook|stale)/ }).click();
       await notebook
         .getByRole("article", { name: /: scene$/ })
@@ -1968,12 +2043,13 @@ it.skipIf(!process.env.MARIMO_CHECKOUT)(
 );
 
 it("previews the parameter while dragging and commits a drag or typed value once", async () => {
+  const site = await serve({ js: ["slider.js"] });
   const page = await browser.newPage();
   const writes: Array<string> = [];
   const errors: Array<string> = [];
   try {
     page.on("pageerror", (error) => errors.push(error.message));
-    await page.goto(open);
+    await page.goto(site.open);
     await page.getByRole("link", { name: /^slider\.js/ }).click();
     const slider = page.getByRole("spinbutton", { name: "rate" });
     const source = page.getByRole("textbox", { name: "Code of rate" });
@@ -2030,11 +2106,12 @@ it("previews the parameter while dragging and commits a drag or typed value once
 }, 60_000);
 
 it("rejects a parameter gesture begun before a peer edits the same cell", async () => {
+  const site = await serve({ js: ["slider-conflict.js"] });
   const page = await browser.newPage();
   const peer = await browser.newPage();
   try {
     for (const tab of [page, peer]) {
-      await tab.goto(open);
+      await tab.goto(site.open);
       await tab.getByRole("link", { name: /^slider-conflict\.js/ }).click();
       await tab.getByRole("spinbutton", { name: "rate" }).waitFor();
     }
@@ -2065,9 +2142,10 @@ it("rejects a parameter gesture begun before a peer edits the same cell", async 
 }, 60_000);
 
 it("names SVG images using their root title in text and base64 outputs", async () => {
+  const site = await serve({ images: true });
   const page = await browser.newPage();
   try {
-    await page.goto(open);
+    await page.goto(site.open);
     await page.getByRole("link", { name: /^Image samples/ }).click();
     await page.getByRole("button", { name: /^Run (notebook|stale)/ }).click();
     const named = page.getByRole("img", { name: "Mass & énergie" });
@@ -2084,6 +2162,7 @@ it("names SVG images using their root title in text and base64 outputs", async (
 }, 120_000);
 
 it("queries and exports a retained table in the normal notebook output", async () => {
+  const site = await serve({ js: ["records.js"] });
   const page = await browser.newPage({
     viewport: { width: 420, height: 850 },
     permissions: ["clipboard-read", "clipboard-write"],
@@ -2100,7 +2179,7 @@ it("queries and exports a retained table in the normal notebook output", async (
     await route.continue().catch(() => undefined);
   });
   try {
-    await page.goto(open);
+    await page.goto(site.open);
     await page.getByRole("link", { name: /^records\.js/ }).click();
     await page.getByRole("button", { name: /^Run notebook/ }).click();
     const table = page.getByRole("region", { name: "Table output for records" });
@@ -2277,17 +2356,13 @@ it("queries and exports a retained table in the normal notebook output", async (
 }, 60_000);
 
 it("moves through a table's headers and cells from the keyboard", async () => {
+  const site = await serve({ js: ["records.js"] });
   const page = await browser.newPage({ viewport: { width: 1100, height: 850 } });
   page.setDefaultTimeout(8000);
   try {
-    await page.goto(open);
+    await page.goto(site.open);
     await page.getByRole("link", { name: /^records\.js/ }).click();
-    await page.getByRole("article", { name: /records/ }).waitFor();
-    // An earlier test may have run the notebook. A second run would replace the table.
-    const run = page.getByRole("button", { name: /^Run (notebook|stale)/ });
-    if (await run.isEnabled()) {
-      await run.click();
-    }
+    await page.getByRole("button", { name: /^Run notebook/ }).click();
     const table = page.getByRole("region", { name: "Table output for records" });
     const grid = table.getByRole("grid", { name: "Rows of records" });
     await table.getByText(/^1–\d+ of 680 rows$/).waitFor();
@@ -2371,12 +2446,13 @@ it("moves through a table's headers and cells from the keyboard", async () => {
 }, 30_000);
 
 it("manages a notebook from the launcher and workspace menus", async () => {
+  const site = await serve({ js: ["named-source.js", "named-settings.js"] });
   const page = await browser.newPage();
   page.setDefaultTimeout(6000);
   page.setDefaultNavigationTimeout(6000);
-  const files = NodePath.join(directory, "notebooks");
+  const files = NodePath.join(site.directory, "notebooks");
   try {
-    await page.goto(open);
+    await page.goto(site.open);
     const host = page.locator(".host-card").filter({
       has: page.getByRole("heading", { name: "JavaScript", exact: true }),
     });
@@ -2459,10 +2535,11 @@ it("manages a notebook from the launcher and workspace menus", async () => {
 }, 30_000);
 
 it("creates a named notebook in the selected memory project", async () => {
+  const site = await serve({ images: true });
   const page = await browser.newPage();
 
   try {
-    await page.goto(open);
+    await page.goto(site.open);
     await page
       .locator(".host-card")
       .filter({
@@ -2492,13 +2569,14 @@ it("creates a named notebook in the selected memory project", async () => {
 it.each(["duckdb", "sqlite"] as const)(
   "downloads native %s values as JSON bytes",
   async (engine) => {
+    const site = await serve({ sql: true });
     const sqlite = engine === "sqlite";
     const page = await browser.newPage();
     await page.addInitScript(() => {
       Object.defineProperty(window, "showSaveFilePicker", { value: undefined });
     });
     try {
-      await page.goto(selectionOpen);
+      await page.goto(site.open);
       await page
         .getByRole("link", { name: new RegExp("^" + engine + "-typed[.]csv") })
         .click();
@@ -2622,13 +2700,14 @@ const big = (i: number) => ({
 it.each(["duckdb", "sqlite"] as const)(
   "exports a filtered %s result beyond one page as typed JSON",
   async (engine) => {
+    const site = await serve({ sql: true });
     const page = await browser.newPage();
     page.setDefaultTimeout(10_000);
     await page.addInitScript(() => {
       Object.defineProperty(window, "showSaveFilePicker", { value: undefined });
     });
     try {
-      await page.goto(selectionOpen);
+      await page.goto(site.open);
       await page
         .getByRole("link", { name: new RegExp("^" + engine + "-export[.]csv") })
         .click();
@@ -2723,10 +2802,11 @@ it.each(["duckdb", "sqlite"] as const)(
 it.each(["duckdb", "sqlite"] as const)(
   "keeps a completed %s preview completed after a later statement fails",
   async (engine) => {
+    const site = await serve({ sql: true });
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     page.setDefaultTimeout(10_000);
     try {
-      await page.goto(selectionOpen);
+      await page.goto(site.open);
       await page
         .getByRole("link", { name: new RegExp("^" + engine + "-preview[.]csv") })
         .click();
@@ -2763,6 +2843,7 @@ it.each(["duckdb", "sqlite"] as const)(
 );
 
 it("scrolls a 12,000-row result through bounded pages and resets after selection changes", async () => {
+  const site = await serve({ sql: true });
   const page = await browser.newPage({ viewport: { width: 1100, height: 850 } });
   page.setDefaultTimeout(8000);
   const transfers: Array<Promise<number>> = [];
@@ -2777,7 +2858,7 @@ it("scrolls a 12,000-row result through bounded pages and resets after selection
     }
   });
   try {
-    await page.goto(selectionOpen);
+    await page.goto(site.open);
     await page.getByRole("link", { name: /^scroll\.csv/ }).click();
     const pane = page.getByRole("region", { name: "Notebook view" });
     const editor = pane.getByRole("textbox", { name: /Code of/ }).first();
@@ -2839,10 +2920,11 @@ it("scrolls a 12,000-row result through bounded pages and resets after selection
 }, 30_000);
 
 it("jumps to an exact row when a result exceeds the browser scroll range", async () => {
+  const site = await serve({ sql: true });
   const page = await browser.newPage();
   page.setDefaultTimeout(8000);
   try {
-    await page.goto(selectionOpen);
+    await page.goto(site.open);
     await page.getByRole("link", { name: /^scroll-cap[.]csv/ }).click();
     const pane = page.getByRole("region", { name: "Notebook view" });
     const editor = pane.getByRole("textbox", { name: /Code of/ }).first();
@@ -2862,10 +2944,11 @@ it("jumps to an exact row when a result exceeds the browser scroll range", async
 }, 30_000);
 
 it("labels a result that kept only its first million rows", async () => {
+  const site = await serve({ sql: true });
   const page = await browser.newPage();
   page.setDefaultTimeout(15_000);
   try {
-    await page.goto(selectionOpen);
+    await page.goto(site.open);
     await page.getByRole("link", { name: /^truncated[.]csv/ }).click();
     const pane = page.getByRole("region", { name: "Notebook view" });
     const editor = pane.getByRole("textbox", { name: /Code of/ }).first();
@@ -2884,12 +2967,13 @@ it("labels a result that kept only its first million rows", async () => {
 it.each(["duckdb", "sqlite"] as const)(
   "copies and runs a %s selection in an editable notebook cell",
   async (engine) => {
+    const site = await serve({ sql: true });
     const page = await browser.newPage({
       permissions: ["clipboard-read", "clipboard-write"],
     });
     page.setDefaultTimeout(8000);
     try {
-      await page.goto(selectionOpen);
+      await page.goto(site.open);
       await page
         .getByRole("link", { name: new RegExp(`^${engine}-selection\\.csv`) })
         .click();
@@ -2971,10 +3055,11 @@ it.each(["duckdb", "sqlite"] as const)(
 it.each(["duckdb", "sqlite"] as const)(
   "joins two %s snapshots from the workbench",
   async (engine) => {
+    const site = await serve({ sql: true });
     const page = await browser.newPage();
     page.setDefaultTimeout(8000);
     try {
-      await page.goto(selectionOpen);
+      await page.goto(site.open);
       const host = page.getByRole("article").filter({
         has: page.getByRole("link", {
           name: new RegExp("^" + engine + "-selection[.]csv"),
@@ -3015,8 +3100,8 @@ it.each(["duckdb", "sqlite"] as const)(
 );
 
 /** Opens a notebook with Notebook and Inputs side by side. */
-async function openInputs(page: Playwright.Page, name: RegExp) {
-  await page.goto(open);
+async function openInputs(page: Playwright.Page, site: Site, name: RegExp) {
+  await page.goto(site.open);
   await page.getByRole("link", { name }).click();
   await page.getByRole("region", { name: "Notebook view" }).waitFor();
   const url = new URL(page.url());
@@ -3032,8 +3117,8 @@ async function openInputs(page: Playwright.Page, name: RegExp) {
 }
 
 /** Changes a source parameter and a live value and follows the product they feed. */
-async function adjust(page: Playwright.Page, name: RegExp) {
-  const { notebook, parameters, bindings } = await openInputs(page, name);
+async function adjust(page: Playwright.Page, site: Site, name: RegExp) {
+  const { notebook, parameters, bindings } = await openInputs(page, site, name);
   const product = notebook
     .getByRole("article", { name: /product/ })
     .locator(".media-text");
@@ -3057,11 +3142,12 @@ async function adjust(page: Playwright.Page, name: RegExp) {
 }
 
 it("adjusts a JavaScript notebook's source parameter and live value from Inputs", async () => {
+  const site = await serve({ js: ["live.js"] });
   const page = await browser.newPage();
   const errors: Array<string> = [];
   try {
     page.on("pageerror", (error) => errors.push(error.message));
-    await adjust(page, /^live\.js/);
+    await adjust(page, site, /^live\.js/);
     expect(errors).toEqual([]);
   } finally {
     await page.close();
@@ -3071,11 +3157,12 @@ it("adjusts a JavaScript notebook's source parameter and live value from Inputs"
 it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
   "adjusts a composite notebook's SQL parameter and forwarded JavaScript live value",
   async () => {
+    const site = await serve({ compose: true });
     const page = await browser.newPage();
     const errors: Array<string> = [];
     try {
       page.on("pageerror", (error) => errors.push(error.message));
-      await adjust(page, /^inputs\.mori/);
+      await adjust(page, site, /^inputs\.mori/);
       expect(errors).toEqual([]);
     } finally {
       await page.close();
@@ -3085,22 +3172,20 @@ it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
 );
 
 it("edits a Lua notebook's ball count in its source and keeps the live gravity on the next run", async () => {
+  const site = await serve({ lua: true });
   const page = await browser.newPage();
   try {
-    const { notebook, parameters, bindings } = await openInputs(page, /^physics\.lua/);
+    const { notebook, parameters, bindings } = await openInputs(
+      page,
+      site,
+      /^physics\.lua/,
+    );
     const balls = parameters.getByRole("spinbutton", { name: "balls" });
     await balls.waitFor();
     expect(await parameters.getByRole("spinbutton").count()).toBe(2);
 
-    // An earlier case may have left the scene's runtime running.
     const gravity = bindings.getByRole("spinbutton", { name: "gravity" });
-    const run = page.getByRole("button", { name: /^Run (notebook|stale)/ });
-    await expect
-      .poll(async () => (await gravity.count()) > 0 || (await run.isEnabled()))
-      .toBe(true);
-    if ((await gravity.count()) === 0) {
-      await run.click();
-    }
+    await page.getByRole("button", { name: /^Run notebook/ }).click();
     await gravity.press("Enter");
     await gravity.fill("500");
     await gravity.press("Enter");
@@ -3122,9 +3207,10 @@ it("edits a Lua notebook's ball count in its source and keeps the live gravity o
 it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
   "reads a stock marimo notebook's parameters by the marimo convention",
   async () => {
+    const site = await serve({ python: true });
     const page = await browser.newPage();
     try {
-      const { parameters, bindings } = await openInputs(page, /^carbon_budget/);
+      const { parameters, bindings } = await openInputs(page, site, /^carbon_budget/);
       for (const name of ["start_year", "emissions_now", "net_zero_year", "tcre"]) {
         await parameters.getByRole("spinbutton", { name }).waitFor();
       }
