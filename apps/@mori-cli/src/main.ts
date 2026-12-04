@@ -846,7 +846,13 @@ async function agent(
       {
         ...agentOptions(values, flags),
         identity: `${agentOptions(values, flags).name}-shell`,
-        reads: NodePath.join(NodePath.dirname(stateDir()), "mori", "agent-reads.json"),
+        // Each agent name keeps its own reads, so one agent's read never vouches for another's edit.
+        reads: NodePath.join(
+          NodePath.dirname(stateDir()),
+          "mori",
+          "agent-reads",
+          `${encodeURIComponent(agentOptions(values, flags).name)}.json`,
+        ),
       },
       args,
     ),
