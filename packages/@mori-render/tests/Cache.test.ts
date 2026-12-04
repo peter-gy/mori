@@ -1,17 +1,17 @@
 /**
  * The render cache against its model in `specs/Cache.tla.ts`: lookups of one picture
- * share one computation, a failed one is tried again, and memory and disk keep the
- * most recently used pictures.
+ * share one computation, a failed one is tried again, memory and disk keep the most
+ * recently used pictures, and a frame's picture follows a canvas patch.
  */
+import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it, vi } from "@effect/vitest";
-import { Arbitrary, Deferred, Effect, Fiber, Schema } from "effect";
+import { Arbitrary, Deferred, Effect, Exit, Fiber, Schema } from "effect";
 import * as Cache from "../src/Cache.ts";
 
 type Request = "q1" | "q2";
-type Key = "k1" | "k2";
 
 const picture = (key: string): Cache.Picture => ({
   metadata: { key },
@@ -125,48 +125,94 @@ describe("the render cache", () => {
   );
 });
 
+/** The digest Render files a picture under, of the key the model gives it. */
+const digest = (key: string) =>
+  NodeCrypto.createHash("sha256").update(key).digest("hex").slice(0, 32);
+
 describe("the render cache against its model", () => {
+  type Width = 400 | 940;
+  // A lookup may first patch the canvas, which widens the frame's tile once.
   const commands = [
     ...(["q1", "q2"] as const).flatMap((request) =>
-      (["k1", "k2"] as const).map((key) => ({ _tag: "Lookup", request, key }) as const),
+      (["cell", "frame"] as const).flatMap((target) =>
+        [false, true].map(
+          (patch) => ({ _tag: "Lookup", request, target, patch }) as const,
+        ),
+      ),
     ),
-    ...(["k1", "k2"] as const).flatMap((key) => [
-      { _tag: "Finish", key, ok: true } as const,
-      { _tag: "Finish", key, ok: false } as const,
-    ]),
+    ...(["cell", "frame"] as const).flatMap((target) =>
+      ([400, 940] as const).flatMap((at) => [
+        { _tag: "Finish", target, at, ok: true } as const,
+        { _tag: "Finish", target, at, ok: false } as const,
+      ]),
+    ),
   ];
   const command = Arbitrary.map(
     Arbitrary.schema(
       Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: commands.length - 1 })),
     ),
-    (index) => commands[index] ?? ({ _tag: "Finish", key: "k1", ok: true } as const),
+    (index) =>
+      commands[index] ??
+      ({ _tag: "Finish", target: "cell", at: 400, ok: true } as const),
   );
 
   it.live.prop(
     "computes, keeps, and answers pictures as the model does",
-    { steps: Arbitrary.array(command, { maxLength: 10 }) },
+    { steps: Arbitrary.array(command, { minLength: 4, maxLength: 12 }) },
     ({ steps }) =>
       Effect.gen(function* () {
         const model = yield* Effect.promise(fresh);
         const directory = yield* temporary;
         const cache = yield* Cache.make({ directory, entries: 1, diskEntries: 1 });
-        const { counts, compute, settle: finish } = yield* fake;
+        const { counts, pending } = yield* fake;
+        // The tile's width in the notebook the requests render.
+        let width: Width = 400;
         const fibers = new Map<
           Request,
-          { key: Key; fiber: Fiber.Fiber<unknown, unknown> }
+          {
+            readonly target: "cell" | "frame";
+            readonly asked: Width;
+            readonly fiber: Fiber.Fiber<{ readonly picture: Cache.Picture }, string>;
+          }
         >();
         const asks = new Map<Request, number>([
           ["q1", 0],
           ["q2", 0],
         ]);
-        /** Collects requests whose lookups ended, as the model's `reset`. */
+        /** A computation that draws at the width the notebook has when it starts. */
+        const draw = (key: string) =>
+          Effect.gen(function* () {
+            counts.computes += 1;
+            const at = width;
+            const done = yield* Deferred.make<void, string>();
+            pending.set(key, done);
+            yield* Deferred.await(done);
+            return {
+              metadata: { width: at },
+              mimeType: "image/png",
+              data: new Uint8Array(1),
+            };
+          });
+        /** Checks what each ended lookup got against the model, then resets it. */
         const collect = Effect.gen(function* () {
-          for (const [request, entry] of fibers) {
-            const ended = yield* Fiber.await(entry.fiber).pipe(
+          for (const [request, { target, asked, fiber }] of fibers) {
+            const ended = yield* Fiber.await(fiber).pipe(
               Effect.timeoutOption("1 millis"),
             );
             if (ended._tag === "Some") {
               fibers.delete(request);
+              const picture = Exit.isSuccess(ended.value)
+                ? ended.value.value.picture.metadata
+                : "failed";
+              const index = request === "q1" ? 0 : 1;
+              const answered = model.observe().got[index];
+              expect(picture).toEqual(
+                answered === "failed" ? "failed" : { width: answered },
+              );
+              // A frame's picture shows the tile as wide as it was when the lookup asked.
+              if (target === "frame" && picture !== "failed") {
+                expect(picture).toEqual({ width: asked });
+              }
               model.reset(request);
             }
           }
@@ -174,23 +220,33 @@ describe("the render cache against its model", () => {
 
         for (const step of steps) {
           if (step._tag === "Lookup") {
+            if (step.patch) {
+              width = 940;
+              model.configure();
+            }
             if (fibers.has(step.request) || (asks.get(step.request) ?? 0) >= 2) {
               continue;
             }
             asks.set(step.request, (asks.get(step.request) ?? 0) + 1);
-            const fiber = yield* Effect.forkChild(
-              cache.lookup(step.key, compute(step.key)),
-            );
-            fibers.set(step.request, { key: step.key, fiber });
+            const key = digest(model.keyOf(step.target, width));
+            const fiber = yield* Effect.forkChild(cache.lookup(key, draw(key)));
+            fibers.set(step.request, { target: step.target, asked: width, fiber });
             yield* settle;
-            model.lookup(step.request, step.key);
+            model.lookup(step.request, step.target);
           } else {
-            yield* finish(step.key, step.ok);
+            const key = digest(model.keyOf(step.target, step.at));
+            const done = pending.get(key);
+            pending.delete(key);
+            if (done !== undefined) {
+              yield* step.ok
+                ? Deferred.succeed(done, undefined)
+                : Deferred.fail(done, "no picture");
+            }
             yield* settle;
             if (step.ok) {
-              model.computed(step.key);
+              model.computed(step.target, step.at);
             } else {
-              model.failed(step.key);
+              model.failed(step.target, step.at);
             }
           }
           yield* collect;
@@ -203,16 +259,16 @@ describe("the render cache against its model", () => {
             flight: [...status.flight].toSorted(),
           }).toEqual({
             computes: observed.computes,
-            memory: observed.memory,
-            disk: observed.disk.toSorted(),
-            flight: observed.flight,
+            memory: observed.memory.map(digest),
+            disk: observed.disk.map(digest).toSorted(),
+            flight: observed.flight.map(digest).toSorted(),
           });
         }
-        for (const entry of fibers.values()) {
-          yield* Fiber.interrupt(entry.fiber);
+        for (const { fiber } of fibers.values()) {
+          yield* Fiber.interrupt(fiber);
         }
       }).pipe(Effect.scoped),
-    { arbitrary: { runs: 25 } },
+    { arbitrary: { runs: 50 } },
   );
 });
 

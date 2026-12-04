@@ -3,7 +3,7 @@ import * as NodePath from "node:path";
 import * as NodeZlib from "node:zlib";
 import { describe, expect, it } from "@effect/vitest";
 import * as Gateway from "@mori/view/Gateway";
-import { Effect, Layer } from "effect";
+import { Deferred, Effect, Fiber, Layer } from "effect";
 import * as Cache from "../src/Cache.ts";
 import * as Png from "../src/Png.ts";
 import * as Raster from "../src/Raster.ts";
@@ -250,6 +250,16 @@ const pages = () => {
   return { drawn, page };
 };
 
+/** The renderer over a browser that draws pages with `page`. */
+const drawingIn = (page: Raster.Interface["page"]) =>
+  Render.layer.pipe(
+    Layer.provide([
+      Layer.succeed(Raster.Service, Raster.make(page)),
+      Cache.layerMemory,
+    ]),
+    Layer.provideMerge(Gateway.layer({ origin: "http://127.0.0.1:9" })),
+  );
+
 describe("an SVG that crashes resvg", () => {
   it.effect("fails the draw and leaves the renderer running", () =>
     Effect.gen(function* () {
@@ -267,15 +277,7 @@ describe("an SVG that crashes resvg", () => {
     Effect.gen(function* () {
       const browser = pages();
       const rendered = yield* render({ cell: "physics", width: 900 }).pipe(
-        Effect.provide(
-          Render.layer.pipe(
-            Layer.provide([
-              Layer.succeed(Raster.Service, Raster.make(browser.page)),
-              Cache.layerMemory,
-            ]),
-            Layer.provideMerge(Gateway.layer({ origin: "http://127.0.0.1:9" })),
-          ),
-        ),
+        Effect.provide(drawingIn(browser.page)),
       );
       expect(rendered.metadata).toMatchObject({ format: "png", renderer: "chromium" });
       expect(rendered.metadata.alt).toBe(
@@ -293,4 +295,73 @@ describe("an SVG that crashes resvg", () => {
       expect(problem.detail).toContain("resvg");
     }).pipe(Effect.provide(RenderLive)),
   );
+});
+
+/** The fixture with a frame of the scene beside the notes, the scene `width` wide. */
+const framed = (width: number) => ({
+  ...fixture,
+  canvas: {
+    ...fixture.canvas,
+    frames: [
+      {
+        id: "glance",
+        title: "At a glance",
+        layout: { row: [{ cell: "scene", width }, "notes"] },
+      },
+    ],
+  },
+});
+
+/** Renders the frame of `snapshot`. */
+const glance = (snapshot: typeof fixture) =>
+  Effect.flatMap(Render.Service, (renderer) =>
+    renderer.render({
+      target: { host: "h", notebook: "n" },
+      snapshot,
+      request: { frame: "glance" },
+    }),
+  );
+
+describe("a frame's picture", () => {
+  it.effect("draws again after a canvas patch widens a tile", () => {
+    // The trace an agent hit: render a frame, widen a tile, render the frame again.
+    const browser = pages();
+    return Effect.gen(function* () {
+      const narrow = yield* glance(framed(400));
+      const wide = yield* glance(framed(940));
+      expect(narrow.metadata.cached).toBe(false);
+      expect(wide.metadata).toMatchObject({ cached: false });
+      expect(wide.metadata.key).not.toBe(narrow.metadata.key);
+      expect(browser.drawn).toHaveLength(2);
+      expect((yield* glance(framed(940))).metadata.cached).toBe(true);
+    }).pipe(Effect.provide(drawingIn(browser.page)));
+  });
+
+  it.effect("draws its own picture when a patch lands while the old one draws", () => {
+    // The trace tla-ts found: a render after the patch joined the one before it.
+    const browser = pages();
+    return Effect.gen(function* () {
+      const gate = yield* Deferred.make<void>();
+      const renderer = yield* Effect.provide(
+        Render.Service,
+        drawingIn((shown, options) =>
+          Effect.andThen(Deferred.await(gate), browser.page(shown, options)),
+        ),
+      );
+      const draw = (snapshot: typeof fixture) =>
+        renderer.render({
+          target: { host: "h", notebook: "n" },
+          snapshot,
+          request: { frame: "glance" },
+        });
+      const narrow = yield* Effect.forkChild(draw(framed(400)));
+      yield* Effect.yieldNow;
+      const wide = yield* Effect.forkChild(draw(framed(940)));
+      yield* Effect.yieldNow;
+      yield* Deferred.succeed(gate, undefined);
+      const drawn = [yield* Fiber.join(narrow), yield* Fiber.join(wide)];
+      expect(drawn.map((rendered) => rendered.metadata.cached)).toEqual([false, false]);
+      expect(browser.drawn).toHaveLength(2);
+    }).pipe(Effect.provide(Gateway.layer({ origin: "http://127.0.0.1:9" })));
+  });
 });

@@ -27,6 +27,7 @@ import { Context, Effect, Layer, Schema } from "effect";
 import * as Canvas from "@mori/protocol/Canvas";
 import * as Cards from "./Cards.ts";
 import * as Cache from "./Cache.ts";
+import * as Key from "./Key.ts";
 import * as Media from "./Media.ts";
 import * as Png from "./Png.ts";
 import * as Raster from "./Raster.ts";
@@ -137,9 +138,6 @@ export const defaultWidth = 720;
 /** Device pixels per CSS pixel: 2 while the image fits the long edge, less for wide ones. */
 export const scaleFor = (width: number) =>
   Math.min(2, Math.floor((Png.longEdge / width) * 100) / 100);
-
-/** Bumped when a change to the renderer changes its pictures, so cached ones expire. */
-const version = "1";
 
 /** The cell a reference names: its id, its name, or the one cell defining that variable. */
 export function cellOf(
@@ -283,23 +281,6 @@ const document = (html: string, theme: Raster.Theme, title: string, css: string)
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="color-scheme" content="${theme}"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-src about:; font-src data:"><title>${title.replaceAll("<", "&lt;")}</title><style>${css}\nhtml{color-scheme:${theme}}body{margin:0;background:var(--surface)}</style></head><body>${html}</body></html>`;
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
-
-/** Everything a cell's picture depends on. */
-const revisionOf = (cell: Snapshot.Cell) => ({
-  id: cell.id,
-  label: cell.label,
-  status: cell.status,
-  execution: cell.execution,
-  output:
-    cell.output === null
-      ? null
-      : [
-          cell.output.mimetype,
-          cell.output.relation?.revision ?? digest(cell.output.data),
-        ],
-  error: cell.error,
-  console: cell.console.map((entry) => entry.id),
-});
 
 /** What a request shows: the target it names, its cells, and what the server renders. */
 interface Plan {
@@ -630,19 +611,15 @@ export const make = Effect.gen(function* () {
 
   const render: Interface["render"] = (input) =>
     Effect.gen(function* () {
-      const width = input.request.width ?? defaultWidth;
       const plan = yield* planOf(input.snapshot, input.request);
-      const key = digest({
-        version,
-        target: input.target,
-        plan: plan.target,
-        cells: plan.cells.map(revisionOf),
-        canvas: input.request.canvas === true ? input.snapshot.canvas : null,
-        width,
-        theme: input.request.theme ?? "light",
-        format: input.request.format ?? "png",
-        offset: input.request.offset ?? 0,
-      });
+      const key = digest(
+        Key.dependencies({
+          target: input.target,
+          canvas: input.snapshot.canvas,
+          request: input.request,
+          cells: plan.cells,
+        }),
+      );
       const found = yield* cache.lookup(
         key,
         Effect.map(draw(input, key), (rendered) => ({

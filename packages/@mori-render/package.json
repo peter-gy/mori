@@ -13,6 +13,7 @@
     "./Chromium": "./src/Chromium.ts",
     "./Endpoint": "./src/Endpoint.ts",
     "./Frame": "./src/Frame.ts",
+    "./Key": "./src/Key.ts",
     "./Media": "./src/Media.ts",
     "./Raster": "./src/Raster.ts",
     "./RelationTable": "./src/relation/RelationTable.ts",

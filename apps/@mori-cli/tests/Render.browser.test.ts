@@ -40,6 +40,7 @@ const Reply = Schema.Struct({
     renderer: Schema.String,
     alt: Schema.String,
     notes: Schema.Array(Schema.String),
+    cached: Schema.Boolean,
   }),
   data: Schema.String,
 });
@@ -336,6 +337,22 @@ describe("the render endpoint", () => {
     expect(frame.renderer).toBe("chromium");
     expect(Math.max(frame.image.width, frame.image.height)).toBeLessThanOrEqual(1568);
     expect(inked(frame.image)).toBeGreaterThan(0.03);
+    // A patch that widens a tile draws the frame again rather than answering the old one.
+    await agent("notebook_configure", {
+      ...target,
+      canvas: {
+        frames: [
+          {
+            id: "day",
+            title: "The day",
+            layout: { row: [{ cell: "chart", width: 900 }, { column: ["rushes"] }] },
+          },
+        ],
+      },
+    });
+    const wider = await render("compose", { notebook: "coffee.mori", frame: "day" });
+    expect(wider.cached).toBe(false);
+    expect(wider.image.width).not.toBe(frame.image.width);
     const canvas = await render("compose", { notebook: "coffee.mori", canvas: true });
     expect(canvas).toMatchObject({ renderer: "chromium", width: 1520, height: 950 });
     expect(inked(canvas.image)).toBeGreaterThan(0.02);
