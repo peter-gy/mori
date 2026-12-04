@@ -13,9 +13,11 @@
     "check": "vp check",
     "knip": "knip",
     "format": "vp fmt",
-    "test": "vp test run",
-    "test:coverage": "vp test run --coverage --project unit",
+    "test": "bun run test:pure && bun run test:integration && bun run test:browser",
+    "test:pure": "vp test run --project pure",
+    "test:integration": "vp test run --project integration",
     "test:browser": "vp test run --project browser",
+    "test:coverage": "vp test run --project pure --coverage",
     "setup": "bun scripts/setup.ts",
     "verify": "node scripts/verify.ts",
     "verify:drift": "node scripts/verify.ts --drift"

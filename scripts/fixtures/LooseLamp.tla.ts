@@ -1,6 +1,6 @@
 /**
- * The lamp of `Lamp.tla.ts` with unplugging that leaves it on, which `verify.test.ts`
- * checks fails.
+ * The lamp of `Lamp.tla.ts` with unplugging that leaves it on, which
+ * `verify.integration.test.ts` checks fails.
  *
  * @module
  */

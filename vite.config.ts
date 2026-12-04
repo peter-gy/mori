@@ -1,27 +1,50 @@
 import cloudflare from "@cloudflare/oxlint-config/vite-plus";
 import * as Vite from "vite-plus";
 
-const browser = ["apps/**/*.browser.test.ts", "apps/@mori-cli/tests/Browser.test.ts"];
+const roots = ["apps", "packages", "examples", "scripts"];
+const tests = (suffix: string) => roots.map((root) => `${root}/**/*${suffix}`);
+const integration = tests(".integration.test.ts");
+const browser = tests(".browser.test.ts");
 
+// A test file's suffix names the heaviest boundary it crosses. `*.test.ts` stays in
+// process, `*.integration.test.ts` starts engines, worker runtimes, HTTP listeners or
+// processes, and `*.browser.test.ts` drives Chromium against live hosts. Every case
+// must pass on its first attempt, so no project retries.
 export default Vite.defineConfig({
   test: {
+    retry: 0,
     projects: [
       {
         extends: true,
         test: {
-          name: "unit",
-          include: [
-            "apps/**/*.test.ts",
-            "packages/**/*.test.ts",
-            "examples/**/*.test.ts",
-            "scripts/**/*.test.ts",
-          ],
-          exclude: [...Vite.defaultExclude, ...browser],
+          name: "pure",
+          include: tests(".test.ts"),
+          exclude: [...Vite.defaultExclude, ...integration, ...browser],
+          maxWorkers: 2,
+          testTimeout: 5000,
+          hookTimeout: 10_000,
         },
       },
-      // Playwright drives Chromium against live hosts, so a test can lose a race with
-      // a loaded runner. These tests get two retries and run without coverage.
-      { extends: true, test: { name: "browser", include: browser, retry: 2 } },
+      {
+        extends: true,
+        test: {
+          name: "integration",
+          include: integration,
+          fileParallelism: false,
+          testTimeout: 30_000,
+          hookTimeout: 60_000,
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "browser",
+          include: browser,
+          fileParallelism: false,
+          testTimeout: 60_000,
+          hookTimeout: 120_000,
+        },
+      },
     ],
     coverage: {
       provider: "v8",

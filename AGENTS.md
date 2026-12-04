@@ -75,7 +75,7 @@ basics guide it links and the guide for the task at hand.
 
 ## Agent toolkit
 
-[@mori/agent](packages/@mori-agent/README.md) serves `mori mcp` and `mori agent` from one Effect toolkit in [Tools.ts](packages/@mori-agent/src/Tools.ts), implemented in [Handlers.ts](packages/@mori-agent/src/Handlers.ts). A tool that performs a protocol operation is named after its id with dots replaced by underscores, and its description starts with the contract's summary. Keep descriptions to what a caller needs to choose the tool, because a harness shows every tool at once, and put the workflow in a guide. Add the tool beside the operation when a feature adds one, and cover it through an MCP session in [Agent.test.ts](apps/@mori-cli/tests/Agent.test.ts).
+[@mori/agent](packages/@mori-agent/README.md) serves `mori mcp` and `mori agent` from one Effect toolkit in [Tools.ts](packages/@mori-agent/src/Tools.ts), implemented in [Handlers.ts](packages/@mori-agent/src/Handlers.ts). A tool that performs a protocol operation is named after its id with dots replaced by underscores, and its description starts with the contract's summary. Keep descriptions to what a caller needs to choose the tool, because a harness shows every tool at once, and put the workflow in a guide. Add the tool beside the operation when a feature adds one, and cover it through an MCP session in [Agent.integration.test.ts](apps/@mori-cli/tests/Agent.integration.test.ts).
 
 Keep every result short enough for a terminal to show whole, because a harness cuts a long one and the agent may then fail to parse it. A read that can grow with the notebook returns an overview first, such as `notebook_read`'s line per cell or `sql_catalog`'s relation names, and the details only for what the agent names, through `Digest.page`, which names what did not fit in `more` for the next call. Measure the largest demo notebooks' default reads when you change what a read returns.
 
@@ -164,6 +164,21 @@ streams, the HTTP API, or the files discovery writes. The
 test can produce runs, inputs, failures, and crashes without an engine. Use
 `it.live` when a test waits on real time and `TestClock` when it controls time.
 
+A test file's suffix picks its Vitest project in [vite.config.ts](vite.config.ts),
+and each project runs as its own CI job. Name the file after the heaviest boundary
+it crosses.
+
+| Suffix                  | Project       | Boundary                                                                   | Case / hook timeout | Files at once | Coverage |
+| ----------------------- | ------------- | -------------------------------------------------------------------------- | ------------------- | ------------- | -------- |
+| `*.test.ts`             | `pure`        | In process: scripted backends, injected fetch, rendered scenes, temp files | 5 / 10 s            | 2             | yes      |
+| `*.integration.test.ts` | `integration` | Real engines, worker runtimes, HTTP listeners, CLI processes, marimo       | 30 / 60 s           | 1             | no       |
+| `*.browser.test.ts`     | `browser`     | Playwright Chromium against live hosts                                     | 60 / 120 s          | 1             | no       |
+
+No project retries, so a case has to pass on its first attempt. Give every case its
+own root directory, notebook, and runtime, and stop what it started in a finalizer
+that also runs when an assertion fails. Assert on the output the contract names,
+such as a table's cells or a run's outcome, rather than on text anywhere on the page.
+
 ## Commits and PRs
 
 Commits and pull requests help people understand what the code alone cannot
@@ -241,6 +256,9 @@ bun run check
 bun run knip
 bun run format
 bun run verify
-bun run test
-bun run test:coverage
+bun run test              # every project in turn
+bun run test:pure
+bun run test:coverage     # pure, with V8 coverage
+bun run test:integration  # needs MARIMO_CHECKOUT for the Python tests
+bun run test:browser      # needs `bunx playwright install chromium` in apps/@mori-cli
 ```

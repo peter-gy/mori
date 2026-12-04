@@ -1,5 +1,6 @@
 /**
- * A lamp that turns on only while plugged in, which `verify.test.ts` checks passes.
+ * A lamp that turns on only while plugged in, which `verify.integration.test.ts`
+ * checks passes.
  *
  * @module
  */

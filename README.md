@@ -148,7 +148,7 @@ yield * report(Backend.Event.OutputDisplayed({ executionId, media }));
 yield * report(Backend.Event.VariableBound({ executionId, name, preview }));
 ```
 
-Core owns run ordering, cell versions and event streams. `serveHost` mounts the protocol on loopback and publishes a discovery record for the lifetime of the listener. The [arithmetic host test](examples/hosts/arithmetic.test.ts) drives it with the stock marimo client.
+Core owns run ordering, cell versions and event streams. `serveHost` mounts the protocol on loopback and publishes a discovery record for the lifetime of the listener. The [arithmetic host test](examples/hosts/arithmetic.integration.test.ts) drives it with the stock marimo client.
 
 ### Available hosts
 
