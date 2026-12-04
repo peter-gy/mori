@@ -1,7 +1,8 @@
 /**
  * A host stopped in the middle of a save, as when its process dies, and the next host
- * that serves the same directory. A barrier freezes the save for good after its first
- * change to the names in the notebook's directory.
+ * that serves the same directory. A barrier freezes the save after its first change to
+ * the names in the notebook's directory. The save stays frozen while the next host
+ * reads the directory, and the test unwinds it afterwards so its open files close.
  */
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
@@ -15,12 +16,19 @@ import { JsHost } from "../src/index.ts";
 import { notebookFile, until } from "./host.ts";
 
 const barrier = vi.hoisted(() => {
-  const state = { armed: false, frozen: false };
+  const state = {
+    armed: false,
+    frozen: false,
+    /** Fails the frozen save, as the process ending would end it. */
+    unwind: () => {},
+  };
   const stop = async () => {
     if (state.armed) {
       state.armed = false;
       state.frozen = true;
-      await new Promise(() => {});
+      await new Promise<never>((_, reject) => {
+        state.unwind = () => reject(new Error("The host stopped"));
+      });
     }
   };
   return { state, stop };
@@ -97,16 +105,21 @@ it("leaves the notebook at its path for the next host when a save stops after it
     throw new Error("The notebook is missing");
   }
   barrier.state.armed = true;
-  void Files.save(
+  const saving = Files.save(
     root,
     "book.js",
     notebookFile({ a: "const a = 2;" }),
     base,
     undefined,
-  );
+  ).catch(() => undefined);
   await until(async () => barrier.state.frozen);
 
-  expect(await listed(root)).toEqual(["book.js"]);
+  try {
+    expect(await listed(root)).toEqual(["book.js"]);
+  } finally {
+    barrier.state.unwind();
+    await saving;
+  }
 });
 
 it("lists none of the files a save leaves beside a notebook", async () => {
