@@ -9,7 +9,6 @@ import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import * as NodeUrl from "node:url";
-import * as NodeUtil from "node:util";
 import { Client } from "@mori/clients/Client";
 import { NotebookSession } from "@mori/clients/Session";
 import * as DocumentFile from "@mori/core/DocumentFile";
@@ -28,12 +27,11 @@ import * as AgentReads from "@mori/agent/Reads";
 import * as AgentTools from "@mori/agent/Tools";
 import { Effect, Exit, Layer, Schema, Scope, Stream } from "effect";
 import * as Playwright from "playwright";
-import { afterAll, beforeAll, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, expect, inject, it } from "vite-plus/test";
 import { serveHost } from "../src/Serve.ts";
 import * as Web from "../src/Web.ts";
 
 const root = NodeUrl.fileURLToPath(new URL("../../..", import.meta.url));
-const execFile = NodeUtil.promisify(NodeChild.execFile);
 const responds = (suffix: string) => (response: Playwright.Response) =>
   new URL(response.url()).pathname.endsWith(suffix);
 
@@ -101,7 +99,7 @@ let stock: Marimo.Server | undefined;
 
 beforeAll(async () => {
   directory = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-browser-"));
-  web = NodePath.join(directory, "web");
+  web = inject("web");
   const notebooks = NodePath.join(directory, "notebooks");
   const manual = NodePath.join(directory, "manual");
 
@@ -233,14 +231,6 @@ beforeAll(async () => {
   await NodeFs.writeFile(
     NodePath.join(notebooks, "large-output.js"),
     '// @cell output\n"abc🌱".repeat(7000) + "end of output";\n',
-  );
-  await execFile(
-    NodePath.join(root, "node_modules/.bin/vp"),
-    ["build", "--outDir", web, "--emptyOutDir"],
-    {
-      cwd: NodePath.join(root, "apps/@mori-web"),
-      env: { ...process.env, NODE_ENV: "production" },
-    },
   );
 
   const lua = await writeLuaExamples(NodePath.join(directory, "lua"));

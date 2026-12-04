@@ -6,16 +6,13 @@
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
-import * as NodeChild from "node:child_process";
-import * as NodeUtil from "node:util";
 import { JsHost } from "@mori/js";
 import { Effect, Exit, Scope } from "effect";
 import * as Playwright from "playwright";
-import { afterAll, beforeAll, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, expect, inject, it } from "vite-plus/test";
 import { serveHost } from "../src/Serve.ts";
 import * as Web from "../src/Web.ts";
 
-const root = NodePath.resolve(import.meta.dirname, "../../..");
 const scope = Scope.makeUnsafe();
 const names = ["alpha", "beta", "gamma", "delta"];
 const source = names
@@ -27,19 +24,14 @@ let launch: string;
 
 beforeAll(async () => {
   directory = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-cell-order-"));
-  const web = NodePath.join(directory, "web");
+  const web = inject("web");
   const notebooks = NodePath.join(directory, "notebooks");
   await NodeFs.mkdir(notebooks);
-  await Promise.all([
-    ...["mouse", "touch", "keyboard", "escape", "race", "undo"].map((name) =>
+  await Promise.all(
+    ["mouse", "touch", "keyboard", "escape", "race", "undo"].map((name) =>
       NodeFs.writeFile(NodePath.join(notebooks, `${name}.js`), source),
     ),
-    NodeUtil.promisify(NodeChild.execFile)(
-      NodePath.join(root, "node_modules/.bin/vp"),
-      ["build", "--outDir", web],
-      { cwd: NodePath.join(root, "apps/@mori-web") },
-    ),
-  ]);
+  );
   const served = await Effect.runPromise(
     Effect.gen(function* () {
       const js = yield* serveHost({

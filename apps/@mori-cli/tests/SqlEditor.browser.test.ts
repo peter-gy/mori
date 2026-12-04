@@ -1,13 +1,11 @@
-import * as Child from "node:child_process";
 import * as Fs from "node:fs/promises";
 import * as Os from "node:os";
 import * as Path from "node:path";
 import * as Timers from "node:timers/promises";
-import * as Util from "node:util";
 import { SqlHost, writeExamples } from "@mori/sql";
 import { Effect, Exit, Scope } from "effect";
 import * as Playwright from "playwright";
-import { afterAll, beforeAll, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, expect, inject, it } from "vite-plus/test";
 import { serveHost } from "../src/Serve.ts";
 import * as Web from "../src/Web.ts";
 
@@ -15,7 +13,6 @@ const engines = ["duckdb", "sqlite"] as const;
 const databases = { duckdb: "ecommerce_analytics", sqlite: "research_graph" } as const;
 /** A relation cell of each example database, which the tests edit as a SQL cell. */
 const relations = { duckdb: "Code of shop__orders", sqlite: "Code of papers" } as const;
-const root = Path.resolve(import.meta.dirname, "../../..");
 const scope = Scope.makeUnsafe();
 let browser: Playwright.Browser;
 let directory: string;
@@ -34,18 +31,11 @@ const wrap = (sql: string) => `${around.head}\n${sql}\n${around.tail}`;
 
 beforeAll(async () => {
   directory = await Fs.mkdtemp(Path.join(Os.tmpdir(), "mori-sql-browser-"));
-  const web = Path.join(directory, "web");
+  const web = inject("web");
   const paths = engines.map((engine) =>
     Path.join(directory, `${databases[engine]}.${engine}`),
   );
-  await Promise.all([
-    writeExamples(directory),
-    Util.promisify(Child.execFile)(
-      Path.join(root, "node_modules/.bin/vp"),
-      ["build", "--outDir", web],
-      { cwd: Path.join(root, "apps/@mori-web") },
-    ),
-  ]);
+  await writeExamples(directory);
   const served = await Effect.runPromise(
     Effect.gen(function* () {
       const upstream = yield* serveHost({

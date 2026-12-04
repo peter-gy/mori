@@ -43,6 +43,7 @@ export default Vite.defineConfig({
         test: {
           name: "browser",
           include: browser,
+          globalSetup: ["apps/@mori-cli/tests/bundle.ts"],
           fileParallelism: false,
           testTimeout: 60_000,
           hookTimeout: 120_000,

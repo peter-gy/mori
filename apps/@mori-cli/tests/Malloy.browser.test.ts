@@ -3,16 +3,14 @@
  * the table viewer and follows a parameter, and a composite notebook whose Malloy
  * cells read SQL and JavaScript tables, feed a Lua drawing, and link a Malloy query.
  */
-import * as Child from "node:child_process";
 import * as Fs from "node:fs/promises";
 import * as Os from "node:os";
 import * as Path from "node:path";
-import * as Util from "node:util";
 import { ComposeHost, Engines } from "@mori/compose";
 import { MalloyHost, writeExamples } from "@mori/malloy";
 import { Effect, Exit, Scope } from "effect";
 import * as Playwright from "playwright";
-import { afterAll, beforeAll, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, expect, inject, it } from "vite-plus/test";
 import { serveHost } from "../src/Serve.ts";
 import * as Sources from "../src/Sources.ts";
 import * as Web from "../src/Web.ts";
@@ -28,7 +26,7 @@ beforeAll(async () => {
   directory = await Fs.realpath(
     await Fs.mkdtemp(Path.join(Os.tmpdir(), "mori-malloy-browser-")),
   );
-  const web = Path.join(directory, "web");
+  const web = inject("web");
   const malloy = await writeExamples(Path.join(directory, "malloy"));
   // Each viewport opens its own copy, so each starts from the file's parameters with
   // no runtime, while the composite links the original.
@@ -41,11 +39,6 @@ beforeAll(async () => {
   await Fs.copyFile(
     Path.join(root, "examples/compose/coffee.mori"),
     Path.join(compose, "coffee.mori"),
-  );
-  await Util.promisify(Child.execFile)(
-    Path.join(root, "node_modules/.bin/vp"),
-    ["build", "--outDir", web],
-    { cwd: Path.join(root, "apps/@mori-web") },
   );
   const served = await Effect.runPromise(
     Effect.gen(function* () {

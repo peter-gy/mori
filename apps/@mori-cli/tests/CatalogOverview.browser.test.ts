@@ -1,15 +1,13 @@
-import * as Child from "node:child_process";
 import * as Fs from "node:fs/promises";
 import * as Os from "node:os";
 import * as Path from "node:path";
 import * as Timers from "node:timers/promises";
-import * as Util from "node:util";
 import { Client } from "@mori/clients/Client";
 import * as Host from "@mori/core/Host";
 import { SqlHost, writeExamples } from "@mori/sql";
 import { Effect, Exit, Layer, Scope } from "effect";
 import * as Playwright from "playwright";
-import { afterAll, beforeAll, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, expect, inject, it } from "vite-plus/test";
 import { serveHost } from "../src/Serve.ts";
 import * as Web from "../src/Web.ts";
 
@@ -17,7 +15,6 @@ const scenarios = [
   { engine: "duckdb", database: "ecommerce_analytics", width: 1440, height: 900 },
   { engine: "sqlite", database: "research_graph", width: 390, height: 844 },
 ] as const;
-const root = Path.resolve(import.meta.dirname, "../../..");
 const scope = Scope.makeUnsafe();
 let browser: Playwright.Browser;
 let directory: string;
@@ -38,18 +35,11 @@ const fixture = `
 
 beforeAll(async () => {
   directory = await Fs.mkdtemp(Path.join(Os.tmpdir(), "mori-catalog-browser-"));
-  const web = Path.join(directory, "web");
+  const web = inject("web");
   const paths = scenarios.map(({ engine, database }) =>
     Path.join(directory, `${database}.${engine}`),
   );
-  await Promise.all([
-    writeExamples(directory),
-    Util.promisify(Child.execFile)(
-      Path.join(root, "node_modules/.bin/vp"),
-      ["build", "--outDir", web],
-      { cwd: Path.join(root, "apps/@mori-web") },
-    ),
-  ]);
+  await writeExamples(directory);
   const { host } = await Effect.runPromise(
     SqlHost.make({ files: paths, readWrite: true, pollIntervalMs: 0 }).pipe(
       Scope.provide(scope),

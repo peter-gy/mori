@@ -7,9 +7,8 @@ import * as Child from "node:child_process";
 import * as Fs from "node:fs/promises";
 import * as Os from "node:os";
 import * as Path from "node:path";
-import * as Util from "node:util";
 import * as Playwright from "playwright";
-import { afterAll, beforeAll, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, expect, inject, it } from "vite-plus/test";
 
 const root = Path.resolve(import.meta.dirname, "../../..");
 const main = Path.join(root, "apps/@mori-cli/src/main.ts");
@@ -34,12 +33,7 @@ beforeAll(async () => {
     return;
   }
   directory = await Fs.mkdtemp(Path.join(Os.tmpdir(), "mori-examples-browser-"));
-  const web = Path.join(directory, "web");
-  await Util.promisify(Child.execFile)(
-    Path.join(root, "node_modules/.bin/vp"),
-    ["build", "--outDir", web],
-    { cwd: Path.join(root, "apps/@mori-web") },
-  );
+  const web = inject("web");
   const child = Child.spawn(
     "bun",
     [

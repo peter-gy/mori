@@ -2,21 +2,18 @@
  * Lua notebooks in the production web build: a live input that redraws an animated
  * SVG, and a composite notebook whose SQL table a Lua cell draws.
  */
-import * as Child from "node:child_process";
 import * as Fs from "node:fs/promises";
 import * as Os from "node:os";
 import * as Path from "node:path";
-import * as Util from "node:util";
 import { ComposeHost, Engines, Format } from "@mori/compose";
 import * as Protocol from "@mori/core/Protocol";
 import { LuaHost, writeExamples } from "@mori/lua";
 import { Effect, Exit, Scope } from "effect";
 import * as Playwright from "playwright";
-import { afterAll, beforeAll, expect, it } from "vite-plus/test";
+import { afterAll, beforeAll, expect, inject, it } from "vite-plus/test";
 import { serveHost } from "../src/Serve.ts";
 import * as Web from "../src/Web.ts";
 
-const root = Path.resolve(import.meta.dirname, "../../..");
 const scope = Scope.makeUnsafe();
 let browser: Playwright.Browser;
 let directory: string;
@@ -47,7 +44,7 @@ const sales = Format.encode({
 
 beforeAll(async () => {
   directory = await Fs.mkdtemp(Path.join(Os.tmpdir(), "mori-lua-browser-"));
-  const web = Path.join(directory, "web");
+  const web = inject("web");
   const lua = await writeExamples(Path.join(directory, "lua"));
   // Each viewport opens its own copy, so each starts from a fresh runtime.
   await Fs.copyFile(Path.join(lua, "physics.lua"), Path.join(lua, "phone.lua"));
@@ -56,11 +53,6 @@ beforeAll(async () => {
   await Fs.mkdir(compose);
   await Fs.writeFile(Path.join(compose, "sales.mori"), sales);
   await Fs.writeFile(Path.join(compose, "styles.mori"), sales);
-  await Util.promisify(Child.execFile)(
-    Path.join(root, "node_modules/.bin/vp"),
-    ["build", "--outDir", web],
-    { cwd: Path.join(root, "apps/@mori-web") },
-  );
   const served = await Effect.runPromise(
     Effect.gen(function* () {
       const luaHost = yield* serveHost({
