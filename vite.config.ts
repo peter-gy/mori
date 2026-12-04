@@ -1,5 +1,6 @@
 import cloudflare from "@cloudflare/oxlint-config/vite-plus";
 import * as Vite from "vite-plus";
+import { Sequencer } from "./scripts/shard.ts";
 
 const roots = ["apps", "packages", "examples", "scripts"];
 const tests = (suffix: string) => roots.map((root) => `${root}/**/*${suffix}`);
@@ -9,10 +10,12 @@ const browser = tests(".browser.test.ts");
 // A test file's suffix names the heaviest boundary it crosses. `*.test.ts` stays in
 // process, `*.integration.test.ts` starts engines, worker runtimes, HTTP listeners or
 // processes, and `*.browser.test.ts` drives Chromium against live hosts. Every case
-// must pass on its first attempt, so no project retries.
+// must pass on its first attempt, so no project retries. `--shard` splits a project
+// across CI runners by the durations in scripts/durations.json.
 export default Vite.defineConfig({
   test: {
     retry: 0,
+    sequence: { sequencer: Sequencer },
     projects: [
       {
         extends: true,
