@@ -145,6 +145,9 @@ const drawTimeout = 30_000;
 
 const child = new URL("./internal/resvg.ts", import.meta.url);
 
+/** The message of a panic resvg printed to stderr before its process aborts. */
+const panicked = (errors: string) => /panicked at [^\n]*\n([^\n]+)/.exec(errors)?.[1];
+
 /** Draws `request` in a new resvg process, which ends after its one reply. */
 const drawn = (request: Resvg.Request) =>
   Effect.callback<Image, RenderProblem | Crashed>((resume) => {
@@ -158,8 +161,16 @@ const drawn = (request: Resvg.Request) =>
     let errors = "";
     let replied = false;
     let late = false;
+    // An abort can take long to end the process, so a panic answers once it is printed.
     worker.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
       errors = (errors + chunk).slice(-4096);
+      const panic = panicked(errors);
+      if (panic !== undefined && !replied) {
+        replied = true;
+        clearTimeout(timer);
+        worker.kill("SIGKILL");
+        resume(Effect.fail(new Crashed({ detail: `resvg panicked: ${panic.trim()}` })));
+      }
     });
     const timer = setTimeout(() => {
       late = true;
@@ -194,8 +205,7 @@ const drawn = (request: Resvg.Request) =>
       if (replied) {
         return;
       }
-      // resvg prints a panic's message to stderr before the process aborts.
-      const panic = /panicked at [^\n]*\n([^\n]+)/.exec(errors)?.[1];
+      const panic = panicked(errors);
       resume(
         Effect.fail(
           new Crashed({
