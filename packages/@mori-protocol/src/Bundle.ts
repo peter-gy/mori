@@ -6,6 +6,12 @@
  * representation they draw best and skip the types they don't know, so stock marimo
  * clients keep their HTML while mori draws the SVG or the Markdown.
  *
+ * marimo accepts two shapes. An object maps media types to representations and keeps
+ * per-type metadata under {@link metadataKey}. A tuple `[representations, metadata]`
+ * keeps it in its second element. mori's descriptions of an output, such as the table
+ * it shows, travel as namespaced metadata in whichever shape the bundle has, so marimo's
+ * renderer, which makes a tab of every representation, draws the output unchanged.
+ *
  * @example
  * ```ts
  * import * as Bundle from "@mori/protocol/Bundle";
@@ -21,37 +27,14 @@ import { Option, Schema } from "effect";
 /** The media type of a bundle, whose data is a JSON object of media type to data. */
 export const mimetype = "application/vnd.marimo+mimebundle";
 
+/** The key of an object bundle that holds its metadata rather than a representation. */
+export const metadataKey = "__metadata__";
+
 /** A bundle of `representations`, in the order a client that can't choose reads them. */
 export const make = (representations: Readonly<Record<string, string>>) => ({
   mimetype,
   data: JSON.stringify(representations),
 });
-
-const decode = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Json)),
-);
-
-/**
- * A bundle's representations by media type, or undefined for media that isn't a valid
- * bundle. A representation that isn't text, such as a Vega spec, comes back as JSON.
- */
-export function representations(media: {
-  readonly mimetype: string;
-  readonly data: string;
-}): ReadonlyMap<string, string> | undefined {
-  if (media.mimetype !== mimetype) {
-    return undefined;
-  }
-  const decoded = Option.getOrUndefined(decode(media.data));
-  return decoded === undefined
-    ? undefined
-    : new Map(
-        Object.entries(decoded).map(([type, value]) => [
-          type,
-          typeof value === "string" ? value : JSON.stringify(value),
-        ]),
-      );
-}
 
 /** Media as an output or console entry carries it. */
 export interface Media {
@@ -59,60 +42,115 @@ export interface Media {
   readonly data: string;
 }
 
-/**
- * `media` with `representations` added, as a bundle.
- *
- * Media that is already a bundle keeps its representations, other media becomes the
- * bundle's first representation, and null media gives a bundle of `representations`
- * alone. A representation that isn't text, such as a descriptor object, stays JSON.
- */
-export function extend(
-  media: Media | null,
-  representations: Readonly<Record<string, Schema.Json>>,
-): Media {
-  const own: Record<string, Schema.Json> =
-    media === null
-      ? {}
-      : media.mimetype === mimetype
-        ? { ...Option.getOrElse(decode(media.data), () => ({})) }
-        : { [media.mimetype]: media.data };
-  return { mimetype, data: JSON.stringify({ ...own, ...representations }) };
+type Json = Schema.Json;
+type JsonObject = { readonly [key: string]: Json };
+
+const decode = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json));
+
+const isObject = (value: Json | undefined): value is JsonObject =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const isArray = (value: Json | undefined): value is ReadonlyArray<Json> =>
+  Array.isArray(value);
+
+/** A bundle's representations and metadata, and the shape that holds them. */
+interface Parsed {
+  readonly tuple: boolean;
+  readonly representations: JsonObject;
+  readonly metadata: JsonObject;
 }
 
-/** A representation taken out of a bundle, and the media left without it. */
+function parse(media: Media | null): Parsed | undefined {
+  if (media === null || media.mimetype !== mimetype) {
+    return undefined;
+  }
+  const value = Option.getOrUndefined(decode(media.data));
+  if (isArray(value)) {
+    const [representations, metadata = {}] = value;
+    return value.length <= 2 && isObject(representations) && isObject(metadata)
+      ? { tuple: true, representations, metadata }
+      : undefined;
+  }
+  if (!isObject(value)) {
+    return undefined;
+  }
+  const { [metadataKey]: metadata = {}, ...representations } = value;
+  return isObject(metadata) ? { tuple: false, representations, metadata } : undefined;
+}
+
+function write(parsed: Parsed): Media {
+  const metadata = Object.keys(parsed.metadata).length > 0;
+  const data: Json = parsed.tuple
+    ? [parsed.representations, parsed.metadata]
+    : metadata
+      ? { ...parsed.representations, [metadataKey]: parsed.metadata }
+      : parsed.representations;
+  return { mimetype, data: JSON.stringify(data) };
+}
+
+const text = (value: Json) =>
+  typeof value === "string" ? value : JSON.stringify(value);
+
+/**
+ * A bundle's representations by media type, without its metadata, or undefined for
+ * media that isn't a valid bundle. A representation that isn't text, such as a Vega
+ * spec, comes back as JSON.
+ */
+export function representations(media: Media): ReadonlyMap<string, string> | undefined {
+  const parsed = parse(media);
+  return parsed === undefined
+    ? undefined
+    : new Map(
+        Object.entries(parsed.representations).map(([type, value]) => [
+          type,
+          text(value),
+        ]),
+      );
+}
+
+/**
+ * `media` with `value` as its metadata under `key`.
+ *
+ * A bundle keeps its shape, its representations, and the metadata it had. Other media
+ * becomes an object bundle whose one representation it is.
+ */
+export function annotate(media: Media, key: string, value: Json): Media {
+  const parsed = parse(media) ?? {
+    tuple: false,
+    representations: { [media.mimetype]: media.data },
+    metadata: {},
+  };
+  return write({ ...parsed, metadata: { ...parsed.metadata, [key]: value } });
+}
+
+/** Metadata taken out of a bundle, and the media left without it. */
 export interface Taken {
   readonly media: Media | null;
-  readonly value: Schema.Json | undefined;
+  readonly value: Json | undefined;
 }
 
 /**
- * Takes the representation of `type` out of a bundle.
+ * Takes the metadata under `key` out of a bundle.
  *
- * Returns the representation, undefined when the media holds none, and the media
- * without it: the one representation left as plain media, the rest as a bundle, or
- * null when nothing is left.
+ * Returns the value, undefined when the media holds none, and the media without it. An
+ * object bundle left with one representation and no metadata becomes that plain media,
+ * as {@link annotate} found it.
  */
-export function take(media: Media | null, type: string): Taken {
-  if (media === null || media.mimetype !== mimetype) {
+export function take(media: Media | null, key: string): Taken {
+  const parsed = parse(media);
+  if (parsed === undefined || !(key in parsed.metadata)) {
     return { media, value: undefined };
   }
-  const decoded = Option.getOrUndefined(decode(media.data));
-  if (decoded === undefined || !(type in decoded)) {
-    return { media, value: undefined };
-  }
-  const { [type]: value, ...rest } = decoded;
-  const left = Object.entries(rest);
+  const { [key]: value, ...metadata } = parsed.metadata;
+  const left = Object.entries(parsed.representations);
   const [only] = left;
   return {
     value,
     media:
-      left.length === 0
-        ? null
-        : left.length === 1 && only !== undefined
-          ? {
-              mimetype: only[0],
-              data: typeof only[1] === "string" ? only[1] : JSON.stringify(only[1]),
-            }
-          : { mimetype, data: JSON.stringify(rest) },
+      !parsed.tuple && Object.keys(metadata).length === 0 && left.length <= 1
+        ? only === undefined
+          ? null
+          : { mimetype: only[0], data: text(only[1]) }
+        : write({ ...parsed, metadata }),
   };
 }

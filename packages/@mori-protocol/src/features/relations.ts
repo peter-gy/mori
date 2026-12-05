@@ -2,8 +2,8 @@
  * Query and export the immutable rows retained for an execution's displayed table.
  *
  * A host that shows a table describes it inside the output record that shows it: the
- * output's media is a marimo mimebundle whose {@link mediaType} representation is the
- * table's {@link Descriptor}, beside the HTML or text a client without this feature
+ * output's media is a marimo mimebundle whose metadata holds the table's
+ * {@link Descriptor} under {@link metadataKey}, beside the HTML or text every client
  * draws. The table lives as long as that output shows it, so a client never pairs two
  * records. The [spec](../../features/relations/spec.md) defines the queries.
  *
@@ -48,8 +48,8 @@ export const Descriptor = Schema.Struct({
 });
 export type Descriptor = typeof Descriptor.Type;
 
-/** The media type of a table's descriptor inside an output's mimebundle. */
-export const mediaType = "application/vnd.mori.relation+json";
+/** The metadata key of a table's descriptor in an output's mimebundle. */
+export const metadataKey = "mori.relation";
 
 /**
  * A table as a client addresses it: the descriptor of the output `id` shows, which
@@ -62,11 +62,22 @@ export const Relation = Schema.Struct({
 }).annotate({ identifier: "MoriRelation" });
 export type Relation = typeof Relation.Type;
 
-/** Output media that also describes the table it shows. */
+/**
+ * Output media that also describes the table it shows. A table that came without
+ * media shows its shape as text, so every client draws something.
+ */
 export const attach = (
   media: { readonly mimetype: string; readonly data: string } | null,
   descriptor: Descriptor,
-) => Bundle.extend(media, { [mediaType]: Schema.encodeSync(Descriptor)(descriptor) });
+) =>
+  Bundle.annotate(
+    media ?? {
+      mimetype: "text/plain",
+      data: `${descriptor.columns.map((column) => column.name).join(", ")} (${descriptor.rows} ${descriptor.rows === 1 ? "row" : "rows"})`,
+    },
+    metadataKey,
+    Schema.encodeSync(Descriptor)(descriptor),
+  );
 
 const decodeDescriptor = Schema.decodeUnknownOption(Descriptor);
 
@@ -77,7 +88,7 @@ const decodeDescriptor = Schema.decodeUnknownOption(Descriptor);
 export function detach(
   media: { readonly mimetype: string; readonly data: string } | null,
 ) {
-  const taken = Bundle.take(media, mediaType);
+  const taken = Bundle.take(media, metadataKey);
   return {
     media: taken.media,
     descriptor:

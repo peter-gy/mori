@@ -4,7 +4,7 @@ A host that caps a large text output sends its leading text and lets a client re
 
 ## Preview
 
-The capped output's media is a [marimo mimebundle](../../src/Bundle.ts) with two representations: the leading text as `text/plain`, which any client draws, and `application/vnd.mori.preview+json`, which names the full text.
+The capped output's media is a [marimo mimebundle](../../src/Bundle.ts) with the leading text as `text/plain`, which any client draws, and metadata under `mori.preview`, which names the full text.
 
 ```json
 {
@@ -13,7 +13,7 @@ The capped output's media is a [marimo mimebundle](../../src/Bundle.ts) with two
     "execution_id": "ex-7",
     "media": {
       "mimetype": "application/vnd.marimo+mimebundle",
-      "data": "{\"text/plain\":\"order_id,total\\n1,20.00\\n…\",\"application/vnd.mori.preview+json\":{\"revision\":\"full-3\",\"bytes\":512000}}"
+      "data": "{\"text/plain\":\"order_id,total\\n1,20.00\\n…\",\"__metadata__\":{\"mori.preview\":{\"revision\":\"full-3\",\"bytes\":512000}}}"
     }
   }
 }

@@ -92,11 +92,27 @@ def mori_problem(response, status: int, kind: str) -> dict[str, Any]:
     return value
 
 
-def representation(media: dict[str, Any] | None, mimetype: str) -> Any:
-    """The representation of `mimetype` in an output's mimebundle, or None."""
+def _bundle(media: dict[str, Any] | None) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """An output's mimebundle as its representations and metadata, in either shape."""
     if media is None or media["mimetype"] != BUNDLE:
         return None
-    return json.loads(media["data"]).get(mimetype)
+    data = json.loads(media["data"])
+    if isinstance(data, list):
+        return data[0], data[1] if len(data) > 1 else {}
+    metadata = data.pop("__metadata__", {})
+    return data, metadata
+
+
+def representation(media: dict[str, Any] | None, mimetype: str) -> Any:
+    """The representation of `mimetype` in an output's mimebundle, or None."""
+    bundle = _bundle(media)
+    return None if bundle is None else bundle[0].get(mimetype)
+
+
+def metadata(media: dict[str, Any] | None, key: str) -> Any:
+    """The metadata under `key` in an output's mimebundle, or None."""
+    bundle = _bundle(media)
+    return None if bundle is None else bundle[1].get(key)
 
 
 @pytest.fixture

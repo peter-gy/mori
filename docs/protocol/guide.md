@@ -86,15 +86,18 @@ A newer revision answers `412` with the variable as it now is, and a table can b
 
 ### Querying a displayed table
 
-A table output's media is a [marimo mimebundle](../../packages/@mori-protocol/src/Bundle.ts), media type `application/vnd.marimo+mimebundle`, whose JSON maps media types to representations. Beside the HTML any client draws, it describes the table. [Stream example](../../packages/@mori-protocol/features/relations/fixtures/notebook-events.sse)
+A table output's media is a [marimo mimebundle](../../packages/@mori-protocol/src/Bundle.ts), media type `application/vnd.marimo+mimebundle`, whose JSON maps media types to representations and keeps metadata under `__metadata__`. Beside the HTML any client draws, its metadata describes the table under `mori.relation`, which marimo's renderer leaves alone. [Stream example](../../packages/@mori-protocol/features/relations/fixtures/notebook-events.sse)
 
 ```json
 {
   "text/html": "<table>…</table>",
-  "application/vnd.mori.relation+json": {
-    "revision": "r1",
-    "columns": [{ "name": "region", "type": "VARCHAR" }],
-    "rows": 2
+  "__metadata__": {
+    "mori.relation": {
+      "revision": "r1",
+      "columns": [{ "name": "region", "type": "VARCHAR" }],
+      "rows": 2,
+      "export": ["parquet"]
+    }
   }
 }
 ```
@@ -110,7 +113,7 @@ The table lives exactly as long as the output that shows it, because it is part 
 
 ### Reading a capped output
 
-A mori host sends a text output larger than 16 KiB as its leading text and a preview in the same mimebundle, `application/vnd.mori.preview+json` with the full text's `revision` and size. `GET /notebooks/n1/outputs/it-7/text?revision=full-3` returns the whole text. [Spec](../../packages/@mori-protocol/features/output/spec.md)
+A mori host sends a text output larger than 16 KiB as its leading text and a preview in the same mimebundle's metadata, `mori.preview` with the full text's `revision` and size. `GET /notebooks/n1/outputs/it-7/text?revision=full-3` returns the whole text. [Spec](../../packages/@mori-protocol/features/output/spec.md)
 
 ### Committing a binding
 
@@ -169,15 +172,15 @@ The contract is Effect [`HttpApi`](https://effect.website/docs/v4/api/effect/htt
 
 ### Adding a feature or an extension
 
-Start from the notebook objects the addition touches, their lifetimes, and the operations a client requests. Choose a feature when independent hosts and clients, agents included, need the behavior: define it with `defineFeature` in `src/features`, add its spec and conformance tests under `features/<feature>`, and list it in `Contract.ts`. Choose an extension when only mori's hosts and clients need it: define it with `defineHostExtension` in `src/extensions` and its spec under `extensions/<name>`. Either way, data that belongs to a core object travels inside that object's record, such as a representation in an output's mimebundle, and a separate record names its owner and is removed with it.
+Start from the notebook objects the addition touches, their lifetimes, and the operations a client requests. Choose a feature when independent hosts and clients, agents included, need the behavior: define it with `defineFeature` in `src/features`, add its spec and conformance tests under `features/<feature>`, and list it in `Contract.ts`. Choose an extension when only mori's hosts and clients need it: define it with `defineHostExtension` in `src/extensions` and its spec under `extensions/<name>`. Either way, data that belongs to a core object travels inside that object's record, such as metadata in an output's mimebundle, and a separate record names its owner and is removed with it.
 
 ## Glossary
 
 - A **protocol feature** is a mori addition that any host may serve and any client may rely on, with its own spec and conformance tests.
 - A **host API extension** is a mori addition internal to mori's hosts and clients, mounted under `/extensions/<name>/`.
-- A **mimebundle** is media of type `application/vnd.marimo+mimebundle` whose data maps media types to representations of one value. A client draws the representation it knows best.
-- A **table descriptor** is the `application/vnd.mori.relation+json` representation in a table output's mimebundle: the table's revision, columns, and row count.
-- A **preview** is the `application/vnd.mori.preview+json` representation in a capped text output's mimebundle, which names the full text's revision and size.
+- A **mimebundle** is media of type `application/vnd.marimo+mimebundle` whose data maps media types to representations of one value, with metadata under `__metadata__` or, in marimo's tuple shape, in a second element. A client draws the representation it knows best.
+- A **table descriptor** is the `mori.relation` metadata in a table output's mimebundle: the table's revision, columns, row count, and export formats.
+- A **preview** is the `mori.preview` metadata in a capped text output's mimebundle, which names the full text's revision and size.
 - A result is **current** by the core's freshness rules and **outdated** otherwise, for the reason `replaced`, `updated`, or `edited`.
 - A result's **residency** says whether the live runtime holds its values: `live`, `ended`, or `restored`. A cell **needs a run** when it never ran, is outdated, or is not live.
 - A **binding** is a value a running engine exposes for a client to commit, at a runtime and a revision.

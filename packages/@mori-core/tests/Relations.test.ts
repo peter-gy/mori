@@ -180,7 +180,11 @@ it.live(
         "output",
         "ready",
       ]);
-      expect(Relations.detach(tableOutput(snapshot[1]).media).media).toBeNull();
+      // The table came without media, so stock clients draw its shape as text.
+      expect(Relations.detach(tableOutput(snapshot[1]).media).media).toEqual({
+        mimetype: "text/plain",
+        data: "n (1 row)",
+      });
       expect(relation).toEqual({
         id: relation.id,
         execution_id: executionId,

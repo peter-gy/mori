@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-from mori_fixtures import ran, representation
+from mori_fixtures import metadata, ran, representation
 from test_host import notebook_path, require
 
-PREVIEW = "application/vnd.mori.preview+json"
+PREVIEW = "mori.preview"
 
 
 async def test_output_read_returns_the_text_a_preview_names(host, scratch, program):
     require(scratch, "mori.output.read")
     produced = await ran(host, scratch, program("long"))
     output = produced["output"]
-    preview = representation(output["media"], PREVIEW)
+    preview = metadata(output["media"], PREVIEW)
     assert preview is not None, "the long output carries no preview"
     shown = representation(output["media"], "text/plain")
     assert isinstance(shown, str) and len(shown.encode()) < preview["bytes"]

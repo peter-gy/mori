@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
-from mori_fixtures import mori_problem, ran, representation, validate
+from mori_fixtures import metadata, mori_problem, ran, representation, validate
 from test_host import notebook_path, require
 
-RELATION = "application/vnd.mori.relation+json"
+RELATION = "mori.relation"
 
 
 async def table(host, scratch, program, name="table"):
     produced = await ran(host, scratch, program(name))
     output = produced["output"]
     assert output is not None, "the table program displayed nothing"
-    descriptor = representation(output["media"], RELATION)
+    descriptor = metadata(output["media"], RELATION)
     assert descriptor is not None, "the output does not describe its table"
+    drawn = representation(output["media"], "text/html") or representation(
+        output["media"], "text/plain"
+    )
+    assert drawn, "the output has no HTML or text for a stock client to draw"
     assert isinstance(descriptor["revision"], str) and descriptor["revision"]
     assert all(set(column) == {"name", "type"} for column in descriptor["columns"])
     assert isinstance(descriptor["rows"], int)

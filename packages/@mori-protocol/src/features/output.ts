@@ -4,7 +4,7 @@
  *
  * A host that caps a text output sends the leading text and describes the rest inside
  * the same output record: the output's media is a marimo mimebundle with the capped
- * `text/plain` and a {@link mediaType} representation naming the full text's revision
+ * `text/plain` and metadata under {@link metadataKey} naming the full text's revision
  * and size. The [spec](../../features/output/spec.md) defines the read.
  *
  * @module
@@ -16,8 +16,8 @@ import { Option, Schema } from "effect";
 import { HttpApiEndpoint, OpenApi } from "effect/http-api";
 import * as Bundle from "../Bundle.ts";
 
-/** The media type of a preview's description inside an output's mimebundle. */
-export const mediaType = "application/vnd.mori.preview+json";
+/** The metadata key of a preview's description in an output's mimebundle. */
+export const metadataKey = "mori.preview";
 
 /** The full text behind a capped output, as the output's mimebundle describes it. */
 export const Preview = Schema.Struct({
@@ -34,7 +34,7 @@ export type OutputPreview = typeof OutputPreview.Type;
 
 /** Capped text that also describes the full text behind it. */
 export const attach = (text: string, preview: Preview) =>
-  Bundle.extend({ mimetype: "text/plain", data: text }, { [mediaType]: preview });
+  Bundle.annotate({ mimetype: "text/plain", data: text }, metadataKey, preview);
 
 const decodePreview = Schema.decodeUnknownOption(Preview);
 
@@ -45,7 +45,7 @@ const decodePreview = Schema.decodeUnknownOption(Preview);
 export function detach(
   media: { readonly mimetype: string; readonly data: string } | null,
 ) {
-  const taken = Bundle.take(media, mediaType);
+  const taken = Bundle.take(media, metadataKey);
   return {
     media: taken.media,
     preview:

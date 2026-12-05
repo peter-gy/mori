@@ -4,7 +4,7 @@ A host that retains the rows behind a table output describes the table inside th
 
 ## Table descriptor
 
-The output's media is a [marimo mimebundle](../../src/Bundle.ts), media type `application/vnd.marimo+mimebundle`, whose data maps media types to representations. Beside the HTML or text any client can draw, the `application/vnd.mori.relation+json` representation describes the table.
+The output's media is a [marimo mimebundle](../../src/Bundle.ts), media type `application/vnd.marimo+mimebundle`, whose data maps media types to representations and keeps metadata under `__metadata__`. The bundle's metadata describes the table under `mori.relation`, beside the HTML or text any client can draw. A bundle in marimo's other shape, `[representations, metadata]`, carries the descriptor in its metadata element. marimo's renderer draws every representation and leaves metadata it does not know alone, so a stock client shows the table's HTML or text unchanged.
 
 ```json
 {
@@ -13,13 +13,13 @@ The output's media is a [marimo mimebundle](../../src/Bundle.ts), media type `ap
     "execution_id": "ex-1",
     "media": {
       "mimetype": "application/vnd.marimo+mimebundle",
-      "data": "{\"text/plain\":\"region  revenue\\nEU      120.50\",\"application/vnd.mori.relation+json\":{\"revision\":\"r1\",\"columns\":[{\"name\":\"region\",\"type\":\"VARCHAR\"},{\"name\":\"revenue\",\"type\":\"DECIMAL(18,2)\"}],\"rows\":2,\"export\":[\"parquet\"]}}"
+      "data": "{\"text/plain\":\"region  revenue\\nEU      120.50\",\"__metadata__\":{\"mori.relation\":{\"revision\":\"r1\",\"columns\":[{\"name\":\"region\",\"type\":\"VARCHAR\"},{\"name\":\"revenue\",\"type\":\"DECIMAL(18,2)\"}],\"rows\":2,\"export\":[\"parquet\"]}}}"
     }
   }
 }
 ```
 
-`revision` names one immutable table: within an execution, the same revision always holds the same rows and columns. `columns` lists each column's display name and engine type, and requests address columns by their zero-based ordinal, since names may repeat or be empty. `rows` counts the retained rows. A host that kept only the leading rows of a larger result sets `truncated: true`, and `rows` then counts the rows it kept. `export` lists the formats `mori.relation.export` writes for this table, and a table without it can be paged and profiled but not exported. A composite notebook lists `parquet` for a table its SQL engine holds and nothing for one its JavaScript engine holds, because only the engine that holds the rows can write them. A client that does not know the representation skips it and draws the HTML or text beside it.
+`revision` names one immutable table: within an execution, the same revision always holds the same rows and columns. `columns` lists each column's display name and engine type, and requests address columns by their zero-based ordinal, since names may repeat or be empty. `rows` counts the retained rows. A host that kept only the leading rows of a larger result sets `truncated: true`, and `rows` then counts the rows it kept. `export` lists the formats `mori.relation.export` writes for this table, and a table without it can be paged and profiled but not exported. A composite notebook lists `parquet` for a table its SQL engine holds and nothing for one its JavaScript engine holds, because only the engine that holds the rows can write them. A client that does not know the key draws the HTML or text. A host that has no media for a table sends its column names and row count as `text/plain`, so every client draws something.
 
 ## Lifetime and reset
 
