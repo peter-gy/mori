@@ -7,7 +7,7 @@ A project that imports files accepts an upload and registers a notebook for it. 
 | `mori.files.formats` | `GET /extensions/mori.files/projects/{id}/formats`          |
 | `mori.files.import`  | `POST /extensions/mori.files/projects/{id}?filename={name}` |
 
-A project lists `mori.files.import` in its `operations` when it imports files, and `mori.files.formats` answers for the same projects.
+A project lists each operation it grants in its `operations`. The host checks `mori.files.formats` before it lists formats and `mori.files.import` before it reads an upload, so a project may grant either alone.
 
 ## Formats
 
@@ -34,7 +34,7 @@ The host checks the project's permission before it reads the body, so a refused 
 | Status | Condition                                                                                                                                                                               |
 | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | 400    | A body that is not `application/octet-stream` or is empty, a filename with a path or an extension the project does not import, or a database whose header does not match its extension. |
-| 403    | The project does not import files.                                                                                                                                                      |
+| 403    | The project does not grant the operation.                                                                                                                                               |
 | 404    | No such project.                                                                                                                                                                        |
 | 409    | A file with that name already exists in the project, or an idempotency key was reused with another file.                                                                                |
 | 413    | The body is larger than `max_bytes`.                                                                                                                                                    |

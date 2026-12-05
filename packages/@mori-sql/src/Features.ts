@@ -319,8 +319,9 @@ const readUpload = (request: HttpServerRequest.HttpServerRequest) =>
   );
 
 /**
- * The `mori.files` extension. A project that lists `mori.files.import` and offers a
- * {@link FileImport} lists its formats and imports uploads of up to 16 MiB.
+ * The `mori.files` extension. A project that offers a {@link FileImport} lists its
+ * formats when it grants `mori.files.formats`, and imports uploads of up to 16 MiB when
+ * it grants `mori.files.import`.
  *
  * The project's permission is checked before the body is read, and the upload's
  * digest is part of its idempotency fingerprint, so a retry with other bytes under
@@ -330,12 +331,12 @@ export const files = Feature.make(FilesApi, {
   handlers: HttpApiBuilder.group(FilesApi, "mori.files.projects", (handlers) =>
     Effect.gen(function* () {
       const host = yield* Host.Service;
-      const importer = (projectId: string) =>
-        host.project(projectId, "mori.files.import", FileImport);
+      const importer = (projectId: string, operation: string) =>
+        host.project(projectId, operation, FileImport);
 
       return handlers
         .handle("formats", ({ params }) =>
-          importer(params.projectId).pipe(
+          importer(params.projectId, "mori.files.formats").pipe(
             Effect.map((files) => ({
               formats: files.formats,
               max_bytes: maxUploadBytes,
@@ -345,7 +346,9 @@ export const files = Feature.make(FilesApi, {
         )
         .handleRaw("import", ({ params, query, headers, request }) =>
           Effect.gen(function* () {
-            const files = yield* importer(params.projectId).pipe(Http.declared());
+            const files = yield* importer(params.projectId, "mori.files.import").pipe(
+              Http.declared(),
+            );
 
             if (
               request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !==
