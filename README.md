@@ -1,6 +1,6 @@
 # mori
 
-mori is a local data workspace for people and coding agents who build and explore reactive notebooks. It serves multiple runtimes as notebook hosts over the [marimo host protocol](https://github.com/marimo-team/marimo/blob/49d0df8d0d8a258c262a2766ce7f9ec77a68a55c/protocols/host/spec.md), the wire protocol of the reactive Python notebook [marimo](https://marimo.io/), and opens them in linked browser views or headless agent tools. The project is experimental.
+mori is a local data workspace for people and coding agents who build and explore reactive notebooks. It serves multiple runtimes as notebook hosts over the [marimo host protocol](https://github.com/marimo-team/marimo/blob/748136961df0b38703f1306b815d152c49d29582/protocols/host/spec.md), the wire protocol of the reactive Python notebook [marimo](https://marimo.io/), and opens them in linked browser views or headless agent tools. The project is experimental.
 
 ![Canvas view of the coffee.mori composite notebook showing DuckDB, JavaScript, Malloy, Lua, Markdown, and linked-notebook cells running live with dependency edges flowing into a stacked bar chart](docs/images/canvas.png)
 

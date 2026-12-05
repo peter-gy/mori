@@ -168,7 +168,7 @@ the previous result available for the following attempt.
 Include `execution` in stream filters that retain outputs, console entries, prompts
 or variables. An `execution.removed` discards the execution and its items together.
 On reset, rebuild the view at `ready`, resolving item references in either arrival
-order. [Upstream stream contract](https://github.com/marimo-team/marimo/blob/49d0df8d0d8a258c262a2766ce7f9ec77a68a55c/protocols/host/spec.md#following-state)
+order. [Upstream stream contract](https://github.com/marimo-team/marimo/blob/748136961df0b38703f1306b815d152c49d29582/protocols/host/spec.md#following-state)
 
 To display a table, report `Backend.Event.OutputDisplayed({ executionId, relation })`
 with a revision, column names and types, and row count. The engine retains the table

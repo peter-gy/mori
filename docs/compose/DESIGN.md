@@ -4,7 +4,7 @@ This document is the design of `@mori/compose`, the host that serves composite n
 the cell model, execution and freshness across engines, how values cross between engines,
 the protocol surface, the packages it touches, and the tests that hold it to the contract.
 It describes the mori workspace of 2026-11-28 and the marimo revision mori vendors,
-`49d0df8d0`. The [marimo host protocol](https://github.com/marimo-team/marimo/blob/main/protocols/host/spec.md)
+`748136961`. The [marimo host protocol](https://github.com/marimo-team/marimo/blob/main/protocols/host/spec.md)
 as marimo ships it, and stock marimo itself, stay fixed, so everything composite is built on
 the protocol's stable records or on features mori defines.
 

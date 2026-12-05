@@ -41,6 +41,6 @@
   "packageManager": "bun@1.4.4",
   "marimo": {
     "repository": "https://github.com/marimo-team/marimo.git",
-    "revision": "49d0df8d0d8a258c262a2766ce7f9ec77a68a55c"
+    "revision": "748136961df0b38703f1306b815d152c49d29582"
   }
 }
