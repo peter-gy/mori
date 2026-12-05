@@ -1,6 +1,6 @@
 # @mori/agent
 
-`@mori/agent` gives coding agents the notebooks of every host on this machine as one toolkit, served over MCP by `mori mcp` and from the shell by `mori agent`.
+`@mori/agent` gives coding agents the notebooks of every host on this machine as one toolkit, served over MCP by `mori mcp`, from the shell by `mori agent`, and to an agent in the browser over WebMCP by the web app.
 
 ```sh
 mori mcp                     # an MCP server on stdio, for a harness to launch
@@ -18,4 +18,18 @@ Every other tool performs one protocol operation, and the toolkit takes its tool
 
 A failed tool returns the host's problem, a `next` step, and an `outcome`. An outcome of `unknown` means the request was sent but no answer came, so the host may have applied it.
 
-To embed the toolkit in another program, provide `Handlers.layer` with `Hosts.layer` and a `Reads` layer, and call `Tools.toolkit`.
+`Handlers.layer` reaches hosts, files, layout files, and renders through services, so one implementation runs everywhere. `Local.layer` provides them on this machine through discovery and the disk, and `Browser.layer` in a page that a gateway serves, where every request carries the tab's session and a file the agent writes arrives as a download.
+
+```ts
+import { Layer } from "effect";
+import * as Handlers from "@mori/agent/Handlers";
+import * as Local from "@mori/agent/Local";
+import * as Reads from "@mori/agent/Reads";
+
+const tools = Handlers.layer.pipe(
+  Layer.provideMerge(Reads.memory),
+  Layer.provideMerge(Local.layer({ name: "my-agent" })),
+);
+```
+
+`WebMcp.register` registers a toolkit on the page's `document.modelContext` for as long as its scope stays open, and does nothing in a browser without [WebMCP](https://webmachinelearning.github.io/webmcp/). `bound` fills in target fields such as `host` and `notebook` on every call and leaves them out of the input schemas, which otherwise match what `mori mcp` lists, and `offered` registers an operation's tool while the target advertises the operation, by the rule `mori mcp` uses. A call answers with the JSON value MCP returns, failures included, and its abort signal interrupts the handler. Hints come from the tool's annotations: `Tool.Readonly`, `Tools.UntrustedContent` on tools whose results carry notebook-authored content, and `Tool.Destructive` or `Tools.Consequential` on `notebook_delete` and `notebook_save`, which wait for the person through `ask` before they delete a notebook or finish a save that needs decisions. `Calls` publishes each call with the cells it named or ran, for the page to show. `guide_read`'s description carries the connect text from `Instructions.connect`, since WebMCP has no instructions of its own.

@@ -10,7 +10,7 @@ A mori host follows the core's rules unchanged, and every mori addition is built
 
 - The host is the source of truth. It publishes immutable, complete records keyed by ID, and a client replaces its local copy of a record whole. A table a cell shows, or the full text behind a capped output, travels inside the `output` record that shows it, so a client never pairs two records to draw one output.
 - A stream starts with a snapshot, then `ready`, then changes. A client resumes with its last cursor in `Last-Event-ID`. On `reset`, it discards its cursor and records and reads the fresh snapshot that follows. `@mori/clients`' `NotebookSession` does this for the web app, links, and agents, and an agent forgets the etags it read of a notebook when its own session or a `notebook_follow` sees `reset`.
-- The notebook and project records list the operations this client may request. A mori client offers an action only when its operation is listed, and the agent's MCP server lists an operation's tool only while a connected host advertises the operation.
+- The notebook and project records list the operations this client may request. A mori client offers an action only when its operation is listed, the agent's MCP server lists an operation's tool only while a connected host advertises the operation, and the web app registers a notebook's tools over WebMCP by the same rule.
 - Edits carry etags. A stale etag answers `412` with the current record, whether the edit targets a cell, the order, or the app config.
 
 ```text
