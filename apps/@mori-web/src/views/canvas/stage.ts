@@ -55,7 +55,10 @@ export interface Scene {
   readonly ready: boolean;
   /** Where the camera looked when it last rested: the canvas point at the centre and the zoom. */
   readonly camera: View | null;
-  /** Cells to frame once, as Zoom to selection does, named by the request that asked. */
+  /**
+   * Cells to frame once, as Zoom to selection does, named by the request that asked.
+   * The stage reports `Framed` with the request's key once the camera rests.
+   */
   readonly framed: {
     readonly key: string;
     readonly cells: ReadonlyArray<string>;
@@ -75,7 +78,9 @@ export type Report =
   | { readonly _tag: "Picked"; readonly ids: ReadonlyArray<string> }
   | { readonly _tag: "Selected"; readonly cell: string | null }
   | { readonly _tag: "Opened"; readonly cell: string }
-  | { readonly _tag: "Settled"; readonly camera: View };
+  | { readonly _tag: "Settled"; readonly camera: View }
+  /** The camera rests, painted, after following the framing request `key`. */
+  | { readonly _tag: "Framed"; readonly key: string };
 
 /** What the camera looks at: the canvas point at the viewport's centre, and the zoom. */
 interface View {
@@ -258,6 +263,8 @@ export function stage(root: HTMLElement, report: (report: Report) => void) {
   let asked: string | null | undefined;
   /** The framing request the camera last followed. */
   let framedKey: string | null = null;
+  /** The framing request to report once the camera's motion ends. */
+  let resting: string | null = null;
   const picked = new Set<string>();
   const drawn = new Map<string, Drawn>();
   const targets = new Map<string, Place>();
@@ -524,6 +531,19 @@ export function stage(root: HTMLElement, report: (report: Report) => void) {
     const point = toCanvas(at.x, at.y);
     look({ zoom: next, x: at.x - point.x * next, y: at.y - point.y * next });
   };
+  /**
+   * Paints where the camera rests and reports the framing request it followed, so a
+   * reader of the viewport sees the framed cells even when frames are slow.
+   */
+  const rested = () => {
+    if (resting !== null) {
+      const key = resting;
+      resting = null;
+      cancelAnimationFrame(frame);
+      paint();
+      report({ _tag: "Framed", key });
+    }
+  };
   /** Moves the camera to `next`, through the zoom levels between at an even pace. */
   const fly = (next: Camera, duration = 420) => {
     if (cameraMotion !== null) {
@@ -532,6 +552,7 @@ export function stage(root: HTMLElement, report: (report: Report) => void) {
     }
     if (motion.matches || width === 0) {
       look(next);
+      rested();
       return;
     }
     const from = camera;
@@ -549,6 +570,9 @@ export function stage(root: HTMLElement, report: (report: Report) => void) {
       const y = a.y + (b.y - a.y) * t;
       look({ zoom, x: width / 2 - x * zoom, y: height / 2 - y * zoom });
       cameraMotion = t < 1 ? requestAnimationFrame(step) : null;
+      if (cameraMotion === null) {
+        rested();
+      }
     };
     cameraMotion = requestAnimationFrame(step);
   };
@@ -557,6 +581,7 @@ export function stage(root: HTMLElement, report: (report: Report) => void) {
       cancelAnimationFrame(cameraMotion);
       cameraMotion = null;
     }
+    rested();
   };
   const fit = (animate = true) => {
     const box = bounds(targets.values());
@@ -569,6 +594,7 @@ export function stage(root: HTMLElement, report: (report: Report) => void) {
       }
     }
   };
+  /** Flies to the drawn nodes of `ids`, and returns whether any is drawn. */
   const focus = (ids: Iterable<string>) => {
     const box = bounds(
       [...ids].flatMap((id) => {
@@ -579,13 +605,20 @@ export function stage(root: HTMLElement, report: (report: Report) => void) {
     if (box !== null) {
       fly(framing(box, 64, 1.25));
     }
+    return box !== null;
   };
-  /** Frames the cells of a framing request the camera has not followed yet. */
+  /**
+   * Frames the cells of a framing request the camera has not followed yet, and reports
+   * it once the camera rests, at once when none of its cells is drawn.
+   */
   const follow = () => {
     const framed = scene.framed;
-    if (framed !== null && framed.key !== framedKey && framed.cells.length > 0) {
+    if (framed !== null && framed.key !== framedKey) {
       framedKey = framed.key;
-      focus(framed.cells);
+      resting = framed.key;
+      if (!focus(framed.cells)) {
+        rested();
+      }
     }
   };
   /** Brings a node into view, centring it when any part of it is outside. */

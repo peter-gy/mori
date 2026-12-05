@@ -106,6 +106,7 @@ const CanvasViewMessage = UiSchema.TaggedEnum({
   FailedConfigure: { stale: Schema.Boolean, reason: Schema.String },
   TouchedCells,
   AgentFramed: { key: Schema.String, cells: Schema.Array(Schema.String) },
+  StageFramed: { key: Schema.String },
 });
 type CanvasViewMessage = typeof CanvasViewMessage.Type;
 
@@ -242,6 +243,8 @@ const toMessage = (report: Report): CanvasViewMessage => {
       return CanvasViewMessage.OpenedNode({ cell: report.cell });
     case "Settled":
       return CanvasViewMessage.SettledCamera({ camera: report.camera });
+    case "Framed":
+      return CanvasViewMessage.StageFramed({ key: report.key });
   }
 };
 
@@ -1040,6 +1043,8 @@ const CanvasViewNoDeps = CanvasViewDef.make({
     },
     AgentFramed: ($, { key, cells }) =>
       $.model.framed?.key === key ? $.model : $.evolve({ framed: { key, cells } }),
+    StageFramed: ($, { key }) =>
+      $.run(Bridge.FramedCanvas.make({ key }).pipe(Command.asNoop)),
     ChangedNotebook: ($, { results, path, named }) => {
       const key = named ? keyOf($.props, path) : null;
       const snapshot = live($.queries.notebook, $.queries.layout);

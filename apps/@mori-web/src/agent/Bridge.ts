@@ -7,8 +7,8 @@
  * The workspace answers each question once the route shows the change, with
  * {@link ReportWorkspace}, or once the person decides, with {@link AnswerAgent}, and
  * the call settles with that answer. A request to frame cells waits in the bridge
- * until the Canvas pane, opened then or before, has framed them, which it follows
- * through {@link framing}.
+ * until the Canvas pane, opened then or before, follows it through {@link framing}
+ * and reports with {@link FramedCanvas} that its camera rests on them.
  *
  * @module
  */
@@ -21,7 +21,6 @@ import {
   Layer,
   Option,
   PubSub,
-  Schedule,
   Schema,
   Stream,
   SubscriptionRef,
@@ -79,6 +78,12 @@ export interface Framing {
   readonly cells: ReadonlyArray<string>;
 }
 
+/**
+ * How long a framing waits for a Canvas pane that never reports, as one whose notebook
+ * stream failed, before the call answers with what the page shows.
+ */
+const unframed = "10 seconds";
+
 /** The questions tool calls wait on, their answers, and the framing they ask for. */
 export class Bridge extends Context.Service<
   Bridge,
@@ -90,6 +95,10 @@ export class Bridge extends Context.Service<
     readonly answer: (id: number, answer: Answer) => Effect.Effect<void>;
     /** The framing the Canvas pane shows until the question that asked is answered. */
     readonly framing: SubscriptionRef.SubscriptionRef<Framing | null>;
+    /** Shows `framing` to the Canvas pane and waits until its camera rests on it. */
+    readonly frame: (framing: Framing) => Effect.Effect<void>;
+    /** Reports that the Canvas pane's camera rests on the framing `key` names. */
+    readonly framed: (key: string) => Effect.Effect<void>;
   }
 >()("web/Agent/Bridge") {
   static readonly layer = Layer.effect(
@@ -98,10 +107,34 @@ export class Bridge extends Context.Service<
       const asked = yield* PubSub.unbounded<Asked>();
       const framing = yield* SubscriptionRef.make<Framing | null>(null);
       const pending = new Map<number, Deferred.Deferred<Answer>>();
+      const resting = new Map<string, Deferred.Deferred<void>>();
       let next = 0;
       return {
         asked,
         framing,
+        frame: (shown: Framing) =>
+          Effect.gen(function* () {
+            const rests = yield* Deferred.make<void>();
+            resting.set(shown.key, rests);
+            yield* SubscriptionRef.set(framing, shown);
+            yield* Deferred.await(rests).pipe(Effect.timeoutOption(unframed));
+          }).pipe(
+            Effect.ensuring(
+              Effect.andThen(
+                Effect.sync(() => resting.delete(shown.key)),
+                SubscriptionRef.update(framing, (current) =>
+                  current?.key === shown.key ? null : current,
+                ),
+              ),
+            ),
+          ),
+        framed: (key: string) =>
+          Effect.suspend(() => {
+            const rests = resting.get(key);
+            return rests === undefined
+              ? Effect.void
+              : Effect.asVoid(Deferred.succeed(rests, undefined));
+          }),
         ask: (question: Question) =>
           Effect.gen(function* () {
             const id = next++;
@@ -172,7 +205,7 @@ const canvasShown = () => {
 
 /**
  * Answers question `id` with what the workspace shows, after the Canvas pane, when it
- * is one of `panes`, has drawn and framed `framed`.
+ * is one of `panes`, has drawn and its camera rests on `framed`.
  */
 export class ReportWorkspace extends Command.Service<ReportWorkspace>()(
   "web/Agent/ReportWorkspace",
@@ -190,30 +223,28 @@ export class ReportWorkspace extends Command.Service<ReportWorkspace>()(
       const bridge = yield* Bridge;
       return ({ id, workspace, canvas, framed }) =>
         Effect.gen(function* () {
-          const key = `agent:${id}`;
-          if (framed.length > 0) {
-            yield* SubscriptionRef.set(bridge.framing, { key, cells: framed });
-          }
+          // The pane may open with this change, and reports once it has drawn.
           if (canvas) {
-            // The pane may open with this change, so it gets time to draw.
-            yield* Effect.sync(canvasShown).pipe(
-              Effect.repeat({
-                schedule: Schedule.spaced("50 millis"),
-                until: (shown) => shown !== null,
-                times: 60,
-              }),
-            );
-            // The camera glides to the framed cells before the viewport is read.
-            yield* framed.length > 0 ? Effect.sleep("700 millis") : Effect.void;
+            yield* bridge.frame({ key: `agent:${id}`, cells: framed });
           }
           yield* bridge.answer(id, {
             _tag: "Confirmed",
             result: { ...workspace, canvas: canvasShown() },
           });
-          yield* SubscriptionRef.update(bridge.framing, (current) =>
-            current?.key === key ? null : current,
-          );
         });
+    }),
+  );
+}
+
+/** Reports that the Canvas pane's camera rests on the framing `key` names. */
+export class FramedCanvas extends Command.Service<FramedCanvas>()(
+  "web/Agent/FramedCanvas",
+  { args: { key: Schema.String } },
+) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const bridge = yield* Bridge;
+      return ({ key }) => bridge.framed(key);
     }),
   );
 }

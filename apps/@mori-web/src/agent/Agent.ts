@@ -22,7 +22,7 @@ import type * as Notebook from "@mori/view/Notebook";
 import { Effect, Layer, Option, PubSub, Schema, Stream } from "effect";
 import { Tool, Toolkit } from "effect/ai";
 import { Subscription } from "effect/ui";
-import { AnswerAgent, Bridge, ReportWorkspace, Show } from "./Bridge.ts";
+import { AnswerAgent, Bridge, FramedCanvas, ReportWorkspace, Show } from "./Bridge.ts";
 import type { Asked, Question } from "./Bridge.ts";
 
 /** Reads what the person sees of the workspace. */
@@ -160,6 +160,7 @@ export const layer = Layer.mergeAll(
   Handlers.layer,
   pageHandlers,
   AnswerAgent.layer,
+  FramedCanvas.layer,
   ReportWorkspace.layer,
 ).pipe(
   Layer.provideMerge(Layer.mergeAll(Bridge.layer, Calls.Calls.layer)),

@@ -117,7 +117,7 @@ if (container !== null && canvas !== undefined) {
         Notebook.Edit.layer,
         Layout.Write.layer,
         // No agent works in a render, but the view follows agents' calls and framing.
-        Bridge.Bridge.layer,
+        Bridge.FramedCanvas.layer.pipe(Layer.provideMerge(Bridge.Bridge.layer)),
         Calls.Calls.layer,
       ).pipe(Layer.provideMerge(Gateway.layer({ origin: location.origin }))),
     ),
