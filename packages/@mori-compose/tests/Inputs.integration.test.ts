@@ -128,8 +128,8 @@ it("exports a SQL result and writes its selection as a SQL cell", async () => {
     );
     await notebook.start();
     await notebook.run("base", "query");
-    await session.waitFor((state) => state.relations.size === 2);
-    const held = [...session.state.relations.values()].find(
+    await session.waitFor((state) => Session.tables(state).size === 2);
+    const held = [...Session.tables(session.state).values()].find(
       (relation) =>
         session.state.executions.get(relation.execution_id)?.cell_id === "query",
     );

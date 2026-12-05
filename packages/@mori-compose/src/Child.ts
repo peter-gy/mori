@@ -20,7 +20,7 @@ import type { ReadResult } from "@mori/core/Value";
 import type * as Host from "@mori/core/Host";
 import * as Protocol from "@mori/core/Protocol";
 import type * as Bindings from "@mori/protocol/Bindings";
-import * as Relations from "@mori/protocol/Relations";
+import type * as Relations from "@mori/protocol/Relations";
 import type * as Sql from "@mori/protocol/Sql";
 import { Features } from "@mori/sql";
 import { Deferred, Effect, Exit, Queue, Schema } from "effect";
@@ -38,8 +38,6 @@ export type Record =
   | { readonly _tag: "Execution"; readonly execution: Protocol.Execution }
   | { readonly _tag: "ExecutionRemoved"; readonly id: Protocol.ExecutionId }
   | { readonly _tag: "Output"; readonly output: Protocol.Output }
-  | { readonly _tag: "Relation"; readonly relation: Relations.Relation }
-  | { readonly _tag: "RelationRemoved"; readonly id: Protocol.ItemId }
   | { readonly _tag: "Console"; readonly console: Protocol.Console }
   | { readonly _tag: "Input"; readonly input: Protocol.Input }
   | { readonly _tag: "Variable"; readonly variable: Protocol.Variable }
@@ -82,6 +80,11 @@ export interface Child {
     query: Relations.Query,
   ) => Effect.Effect<Relations.Result | null, ChildError>;
   /** Writes a retained table as Parquet, or answers false when it is gone. */
+  /** Reads the full text behind one of the child's capped outputs, or null once it is gone. */
+  readonly readOutput?: (
+    outputId: string,
+    revision: string,
+  ) => Effect.Effect<string | null>;
   readonly exportRelation?: (
     executionId: Protocol.ExecutionId,
     revision: string,
@@ -181,9 +184,6 @@ const decoders = {
     Schema.Struct({ execution: Protocol.Schemas.Execution }),
   ),
   output: Schema.decodeUnknownSync(Schema.Struct({ output: Protocol.Schemas.Output })),
-  relation: Schema.decodeUnknownSync(
-    Schema.Struct({ "mori.relation": Relations.Relation }),
-  ),
   itemRemoved: Schema.decodeUnknownSync(Schema.Struct({ id: Protocol.Schemas.ItemId })),
   console: Schema.decodeUnknownSync(
     Schema.Struct({ console: Protocol.Schemas.Console }),
@@ -227,10 +227,6 @@ function decode(entry: Entry): Decoded | undefined {
       return { _tag: "Output", output: decoders.output(data).output };
     case "console":
       return { _tag: "Console", console: decoders.console(data).console };
-    case "mori.relation":
-      return { _tag: "Relation", relation: decoders.relation(data)["mori.relation"] };
-    case "mori.relation.removed":
-      return { _tag: "RelationRemoved", id: decoders.itemRemoved(data).id };
     case "input":
       return { _tag: "Input", input: decoders.input(data).input };
     case "variable":
@@ -488,6 +484,12 @@ const embedded = Effect.fnUntraced(function* (
           }),
           Effect.mapError(refused),
         ),
+    }),
+    ...(operations.includes("mori.output.read") && {
+      readOutput: (outputId, revision) =>
+        handle
+          .readOutput(outputId, revision)
+          .pipe(Effect.catchTag("NotFoundProblem", () => Effect.succeed(null))),
     }),
     ...(operations.includes("mori.relation.export") && {
       exportRelation: (executionId, revision, selection, destination) =>

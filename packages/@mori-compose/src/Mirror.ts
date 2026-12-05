@@ -20,7 +20,8 @@ import * as Backend from "@mori/core/Backend";
 import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
 import type { ReadResult } from "@mori/core/Value";
-import type * as Relations from "@mori/protocol/Relations";
+import * as Output from "@mori/protocol/Output";
+import * as Relations from "@mori/protocol/Relations";
 import { Effect, Result } from "effect";
 import * as Child from "./Child.ts";
 import * as Grammar from "./Grammar.ts";
@@ -89,7 +90,6 @@ export interface RelationAddress {
   readonly execution: Protocol.ExecutionId;
   readonly run: Protocol.RunId;
   readonly descriptor: Relations.Descriptor;
-  readonly item: Protocol.ItemId;
 }
 
 /** One composite runtime's translation of its children's records. */
@@ -148,7 +148,6 @@ type Private =
 interface Translation {
   /** What each child execution stands for, by child execution id. */
   readonly executions: Map<string, Private>;
-  readonly relations: Map<string, string>;
   /**
    * The public execution each child cell execution stands for, kept after the child
    * retires the execution, since a value carried forward keeps its revision.
@@ -217,7 +216,6 @@ export function make(options: Options): Mirror {
       kind,
       {
         executions: new Map(),
-        relations: new Map(),
         origins: new Map(),
         loads: new Map(),
         variables: new Map(),
@@ -695,9 +693,24 @@ export function make(options: Options): Mirror {
       switch (record._tag) {
         case "Output": {
           const entry = translation.executions.get(record.output.execution_id);
+          // The child's output describes its table and capped text in its own media.
+          // The composite describes its own, so it shows what the child showed.
+          const table = Relations.detach(record.output.media);
+          const capped = Output.detach(table.media);
+          const child =
+            entry?.kind === "cell" || entry?.kind === "export"
+              ? entry.attempt.child
+              : undefined;
+          // The composite caps text itself, so it shows the whole text the child capped.
+          const full =
+            capped.preview === undefined || child?.readOutput === undefined
+              ? null
+              : yield* child.readOutput(record.output.id, capped.preview.revision);
+          const media =
+            full === null ? capped.media : { mimetype: "text/plain", data: full };
 
           if (entry?.kind === "export") {
-            entry.media = record.output.media;
+            entry.media = media;
 
             return yield* capture(translation, entry);
           }
@@ -706,16 +719,27 @@ export function make(options: Options): Mirror {
             return;
           }
 
-          entry.output = record.output;
-          const shown = JSON.stringify(record.output.media);
+          entry.output = { ...record.output, media };
+          if (table.descriptor !== undefined && entry.attempt.child.queryRelation) {
+            relations.set(entry.exec.id, {
+              child: entry.attempt.child,
+              execution: record.output.execution_id,
+              run: entry.exec.run.id,
+              descriptor: table.descriptor,
+            });
+          } else {
+            relations.delete(entry.exec.id);
+          }
+          const relation = relations.get(entry.exec.id)?.descriptor;
+          const shown = JSON.stringify([media, relation]);
 
           if (entry.exec.output !== shown) {
             entry.exec.output = shown;
             yield* report(
               Backend.Event.OutputDisplayed({
                 executionId: entry.exec.id,
-                media: record.output.media,
-                relation: relations.get(entry.exec.id)?.descriptor,
+                media,
+                relation,
               }),
             );
           }
@@ -816,62 +840,10 @@ export function make(options: Options): Mirror {
       }
     });
 
-  const publishRelation = (translation: Translation, relation: Relations.Relation) =>
-    Effect.gen(function* () {
-      const { id, execution_id, revision, columns, rows } = relation;
-      const entry = translation.executions.get(execution_id);
-      if (entry?.kind !== "cell" || !entry.attempt.child.queryRelation) {
-        return;
-      }
-      if (relations.get(entry.exec.id)?.descriptor.revision === revision) {
-        return;
-      }
-
-      const descriptor = { revision, columns, rows };
-      translation.relations.set(id, execution_id);
-      relations.set(entry.exec.id, {
-        child: entry.attempt.child,
-        execution: execution_id,
-        run: entry.exec.run.id,
-        descriptor,
-        item: id,
-      });
-      yield* report(
-        Backend.Event.OutputDisplayed({
-          executionId: entry.exec.id,
-          media: entry.output?.media ?? null,
-          relation: descriptor,
-        }),
-      );
-    });
-
-  const removeRelation = (translation: Translation, id: string) =>
-    Effect.gen(function* () {
-      const execution = translation.relations.get(id);
-      translation.relations.delete(id);
-      const entry =
-        execution === undefined ? undefined : translation.executions.get(execution);
-      if (entry?.kind !== "cell" || relations.get(entry.exec.id)?.item !== id) {
-        return;
-      }
-
-      relations.delete(entry.exec.id);
-      yield* report(
-        Backend.Event.OutputDisplayed({
-          executionId: entry.exec.id,
-          media: entry.output?.media ?? null,
-        }),
-      );
-    });
-
   const forgetExecution = (translation: Translation, id: string) => {
     const entry = translation.executions.get(id);
     if (entry?.kind === "cell") {
-      const address = relations.get(entry.exec.id);
-      if (address) {
-        translation.relations.delete(address.item);
-        relations.delete(entry.exec.id);
-      }
+      relations.delete(entry.exec.id);
     }
     translation.executions.delete(id);
     for (const [key, input] of translation.inputs) {
@@ -906,10 +878,6 @@ export function make(options: Options): Mirror {
               }
             }
             return forgetExecution(translation, record.id);
-          case "Relation":
-            return yield* publishRelation(translation, record.relation);
-          case "RelationRemoved":
-            return yield* removeRelation(translation, record.id);
           case "Output":
           case "Console":
           case "Input":

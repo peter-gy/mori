@@ -147,8 +147,9 @@ const failure = (execution: ExecutionOutput | undefined) => {
 export function results(state: State, execution: ExecutionOutput) {
   const produced = Session.results(state, execution.id);
   const output = produced.output;
-  const relation = output === null ? undefined : state.relations.get(output.id);
-  const preview = output === null ? undefined : state.outputPreviews.get(output.id);
+  const shown = output === null ? undefined : Session.shown(output);
+  const relation = shown?.relation;
+  const preview = shown?.preview;
   const console = produced.console
     .map((entry) =>
       entry.content.kind === "text"
@@ -164,7 +165,7 @@ export function results(state: State, execution: ExecutionOutput) {
     output:
       output === null
         ? null
-        : media(output.media, relation === undefined ? textLimit : tableLimit),
+        : media(shown?.media ?? null, relation === undefined ? textLimit : tableLimit),
     full_output:
       preview === undefined || output === null
         ? null
@@ -424,18 +425,19 @@ export function summary(state: State, execution: ExecutionOutput): string | null
     return line(`waiting for input: ${waiting.prompt}`);
   }
   const output = produced.output;
-  const relation = output === null ? undefined : state.relations.get(output.id);
+  const read = output === null ? undefined : Session.shown(output);
+  const relation = read?.relation;
   if (relation !== undefined) {
     const names = relation.columns.map((column) => column.name);
     return line(
       `table: ${relation.truncated === true ? `${relation.rows}+ rows` : count(relation.rows, "row")} × ${count(names.length, "column")} (${names.join(", ")})`,
     );
   }
-  const drawn = output === null || output.media === null ? null : picture(output.media);
+  const drawn = read === undefined || read.media === null ? null : picture(read.media);
   if (drawn !== null) {
     return line(drawn);
   }
-  const shown = output === null ? null : media(output.media);
+  const shown = read === undefined ? null : media(read.media);
   if (shown !== null && shown.text === null) {
     return `image: ${shown.mimetype}, ${"bytes" in shown ? shown.bytes : 0} bytes`;
   }

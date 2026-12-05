@@ -52,7 +52,10 @@ export interface Engine {
         revision: string,
         selection: Relations.ExportSelection,
         destination: string,
-      ) => Effect.Effect<boolean, Fault>)
+      ) => Effect.Effect<
+        boolean,
+        Fault | Protocol.Problems.UnsupportedOperationProblem
+      >)
     | undefined;
   /** The services the backend offers to host features. */
   readonly services: Services.Context<never>;
@@ -241,8 +244,11 @@ export const make = (
       exportRelation:
         exportRelation &&
         ((executionId, revision, selection, destination) =>
-          call("exportRelation", () =>
-            exportRelation(executionId, revision, selection, destination),
+          call(
+            "exportRelation",
+            () => exportRelation(executionId, revision, selection, destination),
+            (error): error is Protocol.Problems.UnsupportedOperationProblem =>
+              Predicate.isTagged(error, "UnsupportedOperationProblem"),
           )),
       commitBinding:
         commitBinding &&

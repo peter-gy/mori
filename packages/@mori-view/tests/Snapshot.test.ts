@@ -534,27 +534,6 @@ const rewrite = (
     : Snapshot.withParameter(target.code, parameter, value);
 };
 
-/** A Lua syntax record whose cell `scene`, at `etag`, sets gravity to `value`. */
-const gravity = (etag: string, value: number) => ({
-  notebook_id: "n1",
-  document_etag: `doc-${value}`,
-  language: "lua",
-  cells: {
-    scene: {
-      etag,
-      language: "lua",
-      parameters: [
-        {
-          name: "gravity",
-          range: at(0, 16, 19),
-          literal: { kind: "number" as const, value, integer: false },
-        },
-      ],
-      sql: null,
-    },
-  },
-});
-
 describe("cell syntax", () => {
   it("reads each cell as the host's syntax record describes it at its etag", () => {
     const scene = cell("scene", "local gravity = 9.8");
@@ -589,22 +568,6 @@ describe("cell syntax", () => {
       language: "lua",
       parameters: [{ name: "gravity", literal: { value: 9.8 } }],
       sql: null,
-    });
-  });
-
-  it("keeps a cell's parameters while the record of its edit arrives ahead of it", () => {
-    const scene = cell("scene", "local gravity = 9.8");
-    const snapshot = Snapshot.fromState(
-      state({
-        cells: [scene],
-        graph: {},
-        syntax: gravity("next", 9.9),
-        previousSyntax: gravity(scene.etag, 9.8),
-      }),
-    );
-
-    expect(only(snapshot)).toMatchObject({
-      parameters: [{ name: "gravity", literal: { value: 9.8 } }],
     });
   });
 

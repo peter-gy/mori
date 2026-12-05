@@ -49,7 +49,11 @@ The [Effect module](../../src/extensions/syntax.ts) defines the schema and the r
 | `language`      | The language of a cell the record does not describe, such as a client's new cell, and of the code `runtime.execute` runs. |
 | `cells`         | Each described cell by id.                                                                                                |
 
-Each cell entry carries the cell `etag` it describes. A client keeps the record a new one replaced and applies an entry from either record while the cell's current etag matches it. A cell without a matching entry reads as code in the record's `language` with no parameters, and as SQL throughout when that language is `sql`.
+Each cell entry carries the cell `etag` it describes, and a client applies an entry while the cell's current etag matches it. A cell without a matching entry reads as code in the record's `language` with no parameters, and as SQL throughout when that language is `sql`.
+
+## Lifetime
+
+A record describes one document revision and lives until the next one replaces it. A host publishes a revision's record inside the change group that ends with that revision's `document`, in any order among the group's cells, and in every snapshot. A client exposes the record together with the cells and the document it describes, at the `document` that ends the group, so a parameter control stays on screen through an edit whatever order the group's records arrive in. A `reset` discards the record with the rest of the notebook's records.
 
 Languages are [LSP language identifiers](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem), such as `python`, `sql`, `javascript`, `lua`, `markdown`, and `plaintext`. A client that has no grammar for a language shows the code as plain text.
 

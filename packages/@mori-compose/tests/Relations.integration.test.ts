@@ -9,7 +9,7 @@ const connect = (url: string | URL, notebook: string, token: string) =>
   new Session.NotebookSession(Session.connect({ url, token }).notebook(notebook));
 
 function relation(state: Session.NotebookState, cell: string | null) {
-  return [...state.relations.values()].find(
+  return [...Session.tables(state).values()].find(
     ({ execution_id }) => state.executions.get(execution_id)?.cell_id === cell,
   );
 }
@@ -76,11 +76,11 @@ it("captures the displayed JavaScript records before any later namespace mutatio
       'Arrow.tableFromArrays({ id: new BigInt64Array([9007199254740993n, 2n]), tag: ["A", null] });',
     );
     await session.waitFor((state) =>
-      [...state.relations.values()].some(
+      [...Session.tables(state).values()].some(
         (item) => state.executions.get(item.execution_id)?.run_id === scratch.id,
       ),
     );
-    const arrow = [...session.state.relations.values()].find(
+    const arrow = [...Session.tables(session.state).values()].find(
       (item) => session.state.executions.get(item.execution_id)?.run_id === scratch.id,
     );
     if (!arrow) {
@@ -95,7 +95,7 @@ it("captures the displayed JavaScript records before any later namespace mutatio
     ).toEqual({ kind: "page", offset: 0, total: 1, rows: [["9007199254740993", "A"]] });
 
     await notebook.run("data");
-    await session.waitFor((state) => !state.relations.has(held.id));
+    await session.waitFor((state) => !Session.tables(state).has(held.id));
     await expect(read(session, held)).rejects.toMatchObject({ status: 404 });
   } finally {
     session.close();
@@ -213,7 +213,8 @@ it("routes each composite result to its producing child and retires replaced res
     await notebook.run("records");
     await session.waitFor(
       (state) =>
-        !state.relations.has(records.id) && relation(state, "records") !== undefined,
+        !Session.tables(state).has(records.id) &&
+        relation(state, "records") !== undefined,
     );
     const replacement = relation(session.state, "records");
     if (!replacement) {

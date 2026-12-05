@@ -1,4 +1,5 @@
 import { Effect, Schema } from "effect";
+import * as Output from "@mori/protocol/Output";
 import { Schemas } from "@mori/protocol/Schemas";
 import type { NotebookStreamEvent } from "@mori/clients/Client";
 import { afterEach, describe, expect, it } from "vite-plus/test";
@@ -173,18 +174,14 @@ describe("NotebookSession", () => {
       );
 
     for (const id of ["first", "other"]) {
-      await emit("mori.output.preview", {
-        "mori.output.preview": {
-          id: id + "-output",
-          revision: id + "-full",
-          bytes: 64_000,
-        },
-      });
       await emit("output", {
         output: {
           id: id + "-output",
           execution_id: id,
-          media: { mimetype: "text/plain", data: "42" },
+          media: Output.attach("42", {
+            revision: Schemas.ItemId.make(id + "-full"),
+            bytes: 64_000,
+          }),
         },
       });
       await emit("console", {
@@ -242,7 +239,7 @@ describe("NotebookSession", () => {
       inputs: [{ id: "first-input" }],
       variables: [{ id: "first-x" }],
     });
-    expect(before.outputPreviews.get("first-output")?.bytes).toBe(64_000);
+    expect(Session.previews(before).get("first-output")?.bytes).toBe(64_000);
     await emit("execution.removed", { id: "first" });
     const after = await session.waitFor((s) => !s.executions.has("first"));
     expect(Session.results(after, "first")).toEqual({
@@ -251,7 +248,7 @@ describe("NotebookSession", () => {
       inputs: [],
       variables: [],
     });
-    expect([...after.outputPreviews.keys()]).toEqual(["other-output"]);
+    expect([...Session.previews(after).keys()]).toEqual(["other-output"]);
     expect(Session.results(after, "other")).toEqual(Session.results(before, "other"));
   });
 
@@ -333,7 +330,7 @@ describe("NotebookSession", () => {
     ]);
   });
 
-  it("keeps the replaced syntax record until the edited cell arrives", async () => {
+  it("exposes an edit's syntax record together with the cells it describes", async () => {
     const served = await host([["anchor", "let x = 1"]], {
       mock: {
         syntax: {
@@ -347,10 +344,7 @@ describe("NotebookSession", () => {
     const described: Array<boolean> = [];
     session.subscribe((state) => {
       const etag = state.cells.get("anchor")?.etag;
-      described.push(
-        state.syntax?.cells["anchor"]?.etag === etag ||
-          state.previousSyntax?.cells["anchor"]?.etag === etag,
-      );
+      described.push(state.syntax?.cells["anchor"]?.etag === etag);
     });
     await session.client.edit([
       {

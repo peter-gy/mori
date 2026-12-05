@@ -2,7 +2,8 @@ import * as DuckDB from "@duckdb/node-api";
 import * as Fs from "node:fs/promises";
 import * as Path from "node:path";
 import type * as Relations from "@mori/protocol/Relations";
-import { Relation, Result } from "@mori/protocol/Relations";
+import { detach, Relation, Result } from "@mori/protocol/Relations";
+import { Schemas } from "@mori/protocol/Schemas";
 import { Catalog, SelectionQuery } from "@mori/protocol/Sql";
 import { Schema } from "effect";
 import { describe, expect, it } from "vite-plus/test";
@@ -12,10 +13,13 @@ const auth = { authorization: "Bearer local-sql" };
 
 type Sql = Awaited<ReturnType<typeof setup>>;
 
+/** The tables the notebook's outputs show, read whole from its output records. */
 async function relations(s: Sql) {
   const response = await fetch(
-    `${s.url}/notebooks/${s.handle.id}/events?kinds=mori.relation`,
-    { headers: auth },
+    `${s.url}/notebooks/${s.handle.id}/events?kinds=output`,
+    {
+      headers: auth,
+    },
   );
   expect(response.status).toBe(200);
   if (!response.body) {
@@ -32,7 +36,7 @@ async function relations(s: Sql) {
       text += chunk.value;
     }
     return text.split("\n\n").flatMap((event) => {
-      if (!event.includes("event: mori.relation\n")) {
+      if (!event.includes("event: output\n")) {
         return [];
       }
       const body = event
@@ -40,13 +44,21 @@ async function relations(s: Sql) {
         .find((line) => line.startsWith("data: "))
         ?.slice(6);
       if (!body) {
-        throw new Error("Expected relation data");
+        throw new Error("Expected output data");
       }
-      return [
-        Schema.decodeUnknownSync(
-          Schema.fromJsonString(Schema.Struct({ "mori.relation": Relation })),
-        )(body)["mori.relation"],
-      ];
+      const { output } = Schema.decodeUnknownSync(
+        Schema.fromJsonString(Schema.Struct({ output: Schemas.Output })),
+      )(body);
+      const { descriptor } = detach(output.media);
+      return descriptor === undefined
+        ? []
+        : [
+            Schema.decodeUnknownSync(Relation)({
+              ...descriptor,
+              id: output.id,
+              execution_id: output.execution_id,
+            }),
+          ];
     });
   } finally {
     await reader.cancel();

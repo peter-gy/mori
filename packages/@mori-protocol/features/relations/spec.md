@@ -1,31 +1,29 @@
 # Execution relations
 
-A host that retains the rows behind a table output publishes `mori.relation` beside the output, so a client can page, sort, filter, profile, and export the rows without running the cell again. Every mori host answers these routes through `@mori/core`, whatever engine holds the rows. The [Effect module](../../src/features/relations.ts) defines the schemas, and the [stream example](fixtures/notebook-events.sse) shows complete messages.
+A host that retains the rows behind a table output describes the table inside that output, so a client can page, sort, filter, profile, and export the rows without running the cell again. Every mori host answers these routes through `@mori/core`, whatever engine holds the rows. The [Effect module](../../src/features/relations.ts) defines the schemas and `Relations.attach` and `Relations.detach`, and the [stream example](fixtures/notebook-events.sse) shows complete messages.
 
-| Object          | Streams  | Identity                           | Removal                                                                                   |
-| --------------- | -------- | ---------------------------------- | ----------------------------------------------------------------------------------------- |
-| `mori.relation` | notebook | the `id` of the execution's output | `mori.relation.removed` when the output loses its table or the execution leaves retention |
+## Table descriptor
 
-## Record
+The output's media is a [marimo mimebundle](../../src/Bundle.ts), media type `application/vnd.marimo+mimebundle`, whose data maps media types to representations. Beside the HTML or text any client can draw, the `application/vnd.mori.relation+json` representation describes the table.
 
 ```json
 {
-  "id": "it-1",
-  "execution_id": "ex-1",
-  "revision": "r1",
-  "columns": [
-    { "name": "region", "type": "VARCHAR" },
-    { "name": "revenue", "type": "DECIMAL(18,2)" }
-  ],
-  "rows": 2
+  "output": {
+    "id": "it-1",
+    "execution_id": "ex-1",
+    "media": {
+      "mimetype": "application/vnd.marimo+mimebundle",
+      "data": "{\"text/plain\":\"region  revenue\\nEU      120.50\",\"application/vnd.mori.relation+json\":{\"revision\":\"r1\",\"columns\":[{\"name\":\"region\",\"type\":\"VARCHAR\"},{\"name\":\"revenue\",\"type\":\"DECIMAL(18,2)\"}],\"rows\":2}}"
+    }
+  }
 }
 ```
 
-`id` is the id of the execution's `output` item, so a client pairs the table with the output it describes. `revision` names one immutable table: within an execution, the same revision always holds the same rows and columns. `columns` lists each column's display name and engine type, and requests address columns by their zero-based ordinal, since names may repeat or be empty. `rows` counts the retained rows. A host that kept only the leading rows of a larger result sets `truncated: true`, and `rows` then counts the rows it kept.
+`revision` names one immutable table: within an execution, the same revision always holds the same rows and columns. `columns` lists each column's display name and engine type, and requests address columns by their zero-based ordinal, since names may repeat or be empty. `rows` counts the retained rows. A host that kept only the leading rows of a larger result sets `truncated: true`, and `rows` then counts the rows it kept. A client that does not know the representation skips it and draws the HTML or text beside it.
 
 ## Lifetime and reset
 
-A client draws between any two events, so a host publishes `mori.relation` before the `output` it describes, and sends `mori.relation.removed` after the `output` that replaces the table. A client then never shows an output that carries a table without it. A new display of the same execution publishes a new record with the same `id` and a new `revision`. A display that carries no table, such as plain media or a cleared output, sends `mori.relation.removed`, and so does an execution that leaves retention, just before its `execution.removed`. A snapshot carries the current record of each retained execution. A client that receives `reset` discards its records and rebuilds them from the snapshot. Select `execution` with `mori.relation` in a `kinds` filter, because a record names its execution.
+A table lives exactly as long as the output that shows it, because it is part of that output's record. A new display of the same execution replaces the output with the same `id` and a table with a new `revision`. A display that carries no table, such as plain media or a cleared output, replaces the output without one, and the table ends with it. An execution that leaves retention removes its output and so its table. A client replaces its copy of the output whole, so it never holds a table without the output that shows it, or the other way round, whatever order other records arrive in. A snapshot carries the current output of each retained execution, and a client that receives `reset` discards its records and rebuilds them from the snapshot.
 
 ## Query
 
@@ -64,4 +62,4 @@ The host checks the notebook's permission for the operation before it reads the 
 | 412    | The execution displays another revision. The [problem](fixtures/stale.json) carries the current `revision`. |
 | 501    | The host does not offer the operation.                                                                      |
 
-A client that receives 412 waits for the matching `mori.relation` record on its stream and asks again at that revision.
+A client that receives 412 waits for the output that describes the matching table on its stream and asks again at that revision.

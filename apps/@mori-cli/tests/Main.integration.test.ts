@@ -719,7 +719,7 @@ describe("mori query", () => {
 
     try {
       const state = await session.ready;
-      const preview = [...state.outputPreviews.values()][0];
+      const preview = [...Session.previews(state).values()][0];
       if (preview === undefined) {
         throw new Error("Expected a bounded output preview in the notebook stream");
       }

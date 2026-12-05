@@ -598,9 +598,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       | "mori.composite"
       | "mori.links"
       | "mori.syntax"
-      | "mori.segment"
-      | "mori.output.preview"
-      | "mori.relation",
+      | "mori.segment",
     body: Protocol.Json,
     requestId: string | null,
     runId: string | null = null,
@@ -615,8 +613,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const remove = (
     kind:
       | Exclude<RecordKind, "document" | "analysis" | "input" | "output">
-      | "mori.segment"
-      | "mori.relation",
+      | "mori.segment",
     id: string,
     requestId: string | null,
     runId: string | null = null,
@@ -1800,21 +1797,23 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         }),
       );
     }
-    return relation<true, Problems.InvalidRequestProblem | Problems.InternalProblem>(
-      executionId,
-      revision,
-      (retained) =>
-        isExportSelection(selection) &&
-        Relations.admits(retained.columns.length, selection)
-          ? write(executionId, revision, selection, destination).pipe(
-              Effect.map((written) => (written ? true : null)),
-              Effect.mapError(internal),
-            )
-          : Effect.fail(
-              new Problems.InvalidRequestProblem({
-                detail: "Expected an export selection with valid column ordinals",
-              }),
-            ),
+    return relation<
+      true,
+      | Problems.InvalidRequestProblem
+      | Problems.InternalProblem
+      | Problems.UnsupportedOperationProblem
+    >(executionId, revision, (retained) =>
+      isExportSelection(selection) &&
+      Relations.admits(retained.columns.length, selection)
+        ? write(executionId, revision, selection, destination).pipe(
+            Effect.map((written) => (written ? true : null)),
+            Effect.catchTag("Fault", (fault) => Effect.fail(internal(fault))),
+          )
+        : Effect.fail(
+            new Problems.InvalidRequestProblem({
+              detail: "Expected an export selection with valid column ordinals",
+            }),
+          ),
     ).pipe(Effect.asVoid);
   };
 

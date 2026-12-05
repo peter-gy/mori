@@ -335,8 +335,10 @@ export interface Backend<Prepared = void> {
     | undefined;
   /**
    * Writes the selected relation as a complete Parquet file to a caller-owned path.
-   * Return false when the revision is unavailable. Cancellation must stop writing
-   * before returning control so the caller can release the destination.
+   * Return false when the revision is unavailable, and fail with
+   * `UnsupportedOperationProblem` when the engine holding this table cannot export it,
+   * as a composite engine answers for a table another engine keeps. Cancellation must
+   * stop writing before returning control so the caller can release the destination.
    */
   readonly exportRelation?:
     | ((
@@ -344,7 +346,10 @@ export interface Backend<Prepared = void> {
         revision: string,
         selection: Relations.ExportSelection,
         destination: string,
-      ) => Effect.Effect<boolean, BackendError>)
+      ) => Effect.Effect<
+        boolean,
+        BackendError | Protocol.Problems.UnsupportedOperationProblem
+      >)
     | undefined;
   /**
    * Services the engine offers to host features, such as a SQL catalog reader.

@@ -29,8 +29,9 @@
  *
  * @module
  */
+import * as Output from "@mori/protocol/Output";
+import * as Relations from "@mori/protocol/Relations";
 import { Client } from "./Client.ts";
-import type { Relation } from "@mori/protocol/Relations";
 import type {
   CatalogStreamEvent,
   NotebookClient,
@@ -40,7 +41,6 @@ import type {
 import { Effect, Schema } from "effect";
 import { Schemas } from "@mori/protocol/Schemas";
 import type { Binding } from "@mori/protocol/Bindings";
-import type { OutputPreview } from "@mori/protocol/Output";
 import type { Composite, Links, Segment } from "@mori/protocol/Composite";
 import type { Guide } from "@mori/protocol/Guide";
 import type { Syntax } from "@mori/protocol/Syntax";
@@ -442,13 +442,11 @@ export interface NotebookState {
   readonly composite: typeof Composite.Type | null;
   /** The link cells of a composite notebook and the samples they hold. */
   readonly links: typeof Links.Type | null;
-  /** How to read and edit each cell, or null while the host has described none. */
-  readonly syntax: Syntax | null;
   /**
-   * The record `syntax` replaced. A host publishes a revision's record just before the
-   * cells it describes, so until they arrive this record still describes them.
+   * How to read and edit each cell, or null while the host has described none. The
+   * session exposes a revision's record together with that revision's cells.
    */
-  readonly previousSyntax: Syntax | null;
+  readonly syntax: Syntax | null;
   readonly phase: "snapshot" | "replay" | "live";
   readonly status: Status;
   readonly notebook: NotebookOutput | null;
@@ -462,10 +460,6 @@ export interface NotebookState {
   readonly executions: ReadonlyMap<string, ExecutionOutput>;
   /** Outputs by item id. */
   readonly outputs: ReadonlyMap<string, OutputOutput>;
-  /** Queryable result revisions, keyed by the output they describe. */
-  readonly relations: ReadonlyMap<string, typeof Relation.Type>;
-  /** Revisions of the full text retained for output previews, by output id. */
-  readonly outputPreviews: ReadonlyMap<string, typeof OutputPreview.Type>;
   /** Inputs declared by the live runtime, keyed by binding id. */
   readonly bindings: ReadonlyMap<string, typeof Binding.Type>;
   /** The engine segments of a composite notebook's runs, by segment id. */
@@ -532,14 +526,11 @@ const emptyNotebook: NotebookReduced = {
   composite: null,
   links: null,
   syntax: null,
-  previousSyntax: null,
   cells: new Map(),
   attachments: new Map(),
   runs: new Map(),
   executions: new Map(),
   outputs: new Map(),
-  outputPreviews: new Map(),
-  relations: new Map(),
   segments: new Map(),
   bindings: new Map(),
   consoles: new Map(),
@@ -574,7 +565,7 @@ function reduceNotebook(
     case "mori.links":
       return { ...s, links: e.data["mori.links"] };
     case "mori.syntax":
-      return { ...s, syntax: e.data["mori.syntax"], previousSyntax: s.syntax };
+      return { ...s, syntax: e.data["mori.syntax"] };
     case "mori.segment":
       return { ...s, segments: put(s.segments, e.data["mori.segment"]) };
     case "mori.segment.removed":
@@ -621,34 +612,13 @@ function reduceNotebook(
         ...s,
         executions: drop(s.executions, e.data.id),
         outputs: removeWhere(s.outputs, belongs),
-        relations: removeWhere(s.relations, belongs),
         consoles: removeWhere(s.consoles, belongs),
         variables: removeWhere(s.variables, belongs),
         inputs: removeWhere(s.inputs, belongs),
-        outputPreviews: removeWhere(
-          s.outputPreviews,
-          (preview) => s.outputs.get(preview.id)?.execution_id === e.data.id,
-        ),
       };
     }
     case "output":
-      return {
-        ...s,
-        outputs: put(s.outputs, e.data.output),
-        outputPreviews:
-          s.phase === "snapshot"
-            ? s.outputPreviews
-            : drop(s.outputPreviews, e.data.output.id),
-      };
-    case "mori.relation":
-      return { ...s, relations: put(s.relations, e.data["mori.relation"]) };
-    case "mori.relation.removed":
-      return { ...s, relations: drop(s.relations, e.data.id) };
-    case "mori.output.preview":
-      return {
-        ...s,
-        outputPreviews: put(s.outputPreviews, e.data["mori.output.preview"]),
-      };
+      return { ...s, outputs: put(s.outputs, e.data.output) };
     case "console":
       return { ...s, consoles: put(s.consoles, e.data.console) };
     case "console.removed":
@@ -808,19 +778,84 @@ export class NotebookSession {
   }
 
   #view(event?: NotebookStreamEvent | null): NotebookState {
-    // Live edits end with document. Keep the previous cells alongside its etag until
-    // that boundary. A snapshot permits either order and becomes complete at ready.
+    // A live edit is one group of records that ends with its document. Keep the
+    // previous cells and syntax alongside the previous document until that boundary,
+    // whatever order the group's records come in. A snapshot permits any order and
+    // becomes complete at ready.
     const published =
       this.#reduced.phase === "snapshot" ||
       event?.event === "document" ||
       event?.event === "notebook.removed" ||
       event?.event === "ready";
+    const { syntax, document } = this.#reduced;
     return {
       status: this.#status,
       ...this.#reduced,
       cells: published ? this.#reduced.cells : this.#state.cells,
+      syntax:
+        published && syntax?.document_etag === document?.etag
+          ? syntax
+          : this.#state.syntax,
     };
   }
+}
+
+/** What an output shows, with the table and the capped text its media describes. */
+export interface Shown {
+  /** The media to draw, without mori's descriptions, or null when it shows nothing. */
+  readonly media: OutputOutput["media"];
+  /** The table the output shows, addressed by its output and execution. */
+  readonly relation: Relations.Relation | undefined;
+  /** The full text behind a capped text output, addressed by its output. */
+  readonly preview: Output.OutputPreview | undefined;
+}
+
+/**
+ * Reads an output record whole: the media it shows, the table its `relation` feature
+ * description names, and the full text its `output` feature preview names.
+ */
+export function shown(output: OutputOutput): Shown {
+  const table = Relations.detach(output.media);
+  const capped = Output.detach(table.media);
+  return {
+    media: capped.media,
+    relation:
+      table.descriptor === undefined
+        ? undefined
+        : {
+            ...table.descriptor,
+            id: Schemas.ItemId.make(output.id),
+            execution_id: Schemas.ExecutionId.make(output.execution_id),
+          },
+    preview:
+      capped.preview === undefined
+        ? undefined
+        : { ...capped.preview, id: Schemas.ItemId.make(output.id) },
+  };
+}
+
+/** The tables the notebook's outputs show, by output id. */
+export function tables(
+  state: Pick<NotebookState, "outputs">,
+): ReadonlyMap<string, Relations.Relation> {
+  return new Map(
+    [...state.outputs.values()].flatMap((output) => {
+      const { relation } = shown(output);
+      return relation === undefined ? [] : [[output.id, relation] as const];
+    }),
+  );
+}
+
+/** The previews of capped text outputs, by output id. */
+export function previews(
+  state: Pick<NotebookState, "outputs">,
+): ReadonlyMap<string, Output.OutputPreview> {
+  return new Map(
+    [...state.outputs.values()].flatMap((output) => {
+      const { preview } = shown(output);
+      return preview === undefined ? [] : [[output.id, preview] as const];
+    }),
+  );
 }
 
 /** The analysis when it describes the current document, and null otherwise. */

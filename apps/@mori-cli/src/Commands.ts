@@ -570,10 +570,10 @@ export async function query(
     }
 
     const results = Session.results(state, execution.id);
-    const preview =
-      results.output === null ? undefined : state.outputPreviews.get(results.output.id);
+    const shown = results.output === null ? undefined : Session.shown(results.output);
+    const preview = shown?.preview;
     if (preview === undefined) {
-      print(media(results.output?.media));
+      print(media(shown?.media));
     } else {
       const text = await Effect.runPromise(
         session.client.readOutput(preview.id, preview.revision).pipe(Effect.result),

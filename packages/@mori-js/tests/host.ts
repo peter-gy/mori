@@ -8,6 +8,7 @@ import type { NotebookClient, Result } from "@marimo-team/client";
 import * as Host from "@mori/core/Host";
 import * as Http from "@mori/core/Http";
 import * as Protocol from "@mori/core/Protocol";
+import * as Relations from "@mori/protocol/Relations";
 import { Effect, Exit, Layer, Schema, Scope } from "effect";
 import { JsHost } from "../src/index.ts";
 
@@ -111,7 +112,10 @@ export function result(state: State, cellId: string) {
     execution,
     outcome:
       execution?.state.status === "completed" ? execution.state.outcome : undefined,
-    output: state.outputs.find((item) => item.execution_id === id)?.media ?? null,
+    /** What the output shows, without the table its media describes. */
+    output: Relations.detach(
+      state.outputs.find((item) => item.execution_id === id)?.media ?? null,
+    ).media,
     console: state.consoles
       .filter((item) => item.execution_id === id)
       .map((item) => (item.content.kind === "text" ? item.content.text : ""))

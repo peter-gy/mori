@@ -29,27 +29,29 @@ number. A successful response carries `application/json` or
 A 412 response carries the current binding or null. A 406 response lists the
 encodings available for the requested value.
 
-When a mori host caps a plain-text output at 16 KiB, the notebook stream sends an
-`output` record followed by `mori.output.preview`. The preview identifies the output,
-its revision, and the full size in UTF-8 bytes. Read the exact retained text with
+When a mori host caps a plain-text output at 16 KiB, the output's media becomes a
+marimo mimebundle with the leading text as `text/plain` and an
+`application/vnd.mori.preview+json` representation that names the full text's
+revision and size in UTF-8 bytes. Read the exact retained text with
 `GET /notebooks/<notebook_id>/outputs/<output_id>/text?revision=<revision>` under the
 API base path. The response is a JSON string. A replaced or expired output returns
-`404`.
+`404`. The [output spec](features/output/spec.md) defines the preview and the read.
 
-A table output carries a `mori.relation` record with the base output's `id`, its
-`execution_id`, and the table's `revision`, `columns`, and `rows`. A host that
-retained only the leading rows of a larger result adds `truncated: true`, and `rows`
-counts the retained rows. Select
-`execution` and `mori.relation` when following table results. A replacement table
-for the same execution keeps the output ID and publishes its revision. The stream
-sends `mori.relation.removed` when the display clears, switches to media, or the
-execution leaves retention. The [relations spec](features/relations/spec.md) defines the
-record's lifetime, the query and export semantics, and each reply.
+A table output describes its table inside the same record: its mimebundle carries an
+`application/vnd.mori.relation+json` representation with the table's `revision`,
+`columns`, and `rows` beside the HTML or text any client draws. A host that retained
+only the leading rows of a larger result adds `truncated: true`, and `rows` counts the
+retained rows. `Relations.detach` splits an output's media into what it shows and the
+table it describes. A replacement table for the same execution keeps the output ID and
+publishes its revision, and the table ends with the output that shows it. The
+[relations spec](features/relations/spec.md) defines the descriptor's lifetime, the
+query and export semantics, and each reply.
 
 When the notebook permits `mori.relation.query`, send
 `POST /notebooks/<notebook_id>/executions/<execution_id>/relation/query` with the
 streamed `revision` and a `query`. With the Effect client created by
-`make(apiUrl, token)`, read the first 100 rows of `relation` with
+`make(apiUrl, token)`, read the first 100 rows of a `relation` that
+`Session.shown(output).relation` from `@mori/clients` addresses with
 
 ```ts
 const page =

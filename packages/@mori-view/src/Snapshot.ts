@@ -448,21 +448,19 @@ const bodyOf = (code: string) =>
  * How each cell reads, as the host's `mori.syntax` describes it, or by the marimo
  * convention for a host that describes none.
  *
- * A cell takes the description at its current etag from the latest record, or from the
- * one before while the latest describes code the cell has not received yet. A cell
- * neither describes, such as one the host has not described yet, reads as code in the
- * notebook's language, and as SQL throughout in a SQL notebook.
+ * The session exposes a document revision's record together with its cells, so a cell
+ * takes the record's description at its current etag. A cell the record does not
+ * describe at that etag, such as one the host has not described yet, reads as code in
+ * the notebook's language, and as SQL throughout in a SQL notebook.
  */
 function describe(
   cells: State["cells"],
   syntax: State["syntax"],
-  previous: State["previousSyntax"],
 ): ReadonlyMap<string, Syntax.Description> {
   const described = new Map<string, Syntax.Description>();
 
   for (const cell of cells.values()) {
-    const latest = syntax?.cells[cell.id];
-    const held = latest?.etag === cell.etag ? latest : previous?.cells[cell.id];
+    const held = syntax?.cells[cell.id];
 
     if (cell.code === null) {
       described.set(cell.id, {
@@ -915,16 +913,13 @@ function mediaOf(state: State, output: OutputOutput | undefined): Media | null {
   if (output === undefined) {
     return null;
   }
-  const descriptor = state.relations.get(output.id);
-  const relation =
-    descriptor?.execution_id === output.execution_id ? descriptor : undefined;
-  const media = output.media;
+  const { media, relation, preview } = Session.shown(output);
   if (media === null) {
     return relation && state.notebook?.operations.includes("mori.relation.query")
       ? { mimetype: "text/plain", data: "", relation }
       : null;
   }
-  return { ...media, preview: state.outputPreviews.get(output.id), relation };
+  return { ...media, preview, relation };
 }
 
 /** Projects successive states of one session, reusing results while their input resources are unchanged. */
@@ -1021,7 +1016,7 @@ export function projector() {
     const consoles = byExecution(state.consoles);
     const inputs = byExecution(state.inputs);
 
-    const described = syntaxOf(state.cells, state.syntax, state.previousSyntax);
+    const described = syntaxOf(state.cells, state.syntax);
     // The cell each skipped one names as its cause, the first the host relates.
     const causes = new Map<string, string>();
     const settled = ordered.map((cell, index): Cell => {

@@ -30,15 +30,19 @@ async function notebookEvents(path: string) {
 }
 
 describe("the mori.relation feature", () => {
-  it("publishes relations before their outputs and removes them by output id", async () => {
+  it("describes each table inside the output that shows it", async () => {
     const decoded = await notebookEvents(
       "features/relations/fixtures/notebook-events.sse",
     );
-    expect(decoded.map(({ event }) => event)).toEqual([
-      "mori.relation",
-      "output",
-      "mori.relation",
-      "mori.relation.removed",
+    const tables = decoded.map((event) =>
+      event.event === "output"
+        ? Relations.detach(event.data.output.media).descriptor
+        : null,
+    );
+    expect(tables).toMatchObject([
+      { revision: "r1", rows: 2 },
+      { revision: "r2", truncated: true },
+      undefined,
     ]);
   });
 

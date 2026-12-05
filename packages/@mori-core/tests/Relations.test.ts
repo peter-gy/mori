@@ -9,6 +9,7 @@ import * as Host from "../src/Host.ts";
 import * as Http from "../src/Http.ts";
 import * as Ids from "../src/Ids.ts";
 import { Schemas } from "../src/Protocol.ts";
+import type * as StreamLog from "../src/StreamLog.ts";
 import { cell, cellId, project, projectId } from "./fixtures.ts";
 import * as MockBackend from "./MockBackend.ts";
 
@@ -34,6 +35,21 @@ const profile = {
   max: "9007199254740993",
   top: [{ value: "9007199254740993", count: 1 }],
 } satisfies Relations.Result;
+
+/** The output record an event carries. */
+const tableOutput = (entry: StreamLog.Entry | undefined) =>
+  Schema.decodeUnknownSync(Schemas.Output)(entry?.data["output"]);
+
+/** The table an output event's record describes, addressed by its output. */
+const tableOf = (entry: StreamLog.Entry | undefined) => {
+  const output = Schema.decodeUnknownSync(Schemas.Output)(entry?.data["output"]);
+  const { descriptor } = Relations.detach(output.media);
+  return Schema.decodeUnknownSync(Relations.Relation)({
+    ...descriptor,
+    id: output.id,
+    execution_id: output.execution_id,
+  });
+};
 
 const setup = Effect.fnUntraced(function* (
   host: Host.Interface,
@@ -92,7 +108,7 @@ const setup = Effect.fnUntraced(function* (
     host.run({ key, notebookId, body: { cells: [{ id: cellId("a") }] } });
   const events = (runId: string, cursor?: string) =>
     host
-      .events({ notebookId, kinds: "output,mori.relation,execution", runId, cursor })
+      .events({ notebookId, kinds: "output,execution", runId, cursor })
       .pipe(
         Effect.flatMap((stream) =>
           Stream.runCollect(
@@ -103,9 +119,7 @@ const setup = Effect.fnUntraced(function* (
   const started = yield* run("run");
   yield* book.awaitRun(started.id);
   const snapshot = yield* events(started.id);
-  const relation = Schema.decodeUnknownSync(Relations.Relation)(
-    snapshot.find((entry) => entry.event === "mori.relation")?.data["mori.relation"],
-  );
+  const relation = tableOf(snapshot.find((entry) => entry.event === "output"));
 
   return {
     book,
@@ -163,15 +177,10 @@ it.live(
       const cursor = snapshot.at(-1)!.id!;
       expect(snapshot.map((entry) => entry.event)).toEqual([
         "execution",
-        "mori.relation",
         "output",
         "ready",
       ]);
-      expect(snapshot[2]?.data.output).toEqual({
-        id: relation.id,
-        execution_id: executionId,
-        media: null,
-      });
+      expect(Relations.detach(tableOutput(snapshot[1]).media).media).toBeNull();
       expect(relation).toEqual({
         id: relation.id,
         execution_id: executionId,
@@ -193,12 +202,8 @@ it.live(
         revision: "v2",
       });
       const replacement = yield* events(started.id, cursor);
-      expect(replacement.map((entry) => entry.event)).toEqual([
-        "mori.relation",
-        "output",
-        "ready",
-      ]);
-      expect(replacement[0]?.data["mori.relation"]).toMatchObject({
+      expect(replacement.map((entry) => entry.event)).toEqual(["output", "ready"]);
+      expect(tableOf(replacement[0])).toMatchObject({
         id: relation.id,
         revision: "v2",
       });
@@ -208,15 +213,12 @@ it.live(
         (yield* Effect.flip(book.queryRelation(executionId, "v2", page)))._tag,
       ).toBe("NotFoundProblem");
       const cleared = yield* events(started.id, replacement.at(-1)!.id);
-      expect(cleared.map((entry) => entry.event)).toEqual([
-        "output",
-        "mori.relation.removed",
-        "ready",
-      ]);
-      expect(cleared[1]?.data.id).toBe(relation.id);
-      expect(
-        (yield* events(started.id)).some((entry) => entry.event === "mori.relation"),
-      ).toBe(false);
+      expect(cleared.map((entry) => entry.event)).toEqual(["output", "ready"]);
+      expect(tableOutput(cleared[0])).toEqual({
+        id: relation.id,
+        execution_id: executionId,
+        media: null,
+      });
 
       yield* report(
         Backend.Event.OutputDisplayed({
@@ -233,11 +235,10 @@ it.live(
       ).toBe("NotFoundProblem");
       const retired = yield* events(started.id, restored.at(-1)!.id);
       expect(retired.map((entry) => entry.event)).toEqual([
-        "mori.relation.removed",
         "execution.removed",
         "ready",
       ]);
-      expect(retired[0]?.data.id).toBe(relation.id);
+      expect(retired[0]?.data.id).toBe(executionId);
     }).pipe(Effect.scoped),
 );
 

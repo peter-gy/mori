@@ -1,9 +1,20 @@
-/** Query the immutable rows retained for an execution's displayed table. @module */
+/**
+ * Query and export the immutable rows retained for an execution's displayed table.
+ *
+ * A host that shows a table describes it inside the output record that shows it: the
+ * output's media is a marimo mimebundle whose {@link mediaType} representation is the
+ * table's {@link Descriptor}, beside the HTML or text a client without this feature
+ * draws. The table lives as long as that output shows it, so a client never pairs two
+ * records. The [spec](../../features/relations/spec.md) defines the queries.
+ *
+ * @module
+ */
 import { defineFeature } from "@marimo-team/host-protocol/experimental";
 import * as Problems from "@marimo-team/host-protocol/Problems";
 import { ExecutionId, ItemId, NotebookId } from "@marimo-team/host-protocol/Schemas";
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiError, HttpApiSchema, OpenApi } from "effect/http-api";
+import * as Bundle from "../Bundle.ts";
 
 const Count = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
@@ -28,13 +39,44 @@ export const Descriptor = Schema.Struct({
 });
 export type Descriptor = typeof Descriptor.Type;
 
-/** A companion to the base output with the same stable item id. */
+/** The media type of a table's descriptor inside an output's mimebundle. */
+export const mediaType = "application/vnd.mori.relation+json";
+
+/**
+ * A table as a client addresses it: the descriptor of the output `id` shows, which
+ * execution `execution_id` produced.
+ */
 export const Relation = Schema.Struct({
   id: ItemId,
   execution_id: ExecutionId,
   ...Descriptor.fields,
 }).annotate({ identifier: "MoriRelation" });
 export type Relation = typeof Relation.Type;
+
+/** Output media that also describes the table it shows. */
+export const attach = (
+  media: { readonly mimetype: string; readonly data: string } | null,
+  descriptor: Descriptor,
+) => Bundle.extend(media, { [mediaType]: Schema.encodeSync(Descriptor)(descriptor) });
+
+const decodeDescriptor = Schema.decodeUnknownOption(Descriptor);
+
+/**
+ * Splits output media into what it shows and the table it describes, which is
+ * undefined for media that describes no table or a descriptor that doesn't decode.
+ */
+export function detach(
+  media: { readonly mimetype: string; readonly data: string } | null,
+) {
+  const taken = Bundle.take(media, mediaType);
+  return {
+    media: taken.media,
+    descriptor:
+      taken.value === undefined
+        ? undefined
+        : Option.getOrUndefined(decodeDescriptor(taken.value)),
+  };
+}
 
 /** Compare a column to a literal, or test whether its value is null. */
 export const Filter = Schema.Union([
@@ -208,7 +250,7 @@ const query = HttpApiEndpoint.post(
   .annotate(OpenApi.Summary, "Read or profile an execution's retained table")
   .annotate(
     OpenApi.Description,
-    "Pass the revision from the execution's mori.relation record. A different current revision returns 412 with that revision. An execution with no retained table returns 404. Column references outside the descriptor return 400.",
+    "Pass the revision from the table descriptor in the execution's output. A different current revision returns 412 with that revision. An execution with no retained table returns 404. Column references outside the descriptor return 400.",
   );
 
 const exportRelation = HttpApiEndpoint.post(
@@ -237,9 +279,4 @@ const exportRelation = HttpApiEndpoint.post(
     "Send the relation revision and the desired selection. A successful response streams a completed Parquet file with its Content-Length.",
   );
 
-export default defineFeature({
-  notebook: { endpoints: [query, exportRelation] },
-  objects: [
-    { kind: "mori.relation", schema: Relation, streams: ["notebook"], removable: true },
-  ],
-});
+export default defineFeature({ notebook: { endpoints: [query, exportRelation] } });

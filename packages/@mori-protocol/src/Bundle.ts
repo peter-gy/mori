@@ -52,3 +52,67 @@ export function representations(media: {
         ]),
       );
 }
+
+/** Media as an output or console entry carries it. */
+export interface Media {
+  readonly mimetype: string;
+  readonly data: string;
+}
+
+/**
+ * `media` with `representations` added, as a bundle.
+ *
+ * Media that is already a bundle keeps its representations, other media becomes the
+ * bundle's first representation, and null media gives a bundle of `representations`
+ * alone. A representation that isn't text, such as a descriptor object, stays JSON.
+ */
+export function extend(
+  media: Media | null,
+  representations: Readonly<Record<string, Schema.Json>>,
+): Media {
+  const own: Record<string, Schema.Json> =
+    media === null
+      ? {}
+      : media.mimetype === mimetype
+        ? { ...Option.getOrElse(decode(media.data), () => ({})) }
+        : { [media.mimetype]: media.data };
+  return { mimetype, data: JSON.stringify({ ...own, ...representations }) };
+}
+
+/** A representation taken out of a bundle, and the media left without it. */
+export interface Taken {
+  readonly media: Media | null;
+  readonly value: Schema.Json | undefined;
+}
+
+/**
+ * Takes the representation of `type` out of a bundle.
+ *
+ * Returns the representation, undefined when the media holds none, and the media
+ * without it: the one representation left as plain media, the rest as a bundle, or
+ * null when nothing is left.
+ */
+export function take(media: Media | null, type: string): Taken {
+  if (media === null || media.mimetype !== mimetype) {
+    return { media, value: undefined };
+  }
+  const decoded = Option.getOrUndefined(decode(media.data));
+  if (decoded === undefined || !(type in decoded)) {
+    return { media, value: undefined };
+  }
+  const { [type]: value, ...rest } = decoded;
+  const left = Object.entries(rest);
+  const [only] = left;
+  return {
+    value,
+    media:
+      left.length === 0
+        ? null
+        : left.length === 1 && only !== undefined
+          ? {
+              mimetype: only[0],
+              data: typeof only[1] === "string" ? only[1] : JSON.stringify(only[1]),
+            }
+          : { mimetype, data: JSON.stringify(rest) },
+  };
+}

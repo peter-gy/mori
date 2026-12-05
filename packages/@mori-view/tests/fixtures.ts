@@ -97,8 +97,6 @@ export function state(options: {
   readonly inputs?: ReadonlyArray<Protocol.InputOutput>;
   /** The host's `mori.syntax` record, as the stream carries it. */
   readonly syntax?: typeof Syntax.Syntax.Encoded;
-  /** The record `syntax` replaced. */
-  readonly previousSyntax?: typeof Syntax.Syntax.Encoded;
   /** The notebook's runtime. Defaults to none. */
   readonly runtime?: Protocol.RuntimeOutput;
 }): State {
@@ -122,10 +120,6 @@ export function state(options: {
       options.syntax === undefined
         ? null
         : Schema.decodeUnknownSync(Syntax.Syntax)(options.syntax),
-    previousSyntax:
-      options.previousSyntax === undefined
-        ? null
-        : Schema.decodeUnknownSync(Syntax.Syntax)(options.previousSyntax),
     status: "connected",
     notebook: {
       id: "n1",
@@ -152,10 +146,8 @@ export function state(options: {
     runs: new Map(),
     executions: new Map((options.executions ?? []).map((item) => [item.id, item])),
     outputs: new Map(),
-    outputPreviews: new Map(),
     segments: new Map(),
     bindings: new Map(),
-    relations: new Map(),
     consoles: new Map((options.consoles ?? []).map((item) => [item.id, item])),
     variables: new Map((options.variables ?? []).map((item) => [item.id, item])),
     inputs: new Map((options.inputs ?? []).map((item) => [item.id, item])),

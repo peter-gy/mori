@@ -1419,13 +1419,17 @@ export const make =
         exportRelation: (executionId, revision, selection, destination) =>
           Effect.suspend(() => {
             const held = relations.get(executionId);
-            if (
-              !held ||
-              held.descriptor.revision !== revision ||
-              !held.child.exportRelation ||
-              held.child.lost()
-            ) {
+            if (!held || held.descriptor.revision !== revision || held.child.lost()) {
               return Effect.succeed(false);
+            }
+            if (!held.child.exportRelation) {
+              return Effect.fail<
+                Backend.BackendError | Protocol.Problems.UnsupportedOperationProblem
+              >(
+                new Protocol.Problems.UnsupportedOperationProblem({
+                  detail: "The engine that holds this table cannot export it",
+                }),
+              );
             }
             return held.child
               .exportRelation(held.execution, revision, selection, destination)

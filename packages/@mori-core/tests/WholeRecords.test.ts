@@ -1,8 +1,9 @@
 /**
- * Companion records against their model in `specs/Companions.tla.ts`: the stream carries
- * a table's `mori.relation` before the output it describes, and a revision's
- * `mori.syntax` before the cell it describes, so a client that draws after every event
- * never draws a table output without its table or a parameter cell without its controls.
+ * Whole records against their model in `specs/WholeRecords.tla.ts`: an output carries
+ * the table it shows in its own media, and a revision's `mori.syntax` travels in the
+ * document change group that ends with that revision's `document`, so a client that
+ * draws after every event never draws a table output without its table or a parameter
+ * cell without its controls.
  */
 import { describe as group, expect, it, vi } from "@effect/vitest";
 import { Arbitrary, Effect, Schema } from "effect";
@@ -11,6 +12,7 @@ import * as Host from "../src/Host.ts";
 import * as Ids from "../src/Ids.ts";
 import type * as Protocol from "../src/Protocol.ts";
 import { Schemas } from "../src/Protocol.ts";
+import * as Relations from "@mori/protocol/Relations";
 import type * as StreamLog from "../src/StreamLog.ts";
 import { body, cell, cellId, project, projectId } from "./fixtures.ts";
 
@@ -148,84 +150,63 @@ const until = (done: () => boolean, turns = 500) =>
   });
 
 /**
- * The companion events of `entries` from `from` on, named as the model names them: the
- * first execution `x1`, the rerun `x2`, and the edited cell's etag `e2`.
+ * The events of `entries` from `from` on that the model publishes, named as the model
+ * names them: the first execution `x1`, the rerun `x2`, and the edited revision `e2`.
  */
-const companions = (
+const records = (
   entries: ReadonlyArray<StreamLog.Entry>,
   first: string,
   from: number,
 ) => {
   const executions = new Map<string, string>([[first, "x1"]]);
-  const outputs = new Map<string, string>();
   const etags = new Map<string, string>();
+  const documents = new Map<string, string>();
   const execution = (id: string) => named(executions, id, `x${executions.size + 1}`);
   const etag = (id: string) => named(etags, id, `e${etags.size + 2}`);
+  const document = (id: string) => named(documents, id, `e${documents.size + 2}`);
   const events: Array<unknown> = [];
 
   for (const [index, entry] of entries.entries()) {
-    const shown = index >= from;
+    if (index < from) {
+      continue;
+    }
     switch (entry.event) {
       case "execution": {
         const { id } = body<Protocol.Execution>(entry);
-        if (!executions.has(id) && shown) {
+        if (!executions.has(id)) {
           events.push({ kind: "execution", execution: execution(id) });
         }
-        execution(id);
         break;
       }
       case "execution.removed":
-        if (shown) {
-          events.push({
-            kind: "execution.removed",
-            execution: execution(removed(entry)),
-          });
-        }
-        break;
-      case "mori.relation": {
-        const relation = body<{ id: string; execution_id: string; revision: string }>(
-          entry,
-        );
-        outputs.set(relation.id, execution(relation.execution_id));
-        if (shown) {
-          events.push({
-            kind: "mori.relation",
-            execution: execution(relation.execution_id),
-            revision: relation.revision,
-          });
-        }
-        break;
-      }
-      case "mori.relation.removed":
-        if (shown) {
-          events.push({
-            kind: "mori.relation.removed",
-            execution: outputs.get(removed(entry)),
-          });
-        }
+        events.push({
+          kind: "execution.removed",
+          execution: execution(removed(entry)),
+        });
         break;
       case "output": {
         const output = body<Protocol.Output>(entry);
-        outputs.set(output.id, execution(output.execution_id));
-        if (shown) {
-          events.push({
-            kind: "output",
-            execution: execution(output.execution_id),
-            display: output.media === null ? "table" : "media",
-          });
-        }
+        const { descriptor } = Relations.detach(output.media);
+        events.push({
+          kind: "output",
+          execution: execution(output.execution_id),
+          shows: descriptor?.revision ?? "media",
+        });
         break;
       }
-      case "mori.syntax":
-        if (shown) {
-          const { cells } = body<{ cells: Record<string, { etag: string }> }>(entry);
-          events.push({ kind: "mori.syntax", etag: etag(cells.p.etag) });
-        }
+      case "mori.syntax": {
+        const { cells } = body<{ cells: Record<string, { etag: string }> }>(entry);
+        events.push({ kind: "mori.syntax", etag: etag(cells.p.etag) });
         break;
+      }
       case "cell":
-        if (shown) {
-          events.push({ kind: "cell", etag: etag(body<Protocol.Cell>(entry).etag) });
-        }
+        events.push({ kind: "cell", etag: etag(body<Protocol.Cell>(entry).etag) });
+        break;
+      case "document":
+        events.push({
+          kind: "document",
+          etag: document(body<Protocol.Document>(entry).etag),
+        });
         break;
       default:
         break;
@@ -264,16 +245,16 @@ const ready = Effect.fnUntraced(function* (backend: Backend.Make) {
     notebookId: n1,
     body: { cells: [{ id: cellId("p") }] },
   });
-  yield* until(() => entries.some((entry) => entry.event === "mori.relation"));
-  const first = body<{ execution_id: string }>(
-    entries.find((entry) => entry.event === "mori.relation")!,
+  yield* until(() => entries.some((entry) => entry.event === "output"));
+  const first = body<Protocol.Output>(
+    entries.find((entry) => entry.event === "output")!,
   ).execution_id;
   yield* until(() => false, 50);
 
   return { host, entries, first, from: entries.length };
 });
 
-group("companion records", () => {
+group("whole records", () => {
   type Command =
     | { readonly _tag: "Edit" }
     | { readonly _tag: "Rerun" }
@@ -305,7 +286,7 @@ group("companion records", () => {
         const model = yield* Effect.promise(() => fresh());
         const backend = scripted();
         const { host, entries, first, from } = yield* ready(backend.make);
-        const observed = () => companions(entries, first, from);
+        const observed = () => records(entries, first, from);
         const matches = () =>
           JSON.stringify(observed()) === JSON.stringify(model.observe().log);
 
@@ -314,7 +295,7 @@ group("companion records", () => {
           const before = model.observe().log.length;
           switch (command._tag) {
             case "Edit":
-              model.edit();
+              model.edit("mori.syntax");
               break;
             case "Rerun":
               model.rerun();
@@ -387,5 +368,5 @@ group("companion records", () => {
 const fresh = () => {
   vi.resetModules();
 
-  return import("../specs/Companions.tla.ts");
+  return import("../specs/WholeRecords.tla.ts");
 };

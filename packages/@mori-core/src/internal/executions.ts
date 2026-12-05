@@ -5,7 +5,8 @@
  * them under the host lock, so clients see a cell's bindings leave before the next
  * execution is queued and its displayed result survive until the replacement settles.
  */
-import type * as Relations from "@mori/protocol/Relations";
+import * as Output from "@mori/protocol/Output";
+import * as Relations from "@mori/protocol/Relations";
 import * as Ids from "../Ids.ts";
 import type * as Protocol from "../Protocol.ts";
 
@@ -23,27 +24,19 @@ export type Change =
     }
   | {
       readonly _tag: "Item";
-      readonly kind:
-        | "output"
-        | "console"
-        | "variable"
-        | "input"
-        | "mori.output.preview"
-        | "mori.relation";
+      readonly kind: "output" | "console" | "variable" | "input";
       readonly item:
         | Protocol.Output
-        | Protocol.Preview
         | Protocol.Console
         | Protocol.Variable
-        | Protocol.Input
-        | Relations.Relation;
+        | Protocol.Input;
       readonly runId: Protocol.RunId | null;
       /** The run's request, or the request that answered or cancelled an input. */
       readonly requestId: string | null;
     }
   | {
       readonly _tag: "Removed";
-      readonly kind: "run" | "execution" | "console" | "variable" | "mori.relation";
+      readonly kind: "run" | "execution" | "console" | "variable";
       readonly id: string;
       readonly runId: Protocol.RunId | null;
       readonly requestId: string | null;
@@ -67,8 +60,11 @@ interface Result {
   execution: Protocol.Execution;
   /** The names the execution's source reads, captured when it was planned. */
   refs: ReadonlyArray<string> | undefined;
+  /** The output as published, whose media also describes its table and preview. */
   output: Protocol.Output | null;
+  /** The table the output shows, which relation queries and exports read. */
   relation: Relations.Relation | null;
+  /** The full text behind a capped text output, which output reads return. */
   fullOutput: { readonly preview: Protocol.Preview; readonly text: string } | null;
   readonly consoles: Map<string, Protocol.Console>;
   readonly variables: Map<string, Protocol.Variable>;
@@ -489,62 +485,33 @@ export class Executions {
       }
     }
 
-    const cleared = relation === undefined ? this.#clearRelation(result) : [];
     const execution_id = result.execution.id;
-    if (relation !== undefined) {
-      result.relation = { ...structuredClone(relation), id, execution_id };
-    }
-    result.output = { id, execution_id, media: shown };
+    result.relation =
+      relation === undefined
+        ? null
+        : { ...structuredClone(relation), id, execution_id };
+    const previewed =
+      result.fullOutput === null || shown === null
+        ? shown
+        : Output.attach(shown.data, {
+            revision: result.fullOutput.preview.revision,
+            bytes: result.fullOutput.preview.bytes,
+          });
+    result.output = {
+      id,
+      execution_id,
+      media: relation === undefined ? previewed : Relations.attach(previewed, relation),
+    };
 
-    // A table leaves only after the output that replaces it, so a client that draws
-    // between the two keeps the table it was showing.
-    return [...this.#outputItems(result), ...cleared];
+    return this.#outputItems(result);
   }
 
   /**
-   * The output's items in the order a client must receive them. A client draws between
-   * any two events and pairs a table with its output by id, so the relation comes first:
-   * an output that carries a table never reaches a client without it.
+   * The output's record. Its media carries the table the output shows and the
+   * preview of capped text, so a client reads one whole record and never pairs two.
    */
   #outputItems(result: Result): Array<Change> {
-    if (result.output === null) {
-      return [];
-    }
-
-    const changes: Array<Change> = [];
-
-    if (result.relation !== null) {
-      changes.push(this.#item("mori.relation", result, result.relation));
-    }
-
-    changes.push(this.#item("output", result, result.output));
-
-    // A client drops an output's preview when the output arrives, so it follows it.
-    if (result.fullOutput !== null) {
-      changes.push(
-        this.#item("mori.output.preview", result, result.fullOutput.preview),
-      );
-    }
-
-    return changes;
-  }
-
-  #clearRelation(result: Result): Array<Change> {
-    if (result.relation === null) {
-      return [];
-    }
-    const { id } = result.relation;
-    const runId = result.execution.run_id;
-    result.relation = null;
-    return [
-      {
-        _tag: "Removed",
-        kind: "mori.relation",
-        id,
-        runId,
-        requestId: this.#request(runId),
-      },
-    ];
+    return result.output === null ? [] : [this.#item("output", result, result.output)];
   }
 
   appendConsole(
@@ -1127,7 +1094,6 @@ export class Executions {
     tracked?.retired.add(executionId);
     this.#results.delete(executionId);
     return [
-      ...this.#clearRelation(result),
       {
         _tag: "Removed",
         kind: "execution",

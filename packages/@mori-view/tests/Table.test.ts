@@ -38,17 +38,14 @@ it("uses a retained descriptor only for the displayed execution and advertised o
     ...next,
     state: { status: "running", started_at: next.created_at },
   });
+  const descriptor = { revision: "previous-table", columns, rows: 300 };
   const output = Schema.decodeUnknownSync(Schemas.Output)({
     id: "output",
     execution_id: execution.id,
-    media: { mimetype: "text/html", data: "<table></table>" },
-  });
-  const descriptor = Schema.decodeUnknownSync(Relations.Relation)({
-    id: output.id,
-    execution_id: execution.id,
-    revision: "previous-table",
-    columns,
-    rows: 300,
+    media: Relations.attach(
+      { mimetype: "text/html", data: "<table></table>" },
+      descriptor,
+    ),
   });
   const current = state({
     cells: [source],
@@ -59,7 +56,6 @@ it("uses a retained descriptor only for the displayed execution and advertised o
   const results = {
     ...current,
     outputs: new Map([[output.id, output]]),
-    relations: new Map([[descriptor.id, descriptor]]),
   };
   const visible = projected(results).cells[0].output;
   assert.equal(projected(results).cells[0].execution, "next");
@@ -70,11 +66,17 @@ it("uses a retained descriptor only for the displayed execution and advertised o
     source: { kind: "host", execution: "previous", revision: "previous-table" },
   });
   assert.isNull(Table.source(visible, []));
-  const truncated = { ...descriptor, truncated: true as const };
+  const truncated = {
+    ...output,
+    media: Relations.attach(
+      { mimetype: "text/html", data: "<table></table>" },
+      { ...descriptor, truncated: true },
+    ),
+  };
   assert.isTrue(
     Table.source(
-      projected({ ...results, relations: new Map([[truncated.id, truncated]]) })
-        .cells[0].output,
+      projected({ ...results, outputs: new Map([[output.id, truncated]]) }).cells[0]
+        .output,
       tableActions,
     )?.truncated,
   );
@@ -94,20 +96,13 @@ it("uses a retained descriptor only for the displayed execution and advertised o
   );
 });
 
-it("projects a descriptor when the host supplies a relation with null fallback media", () => {
+it("projects a descriptor when the output describes a table and nothing to draw", () => {
   const source = cell("price", "price()");
   const execution = ran("query", source);
   const output = Schema.decodeUnknownSync(Schemas.Output)({
     id: "result",
     execution_id: execution.id,
-    media: null,
-  });
-  const relation = Schema.decodeUnknownSync(Relations.Relation)({
-    id: output.id,
-    execution_id: execution.id,
-    revision: "query-table",
-    columns,
-    rows: 13,
+    media: Relations.attach(null, { revision: "query-table", columns, rows: 13 }),
   });
   const current = state({ cells: [source], graph: {}, executions: [execution] });
   if (current.notebook === null) {
@@ -117,7 +112,6 @@ it("projects a descriptor when the host supplies a relation with null fallback m
     ...current,
     notebook: { ...current.notebook, operations: tableActions },
     outputs: new Map([[output.id, output]]),
-    relations: new Map([[relation.id, relation]]),
   });
   assert.equal(Table.source(snapshot.cells[0].output, snapshot.operations)?.rows, 13);
 });
