@@ -1,0 +1,161 @@
+"""Check mori's protocol features on a running host through its HTTP and SSE interface.
+
+The plugin extends marimo's host conformance suite, whose `host` and `scratch`
+fixtures it uses. It validates mori's records and problems against the OpenAPI
+document that `@mori/protocol` prints, and gives each test the programs that produce
+a value, a table, a long text output, or a runtime binding in the host's engine, which
+`--mori-engine` names. A test skips when the scratch notebook does not offer its
+operation or the engine has no program for it.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from jsonschema import Draft202012Validator, FormatChecker
+from contract import accepted
+from test_host import create_cell, edit, finish_run, notebook_path, require, start
+
+ROOT = Path(__file__).resolve().parents[3]
+BUNDLE = "application/vnd.marimo+mimebundle"
+
+PROGRAMS: dict[str, dict[str, str]] = {
+    "js": {
+        "value": "const price = 17;",
+        "table": 'const rows = [{ a: 1, b: "x" }, { a: 2, b: "y" }];\nrows',
+        "long": 'const long = "x".repeat(20000);\nlong',
+        "binding": "const rate = mori.live(0.5, { min: 0, max: 1, step: 0.1 });",
+    },
+    "lua": {
+        "value": "local price = 17",
+        "table": 'local rows = { { a = 1, b = "x" }, { a = 2, b = "y" } }\nrows',
+        "long": 'local long = string.rep("x", 20000)\nlong',
+        "binding": "local rate = mori.live(0.5, { min = 0, max = 1, step = 0.1 })",
+    },
+    "sql": {
+        "table": "SELECT 1 AS a, 'x' AS b UNION ALL SELECT 2, 'y' ORDER BY a",
+    },
+    "malloy": {
+        "table": 'run: duckdb.sql("SELECT 1 AS a, \'x\' AS b UNION ALL SELECT 2, \'y\'")',
+    },
+}
+PROGRAMS["compose"] = {
+    **{name: "%%js\n" + code for name, code in PROGRAMS["js"].items()},
+    # A composite exports the tables of engines that export, such as SQL.
+    "table": "%%sql\n" + PROGRAMS["sql"]["table"],
+}
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--mori-engine",
+        choices=sorted(PROGRAMS),
+        help="The engine of the host under test, which picks its programs",
+    )
+
+
+def _openapi() -> dict[str, Any]:
+    printed = subprocess.run(
+        ["bun", str(ROOT / "packages/@mori-protocol/src/openapi.ts")],
+        check=True,
+        capture_output=True,
+    )
+    return json.loads(printed.stdout)
+
+
+SPEC = _openapi()
+
+
+def validate(name: str, value: Any) -> None:
+    """Validates a value against a schema of mori's OpenAPI document."""
+    schema = {"$ref": f"#/components/schemas/{name}", "components": SPEC["components"]}
+    Draft202012Validator(schema, format_checker=FormatChecker()).validate(value)
+
+
+def mori_problem(response, status: int, kind: str) -> dict[str, Any]:
+    """Checks a problem whose type is in mori's namespace."""
+    assert response.status_code == status, response.text
+    assert (
+        response.headers["content-type"].split(";")[0].strip().lower()
+        == "application/problem+json"
+    )
+    value = response.json()
+    assert value["status"] == status
+    assert value["type"] == f"urn:mori:problem:{kind}"
+    return value
+
+
+def representation(media: dict[str, Any] | None, mimetype: str) -> Any:
+    """The representation of `mimetype` in an output's mimebundle, or None."""
+    if media is None or media["mimetype"] != BUNDLE:
+        return None
+    return json.loads(media["data"]).get(mimetype)
+
+
+@pytest.fixture
+def program(pytestconfig: pytest.Config):
+    """Returns the engine's program `name`, skipping when the engine has none."""
+    engine = pytestconfig.getoption("--mori-engine")
+
+    def lookup(name: str) -> str:
+        code = PROGRAMS.get(engine or "", {}).get(name)
+        if code is None:
+            pytest.skip(f"no {name} program for engine {engine!r}")
+        return code
+
+    return lookup
+
+
+async def ran(host, notebook: dict[str, Any], code: str) -> dict[str, Any]:
+    """Runs `code` in a new cell of a started runtime, and returns what it produced.
+
+    The result holds the cell id, its completed execution, the execution's output,
+    and the variables it bound, as a fresh snapshot of the notebook stream shows them.
+    """
+    require(notebook, "notebook.edit", "runtime.start", "runtime.run")
+    path = notebook_path(notebook)
+    cell = "c" + uuid4().hex[:8]
+    answer = accepted(await edit(host, path, [create_cell(cell, code)]), 200, "EditResponse")
+    async with host.watch(path + "/events") as watch:
+        await watch.ready()
+        await start(host, path, watch)
+        key = uuid4().hex
+        run = accepted(
+            await host.request(
+                "POST",
+                path + "/runtime/runs",
+                key=key,
+                json={"cells": [{"id": cell, "etag": answer["cells"][cell]["etag"]}]},
+            ),
+            202,
+            "Run",
+        )
+        await finish_run(watch, run, key, "succeeded")
+    snapshot = await host.snapshot(path + "/events")
+    executions = [
+        frame.message()["execution"]
+        for frame in snapshot
+        if frame.event == "execution"
+        and frame.message()["execution"]["cell_id"] == cell
+        and frame.message()["execution"]["state"]["status"] == "completed"
+    ]
+    assert executions, "the cell's execution is not in the snapshot"
+    execution = executions[-1]
+    owned = lambda kind: [  # noqa: E731
+        frame.message()[kind]
+        for frame in snapshot
+        if frame.event == kind and frame.message()[kind]["execution_id"] == execution["id"]
+    ]
+    outputs = owned("output")
+    return {
+        "cell": cell,
+        "execution": execution,
+        "output": outputs[-1] if outputs else None,
+        "variables": owned("variable"),
+        "snapshot": snapshot,
+    }

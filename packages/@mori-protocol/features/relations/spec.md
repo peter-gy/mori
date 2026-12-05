@@ -63,3 +63,5 @@ The host checks the notebook's permission for the operation before it reads the 
 | 501    | The host does not offer the operation.                                                                      |
 
 A client that receives 412 waits for the output that describes the matching table on its stream and asks again at that revision.
+
+The [conformance tests](conformance/test_relations.py) read a page and a profile of a displayed table, send a stale revision and an unknown column, and export the table as Parquet.

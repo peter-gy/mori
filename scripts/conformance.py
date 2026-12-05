@@ -1,4 +1,9 @@
-"""Run marimo's live conformance suite against a disposable mori host."""
+"""Run marimo's live conformance suite and mori's feature suites against a disposable mori host.
+
+marimo's suite checks the host protocol and its experimental features. Each mori
+protocol feature keeps its own tests under `packages/@mori-protocol/features/<feature>/
+conformance`, which run against the same host with the programs `--mori-engine` picks.
+"""
 import argparse
 import os
 from pathlib import Path
@@ -34,16 +39,17 @@ def main():
             else:
                 raise RuntimeError("Timed out waiting for the discovery record")
             suite = protocol / "conformance"
-            profile = []
+            mori = Path(__file__).resolve().parent.parent / "packages" / "@mori-protocol"
+            env["PYTHONPATH"] = os.pathsep.join(filter(None, (
+                str(Path(__file__).resolve().parent), str(mori / "conformance"), env.get("PYTHONPATH"),
+            )))
+            profile = ["-p", "mori_fixtures", "--mori-engine", engine]
             if engine in ("js", "lua", "sql", "malloy"):
-                profile = ["-p", engine + "_workloads", "--require-operation", "runtime.execute"]
-                env["PYTHONPATH"] = os.pathsep.join(filter(None, (
-                    str(Path(__file__).resolve().parent), env.get("PYTHONPATH"),
-                )))
+                profile += ["-p", engine + "_workloads", "--require-operation", "runtime.execute"]
             return subprocess.run([
                 "uv", "run", "--locked", "--project", str(suite), "pytest",
                 "-c", str(suite / "pyproject.toml"), str(suite), str(protocol / "experimental"),
-                "--record", str(record), "--slow", *profile,
+                str(mori / "features"), "--record", str(record), "--slow", *profile,
             ], env=env, timeout=300).returncode
         finally:
             host.terminate()
