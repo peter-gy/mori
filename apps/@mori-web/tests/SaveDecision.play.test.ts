@@ -11,6 +11,7 @@ import {
   SaveDecisionDialog,
   SaveDecisionProvider,
   decide,
+  withdraw,
 } from "../src/components/SaveDecision.ts";
 
 const target = { host: "example", notebook: "n1" };
@@ -39,6 +40,7 @@ const conflict = (detail: string) =>
 const RequesterMessage = UiSchema.TaggedEnum({
   ClickedConflict: { name: Schema.String },
   ClickedAgentConflict: {},
+  ClickedWithdraw: {},
 });
 
 /** Stands in for a view whose saves fail: each button reports one conflict. */
@@ -60,10 +62,13 @@ const Requester = Html.component({
         SaveDecisionProvider,
         decide(target, "etag-agent", conflict("Conflict from an agent"), 7),
       ),
+    // The agent stopped waiting, as when it cancelled its call.
+    ClickedWithdraw: ($) => $.send(SaveDecisionProvider, withdraw(7)),
   },
   view: (h) =>
     h.div.children(
       h.button.on("click", RequesterMessage.ClickedAgentConflict()).children("Agent"),
+      h.button.on("click", RequesterMessage.ClickedWithdraw()).children("Withdraw"),
       h.button
         .on("click", RequesterMessage.ClickedConflict({ name: "A" }))
         .children("A"),
@@ -225,6 +230,102 @@ it.layer(layer, { buildPerTest: true })("the save decision dialog", (it) => {
 
       yield* play.expect(explained("Conflict from an agent")).toBeAbsent();
       expect(answers).toEqual([{ id: 7, answer: { _tag: "Declined" } }]);
+    }),
+  );
+
+  it.effect("closes an agent's dialog when the agent withdraws its question", () =>
+    Effect.gen(function* () {
+      answers.length = 0;
+      const play = yield* HtmlPlay.make(Page, {});
+
+      yield* play.click(button("Agent"));
+      yield* play.expect(explained("Conflict from an agent")).toExist();
+      yield* play.click(button("Withdraw"));
+
+      yield* play.expect(explained("Conflict from an agent")).toBeAbsent();
+      expect(answers).toEqual([]);
+    }),
+  );
+
+  it.effect(
+    "answers with the saved file when the person closes a dialog that saves",
+    () =>
+      Effect.gen(function* () {
+        saves.length = 0;
+        answers.length = 0;
+        const play = yield* HtmlPlay.make(Page, {});
+
+        yield* play.click(button("Agent"));
+        yield* play.click(button("Overwrite"));
+        yield* play.click(button("Keep editing"));
+        yield* play.expect(explained("Conflict from an agent")).toBeAbsent();
+        expect(answers).toEqual([]);
+        yield* settle(Exit.succeed("etag-saved"));
+
+        expect(answers).toEqual([
+          {
+            id: 7,
+            answer: {
+              _tag: "Confirmed",
+              result: { saved: true, document: { etag: "etag-saved" } },
+            },
+          },
+        ]);
+      }),
+  );
+
+  it.effect(
+    "answers with the saved file when a newer conflict replaces a dialog that saves",
+    () =>
+      Effect.gen(function* () {
+        saves.length = 0;
+        answers.length = 0;
+        const play = yield* HtmlPlay.make(Page, {});
+
+        yield* play.click(button("Agent"));
+        yield* play.click(button("Overwrite"));
+        yield* play.click(button("A"));
+        yield* play.expect(explained("Conflict A")).toExist();
+        yield* settle(Exit.succeed("etag-saved"));
+
+        yield* play.expect(explained("Conflict A")).toExist();
+        expect(answers).toEqual([
+          {
+            id: 7,
+            answer: {
+              _tag: "Confirmed",
+              result: { saved: true, document: { etag: "etag-saved" } },
+            },
+          },
+        ]);
+      }),
+  );
+
+  it.effect("answers that the file may be written when the save's reply is lost", () =>
+    Effect.gen(function* () {
+      saves.length = 0;
+      answers.length = 0;
+      const play = yield* HtmlPlay.make(Page, {});
+
+      yield* play.click(button("Agent"));
+      yield* play.click(button("Overwrite"));
+      yield* settle(
+        Exit.fail(
+          new Notebook.OperationFailed({
+            operation: "notebook.save",
+            status: 0,
+            title: "The host could not be reached",
+            detail: null,
+            cell: null,
+            current: null,
+            decisions: [],
+          }),
+        ),
+      );
+
+      expect(answers).toMatchObject([
+        { id: 7, answer: { _tag: "Confirmed", result: { outcome: "unknown" } } },
+      ]);
     }),
   );
 });

@@ -12,8 +12,11 @@
  * document stays unsaved until a save succeeds.
  *
  * A save an agent asked for through WebMCP comes with the number of its question, and
- * the provider answers that question with how the save ended: saved, failed, or
- * declined when the person keeps editing or a newer request replaces it.
+ * the provider answers that question with how the save ended. Until the person picks
+ * every option, keeping editing or a newer request declines it, and a question the
+ * agent withdraws closes its dialog. Once the save is out, the answer waits for the
+ * host's: saved, refused, or unknown when the reply never arrived, so the file may
+ * have been written. Closing the dialog or replacing it leaves that save to finish.
  *
  * The dialog shows each path the host's explanation marks in backticks as code that
  * selects whole. A file host names a conflict copy that way, the file beside the
@@ -51,6 +54,9 @@ const Pending = Schema.Struct({
   agent: Schema.NullOr(Schema.Number),
 });
 
+/** A save that is out after its dialog closed or was replaced, for an agent's question. */
+const Submitted = Schema.Struct({ request: Schema.Number, agent: Schema.Number });
+
 const SaveDecisionProviderMessage = UiSchema.TaggedEnum({
   RequestedSaveDecision: {
     target: Notebook.Target,
@@ -60,6 +66,7 @@ const SaveDecisionProviderMessage = UiSchema.TaggedEnum({
   },
   PickedSaveOption: { decision: Schema.String, option: Schema.String },
   RequestedCloseSaveDecision: {},
+  WithdrewSaveDecision: { agent: Schema.Number },
   SucceededSave: { request: Schema.Number, etag: Schema.String },
   FailedSave: { request: Schema.Number, error: Notebook.OperationFailed },
 });
@@ -76,6 +83,13 @@ export const decide = (
   agent: number | null = null,
 ) => SaveDecisionProviderMessage.RequestedSaveDecision({ target, etag, error, agent });
 
+/**
+ * A request to the {@link SaveDecisionProvider} above the sender to stop waiting for the
+ * person on the agent's question `agent`, which no call waits on anymore.
+ */
+export const withdraw = (agent: number) =>
+  SaveDecisionProviderMessage.WithdrewSaveDecision({ agent });
+
 /** Answers the agent's question `agent`, when an agent asked for the save. */
 const answer = (agent: number | null, result: Bridge.Answer) =>
   agent === null
@@ -84,11 +98,31 @@ const answer = (agent: number | null, result: Bridge.Answer) =>
 
 const declined: Bridge.Answer = { _tag: "Declined" };
 
+const saved = (etag: string): Bridge.Answer => ({
+  _tag: "Confirmed",
+  result: { saved: true, document: { etag } },
+});
+
+/** How a save the person finished failed, as the agent reads it. */
+const failed = (error: Notebook.OperationFailed): Bridge.Answer => ({
+  _tag: "Confirmed",
+  result:
+    error.status === 0
+      ? Failure.unknown(error.detail ?? error.title)
+      : Failure.local(
+          error.title,
+          error.detail ?? `The host answered ${error.status}.`,
+          "Call notebook_read, then notebook_save again.",
+        ),
+});
+
 /** Holds the save that waits for a decision and saves again with the option picked. */
 export const SaveDecisionProvider = Html.component({
   name: "SaveDecisionProvider",
   model: Schema.Struct({
     pending: Schema.NullOr(Pending),
+    /** Saves that are out for an agent's question after their dialog went. */
+    submitted: Schema.Array(Submitted),
     /** The number the next request gets. */
     requests: Schema.Number,
   }),
@@ -99,22 +133,36 @@ export const SaveDecisionProvider = Html.component({
       "RequestedSaveDecision",
       "PickedSaveOption",
       "RequestedCloseSaveDecision",
+      "WithdrewSaveDecision",
     ],
   },
   restore: false,
 }).make({
-  init: () => ({ pending: null, requests: 0 }),
+  init: () => ({ pending: null, submitted: [], requests: 0 }),
   update: ($, message) => {
-    const { pending, requests } = $.model;
+    const { pending, submitted, requests } = $.model;
+    /**
+     * The saves still out once the dialog lets go of `pending`: one already sent keeps
+     * its agent's question for the host's answer.
+     */
+    const released =
+      pending?.phase === "submitting" && pending.agent !== null
+        ? [...submitted, { request: pending.request, agent: pending.agent }]
+        : submitted;
+    /** The agent's question the dialog stops asking when it lets go of `pending`. */
+    const dropped =
+      pending?.phase === "choosing" ? answer(pending.agent, declined) : [];
     /** Opens the dialog for a new request, which supersedes the one before it. */
     const ask = (
       target: Notebook.Target,
       etag: string,
       error: Notebook.OperationFailed,
       agent: number | null,
-    ) =>
-      $.set({
+    ) => {
+      const same = pending !== null && pending.agent === agent;
+      return $.set({
         requests: requests + 1,
+        submitted: same ? submitted : released,
         pending: {
           request: requests,
           phase: "choosing",
@@ -125,9 +173,17 @@ export const SaveDecisionProvider = Html.component({
           picked: {},
           agent,
         },
-      }).run(
-        ...(pending?.agent === agent ? [] : answer(pending?.agent ?? null, declined)),
-      );
+      }).run(...(same ? [] : dropped));
+    };
+    /** The save `request` was for, and the saves left out without it. */
+    const settled = (request: number) => ({
+      agent:
+        pending?.request === request
+          ? pending.agent
+          : (submitted.find((entry) => entry.request === request)?.agent ?? null),
+      pending: pending?.request === request ? null : pending,
+      submitted: submitted.filter((entry) => entry.request !== request),
+    });
 
     return SaveDecisionProviderMessage.match(message, {
       RequestedSaveDecision: ({ target, etag, error, agent }) =>
@@ -143,12 +199,13 @@ export const SaveDecisionProvider = Html.component({
         const picked = { ...pending.picked, [decision]: option };
 
         if (!pending.decisions.every((entry) => picked[entry.id] !== undefined)) {
-          return $.set({ requests, pending: { ...pending, picked } });
+          return $.set({ requests, submitted, pending: { ...pending, picked } });
         }
         const { request } = pending;
 
         return $.set({
           requests,
+          submitted,
           pending: { ...pending, phase: "submitting", picked },
         }).run(
           Notebook.Save.make({
@@ -166,38 +223,35 @@ export const SaveDecisionProvider = Html.component({
         );
       },
       RequestedCloseSaveDecision: () =>
-        $.set({ requests, pending: null }).run(
-          ...answer(pending?.agent ?? null, declined),
-        ),
-      SucceededSave: ({ request, etag }) =>
-        pending?.request === request
-          ? $.set({ requests, pending: null }).run(
-              ...answer(pending.agent, {
-                _tag: "Confirmed",
-                result: { saved: true, document: { etag } },
-              }),
-            )
-          : $.model,
-      FailedSave: ({ request, error }) =>
-        pending?.request === request && error.decisions.length > 0
-          ? ask(pending.target, pending.etag, error, pending.agent)
-          : $.set({
-              requests,
-              pending: pending?.request === request ? null : pending,
-            })
-              .send(ToastProvider, notice(failure(error)))
-              .run(
-                ...(pending?.request === request
-                  ? answer(pending.agent, {
-                      _tag: "Confirmed",
-                      result: Failure.local(
-                        error.title,
-                        error.detail ?? `The host answered ${error.status}.`,
-                        "Call notebook_read, then notebook_save again.",
-                      ),
-                    })
-                  : []),
-              ),
+        $.set({ requests, submitted: released, pending: null }).run(...dropped),
+      WithdrewSaveDecision: ({ agent }) =>
+        $.set({
+          requests,
+          submitted: submitted.filter((entry) => entry.agent !== agent),
+          pending:
+            pending?.agent !== agent
+              ? pending
+              : pending.phase === "choosing"
+                ? null
+                : { ...pending, agent: null },
+        }),
+      SucceededSave: ({ request, etag }) => {
+        const next = settled(request);
+        return $.set({
+          requests,
+          submitted: next.submitted,
+          pending: next.pending,
+        }).run(...answer(next.agent, saved(etag)));
+      },
+      FailedSave: ({ request, error }) => {
+        const next = settled(request);
+        if (pending?.request === request && error.decisions.length > 0) {
+          return ask(pending.target, pending.etag, error, pending.agent);
+        }
+        return $.set({ requests, submitted: next.submitted, pending: next.pending })
+          .send(ToastProvider, notice(failure(error)))
+          .run(...answer(next.agent, failed(error)));
+      },
     });
   },
 });
