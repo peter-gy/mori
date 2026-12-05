@@ -12,6 +12,7 @@ import * as MockBackend from "@mori/core/testing/MockBackend";
 import { Effect, Layer, Schema, Stream } from "effect";
 import * as Handlers from "../src/Handlers.ts";
 import * as Hosts from "../src/Hosts.ts";
+import * as Local from "../src/Local.ts";
 import * as Reads from "../src/Reads.ts";
 import * as Tools from "../src/Tools.ts";
 
@@ -119,7 +120,7 @@ it("asks for a fresh read once the agent's own notebook stream resets", async ()
       Effect.provide(
         Handlers.layer.pipe(
           Layer.provideMerge(Reads.memory),
-          Layer.provideMerge(Hosts.layer({ url: served.url, token, name: "reader" })),
+          Layer.provideMerge(Local.layer({ url: served.url, token, name: "reader" })),
         ),
       ),
       Effect.scoped,

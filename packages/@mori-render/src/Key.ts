@@ -16,7 +16,7 @@ import type * as Snapshot from "@mori/view/Snapshot";
 /** Bumped when a change to the renderer changes its pictures, so cached ones expire. */
 const version = "2";
 
-/** What a render request asks for, as `Render.Request` reads it. */
+/** What a render request asks for, as `Api.Request` reads it. */
 export interface Request {
   readonly cell?: string | undefined;
   readonly frame?: string | undefined;

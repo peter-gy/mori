@@ -6,6 +6,7 @@
     "**/*.css"
   ],
   "exports": {
+    "./Api": "./src/Api.ts",
     "./Approach": "./src/Approach.ts",
     "./Browser": "./src/Browser.ts",
     "./Cache": "./src/Cache.ts",

@@ -3,7 +3,7 @@
  * or as markup.
  *
  * {@link Interface.render} takes a notebook's {@link Snapshot.Snapshot} and a
- * {@link Request}, renders the {@link Root.Root} component on the server with
+ * {@link Api.Request}, renders the {@link Root.Root} component on the server with
  * `HtmlServer.renderToHtml`, and plans how its pixels come about from the
  * {@link Media.Kinds} in it. A lone PNG or JPEG output passes through, a lone SVG
  * draws with resvg, and everything else draws in a browser. Tables read their rows
@@ -25,6 +25,7 @@ import type * as Snapshot from "@mori/view/Snapshot";
 import * as Table from "@mori/view/Table";
 import { Context, Effect, Layer, Schema } from "effect";
 import * as Canvas from "@mori/protocol/Canvas";
+import * as Api from "./Api.ts";
 import * as Cards from "./Cards.ts";
 import * as Cache from "./Cache.ts";
 import * as Key from "./Key.ts";
@@ -39,81 +40,9 @@ import * as Vega from "./Vega.ts";
 
 export { RenderProblem } from "./Raster.ts";
 
-/** What to render and how. Exactly one of `cell`, `frame` and `canvas` names the target. */
-export const Request = Schema.Struct({
-  cell: Schema.optionalKey(
-    Schema.String.annotate({
-      description: "A cell's id or name, or a variable it defines.",
-    }),
-  ),
-  frame: Schema.optionalKey(
-    Schema.String.annotate({ description: "A frame id from the notebook's canvas." }),
-  ),
-  canvas: Schema.optionalKey(
-    Schema.Literal(true).annotate({
-      description:
-        "Render the whole canvas, at a zoom its text reads at when it fits, in bands.",
-    }),
-  ),
-  width: Schema.optionalKey(
-    Schema.Int.check(Schema.isBetween({ minimum: 240, maximum: 1600 })).annotate({
-      description: "CSS pixels a cell's output lays out at. Defaults to 720.",
-    }),
-  ),
-  theme: Schema.optionalKey(
-    Raster.Theme.annotate({ description: "Defaults to light." }),
-  ),
-  format: Schema.optionalKey(
-    Schema.Literals(["png", "svg", "html"]).annotate({
-      description:
-        "png, the image to look at, which every output renders as. svg returns an SVG output's document and html the page's markup with its styles, both as text. Defaults to png.",
-    }),
-  ),
-  offset: Schema.optionalKey(
-    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
-      description:
-        "CSS pixels to skip from the top, the `next_offset` of a clipped render.",
-    }),
-  ),
-});
-export type Request = typeof Request.Type;
-
-/** How a render's pixels came about. */
-export const Renderer = Schema.Literals(["image", "resvg", "chromium", "server"]);
-
-/** What a render shows and how, without its bytes. */
-export const Metadata = Schema.Struct({
-  target: Schema.Struct({
-    kind: Schema.Literals(["cell", "frame", "canvas"]),
-    id: Schema.String,
-    label: Schema.String,
-    /** The cell's freshness, so a picture of an outdated result says so. */
-    status: Schema.optionalKey(Schema.String),
-    execution: Schema.optionalKey(Schema.NullOr(Schema.String)),
-    cells: Schema.optionalKey(Schema.Number),
-  }),
-  format: Schema.Literals(["png", "svg", "html"]),
-  mime_type: Schema.String,
-  /** Device pixels, for an image. */
-  width: Schema.optionalKey(Schema.Number),
-  height: Schema.optionalKey(Schema.Number),
-  scale: Schema.optionalKey(Schema.Number),
-  bytes: Schema.Number,
-  alt: Schema.String,
-  renderer: Renderer,
-  clipped: Schema.Boolean,
-  next_offset: Schema.optionalKey(Schema.Number),
-  notes: Schema.Array(Schema.String),
-  /** A digest of everything the image depends on, the same for the same picture. */
-  key: Schema.String,
-  /** Whether the picture was drawn before, for an earlier request with the same key. */
-  cached: Schema.Boolean,
-});
-export type Metadata = typeof Metadata.Type;
-
 /** A render's bytes and what they show. */
 export interface Rendered {
-  readonly metadata: Metadata;
+  readonly metadata: Api.Metadata;
   readonly data: Uint8Array;
 }
 
@@ -121,7 +50,7 @@ export interface Rendered {
 export interface Input {
   readonly target: Notebook.Target;
   readonly snapshot: Snapshot.Snapshot;
-  readonly request: Request;
+  readonly request: Api.Request;
   /** Answers the relation queries of tables a browser draws. */
   readonly relay?: Raster.Relay | undefined;
 }
@@ -287,14 +216,14 @@ const stylesheet = Effect.promise(async () => {
 });
 
 /** A standalone HTML document of the server's markup, its styles inline and no script. */
-const document = (html: string, theme: Raster.Theme, title: string, css: string) =>
+const document = (html: string, theme: Api.Theme, title: string, css: string) =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="color-scheme" content="${theme}"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-src about:; font-src data:"><title>${title.replaceAll("<", "&lt;")}</title><style>${css}\nhtml{color-scheme:${theme}}body{margin:0;background:var(--surface)}</style></head><body>${html}</body></html>`;
 
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
 
 /** What a request shows: the target it names, its cells, and what the server renders. */
 interface Plan {
-  readonly target: Metadata["target"];
+  readonly target: Api.Metadata["target"];
   readonly cells: ReadonlyArray<Snapshot.Cell>;
   /** What {@link Root.Root} shows, or undefined for the canvas, which a browser lays out. */
   readonly shown: Root.Shown | undefined;
@@ -305,7 +234,7 @@ interface Plan {
 /** Resolves the one target a request names. */
 const planOf = Effect.fnUntraced(function* (
   snapshot: Snapshot.Snapshot,
-  request: Request,
+  request: Api.Request,
 ): Effect.fn.Return<Plan, RenderProblem> {
   const named = [request.cell, request.frame, request.canvas].filter(
     (value) => value !== undefined,
@@ -497,7 +426,7 @@ export const make = Effect.gen(function* () {
           )
         : undefined;
     if (leaf !== undefined && passed !== undefined && passed.length <= maxBytes) {
-      const metadata: Mutable<Metadata> = {
+      const metadata: Mutable<Api.Metadata> = {
         ...base,
         format: "png",
         mime_type: leaf.media.mimetype,
@@ -661,15 +590,15 @@ export const make = Effect.gen(function* () {
   return Service.of({ render });
 });
 
-const encodeMetadata = Schema.encodeSync(Metadata);
-const decodeMetadata = Schema.decodeUnknownSync(Metadata);
+const encodeMetadata = Schema.encodeSync(Api.Metadata);
+const decodeMetadata = Schema.decodeUnknownSync(Api.Metadata);
 
 function imageResult(
-  base: Pick<Metadata, "target" | "alt" | "notes" | "key" | "cached">,
+  base: Pick<Api.Metadata, "target" | "alt" | "notes" | "key" | "cached">,
   image: Raster.Image,
   renderer: "resvg" | "chromium",
 ): Rendered {
-  const metadata: Mutable<Metadata> = {
+  const metadata: Mutable<Api.Metadata> = {
     ...base,
     format: "png",
     mime_type: "image/png",

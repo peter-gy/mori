@@ -8,14 +8,12 @@
  * recorded here. The host's `412` still decides whether the read is current.
  *
  * The service also remembers which guide sections the agent was given, so a later
- * read gives only the guidance it has not seen.
+ * read gives only the guidance it has not seen. {@link memory} keeps both for one
+ * session, and `Local.reads` in a file that separate `mori agent` calls share.
  *
  * @module
  */
-import * as NodeCrypto from "node:crypto";
-import * as NodeFs from "node:fs";
-import * as NodePath from "node:path";
-import { Context, Effect, Layer, Schema } from "effect";
+import { Context, Effect, Hash, Layer, Schema } from "effect";
 
 /** The etags an agent read of one notebook. */
 export interface Read {
@@ -61,8 +59,10 @@ const Stored = Schema.Struct({
   ),
   guides: Schema.Array(Schema.String),
 });
-type Stored = typeof Stored.Type;
-const StoredJson = Schema.fromJsonString(Stored);
+export type Stored = typeof Stored.Type;
+
+/** What a reads file holds, as JSON. */
+export const StoredJson = Schema.fromJsonString(Stored);
 
 /** What a guide section is remembered by: its source, title, and body. */
 export const sectionKey = (section: {
@@ -70,12 +70,12 @@ export const sectionKey = (section: {
   readonly title: string;
   readonly body: string;
 }) =>
-  NodeCrypto.createHash("sha256")
-    .update(JSON.stringify([section.source, section.title, section.body]))
-    .digest("hex")
-    .slice(0, 16);
+  (Hash.string(JSON.stringify([section.source, section.title, section.body])) >>> 0)
+    .toString(16)
+    .padStart(8, "0");
 
-const make = (initial: Stored, persist: (all: Stored) => void) => {
+/** Builds the service from what was read before, calling `persist` after each change. */
+export const make = (initial: Stored, persist: (all: Stored) => void) => {
   const reads = new Map<string, Read>(Object.entries(initial.notebooks));
   const guides = new Set(initial.guides);
   const save = () =>
@@ -120,29 +120,8 @@ const make = (initial: Stored, persist: (all: Stored) => void) => {
   });
 };
 
-const nothing: Stored = { notebooks: {}, guides: [] };
+/** Nothing read yet. */
+export const nothing: Stored = { notebooks: {}, guides: [] };
 
 /** Reads kept for the life of the process, as one MCP session keeps them. */
 export const memory = Layer.sync(Service, () => make(nothing, () => {}));
-
-/**
- * Reads kept in a private file, so separate `mori agent` calls share them.
- *
- * The file holds etags and guide section keys, never notebook content, and is
- * written with mode `0600`.
- */
-export const file = (path: string) =>
-  Layer.sync(Service, () => {
-    let initial = nothing;
-    try {
-      initial = Schema.decodeUnknownSync(StoredJson)(NodeFs.readFileSync(path, "utf8"));
-    } catch {
-      // A missing or unreadable file starts with nothing read.
-    }
-    return make(initial, (all) => {
-      NodeFs.mkdirSync(NodePath.dirname(path), { recursive: true, mode: 0o700 });
-      NodeFs.writeFileSync(path, JSON.stringify(all), {
-        mode: 0o600,
-      });
-    });
-  });

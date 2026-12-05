@@ -23,16 +23,13 @@ import type { Renderer } from "effect/ui";
 import type * as Notebook from "@mori/view/Notebook";
 import type * as Snapshot from "@mori/view/Snapshot";
 import type * as Resvg from "./internal/resvg.ts";
+import type { Theme } from "./Api.ts";
 
 /** The largest SVG document the rasterizer reads. */
 export const maxSvgBytes = 8 * 1024 * 1024;
 
 /** The zoom at which a canvas's text reads in an image at one device pixel per CSS pixel. */
 export const readableZoom = 0.8;
-
-/** Light or dark, as `prefers-color-scheme` emulates it. */
-export const Theme = Schema.Literals(["light", "dark"]);
-export type Theme = typeof Theme.Type;
 
 /** The page colors each theme draws on, as `--surface` in `@mori/design`. */
 export const surfaces: Record<Theme, string> = { light: "#ffffff", dark: "#161a22" };

@@ -1,8 +1,8 @@
 /**
  * The render endpoint a gateway serves at `POST /api/hosts/<id>/render`.
  *
- * The body names a notebook and a {@link Render.Request}, and the reply carries the
- * render's {@link Render.Metadata} and its bytes in base64. The endpoint opens the
+ * The body names a notebook and a {@link Api.Request}, and the reply carries the
+ * render's {@link Api.Metadata} and its bytes in base64. The endpoint opens the
  * notebook's stream on the host with the host's own credentials, renders the state
  * the stream shows, and reads table rows through the same connection, so a render
  * needs nothing from the caller but the request. Streams stay open between renders
@@ -23,19 +23,9 @@ import * as Gateway from "@mori/view/Gateway";
 import * as Snapshot from "@mori/view/Snapshot";
 import { Cause, Duration, Effect, Exit, Option, RcMap, Schema } from "effect";
 import type { Scope } from "effect";
+import * as Api from "./Api.ts";
 import * as Render from "./Render.ts";
 import { RenderProblem } from "./Render.ts";
-
-/** What the endpoint takes: a notebook by id, path or name, and the render request. */
-export const Body = Schema.Struct({
-  notebook: Schema.String.annotate({ description: "A notebook's id, path, or name." }),
-  ...Render.Request.fields,
-});
-export type Body = typeof Body.Type;
-
-/** What the endpoint answers: the render's metadata and its bytes in base64. */
-export const Reply = Schema.Struct({ render: Render.Metadata, data: Schema.String });
-export type Reply = typeof Reply.Type;
 
 /** How long a notebook's stream stays open after its last render. */
 export const idle = Duration.seconds(30);
@@ -63,7 +53,7 @@ export type Handler = (
   attachment: Attachment,
 ) => Promise<Answer>;
 
-const decodeBody = Schema.decodeUnknownEffect(Schema.fromJsonString(Body));
+const decodeBody = Schema.decodeUnknownEffect(Schema.fromJsonString(Api.Body));
 
 /** The notebook a reference names: an id, a project-relative path, or a name. */
 function resolve(
@@ -249,7 +239,7 @@ export const make: Effect.Effect<Handler, never, Render.Service | Scope.Scope> =
             body: {
               render: rendered.metadata,
               data: Buffer.from(rendered.data).toString("base64"),
-            } satisfies Reply,
+            } satisfies Api.Reply,
           } satisfies Answer;
         }),
       );

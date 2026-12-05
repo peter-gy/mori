@@ -1,0 +1,371 @@
+/**
+ * The agent's services on this machine, which `mori mcp` and `mori agent` run with.
+ *
+ * {@link hosts} finds hosts through the private discovery records of hosts running
+ * here, or takes one host's URL and token. {@link files} and {@link layouts} read and
+ * write files on disk, {@link renders} draws with a renderer in this process, and
+ * {@link reads} keeps what the agent read in a private file.
+ *
+ * @example
+ * ```ts
+ * import { Layer } from "effect";
+ * import * as Handlers from "@mori/agent/Handlers";
+ * import * as Local from "@mori/agent/Local";
+ * import * as Reads from "@mori/agent/Reads";
+ *
+ * const tools = Handlers.layer.pipe(
+ *   Layer.provideMerge(Local.layer({ name: "my-agent" })),
+ *   Layer.provideMerge(Reads.memory),
+ * );
+ * ```
+ *
+ * @module
+ */
+import * as NodeFs from "node:fs";
+import * as NodeFsPromises from "node:fs/promises";
+import * as NodePath from "node:path";
+import * as Session from "@mori/clients/Session";
+import * as Gateway from "@mori/gateway/Gateway";
+import * as Canvas from "@mori/protocol/Canvas";
+import { discoverHosts } from "@mori/protocol/Discovery";
+import * as Cache from "@mori/render/Cache";
+import * as Chromium from "@mori/render/Chromium";
+import * as Endpoint from "@mori/render/Endpoint";
+import * as Raster from "@mori/render/Raster";
+import * as Render from "@mori/render/Render";
+import { Context, Effect, Layer, Option, Schema, Scope } from "effect";
+import * as Failure from "./Failure.ts";
+import * as Files from "./Files.ts";
+import * as Hosts from "./Hosts.ts";
+import * as Layouts from "./Layouts.ts";
+import * as Reads from "./Reads.ts";
+import * as Renders from "./Renders.ts";
+
+/** How the agent reaches hosts on this machine and how it introduces itself. */
+export interface Options extends Hosts.Options {
+  /** One host's API URL, instead of local discovery. */
+  readonly url?: string | undefined;
+  readonly token?: string | undefined;
+  /** Work only with these host ids. Defaults to every host found. */
+  readonly only?: ReadonlyArray<string> | undefined;
+}
+
+const apiPath = "/api/marimo/v1";
+
+/** A host's API URL, completing a bare origin. */
+export const apiUrl = (url: string) => {
+  const parsed = new URL(url);
+  if (parsed.pathname === "/" || parsed.pathname === "") {
+    parsed.pathname = apiPath;
+  }
+  return parsed.toString().replace(/\/$/, "");
+};
+
+interface Discovered {
+  readonly name: string;
+  readonly url: string;
+  readonly token: string;
+}
+
+/** Ids by discovery name, numbered in URL order when names repeat. */
+const named = (found: ReadonlyArray<Discovered>) => {
+  const sorted = [...found].sort(
+    (a, b) => a.name.localeCompare(b.name) || a.url.localeCompare(b.url),
+  );
+  const seen = new Map<string, number>();
+  return sorted.map((host) => {
+    const count = (seen.get(host.name) ?? 0) + 1;
+    seen.set(host.name, count);
+    return { ...host, id: count === 1 ? host.name : `${host.name}-${count}` };
+  });
+};
+
+/** The hosts running on this machine, or the one host `options.url` names. */
+export const hosts = (options: Options) =>
+  Layer.effect(
+    Hosts.Service,
+    Hosts.make(
+      options,
+      Effect.promise(async (): Promise<ReadonlyArray<Hosts.Found>> => {
+        const records: Array<Discovered> = [];
+        if (options.url !== undefined) {
+          records.push({
+            name: "direct",
+            url: apiUrl(options.url),
+            token: options.token ?? "",
+          });
+        } else {
+          for await (const record of discoverHosts()) {
+            records.push({ name: record.name, url: record.url, token: record.token });
+          }
+        }
+        return named(records)
+          .filter(
+            (host) => options.only === undefined || options.only.includes(host.id),
+          )
+          .map((host) => ({
+            ...host,
+            connect: (attachment) =>
+              Session.connect({ url: host.url, token: host.token, attachment }),
+          }));
+      }),
+    ),
+  );
+
+/** Files on this machine's disk. */
+export const files = Layer.succeed(
+  Files.Service,
+  Files.Service.of({
+    read: (path) =>
+      Effect.tryPromise({
+        try: async () => ({
+          bytes: new Uint8Array(await NodeFsPromises.readFile(path)),
+          name: NodePath.basename(path),
+        }),
+        catch: (error) =>
+          Failure.local(
+            "Could not read the file",
+            String(error),
+            "Pass the `path` of a file on this machine.",
+          ),
+      }),
+    write: (path, bytes) =>
+      Effect.tryPromise({
+        try: async () => {
+          await NodeFsPromises.writeFile(path, bytes);
+          return path;
+        },
+        catch: (error) =>
+          Failure.local(
+            "Could not write the file",
+            String(error),
+            "Pass a writable `path`.",
+          ),
+      }),
+  }),
+);
+
+const decodeCanvas = Schema.decodeUnknownOption(Schema.fromJsonString(Canvas.Canvas));
+
+/** The layout file of an open notebook, or null for a notebook without a file. */
+const layoutFile = (opened: Hosts.Opened) => {
+  const root = opened.host.catalog.state.projects.get(opened.record.project_id)?.root;
+  return root === undefined || root === null || opened.record.path === null
+    ? null
+    : NodePath.join(root, Canvas.layoutFile(opened.record.path));
+};
+
+const readLayout = (file: string) =>
+  Effect.promise(() =>
+    NodeFsPromises.readFile(file, "utf8").then(
+      (text) => Option.getOrElse(decodeCanvas(text), () => Canvas.empty),
+      () => Canvas.empty,
+    ),
+  );
+
+/** Layout files on this machine's disk, beside the notebooks. */
+export const layouts = Layer.succeed(
+  Layouts.Service,
+  Layouts.Service.of({
+    read: (opened) => {
+      const file = layoutFile(opened);
+      return file === null ? Effect.succeed(null) : readLayout(file);
+    },
+    edit: (opened, change) =>
+      Effect.gen(function* () {
+        const file = layoutFile(opened);
+        if (file === null) {
+          return yield* Effect.fail(
+            Failure.local(
+              "This notebook keeps no canvas",
+              `Host ${opened.host.id} does not offer mori.notebook.configure, and the notebook has no file to keep a canvas beside.`,
+              "Arrange a notebook that has a path, or one on a mori host.",
+            ),
+          );
+        }
+        const canvas = change(yield* readLayout(file));
+        // The file is replaced in one step, so a reader never sees half of it.
+        yield* Effect.promise(async () => {
+          await NodeFsPromises.mkdir(NodePath.dirname(file), { recursive: true });
+          const staged = `${file}.${process.pid}.tmp`;
+          await NodeFsPromises.writeFile(
+            staged,
+            `${JSON.stringify(canvas, null, 2)}\n`,
+          );
+          await NodeFsPromises.rename(staged, file);
+        });
+        return { canvas, stored: file };
+      }),
+  }),
+);
+
+/**
+ * Where the renderer finds the built web app, whose render page draws tables,
+ * Markdown, HTML and layouts in Chromium. Without one, those render as html only.
+ */
+export const Web = Context.Reference<string | undefined>("@mori/agent/Local/Web", {
+  defaultValue: () => undefined,
+});
+
+const decodeSession = Schema.decodeUnknownSync(Schema.Struct({ token: Schema.String }));
+const decodeSummary = Schema.decodeUnknownOption(Schema.Struct({ id: Schema.String }));
+
+/** The gateway this agent serves, with its session and the hosts registered so far. */
+interface Served {
+  readonly origin: string;
+  readonly session: string;
+  readonly registered: Map<string, string>;
+}
+
+const post = (
+  served: Served,
+  path: string,
+  body: unknown,
+  headers: Record<string, string> = {},
+) =>
+  Effect.tryPromise({
+    try: async () => {
+      const response = await fetch(`${served.origin}${path}`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${served.session}`,
+          origin: served.origin,
+          "content-type": "application/json",
+          ...headers,
+        },
+        body: JSON.stringify(body),
+      });
+      return { status: response.status, body: (await response.json()) as unknown };
+    },
+    catch: Failure.unreachable,
+  });
+
+/** The gateway's id for `host`, registering it on first use. */
+const registered = (gateway: Served, host: Hosts.Host) =>
+  Effect.gen(function* () {
+    const known = gateway.registered.get(host.url);
+    if (known !== undefined) {
+      return known;
+    }
+    const answer = yield* post(gateway, "/api/hosts", {
+      url: host.url,
+      token: host.token,
+      name: host.id,
+    });
+    const summary = decodeSummary(answer.body);
+    if (answer.status !== 201 || summary._tag === "None") {
+      return yield* Effect.fail(
+        Failure.local(
+          "The renderer could not reach the host",
+          JSON.stringify(answer.body),
+          "Call catalog_read to check the host is still running, then retry.",
+        ),
+      );
+    }
+    gateway.registered.set(host.url, summary.value.id);
+    return summary.value.id;
+  });
+
+/**
+ * Serves an API-only gateway on a loopback port, started on the first render and
+ * closed with the agent, which registers each host the agent works with. The renderer
+ * and its browser live in this process, so `mori mcp` keeps them warm between calls.
+ */
+const makeRenders = Effect.gen(function* () {
+  const scope = yield* Scope.Scope;
+  const handler = yield* Endpoint.make;
+
+  const start = Effect.gen(function* () {
+    const gateway = yield* Gateway.serve({
+      web: null,
+      port: 0,
+      discover: false,
+      render: handler,
+    }).pipe(Scope.provide(scope));
+    const session = yield* Effect.tryPromise({
+      try: async () => {
+        const response = await fetch(`${gateway.origin}/api/session`, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${gateway.launchKey}`,
+            origin: gateway.origin,
+          },
+        });
+        return decodeSession(await response.json()).token;
+      },
+      catch: Failure.unreachable,
+    });
+    return { origin: gateway.origin, session, registered: new Map() } satisfies Served;
+  });
+  const served = yield* Effect.cached(
+    Effect.mapError(start, (error) =>
+      "problem" in error
+        ? error
+        : Failure.local("The renderer did not start", error.message, "Try again."),
+    ),
+  );
+
+  return Renders.Service.of({
+    render: (host, request, attachment) =>
+      Effect.gen(function* () {
+        const gateway = yield* served;
+        const id = yield* registered(gateway, host);
+        const answer = yield* post(
+          gateway,
+          `/api/hosts/${id}/render`,
+          request,
+          Renders.announce(attachment),
+        );
+        const outcome = Renders.answered(answer.status, answer.body);
+        return "reply" in outcome ? outcome.reply : yield* Effect.fail(outcome.failure);
+      }),
+  });
+});
+
+/** Renders with resvg and, given the {@link Web} build, a headless Chromium. */
+export const renders: Layer.Layer<Renders.Service> = Layer.unwrap(
+  Effect.map(Web, (web) =>
+    Layer.effect(Renders.Service, makeRenders).pipe(
+      Layer.provide(Render.layer),
+      // Every `mori agent` call shares the pictures earlier calls kept on disk.
+      Layer.provide(Cache.layerDisk),
+      Layer.provide(
+        web === undefined
+          ? Raster.layerSvg
+          : Chromium.layer({
+              web,
+              onInstall: (directory) =>
+                process.stderr.write(
+                  `mori: installing Chromium's headless shell into ${directory} to render this output. This happens once.\n`,
+                ),
+            }),
+      ),
+    ),
+  ),
+);
+
+/**
+ * Reads kept in a private file, so separate `mori agent` calls share them.
+ *
+ * The file holds etags and guide section keys, never notebook content, and is
+ * written with mode `0600`.
+ */
+export const reads = (path: string) =>
+  Layer.sync(Reads.Service, () => {
+    let initial = Reads.nothing;
+    try {
+      initial = Schema.decodeUnknownSync(Reads.StoredJson)(
+        NodeFs.readFileSync(path, "utf8"),
+      );
+    } catch {
+      // A missing or unreadable file starts with nothing read.
+    }
+    return Reads.make(initial, (all) => {
+      NodeFs.mkdirSync(NodePath.dirname(path), { recursive: true, mode: 0o700 });
+      NodeFs.writeFileSync(path, JSON.stringify(all), { mode: 0o600 });
+    });
+  });
+
+/** Hosts, files, layouts and renders on this machine. */
+export const layer = (options: Options) =>
+  Layer.mergeAll(files, layouts, renders).pipe(Layer.provideMerge(hosts(options)));

@@ -5,6 +5,8 @@ import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";
 import * as NodeTimers from "node:timers/promises";
 import * as NodeUrl from "node:url";
+import * as AgentTools from "@mori/agent/Tools";
+import * as WebMcp from "@mori/agent/WebMcp";
 import { Marimo } from "@mori/compose";
 import { Effect, Exit, Schema, Scope } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
@@ -117,6 +119,20 @@ const Listed = Schema.Struct({
   tools: Schema.Array(
     Schema.Struct({ name: Schema.String, description: Schema.String }),
   ),
+});
+const ListedSchemas = Schema.Struct({
+  tools: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      inputSchema: Schema.Record(Schema.String, Schema.Json),
+    }),
+  ),
+});
+/** Whether a page binds a field: a workspace fills in its host and notebook. */
+const bound = (field: string) => field === "host" || field === "notebook";
+const InputFields = Schema.Struct({
+  properties: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
+  required: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 const Called = Schema.Struct({
   content: Schema.Array(Schema.Struct({ type: Schema.String, text: Schema.String })),
@@ -376,6 +392,46 @@ describe("mori mcp", () => {
         children.delete(host);
       }
       await NodeFs.rm(home, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it("lists each tool's input schema as a page registers it over WebMCP", async () => {
+    const session = await mcp();
+    try {
+      const { tools } = await session.request(ListedSchemas, "tools/list");
+      const toolkit = new Map(Object.entries(AgentTools.toolkit.tools));
+      expect(tools.length).toBeGreaterThan(20);
+      for (const listed of tools) {
+        const tool = toolkit.get(listed.name);
+        if (tool === undefined) {
+          throw new Error(`${listed.name} is not a toolkit tool`);
+        }
+        expect(WebMcp.inputOf(tool, undefined).schema, listed.name).toEqual(
+          listed.inputSchema,
+        );
+        const fields = Schema.decodeUnknownSync(InputFields)(listed.inputSchema);
+        const expected = new Map<string, Schema.Json>(
+          Object.entries(listed.inputSchema),
+        );
+        expected.set(
+          "properties",
+          Object.fromEntries(
+            Object.entries(fields.properties ?? {}).filter(([field]) => !bound(field)),
+          ),
+        );
+        if (fields.required !== undefined) {
+          expected.set(
+            "required",
+            fields.required.filter((field) => !bound(field)),
+          );
+        }
+        expect(
+          WebMcp.inputOf(tool, { host: "sql", notebook: "n1" }).schema,
+          listed.name,
+        ).toEqual(Object.fromEntries(expected));
+      }
+    } finally {
+      await session.close();
     }
   }, 60_000);
 

@@ -1,21 +1,19 @@
 /**
  * The hosts an agent works with, and the notebook streams it attaches to.
  *
- * {@link Service} finds hosts the way `mori hosts` and `marimo pair` do, through the
- * private discovery records of hosts running on this machine, or takes one host's URL
- * and token. It follows each host's catalog, names each host with a stable id, and
- * opens notebook streams as an `agent` attachment, so people looking at the same
- * notebook see the agent beside them. Tokens stay inside the service and never reach a
- * tool result.
+ * {@link Service} follows each host's catalog, names each host with a stable id, and
+ * opens notebook streams, so people looking at the same notebook see the agent beside
+ * them. {@link make} takes how hosts are found: `Local.hosts` finds them the way
+ * `mori hosts` and `marimo pair` do, through the private discovery records of hosts
+ * running on this machine, and `Browser.hosts` through the gateway that serves the
+ * page. Tokens stay inside the service and never reach a tool result.
  *
  * @module
  */
-import * as Crypto from "node:crypto";
 import type { Client } from "@mori/clients/Client";
 import * as Session from "@mori/clients/Session";
-import { discoverHosts } from "@mori/protocol/Discovery";
 import type { NotebookOutput } from "@mori/protocol/Schemas";
-import { Context, Effect, Layer } from "effect";
+import { Context, Effect } from "effect";
 import * as Failure from "./Failure.ts";
 
 /** One host's catalog, followed while the service lives. */
@@ -25,7 +23,10 @@ export interface Host {
   /** The program that published the host, such as `mori-sql` or `marimo`. */
   readonly name: string;
   readonly url: string;
-  /** The host's bearer token, which the renderer's gateway reaches the host with. */
+  /**
+   * The host's bearer token, which a renderer's gateway reaches the host with. Empty
+   * when the host is reached through a gateway that holds it.
+   */
   readonly token: string;
   readonly client: Client;
   readonly catalog: Session.HostSession;
@@ -79,50 +80,33 @@ export class Service extends Context.Service<Service, Interface>()(
   "@mori/agent/Hosts",
 ) {}
 
-/** How the agent reaches hosts and how it introduces itself. */
+/** How the agent introduces itself. */
 export interface Options {
-  /** One host's API URL, instead of local discovery. */
-  readonly url?: string | undefined;
-  readonly token?: string | undefined;
-  /** Work only with these host ids. Defaults to every host found. */
-  readonly only?: ReadonlyArray<string> | undefined;
   /** The name people see on the agent's attachment. */
   readonly name: string;
   /** Groups the agent's streams. Defaults to a fresh id. */
   readonly identity?: string | undefined;
   /** How long to wait for a catalog or notebook to show its state. Defaults to 10 s. */
   readonly timeout?: number | undefined;
+  /**
+   * Whether each host's catalog stream stays open while the service lives. Defaults
+   * to true. Without it, every look reads each catalog's snapshot and closes its
+   * stream, and opening a notebook closes the stream of the one opened before, as a
+   * page must: a browser allows six connections to the gateway's origin, and the
+   * page's own streams need most of them.
+   */
+  readonly follow?: boolean | undefined;
 }
 
-interface Found {
+/** A host as a finder lists it, with how to connect to it. */
+export interface Found {
+  readonly id: string;
   readonly name: string;
   readonly url: string;
   readonly token: string;
+  /** A protocol client for the host that announces `attachment`. */
+  readonly connect: (attachment: Session.Attachment) => Client;
 }
-
-const apiPath = "/api/marimo/v1";
-
-/** A host's API URL, completing a bare origin. */
-export const apiUrl = (url: string) => {
-  const parsed = new URL(url);
-  if (parsed.pathname === "/" || parsed.pathname === "") {
-    parsed.pathname = apiPath;
-  }
-  return parsed.toString().replace(/\/$/, "");
-};
-
-/** Ids by discovery name, numbered in URL order when names repeat. */
-const name = (found: ReadonlyArray<Found>) => {
-  const sorted = [...found].sort(
-    (a, b) => a.name.localeCompare(b.name) || a.url.localeCompare(b.url),
-  );
-  const seen = new Map<string, number>();
-  return sorted.map((host) => {
-    const count = (seen.get(host.name) ?? 0) + 1;
-    seen.set(host.name, count);
-    return { ...host, id: count === 1 ? host.name : `${host.name}-${count}` };
-  });
-};
 
 const reason = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
@@ -149,10 +133,18 @@ export function resolve(
   return ending.length === 1 ? ending[0] : undefined;
 }
 
-/** Builds the service. Closing the scope closes every stream it opened. */
-export const make = Effect.fnUntraced(function* (options: Options) {
-  const identity = options.identity ?? `agent-${Crypto.randomUUID().slice(0, 8)}`;
+/**
+ * Builds the service over the hosts `find` lists each time the agent looks. Closing
+ * the scope closes every stream it opened.
+ */
+export const make = Effect.fnUntraced(function* (
+  options: Options,
+  find: Effect.Effect<ReadonlyArray<Found>>,
+) {
+  const identity =
+    options.identity ?? `agent-${globalThis.crypto.randomUUID().slice(0, 8)}`;
   const timeout = options.timeout ?? 10_000;
+  const follow = options.follow ?? true;
   const attachment = { kind: "agent", name: options.name, identity };
   const connected = new Map<string, Host>();
   const sessions = new Map<string, Session.NotebookSession>();
@@ -168,21 +160,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     }),
   );
 
-  const find = Effect.promise(async (): Promise<ReadonlyArray<Found>> => {
-    if (options.url !== undefined) {
-      return [{ name: "direct", url: apiUrl(options.url), token: options.token ?? "" }];
-    }
-    const found: Array<Found> = [];
-    for await (const record of discoverHosts()) {
-      found.push({ name: record.name, url: record.url, token: record.token });
-    }
-    return found;
-  });
-
   const hosts = Effect.gen(function* () {
-    const named = name(yield* find).filter(
-      (host) => options.only === undefined || options.only.includes(host.id),
-    );
+    const named = yield* find;
     const urls = new Set(named.map((host) => host.url));
     for (const [url, host] of connected) {
       if (!urls.has(url)) {
@@ -194,13 +173,12 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     const live: Array<Host> = [];
     for (const found of named) {
       let host = connected.get(found.url);
-      if (host === undefined || host.id !== found.id) {
+      if (host === undefined || host.id !== found.id || !follow) {
         host?.catalog.close();
-        const client = Session.connect({
-          url: found.url,
-          token: found.token,
-          attachment,
-        });
+        const client =
+          host !== undefined && host.id === found.id
+            ? host.client
+            : found.connect(attachment);
         host = {
           id: found.id,
           name: found.name,
@@ -221,6 +199,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           ),
       );
       if (ready === null) {
+        if (!follow) {
+          current.catalog.close();
+        }
         live.push(current);
       } else {
         current.catalog.close();
@@ -250,8 +231,14 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
   const open = (target: { readonly host: string; readonly notebook: string }) =>
     Effect.gen(function* () {
-      const found = yield* host(target.host);
-      const record = resolve(found.catalog.state.notebooks.values(), target.notebook);
+      let found = yield* host(target.host);
+      let record = resolve(found.catalog.state.notebooks.values(), target.notebook);
+      // A snapshot may predate the notebook, so a miss reads the catalogs again.
+      if (record === undefined && !follow) {
+        yield* hosts;
+        found = yield* host(target.host);
+        record = resolve(found.catalog.state.notebooks.values(), target.notebook);
+      }
       if (record === undefined) {
         return yield* Effect.fail(
           Failure.local(
@@ -262,6 +249,14 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         );
       }
       const key = `${found.url} ${record.id}`;
+      if (!follow) {
+        for (const [other, stream] of sessions) {
+          if (other !== key) {
+            stream.close();
+            sessions.delete(other);
+          }
+        }
+      }
       let session = sessions.get(key);
       if (session === undefined || session.state.status === "closed") {
         session = new Session.NotebookSession(found.client.notebook(record.id));
@@ -298,9 +293,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     ),
     host,
     open,
-    key: () => `${identity}:${Crypto.randomUUID()}`,
+    key: () => `${identity}:${globalThis.crypto.randomUUID()}`,
   });
 });
-
-/** Provides {@link Service} for the layer's lifetime. */
-export const layer = (options: Options) => Layer.effect(Service, make(options));

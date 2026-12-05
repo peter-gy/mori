@@ -113,3 +113,16 @@ export const unknown = (error: unknown): Failure => ({
   outcome: "unknown",
   current: null,
 });
+
+/** A call the person in the page declined, so nothing changed. */
+export const declined = (detail: string): Failure => ({
+  problem: {
+    type: "urn:mori:agent:declined",
+    title: "The person declined",
+    status: 403,
+    detail,
+  },
+  next: "Tell the person what you meant to do and why, and call again once they agree.",
+  outcome: "refused",
+  current: null,
+});

@@ -22,7 +22,7 @@ import { JsHost } from "@mori/js";
 import { LuaHost, writeExamples as writeLuaExamples } from "@mori/lua";
 import { SqlHost } from "@mori/sql";
 import * as AgentHandlers from "@mori/agent/Handlers";
-import * as AgentHosts from "@mori/agent/Hosts";
+import * as AgentLocal from "@mori/agent/Local";
 import * as AgentReads from "@mori/agent/Reads";
 import * as AgentTools from "@mori/agent/Tools";
 import type * as Gateway from "@mori/gateway/Gateway";
@@ -1270,7 +1270,7 @@ const configureAsAgent = (site: Site, notebook: string, canvas: Schema.Json) =>
         AgentHandlers.layer.pipe(
           Layer.provideMerge(AgentReads.memory),
           Layer.provideMerge(
-            AgentHosts.layer({
+            AgentLocal.layer({
               url: site.javascript?.api ?? "",
               token: site.javascript?.token ?? "",
               name: "canvas-agent",

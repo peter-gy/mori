@@ -7,6 +7,7 @@ import { Deferred, Effect, Fiber, Layer } from "effect";
 import * as Cache from "../src/Cache.ts";
 import * as Png from "../src/Png.ts";
 import * as Raster from "../src/Raster.ts";
+import type * as Api from "../src/Api.ts";
 import * as Render from "../src/Render.ts";
 import { notebook, scene } from "./notebook.ts";
 
@@ -84,7 +85,7 @@ const RenderLive = Render.layer.pipe(
   Layer.provideMerge(Gateway.layer({ origin: "http://127.0.0.1:9" })),
 );
 
-const render = (request: Render.Request) =>
+const render = (request: Api.Request) =>
   Effect.flatMap(Render.Service, (renderer) =>
     renderer.render({
       target: { host: "h", notebook: "n" },

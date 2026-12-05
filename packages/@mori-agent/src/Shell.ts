@@ -19,9 +19,9 @@ import * as NodePath from "node:path";
 import { Effect, Layer, Schema, Stream } from "effect";
 import { Tool } from "effect/ai";
 import * as Hosts from "./Hosts.ts";
+import * as Local from "./Local.ts";
 import * as Mcp from "./Mcp.ts";
 import * as Cache from "@mori/render/Cache";
-import * as Reads from "./Reads.ts";
 import * as Renders from "./Renders.ts";
 import * as Skill from "./Skill.ts";
 import * as Handlers from "./Handlers.ts";
@@ -34,7 +34,7 @@ export interface Outcome {
 }
 
 /** How `mori agent` reaches hosts and where it keeps what it read. */
-export interface Options extends Hosts.Options {
+export interface Options extends Local.Options {
   /** The file that keeps the etags earlier calls read. */
   readonly reads: string;
   /** The built web app. Without it, notebook_render draws only images and SVG. */
@@ -185,9 +185,9 @@ export const run = (options: Options, args: ReadonlyArray<string>) =>
   }).pipe(
     Effect.provide(
       Handlers.layer.pipe(
-        Layer.provideMerge(Reads.file(options.reads)),
-        Layer.provideMerge(Layer.succeed(Renders.Web, options.web)),
-        Layer.provideMerge(Hosts.layer(options)),
+        Layer.provideMerge(Local.reads(options.reads)),
+        Layer.provideMerge(Local.layer(options)),
+        Layer.provideMerge(Layer.succeed(Local.Web, options.web)),
       ),
     ),
     Effect.scoped,

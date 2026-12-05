@@ -57,6 +57,18 @@ On a marimo host, whose cells are Python, first call runtime_execute with \`impo
 The host's, engines', project's, and notebook's guidance follows. Where two disagree, the later and more specific one wins.`,
 };
 
+/**
+ * What an agent reads when it connects, before any guide: what these tools work on, and
+ * where to start. `mori mcp` sends it as the server's instructions, and a page that
+ * serves the tools over WebMCP puts it in guide_read's description.
+ */
+export const connect = {
+  about:
+    "These tools read and change the notebooks that mori and marimo hosts serve on this machine: SQL, JavaScript, Lua, Malloy, Python (marimo), and composite notebooks that mix them. People may be working in the same notebooks, so change them only through these tools.",
+  start:
+    "catalog_read lists each host's notebooks and the operations each notebook permits. guide_read returns the rules every host shares, and with a host and notebook, everything that applies to that notebook from its host, engines, project, and the notebook itself. Read it before your first change to a notebook. notebook_read returns an overview of a notebook's cells with their status, the names they define and read, and a line that says what each result is, such as `table: 4 rows × 3 columns (region, orders, revenue)` or `line chart: Monthly revenue`, then its bindings and canvas, led by any guidance you have not read yet. Pass `cells` for the code and full results of the cells you work on. notebook_render shows a cell's output, a frame, or the canvas as an image.",
+};
+
 /** An agent's guide for one notebook, as sections and as one Markdown document. */
 export interface Composed {
   readonly sections: ReadonlyArray<Section>;

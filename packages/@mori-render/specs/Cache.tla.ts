@@ -16,7 +16,7 @@
  * picture drawn at the tile's width when the lookup asked.
  *
  * @covers packages/@mori-render/src/Cache.ts 0ce1bc9a3b5666b3
- * @covers packages/@mori-render/src/Key.ts c967fe83dccd4224
+ * @covers packages/@mori-render/src/Key.ts efbba708ed5780b4
  * @bounds two requests, each asks twice, a cell and a frame, one patch, memory and disk hold one picture
  * @module
  */

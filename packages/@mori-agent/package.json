@@ -3,17 +3,21 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./Browser": "./src/Browser.ts",
     "./Digest": "./src/Digest.ts",
     "./Failure": "./src/Failure.ts",
+    "./Files": "./src/Files.ts",
     "./Handlers": "./src/Handlers.ts",
     "./Hosts": "./src/Hosts.ts",
     "./Instructions": "./src/Instructions.ts",
     "./Layouts": "./src/Layouts.ts",
+    "./Local": "./src/Local.ts",
     "./Mcp": "./src/Mcp.ts",
     "./Reads": "./src/Reads.ts",
     "./Renders": "./src/Renders.ts",
     "./Shell": "./src/Shell.ts",
-    "./Tools": "./src/Tools.ts"
+    "./Tools": "./src/Tools.ts",
+    "./WebMcp": "./src/WebMcp.ts"
   },
   "dependencies": {
     "@marimo-team/host-protocol": "file:../../vendor/host-protocol",
@@ -21,6 +25,7 @@
     "@mori/gateway": "workspace:*",
     "@mori/protocol": "workspace:*",
     "@mori/render": "workspace:*",
+    "@mori/view": "workspace:*",
     "apache-arrow": "^21.2.0",
     "effect": "4.2.0"
   },
