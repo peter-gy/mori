@@ -157,3 +157,51 @@ it("exports a SQL result and writes its selection as a SQL cell", async () => {
     await source.close();
   }
 });
+
+it("offers export on each table whose engine writes it", async () => {
+  const source = await open({
+    "mixed.mori": document({
+      query: "%%sql\nSELECT 1 AS n, 'a' AS label",
+      records: '%%js\n[{ n: 1, label: "a" }, { n: 2, label: "b" }]',
+    }),
+  });
+  const notebook = await source.notebook("mixed.mori");
+  const session = connect(source.client.url, notebook.id);
+
+  try {
+    await session.ready;
+    expect(session.state.notebook?.operations).toContain("mori.relation.export");
+    await notebook.start();
+    await notebook.run("query", "records");
+    await session.waitFor((state) => Session.tables(state).size === 2);
+    const table = (cell: string) =>
+      [...Session.tables(session.state).values()].find(
+        (relation) =>
+          session.state.executions.get(relation.execution_id)?.cell_id === cell,
+      )!;
+
+    expect(table("query").export).toEqual(["parquet"]);
+    expect(table("records")).toMatchObject({ rows: 2 });
+    expect(table("records").export).toBeUndefined();
+
+    const exported = await Effect.runPromise(
+      session.client.exportRelation(
+        table("query").execution_id,
+        table("query").revision,
+        {},
+      ),
+    );
+    expect(exported.status).toBe(200);
+    const refused = await Effect.runPromise(
+      session.client.exportRelation(
+        table("records").execution_id,
+        table("records").revision,
+        {},
+      ),
+    );
+    expect(refused.status).toBe(501);
+  } finally {
+    session.close();
+    await source.close();
+  }
+});

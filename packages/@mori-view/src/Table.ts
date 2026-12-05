@@ -34,7 +34,11 @@ export const Data = Schema.Struct({
 });
 export type Data = typeof Data.Type;
 
-/** Prefer the retained relation when the notebook advertises queries for it. */
+/**
+ * Prefer the retained relation when the notebook advertises queries for it. Its rows
+ * export as Parquet when the notebook advertises exports and the table's descriptor
+ * lists the format.
+ */
 export function source(
   media: Snapshot.Media | null,
   operations: ReadonlyArray<string>,
@@ -54,9 +58,11 @@ export function source(
       columns: relation.columns,
       rows: relation.rows,
       ...(relation.truncated && { truncated: relation.truncated }),
-      source: operations.includes("mori.relation.export")
-        ? { ...address, parquet: true }
-        : address,
+      source:
+        operations.includes("mori.relation.export") &&
+        relation.export?.includes("parquet") === true
+          ? { ...address, parquet: true }
+          : address,
     };
   }
   const inline = InlineRelation.decode(media);

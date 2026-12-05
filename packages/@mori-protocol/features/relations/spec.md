@@ -13,13 +13,13 @@ The output's media is a [marimo mimebundle](../../src/Bundle.ts), media type `ap
     "execution_id": "ex-1",
     "media": {
       "mimetype": "application/vnd.marimo+mimebundle",
-      "data": "{\"text/plain\":\"region  revenue\\nEU      120.50\",\"application/vnd.mori.relation+json\":{\"revision\":\"r1\",\"columns\":[{\"name\":\"region\",\"type\":\"VARCHAR\"},{\"name\":\"revenue\",\"type\":\"DECIMAL(18,2)\"}],\"rows\":2}}"
+      "data": "{\"text/plain\":\"region  revenue\\nEU      120.50\",\"application/vnd.mori.relation+json\":{\"revision\":\"r1\",\"columns\":[{\"name\":\"region\",\"type\":\"VARCHAR\"},{\"name\":\"revenue\",\"type\":\"DECIMAL(18,2)\"}],\"rows\":2,\"export\":[\"parquet\"]}}"
     }
   }
 }
 ```
 
-`revision` names one immutable table: within an execution, the same revision always holds the same rows and columns. `columns` lists each column's display name and engine type, and requests address columns by their zero-based ordinal, since names may repeat or be empty. `rows` counts the retained rows. A host that kept only the leading rows of a larger result sets `truncated: true`, and `rows` then counts the rows it kept. A client that does not know the representation skips it and draws the HTML or text beside it.
+`revision` names one immutable table: within an execution, the same revision always holds the same rows and columns. `columns` lists each column's display name and engine type, and requests address columns by their zero-based ordinal, since names may repeat or be empty. `rows` counts the retained rows. A host that kept only the leading rows of a larger result sets `truncated: true`, and `rows` then counts the rows it kept. `export` lists the formats `mori.relation.export` writes for this table, and a table without it can be paged and profiled but not exported. A composite notebook lists `parquet` for a table its SQL engine holds and nothing for one its JavaScript engine holds, because only the engine that holds the rows can write them. A client that does not know the representation skips it and draws the HTML or text beside it.
 
 ## Lifetime and reset
 
@@ -48,7 +48,7 @@ A profile summarizes one column over the selected rows: the count of rows, disti
 
 ## Export
 
-`mori.relation.export` streams the selected rows as a complete Parquet file with its `Content-Length`. The [export request](fixtures/export-request.json) carries the revision, `format: "parquet"`, and a selection with the page query's `columns`, `sort`, `search`, and `filters`. The host writes the whole file before it sends the first byte.
+`mori.relation.export` streams the selected rows as a complete Parquet file with its `Content-Length`. A client offers it for a table whose descriptor lists `parquet` in `export`, on a notebook that advertises the operation. The [export request](fixtures/export-request.json) carries the revision, `format: "parquet"`, and a selection with the page query's `columns`, `sort`, `search`, and `filters`. The host writes the whole file before it sends the first byte.
 
 ## Who answers what
 
@@ -60,8 +60,8 @@ The host checks the notebook's permission for the operation before it reads the 
 | 403    | The notebook does not permit the operation.                                                                 |
 | 404    | The execution has no retained table.                                                                        |
 | 412    | The execution displays another revision. The [problem](fixtures/stale.json) carries the current `revision`. |
-| 501    | The host does not offer the operation.                                                                      |
+| 501    | The host does not offer the operation, or the table's descriptor does not list the format.                  |
 
 A client that receives 412 waits for the output that describes the matching table on its stream and asks again at that revision.
 
-The [conformance tests](conformance/test_relations.py) read a page and a profile of a displayed table, send a stale revision and an unknown column, and export the table as Parquet.
+The [conformance tests](conformance/test_relations.py) read a page and a profile of a displayed table, send a stale revision and an unknown column, export a table that lists Parquet, and check that a table without it is refused.

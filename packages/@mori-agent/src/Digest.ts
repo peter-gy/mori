@@ -179,6 +179,7 @@ export function results(state: State, execution: ExecutionOutput) {
             columns: relation.columns.map((column) => `${column.name}: ${column.type}`),
             rows: relation.rows,
             truncated: relation.truncated === true,
+            export: relation.export ?? [],
           },
     console:
       console === ""

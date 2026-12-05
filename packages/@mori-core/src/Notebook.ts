@@ -318,6 +318,8 @@ export interface Options {
   readonly lock: Semaphore.Semaphore;
   /** Caps inline text when the notebook offers full output reads. */
   readonly previewOutputs?: boolean | undefined;
+  /** Lists export formats in table descriptors when the notebook offers relation exports. */
+  readonly exportRelations?: boolean | undefined;
   /**
    * How long completed scratch results and runs without executions stay visible.
    *
@@ -560,6 +562,19 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         Queue.offerUnsafe(arrived, undefined);
       }),
   });
+
+  // A table lists the formats this notebook writes for it: Parquet when the engine
+  // exports, unless the backend listed its own, and none when the notebook does not
+  // offer exports.
+  const exports =
+    options.exportRelations === true && engine.exportRelation !== undefined;
+  const exportable = ({
+    export: formats,
+    ...table
+  }: Relations.Descriptor): Relations.Descriptor => {
+    const listed = exports ? (formats ?? ["parquet"]) : [];
+    return listed.length === 0 ? table : { ...table, export: listed };
+  };
 
   /** Runs the notebook released that the backend has yet to forget, oldest first. */
   const released: Array<Protocol.RunId> = [];
@@ -1238,7 +1253,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             event.executionId,
             event.media ?? null,
             options.previewOutputs === true,
-            event.relation,
+            event.relation && exportable(event.relation),
           ),
         );
       case "ConsoleAppended":

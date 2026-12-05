@@ -8,8 +8,8 @@ from test_host import notebook_path, require
 RELATION = "application/vnd.mori.relation+json"
 
 
-async def table(host, scratch, program):
-    produced = await ran(host, scratch, program("table"))
+async def table(host, scratch, program, name="table"):
+    produced = await ran(host, scratch, program(name))
     output = produced["output"]
     assert output is not None, "the table program displayed nothing"
     descriptor = representation(output["media"], RELATION)
@@ -83,7 +83,8 @@ async def test_query_refuses_a_stale_revision_and_unknown_columns(host, scratch,
 
 async def test_export_streams_a_parquet_file(host, scratch, program):
     require(scratch, "mori.relation.export")
-    descriptor, route = await table(host, scratch, program)
+    descriptor, route = await table(host, scratch, program, "export")
+    assert "parquet" in descriptor.get("export", []), "the exportable table lists no Parquet"
 
     response = await host.request(
         "POST",
@@ -95,3 +96,20 @@ async def test_export_streams_a_parquet_file(host, scratch, program):
     assert response.headers["content-type"].split(";")[0] == "application/vnd.apache.parquet"
     assert int(response.headers["content-length"]) == len(response.content)
     assert response.content[:4] == b"PAR1" and response.content[-4:] == b"PAR1"
+
+
+async def test_export_answers_as_the_descriptor_lists(host, scratch, program):
+    require(scratch, "mori.relation.export")
+    descriptor, route = await table(host, scratch, program)
+
+    response = await host.request(
+        "POST",
+        route + "/export",
+        json={"revision": descriptor["revision"], "format": "parquet", "selection": {}},
+    )
+
+    if "parquet" in descriptor.get("export", []):
+        assert response.status_code == 200, response.text
+    else:
+        assert response.status_code == 501, response.text
+        assert response.json()["type"].endswith("unsupported-operation")

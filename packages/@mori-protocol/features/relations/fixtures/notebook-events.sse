@@ -1,5 +1,5 @@
 event: output
-data: {"output":{"id":"it-1","execution_id":"ex-1","media":{"mimetype":"application/vnd.marimo+mimebundle","data":"{\"text/plain\":\"region  revenue\\nEU      120.50\\nUS       98.00\",\"application/vnd.mori.relation+json\":{\"revision\":\"r1\",\"columns\":[{\"name\":\"region\",\"type\":\"VARCHAR\"},{\"name\":\"revenue\",\"type\":\"DECIMAL(18,2)\"}],\"rows\":2}}"}}}
+data: {"output":{"id":"it-1","execution_id":"ex-1","media":{"mimetype":"application/vnd.marimo+mimebundle","data":"{\"text/plain\":\"region  revenue\\nEU      120.50\\nUS       98.00\",\"application/vnd.mori.relation+json\":{\"revision\":\"r1\",\"columns\":[{\"name\":\"region\",\"type\":\"VARCHAR\"},{\"name\":\"revenue\",\"type\":\"DECIMAL(18,2)\"}],\"rows\":2,\"export\":[\"parquet\"]}}"}}}
 
 event: output
 data: {"output":{"id":"it-2","execution_id":"ex-2","media":{"mimetype":"application/vnd.marimo+mimebundle","data":"{\"text/html\":\"<table><thead><tr><th>n</th></tr></thead></table>\",\"application/vnd.mori.relation+json\":{\"revision\":\"r2\",\"columns\":[{\"name\":\"n\",\"type\":\"BIGINT\"}],\"rows\":1000000,\"truncated\":true}}"}}}

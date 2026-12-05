@@ -96,6 +96,42 @@ it("uses a retained descriptor only for the displayed execution and advertised o
   );
 });
 
+it("offers Parquet only for a table whose descriptor lists it", () => {
+  const source = cell("mixed", "mixed()");
+  const execution = ran("mixed", source);
+  const current = state({ cells: [source], graph: {}, executions: [execution] });
+  const shown = (descriptor: Relations.Descriptor) =>
+    Snapshot.projector()({
+      ...current,
+      outputs: new Map([
+        [
+          "result",
+          Schema.decodeUnknownSync(Schemas.Output)({
+            id: "result",
+            execution_id: execution.id,
+            media: Relations.attach({ mimetype: "text/plain", data: "n" }, descriptor),
+          }),
+        ],
+      ]),
+    }).cells[0].output;
+  const operations = ["mori.relation.query", "mori.relation.export"];
+  const descriptor = { revision: "t1", columns, rows: 2 };
+
+  assert.deepEqual(Table.source(shown(descriptor), operations)?.source, {
+    kind: "host",
+    execution: "mixed",
+    revision: "t1",
+  });
+  assert.deepEqual(
+    Table.source(shown({ ...descriptor, export: ["parquet"] }), operations)?.source,
+    { kind: "host", execution: "mixed", revision: "t1", parquet: true },
+  );
+  assert.notProperty(
+    Table.source(shown({ ...descriptor, export: ["parquet"] }), tableActions)?.source,
+    "parquet",
+  );
+});
+
 it("projects a descriptor when the output describes a table and nothing to draw", () => {
   const source = cell("price", "price()");
   const execution = ran("query", source);

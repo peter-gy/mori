@@ -179,7 +179,13 @@ export type Event = Data.TaggedEnum<{
     readonly executionId: Protocol.ExecutionId;
     /** The base output for clients that render media. Defaults to null. */
     readonly media?: Protocol.Media | null | undefined;
-    /** The immutable table to query at this output revision. */
+    /**
+     * The immutable table to query at this output revision.
+     *
+     * Its `export` defaults to Parquet when the engine has `exportRelation`. An engine
+     * that holds some tables it cannot write, as a composite engine does for a table
+     * another engine keeps, lists `[]` for those.
+     */
     readonly relation?: Relations.Descriptor | undefined;
   };
   /** Appends a console entry, or replaces the entry with the same `id`. */

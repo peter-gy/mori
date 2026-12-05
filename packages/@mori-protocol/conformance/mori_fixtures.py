@@ -44,10 +44,12 @@ PROGRAMS: dict[str, dict[str, str]] = {
         "table": 'run: duckdb.sql("SELECT 1 AS a, \'x\' AS b UNION ALL SELECT 2, \'y\'")',
     },
 }
+for engine in ("sql", "malloy"):
+    PROGRAMS[engine]["export"] = PROGRAMS[engine]["table"]
+# A composite notebook shows a JavaScript table it cannot export beside a SQL table it can.
 PROGRAMS["compose"] = {
     **{name: "%%js\n" + code for name, code in PROGRAMS["js"].items()},
-    # A composite exports the tables of engines that export, such as SQL.
-    "table": "%%sql\n" + PROGRAMS["sql"]["table"],
+    "export": "%%sql\n" + PROGRAMS["sql"]["table"],
 }
 
 

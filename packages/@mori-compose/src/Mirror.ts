@@ -725,7 +725,11 @@ export function make(options: Options): Mirror {
               child: entry.attempt.child,
               execution: record.output.execution_id,
               run: entry.exec.run.id,
-              descriptor: table.descriptor,
+              // The child lists the formats it writes, and none when this host cannot
+              // reach its export.
+              descriptor: entry.attempt.child.exportRelation
+                ? { ...table.descriptor, export: table.descriptor.export ?? [] }
+                : { ...table.descriptor, export: [] },
             });
           } else {
             relations.delete(entry.exec.id);

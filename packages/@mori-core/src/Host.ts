@@ -658,6 +658,9 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
               previewOutputs:
                 offered.includes("mori.output.read") &&
                 record.operations.includes("mori.output.read"),
+              exportRelations:
+                offered.includes("mori.relation.export") &&
+                record.operations.includes("mori.relation.export"),
             }).pipe(Scope.provide(notebookScope)),
           ).pipe(Effect.onError(() => Scope.close(notebookScope, Exit.void)));
 

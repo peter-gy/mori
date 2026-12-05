@@ -27,15 +27,24 @@ const Cell = Schema.NullOr(Schema.String);
 export const Column = Schema.Struct({ name: Schema.String, type: Schema.String });
 export type Column = typeof Column.Type;
 
+/** A file format `mori.relation.export` writes. */
+export const ExportFormat = Schema.Literal("parquet");
+export type ExportFormat = typeof ExportFormat.Type;
+
 /**
  * The table retained by a backend at one immutable revision. `truncated` marks a
  * retained prefix of a larger result, and `rows` then counts the retained rows.
+ *
+ * `export` lists the formats `mori.relation.export` writes for this table. A table
+ * without it can be read and queried but not exported, as when a composite notebook's
+ * table lives in an engine that cannot write files.
  */
 export const Descriptor = Schema.Struct({
   revision: Revision,
   columns: Schema.Array(Column),
   rows: Count,
   truncated: Schema.optionalKey(Schema.Literal(true)),
+  export: Schema.optionalKey(Schema.Array(ExportFormat).check(Schema.isMinLength(1))),
 });
 export type Descriptor = typeof Descriptor.Type;
 
@@ -226,7 +235,7 @@ export const QueryRequest = Schema.Struct({ revision: Revision, query: Query });
 /** The body of `mori.relation.export`: a selection of one relation revision as Parquet. */
 export const ExportRequest = Schema.Struct({
   revision: Revision,
-  format: Schema.Literal("parquet"),
+  format: ExportFormat,
   selection: ExportSelection,
 });
 
@@ -276,7 +285,7 @@ const exportRelation = HttpApiEndpoint.post(
   )
   .annotate(
     OpenApi.Description,
-    "Send the relation revision and the desired selection. A successful response streams a completed Parquet file with its Content-Length.",
+    "Send the relation revision and the desired selection, for a table whose descriptor lists the format in `export`. A successful response streams a completed Parquet file with its Content-Length. A table whose engine cannot export it returns 501.",
   );
 
 export default defineFeature({ notebook: { endpoints: [query, exportRelation] } });
