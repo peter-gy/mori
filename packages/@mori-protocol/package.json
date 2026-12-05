@@ -14,7 +14,7 @@
     "./Files": "./src/extensions/files.ts",
     "./Guide": "./src/features/guide.ts",
     "./Bindings": "./src/features/bindings.ts",
-    "./Canvas": "./src/extensions/canvas.ts",
+    "./Canvas": "./src/config/canvas.ts",
     "./Decimal": "./src/Decimal.ts",
     "./NumberGrid": "./src/NumberGrid.ts",
     "./Relations": "./src/features/relations.ts",

@@ -4,7 +4,8 @@
  * any host may serve and any client, agents included, may rely on, each with its own
  * spec and conformance tests. Host API extensions are internal to mori's hosts and
  * mori's clients. Each feature lives in `features/` and each extension in
- * `extensions/`.
+ * `extensions/`. Schemas that mori's clients keep in a notebook's app config, such as
+ * the canvas, live in `config/` and travel through the config feature.
  *
  * @module
  */

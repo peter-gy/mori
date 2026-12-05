@@ -149,7 +149,10 @@ Every extension lives in [`packages/@mori-protocol/src/extensions`](../../packag
 | [`mori.composite`][composite] | `mori.composite` and `mori.links` per document revision, `mori.segment` per engine step of a run, removed with it | none                                                                                | It exposes how mori's composite host splits a run across engines and samples linked values. |
 | [`mori.sql`][sql]             | none                                                                                                              | `mori.sql.catalog`, `.catalog.query`, `.preview`, `.selection`, `.sources`, `.join` | It serves mori's SQL editor, catalog browser, and joins of a project's data notebooks.      |
 | [`mori.files`][files]         | none                                                                                                              | `mori.files.formats`, `mori.files.import`                                           | It serves the web app's file drop onto a SQL project.                                       |
-| [`mori.canvas`][canvas]       | `app_config["mori.canvas"]`, kept with the document                                                               | none, clients write it with `mori.notebook.configure`                               | It lays cells and frames out for mori's web canvas and the agent's renders.                 |
+
+### Client configuration in the app config
+
+`mori.canvas` is a document configuration schema private to mori's clients, kept in `app_config["mori.canvas"]` and written with `mori.notebook.configure`. It has no endpoint or stream object of its own, so it is neither a feature nor an extension: the config feature carries it, and the [canvas spec][canvas] defines its shape for mori's web canvas and the agent's renders. A host that does not offer `mori.notebook.configure`, such as `marimo edit`, keeps none, and mori's clients keep the canvas of a notebook file beside it in `layouts/<notebook>.canvas.json`.
 
 ### Cell syntax and document groups
 
@@ -197,4 +200,4 @@ Start from the notebook objects the addition touches, their lifetimes, and the o
 [composite]: ../../packages/@mori-protocol/extensions/composite/spec.md
 [sql]: ../../packages/@mori-protocol/extensions/sql/spec.md
 [files]: ../../packages/@mori-protocol/extensions/files/spec.md
-[canvas]: ../../packages/@mori-protocol/extensions/canvas/spec.md
+[canvas]: ../../packages/@mori-protocol/config/canvas/spec.md

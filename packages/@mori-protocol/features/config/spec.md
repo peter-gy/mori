@@ -1,6 +1,6 @@
 # Notebook app config
 
-A notebook's document carries `app_config`, the settings that travel with the file. The host protocol publishes it on the `document` record and leaves changing it to features. `mori.notebook.configure` replaces top-level keys under the app config's own etag, so clients can keep shared values there, such as the notebook's guidance for agents under [`mori.guide`](../guide/spec.md) and mori's canvas under [`mori.canvas`](../../extensions/canvas/spec.md).
+A notebook's document carries `app_config`, the settings that travel with the file. The host protocol publishes it on the `document` record and leaves changing it to features. `mori.notebook.configure` replaces top-level keys under the app config's own etag, so clients can keep shared values there, such as the notebook's guidance for agents under [`mori.guide`](../guide/spec.md) and mori's canvas under [`mori.canvas`](../../config/canvas/spec.md).
 
 ```http
 POST /notebooks/n1/app-config
@@ -18,11 +18,11 @@ A stale `base_etag` answers `412 precondition-failed` with `index` 0, a null `ce
 
 ## Keys the host checks
 
-| Key            | Value                                                                                                                                 |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `mori.canvas`  | A canvas as the [canvas extension](../../extensions/canvas/spec.md) defines it, or null. Anything else answers `400 invalid-request`. |
-| `mori.guide`   | Markdown text, or null. Anything else answers `400 invalid-request`.                                                                  |
-| other `mori.*` | Owned by the host, such as the link state a composite host keeps in `mori.links`. Answers `403`.                                      |
+| Key            | Value                                                                                                                          |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `mori.canvas`  | A canvas as the [canvas schema](../../config/canvas/spec.md) defines it, or null. Anything else answers `400 invalid-request`. |
+| `mori.guide`   | Markdown text, or null. Anything else answers `400 invalid-request`.                                                           |
+| other `mori.*` | Owned by the host, such as the link state a composite host keeps in `mori.links`. Answers `403`.                               |
 
 Other keys, such as marimo's `width` or `app_title`, take any JSON value.
 
