@@ -3,9 +3,10 @@
 The plugin extends marimo's host conformance suite, whose `host` and `scratch`
 fixtures it uses. It validates mori's records and problems against the OpenAPI
 document that `@mori/protocol` prints, and gives each test the programs that produce
-a value, a table, a long text output, or a runtime binding in the host's engine, which
-`--mori-engine` names. A test skips when the scratch notebook does not offer its
-operation or the engine has no program for it.
+a value, a table, an exportable table, a long text output, or a runtime binding in the
+host's engine, which `--mori-engine` names. A test skips when the scratch notebook does
+not offer its operation, and fails when the notebook offers it but the engine has no
+program that exercises it.
 """
 
 from __future__ import annotations
@@ -38,10 +39,13 @@ PROGRAMS: dict[str, dict[str, str]] = {
         "binding": "local rate = mori.live(0.5, { min = 0, max = 1, step = 0.1 })",
     },
     "sql": {
+        "value": "price = 17",
         "table": "SELECT 1 AS a, 'x' AS b UNION ALL SELECT 2, 'y' ORDER BY a",
+        "long": "long = '" + "x" * 20000 + "'",
     },
     "malloy": {
-        "table": 'run: duckdb.sql("SELECT 1 AS a, \'x\' AS b UNION ALL SELECT 2, \'y\'")',
+        "value": "##! experimental.givens\ngiven: price :: number is 17",
+        "table": 'run: duckdb.sql("SELECT 1 AS a, \'x\' AS b UNION ALL SELECT 2, \'y\' ORDER BY a")',
     },
 }
 for engine in ("sql", "malloy"):
@@ -117,13 +121,17 @@ def metadata(media: dict[str, Any] | None, key: str) -> Any:
 
 @pytest.fixture
 def program(pytestconfig: pytest.Config):
-    """Returns the engine's program `name`, skipping when the engine has none."""
+    """Returns the engine's program `name`.
+
+    Every test asks for a program after it checked that the notebook offers the
+    operation, so a missing program is an advertised operation no workload proves.
+    """
     engine = pytestconfig.getoption("--mori-engine")
 
     def lookup(name: str) -> str:
         code = PROGRAMS.get(engine or "", {}).get(name)
         if code is None:
-            pytest.skip(f"no {name} program for engine {engine!r}")
+            pytest.fail(f"engine {engine!r} offers the operation but has no {name} program")
         return code
 
     return lookup

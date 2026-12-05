@@ -62,9 +62,17 @@ export interface Options {
   readonly spool?: Transfer.Spool | undefined;
 }
 
-/** The operations a Malloy host offers. */
-const operations = [
-  ...Host.operations.filter((operation) => operation !== "notebook.open"),
+/**
+ * The operations a Malloy host offers. Only a value loaded from another engine shows
+ * as plain text that can outgrow a preview, so a host without a spool caps no output
+ * and offers no full-text read.
+ */
+const operationsOf = (options: Options) => [
+  ...Host.operations.filter(
+    (operation) =>
+      operation !== "notebook.open" &&
+      (options.spool !== undefined || operation !== "mori.output.read"),
+  ),
   "mori.value.read",
 ];
 
@@ -112,7 +120,10 @@ async function discover(root: string) {
 
 /** Builds a host whose project serves the Malloy files under `options.root`. */
 export const make = Effect.fnUntraced(function* (options: Options) {
-  const host = yield* Host.make({ operations, guides: [Guides.guide] });
+  const host = yield* Host.make({
+    operations: operationsOf(options),
+    guides: [Guides.guide],
+  });
   const root = yield* Effect.tryPromise({
     try: () => NodeFs.realpath(options.root),
     catch: internal,

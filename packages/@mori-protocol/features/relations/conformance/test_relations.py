@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import io
+
+import pyarrow.parquet as parquet
 from mori_fixtures import metadata, mori_problem, ran, representation, validate
 from test_host import notebook_path, require
 
@@ -99,7 +102,8 @@ async def test_export_streams_a_parquet_file(host, scratch, program):
     assert response.status_code == 200, response.text
     assert response.headers["content-type"].split(";")[0] == "application/vnd.apache.parquet"
     assert int(response.headers["content-length"]) == len(response.content)
-    assert response.content[:4] == b"PAR1" and response.content[-4:] == b"PAR1"
+    rows = parquet.read_table(io.BytesIO(response.content)).to_pylist()
+    assert rows == [{"a": 1, "b": "x"}, {"a": 2, "b": "y"}]
 
 
 async def test_export_answers_as_the_descriptor_lists(host, scratch, program):

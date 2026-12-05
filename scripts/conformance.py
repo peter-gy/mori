@@ -24,8 +24,6 @@ def main():
         env = {**os.environ, "XDG_STATE_HOME": str(root / "state")}
         subprocess.run([*cli, "examples", str(root)], check=True, env=env)
         target = root / engine
-        if engine == "sql":
-            target = target / "ecommerce_analytics.duckdb"
         options = ["--python", str(checkout)] if engine == "compose" else []
         host = subprocess.Popen([*cli, "serve", engine, str(target), "--port", "0", *options], env=env)
         try:
@@ -47,7 +45,8 @@ def main():
             if engine in ("js", "lua", "sql", "malloy"):
                 profile += ["-p", engine + "_workloads", "--require-operation", "runtime.execute"]
             return subprocess.run([
-                "uv", "run", "--locked", "--project", str(suite), "pytest",
+                "uv", "run", "--locked", "--project", str(suite), "--with", "pyarrow==22.0.0",
+                "python", "-m", "pytest",
                 "-c", str(suite / "pyproject.toml"), str(suite), str(protocol / "experimental"),
                 str(mori / "features"), "--record", str(record), "--slow", *profile,
             ], env=env, timeout=300).returncode
