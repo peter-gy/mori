@@ -42,6 +42,7 @@ import {
   SaveDecisionDialog,
   SaveDecisionProvider,
   decide,
+  withdraw,
 } from "../../../components/SaveDecision.ts";
 import { Presence, RuntimeBadge } from "../../../components/Status.ts";
 import { AppRoute, WorkspaceRoute, workspace } from "../../../routes.ts";
@@ -86,6 +87,7 @@ const WorkspacePageMessage = UiSchema.TaggedEnum({
   FailedEditNudge: { error: Notebook.OperationFailed },
   FailedOperation: { error: Notebook.OperationFailed },
   AgentAsked: { asked: Bridge.Asked },
+  ChangedOperations: {},
   AgentDeletedNotebook: {},
   ClickedConfirmAgentDelete: {},
   RequestedCloseAgentDelete: {},
@@ -202,6 +204,8 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       nudge: Schema.NullOr(Nudge),
       /** The agent's question that waits for the person to allow deleting the notebook. */
       consent: Schema.NullOr(Schema.Number),
+      /** The route and operations the agent's tools were last offered. */
+      offered: Schema.NullOr(Schema.String),
     }),
     message: WorkspacePageMessage,
     queries: {
@@ -210,6 +214,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
         args: ({ props }) => props.target,
         restore: false,
         dropPrevious: true,
+        onChange: () => WorkspacePageMessage.ChangedOperations(),
       },
       hosts: { query: Gateway.Hosts, args: () => ({}) },
       identity: { query: Gateway.Identity, args: () => ({}) },
@@ -685,7 +690,13 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
   );
 
   const Page = WorkspacePageDef.make({
-    init: () => ({ popup: null, hintDismissed: false, nudge: null, consent: null }),
+    init: () => ({
+      popup: null,
+      hintDismissed: false,
+      nudge: null,
+      consent: null,
+      offered: null,
+    }),
     update: {
       SelectedCell: ($, { cell }) =>
         $.run(
@@ -908,7 +919,17 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
 
         switch (question._tag) {
           case "Delete":
-            return $.evolve({ consent: id });
+            // One dialog asks at a time, so a newer request declines the one it replaces.
+            return $.evolve({ consent: id }).run(
+              ...($.model.consent === null
+                ? []
+                : [
+                    Bridge.AnswerAgent.make({
+                      id: $.model.consent,
+                      answer: { _tag: "Declined" },
+                    }).pipe(Command.asNoop),
+                  ]),
+            );
           case "Save":
             return $.send(
               SaveDecisionProvider,
@@ -941,8 +962,28 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
             );
           }
           case "Withdrawn":
-            return $.model.consent === id ? $.evolve({ consent: null }) : $.model;
+            return $.model.consent === id
+              ? $.evolve({ consent: null }).send(SaveDecisionProvider, withdraw(id))
+              : $.send(SaveDecisionProvider, withdraw(id));
         }
+      },
+      ChangedOperations: ($) => {
+        const result = $.queries.notebook;
+        const live = Notebook.ready(result);
+        const operations =
+          live === undefined
+            ? AsyncResult.isFailure(result)
+              ? []
+              : undefined
+            : [...live.operations].sort();
+        const route = Agent.workspaceRoute($.props.target);
+        const offered =
+          operations === undefined ? null : `${route} ${operations.join(" ")}`;
+        return operations === undefined || offered === $.model.offered
+          ? $.model
+          : $.evolve({ offered }).run(
+              Bridge.OfferTools.make({ route, operations }).pipe(Command.asNoop),
+            );
       },
       AgentDeletedNotebook: ($) =>
         $.run(Router.replace(AppRoute, AppRoute.Launcher()).pipe(Command.asNoop)),

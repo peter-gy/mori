@@ -7,7 +7,10 @@
  * registers the catalog's tools with {@link launcher}, and a workspace registers its
  * notebook's tools with {@link workspace}, with the host and notebook bound. Each
  * subscription's scope is the registration's, so leaving a route unregisters its
- * tools. A call that needs the page waits on the page's `Bridge`.
+ * tools and closes the agent's stream of its notebook. Which operation tools a route
+ * registers follows the operations its own catalog or notebook query reads, which the
+ * page passes on with `Bridge.OfferTools`. A call that needs the page waits on the
+ * page's `Bridge`.
  *
  * @module
  */
@@ -22,7 +25,15 @@ import type * as Notebook from "@mori/view/Notebook";
 import { Effect, Layer, Option, PubSub, Schema, Stream } from "effect";
 import { Tool, Toolkit } from "effect/ai";
 import { Subscription } from "effect/ui";
-import { AnswerAgent, Bridge, FramedCanvas, ReportWorkspace, Show } from "./Bridge.ts";
+import {
+  AnswerAgent,
+  Bridge,
+  FramedCanvas,
+  OfferTools,
+  ReportWorkspace,
+  Show,
+  offers,
+} from "./Bridge.ts";
 import type { Asked, Question } from "./Bridge.ts";
 
 /** Reads what the person sees of the workspace. */
@@ -80,6 +91,13 @@ const catalogTools = [
   Tools.NotebookOpen.name,
 ];
 
+/** The route the launcher offers its tools under. */
+export const launcherRoute = "launcher";
+
+/** The route a workspace offers its tools under. */
+export const workspaceRoute = (target: Notebook.Target) =>
+  JSON.stringify([target.host, target.notebook]);
+
 /**
  * Registers the catalog's tools while the launcher shows, those of operations that
  * some host advertises. A notebook an agent opens with notebook_open becomes `opened`,
@@ -90,10 +108,11 @@ export const launcher = <Msg>(opened: (target: Notebook.Target) => Msg) =>
     "webmcp",
     Stream.unwrap(
       Effect.gen(function* () {
+        const bridge = yield* Bridge;
         const hosts = yield* Hosts.Service;
         yield* WebMcp.register(Tools.toolkit, {
           only: catalogTools,
-          offered: Stream.fromEffect(Effect.andThen(hosts.hosts, hosts.advertised)),
+          offered: offers(bridge, launcherRoute),
         });
         return Calls.calls.pipe(
           // The tab shows the notebook whatever the host answered, since a host
@@ -127,18 +146,14 @@ export const workspace = <Msg>(
       Effect.gen(function* () {
         const bridge = yield* Bridge;
         const hosts = yield* Hosts.Service;
+        // Calls open the agent's own stream of the notebook, which leaves with the
+        // route once the calls have ended.
+        yield* Effect.addFinalizer(() => hosts.close({ host, notebook }));
         // Questions are read from before the first tool registers, so none is missed.
         const questions = yield* PubSub.subscribe(bridge.asked);
         yield* WebMcp.register(workspaceToolkit, {
           bound: { host, notebook },
-          offered: Stream.fromEffect(
-            hosts.open({ host, notebook }).pipe(
-              Effect.map(
-                (opened): ReadonlySet<string> => new Set(opened.record.operations),
-              ),
-              Effect.orElseSucceed((): ReadonlySet<string> => new Set()),
-            ),
-          ),
+          offered: offers(bridge, workspaceRoute({ host, notebook })),
           ask: bridge.ask,
         });
         return Stream.merge(
@@ -163,6 +178,7 @@ export const layer = Layer.mergeAll(
   pageHandlers,
   AnswerAgent.layer,
   FramedCanvas.layer,
+  OfferTools.layer,
   ReportWorkspace.layer,
 ).pipe(
   Layer.provideMerge(Layer.mergeAll(Bridge.layer, Calls.Calls.layer)),

@@ -2,7 +2,8 @@
  * The web app as a WebMCP provider, in the production build in Chromium with the
  * W3C polyfill standing in for the browser's own `document.modelContext`: the tools a
  * workspace and the launcher register, calls that change what every pane shows, and a
- * delete that waits for the person.
+ * delete that waits for the person. One case runs on Chromium's own WebMCP, which
+ * its `WebMCPTesting` feature turns on.
  */
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
@@ -33,7 +34,17 @@ const source = [
   "",
 ].join("\n");
 /** Each case opens notebooks no other case opens, so its cells start stale. */
-const files = ["tools", "run", "show", "first", "keep"];
+const files = [
+  "tools",
+  "run",
+  "show",
+  "first",
+  "keep",
+  "twice",
+  "leave",
+  "frame",
+  "native",
+];
 // The polyfill's standalone build installs `document.modelContext` as soon as it runs.
 const polyfill = NodePath.join(
   NodePath.dirname(NodeUrl.fileURLToPath(import.meta.resolve("@w3c/webmcp-polyfill"))),
@@ -56,8 +67,12 @@ const scripted = Layer.effect(
   }),
 );
 let browser: Playwright.Browser;
+let native: Playwright.Browser;
 let directory: string;
 let launch: string;
+/** A gateway that starts with no hosts, and the host a case adds to it. */
+let empty: string;
+let memory: { readonly api: string; readonly token: string };
 
 beforeAll(async () => {
   directory = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-webmcp-"));
@@ -92,7 +107,14 @@ beforeAll(async () => {
           name: `memory-${index}`,
         }),
       );
-      return yield* Web.serve({
+      const bare = yield* Web.serve({
+        port: 0,
+        web: inject("web"),
+        launchKey: "webmcp-empty",
+        discover: false,
+        hosts: [],
+      });
+      const served = yield* Web.serve({
         port: 0,
         web: inject("web"),
         launchKey: "webmcp-test",
@@ -108,14 +130,21 @@ beforeAll(async () => {
           })),
         ],
       });
+      return { served, bare, memory: { api: memory.api, token: memory.token } };
     }).pipe(Scope.provide(scope)),
   );
-  launch = served.open;
+  launch = served.served.open;
+  empty = served.bare.open;
+  memory = served.memory;
   browser = await Playwright.chromium.launch();
+  native = await Playwright.chromium.launch({
+    args: ["--enable-features=WebMCPTesting"],
+  });
 }, 120_000);
 
 afterAll(async () => {
   await browser?.close();
+  await native?.close();
   await Effect.runPromise(Scope.close(scope, Exit.void));
   if (directory) {
     await NodeFs.rm(directory, { recursive: true, force: true });
@@ -137,10 +166,10 @@ const Listed = Schema.Array(
 );
 
 /** A page whose agent is the polyfill's `document.modelContext`. */
-const open = async () => {
+const open = async (url = launch) => {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   await page.addInitScript({ path: polyfill });
-  await page.goto(launch);
+  await page.goto(url);
   return page;
 };
 
@@ -174,6 +203,49 @@ const workspace = async (page: Playwright.Page, notebook: string) => {
 };
 
 const target = new Set(["host", "notebook"]);
+
+/** What workspace_show and workspace_read answer. */
+const Shown = Schema.Struct({
+  cell: Schema.NullOr(Schema.String),
+  panes: Schema.Array(Schema.String),
+  canvas: Schema.NullOr(
+    Schema.Struct({
+      arrangement: Schema.NullOr(Schema.String),
+      cells: Schema.Array(Schema.String),
+    }),
+  ),
+});
+
+/** The ids of the cells `names` names in the workspace's notebook. */
+const ids = async (page: Playwright.Page, names: ReadonlyArray<string>) => {
+  const read = Schema.decodeUnknownSync(
+    Schema.Struct({
+      cells: Schema.Array(Schema.Struct({ id: Schema.String, name: Schema.String })),
+    }),
+  )(await call(page, "notebook_read"));
+  return names.map((name) => read.cells.find((cell) => cell.name === name)?.id ?? name);
+};
+
+/** The names the catalog lists as attached to `path` on the host `js`. */
+const attached = async (page: Playwright.Page, path: string) =>
+  Schema.decodeUnknownSync(
+    Schema.Struct({
+      hosts: Schema.Array(
+        Schema.Struct({
+          notebooks: Schema.Array(
+            Schema.Struct({
+              path: Schema.NullOr(Schema.String),
+              attached: Schema.Array(Schema.String),
+            }),
+          ),
+        }),
+      ),
+    }),
+  )(await call(page, "catalog_read", { host: "js" })).hosts.flatMap((host) =>
+    host.notebooks.flatMap((notebook) =>
+      notebook.path === path ? notebook.attached : [],
+    ),
+  );
 
 it("registers the notebook's tools with its host and notebook bound", async () => {
   const page = await open();
@@ -215,6 +287,17 @@ it("registers the notebook's tools with its host and notebook bound", async () =
       registered.find((tool) => tool.name === "notebook_delete")?.annotations
         ?.consequentialHint,
     ).toBe(true);
+    for (const tool of registered) {
+      expect(tool.annotations?.untrustedContentHint, tool.name).toBe(true);
+    }
+    expect(
+      Object.keys(
+        Schema.decodeUnknownSync(
+          Schema.Struct({ properties: Schema.Record(Schema.String, Schema.Json) }),
+        )(registered.find((tool) => tool.name === "notebook_save")?.inputSchema)
+          .properties,
+      ),
+    ).toEqual([]);
   } finally {
     await page.close();
   }
@@ -260,18 +343,12 @@ it("shows a cell in every pane and frames the canvas on workspace_show", async (
       panes: ["notebook", "canvas"],
       cells: ["doubled", "page"],
     });
-    const decoded = Schema.decodeUnknownSync(
-      Schema.Struct({
-        cell: Schema.String,
-        panes: Schema.Array(Schema.String),
-        canvas: Schema.NullOr(
-          Schema.Struct({ arrangement: Schema.NullOr(Schema.String) }),
-        ),
-      }),
-    )(shown);
+    const decoded = Schema.decodeUnknownSync(Shown)(shown);
 
     expect(decoded.panes).toEqual(["notebook", "canvas"]);
-    expect(decoded.canvas).not.toBeNull();
+    expect(decoded.canvas?.cells).toEqual(
+      expect.arrayContaining(await ids(page, ["doubled", "page"])),
+    );
     expect(new URL(page.url()).searchParams.get("cell")).toBe(decoded.cell);
     await expect
       .poll(() => pane.locator("[data-selected]").getAttribute("data-cell"))
@@ -375,6 +452,121 @@ it("reads every host's catalog from the launcher, again and again", async () => 
     expect(await hosts()).toHaveLength(6);
     expect(await hosts()).toHaveLength(6);
     await workspace(page, "first");
+  } finally {
+    await page.close();
+  }
+}, 60_000);
+
+it("registers the launcher's tools as the catalog of a host added later offers them", async () => {
+  const page = await open(empty);
+  try {
+    await expect
+      .poll(async () => (await tools(page)).map((tool) => tool.name), {
+        timeout: 30_000,
+      })
+      .toEqual(["catalog_read", "guide_read"]);
+
+    await page.getByRole("button", { name: "Add host" }).click();
+    const dialog = page.getByRole("dialog", { name: "Add a host" });
+    await dialog.getByLabel("API URL").fill(memory.api);
+    await dialog.getByLabel("Name").fill("Memory");
+    await dialog.getByLabel("Token").fill(memory.token);
+    await dialog.getByRole("button", { name: "Add host" }).click();
+
+    await expect
+      .poll(async () => (await tools(page)).map((tool) => tool.name), {
+        timeout: 30_000,
+      })
+      .toContain("notebook_open");
+  } finally {
+    await page.close();
+  }
+}, 60_000);
+
+it("closes the agent's stream of a notebook when the person leaves it", async () => {
+  const page = await open();
+  try {
+    await workspace(page, "leave");
+    await call(page, "notebook_read");
+    expect(await attached(page, "leave.js")).toContain("Browser agent");
+
+    await page.getByRole("link", { name: "All hosts" }).click();
+    await expect
+      .poll(() => attached(page, "leave.js"), { timeout: 30_000 })
+      .not.toContain("Browser agent");
+  } finally {
+    await page.close();
+  }
+}, 60_000);
+
+it("declines a delete request that a newer one replaces", async () => {
+  const page = await open();
+  try {
+    await workspace(page, "twice");
+    const dialog = page.getByRole("dialog", {
+      name: "An agent asks to delete this notebook",
+    });
+    const first = call(page, "notebook_delete");
+    await dialog.waitFor({ timeout: 30_000 });
+    const second = call(page, "notebook_delete");
+
+    expect(await first).toMatchObject({ problem: { type: "urn:mori:agent:declined" } });
+    await dialog.getByRole("button", { name: "Keep it" }).click();
+    expect(await second).toMatchObject({
+      problem: { type: "urn:mori:agent:declined" },
+    });
+  } finally {
+    await page.close();
+  }
+}, 60_000);
+
+it("answers workspace_show with the cells the camera rests on when frames lag", async () => {
+  const page = await open();
+  try {
+    await workspace(page, "frame");
+    await call(page, "workspace_show", { panes: ["notebook", "canvas"] });
+    const canvas = page.getByRole("region", { name: "Results canvas" });
+    await canvas.hover();
+    await page.mouse.wheel(20_000, 20_000);
+    await expect
+      .poll(
+        async () =>
+          Schema.decodeUnknownSync(Shown)(await call(page, "workspace_read")).canvas
+            ?.cells,
+      )
+      .toEqual([]);
+
+    // The camera moves at once and the browser draws no frame until the call answers,
+    // as when frames run late on a busy machine.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.evaluate(`window.requestAnimationFrame = () => 0`);
+    const shown = Schema.decodeUnknownSync(Shown)(
+      await call(page, "workspace_show", { cells: ["doubled", "page"] }),
+    );
+
+    expect(shown.canvas?.cells).toEqual(
+      expect.arrayContaining(await ids(page, ["doubled", "page"])),
+    );
+  } finally {
+    await page.close();
+  }
+}, 60_000);
+
+it("registers on Chromium's own WebMCP and answers a call", async () => {
+  const page = await native.newPage({ viewport: { width: 1440, height: 900 } });
+  try {
+    await page.goto(launch);
+    expect(await page.evaluate("typeof document.modelContext.registerTool")).toBe(
+      "function",
+    );
+    await workspace(page, "native");
+
+    expect(await call(page, "notebook_read")).toMatchObject({
+      notebook: { path: "native.js" },
+    });
+    expect(
+      (await tools(page)).find((tool) => tool.name === "notebook_read")?.annotations,
+    ).toMatchObject({ readOnlyHint: true, untrustedContentHint: true });
   } finally {
     await page.close();
   }

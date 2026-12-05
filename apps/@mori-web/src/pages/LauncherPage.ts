@@ -23,7 +23,7 @@ import * as Gateway from "@mori/view/Gateway";
 import * as Host from "@mori/view/Host";
 import * as View from "@mori/view/View";
 import { Command } from "effect/ui";
-import { Schema } from "effect";
+import { Option, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { Presence, runtimeText, runtimeTone } from "../components/Status.ts";
 import { NotebookMenu } from "../components/NotebookMenu.ts";
@@ -31,6 +31,7 @@ import { DataImport } from "../components/DataImport.ts";
 import { JoinData } from "../components/JoinData.ts";
 import { notice } from "../components/Notice.ts";
 import * as Agent from "../agent/Agent.ts";
+import * as Bridge from "../agent/Bridge.ts";
 import { AppRoute, workspace } from "../routes.ts";
 
 const LauncherPageMessage = UiSchema.TaggedEnum({
@@ -41,6 +42,7 @@ const LauncherPageMessage = UiSchema.TaggedEnum({
   SucceededAddHost: { name: Schema.String },
   FailedAddHost: { reason: Schema.String },
   AgentOpenedNotebook: { host: Schema.String, notebook: Schema.String },
+  ChangedCatalogs: {},
 });
 
 const addressOf = (url: string) => {
@@ -61,19 +63,61 @@ const LauncherPageDef = Html.component({
     adding: Schema.Boolean,
     error: Schema.String,
     filter: Schema.String,
+    /** The operations the agent's tools were last offered, space separated. */
+    offered: Schema.NullOr(Schema.String),
   }),
   message: LauncherPageMessage,
   queries: {
-    hosts: { query: Gateway.Hosts, args: () => ({}) },
+    hosts: {
+      query: Gateway.Hosts,
+      args: () => ({}),
+      onChange: () => LauncherPageMessage.ChangedCatalogs(),
+    },
     catalogs: {
       queryMany: Host.Notebooks,
       args: ({ queries }) =>
         AsyncResult.isSuccess(queries.hosts)
           ? queries.hosts.value.map((host) => ({ host: host.id }))
           : [],
+      onChange: () => LauncherPageMessage.ChangedCatalogs(),
     },
   },
 });
+
+/**
+ * The operations the listed hosts advertise, sorted, once every host's catalog has
+ * answered or failed. Undefined while the list or a catalog loads.
+ */
+const advertised = (
+  hosts: AsyncResult.AsyncResult<ReadonlyArray<{ readonly id: string }>, unknown>,
+  catalogs: ReadonlyArray<{
+    readonly args: { readonly host: string };
+    readonly result: AsyncResult.AsyncResult<Host.Catalog, unknown>;
+  }>,
+) => {
+  if (AsyncResult.isInitial(hosts)) {
+    return undefined;
+  }
+  const listed = Option.getOrElse(AsyncResult.value(hosts), () => []);
+  const results = listed.map(
+    (host) => catalogs.find((entry) => entry.args.host === host.id)?.result,
+  );
+  if (results.some((result) => result === undefined || AsyncResult.isInitial(result))) {
+    return undefined;
+  }
+  return [
+    ...new Set(
+      results.flatMap((result) =>
+        result === undefined
+          ? []
+          : Option.match(AsyncResult.value(result), {
+              onNone: () => [],
+              onSome: (catalog) => catalog.operations,
+            }),
+      ),
+    ),
+  ].sort();
+};
 
 /** Logos a stack draws at rest before it counts the rest. */
 const stackLimit = 3;
@@ -298,8 +342,19 @@ const HostCard = LauncherPageDef.fragment(
 );
 
 export const LauncherPage = LauncherPageDef.make({
-  init: () => ({ adding: false, error: "", filter: "" }),
+  init: () => ({ adding: false, error: "", filter: "", offered: null }),
   update: {
+    ChangedCatalogs: ($) => {
+      const operations = advertised($.queries.hosts, $.queries.catalogs);
+      const offered = operations?.join(" ") ?? null;
+      return operations === undefined || offered === $.model.offered
+        ? $.model
+        : $.evolve({ offered }).run(
+            Bridge.OfferTools.make({ route: Agent.launcherRoute, operations }).pipe(
+              Command.asNoop,
+            ),
+          );
+    },
     Filtered: ($, { value }) => $.evolve({ filter: value }),
     RequestedOpenAddHost: ($) =>
       $.props.canRegisterHosts ? $.evolve({ adding: true, error: "" }) : $.model,
