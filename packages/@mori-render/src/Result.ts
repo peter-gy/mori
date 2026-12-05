@@ -7,22 +7,22 @@
 import type * as Snapshot from "@mori/view/Snapshot";
 
 /**
- * A short word for a cell's state: the reason for an outdated one, and the residency of
- * a result the live runtime does not hold.
+ * A short phrase for a cell's state: the reason for an outdated one, or its state, then
+ * the residency of a result the live runtime does not hold, such as `current · ended`.
  */
 export function statusText(
   cell: Pick<Snapshot.Cell, "status" | "reason" | "residency">,
 ): string {
-  switch (cell.status) {
-    case "outdated":
-      return cell.residency === "ended" || cell.residency === "restored"
-        ? cell.residency
-        : (cell.reason ?? "outdated");
-    case "unexecuted":
-      return "not run";
-    default:
-      return cell.status;
-  }
+  const state =
+    cell.status === "outdated"
+      ? (cell.reason ?? "outdated")
+      : cell.status === "unexecuted"
+        ? "not run"
+        : cell.status;
+
+  return cell.residency === "ended" || cell.residency === "restored"
+    ? `${state} · ${cell.residency}`
+    : state;
 }
 
 /** Why a skipped cell shows nothing, as its picture and alt text say it. */

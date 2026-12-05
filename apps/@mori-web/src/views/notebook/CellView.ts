@@ -196,8 +196,9 @@ const CellMenu = NotebookViewDef.fragment(
 );
 
 /**
- * A cell's state in a word or two, with the residency of a result the live runtime does
- * not hold, or else an outdated cell's reason.
+ * A cell's state in a word or two: its freshness, then the residency of a result the
+ * live runtime does not hold, such as `current · ended`, or else an outdated cell's
+ * reason.
  */
 const stateText = (cell: Snapshot.Cell) =>
   cell.status === "outdated" &&
@@ -319,6 +320,10 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
     .attrs({
       "data-cell": expanded ? undefined : cell.id,
       "data-status": cell.status,
+      "data-residency":
+        cell.residency === "ended" || cell.residency === "restored"
+          ? cell.residency
+          : undefined,
       "data-collapsed": !showsCode && !output && cell.code !== null ? "" : undefined,
       "data-engine": cell.engine ?? undefined,
       "data-selected": selected ? "" : undefined,
@@ -375,7 +380,7 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
     cell.engine !== null && EngineBadge(h, cell.engine, cell.code),
     name,
     cell.config.disabled && h.span.class("nb-flag").children("disabled"),
-    cell.status !== "current" &&
+    (cell.status !== "current" || cell.needsRun) &&
       h.span
         .class("nb-status")
         .attrs({ "data-tone": cell.status, title: cell.detail ?? undefined })

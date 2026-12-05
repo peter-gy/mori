@@ -140,7 +140,7 @@ describe("Snapshot.fromState", () => {
     ]);
   });
 
-  it("reads every result of a runtime that ended as stale, not outdated, until it runs again", () => {
+  it("keeps every result of a runtime that ended current, needing a run until it runs again", () => {
     const restarted = Schema.decodeUnknownSync(Schemas.Runtime)({
       ...live,
       id: "rt2",
@@ -149,11 +149,17 @@ describe("Snapshot.fromState", () => {
     const snapshot = Snapshot.fromState({ ...settled, runtime: restarted });
 
     expect(
-      snapshot.cells.map((item) => [item.id, item.status, item.reason, item.residency]),
+      snapshot.cells.map((item) => [
+        item.id,
+        item.status,
+        item.reason,
+        item.residency,
+        item.needsRun,
+      ]),
     ).toEqual([
-      ["growth", "outdated", null, "ended"],
-      ["forecast", "outdated", null, "ended"],
-      ["summary", "outdated", null, "ended"],
+      ["growth", "current", null, "ended", true],
+      ["forecast", "current", null, "ended", true],
+      ["summary", "current", null, "ended", true],
     ]);
     expect(Snapshot.stale(snapshot).map((item) => item.id)).toEqual([
       "growth",
@@ -165,11 +171,17 @@ describe("Snapshot.fromState", () => {
   it("tells results a notebook opened with apart from results of a runtime that ended", () => {
     const opened = Snapshot.fromState({ ...settled, runtime: null });
     expect(
-      opened.cells.map((item) => [item.id, item.status, item.reason, item.residency]),
+      opened.cells.map((item) => [
+        item.id,
+        item.status,
+        item.reason,
+        item.residency,
+        item.needsRun,
+      ]),
     ).toEqual([
-      ["growth", "outdated", null, "restored"],
-      ["forecast", "outdated", null, "restored"],
-      ["summary", "outdated", null, "restored"],
+      ["growth", "current", null, "restored", true],
+      ["forecast", "current", null, "restored", true],
+      ["summary", "current", null, "restored", true],
     ]);
     expect(Snapshot.stale(opened)).toHaveLength(3);
 

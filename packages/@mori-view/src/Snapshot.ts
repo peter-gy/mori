@@ -38,9 +38,9 @@ import { Attachment, Runtime } from "./Presence.ts";
 export { Attachment, Runtime } from "./Presence.ts";
 
 /**
- * What the views show of a cell's latest result: its freshness, with a failed or
- * skipped result told apart, and `outdated` for a result that needs a run because it
- * is outdated or not live.
+ * What the views show of a cell's latest result: its freshness by the protocol's rules,
+ * with a failed or skipped result told apart. Whether the live runtime holds the
+ * result's values is the cell's separate `residency`.
  */
 export const Status = Schema.Literals([
   "unexecuted",
@@ -172,6 +172,8 @@ export const Cell = Schema.Struct({
   reason: Schema.NullOr(Reason),
   /** Where the latest completed result's values live, or null before one completes. */
   residency: Schema.NullOr(Residency),
+  /** Whether a run would change the cell: it never ran, is outdated, or is not live. */
+  needsRun: Schema.Boolean,
   /** A sentence naming what made the result outdated, or why it was skipped. */
   detail: Schema.NullOr(Schema.String),
   /** The latest execution, or null before the cell ran. */
@@ -666,19 +668,9 @@ function skippedBecause(
   return cell.detail ?? "A cell it reads from did not complete";
 }
 
-function statusOf(
-  freshness: Freshness.Freshness | undefined,
-  residency: Freshness.Residency | undefined,
-): Status {
+function statusOf(freshness: Freshness.Freshness | undefined): Status {
   if (freshness === undefined) {
     return "unexecuted";
-  }
-
-  if (
-    (freshness.status === "current" || freshness.status === "outdated") &&
-    Freshness.needsRun(freshness, residency)
-  ) {
-    return "outdated";
   }
 
   if (freshness.status === "current" && freshness.outcome === "skipped") {
@@ -1073,9 +1065,10 @@ export function projector() {
         layer: node?.layer ?? 0,
         cyclic: node?.cyclic ?? false,
         diagnostics: node?.diagnostics ?? [],
-        status: statusOf(fresh, held),
+        status: statusOf(fresh),
         reason: fresh?.status === "outdated" ? fresh.reason : null,
         residency: held ?? null,
+        needsRun: Freshness.needsRun(fresh ?? { status: "unexecuted" }, held),
         detail:
           fresh?.status === "outdated"
             ? fresh.detail
@@ -1251,9 +1244,7 @@ export function fromState(state: State): Snapshot {
  * the live runtime does not.
  */
 export function stale(snapshot: Snapshot): ReadonlyArray<Cell> {
-  return snapshot.cells.filter(
-    (cell) => cell.status === "outdated" || cell.status === "unexecuted",
-  );
+  return snapshot.cells.filter((cell) => cell.needsRun);
 }
 
 /** The cell with `id`, if the notebook has it. */

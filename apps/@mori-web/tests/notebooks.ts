@@ -38,6 +38,7 @@ const cell = (
   status,
   reason: status === "outdated" ? "edited" : null,
   residency: execution === null ? null : "live",
+  needsRun: status === "outdated" || status === "unexecuted",
   detail:
     status === "outdated"
       ? id === "growth"

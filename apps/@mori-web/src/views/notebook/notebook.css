@@ -81,6 +81,11 @@
   background: var(--tone-outdated);
 }
 
+/* A result the live runtime does not hold keeps its freshness color, faded. */
+.nb-cell[data-residency] .nb-state {
+  opacity: 0.45;
+}
+
 .nb-cell[data-status="failed"] .nb-state {
   background: var(--tone-failed);
 }

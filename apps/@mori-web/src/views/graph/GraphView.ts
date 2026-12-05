@@ -79,7 +79,9 @@ const metaOf = (cell: Snapshot.Cell) => {
       ? ` · ${duration(cell.completedAt - cell.startedAt)}`
       : "";
 
-  return cell.status === "current" ? `current${took}` : graphStatus(cell);
+  return cell.status === "current" && !cell.needsRun
+    ? `current${took}`
+    : graphStatus(cell);
 };
 
 const legend: ReadonlyArray<readonly [Snapshot.Status, string]> = [
