@@ -72,6 +72,9 @@
         "apache-arrow": "^21.2.0",
         "effect": "4.2.0",
       },
+      "devDependencies": {
+        "@mori/core": "workspace:*",
+      },
     },
     "packages/@mori-clients": {
       "name": "@mori/clients",

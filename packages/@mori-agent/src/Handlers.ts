@@ -674,9 +674,31 @@ const plan = (opened: Hosts.Opened, changes: ReadonlyArray<Change>, read: Reads.
 export const layer = toolkit
   .toLayer(
     Effect.gen(function* () {
-      const hosts = yield* Hosts.Service;
+      const service = yield* Hosts.Service;
       const reads = yield* Reads.Service;
       const renders = yield* Renders.Service;
+
+      // A reset on a notebook's stream means the host lost what the agent read of it,
+      // so the agent forgets those etags and its next edit asks for a fresh read.
+      const watched = new WeakSet<Hosts.Opened["session"]>();
+      const hosts: typeof service = {
+        ...service,
+        open: (target) =>
+          Effect.tap(service.open(target), (opened) =>
+            Effect.sync(() => {
+              if (watched.has(opened.session)) {
+                return;
+              }
+              watched.add(opened.session);
+              const key = readKey(opened);
+              opened.session.subscribe((_state, event) => {
+                if (event?.event === "reset") {
+                  Effect.runSync(reads.forget(key));
+                }
+              });
+            }),
+          ),
+      };
 
       /** Returns guide sections and records them as given to the agent. */
       const give = (sections: ReadonlyArray<Guide.Section>) =>

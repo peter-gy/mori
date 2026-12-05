@@ -22,5 +22,8 @@
     "@mori/render": "workspace:*",
     "apache-arrow": "^21.2.0",
     "effect": "4.2.0"
+  },
+  "devDependencies": {
+    "@mori/core": "workspace:*"
   }
 }
