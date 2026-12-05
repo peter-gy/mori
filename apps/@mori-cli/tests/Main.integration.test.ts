@@ -886,6 +886,83 @@ describe("mori demo", () => {
   });
 
   it.skipIf(!process.env.MARIMO_CHECKOUT)(
+    "lists a mori notebook with a ready runtime in marimo pair list",
+    async () => {
+      const root = await temporary("mori-pair-");
+      await writeLuaExamples(root);
+      const run = await spawn(["serve", "lua", root, "--port", "0"]);
+      await expect
+        .poll(() => records(run.stateDir), { timeout: 30_000 })
+        .toHaveLength(1);
+      const [record] = await Array.fromAsync(discoverHosts({ stateDir: run.stateDir }));
+      let started: { readonly id: string; readonly path: string | null } | undefined;
+      if (record === undefined) {
+        throw new Error("Missing the Lua host's record");
+      }
+      const host = new Session.HostSession(
+        Session.connect({ url: record.url, token: record.token }),
+      );
+      try {
+        const catalog = await host.waitFor(
+          (state) => state.phase === "live" && state.notebooks.size > 0,
+        );
+        const [notebook] = catalog.notebooks.values();
+        if (notebook === undefined) {
+          throw new Error("The Lua host lists no notebook");
+        }
+        started = notebook;
+        const session = new Session.NotebookSession(
+          Session.connect({ url: record.url, token: record.token }).notebook(
+            notebook.id,
+          ),
+        );
+        try {
+          await Effect.runPromise(Session.readyRuntime(session));
+        } finally {
+          session.close();
+        }
+      } finally {
+        host.close();
+      }
+
+      // pair reads the catalog through local discovery and lists notebooks whose
+      // runtime is ready, with their absolute paths.
+      const listed = NodeChild.spawnSync(
+        "uv",
+        [
+          "run",
+          "--no-sync",
+          "--project",
+          process.env.MARIMO_CHECKOUT ?? "",
+          "marimo",
+          "pair",
+          "list",
+        ],
+        { env: { ...process.env, XDG_STATE_HOME: run.cwd }, encoding: "utf8" },
+      );
+      expect(listed.status, listed.stderr).toBe(0);
+      const listing = Schema.decodeUnknownSync(
+        Schema.fromJsonString(
+          Schema.Struct({
+            notebooks: Schema.Array(
+              Schema.Struct({ id: Schema.String, path: Schema.NullOr(Schema.String) }),
+            ),
+            warnings: Schema.Array(Schema.String),
+          }),
+        ),
+      )(listed.stdout);
+      expect(listing.warnings).toEqual([]);
+      expect(listing.notebooks).toEqual([
+        {
+          id: started?.id,
+          path: NodePath.join(await NodeFs.realpath(root), started?.path ?? ""),
+        },
+      ]);
+    },
+    60_000,
+  );
+
+  it.skipIf(!process.env.MARIMO_CHECKOUT)(
     "starts private Python on notebook use and reaps both marimo process groups when the demo dies",
     async () => {
       const run = await spawn([
