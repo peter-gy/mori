@@ -64,16 +64,6 @@ export const contract: ReadonlyMap<string, Operation> = (() => {
 })();
 
 /**
- * Whether a tool's result carries content that notebooks' authors wrote, such as cell
- * code, outputs, values, rows, or guides, which an agent reads as data rather than
- * instructions.
- */
-export const UntrustedContent = Context.Reference<boolean>(
-  "@mori/agent/Tools/UntrustedContent",
-  { defaultValue: () => false },
-);
-
-/**
  * Whether a call can change something a person cannot take back from the notebook,
  * such as a file on disk that a save overwrites.
  */
@@ -246,9 +236,7 @@ export const GuideRead = tool(
     host: Schema.optionalKey(host),
     notebook: Schema.optionalKey(notebook),
   },
-)
-  .annotate(Tool.Readonly, true)
-  .annotate(UntrustedContent, true);
+).annotate(Tool.Readonly, true);
 
 /** Reads one notebook through its stream. */
 export const NotebookRead = tool(
@@ -268,9 +256,7 @@ export const NotebookRead = tool(
       }),
     ),
   },
-)
-  .annotate(Tool.Readonly, true)
-  .annotate(UntrustedContent, true);
+).annotate(Tool.Readonly, true);
 
 /** Follows a notebook's stream from a cursor. */
 export const NotebookFollow = tool(
@@ -286,9 +272,7 @@ export const NotebookFollow = tool(
       }),
     ),
   },
-)
-  .annotate(Tool.Readonly, true)
-  .annotate(UntrustedContent, true);
+).annotate(Tool.Readonly, true);
 
 export const NotebookEdit = operation(
   "notebook.edit",
@@ -434,9 +418,7 @@ export const OutputRead = operation(
   "notebook",
   { output_id: Schema.String, revision: Schema.String },
   "Takes a result's `full_output`.",
-)
-  .annotate(Tool.Readonly, true)
-  .annotate(UntrustedContent, true);
+).annotate(Tool.Readonly, true);
 
 export const RelationQuery = operation(
   "mori.relation.query",
@@ -447,9 +429,7 @@ export const RelationQuery = operation(
     query: Schema.optionalKey(Query),
   },
   "Takes a result's `table`. Defaults to the first 50 rows.",
-)
-  .annotate(Tool.Readonly, true)
-  .annotate(UntrustedContent, true);
+).annotate(Tool.Readonly, true);
 
 export const RelationExport = operation(
   "mori.relation.export",
@@ -480,17 +460,13 @@ export const ValueRead = operation(
     ),
   },
   "Returns its current value as JSON. A table, such as an array of row objects, comes back as a page of rows.",
-)
-  .annotate(Tool.Readonly, true)
-  .annotate(UntrustedContent, true);
+).annotate(Tool.Readonly, true);
 
 export const NotebookRender = tool(
   "notebook_render",
   "Renders what a person sees of a cell's output, a frame, or the whole canvas, as a PNG image. Pass one of `cell`, `frame`, and `canvas: true`. A tall output comes in bands: render again from `next_offset`.",
   { ...target, ...RenderApi.Request.fields },
-)
-  .annotate(Tool.Readonly, true)
-  .annotate(UntrustedContent, true);
+).annotate(Tool.Readonly, true);
 
 export const SqlCatalog = operation(
   "mori.sql.catalog",
@@ -515,9 +491,7 @@ export const SqlCatalogQuery = operation(
     query: Schema.optionalKey(Query),
   },
   "Takes a relation's reference and revision from sql_catalog. Defaults to the first 50 rows.",
-)
-  .annotate(Tool.Readonly, true)
-  .annotate(UntrustedContent, true);
+).annotate(Tool.Readonly, true);
 
 export const SqlPreview = operation(
   "mori.sql.preview",

@@ -406,29 +406,37 @@ describe("mori mcp", () => {
         if (tool === undefined) {
           throw new Error(`${listed.name} is not a toolkit tool`);
         }
-        expect(WebMcp.inputOf(tool, undefined).schema, listed.name).toEqual(
-          listed.inputSchema,
-        );
         const fields = Schema.decodeUnknownSync(InputFields)(listed.inputSchema);
-        const expected = new Map<string, Schema.Json>(
-          Object.entries(listed.inputSchema),
-        );
-        expected.set(
-          "properties",
-          Object.fromEntries(
-            Object.entries(fields.properties ?? {}).filter(([field]) => !bound(field)),
-          ),
-        );
-        if (fields.required !== undefined) {
-          expected.set(
-            "required",
-            fields.required.filter((field) => !bound(field)),
+        /** MCP's schema without `left` fields, as a page registers it. */
+        const without = (left: (field: string) => boolean) => {
+          const expected = new Map<string, Schema.Json>(
+            Object.entries(listed.inputSchema),
           );
-        }
+          expected.set(
+            "properties",
+            Object.fromEntries(
+              Object.entries(fields.properties ?? {}).filter(([field]) => !left(field)),
+            ),
+          );
+          if (fields.required !== undefined) {
+            expected.set(
+              "required",
+              fields.required.filter((field) => !left(field)),
+            );
+          }
+          return Object.fromEntries(expected);
+        };
+        // Only the person in the page answers a save's decisions.
+        const personal = (field: string) =>
+          listed.name === "notebook_save" && field === "decisions";
+
+        expect(WebMcp.inputOf(tool, undefined).schema, listed.name).toEqual(
+          personal("decisions") ? without(personal) : listed.inputSchema,
+        );
         expect(
           WebMcp.inputOf(tool, { host: "sql", notebook: "n1" }).schema,
           listed.name,
-        ).toEqual(Object.fromEntries(expected));
+        ).toEqual(without((field) => bound(field) || personal(field)));
       }
     } finally {
       await session.close();

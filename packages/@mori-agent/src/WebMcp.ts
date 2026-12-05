@@ -1,6 +1,6 @@
 /**
  * Serves a toolkit to an agent built into the browser, through
- * [WebMCP](https://webmachinelearning.github.io/webmcp/)'s `document.modelContext`.
+ * [WebMCP](https://webmachinelearning.github.io/webmcp/)'s model context.
  *
  * WebMCP lets a page register tools that the browser's agent calls in the page, with
  * the person watching. {@link register} registers a toolkit's tools for as long as its
@@ -12,14 +12,14 @@
  *
  * @example
  * ```ts
- * import { Effect } from "effect";
+ * import { Stream } from "effect";
  * import * as Tools from "@mori/agent/Tools";
  * import * as WebMcp from "@mori/agent/WebMcp";
  *
  * // In a scope that lives as long as the notebook's route.
  * const tools = WebMcp.register(Tools.toolkit, {
  *   bound: { host: "mori-sql", notebook: "n1" },
- *   offered: Effect.succeed(new Set(["runtime.run", "notebook.edit"])),
+ *   offered: Stream.succeed(new Set(["runtime.run", "notebook.edit"])),
  * });
  * ```
  *
@@ -32,11 +32,13 @@ import {
   Context,
   Deferred,
   Effect,
+  Exit,
   FiberSet,
   Option,
   Predicate,
   PubSub,
   Schema,
+  Scope,
   Stream,
 } from "effect";
 import type { JsonSchema } from "effect";
@@ -53,9 +55,13 @@ export interface Definition {
   readonly description: string;
   readonly inputSchema: JsonSchema.JsonSchema;
   readonly annotations: Annotations;
+  /**
+   * Runs a call. The browser passes the call's abort signal in `options`, which
+   * Chrome 149 leaves out, so a call there runs until it ends.
+   */
   readonly execute: (
     input: Schema.JsonObject,
-    options: { readonly signal: AbortSignal },
+    options?: { readonly signal: AbortSignal },
   ) => Promise<Schema.Json>;
 }
 
@@ -68,10 +74,15 @@ export interface Annotations {
 
 /** As much of WebMCP's `ModelContext` as {@link register} uses. */
 export interface ModelContext {
+  /**
+   * Registers `tool` until `signal` aborts. The draft specification returns a promise
+   * that settles once the tool is registered, or rejects when the browser refuses it.
+   * Chrome 149 returns nothing and throws instead.
+   */
   readonly registerTool: (
     tool: Definition,
     options: { readonly signal: AbortSignal },
-  ) => Promise<void>;
+  ) => Promise<void> | undefined;
   readonly waitForToolsUntil?: ((promise: Promise<void>) => void) | undefined;
 }
 
@@ -79,23 +90,22 @@ const isModelContext = (value: unknown): value is ModelContext =>
   Predicate.hasProperty(value, "registerTool") &&
   Predicate.isFunction(value.registerTool);
 
+const contextOf = (holder: unknown) =>
+  Predicate.hasProperty(holder, "modelContext") && isModelContext(holder.modelContext)
+    ? holder.modelContext
+    : undefined;
+
 /**
- * The page's model context: `document.modelContext`, or `window.toolManager` as a
- * proposed rename calls it. Undefined in a browser without WebMCP.
+ * The page's model context: `document.modelContext`, where the draft specification
+ * and Chrome 153 and later put it, or `navigator.modelContext`, where Chrome 149's
+ * origin trial build puts it. Undefined in a browser without WebMCP.
  */
 export const CurrentModelContext = Context.Reference<ModelContext | undefined>(
   "@mori/agent/WebMcp/CurrentModelContext",
   {
-    defaultValue: () => {
-      const page: unknown = typeof document === "undefined" ? undefined : document;
-      const window: unknown = globalThis;
-      const context = Predicate.hasProperty(page, "modelContext")
-        ? page.modelContext
-        : Predicate.hasProperty(window, "toolManager")
-          ? window.toolManager
-          : undefined;
-      return isModelContext(context) ? context : undefined;
-    },
+    defaultValue: () =>
+      contextOf(typeof document === "undefined" ? undefined : document) ??
+      contextOf(typeof navigator === "undefined" ? undefined : navigator),
   },
 );
 
@@ -136,11 +146,13 @@ export interface Options<R = never> {
    */
   readonly bound?: Bound | undefined;
   /**
-   * The operations the target advertises, read while the page holds its tools as not
-   * ready. Only the tools those operations back register, with the client's own tools,
-   * as `mori mcp` lists them. Defaults to every tool.
+   * The operations the target advertises, each time the set changes. Only the tools
+   * those operations back register, with the client's own tools, as `mori mcp` lists
+   * them. The page holds its tools as not ready until the first set arrives, and each
+   * later set registers the tools it adds and unregisters the ones it drops, leaving
+   * the rest and their calls alone. Defaults to every tool.
    */
-  readonly offered?: Effect.Effect<ReadonlySet<string>, never, R> | undefined;
+  readonly offered?: Stream.Stream<ReadonlySet<string>, never, R> | undefined;
   /** The names of the tools to register. Defaults to every tool of the toolkit. */
   readonly only?: ReadonlyArray<string> | undefined;
   /**
@@ -157,8 +169,18 @@ const Shape = Schema.Struct({
 const decodeShape = Schema.decodeUnknownSync(Shape);
 
 /**
- * A tool's input schema as `mori mcp` lists it, without the `bound` fields, and the
- * values those fields take on a call.
+ * Fields that only the person in the page answers, by tool. A save's `decisions`
+ * choose how a file conflict ends, so the page asks the person and saves with their
+ * choice rather than the caller's.
+ */
+const personal: ReadonlyMap<Tool.Any, ReadonlyArray<string>> = new Map([
+  [Tools.NotebookSave, ["decisions"]],
+]);
+
+/**
+ * A tool's input schema as `mori mcp` lists it, without the `bound` fields and the
+ * fields only the person answers, the values the `bound` fields take on a call, and
+ * the fields a call's input loses.
  */
 export const inputOf = (tool: Tool.Any, bound: Bound | undefined) => {
   const document = Schema.toJsonSchemaDocument(tool.parametersSchema, {
@@ -175,21 +197,31 @@ export const inputOf = (tool: Tool.Any, bound: Bound | undefined) => {
         Predicate.isString(entry[1]) && Object.hasOwn(properties, entry[0]),
     ),
   );
-  if (Object.keys(filled).length > 0) {
+  const withheld = new Set([
+    ...Object.keys(filled),
+    ...(personal.get(tool) ?? []).filter((field) => Object.hasOwn(properties, field)),
+  ]);
+  if (withheld.size > 0) {
     schema.properties = Object.fromEntries(
-      Object.entries(properties).filter(([field]) => !Object.hasOwn(filled, field)),
+      Object.entries(properties).filter(([field]) => !withheld.has(field)),
     );
     if (required !== undefined) {
-      schema.required = required.filter((field) => !Object.hasOwn(filled, field));
+      schema.required = required.filter((field) => !withheld.has(field));
     }
   }
-  return { schema, filled };
+  return { schema, filled, withheld };
 };
 
-/** WebMCP's hints for a tool, from its annotations. */
+/**
+ * WebMCP's hints for a tool, from its annotations.
+ *
+ * Every result carries text that a notebook's author or its host wrote, such as cell
+ * names, code, outputs, values, guides, and the details of a host's problem, so every
+ * tool hints that its content is untrusted.
+ */
 export const annotationsOf = (tool: Tool.Any): Annotations => ({
   readOnlyHint: Context.get(tool.annotations, Tool.Readonly),
-  untrustedContentHint: Context.get(tool.annotations, Tools.UntrustedContent),
+  untrustedContentHint: true,
   consequentialHint:
     Context.getOrUndefined(tool.annotations, Tool.Destructive) === true ||
     Context.get(tool.annotations, Tools.Consequential),
@@ -258,8 +290,9 @@ interface Outcome {
 }
 
 const decodeJson = Schema.decodeUnknownOption(Schema.Json);
+const isFailure = Schema.is(Failure.Failure);
 const isDecisionRequired = (value: unknown): value is Failure.Failure =>
-  Schema.is(Failure.Failure)(value) && value.problem.type.endsWith("decision-required");
+  isFailure(value) && value.problem.type.endsWith("decision-required");
 
 const declined = (detail: string): Outcome => ({
   result: Failure.declined(detail),
@@ -272,8 +305,9 @@ const declined = (detail: string): Outcome => ({
  *
  * Each call runs its handler as a fiber that the call's abort signal interrupts. It
  * answers with the JSON value MCP returns, so a failure such as a precondition the
- * notebook no longer meets comes back as a value the agent reads and acts on. With
- * `Calls` in context, each call is published there once its result is in.
+ * notebook no longer meets comes back as a value the agent reads and acts on. A call
+ * outlives its tool's registration, as WebMCP specifies, and ends with the scope.
+ * With `Calls` in context, each call is published there once its result is in.
  */
 export const register = Effect.fnUntraced(function* <
   Tools extends Record<string, Tool.Any>,
@@ -287,8 +321,8 @@ export const register = Effect.fnUntraced(function* <
   context.waitForToolsUntil?.(Effect.runPromise(Deferred.await(ready)));
   yield* Effect.addFinalizer(() => Deferred.succeed(ready, undefined));
 
+  const scope = yield* Effect.scope;
   const handled = yield* toolkit;
-  const offered = options.offered === undefined ? undefined : yield* options.offered;
   const published = yield* Effect.serviceOption(Calls);
   const run =
     yield* FiberSet.makeRuntimePromise<Tool.HandlerServices<Tools[keyof Tools]>>();
@@ -344,31 +378,27 @@ export const register = Effect.fnUntraced(function* <
     });
     return answer._tag === "Declined"
       ? declined(`The person left ${notebook} unsaved.`)
-      : { result: answer.result, failed: false };
+      : { result: answer.result, failed: isFailure(answer.result) };
   });
 
-  const names: ReadonlyArray<keyof Tools & string> = Object.keys(toolkit.tools);
-  for (const name of names) {
+  /** Registers `name` in a scope of its own, which unregisters it when it closes. */
+  const add = Effect.fnUntraced(function* (name: keyof Tools & string) {
     const tool: Tool.Any = toolkit.tools[name];
-    if (
-      (options.only !== undefined && !options.only.includes(name)) ||
-      (offered !== undefined && !Tools.offers(name, offered))
-    ) {
-      continue;
-    }
-    const { schema, filled } = inputOf(tool, options.bound);
-    const controller = yield* Effect.acquireRelease(
-      Effect.sync(() => new AbortController()),
-      (controller) => Effect.sync(() => controller.abort()),
+    const { schema, filled, withheld } = inputOf(tool, options.bound);
+    const own = yield* Scope.fork(scope);
+    const controller = new AbortController();
+    yield* Scope.addFinalizer(
+      own,
+      Effect.sync(() => controller.abort()),
     );
     const definition: Definition = {
       name,
       description: descriptionOf(name, tool),
       inputSchema: schema,
       annotations: annotationsOf(tool),
-      execute: (input, { signal }) => {
+      execute: (input, call) => {
         const params: Schema.JsonObject = Object.fromEntries([
-          ...Object.entries(input),
+          ...Object.entries(input).filter(([field]) => !withheld.has(field)),
           ...Object.entries(filled),
         ]);
         return run(
@@ -385,19 +415,47 @@ export const register = Effect.fnUntraced(function* <
             }
             return result;
           }),
-          { signal },
+          { signal: call?.signal },
         );
       },
     };
-    // The promise settles only when the registration ends, rejecting with the abort
-    // reason, so only a refusal before that is worth reporting.
-    context
-      .registerTool(definition, { signal: controller.signal })
-      .catch((error: unknown) => {
-        if (!controller.signal.aborted) {
-          void run(Effect.logWarning(`WebMCP refused ${name}`, error));
-        }
-      });
-  }
-  yield* Deferred.succeed(ready, undefined);
+    const refused = (error: unknown) => {
+      if (!controller.signal.aborted) {
+        void run(Effect.logWarning(`WebMCP refused ${name}`, error));
+      }
+    };
+    try {
+      context.registerTool(definition, { signal: controller.signal })?.catch(refused);
+    } catch (error) {
+      refused(error);
+    }
+    return own;
+  });
+
+  const names: ReadonlyArray<keyof Tools & string> = Object.keys(toolkit.tools).filter(
+    (name) => options.only === undefined || options.only.includes(name),
+  );
+  const registered = new Map<string, Scope.Closeable>();
+  const reconcile = Effect.fnUntraced(function* (
+    offered: ReadonlySet<string> | undefined,
+  ) {
+    for (const name of names) {
+      const wanted = offered === undefined || Tools.offers(name, offered);
+      const current = registered.get(name);
+      if (wanted && current === undefined) {
+        registered.set(name, yield* add(name));
+      } else if (!wanted && current !== undefined) {
+        registered.delete(name);
+        yield* Scope.close(current, Exit.void);
+      }
+    }
+    yield* Deferred.succeed(ready, undefined);
+  });
+
+  yield* (options.offered ?? Stream.succeed(undefined)).pipe(
+    Stream.runForEach(reconcile),
+    Effect.ensuring(Deferred.succeed(ready, undefined)),
+    Effect.forkIn(scope),
+  );
+  yield* Deferred.await(ready);
 });

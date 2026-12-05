@@ -93,7 +93,7 @@ export const launcher = <Msg>(opened: (target: Notebook.Target) => Msg) =>
         const hosts = yield* Hosts.Service;
         yield* WebMcp.register(Tools.toolkit, {
           only: catalogTools,
-          offered: Effect.andThen(hosts.hosts, hosts.advertised),
+          offered: Stream.fromEffect(Effect.andThen(hosts.hosts, hosts.advertised)),
         });
         return Calls.calls.pipe(
           // The tab shows the notebook whatever the host answered, since a host
@@ -131,11 +131,13 @@ export const workspace = <Msg>(
         const questions = yield* PubSub.subscribe(bridge.asked);
         yield* WebMcp.register(workspaceToolkit, {
           bound: { host, notebook },
-          offered: hosts.open({ host, notebook }).pipe(
-            Effect.map(
-              (opened): ReadonlySet<string> => new Set(opened.record.operations),
+          offered: Stream.fromEffect(
+            hosts.open({ host, notebook }).pipe(
+              Effect.map(
+                (opened): ReadonlySet<string> => new Set(opened.record.operations),
+              ),
+              Effect.orElseSucceed((): ReadonlySet<string> => new Set()),
             ),
-            Effect.orElseSucceed((): ReadonlySet<string> => new Set()),
           ),
           ask: bridge.ask,
         });

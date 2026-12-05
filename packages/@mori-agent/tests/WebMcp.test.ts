@@ -1,7 +1,8 @@
 import { expect, it } from "@effect/vitest";
-import { Deferred, Effect, Exit, Fiber, Layer, Scope, Stream } from "effect";
+import { Deferred, Effect, Exit, Fiber, Layer, Queue, Scope, Stream } from "effect";
 import type { Schema } from "effect";
 import { Toolkit } from "effect/ai";
+import { vi } from "vite-plus/test";
 import * as Calls from "../src/Calls.ts";
 import * as Tools from "../src/Tools.ts";
 import * as WebMcp from "../src/WebMcp.ts";
@@ -13,12 +14,16 @@ const fakeContext = () => {
     { readonly tool: WebMcp.Definition; readonly signal: AbortSignal }
   >();
   const waits: Array<Promise<void>> = [];
+  /** Each registration as `+name` and each unregistration as `-name`, in order. */
+  const changes = Effect.runSync(Queue.unbounded<string>());
   const context: WebMcp.ModelContext = {
     registerTool: (tool, { signal }) => {
       registered.set(tool.name, { tool, signal });
-      return new Promise((_, reject) => {
-        signal.addEventListener("abort", () => reject(signal.reason));
+      Queue.offerUnsafe(changes, `+${tool.name}`);
+      signal.addEventListener("abort", () => {
+        Queue.offerUnsafe(changes, `-${tool.name}`);
       });
+      return Promise.resolve();
     },
     waitForToolsUntil: (promise) => {
       waits.push(promise);
@@ -31,7 +36,7 @@ const fakeContext = () => {
     }
     return found.tool.execute(input, { signal: new AbortController().signal });
   };
-  return { context, registered, waits, execute };
+  return { context, registered, waits, changes, execute };
 };
 
 const toolkit = Toolkit.make(
@@ -135,7 +140,7 @@ it.live("registers only the tools the offered operations back, with its own", ()
   Effect.gen(function* () {
     const fake = fakeContext();
     yield* registerIn(fake, {
-      offered: Effect.succeed(new Set(["runtime.run", "notebook.create"])),
+      offered: Stream.succeed(new Set(["runtime.run", "notebook.create"])),
     });
 
     expect([...fake.registered.keys()]).toEqual([
@@ -155,7 +160,7 @@ it.live(
       const fake = fakeContext();
       const offered = yield* Deferred.make<ReadonlySet<string>>();
       const registering = yield* registerIn(fake, {
-        offered: Deferred.await(offered),
+        offered: Stream.fromEffect(Deferred.await(offered)),
       }).pipe(Effect.forkChild);
       yield* Effect.yieldNow;
       let ready = false;
@@ -210,7 +215,7 @@ it.live("hints at what each call does from the tool's annotations", () =>
     });
     expect(hints("runtime_run")).toEqual({
       readOnlyHint: false,
-      untrustedContentHint: false,
+      untrustedContentHint: true,
       consequentialHint: false,
     });
     expect(hints("notebook_delete")?.consequentialHint).toBe(true);
@@ -218,6 +223,94 @@ it.live("hints at what each call does from the tool's annotations", () =>
     expect(fake.registered.get("guide_read")?.tool.description).toContain(
       "catalog_read lists",
     );
+  }),
+);
+
+it("marks every tool's result as content the agent reads as data", () => {
+  for (const [name, tool] of Object.entries(Tools.toolkit.tools)) {
+    expect(WebMcp.annotationsOf(tool).untrustedContentHint, name).toBe(true);
+  }
+});
+
+it.live("saves with the person's decision and drops one a caller passes", () =>
+  Effect.gen(function* () {
+    const fake = fakeContext();
+    const questions: Array<WebMcp.Question> = [];
+    yield* registerIn(fake, {
+      bound: { host: "sql", notebook: "n1" },
+      ask: (question) =>
+        Effect.sync(() => {
+          questions.push(question);
+          return { _tag: "Declined" };
+        }),
+    });
+
+    expect(
+      Object.keys(
+        fake.registered.get("notebook_save")?.tool.inputSchema.properties ?? {},
+      ),
+    ).toEqual([]);
+    expect(
+      yield* Effect.promise(() =>
+        fake.execute("notebook_save", { decisions: { disk: "keep" } }),
+      ),
+    ).toMatchObject({ problem: { type: "urn:mori:agent:declined" } });
+    expect(questions).toMatchObject([{ _tag: "Save", failure: decision }]);
+  }),
+);
+
+it.live("registers on Chrome 149's navigator.modelContext and runs its calls", () =>
+  Effect.gen(function* () {
+    const registered = new Map<string, WebMcp.Definition>();
+    vi.stubGlobal("navigator", {
+      modelContext: {
+        registerTool: (
+          tool: WebMcp.Definition,
+          { signal }: { signal: AbortSignal },
+        ) => {
+          registered.set(tool.name, tool);
+          signal.addEventListener("abort", () => registered.delete(tool.name));
+        },
+      },
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(() => vi.unstubAllGlobals()));
+    const scope = yield* Scope.make();
+    yield* WebMcp.register(toolkit, { bound: { host: "sql", notebook: "n1" } }).pipe(
+      Effect.provide(handlers([])),
+      Scope.provide(scope),
+    );
+
+    expect(registered.has("notebook_read")).toBe(true);
+    expect(
+      yield* Effect.promise(
+        () => registered.get("notebook_read")?.execute({}) ?? Promise.resolve(null),
+      ),
+    ).toEqual({ host: "sql", notebook: "n1" });
+
+    yield* Scope.close(scope, Exit.void);
+    expect(registered.size).toBe(0);
+  }).pipe(Effect.scoped),
+);
+
+it.live("registers and unregisters only the tools a changed offer adds or drops", () =>
+  Effect.gen(function* () {
+    const fake = fakeContext();
+    const offers = yield* Queue.unbounded<ReadonlySet<string>>();
+    yield* Queue.offer(offers, new Set(["runtime.run"]));
+    yield* registerIn(fake, { offered: Stream.fromQueue(offers) });
+    const kept = fake.registered.get("runtime_run");
+
+    expect(fake.registered.has("notebook_create")).toBe(false);
+
+    yield* Queue.clear(fake.changes);
+
+    yield* Queue.offer(offers, new Set(["runtime.run", "notebook.create"]));
+    expect(yield* Queue.take(fake.changes)).toBe("+notebook_create");
+    expect(fake.registered.get("runtime_run")).toBe(kept);
+
+    yield* Queue.offer(offers, new Set(["notebook.create"]));
+    expect(yield* Queue.take(fake.changes)).toBe("-runtime_run");
+    expect(yield* Queue.size(fake.changes)).toBe(0);
   }),
 );
 
