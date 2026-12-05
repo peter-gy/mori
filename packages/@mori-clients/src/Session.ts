@@ -642,6 +642,7 @@ export class NotebookSession {
   /** Settles with the state at the end of the first snapshot. */
   readonly ready: Promise<NotebookState>;
   readonly #customLimit: number;
+  readonly #groups: boolean;
   readonly #events;
   readonly #listeners = new Listeners<NotebookState, NotebookStreamEvent>();
   #reduced: NotebookReduced;
@@ -655,6 +656,7 @@ export class NotebookSession {
   constructor(client: NotebookClient, options: NotebookSessionOptions = {}) {
     this.client = client;
     this.#customLimit = options.customLimit ?? 200;
+    this.#groups = options.kinds === undefined || options.kinds.includes("document");
     this.#reduced = emptyNotebook;
     this.#state = this.#view();
     this.#events = client.events({
@@ -781,7 +783,11 @@ export class NotebookSession {
     // A live edit is one group of records that ends with its document. Keep the
     // previous cells and syntax alongside the previous document until that boundary,
     // whatever order the group's records come in. A snapshot permits any order and
-    // becomes complete at ready.
+    // becomes complete at ready. A subscription that leaves out the document never
+    // sees a group's end, so it exposes each selected record as it arrives.
+    if (!this.#groups) {
+      return { status: this.#status, ...this.#reduced };
+    }
     const published =
       this.#reduced.phase === "snapshot" ||
       event?.event === "document" ||

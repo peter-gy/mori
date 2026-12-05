@@ -13,6 +13,10 @@
  * showed, whatever order the group's records come in, so a rerun's table never flashes
  * its fallback media and an edited parameter never drops its control.
  *
+ * A client may instead subscribe to `cell` or `mori.syntax` alone. The host then sends
+ * no `document`, so `Session` exposes each selected record as it arrives, and a filtered
+ * client always exposes the latest record it applied.
+ *
  * One cell holds a parameter and shows a table. Its first execution has finished with
  * table `r1` and the client has caught up. Then the code is edited once, with the
  * group's syntax and cell in either order, the cell reruns once, and the rerun displays
@@ -20,7 +24,7 @@
  *
  * @covers packages/@mori-core/src/internal/executions.ts fe5610ed1b0e142b
  * @covers packages/@mori-core/src/Notebook.ts 4622d93a44cfaee0
- * @covers packages/@mori-clients/src/Session.ts 1820705550715999
+ * @covers packages/@mori-clients/src/Session.ts a111e4935e8e7205
  * @covers packages/@mori-view/src/Snapshot.ts 4d8460a6a5465b42
  * @bounds one edit in either order, one rerun that displays tables r2 and r3 and media at most once each, then retires the first execution
  * @module
@@ -29,6 +33,7 @@ type Execution = "x1" | "x2";
 type Etag = "e1" | "e2";
 type Revision = "r1" | "r2" | "r3";
 type Shows = Revision | "media";
+type Filter = "all" | "cell" | "mori.syntax";
 type Event =
   | { readonly kind: "output"; readonly execution: Execution; readonly shows: Shows }
   | { readonly kind: "execution"; readonly execution: Execution }
@@ -60,6 +65,9 @@ const caughtUp: Known = {
   outputs: { x1: "r1", x2: "none" },
 };
 
+// The kinds the client subscribed to, and whether that subscription selects `document`.
+let filter: Filter = "all";
+const selects = (event: Event) => filter === "all" || event.kind === filter;
 // The events the host appended, and how many of them the client has applied.
 const log: Array<Event> = [];
 let delivered = 0;
@@ -74,8 +82,9 @@ const shown = new Set<string>(["params e1 | table r1"]);
 const displayed = new Set<string>();
 let retired = false;
 
-// Session's reducer for one event, with the exposure `Session.#view` gives a document.
-const reduce = (known: Known, event: Event): Known => {
+// Session's reducer for one event, with the exposure `Session.#view` gives a document,
+// or gives each record when the subscription leaves out the document.
+const reduce = (known: Known, event: Event, groups: boolean): Known => {
   switch (event.kind) {
     case "output":
       return {
@@ -87,9 +96,17 @@ const reduce = (known: Known, event: Event): Known => {
     case "execution.removed":
       return { ...known, outputs: { ...known.outputs, [event.execution]: "none" } };
     case "mori.syntax":
-      return { ...known, syntax: event.etag };
+      return {
+        ...known,
+        syntax: event.etag,
+        exposed: groups ? known.exposed : { ...known.exposed, syntax: event.etag },
+      };
     case "cell":
-      return { ...known, cell: event.etag };
+      return {
+        ...known,
+        cell: event.etag,
+        exposed: groups ? known.exposed : { ...known.exposed, cell: event.etag },
+      };
     case "document":
       return {
         ...known,
@@ -118,9 +135,17 @@ const view = (known: Known) => {
 const publish = (events: ReadonlyArray<Event>) => {
   for (const event of events) {
     log.push(event);
-    host = reduce(host, event);
+    host = reduce(host, event, true);
   }
   shown.add(view(host));
+};
+
+/** The client subscribes, before the host publishes anything, to every kind or to one. */
+export const subscribe = (kinds: Filter) => {
+  if (log.length > 0 || filter !== "all") {
+    return;
+  }
+  filter = kinds;
 };
 
 /**
@@ -174,13 +199,16 @@ export const retire = () => {
   publish([{ kind: "execution.removed", execution: "x1" }]);
 };
 
-// The client applies the next event and draws.
+// The client applies the next event its subscription selects and draws. The host
+// sends it no other event.
 export const deliver = () => {
   const event = log[delivered];
   if (event === undefined) {
     return;
   }
-  client = reduce(client, event);
+  if (selects(event)) {
+    client = reduce(client, event, filter === "all");
+  }
   delivered += 1;
 };
 
@@ -189,11 +217,28 @@ export const settled = () => delivered === log.length;
 
 // Rules
 
-/** The client draws only views the host showed. */
-export const clientShowsOnlyHostViews = () => shown.has(view(client));
+/** A client that follows the whole stream draws only views the host showed. */
+export const clientShowsOnlyHostViews = () =>
+  filter !== "all" || shown.has(view(client));
 
 /** A parameter cell keeps its controls while an edit of it arrives, in either order. */
-export const cellKeepsItsParameters = () => view(client).startsWith("params");
+export const cellKeepsItsParameters = () =>
+  filter !== "all" || view(client).startsWith("params");
+
+/** A filtered client exposes the latest selected record it applied, without a document. */
+export const filteredClientExposesWhatItApplied = () =>
+  filter === "all" ||
+  (filter === "cell"
+    ? client.exposed.cell === client.cell
+    : client.exposed.syntax === client.syntax);
+
+/** Once a filtered client has applied every event, it exposes the host's latest record. */
+export const filteredClientCatchesUp = () =>
+  filter === "all" ||
+  !settled() ||
+  (filter === "cell"
+    ? client.exposed.cell === host.cell
+    : client.exposed.syntax === host.syntax);
 
 /**
  * The events the host published, which property tests compare with the real notebook's

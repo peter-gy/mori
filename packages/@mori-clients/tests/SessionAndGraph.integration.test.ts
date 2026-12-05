@@ -411,6 +411,77 @@ describe("NotebookSession", () => {
     expect(described.every(Boolean)).toBe(true);
   });
 
+  it("exposes each cell change at once when the subscription leaves out the document", async () => {
+    const served = await host([
+      ["a", "let x = 1"],
+      ["b", "use x"],
+    ]);
+    const session = new Session.NotebookSession(
+      Session.connect({ url: served.url, token }).notebook(notebookId),
+      { kinds: ["cell"] },
+    );
+    cleanup.push(() => session.close());
+    const before = await session.ready;
+    expect(before.document).toBeNull();
+    expect([...before.cells.keys()].toSorted()).toEqual(["a", "b"]);
+
+    const applied = (kind: string) =>
+      new Promise<{ state: Session.NotebookState; id: string | undefined }>(
+        (resolve) => {
+          const stop = session.subscribe((state, event) => {
+            if (event?.event === kind) {
+              stop();
+              resolve({ state, id: event.id });
+            }
+          });
+        },
+      );
+
+    const replaced = applied("cell");
+    await session.client.edit([
+      { kind: "replace_cell", base_etag: "*", cell: { id: "a", code: "let x = 2" } },
+    ]);
+    const edit = await replaced;
+    expect(edit.state.cells.get("a")?.code).toBe("let x = 2");
+    expect(session.cursor).toBe(edit.id);
+
+    const removal = applied("cell.removed");
+    await session.client.edit([{ kind: "delete_cell", base_etag: "*", id: "b" }]);
+    expect([...(await removal).state.cells.keys()]).toEqual(["a"]);
+  });
+
+  it("exposes each syntax record when the subscription selects only syntax", async () => {
+    const served = await host([["anchor", "let x = 1"]], {
+      mock: {
+        syntax: {
+          language: "mock",
+          describe: () => ({ language: "mock", parameters: [], sql: null }),
+        },
+      },
+    });
+    const session = new Session.NotebookSession(
+      Session.connect({ url: served.url, token }).notebook(notebookId),
+      { kinds: ["mori.syntax"] },
+    );
+    cleanup.push(() => session.close());
+    const before = await session.ready;
+    expect(before.syntax?.cells["anchor"]).toBeDefined();
+
+    await served.client.notebook(notebookId).edit([
+      {
+        kind: "replace_cell",
+        base_etag: "*",
+        cell: { id: "anchor", code: "let x = 2" },
+      },
+    ]);
+    const after = await session.waitFor(
+      (state) => state.syntax?.document_etag !== before.syntax?.document_etag,
+    );
+    expect(after.syntax?.cells["anchor"]?.etag).not.toBe(
+      before.syntax?.cells["anchor"]?.etag,
+    );
+  });
+
   it("trusts the analysis only while it describes the current document", async () => {
     const served = await host(
       [
