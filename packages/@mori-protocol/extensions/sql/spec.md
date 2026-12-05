@@ -23,7 +23,7 @@ A notebook lists a notebook operation only when its engine serves it, so a clien
 
 ## Catalog query
 
-`mori.sql.catalog.query` reads a page or a profile of a live relation. The [request](fixtures/catalog-query-request.json) names the relation by `reference` and `revision` and carries a [relation query](../relations/spec.md#query) with the same selection, page budget, and replies. A read reflects the database as the read finds it, unlike an execution's retained table. The host checks the relation's revision before and after the read.
+`mori.sql.catalog.query` reads a page or a profile of a live relation. The [request](fixtures/catalog-query-request.json) names the relation by `reference` and `revision` and carries a [relation query](../../features/relations/spec.md#query) with the same selection, page budget, and replies. A read reflects the database as the read finds it, unlike an execution's retained table. The host checks the relation's revision before and after the read.
 
 A persistent relation is read on a connection of its own, beside a running cell, and sees the committed state. A temporary relation exists only on the session's connection, so its read waits for the running cell.
 
@@ -33,7 +33,7 @@ A persistent relation is read on a connection of its own, beside a running cell,
 
 ## Selection SQL
 
-`mori.sql.selection` turns a selection of an execution's retained table into SQL. The [request](fixtures/selection-request.json) carries the relation `revision` and an [export selection](../relations/spec.md#export). The reply is either [runnable SQL](fixtures/selection.json), whose `code` is the source of a new cell that runs it in this notebook, or a [snapshot](fixtures/selection-snapshot.json) with the `reason` the host could not replay the result's source. A replayed query covers every row of the source, including rows past a truncated table. For a snapshot, export the retained rows instead. Generating SQL leaves the notebook unchanged.
+`mori.sql.selection` turns a selection of an execution's retained table into SQL. The [request](fixtures/selection-request.json) carries the relation `revision` and an [export selection](../../features/relations/spec.md#export). The reply is either [runnable SQL](fixtures/selection.json), whose `code` is the source of a new cell that runs it in this notebook, or a [snapshot](fixtures/selection-snapshot.json) with the `reason` the host could not replay the result's source. A replayed query covers every row of the source, including rows past a truncated table. For a snapshot, export the retained rows instead. Generating SQL leaves the notebook unchanged.
 
 ## Joins
 

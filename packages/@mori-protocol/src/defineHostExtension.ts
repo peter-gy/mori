@@ -14,12 +14,19 @@
  *
  * @example
  * ```ts
- * import { defineHostExtension } from "@mori/protocol/defineHostExtension";
+ * // packages/@mori-protocol/src/extensions/sql.ts
+ * import {
+ *   defineHostExtension,
+ *   notebookGroup,
+ *   projectGroup,
+ * } from "../defineHostExtension.ts";
  *
  * export default defineHostExtension({
  *   name: "mori.sql",
- *   notebook: [catalog, preview],
- *   project: [sources],
+ *   groups: [
+ *     notebookGroup("mori.sql", [catalog, preview]),
+ *     projectGroup("mori.sql", [sources]),
+ *   ],
  * });
  * ```
  *

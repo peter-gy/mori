@@ -51,13 +51,15 @@ The [Effect module](../../src/extensions/syntax.ts) defines the schema and the r
 
 Each cell entry carries the cell `etag` it describes, and a client applies an entry while the cell's current etag matches it. A cell without a matching entry reads as code in the record's `language` with no parameters, and as SQL throughout when that language is `sql`.
 
-## Lifetime
-
-A record describes one document revision and lives until the next one replaces it. A host publishes a revision's record inside the change group that ends with that revision's `document`, in any order among the group's cells, and in every snapshot. A client exposes the record together with the cells and the document it describes, at the `document` that ends the group, so a parameter control stays on screen through an edit whatever order the group's records arrive in. A `reset` discards the record with the rest of the notebook's records.
-
 Languages are [LSP language identifiers](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#textDocumentItem), such as `python`, `sql`, `javascript`, `lua`, `markdown`, and `plaintext`. A client that has no grammar for a language shows the code as plain text.
 
 Ranges use the protocol's `Range`: zero-based lines and UTF-16 characters within the cell's code, with an exclusive end.
+
+## Lifetime
+
+A record describes one document revision and lives until the next one replaces it. A host publishes a revision's record in full inside the change group that ends with that revision's `document`, in any order among the group's cells, and includes the latest record in every snapshot. A client exposes the record together with the cells and the document it describes, at the `document` that ends the group, so a parameter control stays on screen through an edit whatever order the group's records arrive in. A client whose subscription leaves out `document` exposes each record as it arrives. A `reset` discards the record with the rest of the notebook's records.
+
+A host that publishes no record leaves clients to read cells by the marimo convention: every cell is Python, a cell whose every statement assigns a literal to a name declares those literals, and a `mo.sql` call on a string literal embeds SQL. [`MarimoSyntax`](../../../@mori-clients/src/MarimoSyntax.ts) implements that convention.
 
 ## Parameters
 
@@ -69,7 +71,7 @@ A parameter is a literal the source sets, such as `growth = 0.08` or `local floo
 | `boolean` | A boolean       | `spelling[1]` for true and `spelling[0]` for false, such as `["False", "True"]`.                                                                                                   |
 | `text`    | A string        | The string between `quote` characters, with backslash escapes for backslash, the quote, line feed, carriage return, and tab.                                                       |
 
-A host declares only literals whose language accepts these spellings. A runtime binding is the live counterpart of a parameter: committing a binding changes the running engine and leaves the source as it is. [Runtime bindings](../bindings/spec.md)
+A host declares only literals whose language accepts these spellings. A runtime binding is the live counterpart of a parameter: committing a binding changes the running engine and leaves the source as it is. [Runtime bindings](../../features/bindings/spec.md)
 
 ## Embedded SQL
 
@@ -79,7 +81,3 @@ A host declares only literals whose language accepts these spellings. A runtime 
 - With `braces`, `{{` and `}}` stand for one brace each, as in a Python f-string.
 
 A client decodes a selection inside the span by these rules before running it as SQL, and encodes inserted text the reverse way. While a draft keeps the code before and after the span, the span is the code between them.
-
-## Lifetime
-
-The host publishes a new record in full with each document revision, before the `cell` events and the `document` of that revision, so a client that draws between two events still finds every cell described. The replaced record describes the cells the client has, and the new record describes the cells about to arrive. The host includes the latest record in every notebook snapshot. A host that publishes none leaves clients to read cells by the marimo convention: every cell is Python, a cell whose every statement assigns a literal to a name declares those literals, and a `mo.sql` call on a string literal embeds SQL. [`MarimoSyntax`](../../../@mori-clients/src/MarimoSyntax.ts) implements that convention.
