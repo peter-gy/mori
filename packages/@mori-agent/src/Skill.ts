@@ -9,7 +9,8 @@
  *
  * @module
  */
-import * as Guide from "@mori/protocol/Guide";
+import type * as Guide from "@mori/protocol/Guide";
+import * as Instructions from "./Instructions.ts";
 import type * as Hosts from "./Hosts.ts";
 
 /** The skill's name, which is also its directory. */
@@ -39,9 +40,9 @@ export function files(
     "description: Read, edit, run, and arrange notebooks on mori and marimo hosts through the mori MCP tools or `mori agent`. Use when a task names a notebook, a mori host, a SQL, JavaScript, Lua, Malloy, Python, or composite notebook, or the canvas.",
     "---",
     "",
-    `# ${Guide.protocol.title}`,
+    `# ${Instructions.instructions.title}`,
     "",
-    Guide.protocol.body,
+    Instructions.instructions.body,
     "",
     "## Host and engine guides",
     "",

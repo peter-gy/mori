@@ -26,7 +26,7 @@ describe("Guide.compose", () => {
     guide("project-b", "project", null, "b"),
   ];
 
-  it("layers the protocol, host, matching engines, project, and notebook guides in order", () => {
+  it("layers the host, matching engines, project, and notebook guides in order", () => {
     const composed = Guide.compose({
       guides,
       projectId: "a",
@@ -34,7 +34,6 @@ describe("Guide.compose", () => {
       notebook: "Use binding_commit for in_person.",
     });
     expect(composed.sections.map((section) => section.title)).toEqual([
-      Guide.protocol.title,
       "host",
       "engine-sql",
       "project-a",
@@ -55,6 +54,6 @@ describe("Guide.compose", () => {
       languages: [],
       notebook: { not: "text" },
     });
-    expect(composed.sections).toHaveLength(1);
+    expect(composed.sections).toEqual([]);
   });
 });

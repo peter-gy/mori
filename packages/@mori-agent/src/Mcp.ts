@@ -30,7 +30,7 @@ import {
 } from "effect";
 import { McpProtocol, McpServer } from "effect/ai";
 import type { McpSchema } from "effect/ai";
-import * as Guide from "@mori/protocol/Guide";
+import * as Instructions from "./Instructions.ts";
 import * as Hosts from "./Hosts.ts";
 import * as Reads from "./Reads.ts";
 import * as Renders from "./Renders.ts";
@@ -218,14 +218,14 @@ export const layer = (options: Options) =>
             description: "How to work with notebooks on mori and marimo hosts.",
             mimeType: "text/markdown",
             content: Effect.succeed(
-              `# ${Guide.protocol.title}\n\n${Guide.protocol.body}\n`,
+              `# ${Instructions.instructions.title}\n\n${Instructions.instructions.body}\n`,
             ),
           }),
           McpServer.resource`mori://hosts/${Schema.String}/notebooks/${Schema.String}/guide`(
             {
               name: "notebook guide",
               description:
-                "The guide composed for one notebook: the protocol, its host and engines, its project's AGENTS.md, and the notebook's own guidance.",
+                "The guide composed for one notebook: the toolkit's instructions, its host and engines, its project's AGENTS.md, and the notebook's own guidance.",
               mimeType: "text/markdown",
               content: (_uri, host, notebook) =>
                 hosts.open({ host, notebook }).pipe(

@@ -25,6 +25,7 @@ import { Effect, Layer, Predicate, Schema } from "effect";
 import * as Digest from "./Digest.ts";
 import * as Failure from "./Failure.ts";
 import * as Hosts from "./Hosts.ts";
+import * as Instructions from "./Instructions.ts";
 import * as Layouts from "./Layouts.ts";
 import * as Reads from "./Reads.ts";
 import * as Renders from "./Renders.ts";
@@ -40,21 +41,13 @@ const readKey = (opened: Hosts.Opened) => `${opened.host.url} ${opened.record.id
 /** The guide composed for an open notebook. */
 export const guideOf = (opened: Hosts.Opened) => {
   const state = opened.session.state;
-  return Guide.compose({
+  return Instructions.compose({
     guides: opened.host.catalog.state.guides.values(),
     projectId: opened.record.project_id,
     languages: Digest.languages(state),
     notebook: state.document?.app_config[Guide.key],
   });
 };
-
-/** Guide sections as one Markdown document. */
-const markdown = (sections: ReadonlyArray<Guide.Section>) =>
-  sections
-    .map(
-      (section) => `## ${section.title}\n\n_From ${section.source}_\n\n${section.body}`,
-    )
-    .join("\n\n");
 
 /** The guides a host declares for itself and its engines. */
 const hostGuides = (entry: Hosts.Host): ReadonlyArray<Guide.Section> =>
@@ -701,10 +694,10 @@ export const layer = toolkit
       };
 
       /** Returns guide sections and records them as given to the agent. */
-      const give = (sections: ReadonlyArray<Guide.Section>) =>
+      const give = (sections: ReadonlyArray<Instructions.Section>) =>
         Effect.as(reads.see(sections.map(Reads.sectionKey)), {
           sections: sections.map((section) => section.title),
-          text: markdown(sections),
+          text: Guide.markdown(sections),
         });
 
       /**
@@ -768,7 +761,7 @@ export const layer = toolkit
               return json(yield* give(hostGuides(yield* hosts.host(host))));
             }
             const found = yield* hosts.hosts;
-            const given = yield* give([{ layer: "protocol", ...Guide.protocol }]);
+            const given = yield* give([Instructions.instructions]);
             return json({
               ...given,
               hosts: found.hosts.map((entry) => ({

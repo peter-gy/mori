@@ -21,7 +21,7 @@ A notebook adds its own guidance as Markdown under `app_config["mori.guide"]`, w
 
 ## Composing a notebook's guide
 
-A client composes one notebook's guide from the protocol guide every mori client prepends, then the host's `host` guides, the `engine` guides whose languages the notebook's cells use, the `project` guide of the notebook's project, and the notebook's own guidance. Guides of one layer keep the order the host published them in. Where two disagree, the later and more specific one wins.
+A client composes one notebook's guide from the host's `host` guides, the `engine` guides whose languages the notebook's cells use, the `project` guide of the notebook's project, and the notebook's own guidance. A client may put its own instructions first, such as how its tools work, as mori's agent toolkit does. Guides of one layer keep the order the host published them in. Where two disagree, the later and more specific one wins.
 
 ## Lifetime
 

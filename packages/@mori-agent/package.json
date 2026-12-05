@@ -7,6 +7,7 @@
     "./Failure": "./src/Failure.ts",
     "./Handlers": "./src/Handlers.ts",
     "./Hosts": "./src/Hosts.ts",
+    "./Instructions": "./src/Instructions.ts",
     "./Layouts": "./src/Layouts.ts",
     "./Mcp": "./src/Mcp.ts",
     "./Reads": "./src/Reads.ts",
