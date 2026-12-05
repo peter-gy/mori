@@ -21,11 +21,14 @@ import { AsyncResult } from "effect/reactivity";
 import {
   AfterglowFields,
   ChangedNotebook,
+  TouchedCells,
+  agentCalls,
   delayOf,
-  glows,
+  glowOf,
   initial,
   observe,
   resultsOf,
+  touch,
 } from "../../components/Afterglow.ts";
 import {
   duration,
@@ -42,6 +45,7 @@ const GraphViewMessage = UiSchema.TaggedEnum({
   PressedNodeKey: { cell: Schema.String, key: Schema.String },
   ClickedCanvas: {},
   ChangedNotebook,
+  TouchedCells,
   ResizedCanvas: { width: Schema.Number },
 });
 
@@ -372,9 +376,9 @@ const Canvas = GraphViewDef.fragment(
                   .class("graph-node-meta")
                   .attrs({ x: "20", y: "33" })
                   .children(clip(metaOf(cell), 30)),
-                glows(glowing, cell) &&
+                glowOf(glowing, cell) !== undefined &&
                   h.rect
-                    .key(`glow-${cell.execution}`)
+                    .key(`glow-${glowOf(glowing, cell)}`)
                     .class("graph-node-glow")
                     .attrs({
                       x: "0.5",
@@ -395,6 +399,10 @@ export const GraphView = GraphViewDef.make({
   init: () => ({ ...initial, width: 0 }),
   update: {
     ChangedNotebook: ($, { results }) => $.evolve(observe($.model, results)),
+    TouchedCells: ($, { cells, key }) => {
+      const live = Notebook.ready($.queries.notebook);
+      return live === undefined ? $.model : $.evolve(touch($.model, live, cells, key));
+    },
     ResizedCanvas: ($, { width }) => $.evolve({ width }),
     ClickedNode: ($, { cell }) =>
       $.emit(View.Events.Selected({ cell: $.props.selected === cell ? null : cell })),
@@ -409,6 +417,9 @@ export const GraphView = GraphViewDef.make({
         ? $.model
         : $.emit(View.Events.Selected({ cell: null })),
   },
+  subscriptions: ({ props }) => [
+    agentCalls(props, (touched) => GraphViewMessage.TouchedCells(touched)),
+  ],
   view: (h, model) =>
     AsyncResult.match(h.queries.notebook, {
       onInitial: () => h.p.class("view-empty").children("Connecting to the notebook…"),

@@ -33,7 +33,6 @@ import {
   Deferred,
   Effect,
   FiberSet,
-  Layer,
   Option,
   Predicate,
   PubSub,
@@ -43,6 +42,7 @@ import {
 import type { JsonSchema } from "effect";
 import { Tool } from "effect/ai";
 import type { Toolkit } from "effect/ai";
+import { Calls } from "./Calls.ts";
 import * as Failure from "./Failure.ts";
 import * as Instructions from "./Instructions.ts";
 import * as Tools from "./Tools.ts";
@@ -97,30 +97,6 @@ export const CurrentModelContext = Context.Reference<ModelContext | undefined>(
       return isModelContext(context) ? context : undefined;
     },
   },
-);
-
-/** One call an agent made, once its result is in. */
-export interface Call {
-  readonly tool: string;
-  readonly host: string | null;
-  readonly notebook: string | null;
-  /** The cells the call named or ran, by id, name, or a variable they define. */
-  readonly cells: ReadonlyArray<string>;
-  readonly failed: boolean;
-}
-
-/** The calls agents make through {@link register}, for a page to show. */
-export class Calls extends Context.Service<Calls, PubSub.PubSub<Call>>()(
-  "@mori/agent/WebMcp/Calls",
-) {
-  static readonly layer = Layer.effect(this, PubSub.unbounded<Call>());
-}
-
-/** The calls agents make from now on. */
-export const calls: Stream.Stream<Call, never, Calls> = Stream.unwrap(
-  Effect.gen(function* () {
-    return Stream.fromPubSub(yield* Calls);
-  }),
 );
 
 /** A step of a call that waits for the person in the page. */
@@ -296,7 +272,8 @@ const declined = (detail: string): Outcome => ({
  *
  * Each call runs its handler as a fiber that the call's abort signal interrupts. It
  * answers with the JSON value MCP returns, so a failure such as a precondition the
- * notebook no longer meets comes back as a value the agent reads and acts on.
+ * notebook no longer meets comes back as a value the agent reads and acts on. With
+ * `Calls` in context, each call is published there once its result is in.
  */
 export const register = Effect.fnUntraced(function* <
   Tools extends Record<string, Tool.Any>,

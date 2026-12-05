@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     "./Browser": "./src/Browser.ts",
+    "./Calls": "./src/Calls.ts",
     "./Digest": "./src/Digest.ts",
     "./Failure": "./src/Failure.ts",
     "./Files": "./src/Files.ts",

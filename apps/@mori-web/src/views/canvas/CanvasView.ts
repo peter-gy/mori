@@ -19,6 +19,8 @@
  *
  * The canvas shares the workspace's selection. Selecting a node or a tile selects
  * its cell in every pane, and selecting a cell elsewhere brings its node into view.
+ * An agent in the browser frames chosen cells through `workspace_show`, which glides
+ * the camera to them as Zoom to selection does.
  * A selected cell's output takes the pointer, so its table scrolls and sorts. Enter
  * opens the selected cell in the Notebook view.
  *
@@ -35,13 +37,17 @@ import * as Table from "@mori/view/Table";
 import * as View from "@mori/view/View";
 import { Effect, Option, Queue, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
+import * as Bridge from "../../agent/Bridge.ts";
 import {
   AfterglowFields,
+  TouchedCells,
+  agentCalls,
   delayOf,
-  glows,
+  glowOf,
   initial,
   observe,
   resultsOf,
+  touch,
 } from "../../components/Afterglow.ts";
 import type * as Cards from "@mori/render/Cards";
 import { FrameView, OutputView, kindOf, metaOf, widths } from "@mori/render/Cards";
@@ -98,6 +104,8 @@ const CanvasViewMessage = UiSchema.TaggedEnum({
   SubmittedSpec: {},
   SucceededConfigure: {},
   FailedConfigure: { stale: Schema.Boolean, reason: Schema.String },
+  TouchedCells,
+  AgentFramed: { key: Schema.String, cells: Schema.Array(Schema.String) },
 });
 type CanvasViewMessage = typeof CanvasViewMessage.Type;
 
@@ -164,6 +172,12 @@ class WriteCamera extends Command.Service<WriteCamera>()("web/canvas/WriteCamera
 
 const Point = Schema.Struct({ x: Schema.Number, y: Schema.Number });
 
+/** Cells an agent asked the camera to frame, by the request that asked. */
+const Framed = Schema.Struct({
+  key: Schema.String,
+  cells: Schema.Array(Schema.String),
+});
+
 /** Runs the stage on the canvas element and reports what it measures and what the user does. */
 const Stage = Mount.makeStream(
   "CanvasStage",
@@ -193,6 +207,7 @@ const Stage = Mount.makeStream(
       selected: Schema.NullOr(Schema.String),
       ready: Schema.Boolean,
       camera: Schema.NullOr(Camera),
+      framed: Schema.NullOr(Framed),
     },
   },
   (node: HTMLElement, args, changes) =>
@@ -282,6 +297,12 @@ const Model = Schema.Struct({
   picked: Schema.Array(Schema.String),
   /** The spec editor's text while it is open. */
   draft: Schema.NullOr(Schema.String),
+  /**
+   * The cells an agent last asked the camera to frame, as it named them. A pane that
+   * opens with the request reads it before its notebook, so the names resolve as it
+   * draws.
+   */
+  framed: Schema.NullOr(Framed),
   /** Why the spec editor's text can't apply. */
   problem: Schema.NullOr(Schema.String),
 });
@@ -512,9 +533,9 @@ const Node = CanvasViewDef.fragment(
               .class("canvas-node-summary-text")
               .children(summaryOf(cell, snapshot.operations)),
           ),
-        glows(glowing, cell) &&
+        glowOf(glowing, cell) !== undefined &&
           h.span
-            .key(`glow-${cell.execution}`)
+            .key(`glow-${glowOf(glowing, cell)}`)
             .class("canvas-node-glow")
             .attr("aria-hidden", "true")
             .style({ animationDelay: delayOf(cell.layer) }),
@@ -774,6 +795,17 @@ const Board = CanvasViewDef.fragment((h, snapshot: Snapshot.Snapshot, model: Mod
         selected,
         ready: ready && model.restored,
         camera: model.camera,
+        framed:
+          model.framed === null
+            ? null
+            : {
+                key: model.framed.key,
+                cells: model.framed.cells.flatMap((reference) =>
+                  Option.toArray(
+                    Option.fromNullishOr(Bridge.cellOf(snapshot, reference)?.id),
+                  ),
+                ),
+              },
       }).pipe(Mount.map(toMessage)),
     )
     .children(
@@ -997,8 +1029,17 @@ const CanvasViewNoDeps = CanvasViewDef.make({
     picked: [],
     draft: null,
     problem: null,
+    framed: null,
   }),
   update: {
+    TouchedCells: ($, { cells, key }) => {
+      const snapshot = Notebook.ready($.queries.notebook);
+      return snapshot === undefined
+        ? $.model
+        : $.evolve(touch($.model, snapshot, cells, key));
+    },
+    AgentFramed: ($, { key, cells }) =>
+      $.model.framed?.key === key ? $.model : $.evolve({ framed: { key, cells } }),
     ChangedNotebook: ($, { results, path, named }) => {
       const key = named ? keyOf($.props, path) : null;
       const snapshot = live($.queries.notebook, $.queries.layout);
@@ -1209,6 +1250,10 @@ const CanvasViewNoDeps = CanvasViewDef.make({
       return plan.command === null ? next : next.run(plan.command);
     },
   },
+  subscriptions: ({ props }) => [
+    agentCalls(props, (touched) => CanvasViewMessage.TouchedCells(touched)),
+    Bridge.framing((framing) => CanvasViewMessage.AgentFramed(framing)),
+  ],
   view: (h, model) =>
     AsyncResult.match(h.queries.notebook, {
       onInitial: () => h.p.class("view-empty").children("Connecting to the notebook…"),

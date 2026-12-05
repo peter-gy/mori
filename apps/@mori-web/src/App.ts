@@ -16,6 +16,7 @@ import * as Host from "@mori/view/Host";
 import * as Notebook from "@mori/view/Notebook";
 import type * as View from "@mori/view/View";
 import { Effect, Layer, Schema, Stream } from "effect";
+import * as Agent from "./agent/Agent.ts";
 import { AppRoute, WorkspaceRoute } from "./routes.ts";
 
 export const AppMessage = UiSchema.TaggedEnum({
@@ -370,6 +371,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
         Host.SqlSources.layer,
         Host.JoinSources.layer,
         Host.ManageNotebook.layer,
+        Agent.layer,
       ),
     ),
   );

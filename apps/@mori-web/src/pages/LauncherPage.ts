@@ -3,7 +3,7 @@
  *
  * @module
  */
-import { Head, UiSchema } from "effect/ui";
+import { Head, Router, UiSchema } from "effect/ui";
 import { Dialog, ToastProvider } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
 import {
@@ -30,6 +30,7 @@ import { NotebookMenu } from "../components/NotebookMenu.ts";
 import { DataImport } from "../components/DataImport.ts";
 import { JoinData } from "../components/JoinData.ts";
 import { notice } from "../components/Notice.ts";
+import * as Agent from "../agent/Agent.ts";
 import { AppRoute, workspace } from "../routes.ts";
 
 const LauncherPageMessage = UiSchema.TaggedEnum({
@@ -39,6 +40,7 @@ const LauncherPageMessage = UiSchema.TaggedEnum({
   SubmittedAddHost: { url: Schema.String, token: Schema.String, name: Schema.String },
   SucceededAddHost: { name: Schema.String },
   FailedAddHost: { reason: Schema.String },
+  AgentOpenedNotebook: { host: Schema.String, notebook: Schema.String },
 });
 
 const addressOf = (url: string) => {
@@ -321,7 +323,12 @@ export const LauncherPage = LauncherPageDef.make({
         notice({ id: `added:${name}`, title: `Added ${name}`, type: "success" }),
       ),
     FailedAddHost: ($, { reason }) => $.evolve({ error: reason }),
+    AgentOpenedNotebook: ($, { host, notebook }) =>
+      $.run(Router.push(AppRoute, workspace(host, notebook)).pipe(Command.asNoop)),
   },
+  subscriptions: () => [
+    Agent.launcher((target) => LauncherPageMessage.AgentOpenedNotebook(target)),
+  ],
   head: () => [Head.title("Notebooks")],
   view: (h, model) => {
     const hosts = AsyncResult.isSuccess(h.queries.hosts) ? h.queries.hosts.value : [];

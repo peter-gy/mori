@@ -55,6 +55,11 @@ export interface Scene {
   readonly ready: boolean;
   /** Where the camera looked when it last rested: the canvas point at the centre and the zoom. */
   readonly camera: View | null;
+  /** Cells to frame once, as Zoom to selection does, named by the request that asked. */
+  readonly framed: {
+    readonly key: string;
+    readonly cells: ReadonlyArray<string>;
+  } | null;
 }
 
 /** What the stage reports. */
@@ -232,6 +237,7 @@ export function stage(root: HTMLElement, report: (report: Report) => void) {
     selected: null,
     ready: false,
     camera: null,
+    framed: null,
   };
   let camera: Camera = { x: 0, y: 0, zoom: 1 };
   let width = viewport.clientWidth;
@@ -250,6 +256,8 @@ export function stage(root: HTMLElement, report: (report: Report) => void) {
   } | null = null;
   /** The selection this stage last asked for, so its own choice doesn't move the camera. */
   let asked: string | null | undefined;
+  /** The framing request the camera last followed. */
+  let framedKey: string | null = null;
   const picked = new Set<string>();
   const drawn = new Map<string, Drawn>();
   const targets = new Map<string, Place>();
@@ -570,6 +578,14 @@ export function stage(root: HTMLElement, report: (report: Report) => void) {
     );
     if (box !== null) {
       fly(framing(box, 64, 1.25));
+    }
+  };
+  /** Frames the cells of a framing request the camera has not followed yet. */
+  const follow = () => {
+    const framed = scene.framed;
+    if (framed !== null && framed.key !== framedKey && framed.cells.length > 0) {
+      framedKey = framed.key;
+      focus(framed.cells);
     }
   };
   /** Brings a node into view, centring it when any part of it is outside. */
@@ -1558,6 +1574,7 @@ export function stage(root: HTMLElement, report: (report: Report) => void) {
     if (scene.selected !== null) {
       reveal(scene.selected);
     }
+    follow();
   };
 
   viewport.addEventListener("pointerdown", onPointerDown);
@@ -1621,6 +1638,7 @@ export function stage(root: HTMLElement, report: (report: Report) => void) {
         asked = undefined;
         redraw();
       }
+      follow();
     },
     dispose() {
       cancelAnimationFrame(frame);

@@ -13,7 +13,7 @@
  * @module
  */
 import { Command, Component, Head, Router, UiSchema } from "effect/ui";
-import { Menu, Select, ToastProvider } from "effect/ui/kit";
+import { Dialog, Menu, Select, ToastProvider } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
 import {
   Button,
@@ -31,8 +31,10 @@ import * as Notebook from "@mori/view/Notebook";
 import * as Layout from "@mori/view/Layout";
 import * as Snapshot from "@mori/view/Snapshot";
 import * as View from "@mori/view/View";
-import { Layer, Schema } from "effect";
+import { Layer, Option, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
+import * as Agent from "../../../agent/Agent.ts";
+import * as Bridge from "../../../agent/Bridge.ts";
 import { NotebookMenu } from "../../../components/NotebookMenu.ts";
 import { failure, notice } from "../../../components/Notice.ts";
 import * as Pane from "../../../components/Pane.ts";
@@ -83,8 +85,26 @@ const WorkspacePageMessage = UiSchema.TaggedEnum({
   FailedSave: { etag: Schema.String, error: Notebook.OperationFailed },
   FailedEditNudge: { error: Notebook.OperationFailed },
   FailedOperation: { error: Notebook.OperationFailed },
+  AgentAsked: { asked: Bridge.Asked },
+  AgentDeletedNotebook: {},
+  ClickedConfirmAgentDelete: {},
+  RequestedCloseAgentDelete: {},
 });
 type WorkspacePageMessage = typeof WorkspacePageMessage.Type;
+
+const decodeDecisions = Schema.decodeUnknownOption(Schema.Array(Notebook.Decision));
+
+/** A save an agent could not finish, as the save decision dialog reads it. */
+const saveFailure = (failure: Bridge.Question & { readonly _tag: "Save" }) =>
+  new Notebook.OperationFailed({
+    operation: "notebook.save",
+    status: failure.failure.problem.status,
+    title: failure.failure.problem.title,
+    detail: failure.failure.problem.detail,
+    cell: null,
+    current: null,
+    decisions: Option.getOrElse(decodeDecisions(failure.failure.current), () => []),
+  });
 
 const Popup = Schema.Literals(["host", "notebook", "runtime"]);
 
@@ -180,6 +200,8 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       hintDismissed: Schema.Boolean,
       /** The hint's nudge until its run is sent and the stream shows its edit. */
       nudge: Schema.NullOr(Nudge),
+      /** The agent's question that waits for the person to allow deleting the notebook. */
+      consent: Schema.NullOr(Schema.Number),
     }),
     message: WorkspacePageMessage,
     queries: {
@@ -618,8 +640,52 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
         ),
   );
 
+  /** Asks the person whether an agent may delete the notebook. */
+  const AgentDelete = WorkspacePageDef.fragment(
+    (h, open: boolean, snapshot: Snapshot.Snapshot) =>
+      Dialog(h, {
+        props: { open },
+        onEmit: {
+          RequestedOpen: () => undefined,
+          RequestedClose: () => WorkspacePageMessage.RequestedCloseAgentDelete(),
+          Settled: () => undefined,
+        },
+        view: (dialog) =>
+          h.div.children(
+            dialog
+              .portal(h.div)
+              ?.children(
+                dialog.backdrop(h.div.class("md-dialog-backdrop")),
+                dialog
+                  .popup(h.div.class("md-dialog"))
+                  .children(
+                    dialog
+                      .title(h.h2.class("md-heading"))
+                      .children("An agent asks to delete this notebook"),
+                    dialog
+                      .description(h.p.class("md-caption"))
+                      .children(
+                        `Delete “${snapshot.name ?? h.props.target.notebook}”${snapshot.path === null ? "" : ` at ${snapshot.path}`}? This cannot be undone.`,
+                      ),
+                    h.div
+                      .class("dialog-actions")
+                      .children(
+                        dialog
+                          .close(Button(h, { variant: "quiet" }))
+                          .children("Keep it"),
+                        Button(h, { variant: "primary" })
+                          .attr("data-tone", "danger")
+                          .on("click", WorkspacePageMessage.ClickedConfirmAgentDelete())
+                          .children("Delete notebook"),
+                      ),
+                  ),
+              ),
+          ),
+      }),
+  );
+
   const Page = WorkspacePageDef.make({
-    init: () => ({ popup: null, hintDismissed: false, nudge: null }),
+    init: () => ({ popup: null, hintDismissed: false, nudge: null, consent: null }),
     update: {
       SelectedCell: ($, { cell }) =>
         $.run(
@@ -824,7 +890,87 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       FailedEditNudge: ($, { error }) =>
         $.evolve({ nudge: null }).send(ToastProvider, notice(failure(error))),
       FailedOperation: ($, { error }) => $.send(ToastProvider, notice(failure(error))),
+      AgentAsked: ($, { asked: { id, question } }) => {
+        const { route, target } = $.props;
+        const live = Notebook.ready($.queries.notebook);
+        const { choices, panes } = layout(route, $.queries.notebook);
+        const report = (
+          cell: string | null,
+          shown: ReadonlyArray<string>,
+          framed: ReadonlyArray<string>,
+        ) =>
+          Bridge.ReportWorkspace.make({
+            id,
+            workspace: { ...target, cell, panes: shown },
+            canvas: shown.includes(Registry.canvas.id),
+            framed,
+          }).pipe(Command.asNoop);
+
+        switch (question._tag) {
+          case "Delete":
+            return $.evolve({ consent: id });
+          case "Save":
+            return $.send(
+              SaveDecisionProvider,
+              decide(target, live?.document?.etag ?? "*", saveFailure(question), id),
+            );
+          case "Read":
+            return $.run(report(route.search.cell ?? null, panes, []));
+          case "Show": {
+            const named = (reference: string) =>
+              live === undefined ? undefined : Bridge.cellOf(live, reference)?.id;
+            const cell =
+              question.cell === undefined
+                ? (route.search.cell ?? null)
+                : (named(question.cell) ?? route.search.cell ?? null);
+            const asked = (question.panes ?? []).filter((view) =>
+              choices.includes(view),
+            );
+            const shown = asked.length > 0 ? asked.slice(0, maxPanes) : panes;
+            const framed = (question.cells ?? []).flatMap((reference) =>
+              Option.toArray(Option.fromNullishOr(named(reference))),
+            );
+            return $.run(
+              Router.patchSearch(
+                AppRoute,
+                route,
+                { cell: cell ?? undefined, panes: shown.join(",") },
+                { history: "push" },
+              ).pipe(Command.asNoop),
+              report(cell, shown, framed),
+            );
+          }
+          case "Withdrawn":
+            return $.model.consent === id ? $.evolve({ consent: null }) : $.model;
+        }
+      },
+      AgentDeletedNotebook: ($) =>
+        $.run(Router.replace(AppRoute, AppRoute.Launcher()).pipe(Command.asNoop)),
+      ClickedConfirmAgentDelete: ($) =>
+        $.model.consent === null
+          ? $.model
+          : $.evolve({ consent: null }).run(
+              Bridge.AnswerAgent.make({
+                id: $.model.consent,
+                answer: { _tag: "Confirmed", result: null },
+              }).pipe(Command.asNoop),
+            ),
+      RequestedCloseAgentDelete: ($) =>
+        $.model.consent === null
+          ? $.model
+          : $.evolve({ consent: null }).run(
+              Bridge.AnswerAgent.make({
+                id: $.model.consent,
+                answer: { _tag: "Declined" },
+              }).pipe(Command.asNoop),
+            ),
     },
+    subscriptions: ({ props }) => [
+      Agent.workspace<WorkspacePageMessage>(props.target, {
+        asked: (asked) => WorkspacePageMessage.AgentAsked({ asked }),
+        deleted: () => WorkspacePageMessage.AgentDeletedNotebook(),
+      }),
+    ],
     head: ({ queries }) => [
       Head.title(
         AsyncResult.isSuccess(queries.notebook)
@@ -1021,6 +1167,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
               }),
             ),
           ),
+        AgentDelete(h, model.consent !== null, snapshot),
       );
     },
   });

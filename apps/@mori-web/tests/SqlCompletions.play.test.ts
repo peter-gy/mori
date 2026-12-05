@@ -9,6 +9,8 @@ import type * as Snapshot from "@mori/view/Snapshot";
 import * as View from "@mori/view/View";
 import { assert, it } from "@effect/vitest";
 import { Deferred, Effect, Layer, Queue, Schema, Stream } from "effect";
+import * as Calls from "@mori/agent/Calls";
+import * as Bridge from "../src/agent/Bridge.ts";
 import { SaveDecisionProvider } from "../src/components/SaveDecision.ts";
 import { NotebookView } from "../src/views/notebook/NotebookView.ts";
 import { forecast } from "./notebooks.ts";
@@ -133,6 +135,8 @@ it.effect("keeps SQL completions open while a finished run refreshes the catalog
       Notebook.Reply.toLayer(unused),
       Notebook.Run.toLayer(unused),
       Notebook.Save.toLayer(unused),
+      Bridge.AnswerAgent.toLayer(unused),
+      Calls.Calls.layer,
       Gateway.layer({
         origin: "http://127.0.0.1:2780",
         identity: "tab",

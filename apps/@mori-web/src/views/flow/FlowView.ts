@@ -18,11 +18,14 @@ import { AsyncResult } from "effect/reactivity";
 import {
   AfterglowFields,
   ChangedNotebook,
+  TouchedCells,
   delayOf,
-  glows,
+  agentCalls,
+  glowOf,
   initial,
   observe,
   resultsOf,
+  touch,
 } from "../../components/Afterglow.ts";
 import { Reveal } from "../../components/Reveal.ts";
 import { statusText } from "@mori/render/Result";
@@ -31,6 +34,7 @@ import "./flow.css";
 const FlowViewMessage = UiSchema.TaggedEnum({
   ClickedRow: { cell: Schema.String },
   ChangedNotebook,
+  TouchedCells,
 });
 
 const rowHeight = 30;
@@ -116,17 +120,18 @@ const Strip = FlowViewDef.fragment(
                   }),
               ];
             }),
-            snapshot.cells.flatMap((cell) =>
-              glows(glowing, cell)
+            snapshot.cells.flatMap((cell) => {
+              const glow = glowOf(glowing, cell);
+              return glow !== undefined
                 ? [
                     h.circle
-                      .key(`glow-${cell.execution}`)
+                      .key(`glow-${glow}`)
                       .class("flow-glow")
                       .attrs({ cx: String(spine), cy: String(y(cell.index)), r: "9" })
                       .style({ animationDelay: delayOf(cell.layer) }),
                   ]
-                : [],
-            ),
+                : [];
+            }),
             snapshot.cells.map((cell) =>
               h.circle
                 .key(cell.id)
@@ -179,9 +184,16 @@ export const FlowView = FlowViewDef.make({
   init: () => initial,
   update: {
     ChangedNotebook: ($, { results }) => $.evolve(observe($.model, results)),
+    TouchedCells: ($, { cells, key }) => {
+      const live = Notebook.ready($.queries.notebook);
+      return live === undefined ? $.model : $.evolve(touch($.model, live, cells, key));
+    },
     ClickedRow: ($, { cell }) =>
       $.emit(View.Events.Selected({ cell: $.props.selected === cell ? null : cell })),
   },
+  subscriptions: ({ props }) => [
+    agentCalls(props, (touched) => FlowViewMessage.TouchedCells(touched)),
+  ],
   view: (h, model) =>
     AsyncResult.match(h.queries.notebook, {
       onInitial: () => h.p.class("view-empty").children("Connecting to the notebook…"),

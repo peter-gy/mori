@@ -46,7 +46,13 @@ import * as Table from "@mori/view/Table";
 import * as View from "@mori/view/View";
 import { Effect, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
-import { glows, initial, observe } from "../../components/Afterglow.ts";
+import {
+  agentCalls,
+  glowOf,
+  initial,
+  observe,
+  touch,
+} from "../../components/Afterglow.ts";
 import { TrackNear } from "@mori/render/Approach";
 import { failure, notice as toast } from "../../components/Notice.ts";
 import { SaveDecisionProvider, decide } from "../../components/SaveDecision.ts";
@@ -495,6 +501,7 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
   };
 
   return NotebookViewMessage.match(message, {
+    TouchedCells: ({ cells, key }) => $.evolve(touch($.model, snapshot, cells, key)),
     ClickedCell: ({ cell }) => toggle(cell),
     SelectedProducer: ({ cell }) => $.emit(View.Events.Selected({ cell })),
     UpdatedDraft: ({ cell, code }) => {
@@ -996,6 +1003,9 @@ export const NotebookView = NotebookViewDef.make({
     ...initial,
   }),
   update: NotebookViewUpdate,
+  subscriptions: ({ props }) => [
+    agentCalls(props, (touched) => NotebookViewMessage.TouchedCells(touched)),
+  ],
   view: (h, model) =>
     AsyncResult.match(h.queries.notebook, {
       onInitial: () => h.p.class("view-empty").children("Connecting to the notebook…"),
@@ -1072,7 +1082,7 @@ export const NotebookView = NotebookViewDef.make({
             editable: editable && cell.code !== null,
             runnable,
             inputActions,
-            glowing: !fullscreen && glows(model.glowing, cell),
+            glow: fullscreen ? undefined : glowOf(model.glowing, cell),
             menu: !fullscreen && model.menu === cell.id,
             active:
               !fullscreen && (model.menu === cell.id || model.context === cell.id),

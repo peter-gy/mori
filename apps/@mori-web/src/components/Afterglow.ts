@@ -1,17 +1,23 @@
 /**
- * Which cells just got a new result, so a view can mark them for a moment.
+ * Which cells just got a new result, or an agent's call just touched, so a view can
+ * mark them for a moment.
  *
- * A view keeps the last {@link Snapshot.results} it saw and the execution each cell
- * most recently settled with. A glow keyed by that execution mounts once per new
- * result, so its animation plays once however often the view renders, and the first
- * snapshot a view sees marks nothing. Both are maps by cell id, since a host may name
- * a cell `constructor` or `__proto__`.
+ * A view keeps the last {@link Snapshot.results} it saw and the key each cell most
+ * recently glowed for: the execution it settled with, or an agent's call that named
+ * or ran it, which {@link agentCalls} reports from the page's WebMCP calls. A glow
+ * keyed by {@link glowOf} mounts once per key, so its animation plays once however
+ * often the view renders, and the first snapshot a view sees marks nothing. Both are
+ * maps by cell id, since a host may name a cell `constructor` or `__proto__`.
  *
  * @module
  */
+import * as Calls from "@mori/agent/Calls";
+import type * as View from "@mori/view/View";
 import * as Snapshot from "@mori/view/Snapshot";
-import { Schema } from "effect";
+import { Clock, Effect, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
+import { Subscription } from "effect/ui";
+import { cellOf } from "../agent/Bridge.ts";
 
 const Results = Schema.ReadonlyMap(Schema.String, Schema.String);
 
@@ -19,7 +25,10 @@ const Results = Schema.ReadonlyMap(Schema.String, Schema.String);
 export const AfterglowFields = {
   /** The results of the last snapshot, or null before the first one. */
   seen: Schema.NullOr(Results),
-  /** The execution each cell most recently settled with after the first snapshot. */
+  /**
+   * The key each cell most recently glowed for after the first snapshot: an execution,
+   * or an agent's call.
+   */
   glowing: Results,
 };
 
@@ -49,11 +58,63 @@ export const observe = (
       : new Map([...model.glowing, ...Snapshot.ran(model.seen, results)]),
 });
 
-/** Whether `cell` should glow for its latest result. */
-export const glows = (
+const agentKey = "agent:";
+
+/** The payload of a view's message for cells an agent's call named or ran. */
+export const TouchedCells = { cells: Schema.Array(Schema.String), key: Schema.String };
+
+/** The cells each agent call on the view's notebook named or ran, as `touched`. */
+export const agentCalls = <Msg>(
+  props: View.Props,
+  touched: (touch: {
+    readonly cells: ReadonlyArray<string>;
+    readonly key: string;
+  }) => Msg,
+) =>
+  Subscription.make("agent-calls", [props.host, props.notebook], ([host, notebook]) =>
+    Calls.calls.pipe(
+      Stream.filter(
+        (call) =>
+          call.host === host && call.notebook === notebook && call.cells.length > 0,
+      ),
+      Stream.zipWithIndex,
+      Stream.mapEffect(([call, index]) =>
+        Effect.map(Clock.currentTimeMillis, (time) =>
+          touched({ cells: call.cells, key: `${agentKey}${time}-${index}` }),
+        ),
+      ),
+    ),
+  );
+
+/** The Model fields after an agent's call touched the cells `references` name. */
+export const touch = (
+  model: { readonly glowing: ReadonlyMap<string, string> },
+  snapshot: Snapshot.Snapshot,
+  references: ReadonlyArray<string>,
+  key: string,
+) => ({
+  glowing: new Map([
+    ...model.glowing,
+    ...references.flatMap((reference): ReadonlyArray<[string, string]> => {
+      const cell = cellOf(snapshot, reference);
+      return cell === undefined ? [] : [[cell.id, key]];
+    }),
+  ]),
+});
+
+/**
+ * The key of the glow `cell` shows for its latest result or an agent's latest call on
+ * it, or undefined when it shows none.
+ */
+export const glowOf = (
   glowing: ReadonlyMap<string, string>,
   cell: { readonly id: string; readonly execution: string | null },
-) => cell.execution !== null && glowing.get(cell.id) === cell.execution;
+) => {
+  const key = glowing.get(cell.id);
+  return key !== undefined && (key === cell.execution || key.startsWith(agentKey))
+    ? key
+    : undefined;
+};
 
 /** How long after the first layer a glow starts, so a wave reads top to bottom. */
 export const delayOf = (layer: number) => `${Math.min(layer, 10) * 90}ms`;

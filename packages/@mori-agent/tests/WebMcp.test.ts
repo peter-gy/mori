@@ -2,6 +2,7 @@ import { expect, it } from "@effect/vitest";
 import { Deferred, Effect, Exit, Fiber, Layer, Scope, Stream } from "effect";
 import type { Schema } from "effect";
 import { Toolkit } from "effect/ai";
+import * as Calls from "../src/Calls.ts";
 import * as Tools from "../src/Tools.ts";
 import * as WebMcp from "../src/WebMcp.ts";
 
@@ -331,8 +332,8 @@ it.live("declines consequential steps when no one can be asked", () =>
 it.live("publishes each call with the cells it named or ran", () =>
   Effect.gen(function* () {
     const fake = fakeContext();
-    const calls = yield* Layer.build(WebMcp.Calls.layer);
-    const seen = yield* WebMcp.calls.pipe(
+    const calls = yield* Layer.build(Calls.Calls.layer);
+    const seen = yield* Calls.calls.pipe(
       Stream.take(1),
       Stream.runCollect,
       Effect.provide(calls),

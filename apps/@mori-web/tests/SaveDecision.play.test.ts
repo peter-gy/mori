@@ -3,9 +3,10 @@ import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
 import { UiSchema } from "effect/ui";
 import { Locator, TestHost } from "effect/ui/testing";
-import { it } from "@effect/vitest";
+import { expect, it } from "@effect/vitest";
 import * as Notebook from "@mori/view/Notebook";
 import { Deferred, Effect, Exit, Layer, Schema } from "effect";
+import * as Bridge from "../src/agent/Bridge.ts";
 import {
   SaveDecisionDialog,
   SaveDecisionProvider,
@@ -37,6 +38,7 @@ const conflict = (detail: string) =>
 
 const RequesterMessage = UiSchema.TaggedEnum({
   ClickedConflict: { name: Schema.String },
+  ClickedAgentConflict: {},
 });
 
 /** Stands in for a view whose saves fail: each button reports one conflict. */
@@ -46,13 +48,22 @@ const Requester = Html.component({
   message: RequesterMessage,
 }).make({
   init: () => null,
-  update: ($, { name }) =>
-    $.send(
-      SaveDecisionProvider,
-      decide(target, `etag-${name}`, conflict(`Conflict ${name}`)),
-    ),
+  update: {
+    ClickedConflict: ($, { name }) =>
+      $.send(
+        SaveDecisionProvider,
+        decide(target, `etag-${name}`, conflict(`Conflict ${name}`)),
+      ),
+    // An agent's save carries the number of the question it waits on.
+    ClickedAgentConflict: ($) =>
+      $.send(
+        SaveDecisionProvider,
+        decide(target, "etag-agent", conflict("Conflict from an agent"), 7),
+      ),
+  },
   view: (h) =>
     h.div.children(
+      h.button.on("click", RequesterMessage.ClickedAgentConflict()).children("Agent"),
       h.button
         .on("click", RequesterMessage.ClickedConflict({ name: "A" }))
         .children("A"),
@@ -86,7 +97,15 @@ const explained = (detail: string) => Locator.text(detail);
 /** Each save the dialog sends, held until the test settles it. */
 const saves: Array<Deferred.Deferred<string, Notebook.OperationFailed>> = [];
 
+/** The answers the dialog gave agents' questions. */
+const answers: Array<{ readonly id: number; readonly answer: Bridge.Answer }> = [];
+
 const layer = Layer.mergeAll(
+  Bridge.AnswerAgent.toLayer((answered) =>
+    Effect.sync(() => {
+      answers.push(answered);
+    }),
+  ),
   Notebook.Save.toLayer(() =>
     Effect.suspend(() => {
       const save = Deferred.makeUnsafe<string, Notebook.OperationFailed>();
@@ -169,6 +188,43 @@ it.layer(layer, { buildPerTest: true })("the save decision dialog", (it) => {
       yield* settle(Exit.fail(conflict(detail)));
 
       yield* play.expect(explained(detail)).toExist();
+    }),
+  );
+
+  it.effect("answers an agent's save with the save the person finished", () =>
+    Effect.gen(function* () {
+      saves.length = 0;
+      answers.length = 0;
+      const play = yield* HtmlPlay.make(Page, {});
+
+      yield* play.click(button("Agent"));
+      yield* play.expect(explained("Conflict from an agent")).toExist();
+      yield* play.click(button("Overwrite"));
+      yield* settle(Exit.succeed("etag-saved"));
+
+      yield* play.expect(explained("Conflict from an agent")).toBeAbsent();
+      expect(answers).toEqual([
+        {
+          id: 7,
+          answer: {
+            _tag: "Confirmed",
+            result: { saved: true, document: { etag: "etag-saved" } },
+          },
+        },
+      ]);
+    }),
+  );
+
+  it.effect("answers an agent's save as declined when the person keeps editing", () =>
+    Effect.gen(function* () {
+      answers.length = 0;
+      const play = yield* HtmlPlay.make(Page, {});
+
+      yield* play.click(button("Agent"));
+      yield* play.click(button("Keep editing"));
+
+      yield* play.expect(explained("Conflict from an agent")).toBeAbsent();
+      expect(answers).toEqual([{ id: 7, answer: { _tag: "Declined" } }]);
     }),
   );
 });

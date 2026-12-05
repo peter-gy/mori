@@ -15,6 +15,7 @@ import { AsyncResult } from "effect/reactivity";
 import {
   AfterglowFields,
   ChangedNotebook,
+  TouchedCells,
   resultsOf,
 } from "../../components/Afterglow.ts";
 import { ScratchRequest } from "../database/ScratchResult.ts";
@@ -127,6 +128,7 @@ export const NotebookViewMessage = UiSchema.TaggedEnum({
   AcceptedStructure: { accepted: Notebook.Accepted },
   SucceededCreate: { cell: Schema.String, accepted: Notebook.Accepted },
   ChangedNotebook,
+  TouchedCells,
   FinishedEditRun: {
     cell: Schema.String,
     accepted: Notebook.Accepted,

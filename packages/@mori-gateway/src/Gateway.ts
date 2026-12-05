@@ -977,6 +977,12 @@ export function createHandler(options: Options & { readonly origin: () => string
       response.setHeader("content-encoding", "gzip");
     }
 
+    // Only the app's own documents may register WebMCP tools. Frames that show cell
+    // output have opaque origins, so the policy keeps them out.
+    if (extension === ".html") {
+      response.setHeader("permissions-policy", "tools=(self)");
+    }
+
     response.writeHead(200, {
       "content-type": types.get(extension) ?? "application/octet-stream",
       "content-length": payload.length,

@@ -256,6 +256,9 @@ const createFrame = () => {
   const frame = document.createElement("iframe");
   frame.className = "media media-html";
   frame.title = "Cell output";
+  // The frame gets no `allow` attribute: without `allow="tools"` its opaque origin
+  // falls outside the page's `tools=(self)` policy, so cell output cannot register
+  // WebMCP tools beside the page's.
   frame.setAttribute(
     "sandbox",
     "allow-scripts allow-popups allow-popups-to-escape-sandbox",

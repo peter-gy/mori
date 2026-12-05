@@ -16,6 +16,7 @@
 import "@mori/design/style.css";
 import "@mori/render/style.css";
 import { BrowserHost, HtmlHydrate } from "effect/ui/html";
+import * as Calls from "@mori/agent/Calls";
 import * as Approach from "@mori/render/Approach";
 import * as Root from "@mori/render/Root";
 import * as Gateway from "@mori/view/Gateway";
@@ -24,6 +25,7 @@ import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
 import type { Renderer } from "effect/ui";
 import { Effect, Layer, Schema, Stream } from "effect";
+import * as Bridge from "./agent/Bridge.ts";
 
 /** The state the server embedded with `HtmlServer.serializeState`. */
 const decodeState = Schema.decodeUnknownSync(
@@ -114,6 +116,9 @@ if (container !== null && canvas !== undefined) {
         Notebook.Configure.layer,
         Notebook.Edit.layer,
         Layout.Write.layer,
+        // No agent works in a render, but the view follows agents' calls and framing.
+        Bridge.Bridge.layer,
+        Calls.Calls.layer,
       ).pipe(Layer.provideMerge(Gateway.layer({ origin: location.origin }))),
     ),
     Effect.scoped,

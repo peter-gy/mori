@@ -10,6 +10,7 @@ import type * as Snapshot from "@mori/view/Snapshot";
 import * as View from "@mori/view/View";
 import { assert, it } from "@effect/vitest";
 import { Effect, Layer, Schema, Stream } from "effect";
+import * as Agent from "../src/agent/Agent.ts";
 import * as App from "../src/App.ts";
 import { AppRoute } from "../src/routes.ts";
 import {
@@ -183,6 +184,8 @@ const host = (
     Notebook.Cancel.toLayer(() => Effect.void),
     Notebook.DownloadOutput.toLayer(() => Effect.void),
     NoopHtmlHost,
+    // Node has no WebMCP, so the agent registers no tools and reaches no gateway.
+    Agent.layer.pipe(Layer.provide(Gateway.layer({ origin: "http://127.0.0.1:9" }))),
   ).pipe(Layer.provideMerge(TestHost.layer()));
 
   return { sent, opened, layer };

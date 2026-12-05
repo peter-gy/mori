@@ -11,6 +11,10 @@
  * open, and an answer that asks for another decision opens the dialog again. The
  * document stays unsaved until a save succeeds.
  *
+ * A save an agent asked for through WebMCP comes with the number of its question, and
+ * the provider answers that question with how the save ended: saved, failed, or
+ * declined when the person keeps editing or a newer request replaces it.
+ *
  * The dialog shows each path the host's explanation marks in backticks as code that
  * selects whole. A file host names a conflict copy that way, the file beside the
  * notebook where it kept another program's version, which may be someone's only copy
@@ -23,7 +27,9 @@ import { Dialog, ToastProvider } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
 import { Button } from "@mori/design";
 import * as Notebook from "@mori/view/Notebook";
+import * as Failure from "@mori/agent/Failure";
 import { Schema } from "effect";
+import * as Bridge from "../agent/Bridge.ts";
 import { failure, notice } from "./Notice.ts";
 
 /**
@@ -41,6 +47,8 @@ const Pending = Schema.Struct({
   decisions: Schema.Array(Notebook.Decision),
   /** The option picked for each decision so far, by decision id. */
   picked: Schema.Record(Schema.String, Schema.String),
+  /** The agent's question this save answers, when an agent asked for it. */
+  agent: Schema.NullOr(Schema.Number),
 });
 
 const SaveDecisionProviderMessage = UiSchema.TaggedEnum({
@@ -48,6 +56,7 @@ const SaveDecisionProviderMessage = UiSchema.TaggedEnum({
     target: Notebook.Target,
     etag: Schema.String,
     error: Notebook.OperationFailed,
+    agent: Schema.NullOr(Schema.Number),
   },
   PickedSaveOption: { decision: Schema.String, option: Schema.String },
   RequestedCloseSaveDecision: {},
@@ -57,13 +66,23 @@ const SaveDecisionProviderMessage = UiSchema.TaggedEnum({
 
 /**
  * A request to the {@link SaveDecisionProvider} above the sender to finish a save that
- * failed with `error`. A failure that needs no decision shows as a toast.
+ * failed with `error`, for the agent's question `agent` when one asked. A failure that
+ * needs no decision shows as a toast.
  */
 export const decide = (
   target: Notebook.Target,
   etag: string,
   error: Notebook.OperationFailed,
-) => SaveDecisionProviderMessage.RequestedSaveDecision({ target, etag, error });
+  agent: number | null = null,
+) => SaveDecisionProviderMessage.RequestedSaveDecision({ target, etag, error, agent });
+
+/** Answers the agent's question `agent`, when an agent asked for the save. */
+const answer = (agent: number | null, result: Bridge.Answer) =>
+  agent === null
+    ? []
+    : [Bridge.AnswerAgent.make({ id: agent, answer: result }).pipe(Command.asNoop)];
+
+const declined: Bridge.Answer = { _tag: "Declined" };
 
 /** Holds the save that waits for a decision and saves again with the option picked. */
 export const SaveDecisionProvider = Html.component({
@@ -92,6 +111,7 @@ export const SaveDecisionProvider = Html.component({
       target: Notebook.Target,
       etag: string,
       error: Notebook.OperationFailed,
+      agent: number | null,
     ) =>
       $.set({
         requests: requests + 1,
@@ -103,14 +123,19 @@ export const SaveDecisionProvider = Html.component({
           detail: error.detail,
           decisions: error.decisions,
           picked: {},
+          agent,
         },
-      });
+      }).run(
+        ...(pending?.agent === agent ? [] : answer(pending?.agent ?? null, declined)),
+      );
 
     return SaveDecisionProviderMessage.match(message, {
-      RequestedSaveDecision: ({ target, etag, error }) =>
+      RequestedSaveDecision: ({ target, etag, error, agent }) =>
         error.decisions.length === 0
-          ? $.send(ToastProvider, notice(failure(error)))
-          : ask(target, etag, error),
+          ? $.send(ToastProvider, notice(failure(error))).run(
+              ...answer(agent, declined),
+            )
+          : ask(target, etag, error, agent),
       PickedSaveOption: ({ decision, option }) => {
         if (pending?.phase !== "choosing") {
           return $.model;
@@ -140,16 +165,39 @@ export const SaveDecisionProvider = Html.component({
           ),
         );
       },
-      RequestedCloseSaveDecision: () => ({ requests, pending: null }),
-      SucceededSave: ({ request }) =>
-        pending?.request === request ? { requests, pending: null } : $.model,
+      RequestedCloseSaveDecision: () =>
+        $.set({ requests, pending: null }).run(
+          ...answer(pending?.agent ?? null, declined),
+        ),
+      SucceededSave: ({ request, etag }) =>
+        pending?.request === request
+          ? $.set({ requests, pending: null }).run(
+              ...answer(pending.agent, {
+                _tag: "Confirmed",
+                result: { saved: true, document: { etag } },
+              }),
+            )
+          : $.model,
       FailedSave: ({ request, error }) =>
         pending?.request === request && error.decisions.length > 0
-          ? ask(pending.target, pending.etag, error)
+          ? ask(pending.target, pending.etag, error, pending.agent)
           : $.set({
               requests,
               pending: pending?.request === request ? null : pending,
-            }).send(ToastProvider, notice(failure(error))),
+            })
+              .send(ToastProvider, notice(failure(error)))
+              .run(
+                ...(pending?.request === request
+                  ? answer(pending.agent, {
+                      _tag: "Confirmed",
+                      result: Failure.local(
+                        error.title,
+                        error.detail ?? `The host answered ${error.status}.`,
+                        "Call notebook_read, then notebook_save again.",
+                      ),
+                    })
+                  : []),
+              ),
     });
   },
 });

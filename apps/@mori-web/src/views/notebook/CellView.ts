@@ -221,7 +221,8 @@ export interface CellProps {
     readonly run: boolean;
     readonly save: boolean;
   };
-  readonly glowing: boolean;
+  /** The key of the glow the cell shows, or undefined for none. */
+  readonly glow: string | undefined;
   /** Whether the cell's action menu is open. */
   readonly menu: boolean;
   /** Whether the cell's action menu or its context menu is open. */
@@ -796,10 +797,9 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
     h.span
       .class("nb-state")
       .attrs({ "aria-hidden": "true", title: cell.detail ?? stateText(cell) }),
-    props.glowing &&
-      cell.execution !== null &&
+    props.glow !== undefined &&
       h.span
-        .key(`glow-${cell.execution}`)
+        .key(`glow-${props.glow}`)
         .class("nb-glow")
         .style({ animationDelay: delayOf(cell.layer) }),
     handle !== false && props.lifted
