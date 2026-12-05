@@ -5,7 +5,9 @@
  * A completed cell execution is current while its code fingerprint matches its cell,
  * every variable it read still holds the revision it recorded in `depends_on`, every
  * name it recorded as unbound is still unbound, and the executions that bound those
- * variables are current themselves. Otherwise it is outdated. Its reason is the first
+ * variables are current themselves. A name bound only by a result from an earlier
+ * runtime counts as unbound, as the runtime recorded it, until its runtime or a later
+ * execution binds it again. Otherwise it is outdated. Its reason is the first
  * of `replaced`, `updated`, and `edited` that applies to the execution itself, and
  * failing those, the reason of an outdated execution that bound a value it read.
  *
@@ -90,9 +92,12 @@ export interface Execution {
   readonly runtime_id: string | null;
   readonly code_fingerprint: string;
   readonly state:
-    | { readonly status: "queued" | "running" }
+    | { readonly status: "queued" }
+    | { readonly status: "running"; readonly started_at?: string }
     | {
         readonly status: "completed";
+        readonly started_at?: string | null;
+        readonly completed_at?: string | null;
         readonly outcome: { readonly kind: Outcome; readonly reason?: string };
         readonly depends_on: Readonly<Record<string, Revision | null>>;
       };
@@ -223,7 +228,11 @@ export function compute(inputs: Inputs): ReadonlyMap<string, Freshness> {
         const named = byName.get(name) ?? [];
 
         if (revision === null) {
-          if (named.length > 0) {
+          if (
+            named.some((bound) =>
+              boundSince(executions.get(bound.execution_id), execution),
+            )
+          ) {
             note({ reason: "replaced", detail: `${name} is now bound` });
           }
 
@@ -349,6 +358,37 @@ export function compute(inputs: Inputs): ReadonlyMap<string, Freshness> {
   }
 
   return result;
+}
+
+/**
+ * Whether `binder` bound a name after `reader` recorded it as unbound.
+ *
+ * The runtime records a name that only an earlier runtime's result binds as unbound, so
+ * such a binding leaves the reader current. A binding counts when its execution ran in
+ * the reader's runtime, or started or completed after the reader completed, even if its
+ * runtime has since ended.
+ */
+function boundSince(binder: Execution | undefined, reader: Execution): boolean {
+  if (binder === undefined) {
+    return false;
+  }
+  if (binder.runtime_id === reader.runtime_id) {
+    return true;
+  }
+  const boundAt =
+    binder.state.status === "completed"
+      ? (binder.state.completed_at ?? binder.state.started_at)
+      : binder.state.status === "running"
+        ? binder.state.started_at
+        : undefined;
+  const readAt =
+    reader.state.status === "completed" ? reader.state.completed_at : undefined;
+
+  return (
+    typeof boundAt === "string" &&
+    typeof readAt === "string" &&
+    Date.parse(boundAt) > Date.parse(readAt)
+  );
 }
 
 /**

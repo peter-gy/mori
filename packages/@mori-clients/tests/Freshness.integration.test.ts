@@ -108,6 +108,41 @@ describe("freshness over a live host", () => {
     expect(residency().get("b")).toBe("live");
   });
 
+  it("keeps a reader of a name bound only by an earlier runtime current until it is bound again", async () => {
+    await started([
+      ["a", "let x = 1"],
+      ["b", "use x\nshow done"],
+    ]);
+    await run(["a"]);
+    const before = session!.state.runtime?.id;
+    expect((await session!.client.restart()).ok).toBe(true);
+    await session!.waitFor(
+      (state) =>
+        state.runtime !== null &&
+        state.runtime.id !== before &&
+        state.runtime.state.status === "ready",
+    );
+
+    // The new runtime holds no x, so b records it as unbound while a's binding stays
+    // published from the earlier runtime.
+    await run(["b"]);
+    const { current } = Freshness.cellExecutions(session!.state.executions);
+    const read = current.get("b")?.state;
+    expect(read?.status === "completed" ? read.depends_on : undefined).toEqual({
+      x: null,
+    });
+    expect(freshness().get("b")).toMatchObject({ status: "current" });
+    expect(residency().get("b")).toBe("live");
+    expect(Freshness.needsRun(freshness().get("b")!, residency().get("b"))).toBe(false);
+
+    await run(["a"]);
+    expect(freshness().get("b")).toMatchObject({
+      status: "outdated",
+      reason: "replaced",
+      detail: "x is now bound",
+    });
+  });
+
   it("marks an edited cell and everything that read from it as edited", async () => {
     await started([
       ["a", "let x = 1"],

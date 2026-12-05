@@ -19,7 +19,7 @@
  * the runtime does. Residency is the client's: a cell is up to date, current and live, only
  * if the live runtime executed it and holds the values it bound and read.
  *
- * @covers packages/@mori-clients/src/Freshness.ts 8d4835ccd8f624fc
+ * @covers packages/@mori-clients/src/Freshness.ts 926a96a78f001a6c
  * @covers packages/@mori-core/src/Notebook.ts 4622d93a44cfaee0
  * @covers packages/@mori-core/src/internal/executions.ts fe5610ed1b0e142b
  * @covers packages/@mori-js/src/internal/engine.ts 1152a2e689b7f6a8
@@ -38,6 +38,9 @@ interface Execution {
   readonly fingerprint: number;
   readonly status: "running" | "completed";
   readonly dependsOn: Record<string, Freshness.Revision | null>;
+  // The ticks of the model's clock at which it started and completed.
+  readonly startedAt: number;
+  readonly completedAt: number;
 }
 
 const cells: ReadonlyArray<CellId> = ["a", "b"];
@@ -56,6 +59,15 @@ const latest = new Map<CellId, Execution | null>([
   ["b", null],
 ]);
 let executions = 0;
+// A clock that every start and completion of an execution advances.
+let clock = 0;
+const tick = () => {
+  clock += 1;
+  return clock;
+};
+/** The clock's tick as the timestamp a host stamps on an execution. */
+const timestamp = (at: number) =>
+  "2026-10-01T09:20:" + (at < 10 ? "0" : "") + String(at) + "Z";
 // The published variable `x`, retained after its runtime ends, and the execution the
 // live namespace binds `x` to, as `Executions` keeps `#names`.
 let variable: string | "none" = "none";
@@ -68,7 +80,7 @@ const end = () => {
   const cell = running();
   const execution = cell === undefined ? null : (latest.get(cell) ?? null);
   if (cell !== undefined && execution !== null) {
-    latest.set(cell, { ...execution, status: "completed" });
+    latest.set(cell, { ...execution, status: "completed", completedAt: tick() });
   }
   namespace = "none";
   status = "ended";
@@ -159,6 +171,8 @@ export const run = (cell: CellId) => {
     fingerprint: fingerprint.get(cell) ?? 0,
     status: "running",
     dependsOn: {},
+    startedAt: tick(),
+    completedAt: 0,
   });
 };
 
@@ -172,12 +186,13 @@ export const finish = () => {
   if (cell === "a") {
     variable = execution.id;
     namespace = execution.id;
-    latest.set(cell, { ...execution, status: "completed" });
+    latest.set(cell, { ...execution, status: "completed", completedAt: tick() });
     return;
   }
   latest.set(cell, {
     ...execution,
     status: "completed",
+    completedAt: tick(),
     dependsOn: {
       x: namespace === "none" ? null : { execution_id: namespace, update: 0 },
     },
@@ -205,9 +220,11 @@ const inputs = (): Freshness.Inputs => {
         code_fingerprint: "f" + String(execution.fingerprint),
         state:
           execution.status === "running"
-            ? { status: "running" }
+            ? { status: "running", started_at: timestamp(execution.startedAt) }
             : {
                 status: "completed",
+                started_at: timestamp(execution.startedAt),
+                completed_at: timestamp(execution.completedAt),
                 outcome: { kind: "succeeded" },
                 depends_on: execution.dependsOn,
               },
@@ -256,8 +273,10 @@ const upToDate = (cell: CellId) => {
 /**
  * The protocol's definition of a current result, written out for the two cells: its
  * fingerprint matches, and a read of `x` that `b` recorded names the revision the
- * published variable holds, bound by a current `a`, or names none while no variable is
- * published. An execution a stop cancelled before it read `x` recorded no read.
+ * published variable holds, bound by a current `a`, or names none while `x` is unbound
+ * for `b`. A variable published by an earlier runtime's `a` that completed before `b`
+ * leaves `x` unbound, as the runtime recorded it. An execution a stop cancelled before it
+ * read `x` recorded no read.
  */
 const protocolCurrent = (cell: CellId): boolean => {
   const execution = latest.get(cell);
@@ -277,7 +296,15 @@ const protocolCurrent = (cell: CellId): boolean => {
   }
   const read = execution.dependsOn.x;
   if (read === null || read === undefined) {
-    return variable === "none";
+    const binder = latest.get("a");
+    return (
+      variable === "none" ||
+      (binder !== null &&
+        binder !== undefined &&
+        binder.id === variable &&
+        binder.runtime !== execution.runtime &&
+        binder.completedAt < execution.completedAt)
+    );
   }
   return variable === read.execution_id && protocolCurrent("a");
 };
