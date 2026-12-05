@@ -39,7 +39,7 @@ Pass a CSV, TSV, JSON, NDJSON, or Parquet path in `files`, or let `directory` di
 
 Set `dataEngine: "sqlite"` to query tabular data in SQLite. SQLite stores integers, floating-point values, and binary data in native columns. Dates, decimals, nested values, and integers wider than signed 64 bits are stored as text. `dataEngine` defaults to the scratch engine, which is DuckDB by default. Database files open in their original engines.
 
-Set `allowImport: true` on a rooted SQL project to expose `mori.file.import`. Send up to 16 MiB as `application/octet-stream` to `POST /api/marimo/v1/projects/{project_id}/files?filename={filename}`. The response contains the registered notebook. Send the same filename, bytes, and `Idempotency-Key` to retry within the host's receipt window. Uploads stay in `.mori-imports` under the project root and open read-only. When exporting a database for upload, checkpoint and close it to include changes that may be in its write-ahead log. [Browser walkthrough](../../apps/@mori-cli/README.md#open-data)
+Set `allowImport: true` on a rooted SQL project to expose `mori.files.import`. Send up to 16 MiB as `application/octet-stream` to `POST /api/marimo/v1/extensions/mori.files/projects/{project_id}?filename={filename}`. The response contains the registered notebook. Send the same filename, bytes, and `Idempotency-Key` to retry within the host's receipt window. Uploads stay in `.mori-imports` under the project root and open read-only. When exporting a database for upload, checkpoint and close it to include changes that may be in its write-ahead log. [Browser walkthrough](../../apps/@mori-cli/README.md#open-data)
 
 ## Join notebooks
 
@@ -49,7 +49,7 @@ Native database files attach directly under the engine's normal transaction and 
 
 The attachments have fixed aliases for the notebook's lifetime. The notebook survives browser reconnection and runtime restart while the host is running. Stop the runtime, then delete the scratch notebook to close its attachments. Host restart ends the scratch notebook and its attachments.
 
-`GET /api/marimo/v1/projects/{project_id}/sql/sources` lists eligible source notebook IDs, their engines, and their storage modes. Send the selected IDs as `{ "left": "...", "right": "..." }` with an `Idempotency-Key` to `POST /api/marimo/v1/projects/{project_id}/sql/join`.
+`GET /api/marimo/v1/extensions/mori.sql/projects/{project_id}/sources` lists eligible source notebook IDs, their engines, and their storage modes. Send the selected IDs as `{ "left": "...", "right": "..." }` with an `Idempotency-Key` to `POST /api/marimo/v1/extensions/mori.sql/projects/{project_id}/join`.
 
 ## Retained results
 

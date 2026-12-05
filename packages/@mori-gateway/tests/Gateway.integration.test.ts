@@ -653,7 +653,7 @@ describe("Gateway.serve", () => {
       const listed = decodeHosts(
         await (await fetch(`${served.origin}/api/hosts`, { headers })).json(),
       );
-      const catalog = `${served.origin}/api/hosts/${listed[0]?.id}/marimo/notebooks/n1/sql/catalog`;
+      const catalog = `${served.origin}/api/hosts/${listed[0]?.id}/marimo/extensions/mori.sql/notebooks/n1/catalog`;
 
       const failed = await fetch(catalog, { headers });
       expect(failed.status).toBe(502);

@@ -4,10 +4,11 @@
  *
  * @module
  */
-import { defineFeature, Schemas } from "@marimo-team/host-protocol/experimental";
+import { Schemas } from "@marimo-team/host-protocol/experimental";
 import * as Problems from "@marimo-team/host-protocol/Problems";
 import { Schema } from "effect";
-import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api";
+import { HttpApiEndpoint, HttpApiSchema, OpenApi } from "effect/http-api";
+import { defineHostExtension, projectGroup } from "../defineHostExtension.ts";
 
 /** The largest supported browser upload, in bytes. */
 export const maxUploadBytes = 16 * 1024 * 1024;
@@ -32,19 +33,15 @@ const projectParams = Schema.Struct({ projectId: Schemas.ProjectId }).pipe(
   Schema.encodeKeys({ projectId: "project_id" }),
 );
 
-const formats = HttpApiEndpoint.get(
-  "fileFormats",
-  "/projects/:project_id/files/formats",
-  {
-    params: projectParams,
-    success: Formats,
-    error: Problems.Mutation.members,
-  },
-)
-  .annotate(OpenApi.Identifier, "mori.file.formats")
+const formats = HttpApiEndpoint.get("formats", "/formats", {
+  params: projectParams,
+  success: Formats,
+  error: Problems.Mutation.members,
+})
+  .annotate(OpenApi.Identifier, "mori.files.formats")
   .annotate(OpenApi.Summary, "List the file types a project imports");
 
-const importFile = HttpApiEndpoint.post("importFile", "/projects/:project_id/files", {
+const importFile = HttpApiEndpoint.post("import", "/", {
   params: projectParams,
   query: Schema.Struct({ filename: Schema.NonEmptyString }),
   headers: Schema.Struct({ idempotencyKey: Schema.NonEmptyString }).pipe(
@@ -54,10 +51,10 @@ const importFile = HttpApiEndpoint.post("importFile", "/projects/:project_id/fil
   success: Schemas.Notebook.pipe(HttpApiSchema.status(201)),
   error: Problems.Mutation.members,
 })
-  .annotate(OpenApi.Identifier, "mori.file.import")
+  .annotate(OpenApi.Identifier, "mori.files.import")
   .annotate(OpenApi.Summary, "Import a data file and register its notebook");
 
-/** The feature's routes, which a host that imports files serves in a group of their own. */
-export const group = HttpApiGroup.make("Files").add(formats, importFile);
+/** The file extension's routes, on a project that imports files. */
+export const groups = [projectGroup("mori.files", [formats, importFile])] as const;
 
-export default defineFeature({ catalog: { endpoints: [formats, importFile] } });
+export default defineHostExtension({ name: "mori.files", groups });

@@ -1,15 +1,15 @@
 # SQL notebooks
 
-A SQL host describes its database to clients and lets them read it, preview a query, turn a selected result into SQL, and join two data notebooks. The [Effect module](../../src/features/sql.ts) defines the schemas. The host that serves SQL notebooks supplies these routes, so a host without them answers `404`. `@mori/sql` serves them for DuckDB and SQLite.
+A SQL host describes its database to clients and lets them read it, preview a query, turn a selected result into SQL, and join two data notebooks. The [Effect module](../../src/extensions/sql.ts) defines the schemas. The host that serves SQL notebooks supplies these routes, so a host without them answers `404`. `@mori/sql` serves them for DuckDB and SQLite.
 
-| Operation                | Route                                                         | Scope    |
-| ------------------------ | ------------------------------------------------------------- | -------- |
-| `mori.sql.catalog`       | `GET /notebooks/{id}/sql/catalog`                             | notebook |
-| `mori.sql.catalog.query` | `POST /notebooks/{id}/sql/catalog/query`                      | notebook |
-| `mori.sql.preview`       | `POST /notebooks/{id}/sql/preview`                            | notebook |
-| `mori.sql.selection`     | `POST /notebooks/{id}/executions/{execution_id}/relation/sql` | notebook |
-| `mori.sql.sources`       | `GET /projects/{id}/sql/sources`                              | project  |
-| `mori.sql.join`          | `POST /projects/{id}/sql/join`                                | project  |
+| Operation                | Route                                                                          | Scope    |
+| ------------------------ | ------------------------------------------------------------------------------ | -------- |
+| `mori.sql.catalog`       | `GET /extensions/mori.sql/notebooks/{id}/catalog`                              | notebook |
+| `mori.sql.catalog.query` | `POST /extensions/mori.sql/notebooks/{id}/catalog/query`                       | notebook |
+| `mori.sql.preview`       | `POST /extensions/mori.sql/notebooks/{id}/preview`                             | notebook |
+| `mori.sql.selection`     | `POST /extensions/mori.sql/notebooks/{id}/executions/{execution_id}/selection` | notebook |
+| `mori.sql.sources`       | `GET /extensions/mori.sql/projects/{id}/sources`                               | project  |
+| `mori.sql.join`          | `POST /extensions/mori.sql/projects/{id}/join`                                 | project  |
 
 A notebook lists a notebook operation only when its engine serves it, so a client reads the notebook's `operations` to decide which controls to show. A composite notebook whose SQL cells run in a SQL host lists `mori.sql.selection` alone. A project lists `mori.sql.sources` and `mori.sql.join` when it joins its data notebooks.
 

@@ -213,7 +213,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
   const projectOperations = [
     ...sqlOperations,
     "notebook.create",
-    ...(importRoot === null ? [] : ["mori.file.import", "mori.file.formats"]),
+    ...(importRoot === null ? [] : ["mori.files.import", "mori.files.formats"]),
   ];
   const host = yield* Host.make({
     features: [Features.sql, Features.files],

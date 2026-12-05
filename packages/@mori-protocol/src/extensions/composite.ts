@@ -1,11 +1,10 @@
 /** Engine status, linked-source provenance, and the engine segments of composite runs.
  *
  * The lifetime and reset behavior of each object are specified in
- * [spec.md](../../features/composite/spec.md).
+ * [spec.md](../../extensions/composite/spec.md).
  *
  * @module
  */
-import { defineFeature } from "@marimo-team/host-protocol/experimental";
 import {
   CellId,
   Etag,
@@ -16,6 +15,7 @@ import {
   Timestamp,
 } from "@marimo-team/host-protocol/Schemas";
 import { Schema } from "effect";
+import { defineHostExtension } from "../defineHostExtension.ts";
 
 const Engine = Schema.Struct({
   status: Schema.Literals(["idle", "starting", "ready", "unavailable", "ended"]),
@@ -145,7 +145,8 @@ export const Segment = Schema.Struct({
   inputs: Schema.Array(Transfer),
 }).annotate({ identifier: "MoriSegment" });
 
-export default defineFeature({
+export default defineHostExtension({
+  name: "mori.composite",
   objects: [
     {
       kind: "mori.composite",

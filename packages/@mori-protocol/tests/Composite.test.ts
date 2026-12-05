@@ -4,7 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { events } from "../src/Contract.ts";
 
 const fixture = new URL(
-  "../features/composite/fixtures/notebook-events.sse",
+  "../extensions/composite/fixtures/notebook-events.sse",
   import.meta.url,
 );
 

@@ -1,22 +1,22 @@
 # File import
 
-A project that imports files accepts an upload and registers a notebook for it. The [Effect module](../../src/features/files.ts) defines the schemas. The host that imports files supplies these routes, so a host without them answers `404`. `@mori/sql` serves them for CSV, TSV, JSON, Parquet, DuckDB, and SQLite files.
+A project that imports files accepts an upload and registers a notebook for it. The [Effect module](../../src/extensions/files.ts) defines the schemas. The host that imports files supplies these routes, so a host without them answers `404`. `@mori/sql` serves them for CSV, TSV, JSON, Parquet, DuckDB, and SQLite files.
 
-| Operation           | Route                                       |
-| ------------------- | ------------------------------------------- |
-| `mori.file.formats` | `GET /projects/{id}/files/formats`          |
-| `mori.file.import`  | `POST /projects/{id}/files?filename={name}` |
+| Operation            | Route                                                       |
+| -------------------- | ----------------------------------------------------------- |
+| `mori.files.formats` | `GET /extensions/mori.files/projects/{id}/formats`          |
+| `mori.files.import`  | `POST /extensions/mori.files/projects/{id}?filename={name}` |
 
-A project lists `mori.file.import` in its `operations` when it imports files, and `mori.file.formats` answers for the same projects.
+A project lists `mori.files.import` in its `operations` when it imports files, and `mori.files.formats` answers for the same projects.
 
 ## Formats
 
-`mori.file.formats` answers the extensions the project imports, a name people know each format by, and `max_bytes`, the largest file it accepts, as in the [formats example](fixtures/formats.json). A client offers only those extensions and refuses a larger file before it uploads.
+`mori.files.formats` answers the extensions the project imports, a name people know each format by, and `max_bytes`, the largest file it accepts, as in the [formats example](fixtures/formats.json). A client offers only those extensions and refuses a larger file before it uploads.
 
 ## Import
 
 ```http
-POST /projects/sql/files?filename=orders.csv
+POST /extensions/mori.files/projects/sql?filename=orders.csv
 Content-Type: application/octet-stream
 Idempotency-Key: import-orders-1
 

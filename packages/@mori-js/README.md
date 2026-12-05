@@ -74,7 +74,7 @@ const retained = Math.round(1200 * (1 - churn) ** 12);
 
 A number takes `{ min, max, step }`, and a boolean, string, or other JSON literal takes no control. A commit through `mori.binding.commit` replaces the value in the worker and advances the variable's update, and under `autorun` the host runs `retained` and the other cells that read `churn`. The `churn` cell keeps its execution. Edits to the declaring cell apply when the runtime restarts, which also returns each live value to its source value.
 
-The host publishes `mori.syntax` from its own parser. Each literal of a cell whose every statement assigns a number, string, or boolean literal, such as `const growth = 0.08;`, is a source parameter that clients rewrite in the source. [Cell syntax](../@mori-protocol/features/syntax/spec.md)
+The host publishes `mori.syntax` from its own parser. Each literal of a cell whose every statement assigns a number, string, or boolean literal, such as `const growth = 0.08;`, is a source parameter that clients rewrite in the source. [Cell syntax](../@mori-protocol/extensions/syntax/spec.md)
 
 ## Interrupting
 

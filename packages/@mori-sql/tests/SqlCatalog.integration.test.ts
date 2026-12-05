@@ -9,7 +9,7 @@ import { data, setup, snapshot } from "./host.ts";
 type Host = Awaited<ReturnType<typeof setup>>;
 
 const endpoint = (s: Host, id: string = s.handle.id) =>
-  `${s.url}/notebooks/${id}/sql/catalog`;
+  `${s.url}/extensions/mori.sql/notebooks/${id}/catalog`;
 const headers = { authorization: "Bearer local-sql" };
 
 async function catalog(s: Host) {

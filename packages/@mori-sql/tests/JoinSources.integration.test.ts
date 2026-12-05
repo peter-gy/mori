@@ -69,7 +69,7 @@ it.each(["duckdb", "sqlite"] as const)(
       });
       try {
         const before = await Promise.all([Fs.readFile(left), Fs.readFile(right)]);
-        const endpoint = s.url + "/projects/" + s.sql.projectId + "/sql";
+        const endpoint = s.url + "/extensions/mori.sql/projects/" + s.sql.projectId;
         const listed = await fetch(endpoint + "/sources", { headers });
         expect(listed.status).toBe(200);
         const sources = Schema.decodeUnknownSync(Schema.Array(Source))(
@@ -106,9 +106,12 @@ it.each(["duckdb", "sqlite"] as const)(
         const retry = await join(first.id, second.id, key);
         expect(await retry.json()).toEqual(body);
 
-        const catalog = await fetch(`${s.url}/notebooks/${record.id}/sql/catalog`, {
-          headers,
-        });
+        const catalog = await fetch(
+          `${s.url}/extensions/mori.sql/notebooks/${record.id}/catalog`,
+          {
+            headers,
+          },
+        );
         expect(catalog.status).toBe(200);
         const relations = Schema.decodeUnknownSync(Catalog)(
           await catalog.json(),
@@ -199,9 +202,12 @@ it.each(["duckdb", "sqlite"] as const)(
           ).toMatchObject({
             outcome: { kind: "succeeded" },
           });
-          const fresh = await fetch(`${s.url}/notebooks/${record.id}/sql/catalog`, {
-            headers,
-          });
+          const fresh = await fetch(
+            `${s.url}/extensions/mori.sql/notebooks/${record.id}/catalog`,
+            {
+              headers,
+            },
+          );
           const updated = Schema.decodeUnknownSync(Catalog)(await fresh.json());
           expect(updated.schemas).toContain("memory.source_1.sales archive");
           expect(updated.relations.map((relation) => relation.reference)).toContain(
@@ -213,8 +219,11 @@ it.each(["duckdb", "sqlite"] as const)(
         await Effect.runPromise(handle.awaitEnded(stopped.id));
         data(await notebook.delete());
         expect(
-          (await fetch(`${s.url}/notebooks/${record.id}/sql/catalog`, { headers }))
-            .status,
+          (
+            await fetch(`${s.url}/extensions/mori.sql/notebooks/${record.id}/catalog`, {
+              headers,
+            })
+          ).status,
         ).toBe(404);
       } finally {
         await s.close();
@@ -248,7 +257,7 @@ it.each(["duckdb", "sqlite"] as const)(
         cellFormat: "raw",
       });
       try {
-        const endpoint = s.url + "/projects/" + s.sql.projectId + "/sql";
+        const endpoint = s.url + "/extensions/mori.sql/projects/" + s.sql.projectId;
         const sources = Schema.decodeUnknownSync(Schema.Array(Source))(
           await (await fetch(endpoint + "/sources", { headers })).json(),
         );

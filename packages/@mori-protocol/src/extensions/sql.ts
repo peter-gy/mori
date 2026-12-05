@@ -1,5 +1,4 @@
 /** Catalog inspection and result selection for SQL notebooks. @module */
-import { defineFeature } from "@marimo-team/host-protocol/experimental";
 import * as Problems from "@marimo-team/host-protocol/Problems";
 import {
   ExecutionId,
@@ -9,9 +8,14 @@ import {
   ProjectId,
 } from "@marimo-team/host-protocol/Schemas";
 import { Schema } from "effect";
-import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api";
-import * as Relations from "./relations.ts";
-import { ExportSelection, StaleRelationProblem } from "./relations.ts";
+import { HttpApiEndpoint, HttpApiSchema, OpenApi } from "effect/http-api";
+import {
+  defineHostExtension,
+  notebookGroup,
+  projectGroup,
+} from "../defineHostExtension.ts";
+import * as Relations from "../features/relations.ts";
+import { ExportSelection, StaleRelationProblem } from "../features/relations.ts";
 
 /** A database column and the constraints available to the author. */
 export const Column = Schema.Struct({
@@ -45,17 +49,13 @@ export const Catalog = Schema.Struct({
 }).annotate({ identifier: "MoriSqlCatalog" });
 export type Catalog = typeof Catalog.Type;
 
-const catalog = HttpApiEndpoint.get(
-  "sqlCatalog",
-  "/notebooks/:notebook_id/sql/catalog",
-  {
-    params: Schema.Struct({ notebookId: NotebookId }).pipe(
-      Schema.encodeKeys({ notebookId: "notebook_id" }),
-    ),
-    success: Catalog,
-    error: [...Problems.Common.members, Problems.UnsupportedOperationProblem],
-  },
-)
+const catalog = HttpApiEndpoint.get("catalog", "/catalog", {
+  params: Schema.Struct({ notebookId: NotebookId }).pipe(
+    Schema.encodeKeys({ notebookId: "notebook_id" }),
+  ),
+  success: Catalog,
+  error: [...Problems.Common.members, Problems.UnsupportedOperationProblem],
+})
   .annotate(OpenApi.Identifier, "mori.sql.catalog")
   .annotate(OpenApi.Summary, "Read the database schema and relation definitions");
 
@@ -67,22 +67,18 @@ export const CatalogQuery = Schema.Struct({
 });
 export type CatalogQuery = typeof CatalogQuery.Type;
 
-const catalogQuery = HttpApiEndpoint.post(
-  "querySqlCatalog",
-  "/notebooks/:notebook_id/sql/catalog/query",
-  {
-    params: Schema.Struct({ notebookId: NotebookId }).pipe(
-      Schema.encodeKeys({ notebookId: "notebook_id" }),
-    ),
-    payload: CatalogQuery,
-    success: Relations.Result,
-    error: [
-      ...Problems.Common.members,
-      Problems.UnsupportedOperationProblem,
-      StaleRelationProblem,
-    ],
-  },
-)
+const catalogQuery = HttpApiEndpoint.post("queryCatalog", "/catalog/query", {
+  params: Schema.Struct({ notebookId: NotebookId }).pipe(
+    Schema.encodeKeys({ notebookId: "notebook_id" }),
+  ),
+  payload: CatalogQuery,
+  success: Relations.Result,
+  error: [
+    ...Problems.Common.members,
+    Problems.UnsupportedOperationProblem,
+    StaleRelationProblem,
+  ],
+})
   .annotate(OpenApi.Identifier, "mori.sql.catalog.query")
   .annotate(OpenApi.Summary, "Read a page or profile from a live catalog relation")
   .annotate(
@@ -95,18 +91,14 @@ export const Draft = Schema.Struct({
   code: Schema.String.check(Schema.isMaxLength(16_384)),
 });
 
-const preview = HttpApiEndpoint.post(
-  "previewSqlDraft",
-  "/notebooks/:notebook_id/sql/preview",
-  {
-    params: Schema.Struct({ notebookId: NotebookId }).pipe(
-      Schema.encodeKeys({ notebookId: "notebook_id" }),
-    ),
-    payload: Draft,
-    success: Media,
-    error: Problems.Mutation.members,
-  },
-)
+const preview = HttpApiEndpoint.post("preview", "/preview", {
+  params: Schema.Struct({ notebookId: NotebookId }).pipe(
+    Schema.encodeKeys({ notebookId: "notebook_id" }),
+  ),
+  payload: Draft,
+  success: Media,
+  error: Problems.Mutation.members,
+})
   .annotate(OpenApi.Identifier, "mori.sql.preview")
   .annotate(
     OpenApi.Summary,
@@ -132,8 +124,8 @@ export const SelectionRequest = Schema.Struct({
 });
 
 const selectionQuery = HttpApiEndpoint.post(
-  "sqlSelectionQuery",
-  "/notebooks/:notebook_id/executions/:execution_id/relation/sql",
+  "selection",
+  "/executions/:execution_id/selection",
   {
     params: Schema.Struct({ notebookId: NotebookId, executionId: ExecutionId }).pipe(
       Schema.encodeKeys({ notebookId: "notebook_id", executionId: "execution_id" }),
@@ -164,7 +156,7 @@ const projectParams = Schema.Struct({ projectId: ProjectId }).pipe(
   Schema.encodeKeys({ projectId: "project_id" }),
 );
 
-const sources = HttpApiEndpoint.get("sqlSources", "/projects/:project_id/sql/sources", {
+const sources = HttpApiEndpoint.get("sources", "/sources", {
   params: projectParams,
   success: Schema.Array(Source),
   error: Problems.Mutation.members,
@@ -176,7 +168,7 @@ const sources = HttpApiEndpoint.get("sqlSources", "/projects/:project_id/sql/sou
 export const Join = Schema.Struct({ left: NotebookId, right: NotebookId });
 export type Join = typeof Join.Type;
 
-const join = HttpApiEndpoint.post("sqlJoin", "/projects/:project_id/sql/join", {
+const join = HttpApiEndpoint.post("join", "/join", {
   params: projectParams,
   headers: Schema.Struct({ idempotencyKey: Schema.NonEmptyString }).pipe(
     Schema.encodeKeys({ idempotencyKey: "idempotency-key" }),
@@ -188,17 +180,13 @@ const join = HttpApiEndpoint.post("sqlJoin", "/projects/:project_id/sql/join", {
   .annotate(OpenApi.Identifier, "mori.sql.join")
   .annotate(OpenApi.Summary, "Create a SQL notebook with two read-only attachments");
 
-/** The feature's routes, which a SQL host serves in a group of their own. */
-export const group = HttpApiGroup.make("Sql").add(
-  sources,
-  join,
-  catalog,
-  preview,
-  catalogQuery,
-  selectionQuery,
-);
+/**
+ * The SQL extension's routes: catalog reads, draft previews and Selection SQL on a
+ * notebook, and attachable sources and joins on a project.
+ */
+export const groups = [
+  notebookGroup("mori.sql", [catalog, preview, catalogQuery, selectionQuery]),
+  projectGroup("mori.sql", [sources, join]),
+] as const;
 
-export default defineFeature({
-  catalog: { endpoints: [sources, join] },
-  notebook: { endpoints: [catalog, preview, catalogQuery, selectionQuery] },
-});
+export default defineHostExtension({ name: "mori.sql", groups });

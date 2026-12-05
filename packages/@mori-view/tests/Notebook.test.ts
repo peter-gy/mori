@@ -475,7 +475,10 @@ describe("Notebook.SqlCatalog", () => {
         assert.strictEqual(result._tag, "Success");
         assert.deepStrictEqual(
           host.requests.map((request) => request.path),
-          ["/notebooks/n1/sql/catalog", "/notebooks/n1/sql/catalog"],
+          [
+            "/extensions/mori.sql/notebooks/n1/catalog",
+            "/extensions/mori.sql/notebooks/n1/catalog",
+          ],
         );
       }).pipe(Effect.provide(host.layer));
     },

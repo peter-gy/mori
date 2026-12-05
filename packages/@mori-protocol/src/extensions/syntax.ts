@@ -4,14 +4,14 @@
  *
  * A host parses its own language and publishes the result as `mori.syntax`, so a client
  * never guesses a host's language from file names or source patterns. The
- * [spec](../../features/syntax/spec.md) defines the record and the rules a client
+ * [spec](../../extensions/syntax/spec.md) defines the record and the rules a client
  * follows to rewrite a literal and to decode embedded SQL.
  *
  * @module
  */
-import { defineFeature } from "@marimo-team/host-protocol/experimental";
 import { Etag, NotebookId, Range } from "@marimo-team/host-protocol/Schemas";
 import { Schema } from "effect";
+import { defineHostExtension } from "../defineHostExtension.ts";
 
 /** A literal a client may replace with another value of the same kind. */
 export const Literal = Schema.Union([
@@ -263,7 +263,8 @@ export function encode(text: string, quoted: Quoted | null): string {
   return quoted.braces ? encoded.replaceAll("{", "{{").replaceAll("}", "}}") : encoded;
 }
 
-export default defineFeature({
+export default defineHostExtension({
+  name: "mori.syntax",
   objects: [
     { kind: "mori.syntax", schema: Syntax, streams: ["notebook"], removable: false },
   ],

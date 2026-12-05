@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import * as Syntax from "../src/features/syntax.ts";
+import * as Syntax from "../src/extensions/syntax.ts";
 
 const at = (line: number, start: number, end: number) => ({
   start: { line, character: start },

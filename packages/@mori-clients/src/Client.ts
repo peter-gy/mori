@@ -228,10 +228,10 @@ export class Client {
       options,
     );
   }
-  /** Lists the project data notebooks available for SQL joins. */
+  /** Lists the file types a project imports and the largest file it accepts. */
   fileFormats(projectId: string, options: Mutation = {}) {
     return this.#reply(
-      this.#api.Host.fileFormats({
+      this.#api["mori.files.projects"].formats({
         params: { projectId: Schemas.ProjectId.make(projectId) },
         responseMode: "decoded-and-response",
       }),
@@ -239,9 +239,10 @@ export class Client {
     );
   }
 
+  /** Lists the project data notebooks available for SQL joins. */
   sqlSources(projectId: string, options: Mutation = {}) {
     return this.#reply(
-      this.#api.Host.sqlSources({
+      this.#api["mori.sql.projects"].sources({
         params: { projectId: Schemas.ProjectId.make(projectId) },
         responseMode: "decoded-and-response",
       }),
@@ -251,7 +252,7 @@ export class Client {
   /** Creates a scratch SQL notebook over two admitted data notebooks. */
   sqlJoin(projectId: string, left: string, right: string, options: Mutation = {}) {
     return this.#reply(
-      this.#api.Host.sqlJoin({
+      this.#api["mori.sql.projects"].join({
         params: { projectId: Schemas.ProjectId.make(projectId) },
         payload: {
           left: Schemas.NotebookId.make(left),
@@ -271,7 +272,7 @@ export class Client {
     options: Mutation = {},
   ) {
     return this.#reply(
-      this.#api.Host.importFile({
+      this.#api["mori.files.projects"].import({
         params: { projectId: Schemas.ProjectId.make(projectId) },
         query: { filename },
         payload: bytes,
@@ -310,15 +311,18 @@ export class Client {
           options,
         ),
       querySqlCatalog: (payload: Sql.CatalogQuery) =>
-        this.#send(api.querySqlCatalog({ params, payload })),
+        this.#send(this.#api["mori.sql"].queryCatalog({ params, payload })),
       previewSqlDraft: (code: string, options: Mutation = {}) =>
         this.#reply(
-          api.previewSqlDraft({ ...call(options), payload: { code } }),
+          this.#api["mori.sql"].preview({ ...call(options), payload: { code } }),
           options,
         ),
       sqlCatalog: (options: Mutation = {}) =>
         this.#reply(
-          api.sqlCatalog({ params, responseMode: "decoded-and-response" }),
+          this.#api["mori.sql"].catalog({
+            params,
+            responseMode: "decoded-and-response",
+          }),
           options,
         ),
       edit: (
@@ -439,7 +443,7 @@ export class Client {
         selection: Relations.ExportSelection,
       ) =>
         this.#send(
-          api.sqlSelectionQuery({
+          this.#api["mori.sql"].selection({
             params: { ...params, executionId: Schemas.ExecutionId.make(execution) },
             payload: { revision, selection },
           }),

@@ -1,5 +1,5 @@
 /**
- * The `sql` and `files` protocol features that SQL hosts serve.
+ * The `mori.sql` and `mori.files` host API extensions that SQL hosts serve.
  *
  * {@link sql} serves catalog reads, draft previews, Selection SQL, and project joins.
  * {@link files} serves file import. Pass both to `Host.make` with `features`, offer
@@ -40,7 +40,7 @@ import type * as Files from "@mori/protocol/Files";
 import { maxUploadBytes } from "@mori/protocol/Files";
 import * as Relations from "@mori/protocol/Relations";
 import type * as Sql from "@mori/protocol/Sql";
-import { Context, Effect, Option, Stream } from "effect";
+import { Context, Effect, Layer, Option, Stream } from "effect";
 import type { HttpServerRequest } from "effect/http";
 import { HttpServerResponse } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
@@ -114,7 +114,7 @@ export interface Upload {
   readonly key: string;
 }
 
-/** What a project offers for `mori.file.import` and `mori.file.formats`. */
+/** What a project offers for `mori.files.import` and `mori.files.formats`. */
 export class FileImport extends Context.Service<
   FileImport,
   {
@@ -170,98 +170,107 @@ export const selectionQuery = (
   );
 
 /**
- * The `sql` feature. A notebook serves each `mori.sql.*` notebook operation its
+ * The `mori.sql` extension. A notebook serves each `mori.sql.*` notebook operation its
  * {@link SqlEngine} implements, and a project serves joins through its
  * {@link SqlProject}.
  */
 export const sql = Feature.make(SqlApi, {
-  handlers: HttpApiBuilder.group(SqlApi, "Sql", (handlers) =>
-    Effect.gen(function* () {
-      const host = yield* Host.Service;
+  handlers: Layer.mergeAll(
+    HttpApiBuilder.group(SqlApi, "mori.sql.projects", (handlers) =>
+      Effect.gen(function* () {
+        const host = yield* Host.Service;
 
-      return handlers
-        .handle("sqlSources", ({ params }) =>
-          host.project(params.projectId, "mori.sql.sources", SqlProject).pipe(
-            Effect.flatMap((project) => project.sources),
-            Http.declared(),
-          ),
-        )
-        .handle("sqlJoin", ({ params, payload, headers }) =>
-          host
-            .mutate(
-              {
-                operation: "mori.sql.join",
-                notebookId: null,
-                key: headers.idempotencyKey,
-                payload: { projectId: params.projectId, selection: payload },
-              },
-              host
-                .project(params.projectId, "mori.sql.join", SqlProject)
-                .pipe(
-                  Effect.flatMap((project) =>
-                    project.join(payload, headers.idempotencyKey),
+        return handlers
+          .handle("sources", ({ params }) =>
+            host.project(params.projectId, "mori.sql.sources", SqlProject).pipe(
+              Effect.flatMap((project) => project.sources),
+              Http.declared(),
+            ),
+          )
+          .handle("join", ({ params, payload, headers }) =>
+            host
+              .mutate(
+                {
+                  operation: "mori.sql.join",
+                  notebookId: null,
+                  key: headers.idempotencyKey,
+                  payload: { projectId: params.projectId, selection: payload },
+                },
+                host
+                  .project(params.projectId, "mori.sql.join", SqlProject)
+                  .pipe(
+                    Effect.flatMap((project) =>
+                      project.join(payload, headers.idempotencyKey),
+                    ),
                   ),
-                ),
-            )
-            .pipe(Http.declared()),
-        )
-        .handle("sqlCatalog", ({ params }) =>
-          Effect.flatMap(host.notebook(params.notebookId), (notebook) =>
-            notebook.use(SqlEngine, ({ catalog }) =>
-              Effect.gen(function* () {
-                if (catalog === undefined) {
-                  return yield* unsupported("The notebook has no SQL catalog");
-                }
-                const document = yield* notebook.document;
-                return yield* catalog(document).pipe(Effect.mapError(internal));
-              }),
+              )
+              .pipe(Http.declared()),
+          );
+      }),
+    ),
+    HttpApiBuilder.group(SqlApi, "mori.sql", (handlers) =>
+      Effect.gen(function* () {
+        const host = yield* Host.Service;
+
+        return handlers
+          .handle("catalog", ({ params }) =>
+            Effect.flatMap(host.notebook(params.notebookId), (notebook) =>
+              notebook.use(SqlEngine, ({ catalog }) =>
+                Effect.gen(function* () {
+                  if (catalog === undefined) {
+                    return yield* unsupported("The notebook has no SQL catalog");
+                  }
+                  const document = yield* notebook.document;
+                  return yield* catalog(document).pipe(Effect.mapError(internal));
+                }),
+              ),
             ),
-          ),
-        )
-        .handle("querySqlCatalog", ({ params, payload }) =>
-          Effect.flatMap(host.notebook(params.notebookId), (notebook) =>
-            notebook.use(SqlEngine, ({ queryCatalog }) =>
-              Effect.gen(function* () {
-                if (queryCatalog === undefined) {
-                  return yield* unsupported(
-                    "This engine cannot query live catalog relations",
+          )
+          .handle("queryCatalog", ({ params, payload }) =>
+            Effect.flatMap(host.notebook(params.notebookId), (notebook) =>
+              notebook.use(SqlEngine, ({ queryCatalog }) =>
+                Effect.gen(function* () {
+                  if (queryCatalog === undefined) {
+                    return yield* unsupported(
+                      "This engine cannot query live catalog relations",
+                    );
+                  }
+                  return yield* queryCatalog(payload).pipe(
+                    Effect.catchTag("BackendError", (error) =>
+                      Effect.fail(internal(error)),
+                    ),
                   );
-                }
-                return yield* queryCatalog(payload).pipe(
-                  Effect.catchTag("BackendError", (error) =>
-                    Effect.fail(internal(error)),
-                  ),
-                );
-              }),
+                }),
+              ),
             ),
-          ),
-        )
-        .handle("previewSqlDraft", ({ params, payload }) =>
-          Effect.flatMap(host.notebook(params.notebookId), (notebook) =>
-            notebook.use(SqlEngine, ({ preview }) =>
-              Effect.gen(function* () {
-                if (preview === undefined) {
-                  return yield* unsupported(
-                    "This engine has no protected SQL draft preview",
-                  );
-                }
-                const document = yield* notebook.document;
-                return yield* preview(document, payload.code);
-              }),
+          )
+          .handle("preview", ({ params, payload }) =>
+            Effect.flatMap(host.notebook(params.notebookId), (notebook) =>
+              notebook.use(SqlEngine, ({ preview }) =>
+                Effect.gen(function* () {
+                  if (preview === undefined) {
+                    return yield* unsupported(
+                      "This engine has no protected SQL draft preview",
+                    );
+                  }
+                  const document = yield* notebook.document;
+                  return yield* preview(document, payload.code);
+                }),
+              ),
+            ).pipe(Effect.interruptible),
+          )
+          .handle("selection", ({ params, payload }) =>
+            Effect.flatMap(host.notebook(params.notebookId), (notebook) =>
+              selectionQuery(
+                notebook,
+                params.executionId,
+                payload.revision,
+                payload.selection,
+              ),
             ),
-          ).pipe(Effect.interruptible),
-        )
-        .handle("sqlSelectionQuery", ({ params, payload }) =>
-          Effect.flatMap(host.notebook(params.notebookId), (notebook) =>
-            selectionQuery(
-              notebook,
-              params.executionId,
-              payload.revision,
-              payload.selection,
-            ),
-          ),
-        );
-    }),
+          );
+      }),
+    ),
   ),
   operations: {
     "mori.sql.catalog": (services) => engine(services)?.catalog !== undefined,
@@ -310,7 +319,7 @@ const readUpload = (request: HttpServerRequest.HttpServerRequest) =>
   );
 
 /**
- * The `files` feature. A project that lists `mori.file.import` and offers a
+ * The `mori.files` extension. A project that lists `mori.files.import` and offers a
  * {@link FileImport} lists its formats and imports uploads of up to 16 MiB.
  *
  * The project's permission is checked before the body is read, and the upload's
@@ -318,14 +327,14 @@ const readUpload = (request: HttpServerRequest.HttpServerRequest) =>
  * the same key is refused.
  */
 export const files = Feature.make(FilesApi, {
-  handlers: HttpApiBuilder.group(FilesApi, "Files", (handlers) =>
+  handlers: HttpApiBuilder.group(FilesApi, "mori.files.projects", (handlers) =>
     Effect.gen(function* () {
       const host = yield* Host.Service;
       const importer = (projectId: string) =>
-        host.project(projectId, "mori.file.import", FileImport);
+        host.project(projectId, "mori.files.import", FileImport);
 
       return handlers
-        .handle("fileFormats", ({ params }) =>
+        .handle("formats", ({ params }) =>
           importer(params.projectId).pipe(
             Effect.map((files) => ({
               formats: files.formats,
@@ -334,7 +343,7 @@ export const files = Feature.make(FilesApi, {
             Http.declared(),
           ),
         )
-        .handleRaw("importFile", ({ params, query, headers, request }) =>
+        .handleRaw("import", ({ params, query, headers, request }) =>
           Effect.gen(function* () {
             const files = yield* importer(params.projectId).pipe(Http.declared());
 
@@ -366,7 +375,7 @@ export const files = Feature.make(FilesApi, {
             return yield* host
               .mutate(
                 {
-                  operation: "mori.file.import",
+                  operation: "mori.files.import",
                   notebookId: null,
                   key: headers.idempotencyKey,
                   payload: {

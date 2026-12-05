@@ -623,7 +623,7 @@ it.each(["unchanged", "saved", "replaced"] as const)(
       // with 502. The pane reads it again instead of stopping at an error.
       let reads = 0;
       if (revision !== "replaced") {
-        await page.route("**/sql/catalog", (route) =>
+        await page.route("**/mori.sql/notebooks/*/catalog", (route) =>
           reads++ === 0 ? route.fulfill(unreachable) : route.fallback(),
         );
       }
@@ -686,7 +686,7 @@ it("offers Retry once the database schema keeps failing to load", async () => {
   const page = await browser.newPage();
   let reads = 0;
   try {
-    await page.route("**/sql/catalog", (route) => {
+    await page.route("**/mori.sql/notebooks/*/catalog", (route) => {
       reads += 1;
       return route.fulfill(unreachable);
     });
@@ -698,7 +698,7 @@ it("offers Retry once the database schema keeps failing to load", async () => {
       .waitFor({ timeout: 10_000 });
     expect(reads).toBeGreaterThanOrEqual(4);
 
-    await page.unroute("**/sql/catalog");
+    await page.unroute("**/mori.sql/notebooks/*/catalog");
     await database.getByRole("button", { name: "Retry" }).click();
     await database
       .getByRole("searchbox", { name: "Search database" })

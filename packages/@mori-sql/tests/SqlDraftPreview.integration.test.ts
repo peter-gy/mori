@@ -12,7 +12,7 @@ const request = (
   code: string,
   signal?: AbortSignal,
 ) =>
-  fetch(`${host.url}/notebooks/${host.handle.id}/sql/preview`, {
+  fetch(`${host.url}/extensions/mori.sql/notebooks/${host.handle.id}/preview`, {
     method: "POST",
     headers: { authorization: "Bearer local-sql", "content-type": "application/json" },
     body: JSON.stringify({ code }),

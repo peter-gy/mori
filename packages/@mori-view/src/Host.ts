@@ -76,7 +76,7 @@ export const creatable = (catalog: Catalog): ReadonlyArray<Project> =>
       )
     : [];
 
-const importOperations = ["mori.file.import", "mori.file.formats"];
+const importOperations = ["mori.files.import", "mori.files.formats"];
 
 /** Rooted projects that accept data files from this client and list their file types. */
 export const importable = (catalog: Catalog): ReadonlyArray<Project> =>

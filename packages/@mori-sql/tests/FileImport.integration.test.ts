@@ -19,7 +19,7 @@ function upload(
   key: string = crypto.randomUUID(),
   token = "local-sql",
 ) {
-  const route = `${host.url}/projects/${host.sql.projectId}/files?${new URLSearchParams({ filename })}`;
+  const route = `${host.url}/extensions/mori.files/projects/${host.sql.projectId}?${new URLSearchParams({ filename })}`;
   return fetch(route, {
     method: "POST",
     headers: {
@@ -61,7 +61,7 @@ it("publishes one notebook for concurrent retransmits and refuses conflicting up
       const record = await imported(first);
       expect(await imported(retry)).toEqual(record);
       expect(record.path).toBe(".mori-imports/cities.csv");
-      expect(record.operations).not.toContain("mori.file.import");
+      expect(record.operations).not.toContain("mori.files.import");
       expect(await published.promise).toBe("same");
       expect((await upload(s, "cities.csv", csv, "new-key")).status).toBe(409);
       expect(
@@ -109,16 +109,19 @@ it("caps upload bodies delivered through the fetch handler", async () => {
   const url = new URL(s.url);
   try {
     const response = await app.handler(
-      new Request(`${s.url}/projects/${s.sql.projectId}/files?filename=large.csv`, {
-        method: "POST",
-        headers: {
-          host: url.host,
-          authorization: "Bearer local-sql",
-          "content-type": "application/octet-stream",
-          "idempotency-key": "oversized",
+      new Request(
+        `${s.url}/extensions/mori.files/projects/${s.sql.projectId}?filename=large.csv`,
+        {
+          method: "POST",
+          headers: {
+            host: url.host,
+            authorization: "Bearer local-sql",
+            "content-type": "application/octet-stream",
+            "idempotency-key": "oversized",
+          },
+          body: new Uint8Array(maxUploadBytes + 1),
         },
-        body: new Uint8Array(maxUploadBytes + 1),
-      }),
+      ),
       { remoteAddress: "127.0.0.1", localPort: Number(url.port) },
     );
     expect(response.status).toBe(413);
@@ -261,9 +264,12 @@ it("keeps the file readers disabled inside imported notebook sessions", async ()
 it("lists the file types the project imports", async () => {
   const s = await setup("duckdb", { allowImport: true });
   try {
-    const response = await fetch(`${s.url}/projects/${s.sql.projectId}/files/formats`, {
-      headers: { authorization: "Bearer local-sql" },
-    });
+    const response = await fetch(
+      `${s.url}/extensions/mori.files/projects/${s.sql.projectId}/formats`,
+      {
+        headers: { authorization: "Bearer local-sql" },
+      },
+    );
     const formats: unknown = await response.json();
 
     expect(response.status).toBe(200);

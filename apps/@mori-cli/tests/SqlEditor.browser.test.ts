@@ -77,7 +77,7 @@ it.each(engines)(
     let scratchRuns = 0;
     page.on("request", (request) => {
       const path = new URL(request.url()).pathname;
-      if (path.endsWith("/sql/catalog")) {
+      if (path.endsWith("/catalog")) {
         catalogReads++;
       }
       if (request.method() === "POST" && path.endsWith("/execute")) {
@@ -88,7 +88,7 @@ it.each(engines)(
     try {
       await page.goto(launch);
       const metadata = page.waitForResponse(
-        (response) => response.url().endsWith("/sql/catalog") && response.ok(),
+        (response) => response.url().endsWith("/catalog") && response.ok(),
       );
       await page
         .getByRole("link", { name: new RegExp(`^${databases[engine]}\\.${engine}`) })
@@ -148,7 +148,7 @@ it.each(engines)(
       // The run changes the catalog's query key, so the page aborts the catalog read
       // it superseded, and Chromium keeps no body for an aborted response.
       const refreshed = page.waitForResponse(async (response) => {
-        if (!response.url().endsWith("/sql/catalog") || !response.ok()) {
+        if (!response.url().endsWith("/catalog") || !response.ok()) {
           return false;
         }
         return response.text().then(
@@ -329,7 +329,7 @@ it("previews the latest opted-in DuckDB draft and keeps edits out of the noteboo
   let mutations = 0;
   page.on("request", (request) => {
     const path = new URL(request.url()).pathname;
-    if (path.endsWith("/sql/preview")) {
+    if (path.endsWith("/preview")) {
       submitted.push(request.postData() ?? "");
     } else if (
       request.method() !== "GET" &&
@@ -363,7 +363,7 @@ it("previews the latest opted-in DuckDB draft and keeps edits out of the noteboo
     expect(submitted[0]).toContain("333");
 
     const requested = page.waitForRequest((request) =>
-      request.url().endsWith("/sql/preview"),
+      request.url().endsWith("/preview"),
     );
     await editor.fill(
       wrap("SELECT sum(a.i * b.i) FROM range(1000000) a(i), range(1000000) b(i)"),

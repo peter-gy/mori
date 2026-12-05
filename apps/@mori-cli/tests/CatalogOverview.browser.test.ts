@@ -137,7 +137,7 @@ afterAll(async () => {
 function isCatalogRead(request: Playwright.Request) {
   return (
     request.method() === "POST" &&
-    new URL(request.url()).pathname.endsWith("/sql/catalog/query")
+    new URL(request.url()).pathname.endsWith("/catalog/query")
   );
 }
 
@@ -296,7 +296,7 @@ it.each(scenarios)(
         isCatalogRead(request) &&
         request.postData()?.includes('"kind":"profile"') === true &&
         request.postData()?.includes('"search":"tail"') === true;
-      await page.route("**/sql/catalog/query", async (route) => {
+      await page.route("**/mori.sql/notebooks/*/catalog/query", async (route) => {
         if (delayedProfile(route.request())) {
           await gate;
           await route.abort().catch(() => undefined);

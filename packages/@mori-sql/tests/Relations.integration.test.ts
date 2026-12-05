@@ -466,7 +466,7 @@ describe.each(["duckdb", "sqlite"] as const)("%s retained results", (engine) => 
       const submitted = data(await s.notebook.run({ cells: [{ id: "slow" }] }));
       await running.promise;
 
-      const endpoint = `${s.url}/notebooks/${s.handle.id}/sql/catalog`;
+      const endpoint = `${s.url}/extensions/mori.sql/notebooks/${s.handle.id}/catalog`;
       const listed = await fetch(endpoint, { headers: auth });
       expect(listed.status).toBe(200);
       const table = Schema.decodeUnknownSync(Catalog)(
@@ -725,7 +725,7 @@ async function selectionQuery(
   revision = relation.revision,
 ) {
   const response = await fetch(
-    `${s.url}/notebooks/${s.handle.id}/executions/${relation.execution_id}/relation/sql`,
+    `${s.url}/extensions/mori.sql/notebooks/${s.handle.id}/executions/${relation.execution_id}/selection`,
     {
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
@@ -819,9 +819,12 @@ describe.each(["duckdb", "sqlite"] as const)("%s selection SQL", (engine) => {
   it("uses the quoted catalog relation for a generated cell", async () => {
     const s = await setup(engine);
     try {
-      const response = await fetch(`${s.url}/notebooks/${s.handle.id}/sql/catalog`, {
-        headers: auth,
-      });
+      const response = await fetch(
+        `${s.url}/extensions/mori.sql/notebooks/${s.handle.id}/catalog`,
+        {
+          headers: auth,
+        },
+      );
       const catalog = Schema.decodeUnknownSync(Schema.fromJsonString(Catalog))(
         await response.text(),
       );

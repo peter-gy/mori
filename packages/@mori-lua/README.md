@@ -95,7 +95,7 @@ local bounce = math.sqrt(2 * gravity * 160)
 
 A number takes `{ min = …, max = …, step = … }`, and a boolean, string, or other literal takes no control. A commit through `mori.binding.commit` replaces the value in the Lua state and advances the variable's update, and under `autorun` the host runs `bounce` and the other cells that read `gravity`. A numeric live value written as a float, such as `9.8` or `10.0`, or whose grid is fractional stays a Lua float, so committing `10` binds `10.0`. Edits to the declaring cell apply when the runtime restarts, which also returns each live value to its source value.
 
-The host publishes `mori.syntax` from its parser with language `lua`. Each literal of a cell whose every statement assigns a number, string, or boolean literal, such as `local floor = 160`, is a source parameter that clients rewrite in the source. [Cell syntax](../@mori-protocol/features/syntax/spec.md)
+The host publishes `mori.syntax` from its parser with language `lua`. Each literal of a cell whose every statement assigns a number, string, or boolean literal, such as `local floor = 160`, is a source parameter that clients rewrite in the source. [Cell syntax](../@mori-protocol/extensions/syntax/spec.md)
 
 ## Interrupting
 

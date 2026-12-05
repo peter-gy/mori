@@ -43,7 +43,7 @@ Open **pricing.js** in the demo and select **Run stale** if results are missing.
 
 For a prompt, [start the demo with Python](../../README.md#add-python) and open **docstrings** under **marimo**. Choose **Run notebook**. The last cell asks for a word, and the pane beside the notebook switches to **Inputs**. Enter `iterator` under **Pending prompts** and choose **Send**. The cell lines up every place the standard library's docstrings use the word. For a composite prompt, run **members.mori**, then open **checkout.mori** and choose **Run notebook**. Its `wage` cell asks for the hourly cost of a till. Enter `31` and choose **Send**, and the staffing table prices each till count at $31 an hour.
 
-Each host declares its source parameters, cell languages, and SQL spans in [`mori.syntax`](../../packages/@mori-protocol/features/syntax/spec.md), and the app reads every host through that record.
+Each host declares its source parameters, cell languages, and SQL spans in [`mori.syntax`](../../packages/@mori-protocol/extensions/syntax/spec.md), and the app reads every host through that record.
 
 | Host       | Source parameters                                           | Live bindings         | Prompts          |
 | ---------- | ----------------------------------------------------------- | --------------------- | ---------------- |

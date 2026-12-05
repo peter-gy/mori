@@ -17,7 +17,7 @@ notebook, which names its document revision and engines. Notebook streams also c
 provenance, and `mori.segment` records, one per step of a composite run's plan, which
 name the step's engine, its executions, and the values it read from other engines. A
 segment is routed with its run, and the host sends `mori.segment.removed` when it
-releases the run. The [composite feature spec](features/composite/spec.md) defines
+releases the run. The [composite feature spec](extensions/composite/spec.md) defines
 each object's identity, lifetime, and reset behavior.
 
 Use `make(apiUrl, token)` from `@mori/protocol/Client` with Effect's HTTP
@@ -90,7 +90,7 @@ a live query that can run in the notebook, where `code` is the source of a new c
 that runs it, or `{ kind: "snapshot", reason }` when
 the execution's retained rows are the reproducible source. Use the export
 operation to save those rows. Generating SQL leaves the notebook unchanged. The
-[SQL spec](features/sql/spec.md) defines the catalog, catalog queries, draft
+[SQL spec](extensions/sql/spec.md) defines the catalog, catalog queries, draft
 previews, Selection SQL, and joins.
 
 A page carries the filtered total and rows of strings and nulls. It holds at most
@@ -117,14 +117,14 @@ defines the commit request, concurrent edits, retries, and snapshot recovery.
 Notebook streams also carry `mori.syntax`, which says how to read and edit each
 cell: its language, the literals a client may rewrite in place, and the span of SQL
 it evaluates. A host's own parser produces it with each document revision. The
-[cell syntax spec](features/syntax/spec.md) defines the record, the rewrite rules,
+[cell syntax spec](extensions/syntax/spec.md) defines the record, the rewrite rules,
 and the marimo convention clients follow when a host publishes none.
 
 A notebook's `document` carries the state mori clients share beside its cells in `app_config`: the canvas under `mori.canvas`, defined by `@mori/protocol/Canvas`, and the notebook's guidance for agents under `mori.guide`. When the notebook permits `mori.notebook.configure`, send `POST /notebooks/<notebook_id>/app-config` with the `app_config_etag` you read and the keys to replace, such as `{"base_etag": "ac-1", "set": {"mori.canvas": {...}}}`. A stale etag answers `412` with the document as it now is, and every client receives the new document on its stream. The [config spec](features/config/spec.md) defines the request and the canvas.
 
 The catalog stream carries a `mori.guide` record for each guide a host declares: one for the host, one for each engine it runs, and one for each project whose root holds an `AGENTS.md`. `Guide.compose` from `@mori/protocol/Guide` layers them for one notebook under the protocol guide every client prepends, and adds the notebook's own `mori.guide`.
 
-A project that offers `mori.file.import` also answers
+A project that offers `mori.files.import` also answers
 `GET /projects/<project_id>/files/formats` with the extensions it imports, a name
-for each, and `max_bytes`, the largest file it accepts. The [file import spec](features/files/spec.md)
+for each, and `max_bytes`, the largest file it accepts. The [file import spec](extensions/files/spec.md)
 defines the upload, its retries, and each reply.

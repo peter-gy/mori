@@ -39,7 +39,7 @@ A host publishes `mori.syntax` on the notebook stream to tell clients how to rea
 }
 ```
 
-The [Effect module](../../src/features/syntax.ts) defines the schema and the rewrite and decoding rules, and the [stream example](fixtures/notebook-events.sse) shows the record as the notebook stream carries it.
+The [Effect module](../../src/extensions/syntax.ts) defines the schema and the rewrite and decoding rules, and the [stream example](fixtures/notebook-events.sse) shows the record as the notebook stream carries it.
 
 ## Record
 

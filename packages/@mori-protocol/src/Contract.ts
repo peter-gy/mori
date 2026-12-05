@@ -1,48 +1,55 @@
 /** The HTTP operations and stream records shared by mori hosts and clients.
+ *
+ * The contract has two parts. Protocol features are candidate shared contracts that
+ * any host may serve and any client, agents included, may rely on, each with its own
+ * spec and conformance tests. Host API extensions are internal to mori's hosts and
+ * mori's clients. Each feature lives in `features/` and each extension in
+ * `extensions/`.
+ *
  * @module
  */
 import {
   Host,
   Notebook,
-  features,
+  features as upstream,
   makeHostContract,
 } from "@marimo-team/host-protocol/experimental";
 import { objects } from "@marimo-team/host-protocol/Objects";
 import { Schema } from "effect";
 import { HttpApi } from "effect/http-api";
 import type { HttpApiGroup } from "effect/http-api";
+import composite from "./extensions/composite.ts";
+import files, { groups as filesGroups } from "./extensions/files.ts";
+import sql, { groups as sqlGroups } from "./extensions/sql.ts";
+import syntax from "./extensions/syntax.ts";
 import bindings from "./features/bindings.ts";
-import composite from "./features/composite.ts";
 import config from "./features/config.ts";
-import files, { group as filesGroup } from "./features/files.ts";
 import guide from "./features/guide.ts";
 import output from "./features/output.ts";
 import relations from "./features/relations.ts";
-import sql, { group as sqlGroup } from "./features/sql.ts";
-import syntax from "./features/syntax.ts";
 import values from "./features/values.ts";
 
-/** The features every mori host serves through `@mori/core`. */
-const core = [
-  ...features,
-  values,
-  relations,
-  composite,
-  output,
-  bindings,
-  syntax,
-  guide,
-  config,
-] as const;
-const extensions = [...core, sql, files] as const;
-const contract = makeHostContract(core);
+/** mori's protocol features, beside the experimental features marimo defines. */
+export const features = [values, relations, output, bindings, guide, config] as const;
 
-/** The stream event schemas, including mori's experimental objects. */
+/** mori's host API extensions. */
+export const extensions = [syntax, composite, sql, files] as const;
+
+/**
+ * What every mori host serves through `@mori/core`: marimo's experimental features,
+ * mori's features, and the extensions whose records the core publishes.
+ */
+const served = [...upstream, ...features, syntax, composite] as const;
+const contract = makeHostContract(served);
+
+/** The stream event schemas, including mori's features and extensions. */
 export const events = contract.events;
 /** Objects and the streams that carry each one. */
 export const objectDefinitions = [
   ...objects,
-  ...extensions.flatMap((feature) => [...feature.objects]),
+  ...[...upstream, ...features, ...extensions].flatMap((feature) => [
+    ...feature.objects,
+  ]),
 ];
 /** The versioned HTTP mount shared with marimo. */
 export const basePath = "/api/marimo/v1";
@@ -50,25 +57,32 @@ export const basePath = "/api/marimo/v1";
 export const Api = contract.Api.prefix(basePath);
 
 /**
- * Mounts a feature's group under {@link basePath}.
+ * Mounts an extension's groups under {@link basePath}.
  *
- * The group carries the request validation, bearer security, and strict payload
- * parsing of the core routes, so a host package that serves it answers its requests
- * the way the core routes answer theirs.
+ * The groups carry the request validation, bearer security, and strict payload parsing
+ * of the core routes, so a host package that serves them answers its requests the way
+ * the core routes answer theirs.
  */
-const mount = <Group extends HttpApiGroup.Constraint>(group: Group) =>
+const mount = <
+  const Groups extends readonly [
+    HttpApiGroup.Constraint,
+    ...Array<HttpApiGroup.Constraint>,
+  ],
+>(
+  groups: Groups,
+) =>
   HttpApi.make("Host")
-    .add(group)
+    .add(...groups)
     .middleware(Host.RequestValidation)
     .middleware(Host.HostToken)
     .annotate(HttpApi.PayloadParseOptions, { onExcessProperty: "error" })
     .prefix(basePath);
 
-/** The `sql` feature's routes, which a SQL host serves beside {@link Api}. */
-export const SqlApi = mount(sqlGroup);
+/** The `mori.sql` extension's routes, which a SQL host serves beside {@link Api}. */
+export const SqlApi = mount(sqlGroups);
 
-/** The `files` feature's routes, which a host that imports files serves beside {@link Api}. */
-export const FilesApi = mount(filesGroup);
+/** The `mori.files` extension's routes, which a host that imports files serves beside {@link Api}. */
+export const FilesApi = mount(filesGroups);
 
 const openEvent = (stream: "catalog" | "notebook") => {
   const names = new Set([
@@ -88,14 +102,20 @@ const openEvent = (stream: "catalog" | "notebook") => {
   });
 };
 
-/** Client operations admit future event names while validating every known payload. */
+/**
+ * Every operation a client may request: the core protocol, the features, and the
+ * extensions. Its event schemas admit future event names while validating every known
+ * payload.
+ */
 export const ClientApi = HttpApi.make("Host").add(
   Host.group(
     Schema.Union([events.CatalogStreamEvent, openEvent("catalog")]),
-    ...extensions.flatMap((feature) => [...feature.catalogEndpoints]),
+    ...served.flatMap((feature) => [...feature.catalogEndpoints]),
   ),
   Notebook.group(
     Schema.Union([events.NotebookStreamEvent, openEvent("notebook")]),
-    ...extensions.flatMap((feature) => [...feature.notebookEndpoints]),
+    ...served.flatMap((feature) => [...feature.notebookEndpoints]),
   ),
+  ...sqlGroups,
+  ...filesGroups,
 );

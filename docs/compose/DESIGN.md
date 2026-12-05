@@ -1523,7 +1523,7 @@ the encoding the backend chose, as its `events` route answers with `text/event-s
 
 ### 5.3 The `composite` feature
 
-The [feature spec](../../packages/@mori-protocol/features/composite/spec.md) defines each
+The [feature spec](../../packages/@mori-protocol/extensions/composite/spec.md) defines each
 object's identity, lifetime, and reset behavior, with a stream example its tests decode.
 
 `mori.composite` is one record per composite notebook on the catalog and notebook streams,
@@ -1608,7 +1608,7 @@ from its experimental entrypoint (#12074). Hosts compose them:
 ```ts
 // packages/@mori-protocol/src/Contract.ts
 import { features, makeHostContract } from "@marimo-team/host-protocol/experimental";
-import composite from "./features/composite.ts";
+import composite from "./extensions/composite.ts";
 import values from "./features/values.ts";
 
 export const { Api: HostApi, events } = makeHostContract([

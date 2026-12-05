@@ -3,7 +3,7 @@
 A composite host publishes three objects for each composite notebook. `mori.composite`
 reports the engines a document revision uses. `mori.links` reports the notebook's link
 cells, the samples they hold, and where each sample derives from. `mori.segment` reports
-one step of a run's plan. The [Effect module](../../src/features/composite.ts) defines
+one step of a run's plan. The [Effect module](../../src/extensions/composite.ts) defines
 their schemas, and the [stream example](fixtures/notebook-events.sse) shows complete
 messages.
 
