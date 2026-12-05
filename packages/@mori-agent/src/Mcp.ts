@@ -22,6 +22,7 @@ import {
   Layer,
   Logger,
   PlatformError,
+  Schedule,
   Schema,
   Sink,
   Stdio,
@@ -138,6 +139,43 @@ const rendered = (result: Schema.Json): McpSchema.CallToolResult["content"] => {
       ];
 };
 
+/**
+ * Lists the reading tools always, and an operation's tool only while a connected host
+ * advertises the operation, so an agent sees the operations it can perform now.
+ */
+const advertisedOnly = McpServer.visibility(
+  Effect.gen(function* () {
+    const hosts = yield* Hosts.Service;
+    return ({ target }: { readonly target: string }) =>
+      Effect.map(hosts.advertised, (advertised) => {
+        const operation = Tools.operations.get(target);
+        return operation === undefined || advertised.has(operation);
+      });
+  }),
+);
+
+/**
+ * Looks for hosts every two seconds and tells the client to list the tools again when
+ * the operations they advertise change, as when a host starts or stops.
+ */
+const announce = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const hosts = yield* Hosts.Service;
+    const server = yield* McpServer.McpServer;
+    let listed = [...(yield* hosts.advertised)].sort().join(" ");
+    yield* Effect.forkScoped(
+      Effect.gen(function* () {
+        yield* hosts.hosts;
+        const now = [...(yield* hosts.advertised)].sort().join(" ");
+        if (now !== listed) {
+          listed = now;
+          yield* server.notifications["notifications/tools/list_changed"]({});
+        }
+      }).pipe(Effect.repeat(Schedule.spaced("2 seconds"))),
+    );
+  }),
+);
+
 /** How `mori mcp` reaches hosts, and the web build its renders draw pages with. */
 export interface Options extends Hosts.Options {
   /** The built web app. Without it, notebook_render draws only images and SVG. */
@@ -172,7 +210,8 @@ export const layer = (options: Options) =>
               ),
               notebook_render: rendered,
             },
-          }).pipe(Layer.provide(Handlers.layer)),
+          }).pipe(Layer.provide(Handlers.layer), Layer.provide(advertisedOnly.layer)),
+          announce,
           McpServer.resource({
             uri: "mori://guide",
             name: "mori guide",

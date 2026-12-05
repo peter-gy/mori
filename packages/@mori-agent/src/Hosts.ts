@@ -56,6 +56,11 @@ export interface Interface {
     readonly hosts: ReadonlyArray<Host>;
     readonly unreachable: ReadonlyArray<Unreachable>;
   }>;
+  /**
+   * The operations the hosts found by the last look advertise, without looking for new
+   * ones. Look with {@link Interface.hosts} to bring it up to date.
+   */
+  readonly advertised: Effect.Effect<ReadonlySet<string>>;
   /** A host by id. */
   readonly host: (id: string) => Effect.Effect<Host, Failure.Failure>;
   /**
@@ -283,6 +288,14 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     identity,
     name: options.name,
     hosts,
+    advertised: Effect.sync(
+      () =>
+        new Set(
+          [...connected.values()].flatMap(
+            (entry) => entry.catalog.state.host?.operations ?? [],
+          ),
+        ),
+    ),
     host,
     open,
     key: () => `${identity}:${Crypto.randomUUID()}`,

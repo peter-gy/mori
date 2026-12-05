@@ -106,6 +106,7 @@ async function agent(...args: ReadonlyArray<string>) {
 const Message = Schema.fromJsonString(
   Schema.Struct({
     id: Schema.optionalKey(Schema.Number),
+    method: Schema.optionalKey(Schema.String),
     result: Schema.optionalKey(Schema.Json),
     error: Schema.optionalKey(Schema.Json),
   }),
@@ -132,21 +133,27 @@ const Failed = Schema.Struct({
   outcome: Schema.String,
 });
 
-/** Spawns `mori mcp` and speaks newline-delimited JSON-RPC to it, as a harness does. */
-async function mcp() {
+/**
+ * Spawns `mori mcp` and speaks newline-delimited JSON-RPC to it, as a harness does. It
+ * finds the hosts whose records are under `home`, the demo's state by default.
+ */
+async function mcp(home = state) {
   const child = NodeChild.spawn("bun", [main, "mcp", "--name", "test-agent"], {
-    cwd: state,
-    env: { ...process.env, XDG_STATE_HOME: state, XDG_CACHE_HOME: state },
+    cwd: home,
+    env: { ...process.env, XDG_STATE_HOME: home, XDG_CACHE_HOME: home },
     stdio: ["pipe", "pipe", "pipe"],
   });
   children.add(child);
   const pending = new Map<number, (message: typeof Message.Type) => void>();
+  const notified: Array<string> = [];
   let next = 1;
   NodeReadline.createInterface({ input: child.stdout }).on("line", (line) => {
     const message = Schema.decodeUnknownSync(Message)(line);
     if (message.id !== undefined) {
       pending.get(message.id)?.(message);
       pending.delete(message.id);
+    } else if (message.method !== undefined) {
+      notified.push(message.method);
     }
   });
   const request = <S extends Schema.ConstraintDecoder<unknown, never>>(
@@ -202,6 +209,7 @@ async function mcp() {
     "";
   return {
     instructions,
+    notified,
     request,
     text,
     listed: () => request(Listed, "tools/list"),
@@ -324,6 +332,48 @@ describe("mori mcp", () => {
       });
     } finally {
       await session.close();
+    }
+  }, 60_000);
+
+  it("lists an operation's tool once a host advertises it, and says when that changes", async () => {
+    const home = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-tools-"));
+    const session = await mcp(home);
+    let host: NodeChild.ChildProcess | undefined;
+    try {
+      expect(await session.tools()).toEqual([
+        "catalog_read",
+        "guide_read",
+        "notebook_read",
+        "notebook_follow",
+        "notebook_render",
+      ]);
+
+      const root = NodePath.join(home, "lua");
+      await NodeFs.mkdir(root);
+      host = NodeChild.spawn("bun", [main, "serve", "lua", root, "--port", "0"], {
+        cwd: home,
+        env: { ...process.env, XDG_STATE_HOME: home },
+        stdio: "ignore",
+      });
+      children.add(host);
+      for (
+        let attempt = 0;
+        attempt < 150 && !session.notified.includes("notifications/tools/list_changed");
+        attempt++
+      ) {
+        await NodeTimers.setTimeout(100);
+      }
+      expect(session.notified).toContain("notifications/tools/list_changed");
+      const tools = await session.tools();
+      expect(tools).toEqual(expect.arrayContaining(["runtime_run", "binding_commit"]));
+      expect(tools).not.toContain("sql_catalog");
+    } finally {
+      await session.close();
+      if (host !== undefined) {
+        await stop(host);
+        children.delete(host);
+      }
+      await NodeFs.rm(home, { recursive: true, force: true });
     }
   }, 60_000);
 
@@ -806,7 +856,7 @@ describe("mori mcp drives every host type", () => {
       await stopped(session, target);
       const committed = await session.call(Committed, "binding_commit", {
         ...target,
-        binding: "churn",
+        id: "churn",
         value: 0.05,
       });
       expect(committed.binding.value).toBe(0.05);
@@ -996,13 +1046,13 @@ describe("mori mcp drives every host type", () => {
       await stopped(session, target);
       const unknown = await session.fail("binding_commit", {
         ...target,
-        binding: "gravitas",
+        id: "gravitas",
         value: 120,
       });
       expect(unknown.problem.detail).toContain("gravity");
       const committed = await session.call(Committed, "binding_commit", {
         ...target,
-        binding: "gravity",
+        id: "gravity",
         value: 120,
       });
       expect(committed.binding.revision).toBeGreaterThan(0);
@@ -1013,7 +1063,7 @@ describe("mori mcp drives every host type", () => {
       // A commit answers with the value it set and the results of the cells it reran.
       const again = await session.call(Committed, "binding_commit", {
         ...target,
-        binding: "gravity",
+        id: "gravity",
         value: 60,
       });
       expect(again.binding).toMatchObject({
@@ -1248,7 +1298,7 @@ describe("mori mcp drives every host type", () => {
         await stopped(session, target);
         const committed = await session.call(Committed, "binding_commit", {
           ...target,
-          binding: "fee",
+          id: "fee",
           value: 12,
           timeout_ms: 180_000,
         });
@@ -1313,7 +1363,7 @@ describe("mori mcp drives every host type", () => {
         const asked = ran(first.run, "wage")?.pending_inputs[0]?.id ?? "";
         const answered = await session.call(Ran, "input_reply", {
           ...target,
-          input: asked,
+          input_id: asked,
           value: "42",
           timeout_ms: 180_000,
         });

@@ -10,6 +10,7 @@
  */
 import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs/promises";
+import * as NodePath from "node:path";
 import * as Problems from "@marimo-team/host-protocol/Problems";
 import type { NotebookStreamEvent, Result } from "@mori/clients/Client";
 import { StaleBindingProblem } from "@mori/protocol/Bindings";
@@ -1043,7 +1044,7 @@ export const layer = toolkit
         binding_commit: ({
           host,
           notebook,
-          binding,
+          id: binding,
           value,
           runtime_id,
           revision,
@@ -1120,7 +1121,7 @@ export const layer = toolkit
             });
           }),
 
-        input_reply: ({ host, notebook, input, value, wait, timeout_ms }) =>
+        input_reply: ({ host, notebook, input_id: input, value, wait, timeout_ms }) =>
           Effect.gen(function* () {
             const opened = yield* hosts.open({ host, notebook });
             const asked = opened.session.state.inputs.get(input);
@@ -1238,7 +1239,7 @@ export const layer = toolkit
             return json({ runtime: { id: runtime.id, status: runtime.state.status } });
           }),
 
-        runtime_cancel: ({ host, notebook, run }) =>
+        runtime_cancel: ({ host, notebook, run_id: run }) =>
           Effect.gen(function* () {
             const opened = yield* hosts.open({ host, notebook });
             const cancelled = yield* reply((signal) =>
@@ -1541,6 +1542,53 @@ export const layer = toolkit
               opened.session.client.previewSqlDraft(code, { signal }),
             );
             return json({ output: Digest.media(preview) });
+          }),
+
+        sql_selection: ({ host, notebook, execution_id, revision, selection }) =>
+          Effect.gen(function* () {
+            const opened = yield* hosts.open({ host, notebook });
+            return json(
+              yield* read(
+                opened.session.client.sqlSelectionQuery(
+                  execution_id,
+                  revision,
+                  selection,
+                ),
+              ),
+            );
+          }),
+
+        files_formats: ({ host, project }) =>
+          Effect.gen(function* () {
+            const found = yield* hosts.host(host);
+            const target = yield* projectOf(found, project);
+            return json(
+              yield* reply((signal) => found.client.fileFormats(target.id, { signal })),
+            );
+          }),
+
+        files_import: ({ host, project, path, filename }) =>
+          Effect.gen(function* () {
+            const found = yield* hosts.host(host);
+            const target = yield* projectOf(found, project);
+            const bytes = yield* Effect.tryPromise({
+              try: () => NodeFs.readFile(path),
+              catch: (error) =>
+                Failure.local(
+                  "Could not read the file",
+                  String(error),
+                  "Pass the `path` of a file on this machine.",
+                ),
+            });
+            const created = yield* reply((signal) =>
+              found.client.importFile(
+                target.id,
+                filename ?? NodePath.basename(path),
+                new Uint8Array(bytes),
+                { signal, idempotencyKey: hosts.key() },
+              ),
+            );
+            return json({ notebook: created });
           }),
 
         sql_sources: ({ host, project }) =>

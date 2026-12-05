@@ -125,7 +125,7 @@ Every host protocol operation appears as a tool (such as `runtime_run` and `note
 `mori agent` runs the same tools from a shell with JSON input and JSON output. With the demo running, update a live binding or render a cell output to PNG:
 
 ```sh
-bun apps/@mori-cli/src/main.ts agent binding_commit '{"host": "mori-lua", "notebook": "physics.lua", "binding": "gravity", "value": 120}'
+bun apps/@mori-cli/src/main.ts agent binding_commit '{"host": "mori-lua", "notebook": "physics.lua", "id": "gravity", "value": 120}'
 bun apps/@mori-cli/src/main.ts agent notebook_render '{"host": "mori-compose", "notebook": "coffee.mori", "cell": "chart"}'
 ```
 
