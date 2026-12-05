@@ -37,6 +37,7 @@ const cell = (
   diagnostics: [],
   status,
   reason: status === "outdated" ? "edited" : null,
+  residency: execution === null ? null : "live",
   detail:
     status === "outdated"
       ? id === "growth"

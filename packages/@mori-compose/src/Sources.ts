@@ -470,8 +470,15 @@ export function provenance(
     }
   }
 
+  // A sample is current while its source result is current and live: a result whose
+  // runtime has ended holds no value a rerun of its readers could read again.
+  const fresh = cell === undefined ? undefined : Freshness.compute(state).get(cell);
   const own =
-    cell === undefined ? undefined : Freshness.compute(state).get(cell)?.status;
+    fresh === undefined || cell === undefined
+      ? undefined
+      : Freshness.needsRun(fresh, Freshness.residency(state).get(cell))
+        ? "outdated"
+        : fresh.status;
 
   return {
     ancestry: [...ancestry.values()].sort(

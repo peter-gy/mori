@@ -6,11 +6,18 @@
  */
 import type * as Snapshot from "@mori/view/Snapshot";
 
-/** A short word for a cell's state, the reason for an outdated one. */
-export function statusText(cell: Pick<Snapshot.Cell, "status" | "reason">): string {
+/**
+ * A short word for a cell's state: the reason for an outdated one, and the residency of
+ * a result the live runtime does not hold.
+ */
+export function statusText(
+  cell: Pick<Snapshot.Cell, "status" | "reason" | "residency">,
+): string {
   switch (cell.status) {
     case "outdated":
-      return cell.reason ?? "outdated";
+      return cell.residency === "ended" || cell.residency === "restored"
+        ? cell.residency
+        : (cell.reason ?? "outdated");
     case "unexecuted":
       return "not run";
     default:
@@ -24,8 +31,6 @@ export const skippedText = (cell: Pick<Snapshot.Cell, "detail">) =>
 
 /** What the reason for an outdated result means, in a phrase. */
 export const reasonText: Record<Snapshot.Reason, string> = {
-  restored: "It shows a result kept from an earlier session",
-  ended: "It ran in a runtime that has ended",
   edited: "Its code changed since it ran",
   updated: "A value it read was updated",
   replaced: "A value it read was bound again",

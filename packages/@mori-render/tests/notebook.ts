@@ -35,6 +35,7 @@ const cell = (shows: Shows, index = 0): Snapshot.Cell => ({
   diagnostics: [],
   status: shows.status ?? "current",
   reason: shows.status === "outdated" ? "edited" : null,
+  residency: "live",
   detail: shows.detail ?? null,
   execution: `run-${shows.id}`,
   output: shows.output ?? null,

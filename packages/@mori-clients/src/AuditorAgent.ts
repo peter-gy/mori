@@ -152,6 +152,8 @@ export interface Findings {
   readonly state: Session.NotebookState;
   readonly graph: Graph.Graph;
   readonly freshness: ReadonlyMap<string, Freshness.Freshness>;
+  readonly residency: ReadonlyMap<string, Freshness.Residency>;
+  /** The cells that need a run: never run, outdated, or not live. */
   readonly stale: ReadonlyArray<string>;
 }
 
@@ -223,14 +225,15 @@ export function inspect(
 
   const graph = Graph.build(order, Session.analysis(state));
   const freshness = Freshness.compute(state);
+  const residency = Freshness.residency(state);
 
   const stale = order.filter((id) => {
     const cell = freshness.get(id);
 
-    return cell !== undefined && Freshness.isStale(cell);
+    return cell !== undefined && Freshness.needsRun(cell, residency.get(id));
   });
 
-  return { state, graph, freshness, stale };
+  return { state, graph, freshness, residency, stale };
 }
 
 /** The report for a set of findings and what the auditor did about them. */
@@ -243,7 +246,7 @@ export function report(
     readonly at?: Date;
   } = {},
 ): Report {
-  const { state, graph, freshness } = findings;
+  const { state, graph, freshness, residency } = findings;
   const ids = graph.nodes.map((node) => node.id);
 
   const nameOf = (id: string) => {
@@ -287,7 +290,7 @@ export function report(
       return {
         id,
         name: nameOf(id),
-        freshness: Freshness.describe(cell),
+        freshness: Freshness.describe(cell, residency.get(id)),
         detail: cell.status === "outdated" ? cell.detail : null,
       };
     }),

@@ -195,11 +195,17 @@ const CellMenu = NotebookViewDef.fragment(
     }),
 );
 
-/** A cell's state in a word or two, with an outdated cell's reason. */
+/**
+ * A cell's state in a word or two, with the residency of a result the live runtime does
+ * not hold, or else an outdated cell's reason.
+ */
 const stateText = (cell: Snapshot.Cell) =>
-  cell.status === "outdated" && cell.reason !== null
-    ? `outdated · ${cell.detail !== null && explain(cell.detail).via.length > 0 ? "upstream" : cell.reason}`
-    : statusText(cell);
+  cell.status === "outdated" &&
+  (cell.residency === "ended" || cell.residency === "restored")
+    ? `outdated · ${cell.residency}`
+    : cell.status === "outdated" && cell.reason !== null
+      ? `outdated · ${cell.detail !== null && explain(cell.detail).via.length > 0 ? "upstream" : cell.reason}`
+      : statusText(cell);
 
 /** Everything one cell draws from. */
 export interface CellProps {

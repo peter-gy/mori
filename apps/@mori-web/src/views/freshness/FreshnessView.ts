@@ -1,8 +1,9 @@
 /**
  * Which results no longer describe the notebook, why, and a way to bring them back.
  *
- * Outdated cells are grouped by the most severe reason upstream of them, each with
- * the sentence the freshness engine gives: the variable or cell that changed. Run
+ * Results whose values no live runtime holds are grouped by residency, and outdated
+ * live results by their reason, each with the sentence the freshness engine gives: the
+ * variable or cell that changed. Run
  * stale acts only once `Notebook.ready` has a snapshot, so it never reruns cells whose
  * results are still arriving.
  *
@@ -44,31 +45,43 @@ const FreshnessViewDef = Html.component({
   },
 });
 
+/** Whether the live runtime holds the cell's values, so a reason decides its group. */
+const live = (cell: Snapshot.Cell) =>
+  cell.residency !== "ended" && cell.residency !== "restored";
+
+/**
+ * The groups of stale cells: first those whose values no live runtime holds, by
+ * residency, then outdated live results, by reason.
+ */
 const groups: ReadonlyArray<{
-  readonly key: Snapshot.Reason | "unexecuted";
+  readonly key: Snapshot.Reason | Exclude<Snapshot.Residency, "live"> | "unexecuted";
   readonly title: string;
   readonly matches: (cell: Snapshot.Cell) => boolean;
 }> = [
   {
     key: "restored",
     title: "From an earlier session",
-    matches: (cell) => cell.reason === "restored",
+    matches: (cell) => cell.residency === "restored",
   },
   {
     key: "ended",
     title: "Runtime ended",
-    matches: (cell) => cell.reason === "ended",
+    matches: (cell) => cell.residency === "ended",
   },
-  { key: "edited", title: "Code changed", matches: (cell) => cell.reason === "edited" },
+  {
+    key: "edited",
+    title: "Code changed",
+    matches: (cell) => live(cell) && cell.reason === "edited",
+  },
   {
     key: "replaced",
     title: "A value was bound again",
-    matches: (cell) => cell.reason === "replaced",
+    matches: (cell) => live(cell) && cell.reason === "replaced",
   },
   {
     key: "updated",
     title: "A value was updated",
-    matches: (cell) => cell.reason === "updated",
+    matches: (cell) => live(cell) && cell.reason === "updated",
   },
   {
     key: "unexecuted",

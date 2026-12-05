@@ -452,6 +452,7 @@ export function summary(state: State, execution: ExecutionOutput): string | null
 /** The cells in document order with what each needs, read once for the whole notebook. */
 const described = (state: State) => {
   const freshness = Freshness.compute(state);
+  const residency = Freshness.residency(state);
   const executions = Freshness.cellExecutions(state.executions);
   const descriptions = syntax(state);
   return Session.cells(state).map((cell) => {
@@ -465,6 +466,7 @@ const described = (state: State) => {
       defines: analysis?.defs ?? [],
       reads: analysis?.refs ?? [],
       fresh,
+      held: residency.get(cell.id),
       latest,
       result: executions.completed.get(cell.id) ?? latest,
     };
@@ -485,7 +487,7 @@ const outline = (state: State, entry: Described) => ({
   id: entry.cell.id,
   name: entry.cell.name,
   language: entry.description?.language ?? MarimoSyntax.language,
-  status: Freshness.describe(entry.fresh),
+  status: Freshness.describe(entry.fresh, entry.held),
   defines: entry.defines,
   reads: entry.reads,
   parameters: parameters(entry),
@@ -501,7 +503,7 @@ const detail = (state: State, entry: Described) => ({
   code: entry.cell.code,
   etag: entry.cell.etag,
   config: entry.cell.config,
-  status: Freshness.describe(entry.fresh),
+  status: Freshness.describe(entry.fresh, entry.held),
   outdated_because: entry.fresh.status === "outdated" ? entry.fresh.detail : null,
   defines: entry.defines,
   reads: entry.reads,
@@ -612,12 +614,18 @@ export function combined(state: State, records: ReadonlyArray<RunOutput>) {
   };
 }
 
-/** The cells whose results are not current, in document order. */
+/**
+ * The cells a run of the stale cells reaches, in document order: those that never ran,
+ * are outdated, failed, or hold values the live runtime does not.
+ */
 export function stale(state: State): ReadonlyArray<string> {
   const freshness = Freshness.compute(state);
+  const residency = Freshness.residency(state);
   return Session.cells(state).flatMap((cell) => {
     const fresh = freshness.get(cell.id);
-    return fresh === undefined || Freshness.isStale(fresh) || Freshness.isFailed(fresh)
+    return fresh === undefined ||
+      Freshness.needsRun(fresh, residency.get(cell.id)) ||
+      Freshness.isFailed(fresh)
       ? [cell.id]
       : [];
   });

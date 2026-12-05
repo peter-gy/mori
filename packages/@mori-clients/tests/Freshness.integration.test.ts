@@ -44,6 +44,7 @@ async function run(ids: ReadonlyArray<string>) {
 }
 
 const freshness = () => Freshness.compute(session!.state);
+const residency = () => Freshness.residency(session!.state);
 
 describe("freshness over a live host", () => {
   it("reports cells without an execution as unexecuted", async () => {
@@ -57,13 +58,14 @@ describe("freshness over a live host", () => {
     ]);
   });
 
-  it("reports results as current only while the runtime that produced them runs", async () => {
+  it("keeps results current after their runtime stops and reads them as ended", async () => {
     await started([
       ["a", "let x = 1"],
       ["b", "use x\nshow done"],
     ]);
     await run(["a", "b"]);
     expect(freshness().get("a")).toMatchObject({ status: "current" });
+    expect(residency().get("a")).toBe("live");
     expect(freshness().get("b")).toMatchObject({
       status: "current",
       outcome: "succeeded",
@@ -71,16 +73,17 @@ describe("freshness over a live host", () => {
 
     expect((await session!.client.stop()).ok).toBe(true);
     await session!.waitFor((state) => state.runtime?.state.status === "ended");
-    expect(freshness().get("a")).toMatchObject({
-      status: "outdated",
-      reason: "ended",
-      detail: "Cell a ran in a runtime that has ended",
-    });
-    expect(freshness().get("b")).toMatchObject({ status: "outdated", reason: "ended" });
-    expect(Freshness.isStale(freshness().get("b")!)).toBe(true);
+    expect(freshness().get("a")).toMatchObject({ status: "current" });
+    expect(freshness().get("b")).toMatchObject({ status: "current" });
+    expect(residency().get("a")).toBe("ended");
+    expect(residency().get("b")).toBe("ended");
+    expect(Freshness.needsRun(freshness().get("b")!, residency().get("b"))).toBe(true);
+    expect(Freshness.describe(freshness().get("b")!, residency().get("b"))).toBe(
+      "current, ended",
+    );
   });
 
-  it("reports results from before a restart as ended until they run again", async () => {
+  it("reads results from before a restart as ended until they run again", async () => {
     await started([
       ["a", "let x = 1"],
       ["b", "use x\nshow done"],
@@ -94,16 +97,15 @@ describe("freshness over a live host", () => {
         state.runtime.id !== before &&
         state.runtime.state.status === "ready",
     );
-    expect(freshness().get("a")).toMatchObject({
-      status: "outdated",
-      reason: "ended",
-      detail: "Cell a ran in an earlier runtime",
-    });
-    expect(freshness().get("b")).toMatchObject({ status: "outdated", reason: "ended" });
+    expect(freshness().get("a")).toMatchObject({ status: "current" });
+    expect(residency().get("a")).toBe("ended");
+    expect(residency().get("b")).toBe("ended");
 
     await run(["a", "b"]);
     expect(freshness().get("a")).toMatchObject({ status: "current" });
     expect(freshness().get("b")).toMatchObject({ status: "current" });
+    expect(residency().get("a")).toBe("live");
+    expect(residency().get("b")).toBe("live");
   });
 
   it("marks an edited cell and everything that read from it as edited", async () => {
@@ -268,8 +270,8 @@ const byId = <T extends { readonly id: string }>(...records: ReadonlyArray<T>) =
   new Map(records.map((record) => [record.id, record]));
 
 describe("freshness rules", () => {
-  it("reads the results a notebook kept without a runtime as restored, not ended", () => {
-    const result = Freshness.compute({
+  it("keeps dependency-free results current and reads them as restored without a runtime", () => {
+    const inputs = {
       runtime: null,
       cells: byId(cell("a", "fa"), cell("b", "fb")),
       executions: byId(
@@ -277,18 +279,43 @@ describe("freshness rules", () => {
         execution("eb", "b", "fb", { x: { execution_id: "ea", update: 0 } }),
       ),
       variables: byId(variable("x", "ea", { execution_id: "ea", update: 0 })),
-    });
+    };
+    const result = Freshness.compute(inputs);
+    const held = Freshness.residency(inputs);
 
     expect(result.get("a")).toEqual({
-      status: "outdated",
-      reason: "restored",
-      detail: "Cell a shows a result kept from an earlier session",
+      status: "current",
       executionId: "ea",
       outcome: "succeeded",
     });
-    expect(result.get("b")).toMatchObject({ status: "outdated", reason: "restored" });
-    expect(Freshness.describe(result.get("a") ?? { status: "unexecuted" })).toBe(
-      "outdated (restored)",
+    expect(result.get("b")).toMatchObject({ status: "current" });
+    expect(held.get("a")).toBe("restored");
+    expect(Freshness.needsRun(result.get("a")!, held.get("a"))).toBe(true);
+    expect(Freshness.describe(result.get("a")!, held.get("a"))).toBe(
+      "current, restored",
+    );
+    expect(Freshness.glyph(result.get("a")!, held.get("a"))).toBe("○");
+  });
+
+  it("reads a result from another runtime as ended beside the live one", () => {
+    const inputs = {
+      runtime: live,
+      cells: byId(cell("a", "fa"), cell("b", "fb")),
+      executions: byId(
+        {
+          ...execution("ea", "a", "fa", {}),
+          runtime_id: Schemas.RuntimeId.make("rt0"),
+        },
+        execution("eb", "b", "fb", {}),
+      ),
+      variables: new Map(),
+    };
+
+    expect(Freshness.residency(inputs)).toEqual(
+      new Map([
+        ["a", "ended"],
+        ["b", "live"],
+      ]),
     );
   });
 
@@ -348,8 +375,9 @@ describe("freshness rules", () => {
     expect(result.get("b")).toMatchObject({ status: "current" });
   });
 
-  it("spreads outdatedness around a cycle whichever cell is judged first", () => {
+  it("gives each execution in a cycle its own reason before a binder's, in either order", () => {
     // a was edited and reads q from b, while b's x was updated and b reads p from a.
+    // Each has a reason of its own, which comes before the one its binder carries.
     const records = {
       cells: [cell("a", "fa2"), cell("b", "fb")],
       executions: [
@@ -382,12 +410,7 @@ describe("freshness rules", () => {
 
     expect(verdicts[0]).toEqual(verdicts[1]);
     expect(verdicts[0]).toMatchObject([
-      {
-        status: "outdated",
-        reason: "updated",
-        detail:
-          "q comes from cell b, which is outdated: x was updated (revision 0 → 1)",
-      },
+      { status: "outdated", reason: "edited", detail: "Cell a changed since it ran" },
       {
         status: "outdated",
         reason: "updated",

@@ -1133,7 +1133,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           return;
         }
         // The runtime lost its namespace, so it ends and a replacement takes over, as
-        // after a restart, and every result it produced reads `outdated (ended)`.
+        // after a restart, and no result it produced is live any more.
         const next = newRuntime();
         replacement = { runtime: next, requestId: null };
         decided.set(next.id, decided.get(current.id));

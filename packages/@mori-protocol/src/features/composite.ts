@@ -87,8 +87,10 @@ const Link = Schema.Struct({
       source: Schema.String,
       state: Schema.Literals(["held", "pending", "unbound", "disconnected", "ended"]),
       /**
-       * Whether the held sample is current in its source. A composite source's value is
-       * outdated when a linked revision it derives from is outdated in its own source.
+       * Whether the held sample is current in its source and its source's live runtime
+       * holds it. A sample is outdated when its source result is outdated or not live,
+       * and a composite source's value is outdated when a linked revision it derives
+       * from is outdated in its own source.
        */
       freshness: Schema.Literals(["current", "outdated", "unbound", "unknown"]),
       /** The held sample last, after the older samples retained executions still read. */

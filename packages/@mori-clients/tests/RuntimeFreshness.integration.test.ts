@@ -1,8 +1,8 @@
 /**
- * Cell freshness across runtimes against its model in `specs/RuntimeFreshness.tla.ts`:
- * a host started, stopped, exited, restarted, and reset while its cells run and change shows
- * the freshness the model shows, and no cell reads current unless the live runtime ran
- * it.
+ * Cell freshness and residency across runtimes against their model in
+ * `specs/RuntimeFreshness.tla.ts`: a host started, stopped, exited, restarted, and reset
+ * while its cells run and change shows what the model shows, and no cell reads up to
+ * date unless the live runtime ran it.
  */
 import { describe, expect, it, vi } from "@effect/vitest";
 import { Arbitrary, Effect, Schema } from "effect";
@@ -38,26 +38,28 @@ const fresh = () => {
   return import("../specs/RuntimeFreshness.tla.ts");
 };
 
-/** Each cell's freshness as the model words it, `status (reason)` for an outdated one. */
+/** Each cell as `Freshness.describe` words its freshness and residency. */
 const words = (state: Session.NotebookState) => {
   const freshness = Freshness.compute(state);
-  const of = (cell: string) => {
-    const found = freshness.get(cell);
-    return found?.status === "outdated"
-      ? `${found.status} (${found.reason})`
-      : (found?.status ?? "unexecuted");
-  };
+  const residency = Freshness.residency(state);
+  const of = (cell: string) =>
+    Freshness.describe(
+      freshness.get(cell) ?? { status: "unexecuted" },
+      residency.get(cell),
+    );
 
   return { a: of("a"), b: of("b") };
 };
 
-/** The cells that read current although the live runtime did not run them. */
-const currentWithoutLiveRuntime = (state: Session.NotebookState) => {
+/** The cells that need no run although the live runtime did not run them. */
+const upToDateWithoutLiveRuntime = (state: Session.NotebookState) => {
   const runtime = state.runtime;
+  const residency = Freshness.residency(state);
   const { current } = Freshness.cellExecutions(state.executions);
 
   return [...Freshness.compute(state)].flatMap(([cell, freshness]) =>
     freshness.status === "current" &&
+    !Freshness.needsRun(freshness, residency.get(cell)) &&
     (runtime === null ||
       runtime.state.status === "ended" ||
       current.get(cell)?.runtime_id !== runtime.id)
@@ -205,7 +207,7 @@ describe("cell freshness across runtimes", () => {
           if (
             JSON.stringify(shown) !==
               JSON.stringify({ cells: expected.cells, runtime: expected.runtime }) ||
-            currentWithoutLiveRuntime(session.state).length > 0
+            upToDateWithoutLiveRuntime(session.state).length > 0
           ) {
             return yield* Effect.die(
               new Error(
@@ -252,8 +254,8 @@ describe("cell freshness across runtimes", () => {
           state.runtime.state.status === "ready",
       );
       expect(words(session.state)).toEqual({
-        a: "outdated (ended)",
-        b: "outdated (ended)",
+        a: "current, ended",
+        b: "current, ended",
       });
     } finally {
       session.close();
@@ -261,7 +263,7 @@ describe("cell freshness across runtimes", () => {
     }
   });
 
-  it("reports a run a stop cancelled as ended", async () => {
+  it("reads a run a stop cancelled as ended", async () => {
     const served = await serve([["a", "sleep 300\nlet x = 1"]]);
     const session = new Session.NotebookSession(
       Session.connect({ url: served.url, token }).notebook(notebookId),
@@ -277,10 +279,7 @@ describe("cell freshness across runtimes", () => {
       );
       expect((await session.client.stop()).ok).toBe(true);
       await session.waitFor((state) => state.runtime?.state.status === "ended");
-      expect(Freshness.compute(session.state).get("a")).toMatchObject({
-        status: "outdated",
-        reason: "ended",
-      });
+      expect(words(session.state).a).toBe("current, ended");
     } finally {
       session.close();
       await served.close();

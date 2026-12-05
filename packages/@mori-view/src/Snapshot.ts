@@ -37,7 +37,11 @@ import { Attachment, Runtime } from "./Presence.ts";
 
 export { Attachment, Runtime } from "./Presence.ts";
 
-/** How current a cell's latest result is, with a failed result told apart. */
+/**
+ * What the views show of a cell's latest result: its freshness, with a failed or
+ * skipped result told apart, and `outdated` for a result that needs a run because it
+ * is outdated or not live.
+ */
 export const Status = Schema.Literals([
   "unexecuted",
   "queued",
@@ -49,15 +53,16 @@ export const Status = Schema.Literals([
 ]);
 export type Status = typeof Status.Type;
 
-/** Why an outdated result no longer describes the notebook, from most to least severe. */
-export const Reason = Schema.Literals([
-  "restored",
-  "ended",
-  "replaced",
-  "updated",
-  "edited",
-]);
+/** Why an outdated result no longer describes the notebook, in the protocol's order. */
+export const Reason = Schema.Literals(["replaced", "updated", "edited"]);
 export type Reason = typeof Reason.Type;
+
+/**
+ * Where a completed result's values live: in the notebook's live runtime, in one that
+ * has ended, or in an earlier session the host restored without a runtime.
+ */
+export const Residency = Schema.Literals(["live", "ended", "restored"]);
+export type Residency = typeof Residency.Type;
 
 /** Rendered data with its media type, such as `text/html` or `image/png` in base64. */
 export const Media = Schema.Struct({
@@ -163,8 +168,10 @@ export const Cell = Schema.Struct({
   cyclic: Schema.Boolean,
   diagnostics: Schema.Array(Schema.toEncoded(Schemas.CellDiagnostic)),
   status: Status,
-  /** Set while the result is outdated. */
+  /** Set while the result is outdated by the protocol's freshness rules. */
   reason: Schema.NullOr(Reason),
+  /** Where the latest completed result's values live, or null before one completes. */
+  residency: Schema.NullOr(Residency),
   /** A sentence naming what made the result outdated, or why it was skipped. */
   detail: Schema.NullOr(Schema.String),
   /** The latest execution, or null before the cell ran. */
@@ -661,9 +668,19 @@ function skippedBecause(
   return cell.detail ?? "A cell it reads from did not complete";
 }
 
-function statusOf(freshness: Freshness.Freshness | undefined): Status {
+function statusOf(
+  freshness: Freshness.Freshness | undefined,
+  residency: Freshness.Residency | undefined,
+): Status {
   if (freshness === undefined) {
     return "unexecuted";
+  }
+
+  if (
+    (freshness.status === "current" || freshness.status === "outdated") &&
+    Freshness.needsRun(freshness, residency)
+  ) {
+    return "outdated";
   }
 
   if (freshness.status === "current" && freshness.outcome === "skipped") {
@@ -919,7 +936,10 @@ export function projector() {
       executions: State["executions"],
       variables: State["variables"],
       runtime: State["runtime"],
-    ) => Freshness.compute({ cells, executions, variables, runtime }),
+    ) => ({
+      freshness: Freshness.compute({ cells, executions, variables, runtime }),
+      residency: Freshness.residency({ cells, executions, runtime }),
+    }),
   );
   const byCell = memoizeLast(Freshness.cellExecutions);
   const enginesOf = memoizeLast(
@@ -975,7 +995,7 @@ export function projector() {
       state.document,
       Session.analysis(state),
     );
-    const freshness = compute(
+    const { freshness, residency } = compute(
       state.cells,
       state.executions,
       state.variables,
@@ -1007,6 +1027,7 @@ export function projector() {
     const settled = ordered.map((cell, index): Cell => {
       const node = nodes.get(cell.id);
       const fresh = freshness.get(cell.id);
+      const held = residency.get(cell.id);
       const execution = latest.get(cell.id);
       const completed =
         execution?.state.status === "completed" ? execution.state : undefined;
@@ -1057,14 +1078,19 @@ export function projector() {
         layer: node?.layer ?? 0,
         cyclic: node?.cyclic ?? false,
         diagnostics: node?.diagnostics ?? [],
-        status: statusOf(fresh),
+        status: statusOf(fresh, held),
         reason: fresh?.status === "outdated" ? fresh.reason : null,
+        residency: held ?? null,
         detail:
           fresh?.status === "outdated"
             ? fresh.detail
-            : outcome?.kind === "skipped"
-              ? outcome.message
-              : null,
+            : held === "ended"
+              ? "It ran in a runtime that has ended"
+              : held === "restored"
+                ? "It shows a result kept from an earlier session"
+                : outcome?.kind === "skipped"
+                  ? outcome.message
+                  : null,
         execution: execution?.id ?? null,
         output: mediaOf(state, output),
         console: [...entries]
@@ -1225,7 +1251,10 @@ export function fromState(state: State): Snapshot {
   return projector()(state);
 }
 
-/** The cells whose results need a run: outdated ones and ones that never ran. */
+/**
+ * The cells whose results need a run: ones that never ran, are outdated, or hold values
+ * the live runtime does not.
+ */
 export function stale(snapshot: Snapshot): ReadonlyArray<Cell> {
   return snapshot.cells.filter(
     (cell) => cell.status === "outdated" || cell.status === "unexecuted",

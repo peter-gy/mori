@@ -879,9 +879,7 @@ describe("mori mcp drives every host type", () => {
         const restarted = await session.call(Read, "notebook_read", {
           ...target,
         });
-        const ended = restarted.cells.filter(
-          (cell) => cell.status === "outdated (ended)",
-        );
+        const ended = restarted.cells.filter((cell) => cell.status.endsWith(", ended"));
         expect(ended.map((cell) => cell.name)).toEqual(
           expect.arrayContaining(current.map((cell) => cell.name)),
         );
@@ -893,8 +891,8 @@ describe("mori mcp drives every host type", () => {
         const after = await session.call(Read, "notebook_read", {
           ...target,
         });
-        expect(after.cells.map((cell) => cell.status)).not.toContain(
-          "outdated (ended)",
+        expect(after.cells.filter((cell) => cell.status.endsWith(", ended"))).toEqual(
+          [],
         );
       } finally {
         await session.close();
@@ -919,7 +917,7 @@ describe("mori mcp drives every host type", () => {
       stuck: 'string.find(string.rep("a", 40), string.rep("a*", 40) .. "b")',
     },
   ])(
-    "reads $host cells as outdated once an interrupt replaces a stuck worker, and runs them again",
+    "reads $host cells as ended once an interrupt replaces a stuck worker, and runs them again",
     async ({ host, path, base, double, stuck }) => {
       const session = await mcp();
       try {
@@ -968,8 +966,8 @@ describe("mori mcp drives every host type", () => {
           await NodeTimers.setTimeout(100);
           shown = await status();
         }
-        expect(shown.get("base")).toBe("outdated (ended)");
-        expect(shown.get("double")).toBe("outdated (ended)");
+        expect(shown.get("base")).toBe("current, ended");
+        expect(shown.get("double")).toBe("current, ended");
 
         await session.call(Read, "notebook_read", { ...target, cells: ["stuck"] });
         await session.call(Edited, "notebook_edit", {

@@ -76,16 +76,18 @@ export function render(state: Session.NotebookState, options: Options = {}): str
   return draw(
     Graph.build(order, Session.analysis(state)),
     Freshness.compute(state),
+    Freshness.residency(state),
     state.cells,
     state.variables,
     options,
   );
 }
 
-/** Renders a graph with the freshness, cells, and variables it describes. */
+/** Renders a graph with the freshness, residency, cells, and variables it describes. */
 export function draw(
   graph: Graph.Graph,
   freshness: ReadonlyMap<string, Freshness.Freshness>,
+  residency: ReadonlyMap<string, Freshness.Residency>,
   cells: ReadonlyMap<string, CellOutput>,
   variables: ReadonlyMap<string, VariableOutput>,
   options: Options = {},
@@ -138,7 +140,8 @@ export function draw(
         throw new Error("Unknown graph cell " + id);
       }
       const state = freshness.get(id) ?? { status: "unexecuted" as const };
-      const tone = Freshness.tone(state);
+      const held = residency.get(id);
+      const tone = Freshness.tone(state, held);
 
       const facts = [
         node.defs.length > 0
@@ -157,15 +160,21 @@ export function draw(
         column === 0 ? "" : `  ${(engines.get(id) ?? "").padEnd(column - 2)}`;
 
       lines.push(
-        `  ${paint(tone, Freshness.glyph(state))} ${paint("bold", name.padEnd(width))}${paint("dim", engine)}  ${facts.join(" · ")}`.trimEnd(),
+        `  ${paint(tone, Freshness.glyph(state, held))} ${paint("bold", name.padEnd(width))}${paint("dim", engine)}  ${facts.join(" · ")}`.trimEnd(),
       );
 
       if (state.status === "outdated") {
         lines.push(
-          `${indent}${paint(tone, Freshness.describe(state))}: ${terminalLabel(state.detail)}`,
+          `${indent}${paint(tone, Freshness.describe(state, held))}: ${terminalLabel(state.detail)}`,
         );
-      } else if (tone === "failed" || tone === "running" || tone === "queued") {
-        lines.push(`${indent}${paint(tone, Freshness.describe(state))}`);
+      } else if (
+        tone === "failed" ||
+        tone === "running" ||
+        tone === "queued" ||
+        tone === "ended" ||
+        tone === "restored"
+      ) {
+        lines.push(`${indent}${paint(tone, Freshness.describe(state, held))}`);
       }
 
       for (const diagnostic of node.diagnostics) {
@@ -203,4 +212,4 @@ export function draw(
 
 /** The glyphs {@link draw} uses, with what each one means. */
 export const legend =
-  "● current  ○ outdated (ended or restored)  ◐ outdated (updated)  ✎ outdated (edited)  ↻ outdated (replaced)  ◌ unexecuted  ⧗ queued  ▶ running  ✕ failed";
+  "● current  ○ not live (ended or restored)  ◐ outdated (updated)  ✎ outdated (edited)  ↻ outdated (replaced)  ◌ unexecuted  ⧗ queued  ▶ running  ✕ failed";

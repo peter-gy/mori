@@ -140,7 +140,7 @@ describe("Snapshot.fromState", () => {
     ]);
   });
 
-  it("marks every result of a runtime that ended as stale until it runs again", () => {
+  it("reads every result of a runtime that ended as stale, not outdated, until it runs again", () => {
     const restarted = Schema.decodeUnknownSync(Schemas.Runtime)({
       ...live,
       id: "rt2",
@@ -148,10 +148,12 @@ describe("Snapshot.fromState", () => {
     });
     const snapshot = Snapshot.fromState({ ...settled, runtime: restarted });
 
-    expect(snapshot.cells.map((item) => [item.id, item.status, item.reason])).toEqual([
-      ["growth", "outdated", "ended"],
-      ["forecast", "outdated", "ended"],
-      ["summary", "outdated", "ended"],
+    expect(
+      snapshot.cells.map((item) => [item.id, item.status, item.reason, item.residency]),
+    ).toEqual([
+      ["growth", "outdated", null, "ended"],
+      ["forecast", "outdated", null, "ended"],
+      ["summary", "outdated", null, "ended"],
     ]);
     expect(Snapshot.stale(snapshot).map((item) => item.id)).toEqual([
       "growth",
@@ -162,10 +164,12 @@ describe("Snapshot.fromState", () => {
 
   it("tells results a notebook opened with apart from results of a runtime that ended", () => {
     const opened = Snapshot.fromState({ ...settled, runtime: null });
-    expect(opened.cells.map((item) => [item.id, item.status, item.reason])).toEqual([
-      ["growth", "outdated", "restored"],
-      ["forecast", "outdated", "restored"],
-      ["summary", "outdated", "restored"],
+    expect(
+      opened.cells.map((item) => [item.id, item.status, item.reason, item.residency]),
+    ).toEqual([
+      ["growth", "outdated", null, "restored"],
+      ["forecast", "outdated", null, "restored"],
+      ["summary", "outdated", null, "restored"],
     ]);
     expect(Snapshot.stale(opened)).toHaveLength(3);
 
@@ -179,7 +183,7 @@ describe("Snapshot.fromState", () => {
     });
     expect(
       Snapshot.fromState({ ...settled, runtime: stopped }).cells.map(
-        (item) => item.reason,
+        (item) => item.residency,
       ),
     ).toEqual(["ended", "ended", "ended"]);
   });

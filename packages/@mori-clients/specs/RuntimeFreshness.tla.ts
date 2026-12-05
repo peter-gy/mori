@@ -1,6 +1,7 @@
 /**
- * Cell freshness across a notebook's runtimes: what `Freshness.compute` reports for each
- * cell while runtimes start, stop, exit, restart, and reset, and cells run and change.
+ * Cell freshness and residency across a notebook's runtimes: what `Freshness.compute`
+ * and `Freshness.residency` report for each cell while runtimes start, stop, exit,
+ * restart, and reset, and cells run and change.
  *
  * The records are the ones a host publishes, as `Notebook.ts` and `executions.ts` in
  * @mori/core keep them. A run plans the cell's execution, which takes its previous
@@ -12,12 +13,14 @@
  * reports when it terminated a worker that ignored an interrupt and so lost every
  * value the runtime held, as `engine.ts` in @mori/js and @mori/lua do.
  *
- * Cell `a` binds `x` and cell `b` reads it. The rules hold the shipped
- * `Freshness.compute` to the invariant that a cell reads current only if the live
- * runtime executed it and holds the values it bound and read.
+ * Cell `a` binds `x` and cell `b` reads it. Two sets of rules hold the shipped code.
+ * Freshness is the protocol's: a result is current exactly when its fingerprint matches
+ * its cell and every revision it read is still bound by a current execution, whatever
+ * the runtime does. Residency is the client's: a cell is up to date, current and live, only
+ * if the live runtime executed it and holds the values it bound and read.
  *
- * @covers packages/@mori-clients/src/Freshness.ts 00452530f3f24bff
- * @covers packages/@mori-core/src/Notebook.ts 3432a98c464d2528
+ * @covers packages/@mori-clients/src/Freshness.ts 8d4835ccd8f624fc
+ * @covers packages/@mori-core/src/Notebook.ts 62c3b5a6d509adfb
  * @covers packages/@mori-core/src/internal/executions.ts e2d2df135274a449
  * @covers packages/@mori-js/src/internal/engine.ts 1152a2e689b7f6a8
  * @covers packages/@mori-lua/src/internal/engine.ts 63bc91b28f470f4a
@@ -239,56 +242,99 @@ const inputs = (): Freshness.Inputs => {
 const current = (cell: CellId) =>
   Freshness.compute(inputs()).get(cell)?.status === "current";
 
+/** Current, and held by the live runtime: what a run of the stale cells leaves alone. */
+const upToDate = (cell: CellId) => {
+  const state = inputs();
+  const freshness = Freshness.compute(state).get(cell);
+  return (
+    freshness !== undefined &&
+    freshness.status === "current" &&
+    !Freshness.needsRun(freshness, Freshness.residency(state).get(cell))
+  );
+};
+
+/**
+ * The protocol's definition of a current result, written out for the two cells: its
+ * fingerprint matches, and a read of `x` that `b` recorded names the revision the
+ * published variable holds, bound by a current `a`, or names none while no variable is
+ * published. An execution a stop cancelled before it read `x` recorded no read.
+ */
+const protocolCurrent = (cell: CellId): boolean => {
+  const execution = latest.get(cell);
+  if (
+    execution === null ||
+    execution === undefined ||
+    execution.status !== "completed" ||
+    execution.fingerprint !== fingerprint.get(cell)
+  ) {
+    return false;
+  }
+  if (cell === "a") {
+    return true;
+  }
+  if (!("x" in execution.dependsOn)) {
+    return true;
+  }
+  const read = execution.dependsOn.x;
+  if (read === null || read === undefined) {
+    return variable === "none";
+  }
+  return variable === read.execution_id && protocolCurrent("a");
+};
+
 /** @terminating */
 export const exhausted = () => executions === 3 || runtimes === 2;
 
 // Rules
 
-/** A cell reads current only while the runtime that executed it is live. */
-export const currentOnlyFromTheLiveRuntime = () =>
+/** Freshness is the protocol's verdict, which no runtime event changes. */
+export const currentIsTheProtocolsVerdict = () =>
+  cells.every((cell) => current(cell) === protocolCurrent(cell));
+
+/** A cell reads up to date only while the runtime that executed it is live. */
+export const upToDateOnlyFromTheLiveRuntime = () =>
   cells.every(
     (cell) =>
-      !current(cell) || (latest.get(cell)?.runtime === runtime && status !== "ended"),
+      !upToDate(cell) || (latest.get(cell)?.runtime === runtime && status !== "ended"),
   );
 
-/** A current `a` is the execution the live namespace binds `x` to. */
-export const currentHoldsItsBindings = () =>
-  !current("a") || namespace === latest.get("a")?.id;
+/** An up-to-date `a` is the execution the live namespace binds `x` to. */
+export const upToDateHoldsItsBindings = () =>
+  !upToDate("a") || namespace === latest.get("a")?.id;
 
 /**
- * A current `b` read what the live namespace holds now: the revision of `x` it
- * recorded, or nothing when it recorded `x` as unbound.
+ * An up-to-date `b` read what the live namespace holds now: the revision of `x` it recorded,
+ * or nothing when it recorded `x` as unbound.
  */
-export const currentReadsWhatTheRuntimeHolds = () => {
+export const upToDateReadsWhatTheRuntimeHolds = () => {
   const read = latest.get("b")?.dependsOn.x;
   return (
-    !current("b") ||
+    !upToDate("b") ||
     (read === null || read === undefined
       ? namespace === "none"
       : namespace === read.execution_id)
   );
 };
 
-/**
- * After a restart or a reset, nothing reads current until it runs in the new runtime.
- */
-export const replacementLeavesNothingCurrent = () =>
-  status !== "starting" || cells.every((cell) => !current(cell));
+/** After a restart or a reset, nothing reads up to date until it runs in the new runtime. */
+export const replacementLeavesNothingUpToDate = () =>
+  status !== "starting" || cells.every((cell) => !upToDate(cell));
 
 /**
  * The model's observable state, which property tests compare with a real notebook: each
- * cell's freshness as `status (reason)`, and the runtime's status with the runtimes and
- * executions the bounds count. It returns a record, not a boolean, so tla-ts evaluates
- * it without treating it as a rule.
+ * cell as `Freshness.describe` words its freshness and residency, and the runtime's
+ * status with the runtimes and executions the bounds count. It returns a record, not a
+ * boolean, so tla-ts evaluates it without treating it as a rule.
  */
 export const observe = () => {
-  const freshness = Freshness.compute(inputs());
-  const of = (cell: CellId) => {
-    const state = freshness.get(cell);
-    return state?.status === "outdated"
-      ? state.status + " (" + state.reason + ")"
-      : (state?.status ?? "unexecuted");
-  };
+  const state = inputs();
+  const freshness = Freshness.compute(state);
+  const residency = Freshness.residency(state);
+  const of = (cell: CellId) =>
+    Freshness.describe(
+      freshness.get(cell) ?? { status: "unexecuted" },
+      residency.get(cell),
+    );
   return {
     cells: { a: of("a"), b: of("b") },
     runtime: runtime === "none" ? "none" : status,

@@ -122,6 +122,7 @@ export async function inspect(flags: Connect.Flags, workspace?: string): Promise
 
     const cells = Session.cells(state);
     const freshness = Freshness.compute(state);
+    const residency = Freshness.residency(state);
     print(
       `${paint("bold", terminalLabel(state.notebook?.name ?? id))} ${paint("dim", `· ${terminalLabel(id)} · ${cells.length} cells · runtime ${runtimeStatus(state.runtime)} · ${state.attachments.size} attached`)}`,
     );
@@ -141,8 +142,8 @@ export async function inspect(flags: Connect.Flags, workspace?: string): Promise
     print();
     const counts = new Map<string, number>();
 
-    for (const cell of freshness.values()) {
-      const name = Freshness.describe(cell);
+    for (const [cellId, cell] of freshness) {
+      const name = Freshness.describe(cell, residency.get(cellId));
       counts.set(name, (counts.get(name) ?? 0) + 1);
     }
 
@@ -313,10 +314,11 @@ export async function watch(flags: Connect.Flags, workspace?: string): Promise<v
       }
     }
 
+    const residency = Freshness.residency(state);
     const now = new Map(
       [...Freshness.compute(state)].map(([cellId, cell]) => [
         cellId,
-        `${Freshness.glyph(cell)} ${Freshness.describe(cell)}`,
+        `${Freshness.glyph(cell, residency.get(cellId))} ${Freshness.describe(cell, residency.get(cellId))}`,
       ]),
     );
 
