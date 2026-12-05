@@ -5,7 +5,8 @@ import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";
 import * as NodeTimers from "node:timers/promises";
 import * as NodeUrl from "node:url";
-import { Schema } from "effect";
+import { Marimo } from "@mori/compose";
+import { Effect, Exit, Schema, Scope } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import * as Web from "../src/Web.ts";
 
@@ -345,6 +346,7 @@ describe("mori mcp", () => {
         "guide_read",
         "notebook_read",
         "notebook_follow",
+        "canvas_edit",
         "notebook_render",
       ]);
 
@@ -1151,7 +1153,7 @@ describe("mori mcp drives every host type", () => {
         }),
         saved: Schema.Boolean,
       });
-      const configured = await session.call(Configured, "notebook_configure", {
+      const configured = await session.call(Configured, "canvas_edit", {
         ...target,
         canvas: {
           arrangement: "engines",
@@ -1194,7 +1196,7 @@ describe("mori mcp drives every host type", () => {
 
       // The tool's parameter schema refuses a frame id that cannot name a node.
       await expect(
-        session.call(Configured, "notebook_configure", {
+        session.call(Configured, "canvas_edit", {
           ...target,
           canvas: { frames: [{ id: "has space", title: "x", layout: "travel" }] },
         }),
@@ -1205,17 +1207,65 @@ describe("mori mcp drives every host type", () => {
   }, 120_000);
 
   it.skipIf(!checkout)(
-    "keeps a marimo notebook's canvas in a layout file beside it",
+    "arranges a marimo notebook's canvas when stock marimo is the only host",
     async () => {
-      const session = await mcp();
+      const home = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-stock-"));
+      const notebooks = NodePath.join(home, "notebooks");
+      await NodeFs.mkdir(notebooks);
+      await NodeFs.writeFile(
+        NodePath.join(notebooks, "budget.py"),
+        [
+          "import marimo",
+          "",
+          "app = marimo.App()",
+          "",
+          "",
+          "@app.cell",
+          "def total():",
+          "    total = 40",
+          "    return (total,)",
+          "",
+          "",
+          'if __name__ == "__main__":',
+          "    app.run()",
+          "",
+        ].join("\n"),
+      );
+      const scope = await Effect.runPromise(Scope.make());
+      const session = await mcp(home);
       try {
-        const Stored = Schema.Struct({ stored: Schema.String });
-        const stored = await session.call(Stored, "notebook_configure", {
-          host: "marimo",
-          notebook: "carbon_budget.py",
-          canvas: { arrangement: "across" },
-        });
-        expect(stored.stored).toMatch(/layouts\/carbon_budget\.canvas\.json$/);
+        await Effect.runPromise(
+          Marimo.serve({ checkout: checkout ?? "", notebooks, state: home }).pipe(
+            Scope.provide(scope),
+          ),
+        );
+        let tools = await session.tools();
+        for (
+          let attempt = 0;
+          attempt < 150 && !tools.includes("runtime_run");
+          attempt++
+        ) {
+          await NodeTimers.setTimeout(100);
+          tools = await session.tools();
+        }
+        expect(tools).toEqual(expect.arrayContaining(["runtime_run", "canvas_edit"]));
+        expect(tools).not.toContain("notebook_configure");
+
+        const catalog = await session.call(Catalog, "catalog_read", {});
+        expect(catalog.hosts).toHaveLength(1);
+        const target = { host: catalog.hosts[0]?.id ?? "", notebook: "budget.py" };
+        const stored = await session.call(
+          Schema.Struct({ stored: Schema.String }),
+          "canvas_edit",
+          { ...target, canvas: { arrangement: "across" } },
+        );
+        expect(await NodeFs.realpath(stored.stored)).toBe(
+          NodePath.join(
+            await NodeFs.realpath(notebooks),
+            "layouts",
+            "budget.canvas.json",
+          ),
+        );
         const file = Schema.decodeUnknownSync(
           Schema.fromJsonString(Schema.Struct({ arrangement: Schema.String })),
         )(await NodeFs.readFile(stored.stored, "utf8"));
@@ -1223,14 +1273,16 @@ describe("mori mcp drives every host type", () => {
         const read = await session.call(
           Schema.Struct({ canvas: Schema.Struct({ arrangement: Schema.String }) }),
           "notebook_read",
-          { host: "marimo", notebook: "carbon_budget.py" },
+          target,
         );
         expect(read.canvas.arrangement).toBe("across");
       } finally {
         await session.close();
+        await Effect.runPromise(Scope.close(scope, Exit.void));
+        await NodeFs.rm(home, { recursive: true, force: true });
       }
     },
-    120_000,
+    180_000,
   );
 
   it.skipIf(!checkout)(

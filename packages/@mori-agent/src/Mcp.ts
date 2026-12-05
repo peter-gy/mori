@@ -240,7 +240,7 @@ export const layer = (options: Options) =>
             uri: "mori://canvas/schema",
             name: "canvas schema",
             description:
-              "The JSON Schema of mori.canvas and of the canvas patch notebook_configure takes.",
+              "The JSON Schema of mori.canvas and of the canvas patch canvas_edit takes.",
             mimeType: "application/json",
             content: Effect.sync(() =>
               JSON.stringify({

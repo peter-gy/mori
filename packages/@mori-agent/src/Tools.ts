@@ -276,11 +276,17 @@ export const NotebookEdit = operation(
   "Applies the changes as one unit, each checked against your last notebook_read. A replaced cell keeps its name and settings unless you pass new ones. set_parameter rewrites a source parameter's literal. `after` or `before` places a new cell. With `run`, runs the cells you created or changed and returns their results.",
 );
 
+/** Patches a notebook's canvas wherever its notebook keeps one. */
+export const CanvasEdit = tool(
+  "canvas_edit",
+  'Patches the canvas as the notebook holds it, so it needs no read first: the arrangement, places by cell name or `frame:<id>`, such as `{"right_of": "cells"}`, and frames to add, replace, or remove. A host that offers notebook_configure keeps the canvas in the notebook, and a marimo notebook file keeps it in layouts/<notebook>.canvas.json beside it.',
+  { ...target, canvas: Canvas.Patch },
+);
+
 export const NotebookConfigure = operation(
   "mori.notebook.configure",
   "notebook",
   {
-    canvas: Schema.optionalKey(Canvas.Patch),
     guide: Schema.optionalKey(
       Schema.NullOr(Schema.String).annotate({
         description: "Markdown for agents, or null to remove it.",
@@ -289,7 +295,7 @@ export const NotebookConfigure = operation(
     set: Schema.optionalKey(Schema.Record(Schema.String, Schema.NullOr(Schema.Json))),
     base_etag: etag,
   },
-  '`canvas` patches the canvas as the host holds it, so it needs no read first: the arrangement, places by cell name or `frame:<id>`, such as `{"right_of": "cells"}`, and frames to add, replace, or remove. `guide` sets the notebook\'s guidance for agents, and `set` replaces other keys, both checked against your last read. A marimo notebook keeps its canvas in layouts/<notebook>.canvas.json beside it.',
+  "`guide` sets the notebook's guidance for agents, and `set` replaces other keys, both checked against your last read. Arrange the canvas with canvas_edit.",
 );
 
 export const NotebookSave = operation("notebook.save", "notebook", { decisions });
@@ -524,6 +530,7 @@ export const toolkit = Toolkit.make(
   NotebookRead,
   NotebookFollow,
   NotebookEdit,
+  CanvasEdit,
   NotebookConfigure,
   RuntimeRun,
   RuntimeExecute,
@@ -555,13 +562,17 @@ export const toolkit = Toolkit.make(
   FilesImport,
 );
 
-/** The tools that read and follow streams for an agent, which no operation backs. */
+/**
+ * The client's own tools, which no one operation backs: those that read and follow
+ * streams, and canvas_edit, which writes through a host operation or a file.
+ */
 export const conveniences: ReadonlySet<string> = new Set([
   CatalogRead.name,
   GuideRead.name,
   NotebookRead.name,
   NotebookFollow.name,
   NotebookRender.name,
+  CanvasEdit.name,
 ]);
 
 /** The operation each operation tool performs, by tool name. */

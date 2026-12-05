@@ -685,6 +685,36 @@ export const layer = toolkit
           text: markdown(sections),
         });
 
+      /**
+       * Replaces app config keys through `mori.notebook.configure`, records the new etag
+       * as read, and waits until the stream shows the change.
+       */
+      const configure = (
+        opened: Hosts.Opened,
+        base: string,
+        set: Readonly<Record<string, Schema.Json | null>>,
+      ) =>
+        Effect.gen(function* () {
+          const accepted = yield* reply((signal) =>
+            opened.session.client.configure(
+              { base_etag: base, set },
+              { signal, idempotencyKey: hosts.key() },
+            ),
+          );
+          yield* reads.record(readKey(opened), {
+            appConfig: accepted.document.app_config_etag,
+          });
+          yield* until(
+            opened,
+            (state) => (state.document?.version ?? 0) >= accepted.document.version,
+            5000,
+          );
+          const saved =
+            !opened.record.operations.includes("notebook.save") ||
+            accepted.document.saved_etag === accepted.document.etag;
+          return { document: accepted.document, saved };
+        });
+
       return toolkit.of({
         catalog_read: ({ host: only }) =>
           Effect.map(hosts.hosts, (found) =>
@@ -901,22 +931,17 @@ export const layer = toolkit
             });
           }),
 
-        notebook_configure: ({ host, notebook, canvas, guide, set, base_etag }) =>
+        canvas_edit: ({ host, notebook, canvas }) =>
           Effect.gen(function* () {
             const opened = yield* hosts.open({ host, notebook });
             if (!opened.record.operations.includes("mori.notebook.configure")) {
               const file = layoutOf(opened);
-              if (
-                file === null ||
-                canvas === undefined ||
-                guide !== undefined ||
-                set !== undefined
-              ) {
+              if (file === null) {
                 return yield* Effect.fail(
                   Failure.local(
-                    "This notebook keeps no app config",
-                    `Host ${opened.host.id} does not offer mori.notebook.configure, so only a canvas can be kept, beside a notebook file.`,
-                    "Pass only `canvas`, for a notebook with a path.",
+                    "This notebook keeps no canvas",
+                    `Host ${opened.host.id} does not offer mori.notebook.configure, and the notebook has no file to keep a canvas beside.`,
+                    "Arrange a notebook that has a path, or one on a mori host.",
                   ),
                 );
               }
@@ -924,63 +949,27 @@ export const layer = toolkit
               yield* Layouts.write(file, next);
               return json({ canvas: next, stored: file, next: null });
             }
-            const keys = new Map<string, Schema.Json | null>(Object.entries(set ?? {}));
-            if (guide !== undefined) {
-              keys.set(Guide.key, guide);
-            }
-            const checked = keys.size > 0;
-            let base = base_etag ?? (yield* reads.get(readKey(opened))).appConfig;
-            if (checked && base === null) {
-              return yield* Effect.fail(
-                unread("the app config", "Call notebook_read, then retry the edit."),
-              );
-            }
+            // A canvas patch applies to whatever canvas is current, so it rebases.
             for (let attempt = 0; ; attempt++) {
               const document = opened.session.state.document;
-              if (!checked) {
-                // A canvas patch applies to whatever canvas is current, so it rebases.
-                base = document?.app_config_etag ?? "*";
-              }
-              const payload = new Map(keys);
-              if (canvas !== undefined) {
-                payload.set(
-                  Canvas.key,
-                  json(Canvas.apply(Canvas.read(document?.app_config ?? {}), canvas)),
-                );
-              }
-              const sent = base ?? "*";
+              const sent = document?.app_config_etag ?? "*";
+              const patched = Canvas.apply(
+                Canvas.read(document?.app_config ?? {}),
+                canvas,
+              );
               const outcome = yield* Effect.result(
-                reply((signal) =>
-                  opened.session.client.configure(
-                    { base_etag: sent, set: Object.fromEntries(payload) },
-                    { signal, idempotencyKey: hosts.key() },
-                  ),
-                ),
+                configure(opened, sent, { [Canvas.key]: json(patched) }),
               );
               if (outcome._tag === "Success") {
-                const accepted = outcome.success;
-                yield* reads.record(readKey(opened), {
-                  appConfig: accepted.document.app_config_etag,
-                });
-                yield* until(
-                  opened,
-                  (state) =>
-                    (state.document?.version ?? 0) >= accepted.document.version,
-                  5000,
-                );
-                const unsaved =
-                  opened.record.operations.includes("notebook.save") &&
-                  accepted.document.saved_etag !== accepted.document.etag;
                 return json({
-                  canvas: Canvas.read(accepted.document.app_config),
-                  guide: accepted.document.app_config[Guide.key] ?? null,
-                  saved: !unsaved,
-                  next: unsaved
-                    ? "Call notebook_save to keep the change in the file."
-                    : null,
+                  canvas: Canvas.read(outcome.success.document.app_config),
+                  saved: outcome.success.saved,
+                  next: outcome.success.saved
+                    ? null
+                    : "Call notebook_save to keep the change in the file.",
                 });
               }
-              if (checked || attempt >= 4 || outcome.failure.problem.status !== 412) {
+              if (attempt >= 4 || outcome.failure.problem.status !== 412) {
                 return yield* Effect.fail(outcome.failure);
               }
               yield* until(
@@ -989,6 +978,38 @@ export const layer = toolkit
                 2000,
               );
             }
+          }),
+
+        notebook_configure: ({ host, notebook, guide, set, base_etag }) =>
+          Effect.gen(function* () {
+            const opened = yield* hosts.open({ host, notebook });
+            const keys = new Map<string, Schema.Json | null>(Object.entries(set ?? {}));
+            if (guide !== undefined) {
+              keys.set(Guide.key, guide);
+            }
+            if (keys.size === 0) {
+              return yield* Effect.fail(
+                Failure.local(
+                  "Nothing to configure",
+                  "Pass `guide` or `set`.",
+                  "Arrange the canvas with canvas_edit.",
+                ),
+              );
+            }
+            const base = base_etag ?? (yield* reads.get(readKey(opened))).appConfig;
+            if (base === null) {
+              return yield* Effect.fail(
+                unread("the app config", "Call notebook_read, then retry the edit."),
+              );
+            }
+            const accepted = yield* configure(opened, base, Object.fromEntries(keys));
+            return json({
+              guide: accepted.document.app_config[Guide.key] ?? null,
+              saved: accepted.saved,
+              next: accepted.saved
+                ? null
+                : "Call notebook_save to keep the change in the file.",
+            });
           }),
 
         runtime_run: ({ host, notebook, cells, wait, timeout_ms }) =>

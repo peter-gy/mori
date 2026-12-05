@@ -339,7 +339,7 @@ describe("the render endpoint", () => {
     const target = { host: "mori-compose", notebook: "coffee.mori" };
     await agent("runtime_run", { ...target, timeout_ms: 120_000 });
     await agent("notebook_read", target);
-    await agent("notebook_configure", {
+    await agent("canvas_edit", {
       ...target,
       canvas: {
         frames: [
@@ -356,7 +356,7 @@ describe("the render endpoint", () => {
     expect(Math.max(frame.image.width, frame.image.height)).toBeLessThanOrEqual(1568);
     expect(inked(frame.image)).toBeGreaterThan(0.03);
     // A patch that widens a tile draws the frame again rather than answering the old one.
-    await agent("notebook_configure", {
+    await agent("canvas_edit", {
       ...target,
       canvas: {
         frames: [
@@ -383,7 +383,7 @@ describe("the render endpoint", () => {
         Schema.Struct({ cells: Schema.Array(Schema.Struct({ name: Schema.String })) }),
       ),
     )(await agent("notebook_read", target));
-    await agent("notebook_configure", {
+    await agent("canvas_edit", {
       ...target,
       canvas: {
         arrangement: "free",
