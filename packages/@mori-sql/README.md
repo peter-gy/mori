@@ -11,7 +11,7 @@ export function serveDatabase(path: string, token: string) {
 }
 ```
 
-`SqlHost` serves the `sql` and `files` features through `Features.sql` and `Features.files`. Another host can serve them too by passing them to `Host.make` and giving its backends a `Features.SqlEngine` in `services`, as the composite host does to forward Selection SQL from its SQL cells.
+`SqlHost` serves the `mori.sql` and `mori.files` extensions through `Features.sql` and `Features.files`. Another host can serve them too by passing them to `Host.make` and giving its backends a `Features.SqlEngine` in `services`, as the composite host does to forward Selection SQL from its SQL cells.
 
 Mount the returned handler with `Http.nodeListener` and call `dispose()` when the server closes. The catalog includes the database filename. Opening its notebook shows the schema, and running a table cell displays its columns, constraints, row count, and up to 100 sample rows. [Serving a notebook](../@mori-core/README.md)
 

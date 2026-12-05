@@ -201,8 +201,9 @@ operations a client sees.
 
 ## Serve a feature beside the core routes
 
-Core serves the routes in `Protocol.Api`. A host package that offers another
-feature supplies its handlers as a `Feature` and passes it to `Host.make` or
+Core serves the routes in `Protocol.Api`, the core protocol with mori's protocol
+features. A host package that offers a host API extension, such as `mori.sql`, or a
+route of its own supplies its handlers as a `Feature` and passes it to `Host.make` or
 `Host.layer`, and `Http` mounts it beside the core routes behind the same token,
 loopback, and permission checks. A host that mounts no handler for a route answers
 `404` for it.
@@ -243,4 +244,4 @@ its engine serves it. `notebook.relation` runs a read against an execution's tab
 with the revision checks of `mori.relation.query`. A project offers services to its
 features in `ProjectOptions.services`, which handlers read with `host.project`, and
 `host.mutate` gives a feature's mutations the core receipts. `@mori/sql` serves the
-`sql` and `files` features this way.
+`mori.sql` and `mori.files` extensions this way.

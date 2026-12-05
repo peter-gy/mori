@@ -30,6 +30,12 @@ when mori adopts a newer protocol. Configure the source in [marimo.ts](scripts/m
 mori implements the marimo [host protocol](https://github.com/marimo-team/marimo/blob/main/protocols/host/spec.md).
 Read the spec and the endpoint descriptions in the vendored
 [host protocol package](vendor/host-protocol/) before changing observable behavior.
+The [mori protocol guide](docs/protocol/guide.md) covers what mori adds: protocol
+features, which any host may serve and which have their own specs and conformance
+tests under `packages/@mori-protocol/features`, and host API extensions, which only
+mori's hosts and clients use. Carry data that belongs to a core object inside that
+object's record, as a table travels in its output's mimebundle, so no client depends
+on the order records arrive in.
 marimo's reference host lives in `marimo/_core` and `marimo/_server/host` of the
 selected checkout, and its conformance suite in `protocols/host/conformance`. When
 the spec leaves a choice open, match the reference host so clients see the same
@@ -59,9 +65,9 @@ of that complexity, rethink the design before extracting it.
 
 A custom host belongs in its own package that depends on
 [@mori/core](packages/@mori-core/README.md) and implements a backend. Keep protocol
-state, ordering, and HTTP behavior in the core so every host shares them. A protocol
-feature that only some hosts serve, such as `sql`, belongs to the host package that
-offers it, which passes its handlers to the core as a
+state, ordering, and HTTP behavior in the core so every host shares them. A host API
+extension that only some hosts serve, such as `mori.sql`, belongs to the host package
+that offers it, which passes its handlers to the core as a
 [feature](packages/@mori-core/README.md#serve-a-feature-beside-the-core-routes).
 
 A custom view is an
@@ -75,7 +81,7 @@ basics guide it links and the guide for the task at hand.
 
 ## Agent toolkit
 
-[@mori/agent](packages/@mori-agent/README.md) serves `mori mcp` and `mori agent` from one Effect toolkit in [Tools.ts](packages/@mori-agent/src/Tools.ts), implemented in [Handlers.ts](packages/@mori-agent/src/Handlers.ts). A tool that performs a protocol operation is named after its id with dots replaced by underscores, and its description starts with the contract's summary. Keep descriptions to what a caller needs to choose the tool, because a harness shows every tool at once, and put the workflow in a guide. Add the tool beside the operation when a feature adds one, and cover it through an MCP session in [Agent.integration.test.ts](apps/@mori-cli/tests/Agent.integration.test.ts).
+[@mori/agent](packages/@mori-agent/README.md) serves `mori mcp` and `mori agent` from one Effect toolkit in [Tools.ts](packages/@mori-agent/src/Tools.ts), implemented in [Handlers.ts](packages/@mori-agent/src/Handlers.ts). Tools.ts reflects the contract with `HttpApi.reflect`, and every operation's tool takes its name from the operation id without the `mori.` prefix and with dots replaced by underscores, its target from the route, and the start of its description from the summary. The module fails to load when an operation has no tool, so declare the tool with `operation` when the contract gains one. Keep descriptions to what a caller needs to choose the tool, because a harness shows every tool at once, and put the workflow in a guide. Cover a new tool through an MCP session in [Agent.integration.test.ts](apps/@mori-cli/tests/Agent.integration.test.ts).
 
 Keep every result short enough for a terminal to show whole, because a harness cuts a long one and the agent may then fail to parse it. A read that can grow with the notebook returns an overview first, such as `notebook_read`'s line per cell or `sql_catalog`'s relation names, and the details only for what the agent names, through `Digest.page`, which names what did not fit in `more` for the next call. Measure the largest demo notebooks' default reads when you change what a read returns.
 

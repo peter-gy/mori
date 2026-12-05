@@ -45,7 +45,7 @@ import type { HttpServerRequest } from "effect/http";
 import { HttpServerResponse } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 
-/** What a notebook's SQL engine offers the `sql` feature. Each part it omits is unserved. */
+/** What a notebook's SQL engine offers the `mori.sql` extension. Each part it omits is unserved. */
 export class SqlEngine extends Context.Service<
   SqlEngine,
   {

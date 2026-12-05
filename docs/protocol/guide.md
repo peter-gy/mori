@@ -1,0 +1,197 @@
+# The mori protocol
+
+mori serves SQL, JavaScript, Lua, Malloy, and composite notebooks over the [marimo host protocol](https://github.com/marimo-team/marimo/blob/748136961df0b38703f1306b815d152c49d29582/protocols/host/guide.md), the contract between a program that owns reactive notebooks (the host) and the programs that work with them (clients). marimo's [guide](https://github.com/marimo-team/marimo/blob/748136961df0b38703f1306b815d152c49d29582/protocols/host/guide.md) and [specification](https://github.com/marimo-team/marimo/blob/748136961df0b38703f1306b815d152c49d29582/protocols/host/spec.md) define the core: records, streams, operations, etags, and the notebook model. This guide covers what mori adds on top and how each addition keeps the core's rules.
+
+A mori addition is either a **protocol feature** or a **host API extension**. A feature is a candidate shared contract that any host may serve and any client, agents included, may rely on. Each one has a spec and conformance tests that run against every host that advertises it. An extension is internal to mori's hosts and mori's own clients: the web app, the CLI, and the agent toolkit. The contract for both lives in [@mori/protocol](../../packages/@mori-protocol/README.md).
+
+## Working with a mori host
+
+A mori host follows the core's rules unchanged, and every mori addition is built so those rules keep holding.
+
+- The host is the source of truth. It publishes immutable, complete records keyed by ID, and a client replaces its local copy of a record whole. A table a cell shows, or the full text behind a capped output, travels inside the `output` record that shows it, so a client never pairs two records to draw one output.
+- A stream starts with a snapshot, then `ready`, then changes. A client resumes with its last cursor in `Last-Event-ID`. On `reset`, it discards its cursor and records and reads the fresh snapshot that follows. `@mori/clients`' `NotebookSession` does this for the web app, links, and agents, and `notebook_follow` also forgets the etags an agent read.
+- The notebook and project records list the operations this client may request. A mori client offers an action only when its operation is listed, and the agent's MCP server lists an operation's tool only while a connected host advertises the operation.
+- Edits carry etags. A stale etag answers `412` with the current record, whether the edit targets a cell, the order, or the app config.
+
+```text
+event: notebook
+data: {"notebook":{"id":"nb-1","operations":["notebook.edit","runtime.run","mori.relation.query","mori.value.read", ...]}}
+```
+
+## The notebook model in mori
+
+mori keeps marimo's notebook model: a notebook holds a document of cells, at most one runtime, attachments, and runs of executions with their outputs, consoles, inputs, and variables. A notebook keeps its identity, document, and retained results across a runtime restart. mori adds a few objects beside these, each owned by an object the core already has.
+
+```text
+notebook
+|-- document
+|   |-- cells
+|   |-- app_config["mori.canvas"], app_config["mori.guide"]   kept with the document
+|   `-- mori.syntax                                           one per document revision
+|-- runtime
+|   `-- mori.binding                                          one per live value, while the runtime is ready
+|-- runs
+|   |-- mori.segment                                          one per engine step of a composite run
+|   `-- executions
+|       `-- output                                            its media can describe a table or a preview
+|-- mori.composite, mori.links                                one per composite document revision
+`-- mori.guide                                                on the catalog stream, one per guide a host declares
+```
+
+### Freshness and residency
+
+The core defines when a result is **current**: its code fingerprint equals its cell's, every variable it read still holds the recorded revision, every name it recorded as unbound is still unbound, and the executions that bound those values are current. Otherwise it is **outdated**, and the reason is the first of `replaced`, `updated`, and `edited` that applies to the execution, or else the reason of an outdated binder of a value it read. `Freshness.compute` in [@mori/clients](../../packages/@mori-clients/README.md) implements exactly this, so a dependency-free result whose fingerprint matches stays current after its runtime stops.
+
+Whether the live runtime holds a result's values is a separate question, which the core calls **live**: a result is live when its execution ran in the notebook's runtime and that runtime has not ended. `Freshness.residency` answers it per cell as `live`, `ended`, or `restored`, the last for a notebook a host opened with kept results and no runtime. A cell needs a run when it never ran, is outdated, or is not live, which `Freshness.needsRun` combines. Run stale in the web app, `runtime_run` without cells, the auditor, and links all use it, so a restart still reruns everything, and a cold notebook reads as `current, restored`.
+
+```text
+after a restart:   growth   ○ current, ended
+                   revenue  ○ current, ended
+after an edit:     growth   ✎ outdated (edited)
+                   revenue  ✎ outdated (edited): growth comes from cell growth, which is outdated
+```
+
+## Protocol features
+
+Every feature lives in [`packages/@mori-protocol/src/features`](../../packages/@mori-protocol/src/features) with its spec and conformance tests under [`packages/@mori-protocol/features`](../../packages/@mori-protocol/features). `scripts/conformance.py` runs them after marimo's suite against every mori host, so a host that advertises an operation is held to its spec.
+
+| Feature                             | Objects and their lifetime                                                   | Operations                                    | Why it is shared                                                                 |
+| ----------------------------------- | ---------------------------------------------------------------------------- | --------------------------------------------- | -------------------------------------------------------------------------------- |
+| [`mori.value`][values]              | none, a read addresses a variable revision the stream published              | `mori.value.read`                             | Links, agents, and any client read a value without parsing an output's HTML.     |
+| [`mori.relation`][rel]              | a table descriptor inside the `output` that shows it, as long as that output | `mori.relation.query`, `mori.relation.export` | Any client pages, filters, profiles, and exports a large result.                 |
+| [`mori.output`][output]             | a preview inside a capped text `output`, as long as that output              | `mori.output.read`                            | Any client reads the whole of a long log or query result.                        |
+| [`mori.binding`][binding]           | `mori.binding`, one per live value while its runtime is ready                | `mori.binding.commit`                         | A slider, an agent, or a test changes a running engine's value under a revision. |
+| [`mori.guide`][guide]               | `mori.guide` on the catalog stream, as long as its host declares it          | none, a notebook adds its own in `app_config` | Every agent client gives an agent the same rules for a host's notebooks.         |
+| [`mori.notebook.configure`][config] | none, it changes the `document`                                              | `mori.notebook.configure`                     | The core publishes `app_config` and offers no way to change it under an etag.    |
+
+### Reading a value
+
+A cell bound `price` at revision `{e12, 0}`. A client reads it by that revision.
+
+```http
+GET /notebooks/n1/value?name=price&execution_id=e12&update=0
+Accept: application/json
+```
+
+```http
+HTTP/1.1 200 OK
+Content-Type: application/json
+Mori-Capture: sample
+Mori-Digest: 4ec9599fc203d176a301536c2e091a19bc852759b255bd6818810a42c5fed14a
+
+17
+```
+
+A newer revision answers `412` with the variable as it now is, and a table can be read as an [Apache Arrow IPC stream](https://arrow.apache.org/docs/format/Columnar.html#ipc-streaming-format), the columnar format DuckDB and pandas exchange tables in. [Spec](../../packages/@mori-protocol/features/values/spec.md)
+
+### Querying a displayed table
+
+A table output's media is a [marimo mimebundle](../../packages/@mori-protocol/src/Bundle.ts), media type `application/vnd.marimo+mimebundle`, whose JSON maps media types to representations. Beside the HTML any client draws, it describes the table. [Stream example](../../packages/@mori-protocol/features/relations/fixtures/notebook-events.sse)
+
+```json
+{
+  "text/html": "<table>…</table>",
+  "application/vnd.mori.relation+json": {
+    "revision": "r1",
+    "columns": [{ "name": "region", "type": "VARCHAR" }],
+    "rows": 2
+  }
+}
+```
+
+```http
+POST /notebooks/n1/executions/ex-1/relation/query
+Content-Type: application/json
+
+{"revision":"r1","query":{"kind":"page","offset":0,"limit":100}}
+```
+
+The table lives exactly as long as the output that shows it, because it is part of that record. A client replaces the output whole, so it never holds a table without its output, whatever order other records arrive in. `Relations.detach` and `Session.shown` split an output into what it shows and the table it describes. [Spec](../../packages/@mori-protocol/features/relations/spec.md)
+
+### Reading a capped output
+
+A mori host sends a text output larger than 16 KiB as its leading text and a preview in the same mimebundle, `application/vnd.mori.preview+json` with the full text's `revision` and size. `GET /notebooks/n1/outputs/it-7/text?revision=full-3` returns the whole text. [Spec](../../packages/@mori-protocol/features/output/spec.md)
+
+### Committing a binding
+
+A Lua cell `local gravity = mori.live(240, { min = 40, max = 800, step = 10 })` declares a binding when its runtime becomes ready. A client commits a value against the runtime and revision it read.
+
+```http
+POST /notebooks/n1/runtime/bindings/gravity/commit
+Idempotency-Key: adjust-gravity-1
+
+{"runtime_id":"rt-1","revision":0,"value":300}
+```
+
+The host publishes the binding at revision 1 with the request key and reruns its readers through the ordinary runtime queue. A gesture from a superseded revision or runtime answers `412` with the current binding. [Spec](../../packages/@mori-protocol/features/bindings/spec.md)
+
+### Configuring the app config
+
+```http
+POST /notebooks/n1/app-config
+Idempotency-Key: arrange-1
+
+{"base_etag":"ac-7f31","set":{"mori.guide":"Read the orders table before you write SQL."}}
+```
+
+`set` replaces top-level keys and a null removes one. The app config has its own etag, so a configure never conflicts with a cell edit. A host checks the keys in namespaces it owns. [Spec](../../packages/@mori-protocol/features/config/spec.md)
+
+## Host API extensions
+
+Every extension lives in [`packages/@mori-protocol/src/extensions`](../../packages/@mori-protocol/src/extensions) and follows marimo's host extension conventions: it is named in mori's namespace, and its routes mount under `/extensions/<name>/notebooks/:notebook_id`, or `/extensions/<name>/projects/:project_id` for an operation on a whole project. mori's [`defineHostExtension`](../../packages/@mori-protocol/src/defineHostExtension.ts) declares them on top of marimo's `defineFeature`, because marimo's own helper takes the `marimo.` namespace and one notebook record.
+
+| Extension                     | Objects and their lifetime                                                                                        | Operations                                                                          | Why only mori's clients need it                                                             |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| [`mori.syntax`][syntax]       | `mori.syntax`, one per document revision, published inside that revision's change group                           | none                                                                                | It drives mori's parameter controls and editor languages. marimo reads Python itself.       |
+| [`mori.composite`][composite] | `mori.composite` and `mori.links` per document revision, `mori.segment` per engine step of a run, removed with it | none                                                                                | It exposes how mori's composite host splits a run across engines and samples linked values. |
+| [`mori.sql`][sql]             | none                                                                                                              | `mori.sql.catalog`, `.catalog.query`, `.preview`, `.selection`, `.sources`, `.join` | It serves mori's SQL editor, catalog browser, and joins of a project's data notebooks.      |
+| [`mori.files`][files]         | none                                                                                                              | `mori.files.formats`, `mori.files.import`                                           | It serves the web app's file drop onto a SQL project.                                       |
+| [`mori.canvas`][canvas]       | `app_config["mori.canvas"]`, kept with the document                                                               | none, clients write it with `mori.notebook.configure`                               | It lays cells and frames out for mori's web canvas and the agent's renders.                 |
+
+### Cell syntax and document groups
+
+A host's parser describes each document revision in one `mori.syntax` record: each cell's language, the literals a client may rewrite in place, and the span of SQL it evaluates. The core publishes a live document change as one group that ends with `document`. A mori host publishes the revision's syntax inside that group, and `NotebookSession` exposes a group's cells and its syntax together at the `document`, so a parameter control stays on screen through an edit whatever order the group's records arrive in. [Spec](../../packages/@mori-protocol/extensions/syntax/spec.md)
+
+```text
+event: mori.syntax      (document_etag d8, cell growth at etag c9)
+event: cell             (growth at etag c9)
+event: document         (etag d8)          <- the session exposes both here
+```
+
+## Building on the contract
+
+The contract is Effect [`HttpApi`](https://effect.website/docs/v4/api/effect/http-api/HttpApi), the same way marimo declares `Host.Api`. [`Contract.ts`](../../packages/@mori-protocol/src/Contract.ts) composes marimo's experimental features with mori's features and extensions.
+
+- `Api` is what every mori host serves through `@mori/core`, which type-checks its handlers with `HttpApiBuilder`. A host package serves an extension's routes beside it with `Feature.make`, such as `@mori/sql` with `SqlApi` and `FilesApi`.
+- `ClientApi` adds every extension group. `@mori/protocol/Client` builds an Effect client from it with `HttpApiClient`, so `client["mori.sql"].catalog(...)` is checked against the same schemas the host serves.
+- `bun run --cwd packages/@mori-protocol openapi` prints the OpenAPI document, which the conformance suites validate records and replies against.
+- The agent toolkit reflects `ClientApi` with `HttpApi.reflect`: every operation gets a tool named after its id, described by its summary, and targeted by its route, and the toolkit fails to load when an operation has none. [@mori/agent](../../packages/@mori-agent/README.md)
+
+### Adding a feature or an extension
+
+Start from the notebook objects the addition touches, their lifetimes, and the operations a client requests. Choose a feature when independent hosts and clients, agents included, need the behavior: define it with `defineFeature` in `src/features`, add its spec and conformance tests under `features/<feature>`, and list it in `Contract.ts`. Choose an extension when only mori's hosts and clients need it: define it with `defineHostExtension` in `src/extensions` and its spec under `extensions/<name>`. Either way, data that belongs to a core object travels inside that object's record, such as a representation in an output's mimebundle, and a separate record names its owner and is removed with it.
+
+## Glossary
+
+- A **protocol feature** is a mori addition that any host may serve and any client may rely on, with its own spec and conformance tests.
+- A **host API extension** is a mori addition internal to mori's hosts and clients, mounted under `/extensions/<name>/`.
+- A **mimebundle** is media of type `application/vnd.marimo+mimebundle` whose data maps media types to representations of one value. A client draws the representation it knows best.
+- A **table descriptor** is the `application/vnd.mori.relation+json` representation in a table output's mimebundle: the table's revision, columns, and row count.
+- A **preview** is the `application/vnd.mori.preview+json` representation in a capped text output's mimebundle, which names the full text's revision and size.
+- A result is **current** by the core's freshness rules and **outdated** otherwise, for the reason `replaced`, `updated`, or `edited`.
+- A result's **residency** says whether the live runtime holds its values: `live`, `ended`, or `restored`. A cell **needs a run** when it never ran, is outdated, or is not live.
+- A **binding** is a value a running engine exposes for a client to commit, at a runtime and a revision.
+- A **guide** is guidance for agents a host declares on its catalog stream, layered per notebook by `Guide.compose`.
+- A **document change group** is the core's unit of a live edit: the changed cells and their syntax, ending with the `document` they belong to.
+
+[values]: ../../packages/@mori-protocol/features/values/spec.md
+[rel]: ../../packages/@mori-protocol/features/relations/spec.md
+[output]: ../../packages/@mori-protocol/features/output/spec.md
+[binding]: ../../packages/@mori-protocol/features/bindings/spec.md
+[guide]: ../../packages/@mori-protocol/features/guide/spec.md
+[config]: ../../packages/@mori-protocol/features/config/spec.md
+[syntax]: ../../packages/@mori-protocol/extensions/syntax/spec.md
+[composite]: ../../packages/@mori-protocol/extensions/composite/spec.md
+[sql]: ../../packages/@mori-protocol/extensions/sql/spec.md
+[files]: ../../packages/@mori-protocol/extensions/files/spec.md
+[canvas]: ../../packages/@mori-protocol/extensions/canvas/spec.md

@@ -6,23 +6,31 @@
 bun run --cwd packages/@mori-protocol openapi
 ```
 
-The command prints an OpenAPI document with routes under `/api/marimo/v1`.
-Every mori host serves `Api`. The `sql` and `files` features are `SqlApi` and
-`FilesApi`, which the host that offers them mounts beside it. The Effect client
-from `@mori/protocol/Client` reaches every operation through its `Host` and
-`Notebook` groups.
+The command prints an OpenAPI document with routes under `/api/marimo/v1`. The
+contract has two parts, which the [mori protocol guide](../../docs/protocol/guide.md)
+explains. Protocol features, in `src/features`, are candidate shared contracts with a
+spec and conformance tests each under `features/`. Host API extensions, in
+`src/extensions` and specified under `extensions/`, serve mori's own clients and mount
+their routes under `/extensions/<name>/`.
+
+Every mori host serves `Api`. The `mori.sql` and `mori.files` extensions are `SqlApi`
+and `FilesApi`, which the host that offers them mounts beside it. The Effect client
+from `@mori/protocol/Client` reaches every operation through `ClientApi`'s groups:
+`Host`, `Notebook`, and one group per extension route scope, such as
+`client["mori.sql"].catalog`.
+
 The catalog and notebook streams carry a `mori.composite` record for each composite
 notebook, which names its document revision and engines. Notebook streams also carry
 `mori.links`, the notebook's link cells with their samples and each sample's
 provenance, and `mori.segment` records, one per step of a composite run's plan, which
 name the step's engine, its executions, and the values it read from other engines. A
 segment is routed with its run, and the host sends `mori.segment.removed` when it
-releases the run. The [composite feature spec](extensions/composite/spec.md) defines
-each object's identity, lifetime, and reset behavior.
+releases the run. The [composite extension spec](extensions/composite/spec.md)
+defines each object's identity, lifetime, and reset behavior.
 
 Use `make(apiUrl, token)` from `@mori/protocol/Client` with Effect's HTTP
 transport. Pass the API URL published in the discovery record, including
-`/api/marimo/v1`. The notebook group includes `readValue`. Its query names
+`/api/marimo/v1`. The notebook group includes `readValue`, which the [values spec](features/values/spec.md) defines. Its query names
 the variable, the execution that bound it, and that execution's update
 number. A successful response carries `application/json` or
 `application/vnd.apache.arrow.stream` and a SHA-256 digest in `Mori-Digest`.
@@ -86,7 +94,7 @@ const response =
 ```
 
 When a SQL notebook permits `mori.sql.selection`, send
-`POST /notebooks/<notebook_id>/executions/<execution_id>/relation/sql` with the
+`POST /extensions/mori.sql/notebooks/<notebook_id>/executions/<execution_id>/selection` with the
 same `revision` and `selection`. The response is `{ kind: "sql", sql, code }` for
 a live query that can run in the notebook, where `code` is the source of a new cell
 that runs it, or `{ kind: "snapshot", reason }` when
@@ -122,11 +130,12 @@ it evaluates. A host's own parser produces it with each document revision. The
 [cell syntax spec](extensions/syntax/spec.md) defines the record, the rewrite rules,
 and the marimo convention clients follow when a host publishes none.
 
-A notebook's `document` carries the state mori clients share beside its cells in `app_config`: the canvas under `mori.canvas`, defined by `@mori/protocol/Canvas`, and the notebook's guidance for agents under `mori.guide`. When the notebook permits `mori.notebook.configure`, send `POST /notebooks/<notebook_id>/app-config` with the `app_config_etag` you read and the keys to replace, such as `{"base_etag": "ac-1", "set": {"mori.canvas": {...}}}`. A stale etag answers `412` with the document as it now is, and every client receives the new document on its stream. The [config spec](features/config/spec.md) defines the request and the canvas.
+A notebook's `document` carries state clients share beside its cells in `app_config`, such as the notebook's guidance for agents under `mori.guide` and mori's canvas under `mori.canvas`, defined by `@mori/protocol/Canvas`. When the notebook permits `mori.notebook.configure`, send `POST /notebooks/<notebook_id>/app-config` with the `app_config_etag` you read and the keys to replace, such as `{"base_etag": "ac-1", "set": {"mori.canvas": {...}}}`. A stale etag answers `412` with the document as it now is, and every client receives the new document on its stream. The [config spec](features/config/spec.md) defines the request and the [canvas spec](extensions/canvas/spec.md) the canvas.
 
 The catalog stream carries a `mori.guide` record for each guide a host declares: one for the host, one for each engine it runs, and one for each project whose root holds an `AGENTS.md`. `Guide.compose` from `@mori/protocol/Guide` layers them for one notebook under the protocol guide every client prepends, and adds the notebook's own `mori.guide`.
 
 A project that offers `mori.files.import` also answers
-`GET /projects/<project_id>/files/formats` with the extensions it imports, a name
-for each, and `max_bytes`, the largest file it accepts. The [file import spec](extensions/files/spec.md)
-defines the upload, its retries, and each reply.
+`GET /extensions/mori.files/projects/<project_id>/formats` with the extensions it
+imports, a name for each, and `max_bytes`, the largest file it accepts. The
+[file import spec](extensions/files/spec.md) defines the upload, its retries, and each
+reply.
