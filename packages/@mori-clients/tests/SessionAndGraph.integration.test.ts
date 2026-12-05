@@ -151,7 +151,54 @@ describe("HostSession", () => {
   });
 });
 
+/** A console entry of execution `e1` whose id and text are `id`. */
+const entry = (id: string) => ({
+  console: {
+    id,
+    execution_id: "e1",
+    seq: 0,
+    content: { kind: "text", stream: "stdout", text: id },
+  },
+});
+
 describe("NotebookSession", () => {
+  it("discards its records and cursor on reset and rebuilds them from the fresh snapshot", async () => {
+    const stream = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = stream.writable.getWriter();
+    const session = new Session.NotebookSession(
+      Session.connect({
+        url: "http://localhost/api/marimo/v1",
+        fetch: async () =>
+          new Response(stream.readable, {
+            headers: { "content-type": "text/event-stream" },
+          }),
+      }).notebook(notebookId),
+    );
+    cleanup.push(() => session.close());
+    const emit = (event: string, data: unknown, id?: string) =>
+      writer.write(
+        new TextEncoder().encode(
+          `${id === undefined ? "" : `id: ${id}\n`}event: ${event}\ndata: ${JSON.stringify(data)}\n\n`,
+        ),
+      );
+
+    await emit("console", entry("before"));
+    await emit("ready", {}, "1");
+    await session.ready;
+    await emit("console", entry("live"), "2");
+    await session.waitFor((state) => state.consoles.has("live"));
+    expect(session.cursor).toBe("2");
+
+    await emit("reset", {});
+    await emit("console", entry("after"));
+    await emit("ready", {}, "7");
+    const rebuilt = await session.waitFor(
+      (state) => state.phase === "live" && state.consoles.has("after"),
+    );
+    expect([...rebuilt.consoles.keys()]).toEqual(["after"]);
+    expect(session.cursor).toBe("7");
+  });
+
   it("keeps snapshot items received before their execution and removes them together", async () => {
     const stream = new TransformStream<Uint8Array, Uint8Array>();
     const writer = stream.writable.getWriter();

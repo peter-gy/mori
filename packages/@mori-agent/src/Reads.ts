@@ -36,6 +36,8 @@ export interface Interface {
       readonly appConfig?: string | undefined;
     },
   ) => Effect.Effect<void>;
+  /** Forgets every etag recorded for a notebook, as after its stream reset. */
+  readonly forget: (notebook: string) => Effect.Effect<void>;
   /** The guide sections the agent was given, by {@link sectionKey}. */
   readonly seen: Effect.Effect<ReadonlySet<string>>;
   /** Records guide sections as given. */
@@ -97,6 +99,12 @@ const make = (initial: Stored, persist: (all: Stored) => void) => {
           appConfig: read.appConfig ?? before.appConfig,
         });
         save();
+      }),
+    forget: (notebook) =>
+      Effect.sync(() => {
+        if (reads.delete(notebook)) {
+          save();
+        }
       }),
     seen: Effect.sync(() => new Set(guides)),
     see: (sections) =>

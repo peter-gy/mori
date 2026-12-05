@@ -394,6 +394,39 @@ describe("mori mcp", () => {
     }
   }, 60_000);
 
+  it("discards its reads and resumes from a fresh snapshot when a follow resets", async () => {
+    const session = await mcp();
+    try {
+      const target = { host: "mori-js", notebook: "pricing.js" };
+      const read = await session.call(Read, "notebook_read", { ...target, full: true });
+      const cell = read.cells[0];
+      if (cell === undefined) {
+        throw new Error("Expected a cell in pricing.js");
+      }
+
+      const followed = await session.call(
+        Schema.Struct({ reset: Schema.Boolean, cursor: Schema.String }),
+        "notebook_follow",
+        { ...target, cursor: "a cursor the host never issued", timeout_ms: 1000 },
+      );
+      expect(followed.reset).toBe(true);
+
+      const refused = await session.fail("notebook_edit", {
+        ...target,
+        changes: [{ kind: "delete_cell", id: cell.name }],
+      });
+      expect(refused.next).toContain("notebook_read");
+      const resumed = await session.call(
+        Schema.Struct({ cursor: Schema.String }),
+        "notebook_follow",
+        { ...target, cursor: followed.cursor, timeout_ms: 500 },
+      );
+      expect(resumed.cursor).toEqual(expect.any(String));
+    } finally {
+      await session.close();
+    }
+  }, 60_000);
+
   it("answers an unknown notebook with the step that finds it", async () => {
     const session = await mcp();
     try {

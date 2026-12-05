@@ -793,10 +793,14 @@ export const layer = toolkit
               timeout: timeout_ms ?? 10_000,
             });
             if (collected.reset) {
+              // The host could not resume, so every etag the agent read before may be
+              // stale: forget them, and resume from the agent's own fresh snapshot.
+              yield* reads.forget(readKey(opened));
               return json({
                 reset: true,
                 events: [],
-                next: "The cursor is too old to resume from. Call notebook_read for the current state and a new cursor.",
+                cursor: opened.session.cursor,
+                next: "The host could not resume from the cursor, so your earlier reads no longer hold. Call notebook_read for the current state, then follow from `cursor`.",
               });
             }
             if (run !== undefined) {
