@@ -216,7 +216,7 @@ it.live("hints at what each call does from the tool's annotations", () =>
     expect(hints("runtime_run")).toEqual({
       readOnlyHint: false,
       untrustedContentHint: true,
-      consequentialHint: false,
+      consequentialHint: true,
     });
     expect(hints("notebook_delete")?.consequentialHint).toBe(true);
     expect(hints("notebook_save")?.consequentialHint).toBe(true);
@@ -379,6 +379,37 @@ it.live("asks the person before a delete and answers declined when they refuse",
       deleted: "n1",
     });
     expect(calls).toEqual(["delete n1"]);
+  }),
+);
+
+it.live("asks the person before a run that names cells", () =>
+  Effect.gen(function* () {
+    const fake = fakeContext();
+    const questions: Array<WebMcp.Question> = [];
+    let answer: WebMcp.Answer = { _tag: "Declined" };
+    yield* registerIn(fake, {
+      bound: { host: "hurl", notebook: "n1" },
+      ask: (question) =>
+        Effect.sync(() => {
+          questions.push(question);
+          return answer;
+        }),
+    });
+
+    const refused = yield* Effect.promise(() =>
+      fake.execute("runtime_run", { cells: ["order"] }),
+    );
+    expect(questions).toEqual([
+      { _tag: "Run", host: "hurl", notebook: "n1", cells: ["order"] },
+    ]);
+    expect(refused).toMatchObject({ problem: { type: "urn:mori:agent:declined" } });
+
+    answer = { _tag: "Confirmed", result: null };
+    expect(
+      yield* Effect.promise(() => fake.execute("runtime_run", { cells: ["order"] })),
+    ).toMatchObject({ run: { executions: [{ cell_id: "id-order" }] } });
+    yield* Effect.promise(() => fake.execute("runtime_run"));
+    expect(questions).toHaveLength(2);
   }),
 );
 

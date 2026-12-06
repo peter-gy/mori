@@ -91,10 +91,19 @@ const WorkspacePageMessage = UiSchema.TaggedEnum({
   AgentDeletedNotebook: {},
   ClickedConfirmAgentDelete: {},
   RequestedCloseAgentDelete: {},
+  ClickedConfirmAgentRun: {},
+  RequestedCloseAgentRun: {},
 });
 type WorkspacePageMessage = typeof WorkspacePageMessage.Type;
 
 const decodeDecisions = Schema.decodeUnknownOption(Schema.Array(Notebook.Decision));
+
+/** Answers an agent's question about running manual cells. */
+const answerRun = (asked: number, confirmed: boolean) =>
+  Bridge.AnswerAgent.make({
+    id: asked,
+    answer: confirmed ? { _tag: "Confirmed", result: null } : { _tag: "Declined" },
+  }).pipe(Command.asNoop);
 
 /** A save an agent could not finish, as the save decision dialog reads it. */
 const saveFailure = (failure: Bridge.Question & { readonly _tag: "Save" }) =>
@@ -204,6 +213,10 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       nudge: Schema.NullOr(Nudge),
       /** The agent's question that waits for the person to allow deleting the notebook. */
       consent: Schema.NullOr(Schema.Number),
+      /** The agent's question that waits for the person to allow running manual cells. */
+      runConsent: Schema.NullOr(Schema.Number),
+      /** The manual cells the latest such question names, kept while its dialog closes. */
+      runCells: Schema.Array(Schema.String),
       /** The route and operations the agent's tools were last offered. */
       offered: Schema.NullOr(Schema.String),
     }),
@@ -689,12 +702,62 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       }),
   );
 
+  /** Asks the person whether an agent may run cells that change something outside. */
+  const AgentRun = WorkspacePageDef.fragment(
+    (h, open: boolean, cells: ReadonlyArray<string>) =>
+      Dialog(h, {
+        key: "agent-run",
+        props: { open },
+        onEmit: {
+          RequestedOpen: () => undefined,
+          RequestedClose: () => WorkspacePageMessage.RequestedCloseAgentRun(),
+          Settled: () => undefined,
+        },
+        view: (dialog) =>
+          h.div.children(
+            dialog
+              .portal(h.div)
+              ?.children(
+                dialog.backdrop(h.div.class("md-dialog-backdrop")),
+                dialog
+                  .popup(h.div.class("md-dialog"))
+                  .children(
+                    dialog
+                      .title(h.h2.class("md-heading"))
+                      .children("An agent asks to run a manual cell"),
+                    dialog
+                      .description(h.p.class("md-caption"))
+                      .children(
+                        `Run ${cells.join(", ")}? ${
+                          cells.length === 1 ? "It changes" : "They change"
+                        } something outside the notebook, such as data on a server, so ${
+                          cells.length === 1 ? "it runs" : "they run"
+                        } only when someone asks.`,
+                      ),
+                    h.div
+                      .class("dialog-actions")
+                      .children(
+                        dialog
+                          .close(Button(h, { variant: "quiet" }))
+                          .children("Don't run"),
+                        Button(h, { variant: "primary" })
+                          .on("click", WorkspacePageMessage.ClickedConfirmAgentRun())
+                          .children("Run"),
+                      ),
+                  ),
+              ),
+          ),
+      }),
+  );
+
   const Page = WorkspacePageDef.make({
     init: () => ({
       popup: null,
       hintDismissed: false,
       nudge: null,
       consent: null,
+      runConsent: null,
+      runCells: [],
       offered: null,
     }),
     update: {
@@ -935,6 +998,20 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
               SaveDecisionProvider,
               decide(target, live?.document?.etag ?? "*", saveFailure(question), id),
             );
+          case "Run": {
+            const manual = question.cells.flatMap((reference) => {
+              const found =
+                live === undefined ? undefined : Bridge.cellOf(live, reference);
+              return found?.manual === true ? [found.label] : [];
+            });
+            return manual.length === 0
+              ? $.run(answerRun(id, true))
+              : $.evolve({ runConsent: id, runCells: manual }).run(
+                  ...($.model.runConsent === null
+                    ? []
+                    : [answerRun($.model.runConsent, false)]),
+                );
+          }
           case "Read":
             return $.run(report(route.search.cell ?? null, panes, []));
           case "Show": {
@@ -964,7 +1041,9 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
           case "Withdrawn":
             return $.model.consent === id
               ? $.evolve({ consent: null }).send(SaveDecisionProvider, withdraw(id))
-              : $.send(SaveDecisionProvider, withdraw(id));
+              : $.model.runConsent === id
+                ? $.evolve({ runConsent: null })
+                : $.send(SaveDecisionProvider, withdraw(id));
         }
       },
       ChangedOperations: ($) => {
@@ -1002,6 +1081,24 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
           : $.evolve({ consent: null }).run(
               Bridge.AnswerAgent.make({
                 id: $.model.consent,
+                answer: { _tag: "Declined" },
+              }).pipe(Command.asNoop),
+            ),
+      ClickedConfirmAgentRun: ($) =>
+        $.model.runConsent === null
+          ? $.model
+          : $.evolve({ runConsent: null }).run(
+              Bridge.AnswerAgent.make({
+                id: $.model.runConsent,
+                answer: { _tag: "Confirmed", result: null },
+              }).pipe(Command.asNoop),
+            ),
+      RequestedCloseAgentRun: ($) =>
+        $.model.runConsent === null
+          ? $.model
+          : $.evolve({ runConsent: null }).run(
+              Bridge.AnswerAgent.make({
+                id: $.model.runConsent,
                 answer: { _tag: "Declined" },
               }).pipe(Command.asNoop),
             ),
@@ -1209,6 +1306,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
             ),
           ),
         AgentDelete(h, model.consent !== null, snapshot),
+        AgentRun(h, model.runConsent !== null, model.runCells),
       );
     },
   });

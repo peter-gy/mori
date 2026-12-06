@@ -218,6 +218,7 @@ export function syntax(state: State): ReadonlyMap<string, Syntax.Description> {
         language: state.syntax?.language ?? MarimoSyntax.language,
         parameters: [],
         sql: null,
+        manual: false,
       });
     } else if (state.syntax === null) {
       described.set(cell.id, MarimoSyntax.describe(cell.code));
@@ -485,38 +486,47 @@ const parameters = (entry: Described) =>
     kind: parameter.literal.kind,
   }));
 
+/**
+ * Marks a manual cell, which runs only when a run names it, as `manual: true`, and
+ * leaves other cells' entries as they are.
+ */
+const marked = <A extends object>(entry: Described, shown: A) =>
+  entry.description?.manual === true ? { ...shown, manual: true } : shown;
+
 /** A cell as the overview lists it: what it is, what it defines and reads, and what its result is. */
-const outline = (state: State, entry: Described) => ({
-  id: entry.cell.id,
-  name: entry.cell.name,
-  language: entry.description?.language ?? MarimoSyntax.language,
-  status: Freshness.describe(entry.fresh, entry.held),
-  defines: entry.defines,
-  reads: entry.reads,
-  parameters: parameters(entry),
-  output: entry.result === undefined ? null : summary(state, entry.result),
-});
+const outline = (state: State, entry: Described) =>
+  marked(entry, {
+    id: entry.cell.id,
+    name: entry.cell.name,
+    language: entry.description?.language ?? MarimoSyntax.language,
+    status: Freshness.describe(entry.fresh, entry.held),
+    defines: entry.defines,
+    reads: entry.reads,
+    parameters: parameters(entry),
+    output: entry.result === undefined ? null : summary(state, entry.result),
+  });
 
 /** A cell read in full: its code, etag, settings, parameters, and latest result. */
-const detail = (state: State, entry: Described) => ({
-  id: entry.cell.id,
-  name: entry.cell.name,
-  language: entry.description?.language ?? MarimoSyntax.language,
-  embeds_sql: entry.description?.sql !== null && entry.description?.sql !== undefined,
-  code: entry.cell.code,
-  etag: entry.cell.etag,
-  config: entry.cell.config,
-  status: Freshness.describe(entry.fresh, entry.held),
-  outdated_because: entry.fresh.status === "outdated" ? entry.fresh.detail : null,
-  defines: entry.defines,
-  reads: entry.reads,
-  parameters: parameters(entry),
-  result: entry.result === undefined ? null : results(state, entry.result),
-  running:
-    entry.latest !== undefined && entry.latest !== entry.result
-      ? { execution_id: entry.latest.id, status: entry.latest.state.status }
-      : null,
-});
+const detail = (state: State, entry: Described) =>
+  marked(entry, {
+    id: entry.cell.id,
+    name: entry.cell.name,
+    language: entry.description?.language ?? MarimoSyntax.language,
+    embeds_sql: entry.description?.sql !== null && entry.description?.sql !== undefined,
+    code: entry.cell.code,
+    etag: entry.cell.etag,
+    config: entry.cell.config,
+    status: Freshness.describe(entry.fresh, entry.held),
+    outdated_because: entry.fresh.status === "outdated" ? entry.fresh.detail : null,
+    defines: entry.defines,
+    reads: entry.reads,
+    parameters: parameters(entry),
+    result: entry.result === undefined ? null : results(state, entry.result),
+    running:
+      entry.latest !== undefined && entry.latest !== entry.result
+        ? { execution_id: entry.latest.id, status: entry.latest.state.status }
+        : null,
+  });
 
 /**
  * Takes items in order until their JSON outgrows {@link budget}, always taking the
@@ -619,16 +629,19 @@ export function combined(state: State, records: ReadonlyArray<RunOutput>) {
 
 /**
  * The cells a run of the stale cells reaches, in document order: those that never ran,
- * are outdated, failed, or hold values the live runtime does not.
+ * are outdated, failed, or hold values the live runtime does not, other than manual
+ * cells, which run only when the caller names them.
  */
 export function stale(state: State): ReadonlyArray<string> {
   const freshness = Freshness.compute(state);
   const residency = Freshness.residency(state);
+  const described = syntax(state);
   return Session.cells(state).flatMap((cell) => {
     const fresh = freshness.get(cell.id);
-    return fresh === undefined ||
-      Freshness.needsRun(fresh, residency.get(cell.id)) ||
-      Freshness.isFailed(fresh)
+    return described.get(cell.id)?.manual !== true &&
+      (fresh === undefined ||
+        Freshness.needsRun(fresh, residency.get(cell.id)) ||
+        Freshness.isFailed(fresh))
       ? [cell.id]
       : [];
   });

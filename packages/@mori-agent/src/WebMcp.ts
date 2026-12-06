@@ -122,6 +122,16 @@ export type Question =
       readonly notebook: string;
       /** The host's decision-required problem, whose `current` lists the decisions. */
       readonly failure: Failure.Failure;
+    }
+  | {
+      readonly _tag: "Run";
+      readonly host: string;
+      readonly notebook: string;
+      /**
+       * The cells the call names, as the caller wrote them. The page asks the person
+       * when one of them is manual, such as an HTTP POST, and confirms at once otherwise.
+       */
+      readonly cells: ReadonlyArray<string>;
     };
 
 /**
@@ -156,8 +166,10 @@ export interface Options<R = never> {
   /** The names of the tools to register. Defaults to every tool of the toolkit. */
   readonly only?: ReadonlyArray<string> | undefined;
   /**
-   * Asks the person before a consequential step: deleting a notebook, or a save whose
-   * host needs decisions. Without it, those steps are declined.
+   * Asks the person before a consequential step: deleting a notebook, a save whose
+   * host needs decisions, or a run that names cells, which the page lets through unless
+   * one of them is manual. Without it, deletes and such saves are declined, and runs go
+   * ahead.
    */
   readonly ask?: ((question: Question) => Effect.Effect<Answer>) | undefined;
 }
@@ -365,6 +377,17 @@ export const register = Effect.fnUntraced(function* <
       return answer._tag === "Declined"
         ? declined(`The person kept ${notebook}.`)
         : yield* handle(name, params);
+    }
+    const cells = Option.getOrElse(decodeStrings(params.cells), () => []);
+    if (
+      name === Tools.RuntimeRun.name &&
+      cells.length > 0 &&
+      options.ask !== undefined
+    ) {
+      const answer = yield* ask({ _tag: "Run", host, notebook, cells });
+      if (answer._tag === "Declined") {
+        return declined(`The person did not run ${cells.join(", ")}.`);
+      }
     }
     const outcome = yield* handle(name, params);
     if (name !== Tools.NotebookSave.name || !isDecisionRequired(outcome.result)) {

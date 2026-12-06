@@ -37,7 +37,7 @@ export function files(
   const skill = [
     "---",
     `name: ${name}`,
-    "description: Read, edit, run, and arrange notebooks on mori and marimo hosts through the mori MCP tools or `mori agent`. Use when a task names a notebook, a mori host, a SQL, JavaScript, Lua, Malloy, Python, or composite notebook, or the canvas.",
+    "description: Read, edit, run, and arrange notebooks on mori and marimo hosts through the mori MCP tools or `mori agent`. Use when a task names a notebook, a mori host, a SQL, JavaScript, Lua, Malloy, Hurl, Python, or composite notebook, or the canvas.",
     "---",
     "",
     `# ${Instructions.instructions.title}`,

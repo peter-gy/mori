@@ -381,6 +381,14 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
     cell.engine !== null && EngineBadge(h, cell.engine, cell.code),
     name,
     cell.config.disabled && h.span.class("nb-flag").children("disabled"),
+    cell.manual &&
+      h.span
+        .class("nb-flag")
+        .attr(
+          "title",
+          "Changes something outside the notebook, such as data on a server, so it runs only when you run it",
+        )
+        .children("runs when you ask"),
     (cell.status !== "current" || cell.needsRun) &&
       h.span
         .class("nb-status")

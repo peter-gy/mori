@@ -65,7 +65,8 @@ export const contract: ReadonlyMap<string, Operation> = (() => {
 
 /**
  * Whether a call can change something a person cannot take back from the notebook,
- * such as a file on disk that a save overwrites.
+ * such as a file on disk that a save overwrites, or a server's state that a manual
+ * cell's HTTP POST changes.
  */
 export const Consequential = Context.Reference<boolean>(
   "@mori/agent/Tools/Consequential",
@@ -371,14 +372,14 @@ export const RuntimeRun = operation(
     cells: Schema.optionalKey(
       Schema.Array(cell).check(Schema.isMinLength(1)).annotate({
         description:
-          "Defaults to every cell that needs a run: one that never ran, is outdated, failed, or is not live.",
+          "Defaults to every cell that needs a run: one that never ran, is outdated, failed, or is not live, other than manual cells such as an HTTP POST, which run only when named.",
       }),
     ),
     wait,
     timeout_ms: timeout,
   },
   "Starts the runtime when there is none, waits for the run, and returns each execution's result.",
-);
+).annotate(Consequential, true);
 
 export const RuntimeExecute = operation(
   "runtime.execute",

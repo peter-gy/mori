@@ -8,6 +8,7 @@ import * as NodeUrl from "node:url";
 import * as AgentTools from "@mori/agent/Tools";
 import * as WebMcp from "@mori/agent/WebMcp";
 import { Marimo } from "@mori/compose";
+import * as ExampleApi from "@mori/hurl/ExampleApi";
 import { Effect, Exit, Schema, Scope } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import * as Web from "../src/Web.ts";
@@ -1853,4 +1854,63 @@ describe("notebook_render", () => {
       await session.close();
     }
   }, 60_000);
+});
+
+describe("Hurl notebooks over MCP", () => {
+  it("runs reads, holds writes for a named run, and never shows a secret", async () => {
+    const session = await mcp();
+    const target = { host: "mori-hurl", notebook: "shop.hurl" };
+    const texts: Array<string> = [];
+    const text = async (name: string, args: Readonly<Record<string, Schema.Json>>) => {
+      const result = await session.text(name, args);
+      texts.push(result);
+      return result;
+    };
+    const Cells = Schema.Struct({
+      cells: Schema.Array(
+        Schema.Struct({
+          name: Schema.String,
+          manual: Schema.optionalKey(Schema.Boolean),
+        }),
+      ),
+    });
+    try {
+      const read = Schema.decodeUnknownSync(Schema.fromJsonString(Cells))(
+        await text("notebook_read", target),
+      );
+      const manual = read.cells.flatMap((cell) => (cell.manual ? [cell.name] : []));
+      expect(manual).toEqual(["login", "order", "roast", "cancel"]);
+
+      const stale = Schema.decodeUnknownSync(Schema.fromJsonString(Ran))(
+        await text("runtime_run", target),
+      );
+      const ran = new Map(
+        stale.run.executions.map((execution) => [execution.cell, execution.outcome]),
+      );
+      expect(ran.get("me")).toBe("skipped");
+      expect(ran.has("login")).toBe(false);
+
+      const login = Schema.decodeUnknownSync(Schema.fromJsonString(Ran))(
+        await text("runtime_run", { ...target, cells: ["login", "me"] }),
+      );
+      expect(login.run.outcome).toBe("succeeded");
+
+      const echoed = await text("runtime_execute", {
+        ...target,
+        code: 'POST {{api}}/echo\n{"password": "{{api_password}}"}\nHTTP 200',
+      });
+      expect(echoed).toContain("***");
+      const catalog = Schema.decodeUnknownSync(
+        Schema.fromJsonString(
+          Schema.Struct({ table: Schema.Struct({ rows: Schema.Number }) }),
+        ),
+      )(await text("value_read", { ...target, name: "catalog", limit: 2 }));
+      expect(catalog.table.rows).toBe(18);
+      for (const result of texts) {
+        expect(result).not.toContain(ExampleApi.defaultPassword);
+      }
+    } finally {
+      await session.close();
+    }
+  }, 120_000);
 });
