@@ -34,7 +34,7 @@ HTTP 200
 | What a response says of its age | `mori.http` metadata in the output, a host extension beside the core's freshness.                                            |
 | Secrets                         | Host-provided values in a private file, replaced by `***` in everything mori keeps.                                          |
 | What a cell may reach           | Any `http` or `https` URL by default, an `allow` list of URL prefixes when the host sets one.                                |
-| Installing Hurl                 | Hurl 8.1.0, pinned in the root `package.json`, on `PATH`: Homebrew on a Mac, Hurl's PPA build in CI.                         |
+| Installing Hurl                 | Hurl 8.1.0, pinned in the root `package.json`, on `PATH`: Homebrew on a Mac, the PPA's build by checksum in CI.              |
 
 ## Cells
 
@@ -75,7 +75,7 @@ A cell runs with the host user's network access, as `curl` does, so the default 
 
 ## Installing Hurl
 
-The root `package.json` pins Hurl under `hurl.version`, and a host runs the `hurl` and `hurlfmt` on `PATH`, or in an explicit `binaries` directory. `bun setup` reports the version it finds against the pin and says how to install Hurl. CI installs the pinned version from Hurl's PPA, `ppa:lepapareil/hurl`, which builds each release against the runner's Ubuntu. The `@orangeopensource/hurl` npm package was the first choice, because `bun install` would download a checksummed release on every platform, but its Linux binary links `libxml2.so.2`, which Ubuntu 26.04, the CI image, replaced with `libxml2.so.16`. `mori demo` starts without the Hurl host and says how to install Hurl when none is found.
+The root `package.json` pins Hurl under `hurl.version`, and a host runs the `hurl` and `hurlfmt` on `PATH`, or in an explicit `binaries` directory. `bun setup` reports the version it finds against the pin and says how to install Hurl. CI installs the pinned version's `.deb` from the pool of Hurl's PPA, `ppa:lepapareil/hurl`, which builds each release against the runner's Ubuntu, by file name and SHA-256, because the runner's apt reads the `amd64v3` index the PPA leaves empty. The `@orangeopensource/hurl` npm package was the first choice, because `bun install` would download a checksummed release on every platform, but its Linux binary links `libxml2.so.2`, which Ubuntu 26.04, the CI image, replaced with `libxml2.so.16`. `mori demo` starts without the Hurl host and says how to install Hurl when none is found.
 
 ## Open ideas
 
