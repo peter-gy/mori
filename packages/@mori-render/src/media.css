@@ -9,6 +9,17 @@
   height: auto;
 }
 
+/* A raster, such as a matplotlib figure, keeps the colors it was drawn in, which
+   assume white paper. In the dark theme it sits on a white sheet, so its ink and its
+   transparent parts stay legible. SVG outputs follow the theme instead. */
+@media (prefers-color-scheme: dark) {
+  .media-raster {
+    padding: var(--space-2);
+    border-radius: var(--radius-sm);
+    background: var(--color-pure-white);
+  }
+}
+
 /* The frame starts one line tall and takes the height its document reports. A
    replacement document loads in a hidden frame laid over it until it reports its own. */
 .media-frame {

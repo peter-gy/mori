@@ -274,7 +274,7 @@ export const Kinds: ReadonlyArray<Kind> = [
     id: "image",
     matches: (media) => media.mimetype.startsWith("image/"),
     view: (h, { mimetype, data }) =>
-      h.img.class("media media-image").attrs({
+      h.img.class("media media-image media-raster").attrs({
         src: `data:${mimetype};base64,${data}`,
         alt: "Image output",
         ...imageSize(mimetype, data),

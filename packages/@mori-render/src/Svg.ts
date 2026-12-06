@@ -17,6 +17,7 @@
  *
  * @module
  */
+import * as Chart from "@mori/design/Chart";
 
 /** What an SVG root declares about itself. */
 export interface Metadata {
@@ -176,7 +177,9 @@ export function metadata(document: string): Metadata {
 /**
  * The single `<svg>` element an HTML fragment consists of, or undefined when it holds
  * anything else. Python and JavaScript charts often arrive as HTML that is only an
- * inline SVG, which renders as an image without a frame.
+ * inline SVG, which renders as an image without a frame. The image carries
+ * `@mori/design/Chart`'s stylesheet, as the frame it stands in for does, so its
+ * theme colors follow the reader's theme.
  */
 export function only(html: string): string | undefined {
   const trimmed = html.trim();
@@ -201,7 +204,58 @@ export function only(html: string): string | undefined {
   if (depth !== 0) {
     return undefined;
   }
-  return /\sxmlns\s*=/.test(trimmed.slice(0, trimmed.indexOf(">")))
+  const rooted = /\sxmlns\s*=/.test(trimmed.slice(0, trimmed.indexOf(">")))
     ? trimmed
     : trimmed.replace(/^<svg/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+  return rooted.includes(Chart.stylesheet)
+    ? rooted
+    : rooted.replace(/^<svg\b[^>]*>/i, (root) => root + Chart.style);
+}
+
+/** An `@media (prefers-color-scheme: …)` rule's opening, up to its brace. */
+const schemeRule = /@media\s*\(\s*prefers-color-scheme\s*:\s*(light|dark)\s*\)\s*\{/gi;
+
+/**
+ * The document with every `@media (prefers-color-scheme: …)` rule resolved for
+ * `theme`: the rules for that theme apply unconditionally, and the others are gone.
+ *
+ * A rasterizer without CSS media queries, such as resvg, then draws the theme it is
+ * asked for, as a browser emulating that `prefers-color-scheme` would.
+ *
+ * @example
+ * ```ts
+ * import * as Svg from "@mori/render/Svg";
+ *
+ * Svg.scheme("<svg><style>@media (prefers-color-scheme: dark){rect{fill:#000}}</style></svg>", "dark");
+ * // "<svg><style>rect{fill:#000}</style></svg>"
+ * ```
+ */
+export function scheme(document: string, theme: "light" | "dark"): string {
+  let resolved = "";
+  let from = 0;
+  schemeRule.lastIndex = 0;
+  for (
+    let match = schemeRule.exec(document);
+    match !== null;
+    match = schemeRule.exec(document)
+  ) {
+    const open = match.index + match[0].length;
+    let depth = 1;
+    let close = open;
+    while (close < document.length && depth > 0) {
+      const char = document[close];
+      depth += char === "{" ? 1 : char === "}" ? -1 : 0;
+      close += 1;
+    }
+    if (depth > 0) {
+      break;
+    }
+    const rules = document.slice(open, close - 1);
+    resolved +=
+      document.slice(from, match.index) +
+      (match[1]?.toLowerCase() === theme ? rules : "");
+    from = close;
+    schemeRule.lastIndex = close;
+  }
+  return resolved + document.slice(from);
 }

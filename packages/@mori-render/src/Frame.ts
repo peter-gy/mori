@@ -14,6 +14,7 @@
  */
 import { Component, Mount } from "effect/ui";
 import { Effect, Option, Schema, Stream } from "effect";
+import * as Chart from "@mori/design/Chart";
 import * as Approach from "./Approach.ts";
 
 const blocked =
@@ -29,7 +30,9 @@ const urlAttributes = new Set([
 ]);
 
 // The frame can't see the page's styles, so this mirrors `md-prose` from
-// `@mori/design` for prose, and draws tables as a ledger of hairlines.
+// `@mori/design` for prose, and draws tables as a ledger of hairlines. The chart
+// theme's stylesheet ends it, so an SVG in the theme's colors, such as a Python
+// cell's chart, follows the reader's theme as mori's own charts do.
 const sheet = `
 html { display: flow-root; color: #3b3e47; font: 15px/1.65 "Inter Variable", Inter, system-ui, sans-serif; font-feature-settings: "cv11"; -webkit-font-smoothing: antialiased; }
 body { margin: 0; overflow-x: auto; }
@@ -68,6 +71,7 @@ img, svg { height: auto; }
   summary { color: #8f95a5; }
   .mori-placeholder { background: #1e222b; color: #8f95a5; box-shadow: inset 0 0 0 1px #272c37; }
 }
+${Chart.stylesheet}
 `;
 
 /**

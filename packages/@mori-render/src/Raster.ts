@@ -3,7 +3,9 @@
  *
  * {@link Interface.svg} draws an SVG with resvg, which runs no script and loads no
  * file or URL the document names, using the Inter and JetBrains Mono faces this
- * package ships, so an SVG renders the same on every machine. resvg runs in a process
+ * package ships, so an SVG renders the same on every machine. Its
+ * `prefers-color-scheme` rules resolve for the theme drawn, so a chart in
+ * `@mori/design/Chart`'s colors shows that theme. resvg runs in a process
  * of its own for each SVG, because a document that makes its native code panic aborts
  * the process it runs in. That draw fails with {@link Crashed}, and the renderer stays
  * up. {@link Interface.page} draws a page the server rendered in a headless Chromium,
@@ -22,7 +24,9 @@ import { Context, Effect, Layer, Schema } from "effect";
 import type { Renderer } from "effect/ui";
 import type * as Notebook from "@mori/view/Notebook";
 import type * as Snapshot from "@mori/view/Snapshot";
+import * as Chart from "@mori/design/Chart";
 import type * as Resvg from "./internal/resvg.ts";
+import * as Svg from "./Svg.ts";
 import type { Theme } from "./Api.ts";
 
 /** The largest SVG document the rasterizer reads. */
@@ -31,8 +35,11 @@ export const maxSvgBytes = 8 * 1024 * 1024;
 /** The zoom at which a canvas's text reads in an image at one device pixel per CSS pixel. */
 export const readableZoom = 0.8;
 
-/** The page colors each theme draws on, as `--surface` in `@mori/design`. */
-export const surfaces: Record<Theme, string> = { light: "#ffffff", dark: "#161a22" };
+/** The page colors each theme draws on, the chart theme's `paper`. */
+export const surfaces: Record<Theme, string> = {
+  light: Chart.light.paper,
+  dark: Chart.dark.paper,
+};
 
 /** A render failed, with what an agent or person can do next. */
 export class RenderProblem extends Schema.TaggedError<RenderProblem>()(
@@ -253,7 +260,8 @@ const svg: Interface["svg"] = (document, options) => {
   }
   const css = Math.min(declaredWidth(document) ?? options.width, options.width);
   return drawn({
-    svg: document,
+    // resvg has no media queries, so the document's theme rules resolve here.
+    svg: Svg.scheme(document, options.theme),
     width: Math.max(1, Math.round(css * options.scale)),
     background: surfaces[options.theme],
     fonts: fontFiles,

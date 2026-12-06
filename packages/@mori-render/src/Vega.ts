@@ -18,6 +18,7 @@
  *
  * @module
  */
+import * as Chart from "@mori/design/Chart";
 import type * as Snapshot from "@mori/view/Snapshot";
 import type { Spec as VegaSpec } from "vega";
 import type { TopLevelSpec as LiteSpec } from "vega-lite";
@@ -62,11 +63,31 @@ const vegaSpec = (value: unknown): VegaSpec => value;
 const refuse = () =>
   Promise.reject(new Error("A chart reads only the data its spec holds."));
 
-/** The faces mori draws with, which a chart's text uses unless its spec names others. */
+const { axis, grid, ink, muted, series, text } = Chart.light;
+
+/** mori's faces and chart colors, which a chart uses wherever its spec names none. */
 const config = {
   font: "Inter, system-ui, sans-serif",
   background: "transparent",
-} as const;
+  title: { color: ink, subtitleColor: muted },
+  axis: {
+    domainColor: axis,
+    tickColor: axis,
+    gridColor: grid,
+    labelColor: muted,
+    titleColor: text,
+  },
+  legend: { labelColor: muted, titleColor: text },
+  range: { category: [...series] },
+};
+
+/** Vega-Lite's config adds a single series' color and the plot's frame. */
+const liteConfig = {
+  ...config,
+  header: { labelColor: text, titleColor: text },
+  view: { stroke: grid },
+  mark: { color: series[0] },
+};
 
 /** Renders a Vega or Vega-Lite spec to an SVG document. Fails on an invalid spec. */
 export async function svg(
@@ -75,7 +96,7 @@ export async function svg(
   const [vega, vegaLite] = await Promise.all([import("vega"), import("vega-lite")]);
   const parsed: unknown = JSON.parse(media.data);
   const spec: VegaSpec = lite(media.mimetype)
-    ? vegaLite.compile(liteSpec(parsed), { config }).spec
+    ? vegaLite.compile(liteSpec(parsed), { config: liteConfig }).spec
     : vegaSpec(parsed);
   const loader = vega.loader();
   loader.load = refuse;
@@ -94,7 +115,7 @@ export async function svg(
       title === undefined ? "" : `<title>${escape(title)}</title>`,
       description === undefined ? "" : `<desc>${escape(description)}</desc>`,
     ].join("");
-    return drawn.replace(/<svg\b[^>]*>/, (root) => `${root}${named}`);
+    return drawn.replace(/<svg\b[^>]*>/, (root) => `${root}${named}${Chart.style}`);
   } finally {
     view.finalize();
   }

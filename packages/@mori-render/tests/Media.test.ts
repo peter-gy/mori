@@ -4,6 +4,7 @@ import * as Gateway from "@mori/view/Gateway";
 import * as Notebook from "@mori/view/Notebook";
 import type * as Snapshot from "@mori/view/Snapshot";
 import { Effect, Layer, Schema } from "effect";
+import * as Chart from "@mori/design/Chart";
 import * as Media from "../src/Media.ts";
 import * as Svg from "../src/Svg.ts";
 
@@ -225,11 +226,34 @@ describe("SVG metadata", () => {
   });
 
   it("finds an HTML fragment that is only an SVG", () => {
-    expect(Svg.only(`  ${scene}\n`)).toBe(scene);
-    expect(Svg.only('<svg width="2"><rect/></svg>')).toBe(
+    expect(Svg.only(`  ${scene}\n`)?.replace(Chart.style, "")).toBe(scene);
+    expect(Svg.only('<svg width="2"><rect/></svg>')?.replace(Chart.style, "")).toBe(
       '<svg xmlns="http://www.w3.org/2000/svg" width="2"><rect/></svg>',
     );
     expect(Svg.only(`${scene}${scene}`)).toBeUndefined();
     expect(Svg.only(`<p>${scene}</p>`)).toBeUndefined();
+  });
+
+  it("gives an SVG lifted out of HTML the chart theme its frame carries", () => {
+    const image = Svg.only(scene) ?? "";
+    expect(
+      image.startsWith(
+        `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180" role="img">${Chart.style}`,
+      ),
+    ).toBe(true);
+    expect(Svg.metadata(image)).toEqual(Svg.metadata(scene));
+    expect(Svg.only(image)).toBe(image);
+  });
+
+  it("resolves an SVG's color scheme rules for the theme a rasterizer draws", () => {
+    const document =
+      "<svg><style>rect{fill:#fff}@media (prefers-color-scheme: dark){rect{fill:#000}g{stroke:#111}}@media (prefers-color-scheme:light){circle{fill:red}}</style><rect/></svg>";
+    expect(Svg.scheme(document, "dark")).toBe(
+      "<svg><style>rect{fill:#fff}rect{fill:#000}g{stroke:#111}</style><rect/></svg>",
+    );
+    expect(Svg.scheme(document, "light")).toBe(
+      "<svg><style>rect{fill:#fff}circle{fill:red}</style><rect/></svg>",
+    );
+    expect(Svg.scheme("<svg><rect/></svg>", "dark")).toBe("<svg><rect/></svg>");
   });
 });

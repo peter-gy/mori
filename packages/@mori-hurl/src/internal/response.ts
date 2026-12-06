@@ -139,7 +139,7 @@ function table(records: ReadonlyArray<Row>, columns: ReadonlyArray<string>): str
   const head = shown
     .map(
       (column) =>
-        `<th style="${align(column)};padding:4px 14px 4px 0;border-bottom:1px solid #111a4a;font-weight:600">${escape(column)}</th>`,
+        `<th style="${align(column)};padding:4px 14px 4px 0;border-bottom:1px solid currentColor;font-weight:600">${escape(column)}</th>`,
     )
     .join("");
   const body = rows
@@ -149,7 +149,7 @@ function table(records: ReadonlyArray<Row>, columns: ReadonlyArray<string>): str
         shown
           .map(
             (column) =>
-              `<td style="${align(column)};padding:3px 14px 3px 0;border-bottom:1px solid #e3e4e8">${escape(cellText(row[column]).slice(0, 1024))}</td>`,
+              `<td style="${align(column)};padding:3px 14px 3px 0;border-bottom:1px solid color-mix(in srgb,currentColor 14%,transparent)">${escape(cellText(row[column]).slice(0, 1024))}</td>`,
           )
           .join("") +
         "</tr>",
@@ -164,10 +164,10 @@ function table(records: ReadonlyArray<Row>, columns: ReadonlyArray<string>): str
     (records.length > shownRows ? ", showing the first " + shownRows : "");
 
   return (
-    '<div style="font:13px/1.45 system-ui,sans-serif;color:#111a4a;overflow-x:auto">' +
+    '<div style="font:13px/1.45 system-ui,sans-serif;overflow-x:auto">' +
     '<table style="border-collapse:collapse;font-variant-numeric:tabular-nums">' +
     `<thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>` +
-    `<div style="color:#6b7089;font-size:12px;margin-top:6px">${summary}</div></div>`
+    `<div style="opacity:0.7;font-size:12px;margin-top:6px">${summary}</div></div>`
   );
 }
 
