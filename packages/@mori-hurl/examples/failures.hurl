@@ -1,38 +1,42 @@
 # @cell intro
 # # When requests go wrong
 #
-# Each cell shows one way a request fails. The response still shows beside
-# the error, so you can see what the server said.
+# Each cell shows one way a request fails, against the demo's JavaScript host
+# and against GitHub. The response still shows beside the error, so you can see
+# what the server said.
 
 # @cell missing
-GET {{api}}/products/99
+GET {{js_api}}/notebooks/nb-0000000000000000/value
+Authorization: Bearer {{js_token}}
+[Query]
+name: sentence
+execution_id: unknown
+update: 0
 HTTP 200
-
-# @cell unavailable
-GET {{api}}/status/503
-HTTP 503
-[Asserts]
-jsonpath "$.message" contains "503"
 
 # @cell wrong
-GET {{api}}/catalog
+GET {{github}}/repos/marimo-team/marimo
+Accept: application/vnd.github+json
+X-GitHub-Api-Version: 2022-11-28
+Authorization: {{github_auth}}
 HTTP 200
 [Asserts]
-jsonpath "$" count == 20
+jsonpath "$.license.spdx_id" == "MIT"
 
 # @cell timeout
-GET {{api}}/slow
-[Query]
-ms: 5000
+GET {{js_api}}/events
+Authorization: Bearer {{js_token}}
 [Options]
-max-time: 1s
+max-time: 2s
 HTTP 200
 
-# @cell slow
-# **wait** takes fifteen seconds. Run it and cancel the run: the request stops at once.
+# @cell stream
+# A host's catalog is a stream of server-sent events that stays open for as long
+# as the client listens, which is why **timeout** never gets its whole answer.
+# **follow** listens without a limit of its own. Run it and cancel the run: the
+# request stops at once. Left alone, it ends at the host's 30-second limit.
 
-# @cell wait
-GET {{api}}/slow
-[Query]
-ms: 15000
+# @cell follow
+GET {{js_api}}/events
+Authorization: Bearer {{js_token}}
 HTTP 200

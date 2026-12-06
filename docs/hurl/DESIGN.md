@@ -7,20 +7,21 @@ This document is the design of `@mori/hurl`, the host that serves HTTP requests 
 [Hurl](https://hurl.dev) is a command line HTTP client from Orange, released under the Apache License 2.0, that runs requests written in a plain text format and checks their responses. A Hurl notebook is a `.hurl` file whose entries are grouped into cells by `# @cell` comment lines. Captures define names, templates read them, and mori runs the graph:
 
 ```hurl
-# @cell login
-POST {{api}}/login
-{"username": "ada", "password": "{{api_password}}"}
+# @cell releases
+GET {{github}}/repos/marimo-team/marimo/releases?per_page=8
 HTTP 200
 [Captures]
-token: jsonpath "$.token"
+latest: jsonpath "$[0].tag_name"
 
-# @cell orders
-GET {{api}}/orders
-Authorization: Bearer {{token}}
-HTTP 200
+# @cell publish
+POST {{js_api}}/notebooks
+Authorization: Bearer {{js_token}}
+Idempotency-Key: {{newUuid}}
+{"project_id": "js", "path": "release-{{latest}}.js"}
+HTTP 201
 ```
 
-`orders` reads `token`, so `login` is its parent. `orders` is a GET, so it reruns when `token` changes. `login` is a POST, so it runs only when someone runs it.
+`publish` reads `latest`, so `releases` is its parent. `releases` is a GET, so it reruns when what it reads changes. `publish` is a POST, so it runs only when someone runs it.
 
 ## Decisions
 
@@ -40,7 +41,7 @@ HTTP 200
 
 A cell is the text between two markers, and holds one or more Hurl entries, Markdown comments, or a composite import or export form. Running a cell writes its text to a file of its own and runs `hurl` on it, so errors and assert lines point into the cell and the cell's own captures are local to it. Cells run in mori's order rather than the file's: mori owns scheduling, and Hurl's `--from-entry` and `--to-entry` are left to people who run the file themselves.
 
-`hurlfmt`'s JSON writes a template the way the source spells it, except a bare placeholder in an assert, which it writes as the name alone, and it leaves comments out. The template names come from the cell's lines outside comment lines, where every `{{` opens a template, because Hurl has no escape for one, and a name counts as read only where a value `hurlfmt` kept spells its template or an assert's value is the name alone. A comment can end any line, as in `GET {{api}}/catalog # see {{other}}`, so the scan alone would read `other`. The method of each request, and whether a GraphQL body is a mutation, come from the same lines, because `mori.syntax` describes a cell synchronously from its code. A GraphQL mutation counts wherever the word `mutation` stands outside comments, strings, and brackets, and only a POST may send a GraphQL query without being manual. The runtime also reads the methods and GraphQL bodies of `hurlfmt`'s entries, and holds a cell back when either reading finds a change.
+`hurlfmt`'s JSON writes a template the way the source spells it, except a bare placeholder in an assert, which it writes as the name alone, and it leaves comments out. The template names come from the cell's lines outside comment lines, where every `{{` opens a template, because Hurl has no escape for one, and a name counts as read only where a value `hurlfmt` kept spells its template or an assert's value is the name alone. A comment can end any line, as in `GET {{github}}/repos/marimo-team/marimo # see {{other}}`, so the scan alone would read `other`. The method of each request, and whether a GraphQL body is a mutation, come from the same lines, because `mori.syntax` describes a cell synchronously from its code. A GraphQL mutation counts wherever the word `mutation` stands outside comments, strings, and brackets, and only a POST may send a GraphQL query without being manual. The runtime also reads the methods and GraphQL bodies of `hurlfmt`'s entries, and holds a cell back when either reading finds a change.
 
 Each value passes to Hurl through `--variables-file`, quoted when it is a string so Hurl keeps it as text. A list or an object passes as its JSON text, which a template writes as a string: Hurl infers no list or object type from a variable, so such a value cannot be spliced into a JSON body unquoted.
 
@@ -61,11 +62,11 @@ The core's freshness answers whether a result is current for the notebook's code
 
 The answer rides in the output record as `mori.http` metadata: the exchange's status and timings, the `ETag` and `Last-Modified` validators, and `expires_at`, computed from `Cache-Control` and `Expires` after RFC 9111. A client compares `expires_at` with its clock and shows "fresh until" or "may have changed since" beside the output. It is a host API extension rather than a protocol feature, because it adds no record and no operation: it is descriptive metadata in an output that only mori's web app and agent toolkit read, and stock marimo clients draw the output and skip it. [Spec](../../packages/@mori-protocol/extensions/http/spec.md)
 
-Revalidation is a rerun. A cell that writes `If-None-Match: {{etag}}` with a validator an earlier cell captured gets `304 Not Modified` while the server's copy is unchanged, and the output reads as revalidated. `cache.hurl` in the examples shows the cycle against the example API.
+Revalidation is a rerun. A cell that writes `If-None-Match: {{etag}}` with a validator an earlier cell captured gets `304 Not Modified` while the server's copy is unchanged, and the output reads as revalidated. `github.hurl` in the examples shows the cycle against GitHub, which answers a `304` without counting it against the hourly limit when the request carries a token.
 
 ## Secrets and trust
 
-The host receives secrets as `Redacted` values, from `--secret NAME`, which reads the environment variable `NAME`, or from the demo, which passes the example API's password. Hurl reads them through `--secrets-file`, so they never appear on a process's command line, and redacts them from its error messages and its JSON report. The response bodies it saves beside the report are the server's bytes, so mori replaces each secret value with `***` in every string it keeps: captured values, headers, URLs, response bodies, `curl` commands, and errors. Analysis treats a secret's name as provided, so it is never a variable and has no value to read. `Secrets.integration.test.ts` checks the stream, value reads, the notebook file, and an assert that compares the secret.
+The host receives secrets as `Redacted` values, from `--secret NAME`, which reads the environment variable `NAME`, or from the demo, which passes each of its hosts' tokens and the `GITHUB_TOKEN` in its environment. Hurl reads them through `--secrets-file`, so they never appear on a process's command line, and redacts them from its error messages and its JSON report. The response bodies it saves beside the report are the server's bytes, so mori replaces each secret value with `***` in every string it keeps: captured values, headers, URLs, response bodies, `curl` commands, and errors. Analysis treats a secret's name as provided, so it is never a variable and has no value to read. `Secrets.integration.test.ts` checks the stream, value reads, the notebook file, and an assert that compares the secret.
 
 A cell runs with the host user's network access, as `curl` does, so the default trust model is the one a person has when they run `hurl` on the same file. Hurl itself refuses schemes other than `http` and `https` and reads request body files only inside `--file-root`, which mori sets to the notebook's directory. Processes start with a cleared environment, so `HURL_*` variables and the user's Hurl configuration file never reach a cell.
 

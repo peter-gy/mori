@@ -4,12 +4,12 @@ import { Format } from "../src/index.ts";
 const text = [
   '# @app {"width":"medium"}',
   "",
-  "# @cell login",
-  "POST {{api}}/login",
+  "# @cell create",
+  "POST {{js_api}}/notebooks",
   "HTTP 200",
   "",
-  '# @cell catalog {"hide_code":true}',
-  "GET {{api}}/catalog",
+  '# @cell repo {"hide_code":true}',
+  "GET {{github}}/repos/marimo-team/marimo",
   "",
   "# @cell",
   String.raw`# \@cell kept`,
@@ -20,11 +20,16 @@ it("reads cells, names, settings, and app config", () => {
   expect(Format.parse(text)).toEqual({
     appConfig: { width: "medium" },
     cells: [
-      { id: "login", name: "login", code: "POST {{api}}/login\nHTTP 200", config: {} },
       {
-        id: "catalog",
-        name: "catalog",
-        code: "GET {{api}}/catalog",
+        id: "create",
+        name: "create",
+        code: "POST {{js_api}}/notebooks\nHTTP 200",
+        config: {},
+      },
+      {
+        id: "repo",
+        name: "repo",
+        code: "GET {{github}}/repos/marimo-team/marimo",
         config: { hide_code: true },
       },
       { id: "cell-3", name: "_", code: "# @cell kept", config: {} },

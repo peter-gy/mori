@@ -7,12 +7,12 @@
  * The text between two markers is the cell's code.
  *
  * ```hurl
- * # @cell products
- * GET {{api}}/products
+ * # @cell releases
+ * GET {{github}}/repos/marimo-team/marimo/releases
  * HTTP 200
  *
- * # @cell first {"hide_code":true}
- * GET {{api}}/products/1
+ * # @cell latest {"hide_code":true}
+ * GET {{github}}/repos/marimo-team/marimo/releases/latest
  * HTTP 200
  * ```
  *

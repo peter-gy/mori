@@ -16,7 +16,6 @@ import { stateDir } from "@mori/protocol/Discovery";
 import type * as Host from "@mori/core/Host";
 import type * as Gateway from "@mori/gateway/Gateway";
 import { Hurl, HurlHost, writeExamples as writeHurlExamples } from "@mori/hurl";
-import * as ExampleApi from "@mori/hurl/ExampleApi";
 import { JsHost } from "@mori/js";
 import { LuaHost, writeExamples as writeLuaExamples } from "@mori/lua";
 import { MalloyHost, writeExamples as writeMalloyExamples } from "@mori/malloy";
@@ -46,37 +45,8 @@ export interface BuildOptions {
   /** A marimo checkout whose `marimo edit` runs a composite host's Python cells. */
   readonly python?: string | undefined;
   /** What HTTP cells may reach and read, for the Hurl host and `%%hurl` cells. */
-  readonly http?: HttpSettings | undefined;
+  readonly http?: Engines.HurlOptions | undefined;
 }
-
-/** What HTTP cells may reach and read, from `mori serve` flags. */
-export interface HttpSettings extends Engines.HurlOptions {
-  /** Whether to serve the example API beside the host and bind `api` and `api_password`. */
-  readonly exampleApi: boolean;
-}
-
-/**
- * The Hurl host's options for `settings`, serving the example API in the layer's scope
- * when they ask for it.
- */
-const withExampleApi = <A, E>(
-  settings: HttpSettings | undefined,
-  build: (options: Engines.HurlOptions) => Layer.Layer<A, E>,
-) =>
-  Layer.unwrap(
-    Effect.gen(function* () {
-      if (settings?.exampleApi !== true) {
-        return build(settings ?? {});
-      }
-      const api = yield* ExampleApi.serve();
-
-      return build({
-        ...settings,
-        variables: { ...settings.variables, api: api.url },
-        secrets: { ...settings.secrets, api_password: Redacted.make(api.password) },
-      });
-    }),
-  );
 
 /** An engine `mori serve <engine> <path>` can run. */
 export interface Engine {
@@ -151,9 +121,7 @@ export const engines = new Map<string, Engine>([
     {
       description: "HTTP requests written in Hurl, whose captures feed later requests",
       build: (path, options) =>
-        withExampleApi(options.http, (http) =>
-          HurlHost.layer({ ...http, root: NodePath.resolve(path) }),
-        ),
+        HurlHost.layer({ ...options.http, root: NodePath.resolve(path) }),
     },
   ],
   [
@@ -162,14 +130,12 @@ export const engines = new Map<string, Engine>([
       description:
         "Composite documents whose cells run in DuckDB, Malloy, Python, JavaScript, Lua, and Hurl as one graph",
       build: (path, options) =>
-        withExampleApi(options.http, (http) =>
-          ComposeHost.layer({
-            root: NodePath.resolve(path),
-            engines: composeEngines(options.python, http),
-            onCellChange: options.onCellChange,
-            grants: options.grants,
-          }),
-        ),
+        ComposeHost.layer({
+          root: NodePath.resolve(path),
+          engines: composeEngines(options.python, options.http),
+          onCellChange: options.onCellChange,
+          grants: options.grants,
+        }),
     },
   ],
 ]);
@@ -213,11 +179,13 @@ Command flags
                     --allow <url-prefix> (repeatable, the URLs requests may reach, default any)
                     --host-files (let [Options] such as cacert and netrc-file read host files)
                     --timeout <seconds> (per request, default 30)
-                    --example-api (serve the example API and bind api and api_password)
   web     --port <n>  --key-file <path>  --print-launch-link  --public-origin <origin> (repeatable)
           --no-discovery  --web <dir> (a built web app, default apps/@mori-web/dist)
-  demo    the web flags, and --marimo <checkout> to add marimo's Python host and
-          run the composite host's Python cells (defaults to $MARIMO_CHECKOUT)
+  demo    the web flags, the hurl and compose flags, and --marimo <checkout> to add
+          marimo's Python host and run the composite host's Python cells (defaults to
+          $MARIMO_CHECKOUT). HTTP cells read each host's API as <engine>_api and its
+          token as the secret <engine>_token, and GitHub's API as github with the
+          secret github_auth, which sends $GITHUB_TOKEN when it is set
 
   --no-discovery on serve suppresses host records. On web and demo it stops
   the gateway from scanning for hosts. Demo hosts still publish records.
@@ -253,7 +221,6 @@ const options = {
   allow: { type: "string", multiple: true },
   "host-files": { type: "boolean" },
   timeout: { type: "string" },
-  "example-api": { type: "boolean" },
   web: { type: "string" },
   host: { type: "string", multiple: true },
   name: { type: "string" },
@@ -326,14 +293,28 @@ const commands = new Map<
         "allow",
         "host-files",
         "timeout",
-        "example-api",
       ],
       min: 2,
       max: 2,
     },
   ],
   ["web", { flags: webFlags, min: 0, max: 0 }],
-  ["demo", { flags: [...webFlags, "marimo"], min: 0, max: 1 }],
+  [
+    "demo",
+    {
+      flags: [
+        ...webFlags,
+        "marimo",
+        "variable",
+        "secret",
+        "allow",
+        "host-files",
+        "timeout",
+      ],
+      min: 0,
+      max: 1,
+    },
+  ],
 ]);
 
 function validate(command: string, args: ReadonlyArray<string>, values: Values) {
@@ -369,7 +350,6 @@ function validate(command: string, args: ReadonlyArray<string>, values: Values) 
       "allow",
       "host-files",
       "timeout",
-      "example-api",
     ] as const) {
       if (values[flag] !== undefined && args[0] !== "hurl" && args[0] !== "compose") {
         throw new UsageError(
@@ -514,7 +494,7 @@ function inferred(text: string) {
 }
 
 /** Reads the HTTP flags, taking each `--secret` from the environment variable it names. */
-function httpSettings(values: Values): HttpSettings {
+function httpSettings(values: Values): Engines.HurlOptions {
   const variables = Object.fromEntries(
     (values.variable ?? []).map((entry) => {
       const at = entry.indexOf("=");
@@ -548,7 +528,6 @@ function httpSettings(values: Values): HttpSettings {
     allow: values.allow,
     hostFiles: values["host-files"] === true,
     timeout: timeout === undefined ? undefined : `${timeout} seconds`,
-    exampleApi: values["example-api"] === true,
   };
 }
 
@@ -697,6 +676,50 @@ async function web(values: Values) {
   );
 }
 
+/**
+ * What the demo's HTTP cells read: each host's API as `<engine>_api` and its token as
+ * the secret `<engine>_token`, GitHub's REST API as `github`, and as `github_auth` the
+ * `Authorization` value that carries `GITHUB_TOKEN`, a secret, or an empty value, which
+ * GitHub reads as anonymous, when the environment has no token. `flags` come last, so
+ * a `--variable` or `--secret` replaces a name the demo binds.
+ */
+function demoHttp(
+  hosts: ReadonlyArray<
+    readonly [string, { readonly api: string; readonly token: string }]
+  >,
+  flags: Engines.HurlOptions,
+): Engines.HurlOptions {
+  const token = process.env.GITHUB_TOKEN;
+  const bound = {
+    variables: new Map<string, NonNullable<Engines.HurlOptions["variables"]>[string]>(),
+    secrets: new Map<string, Redacted.Redacted<string>>(),
+  };
+
+  for (const [name, host] of hosts) {
+    bound.variables.set(`${name}_api`, host.api);
+    bound.secrets.set(`${name}_token`, Redacted.make(host.token));
+  }
+  bound.variables.set("github", "https://api.github.com");
+  if (token === undefined || token === "") {
+    bound.variables.set("github_auth", "");
+  } else {
+    bound.secrets.set("github_auth", Redacted.make(`Bearer ${token}`));
+  }
+  for (const [name, value] of Object.entries(flags.variables ?? {})) {
+    bound.secrets.delete(name);
+    bound.variables.set(name, value);
+  }
+  for (const [name, value] of Object.entries(flags.secrets ?? {})) {
+    bound.variables.delete(name);
+    bound.secrets.set(name, value);
+  }
+  return {
+    ...flags,
+    variables: Object.fromEntries(bound.variables),
+    secrets: Object.fromEntries(bound.secrets),
+  };
+}
+
 async function demo(values: Values, target: string | undefined) {
   const port = portOf(values, 2780);
   const web = webBuild(values);
@@ -744,11 +767,19 @@ async function demo(values: Values, target: string | undefined) {
         port: 0,
         name: "mori-malloy",
       });
-      const api = yield* ExampleApi.serve();
-      const http: Engines.HurlOptions = {
-        variables: { api: api.url },
-        secrets: { api_password: Redacted.make(api.password) },
-      };
+      const marimo = python === undefined ? undefined : yield* Fiber.join(python);
+      const http = demoHttp(
+        [
+          ["sql", sql],
+          ["js", js],
+          ["lua", luaHost],
+          ["malloy", malloyHost],
+          ...(marimo === undefined
+            ? []
+            : [["marimo", { api: marimo.url, token: marimo.token }] as const]),
+        ],
+        httpSettings(values),
+      );
       const hurlHost = hurlInstalled
         ? yield* serveHost({
             host: HurlHost.layer({ ...http, root: hurl }),
@@ -756,7 +787,6 @@ async function demo(values: Values, target: string | undefined) {
             name: "mori-hurl",
           })
         : undefined;
-      const marimo = python === undefined ? undefined : yield* Fiber.join(python);
       const sources: Array<{
         grant: ComposeHost.Grant;
         file: string;
@@ -809,7 +839,7 @@ async function demo(values: Values, target: string | undefined) {
         ["papers", "venues", "authorships", "authors", "institutions"].map(
           (table) => "rel-main." + table,
         ),
-        "conference.mori",
+        "conference.mori and marimo.mori",
       );
       source(
         "js",
@@ -817,7 +847,7 @@ async function demo(values: Values, target: string | undefined) {
         paths.js,
         "pricing.js",
         ["growth", "churn", "months", "economics"],
-        "members.mori, its consumer checkout.mori, and conference.mori",
+        "members.mori, its consumer checkout.mori, conference.mori, and marimo.mori",
       );
       const shop = {
         name: "mori-malloy",
@@ -830,7 +860,7 @@ async function demo(values: Values, target: string | undefined) {
         malloy,
         "shop.malloynb",
         ["regulars"],
-        "coffee.mori and conference.mori",
+        "coffee.mori, conference.mori, and marimo.mori",
       );
       source(
         "malloy",
@@ -846,16 +876,18 @@ async function demo(values: Values, target: string | undefined) {
         lua,
         "automata.lua",
         ["rule"],
-        "conference.mori",
+        "conference.mori and marimo.mori",
       );
       if (hurlHost !== undefined) {
+        // The tour creates, runs, and deletes a document on the JavaScript host, and
+        // marimo.mori links the value it read back.
         source(
           "hurl",
           { name: "mori-hurl", url: hurlHost.api, token: hurlHost.token },
           hurl,
-          "shop.hurl",
-          ["catalog"],
-          "catalog.mori",
+          "protocol.hurl",
+          ["create", "write", "start", "run", "value", "stop", "delete"],
+          "marimo.mori",
         );
       }
       if (marimo !== undefined) {
@@ -874,7 +906,7 @@ async function demo(values: Values, target: string | undefined) {
           paths.python,
           "carbon_budget.py",
           "all",
-          "conference.mori",
+          "conference.mori and marimo.mori",
         );
       }
       yield* Effect.promise(() =>
@@ -891,7 +923,8 @@ async function demo(values: Values, target: string | undefined) {
         port: 0,
         name: "mori-compose",
       });
-      // conference.mori links the café's day in coffee.mori, which only a run binds.
+      // conference.mori and marimo.mori link the café's day in coffee.mori, which only a
+      // run binds.
       yield* Effect.promise(() =>
         Sources.seed({ url: compose.api, token: compose.token }, "coffee.mori", [
           "hourly",
@@ -939,7 +972,7 @@ async function demo(values: Values, target: string | undefined) {
                 url: hurlHost.api,
                 token: hurlHost.token,
                 engine: "hurl",
-                description: "HTTP requests against the demo's example API",
+                description: "HTTP requests to the demo's hosts and to GitHub",
               },
             ]),
         {
@@ -995,7 +1028,11 @@ async function demo(values: Values, target: string | undefined) {
           hurlInstalled
             ? paint(
                 "dim",
-                `  api     ${api.url}, the example API the Hurl documents call`,
+                `  github  ${String(http.variables?.github)}, ${
+                  process.env.GITHUB_TOKEN
+                    ? "with GITHUB_TOKEN"
+                    : "anonymous at 60 requests an hour"
+                }`,
               )
             : paint(
                 "dim",

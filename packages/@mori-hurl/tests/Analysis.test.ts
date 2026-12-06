@@ -3,30 +3,33 @@ import { Analysis } from "../src/index.ts";
 
 describe("manual cells", () => {
   it.each([
-    ["GET {{api}}/catalog\nHTTP 200", false],
-    ["HEAD {{api}}/catalog", false],
-    ['POST {{api}}/orders\n{"quantity": 1}\nHTTP 201', true],
-    ["DELETE {{api}}/orders/1\nHTTP 204", true],
-    ["GET {{api}}/a\nHTTP 200\n\nPUT {{api}}/b\nHTTP 200", true],
-    ["POST {{api}}/graphql\n```graphql\nquery { categories }\n```\nHTTP 200", false],
+    ["GET {{github}}/repos/marimo-team/marimo\nHTTP 200", false],
+    ["HEAD {{github}}/repos/marimo-team/marimo", false],
+    ['POST {{js_api}}/notebooks\n{"project_id": "js", "path": "a.js"}\nHTTP 201', true],
+    ["DELETE {{js_api}}/notebooks/{{notebook}}\nHTTP 204", true],
+    ["GET {{github}}/a\nHTTP 200\n\nPUT {{github}}/b\nHTTP 200", true],
     [
-      "POST {{api}}/graphql\n```graphql\n# a comment\nmutation { restock(productId: 1, quantity: 1) { stock } }\n```",
-      true,
-    ],
-    ["# POST {{api}}/orders\n# a note", false],
-    ["GET {{api}}/x\nETAG : abc\nHTTP 200", false],
-    ["DELETE {{api}}/graphql\n```graphql\nquery { categories }\n```", true],
-    ["PUT {{api}}/graphql\n```graphql\nquery { categories }\n```", true],
-    [
-      "POST {{api}}/graphql\n```graphql\nquery A { id } mutation B { restock(productId: 1) { stock } }\n```",
-      true,
-    ],
-    [
-      'POST {{api}}/graphql\n```graphql\nquery { search(text: "mutation") } # mutation\n```',
+      "POST {{github}}/graphql\n```graphql\nquery { viewer { login } }\n```\nHTTP 200",
       false,
     ],
     [
-      'POST {{api}}/graphql\n```graphql\nquery { a }\nvariables { "mutation": true }\n```',
+      "POST {{github}}/graphql\n```graphql\n# a comment\nmutation { addStar(input: { starrableId: $id }) { clientMutationId } }\n```",
+      true,
+    ],
+    ["# POST {{js_api}}/notebooks\n# a note", false],
+    ["GET {{github}}/x\nETAG : abc\nHTTP 200", false],
+    ["DELETE {{github}}/graphql\n```graphql\nquery { viewer { login } }\n```", true],
+    ["PUT {{github}}/graphql\n```graphql\nquery { viewer { login } }\n```", true],
+    [
+      "POST {{github}}/graphql\n```graphql\nquery A { id } mutation B { addStar(input: { starrableId: $id }) { clientMutationId } }\n```",
+      true,
+    ],
+    [
+      'POST {{github}}/graphql\n```graphql\nquery { search(text: "mutation") } # mutation\n```',
+      false,
+    ],
+    [
+      'POST {{github}}/graphql\n```graphql\nquery { a }\nvariables { "mutation": true }\n```',
       false,
     ],
   ])("%s is manual: %s", (code, manual) => {
@@ -38,10 +41,10 @@ describe("manual cells", () => {
 describe("description", () => {
   it("declares [Options] variables set to literals as parameters", () => {
     const code = [
-      "GET {{api}}/products",
+      "GET {{github}}/repos/marimo-team/marimo/releases",
       "[Options]",
       "variable: per_page=6",
-      'variable: category="blend"',
+      'variable: category="minor"',
       "variable: strict=true",
       "variable: next={{page}}",
       "HTTP 200",
@@ -60,7 +63,7 @@ describe("description", () => {
         {
           name: "category",
           range: { start: { line: 3, character: 19 }, end: { line: 3, character: 26 } },
-          literal: { kind: "text", value: "blend", quote: '"' },
+          literal: { kind: "text", value: "minor", quote: '"' },
         },
         {
           name: "strict",
@@ -91,25 +94,25 @@ describe("description", () => {
 
   it("defines captures and option variables, and reads the other templates", () => {
     const cell = Analysis.parseCell(
-      "GET {{api}}/orders/{{order_id}}?d={{newDate}}\n# {{commented}}\nHTTP 200",
+      "GET {{js_api}}/notebooks/{{notebook}}?d={{newDate}}\n# {{commented}}\nHTTP 200",
       {
         kind: "parsed",
         entries: [
           {
             request: {
               method: "GET",
-              url: "{{api}}/orders/{{order_id}}?d={{newDate}}",
-              options: [{ name: "variable", value: "order_id=3" }],
+              url: "{{js_api}}/notebooks/{{notebook}}?d={{newDate}}",
+              options: [{ name: "variable", value: "notebook=nb-1" }],
             },
             response: { captures: [{ name: "status" }] },
           },
         ],
-        strings: ["{{api}}/orders/{{order_id}}?d={{newDate}}", "order_id=3"],
+        strings: ["{{js_api}}/notebooks/{{notebook}}?d={{newDate}}", "notebook=nb-1"],
       },
     );
 
-    expect(cell.defs).toEqual(["order_id", "status"]);
-    expect(cell.reads).toEqual(["api"]);
+    expect(cell.defs).toEqual(["notebook", "status"]);
+    expect(cell.reads).toEqual(["js_api"]);
   });
 
   it("shows a cell of comments as Markdown", () => {
@@ -124,30 +127,30 @@ describe("description", () => {
 
   it("reads a template only where hurlfmt kept it, as an assert's bare placeholder", () => {
     const cell = Analysis.parseCell(
-      'GET {{api}}/catalog # see {{other}}\nHTTP 200\n[Asserts]\njsonpath "$.n" == {{count}}',
+      'GET {{github}}/repos/marimo-team/marimo # see {{other}}\nHTTP 200\n[Asserts]\njsonpath "$.n" == {{count}}',
       {
         kind: "parsed",
         entries: [
           {
-            request: { method: "GET", url: "{{api}}/catalog" },
+            request: { method: "GET", url: "{{github}}/repos/marimo-team/marimo" },
             response: { asserts: [{ predicate: { value: "count" } }] },
           },
         ],
-        strings: ["{{api}}/catalog", "$.n", "count"],
+        strings: ["{{github}}/repos/marimo-team/marimo", "$.n", "count"],
       },
     );
 
-    expect(cell.reads).toEqual(["api", "count"]);
+    expect(cell.reads).toEqual(["github", "count"]);
   });
 
   it("holds back a cell whose parsed entries change the server", () => {
-    const cell = Analysis.parseCell("GET {{api}}/a", {
+    const cell = Analysis.parseCell("GET {{github}}/a", {
       kind: "parsed",
       entries: [
         {
           request: {
             method: "DELETE",
-            url: "{{api}}/a",
+            url: "{{github}}/a",
             body: { type: "graphql", value: "query { a }" },
           },
         },

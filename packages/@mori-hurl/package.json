@@ -4,7 +4,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./ExampleApi": "./src/ExampleApi.ts"
+    "./testing/GitHub": "./tests/GitHub.ts"
   },
   "dependencies": {
     "@effect/platform-node-shared": "4.2.0",
@@ -12,10 +12,10 @@
     "@mori/protocol": "workspace:*",
     "@mori/relations": "workspace:*",
     "effect": "4.2.0",
-    "graphql": "17.1.0",
     "marked": "18.3.0"
   },
   "devDependencies": {
-    "@marimo-team/client": "file:../../vendor/client"
+    "@marimo-team/client": "file:../../vendor/client",
+    "@mori/js": "workspace:*"
   }
 }

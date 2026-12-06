@@ -2,7 +2,7 @@ import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { expect, it } from "@effect/vitest";
-import { Format, writeExamples } from "../src/index.ts";
+import { Analysis, Format, writeExamples } from "../src/index.ts";
 
 /** Whether a cell is comment lines alone, which renders as Markdown. */
 const prose = (code: string) =>
@@ -34,6 +34,46 @@ it("names a request cell wherever an example's prose names a cell in bold", asyn
         expect([file, name, requests.has(name)]).toEqual([file, name, true]);
       }
     }
+  } finally {
+    await NodeFs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+it("sends GitHub only reads, and holds every request that changes a host for a named run", async () => {
+  const directory = await NodeFs.mkdtemp(
+    NodePath.join(NodeOs.tmpdir(), "mori-examples-"),
+  );
+
+  try {
+    await writeExamples(directory);
+    const shapes = new Map<
+      string,
+      { manual: Array<string>; parameters: Array<string> }
+    >();
+
+    for (const file of (await NodeFs.readdir(directory)).toSorted()) {
+      const { cells } = Format.parse(
+        await NodeFs.readFile(NodePath.join(directory, file), "utf8"),
+      );
+      const described = cells.flatMap((cell) =>
+        prose(cell.code) ? [] : [{ name: cell.name, ...Analysis.describe(cell.code) }],
+      );
+
+      shapes.set(file, {
+        manual: described.flatMap((cell) => (cell.manual ? [cell.name ?? ""] : [])),
+        parameters: described.flatMap((cell) =>
+          cell.parameters.map((parameter) => `${cell.name ?? ""}.${parameter.name}`),
+        ),
+      });
+    }
+    expect(Object.fromEntries(shapes)).toEqual({
+      "failures.hurl": { manual: [], parameters: [] },
+      "github.hurl": { manual: [], parameters: ["releases.per_page"] },
+      "protocol.hurl": {
+        manual: ["create", "write", "start", "run", "stop", "delete"],
+        parameters: [],
+      },
+    });
   } finally {
     await NodeFs.rm(directory, { recursive: true, force: true });
   }

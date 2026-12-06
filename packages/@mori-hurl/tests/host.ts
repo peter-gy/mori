@@ -9,8 +9,9 @@ import * as Host from "@mori/core/Host";
 import * as Http from "@mori/core/Http";
 import * as Protocol from "@mori/core/Protocol";
 import { Effect, Exit, Layer, Redacted, Schema, Scope } from "effect";
-import * as ExampleApi from "../src/ExampleApi.ts";
+import { JsHost } from "@mori/js";
 import { HurlHost } from "../src/index.ts";
+import * as GitHub from "./GitHub.ts";
 
 export function data<A, E>(reply: Result<A, E>): A {
   if (!reply.ok) {
@@ -121,11 +122,25 @@ export function result(state: State, cellId: string) {
   };
 }
 
+/** Where cells send requests, which `open` binds as names. */
+export interface Targets {
+  /** The recorded GitHub API's origin, which cells read as `{{github}}`. */
+  readonly github: string;
+  /**
+   * The API of a JavaScript host on loopback, which cells read as `{{js_api}}` with its
+   * token as the secret `{{js_token}}`, when the test asked for one.
+   */
+  readonly js: string | undefined;
+}
+
+/** The token of the JavaScript host `open` starts for a test that drives the protocol. */
+export const jsToken = "js-token-7f3a9c41";
+
 export interface Opened {
-  /** The example API's origin, which cells read as `{{api}}`. */
-  readonly api: string;
-  /** The password cells read as the secret `{{api_password}}`. */
-  readonly password: string;
+  /** The recorded GitHub API, with the requests it answered. */
+  readonly github: GitHub.Served;
+  /** The JavaScript host's API, when the test asked for one. */
+  readonly js: string | undefined;
   readonly url: string;
   readonly root: string;
   readonly client: Client;
@@ -156,25 +171,54 @@ interface Notebook {
   readonly state: () => Promise<State>;
 }
 
+/** Serves `host` on a free loopback port with `token`, answering its API's URL and a stop. */
+async function listen(host: Host.Interface, token: string) {
+  const app = Http.toWebHandler(Layer.succeed(Host.Service, host), { token });
+  const server = NodeHttp.createServer(Http.nodeListener(app));
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  const stop = async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => {
+      server.close(resolve);
+    });
+    await app.dispose();
+  };
+
+  if (address === null || typeof address === "string") {
+    await stop();
+    throw new Error("The server has no port");
+  }
+  return { url: `http://127.0.0.1:${address.port}${Protocol.basePath}`, stop };
+}
+
 /**
  * Serves `files` from a fresh root through the HTTP API, for the stock client, beside
- * a fresh example API whose origin cells read as `{{api}}` and whose password they
- * read as the secret `{{api_password}}`. `options` may take the API's origin, to
- * allow it.
+ * the recorded GitHub API, whose origin cells read as `{{github}}` with an empty
+ * `{{github_auth}}`. With `protocol`, a JavaScript host on loopback serves an empty
+ * project, whose API cells read as `{{js_api}}` and whose token they read as the
+ * secret `{{js_token}}`. `options` may take the targets, to allow them, and its names
+ * replace the ones `open` binds.
  */
 export async function open(
   files: Readonly<Record<string, string>>,
   options:
     | Omit<HurlHost.Options, "root">
-    | ((api: string) => Omit<HurlHost.Options, "root">) = {},
+    | ((targets: Targets) => Omit<HurlHost.Options, "root">) = {},
+  { protocol = false }: { readonly protocol?: boolean } = {},
 ): Promise<Opened> {
   const root = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-hurl-test-"));
   const scope = Scope.makeUnsafe();
-  let stopServer: (() => Promise<void>) | null = null;
+  const stops: Array<() => Promise<void>> = [];
 
   const close = async () => {
     try {
-      await stopServer?.();
+      for (const stop of stops.toReversed()) {
+        await stop();
+      }
     } finally {
       await Effect.runPromise(Scope.close(scope, Exit.void));
       await NodeFs.rm(root, { recursive: true, force: true });
@@ -189,38 +233,55 @@ export async function open(
       await NodeFs.writeFile(NodePath.join(root, path), text);
     }
 
-    const api = await Effect.runPromise(ExampleApi.serve().pipe(Scope.provide(scope)));
+    const github = await GitHub.serve();
+
+    stops.push(github.close);
+    let js: string | undefined;
+
+    if (protocol) {
+      const directory = NodePath.join(root, ".js");
+
+      await NodeFs.mkdir(directory);
+      const served = await listen(
+        await Effect.runPromise(
+          JsHost.make({ root: directory }).pipe(Scope.provide(scope)),
+        ),
+        jsToken,
+      );
+
+      stops.push(served.stop);
+      js = served.url;
+    }
+    const chosen =
+      typeof options === "function" ? options({ github: github.url, js }) : options;
+    const secrets = new Map(Object.entries(chosen.secrets ?? {}));
+    const variables = new Map<string, Schema.Json>([
+      ["github", github.url],
+      ["github_auth", ""],
+    ]);
+
+    if (js !== undefined) {
+      variables.set("js_api", js);
+      secrets.set("js_token", Redacted.make(jsToken));
+    }
+    for (const [name, value] of Object.entries(chosen.variables ?? {})) {
+      variables.set(name, value);
+    }
+    for (const name of secrets.keys()) {
+      variables.delete(name);
+    }
     const host = await Effect.runPromise(
       HurlHost.make({
         root,
-        variables: { api: api.url },
-        secrets: { api_password: Redacted.make(api.password) },
-        ...(typeof options === "function" ? options(api.url) : options),
+        ...chosen,
+        variables: Object.fromEntries(variables),
+        secrets: Object.fromEntries(secrets),
       }).pipe(Scope.provide(scope)),
     );
-    const app = Http.toWebHandler(Layer.succeed(Host.Service, host), { token: "hurl" });
-    const server = NodeHttp.createServer(Http.nodeListener(app));
+    const served = await listen(host, "hurl");
 
-    await new Promise<void>((resolve) => {
-      server.listen(0, "127.0.0.1", resolve);
-    });
-    stopServer = async () => {
-      server.closeAllConnections();
-      await new Promise((resolve) => {
-        server.close(resolve);
-      });
-      await app.dispose();
-    };
-    const address = server.address();
-
-    if (address === null || typeof address === "string") {
-      throw new Error("The server has no port");
-    }
-
-    const { port } = address;
-    const client = new Client(`http://127.0.0.1:${port}${Protocol.basePath}`, {
-      token: "hurl",
-    });
+    stops.push(served.stop);
+    const client = new Client(served.url, { token: "hurl" });
     const records: Array<Protocol.NotebookRecord> = [];
     let project: Protocol.Project | undefined;
 
@@ -253,10 +314,10 @@ export async function open(
     };
 
     return {
-      api: api.url,
-      password: api.password,
+      github,
+      js,
       root,
-      url: `http://127.0.0.1:${port}${Protocol.basePath}`,
+      url: served.url,
       client,
       host,
       project,

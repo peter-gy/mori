@@ -1,0 +1,1522 @@
+[
+  {
+    "sha": "d23f658a4830adea74ce428def7a6c2416966d40",
+    "html_url": "https://github.com/marimo-team/marimo/commit/d23f658a4830adea74ce428def7a6c2416966d40",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-12-04T20:30:35Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-12-04T20:30:35Z"
+      },
+      "message": "Introduce host API extensions (#12224)\n\nThis description is longer than usual because I want to give anyone\nworking on networking in marimo a practical way to think about the [host\nmodel](https://github.com/marimo-team/marimo/blob/main/protocols/host/spec.md#host-protocol).\n\n----"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "28577d75c1be5f8d0dada72fac37d9be755fcdda",
+    "html_url": "https://github.com/marimo-team/marimo/commit/28577d75c1be5f8d0dada72fac37d9be755fcdda",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-30T19:49:57Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-30T19:49:57Z"
+      },
+      "message": "Keep notebook items that arrive before their execution (#12172)\n\nPer the spec, a host is allowed to send an output before the execution\nthat produced it. For example, a snapshot may contain the previous\nresult, `42`, before it identifies which cell showed it. The editor used\nto d"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "4109a5b502eea4f5008f494455fb7612d2487821",
+    "html_url": "https://github.com/marimo-team/marimo/commit/4109a5b502eea4f5008f494455fb7612d2487821",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-30T19:41:29Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-30T19:41:29Z"
+      },
+      "message": "Retain a cell’s previous result during a rerun (#12151)\n\nThe host protocol previously required a host to remove a cell’s\ncompleted execution before publishing its successor. That made the\nprevious result disappear from snapshots as soon as a rerun was queued,\nso a client could on"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "a59240e5492c9fec531f0fd4e128fd5d706fc070",
+    "html_url": "https://github.com/marimo-team/marimo/commit/a59240e5492c9fec531f0fd4e128fd5d706fc070",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-30T18:49:22Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-30T18:49:22Z"
+      },
+      "message": "Remove an execution and its items together (#12149)\n\nRetiring an execution now emits one `execution.removed` event. For\nexample, rerunning a cell that printed 100 console entries retires its\nprevious execution and all 100 entries together.\n\nClients that retain outputs, console en"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "e7fbda4c1ee4a528b9faf48fe75d59561742cb52",
+    "html_url": "https://github.com/marimo-team/marimo/commit/e7fbda4c1ee4a528b9faf48fe75d59561742cb52",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-30T18:30:49Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-30T18:30:49Z"
+      },
+      "message": "Type the id a removal event names (#12146)\n\nEvery `<kind>.removed` event shared one `RemovedMessage` with a plain\nstring `id`. Each kind now has its own message with a typed id\n(`RunRemovedMessage.id: RunId`). The wire format is unchanged, but the\nstable OpenAPI document changes."
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "1a0d2123a3d0bb985680a48387abc403c889eee1",
+    "html_url": "https://github.com/marimo-team/marimo/commit/1a0d2123a3d0bb985680a48387abc403c889eee1",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-30T17:20:33Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-30T17:20:33Z"
+      },
+      "message": "Generate the Python host bindings from the protocol package (#12144)\n\nThe Python bindings for the host protocol were produced in several\nsteps, with fixes applied to the output of a general-purpose generator:\n\n```\nEffect definitions → OpenAPI → datamodel-code-generator → custom f"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "018619a0dd102389e1bb5ce0d59ef1211fbacf3e",
+    "html_url": "https://github.com/marimo-team/marimo/commit/018619a0dd102389e1bb5ce0d59ef1211fbacf3e",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-28T18:18:19Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-28T18:18:19Z"
+      },
+      "message": "Clarify resume guarantees in the host spec (#12148)\n\nThe host protocol spec currently describes a resume as replaying (all)\nevents a client missed. Taken literally, that makes every intermediate\nchange part of the resume contract.\n\nWhat we want to guarantee is that the client cat"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "65a645bcf19ec939a9407bb37cb69a6658a957a3",
+    "html_url": "https://github.com/marimo-team/marimo/commit/65a645bcf19ec939a9407bb37cb69a6658a957a3",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-25T18:08:57Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-25T18:08:57Z"
+      },
+      "message": "Fail CI when the stable host protocol changes (#11818)\n\nThe goal of this PR is to make a change to the stable host protocol\nimpossible to miss. The stable protocol is the OpenAPI document that\n`@marimo-team/host-protocol` prints without `--experimental`.\n\nA new CI job prints the "
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "9a7bc82c7c5f89f845908500ded5332453221cf0",
+    "html_url": "https://github.com/marimo-team/marimo/commit/9a7bc82c7c5f89f845908500ded5332453221cf0",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-25T17:02:03Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-25T17:02:03Z"
+      },
+      "message": "Keep a cell current after its own state update (#12111)\n\nMoving a slider whose `on_change` sets state marked the slider's cell as\nneeding a run. The kernel does not rerun a cell for a self-update its\nown code made, but the host only saw that a value the cell had read\nchanged.\n\nA "
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "f66c998f7484c1f6bfae5899d037dc1358a9fd29",
+    "html_url": "https://github.com/marimo-team/marimo/commit/f66c998f7484c1f6bfae5899d037dc1358a9fd29",
+    "commit": {
+      "author": {
+        "name": "Kiran Gadhave",
+        "date": "2026-11-24T15:00:18Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-24T15:00:18Z"
+      },
+      "message": "Add notebook.emit to the host protocol (#12052)\n\n## 📝 Summary\n\nAdd experimental `notebook.emit` to publish `{type, data}` on a notebook\nstream. Require an `Idempotency-Key`, carry it as the event's\n`request_id`, and return `204 No Content` after publication. Preserve\nexisting bro"
+    },
+    "author": {
+      "login": "kirangadhave",
+      "id": 14944083,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "53502d58e976b427a415676079600ff08a07dd30",
+    "html_url": "https://github.com/marimo-team/marimo/commit/53502d58e976b427a415676079600ff08a07dd30",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-24T01:20:32Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-24T01:20:32Z"
+      },
+      "message": "Build host contracts from a feature list (#12050)\n\nAnalysis used to build its own host API, and the OpenAPI generator had\nto know which feature to import. Both entrypoints now use\n`makeHostContract`. The stable entrypoint passes `[]`, while the\n\"experimental\" entrypoint passes `["
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "a8d229e006bc96261b557c2f67341b68e6564371",
+    "html_url": "https://github.com/marimo-team/marimo/commit/a8d229e006bc96261b557c2f67341b68e6564371",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-21T15:26:31Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-21T15:26:31Z"
+      },
+      "message": "Report reusable definitions as cell diagnostics (#12025)\n\nThese changes give each cell a `diagnostics` list in the \"experimental\"\nhost analysis. `defs` are the names the cell defines, `refs` are the\nnames it reads from other cells, and `parents` are its direct\ndependencies when t"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "a2eaa3235aa42cbb411c854ded9b6cc1c718c0ff",
+    "html_url": "https://github.com/marimo-team/marimo/commit/a2eaa3235aa42cbb411c854ded9b6cc1c718c0ff",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-21T05:36:00Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-21T05:36:00Z"
+      },
+      "message": "Publish direct cell parents in host analysis (#12021)\n\nAdd `parents` to cell analysis so clients can read the dependency graph\nbefore running the notebook. For example, a cell that does `del x`\ndepends on cells that read `x` first. Their names alone don’t tell a\nclient about that"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "ccbe507d03d585ea4deb9424b29f627e41392724",
+    "html_url": "https://github.com/marimo-team/marimo/commit/ccbe507d03d585ea4deb9424b29f627e41392724",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-20T21:32:33Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-20T21:32:33Z"
+      },
+      "message": "Split `put_cell` into `create_cell `and `replace_cell` (#12016)\n\nWith `put_cell`, `base_etag` did two jobs. A `null` value meant create\nthe cell, while a string meant replace the cell and supplied its\nprecondition. The same shape accepted before and after on replacements,\nwhere b"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "a21689bf1805458e3cd94416a94607eefb88155d",
+    "html_url": "https://github.com/marimo-team/marimo/commit/a21689bf1805458e3cd94416a94607eefb88155d",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-20T20:18:20Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-20T20:18:20Z"
+      },
+      "message": "Rename the `runtime.input` operation to `input.reply` (#12013)\n\nClients answer a specific pending input by ID. Name the capability for\nthe record it acts on and the action it performs, matching the reply\nendpoint. Use the same operation ID for host discovery, authorization,\nand t"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "5f36a8ad2bb11b3cef9d352505e334d734cf24db",
+    "html_url": "https://github.com/marimo-team/marimo/commit/5f36a8ad2bb11b3cef9d352505e334d734cf24db",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-20T20:18:03Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-20T20:18:03Z"
+      },
+      "message": "Rename the stream filter from `types` to `kinds` (#12012)\n\nCurrently a client narrows an event stream with `types`, while the\nspecification and the events call those values kinds. The schema that\nlists them is `ObjectType`.\n\nThese changes rename the query parameter to `kinds` and"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "7672ca0b60a2d5a68018e6dc6a9b5d003f5f79ae",
+    "html_url": "https://github.com/marimo-team/marimo/commit/7672ca0b60a2d5a68018e6dc6a9b5d003f5f79ae",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-20T16:08:24Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-20T16:08:24Z"
+      },
+      "message": "Name host protocol ids, timestamps and schemas consistently (#12008)\n\nWith the next release shipping the host protocol, this is the naming\npass of the cleanup. Each commit is one rename or one fix, and can be\nread on its own.\n\nFour fields change on the wire, so that an id ends in"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "10030d77fb6ba09bb5d21a1512ddfea953dee103",
+    "html_url": "https://github.com/marimo-team/marimo/commit/10030d77fb6ba09bb5d21a1512ddfea953dee103",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-20T13:29:41Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-20T13:29:41Z"
+      },
+      "message": "Record when each run and execution was created (#11993)\n\nA queued run or execution has no timestamp. The first one is\n`started_at`, so a client can't tell how long work has waited or order\nthe queue by arrival.\n\nThis adds `created_at` to both, matching the runtime.\n\n```\nRun      "
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "1ff241a8a0080c592fbd4ad43a3d0a0872d2bd53",
+    "html_url": "https://github.com/marimo-team/marimo/commit/1ff241a8a0080c592fbd4ad43a3d0a0872d2bd53",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-20T13:27:49Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-20T13:27:49Z"
+      },
+      "message": "State the lifecycle rules once in the spec (#11992)\n\nRuntimes, runs, executions and inputs follow the same lifecycle rules,\nbut the spec said so piecemeal. Each section repeated that its final\nstate does not change, and how work ends was split across the input, run\nand runtime se"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "9ecc953563c8530becf1af3dfb60ed11b033dcfa",
+    "html_url": "https://github.com/marimo-team/marimo/commit/9ecc953563c8530becf1af3dfb60ed11b033dcfa",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-20T13:16:42Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-20T13:16:42Z"
+      },
+      "message": "Group a runtime's lifecycle fields into its state (#11991)\n\nThe runtime is the last record with a flat `status`. Its `message` means\nprogress while starting and a reason once failed, a stopped runtime\ndisappears, and a failed one lingers until a client stops it.\n\nThis PR gives th"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "21dc86c3543e963a3110c8b9e11924a43e824deb",
+    "html_url": "https://github.com/marimo-team/marimo/commit/21dc86c3543e963a3110c8b9e11924a43e824deb",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-20T13:14:03Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-20T13:14:03Z"
+      },
+      "message": "Name outcomes the same way on runs and executions (#11990)\n\nRuns and executions now report `succeeded`, `failed`, or `cancelled`\nthrough `outcome.kind`. Executions can also be `skipped`. This removes\nthe unused `interrupted` error kind.\n\nCancelling a run, interrupting the runtime"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "c9d39989695a23163f97a94bb3792bc0ecce4d97",
+    "html_url": "https://github.com/marimo-team/marimo/commit/c9d39989695a23163f97a94bb3792bc0ecce4d97",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-20T13:07:01Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-20T13:07:01Z"
+      },
+      "message": "Merge display items into the console (#11988)\n\nThese changes collapse `display` and `console` into one kind of item,\n`console` with a discriminated `kind`.\n\nAn execution's console arrives today as `console` items for text and\n`display` items for media written among it, merged by "
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "d2abbc0c3c10691b50d6c27f571d5a027a7a9d00",
+    "html_url": "https://github.com/marimo-team/marimo/commit/d2abbc0c3c10691b50d6c27f571d5a027a7a9d00",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-20T01:21:19Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-20T01:21:19Z"
+      },
+      "message": "Publish an execution's output as its own item (#11987)\n\nThese changes move what a cell shows out of its execution and into its\nown item.\n\nToday, a running execution carries the value in `state.value` and a\ncompleted one carries it in its `value` outcome. Background work that\nupda"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "5fe101ae03ebf88dab458ebd8857a2a74a7aaf59",
+    "html_url": "https://github.com/marimo-team/marimo/commit/5fe101ae03ebf88dab458ebd8857a2a74a7aaf59",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-20T01:08:09Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-20T01:08:09Z"
+      },
+      "message": "Group an execution's lifecycle fields into its state (#11985)\n\nThe execution gets the same treatment as the run in #11981.\n\nAn execution currently carries `status`, `outcome`, `started_at`,\n`completed_at` and `depends_on` side by side. While it runs, `outcome`\nholds the value sho"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "967ca7fbda1a5135051340ef061462ff19c5a952",
+    "html_url": "https://github.com/marimo-team/marimo/commit/967ca7fbda1a5135051340ef061462ff19c5a952",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-20T01:07:15Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-20T01:07:15Z"
+      },
+      "message": "Group a run's lifecycle fields into its state (#11981)\n\nA run carries `status`, `outcome`, `started_at` and `completed_at` side\nby\nside, and the spec says in prose which are null in which status. This PR\nmoves\nthem into a `state` tagged on `status`, so each status has only the\nfi"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "7497ea3c7487fbfe4ee58d9697b44798dd30fbd1",
+    "html_url": "https://github.com/marimo-team/marimo/commit/7497ea3c7487fbfe4ee58d9697b44798dd30fbd1",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-20T00:38:34Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-20T00:38:34Z"
+      },
+      "message": "Carry scratch code on its run (#11973)\n\nAnother clean up. The code a client submits to `runtime.execute` lives\non the run's scratch\nexecution, so a queued code run shows no code until the kernel plans it.\nThis\nPR moves the code into the run's `origin` and drops `code` from\n`Execu"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "147496f958af473e265776e3ee7fe00c7b6d4e20",
+    "html_url": "https://github.com/marimo-team/marimo/commit/147496f958af473e265776e3ee7fe00c7b6d4e20",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-20T00:38:01Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-20T00:38:01Z"
+      },
+      "message": "Tag each run with its origin (#11972)\n\nWith the next release shipping the host protocol, I am taking a pass of\nclean ups../\n\nA run names its requested cells in `Run.cells`, and the list is empty\nboth for scratch code and for a run the kernel starts on its own, such\nas the cells t"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "79d1a56019dbf5a9da881fe11bdcfef6f91ee498",
+    "html_url": "https://github.com/marimo-team/marimo/commit/79d1a56019dbf5a9da881fe11bdcfef6f91ee498",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-17T16:45:56Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-17T16:45:56Z"
+      },
+      "message": "Read cell outputs and outlines from the host (#11874)\n\nWe are moving the frontend to read all cell state from the host's\nexecutions so the state built from cell-ops can be deleted. Status and\nfreshness moved in #11685 and #11736. #11751 built an output view from\nthe executions bu"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "c8963a4f4644c77c7ef7bbf890dbbc3069004bfd",
+    "html_url": "https://github.com/marimo-team/marimo/commit/c8963a4f4644c77c7ef7bbf890dbbc3069004bfd",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-10T22:54:45Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-10T22:54:45Z"
+      },
+      "message": "Harden the types of the host protocol (#11826)\n\nThe goal of this PR is to harden the types of the host protocol,\nfollowing #11815 and #11816.\n\n- Timestamps are one named `Timestamp` schema. The TypeScript client now\nchecks a nullable timestamp such as `Run.started_at` as a date-t"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "cd5019e29c966b1463c82c0dcf19b606bab666aa",
+    "html_url": "https://github.com/marimo-team/marimo/commit/cd5019e29c966b1463c82c0dcf19b606bab666aa",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-10T22:28:00Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-10T22:28:00Z"
+      },
+      "message": "Define the host protocol in Effect and generate our bindings from it (#11816)\n\nThe goal of this PR is to define the host protocol once, in an internal\npackage called `@marimo-team/host-protocol`, and derive our codegen from\nit. The host protocol is the HTTP and event-stream contr"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "bfc4024fdb56f253fa0c6d540961848a4b57d10b",
+    "html_url": "https://github.com/marimo-team/marimo/commit/bfc4024fdb56f253fa0c6d540961848a4b57d10b",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-10T22:27:41Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-10T22:27:41Z"
+      },
+      "message": "Revise the `Problem` responses of the host protocol (#11815)\n\nThe goal of this PR is to make each problem of the host protocol\ndsicriminated by its `type`.\n\nA \"problem\" is the [RFC 9457 ](https://www.rfc-editor.org/info/rfc9457/)\nerror body a host answers with. Today a stale etag"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "d90093950e828596dfb05a528aedea8922d68930",
+    "html_url": "https://github.com/marimo-team/marimo/commit/d90093950e828596dfb05a528aedea8922d68930",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-10T21:01:57Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-10T21:01:57Z"
+      },
+      "message": "Define `runtime.interrupt` in the host protocol (#11807)\n\nWith the old name freed, `runtime.interrupt` now captures the\nrequirements of the editor's stop button, which is to stop whatever the\nnotebook's runtime is doing.\n\n```http\nPOST /notebooks/{id}/runtime/interrupt    # no bod"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "8081c5db71ead1ae56362459fc477c453b9466aa",
+    "html_url": "https://github.com/marimo-team/marimo/commit/8081c5db71ead1ae56362459fc477c453b9466aa",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-10T21:00:53Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-10T21:00:53Z"
+      },
+      "message": "Rename run interruption to `runtime.cancel` (#11806)\n\nThe host protocol's `runtime.interrupt` stops a single run, but the\nprotocol did not have a mechanism to interrupt the _runtime_ (including\nwork outside of a given run). These changes rename the operation to\n`runtime.cancel` e"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "154c3697772e1bce44fd0f3a701824cb11977b64",
+    "html_url": "https://github.com/marimo-team/marimo/commit/154c3697772e1bce44fd0f3a701824cb11977b64",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-10T12:08:35Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-10T12:08:35Z"
+      },
+      "message": "Separate cell-run and scratch-execution capabilities (#11783)\n\nUpstreams the client changes in #11780 as a part of the host protocol. \n\nThe changes change the overloaded `runtime.run` capability:\n\n```HTTP\nPOST /notebooks/{id}/runtime/runs # { cells } | { code }\n```\n\nas two separa"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "485b0b460d1419c994fe2bddb0ded1355cfe2b66",
+    "html_url": "https://github.com/marimo-team/marimo/commit/485b0b460d1419c994fe2bddb0ded1355cfe2b66",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-06T03:31:57Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-06T03:31:57Z"
+      },
+      "message": "Say when an execution names its cause (#11723)\n\nAdds some clarifying text about `Execution.caused_by`. This field is set\non every cell scheduled while another execution's code is running,\nincluding the cells that react to what it changed, and null for a\nclient's request and the c"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "d089e796b3ca381db760f99254a6392b26f01190",
+    "html_url": "https://github.com/marimo-team/marimo/commit/d089e796b3ca381db760f99254a6392b26f01190",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-06T03:17:57Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-06T03:17:57Z"
+      },
+      "message": "Record requested cells on runs (#11719)\n\nThe host stream could not say which cells a queued run would reach until\nthe kernel planned their executions, so a client reading cell status\nfrom executions saw a requested cell as idle while it waited.\n\n```\nrun.cells   # the requested ce"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "242d79b79d5b58453e1f0cd267ebbecf2560facc",
+    "html_url": "https://github.com/marimo-team/marimo/commit/242d79b79d5b58453e1f0cd267ebbecf2560facc",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-06T02:43:16Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-06T02:43:16Z"
+      },
+      "message": "Host protocol cleanups (#11714)\n\nTwo cleanups to the host protocol.\n\n- `Display.content` is a `DisplayData`, instead of inline `mimetype` and\n`data`.\n- `Run.runtime_id` names the runtime that produced the run, as\nexecutions already do."
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "0d5a6a39fe8fda6077a3e57838221c63f65d7f12",
+    "html_url": "https://github.com/marimo-team/marimo/commit/0d5a6a39fe8fda6077a3e57838221c63f65d7f12",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-05T18:56:43Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-05T18:56:43Z"
+      },
+      "message": "Name skipped reasons after the upstream cell (#11683)\n\n#11670 gave a skipped execution a `reason`, and the three it defined\nwere marimo's error kinds under another name. `ancestor-raised`,\n`ancestor-stopped`, and `ancestor-prevented` say how the kernel\nclassifies the cell that ca"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "72269655b0b15bbbf9f4958733452d48e9706d37",
+    "html_url": "https://github.com/marimo-team/marimo/commit/72269655b0b15bbbf9f4958733452d48e9706d37",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-05T00:59:09Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-05T00:59:09Z"
+      },
+      "message": "Add `skipped` outcome for cells that did not evaluate (#11670)\n\nThe first step in moving the frontend onto host executions (MO-8347) is\nreading cell status from the host.\n\nThe editor current shows when a cell in a run did not evaluate because\nan ancestor raised, called `mo.stop`,"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "1a06ce501c107d04598b577cb86016aed5efe9e3",
+    "html_url": "https://github.com/marimo-team/marimo/commit/1a06ce501c107d04598b577cb86016aed5efe9e3",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-04T20:24:11Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-04T20:24:11Z"
+      },
+      "message": "Derive host freshness from code fingerprints (#11663)\n\nCurrently formatting a cell changes its source hash, so clients need\nspecial handling to keep the execution current. These changes compute\n`code_fingerprint` from the AST without source positions, including the\ntrailing semic"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "2c4bd60c509d9a8a92e82d629d7956a57e1638b7",
+    "html_url": "https://github.com/marimo-team/marimo/commit/2c4bd60c509d9a8a92e82d629d7956a57e1638b7",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-04T19:51:25Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-04T19:51:25Z"
+      },
+      "message": "Define opaque code fingerprints in the host protocol (#11661)\n\nCurrently `code_hash` is a hash of the literal source, so formatting a\ncell changes the identity clients use to determine staleness.\n\nThese changes rename it to `code_fingerprint` and make the value opaque.\nThe host d"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "1353543f95d93946d6d51381a8dbd5419adc9db0",
+    "html_url": "https://github.com/marimo-team/marimo/commit/1353543f95d93946d6d51381a8dbd5419adc9db0",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-04T18:07:37Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-04T18:07:37Z"
+      },
+      "message": " Keep runs in acceptance order and interrupt late cancellations (#11649)\n\nFast follow to #11645 and #11646.\n\nCurrently a cell run accepted after a waiting scratch run starts before\nit, a cancellation that reaches the kernel after its run started is\nlost, and the conformance suite"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "d77423378b44a037a05764b87d90814695b4387e",
+    "html_url": "https://github.com/marimo-team/marimo/commit/d77423378b44a037a05764b87d90814695b4387e",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-04T17:17:49Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-04T17:17:49Z"
+      },
+      "message": "Clarify execution causes and dependency revisions (#11651)\n\nTightens the existing wording on `Execution.caused_by` and\n`Execution.depends_on`:\n\n- `caused_by`: “The execution in the same run that initiated this\nevaluation.”\n- `depends_on`: “The variable revisions this result is va"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "a21a8496ef2e5b839b2c997d987f3a9654732a72",
+    "html_url": "https://github.com/marimo-team/marimo/commit/a21a8496ef2e5b839b2c997d987f3a9654732a72",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-04T16:07:20Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-04T16:07:20Z"
+      },
+      "message": "Cancel a queued run in the kernel's control queue (#11646)\n\nCurrently interrupting a run the kernel has queued but not started sends\nthe kernel interrupt, which stops the run that is executing instead.\n\nThese changes add `CancelRunCommand`. The control loop drains the queue\nbefor"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "b40924f6d728ef0c2be8452fd0843e84406cddaa",
+    "html_url": "https://github.com/marimo-team/marimo/commit/b40924f6d728ef0c2be8452fd0843e84406cddaa",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-04T16:06:58Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-04T16:06:58Z"
+      },
+      "message": "Accept runs while one is in progress (#11645)\n\nCurrently the host answers conflict for a run while any run is\nunfinished, including runs the runtime scheduled itself, so a slider\ndrag blocks the next run request. The kernel already executes commands\none at a time in order.\n\nThese"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "0295bb898a7a03a323ecf7348a5795e6cf4cb05c",
+    "html_url": "https://github.com/marimo-team/marimo/commit/0295bb898a7a03a323ecf7348a5795e6cf4cb05c",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-11-04T13:55:05Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-11-04T13:55:05Z"
+      },
+      "message": "Add input to the host protocol (#11640)\n\nThese changes add `Input`, an execution-owned prompt for text, to the\nhost protocol.\n\n```\nInput { id, execution_id, seq, prompt, password, status }\n```\n\nAn input starts \"pending\" and becomes \"answered\" or \"cancelled.\" It\nshares ordering wi"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "bac0b373a0222c89921648b9a1634012f1ac258b",
+    "html_url": "https://github.com/marimo-team/marimo/commit/bac0b373a0222c89921648b9a1634012f1ac258b",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-10-24T01:55:59Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-24T01:55:59Z"
+      },
+      "message": "Specify how clients derive outdated results (#11444)"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "552658c155f92e8aa2c5e70425c83f350afad536",
+    "html_url": "https://github.com/marimo-team/marimo/commit/552658c155f92e8aa2c5e70425c83f350afad536",
+    "commit": {
+      "author": {
+        "name": "Dylan Madisetti",
+        "date": "2026-10-23T16:19:57Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-23T16:19:57Z"
+      },
+      "message": "chore: drop python 3.10 support (#11437)\n\n## 📝 Summary\n\nPython 3.10 is now deprecated! https://devguide.python.org/versions/\n\nThis PR removes some of the explicit python 3.10 rules/checks and\nstandardizes some of the logic around:\n\n - datetime \n - types (like Self)\n\nAdditionally,"
+    },
+    "author": {
+      "login": "dmadisetti",
+      "id": 2689338,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "a18e93396099e1cf0e3f92a11b7643bb5fe24d62",
+    "html_url": "https://github.com/marimo-team/marimo/commit/a18e93396099e1cf0e3f92a11b7643bb5fe24d62",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-10-22T21:43:46Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-22T21:43:46Z"
+      },
+      "message": "Separate notebook query parameters from stream options (#11417)\n\nFollow up to #11365. Moves notebook query parameters (forwarded to\n`mo.query_params`) into query_params so they do not collide with stream\noptions."
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "cb8825f6e9611b94fc5b1c940c7c1db3e198018c",
+    "html_url": "https://github.com/marimo-team/marimo/commit/cb8825f6e9611b94fc5b1c940c7c1db3e198018c",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-10-22T20:53:15Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-22T20:53:15Z"
+      },
+      "message": "Introduce experimental host protocol overlays and migrate Analysis (#11416)\n\nThe goal of this PR is to establish a process for developing proposed\nhost protocol APIs before making them part of the stable contract. It\nseparates proposals from stable definitions and provides a path"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "a84026f11058e2e1d714b38d127d5373328a519c",
+    "html_url": "https://github.com/marimo-team/marimo/commit/a84026f11058e2e1d714b38d127d5373328a519c",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-10-21T16:23:59Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-21T16:23:59Z"
+      },
+      "message": "Use `@marimo-team/client` in the frontend (#11387)\n\nMakes frontend a consumer of `@marimo-team/client`."
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "9e6855843f71512f5bb2fc23057c8abd4f05e4c9",
+    "html_url": "https://github.com/marimo-team/marimo/commit/9e6855843f71512f5bb2fc23057c8abd4f05e4c9",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-10-21T12:29:48Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-21T12:29:48Z"
+      },
+      "message": "Report multiple definitions from the host analyzer (#11258)\n\nThe analyzer already knew which cells define each name. Now every\ndefiner of a name that two or more cells define gets a\n`multiple-definitions` error, ranged at its own definition and listing\nall definers in `related`.\n"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "13b02b04b24bb0dea4b1080d511046aa44862a61",
+    "html_url": "https://github.com/marimo-team/marimo/commit/13b02b04b24bb0dea4b1080d511046aa44862a61",
+    "commit": {
+      "author": {
+        "name": "dependabot[bot]",
+        "date": "2026-10-21T07:08:29Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-21T07:08:29Z"
+      },
+      "message": "chore(deps): bump certifi from 2026.7.22 to 2026.10.19 in /protocols/host/conformance (#11364)\n\nBumps [certifi](https://github.com/certifi/python-certifi) from\n2026.7.22 to 2026.10.19.\n<details>\n<summary>Commits</summary>\n<ul>\n<li><a\nhref=\"https://github.com/certifi/python-certif"
+    },
+    "author": {
+      "login": "dependabot[bot]",
+      "id": 49699333,
+      "type": "Bot"
+    }
+  },
+  {
+    "sha": "f90784d67d5762fae83df73a4f4b4a3047732130",
+    "html_url": "https://github.com/marimo-team/marimo/commit/f90784d67d5762fae83df73a4f4b4a3047732130",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-10-20T21:08:11Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-20T21:08:11Z"
+      },
+      "message": "Allow hosts to withhold cell source (#11361)\n\nHosts may serve notebooks without exposing their source. These changes\nallow `cell.code` to be `null` while retaining `code_hash`, so clients\ncan still determine whether execution state matches the current code.\n\nThis is the small spe"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "f9b8e10dfc3f32cd65cf3c683857892a3b13e6d1",
+    "html_url": "https://github.com/marimo-team/marimo/commit/f9b8e10dfc3f32cd65cf3c683857892a3b13e6d1",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-10-20T19:57:28Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-20T19:57:28Z"
+      },
+      "message": "Clarify edit response revisions and reset stale cursors (#11360)\n\nWorking toward sending edits from the document model in #11354 surfaced\ntwo gaps in the host spec.\n\nThese changes primarily clarify that an edit response can be at a later\nrevision than the edit, since the host mir"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "523e659323357fc111cea983d046e1c8681a1329",
+    "html_url": "https://github.com/marimo-team/marimo/commit/523e659323357fc111cea983d046e1c8681a1329",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-10-20T18:24:03Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-20T18:24:03Z"
+      },
+      "message": "Remove the host opt-in flag (#11355)\n\n#11302 kept the host opt-in for the previous release because it wrote\ndiscovery files and duplicated editor work by mirroring session state.\n\nWith marimo’s frontend becoming a consumer of the host, we can remove\nthe flag and avoid maintaining"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "9bc92717addc6c73327c179cc87cf9f18ff3f7ec",
+    "html_url": "https://github.com/marimo-team/marimo/commit/9bc92717addc6c73327c179cc87cf9f18ff3f7ec",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-10-20T02:32:17Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-20T02:32:17Z"
+      },
+      "message": "Consume host events through `NotebookClient` (#11305)\n\nThese changes make the frontend a consumer of the host event stream when\nthe runtime configuration includes a `notebookId`, which is triggered\nwith:\n\n```sh\nMARIMO_ENABLE_HOST=1 marimo edit foo.py\n```\n\n`NotebookClient` initial"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "557461ffc234c55bbdc88ff33c1a3bcad248e349",
+    "html_url": "https://github.com/marimo-team/marimo/commit/557461ffc234c55bbdc88ff33c1a3bcad248e349",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-10-19T21:23:07Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-19T21:23:07Z"
+      },
+      "message": "Use generated event types throughout the host stream (#11332)\n\nFollow-up to #11323. Now that event types are generated from the\nprotocol schema, we use them to construct and serialize events and match\non their types for routing and lifecycle handling.\n\nThis keeps stringly typed w"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "d66c4870f0680047a8ff36066d05633901088005",
+    "html_url": "https://github.com/marimo-team/marimo/commit/d66c4870f0680047a8ff36066d05633901088005",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-10-19T20:43:05Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-19T20:43:05Z"
+      },
+      "message": "Generate frontend host protocol bindings (#11323)\n\nThese changes generate Zod validators for the host protocol, which are\nused to decode the event stream.\n\nHost records are validated against their schemas. A special `marimo`\nevent carries native notifications whose contents remai"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "c6226418c35879780d4ee6c71fad601eff89bb92",
+    "html_url": "https://github.com/marimo-team/marimo/commit/c6226418c35879780d4ee6c71fad601eff89bb92",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-10-19T14:51:21Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-19T14:51:21Z"
+      },
+      "message": "Gate host integration behind `MARIMO_ENABLE_HOST` (#11302)\n\nThe host writes discovery files and duplicates some editor work by\nmirroring session state.\n\nThese changes keep it opt-in with `MARIMO_ENABLE_HOST=1` for this\nrelease until we've removed the duplication and made marimo's"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "f895568c68d560a06e34c2beb6692651cf669485",
+    "html_url": "https://github.com/marimo-team/marimo/commit/f895568c68d560a06e34c2beb6692651cf669485",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-10-19T14:15:40Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-19T14:15:40Z"
+      },
+      "message": "Add `version` to documents and cells (#11317)\n\nThese changes add an integer `version` on `Document` and `Cell`, and\nedit responses return a `CellVersion` for each cell they touch.\n\n```\nDocument { ..., etag, version }      # +1 per content change \nCell     { ..., etag, version }  "
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "f01e228a6a8bd228303a101d90dc2a151f7ada57",
+    "html_url": "https://github.com/marimo-team/marimo/commit/f01e228a6a8bd228303a101d90dc2a151f7ada57",
+    "commit": {
+      "author": {
+        "name": "dependabot[bot]",
+        "date": "2026-10-19T13:38:20Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-19T13:38:20Z"
+      },
+      "message": "chore(deps): bump pytest from 9.0.2 to 9.0.3 in /protocols/host/conformance (#11237)\n\nBumps [pytest](https://github.com/pytest-dev/pytest) from 9.0.2 to\n9.0.3.\n<details>\n<summary>Release notes</summary>\n<p><em>Sourced from <a\nhref=\"https://github.com/pytest-dev/pytest/releases\">p"
+    },
+    "author": {
+      "login": "dependabot[bot]",
+      "id": 49699333,
+      "type": "Bot"
+    }
+  },
+  {
+    "sha": "082ee870c11c36d124886c03b1735b07a3e70a5a",
+    "html_url": "https://github.com/marimo-team/marimo/commit/082ee870c11c36d124886c03b1735b07a3e70a5a",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-10-17T02:48:22Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-17T02:48:22Z"
+      },
+      "message": "Remove execution policy from host document state (#11292)\n\n#11252 updated the execution wording but left `Document.policy` in\nplace. These changes remove the field from the schema, generated\nbindings, document state, session bridge, and fixtures, and update the\ntests.\n\nExecution "
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "fcab3fc570e919546f673f315eecaffb0feb09a4",
+    "html_url": "https://github.com/marimo-team/marimo/commit/fcab3fc570e919546f673f315eecaffb0feb09a4",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-10-16T18:34:57Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-16T18:34:57Z"
+      },
+      "message": "Apply conditional edits to notebook documents (#11263)\n\nSo far a client can read a notebook's document, with or without a kernel\n(#11217). These changes lay the groundwork for editing a notebook via\nthe host protocol. They add a conditional batch edit to the core\ndocument, where "
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "a7cb6ba9e7d2560f4f6a2805ea5413b6d5964801",
+    "html_url": "https://github.com/marimo-team/marimo/commit/a7cb6ba9e7d2560f4f6a2805ea5413b6d5964801",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-10-16T16:22:36Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-16T16:22:36Z"
+      },
+      "message": "Derive whether a result is current from the host stream (#11277)\n\nThe host protocol lets a client work with a notebook on any host,\nwhether or not a runtime is attached. Staleness was reported as a fact\non each execution, which made it something only a runtime could produce.\n\nHow"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "94736376074b11890643559227bfb0eb66df35b8",
+    "html_url": "https://github.com/marimo-team/marimo/commit/94736376074b11890643559227bfb0eb66df35b8",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-10-15T17:52:47Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-15T17:52:47Z"
+      },
+      "message": "Publish a document's analysis as it becomes available (#11256)\n\nAnalysis moves off `Cell` and becomes a record of its own, `analysis`,\none per notebook, tagged with the document revision it describes.\nBefore, it ran on the event loop on every change and loading waited for\nit:\n\n``"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "bf1ced70cb6336dcbbd8a3f26084739301b175be",
+    "html_url": "https://github.com/marimo-team/marimo/commit/bf1ced70cb6336dcbbd8a3f26084739301b175be",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-10-15T15:38:22Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-15T15:38:22Z"
+      },
+      "message": "Name a document's notebook with `notebook_id` (#11255)\n\nSpec revision for consistency. The document had an `id` which was really\nthe notebook's.\n\nThere is one document per notebook and it now references it's parent\n(the notebook's id) the same way cells, runtimes, and runs do.\n\n`"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "0b05b5d8eb4dc7b473be103e405dcbffee492898",
+    "html_url": "https://github.com/marimo-team/marimo/commit/0b05b5d8eb4dc7b473be103e405dcbffee492898",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-10-15T13:59:30Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-15T13:59:30Z"
+      },
+      "message": "Keep execution policy out of document state (#11252)\n\nFast follow to #11217, removes the execution policy added to document\nstate. The desired execution behavior is better suited to a client\ndecision for each run than a property of the document (shared by all\nclients).\n\nA run-sco"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "bced101e3d3e5e689f4904c84c38755ac533710f",
+    "html_url": "https://github.com/marimo-team/marimo/commit/bced101e3d3e5e689f4904c84c38755ac533710f",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-10-15T12:25:07Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-15T12:25:07Z"
+      },
+      "message": "Serve a notebook's document from `marimo edit` without a kernel (#11217)\n\n**This pull request was authored by a coding agent.**\n\n> [!NOTE]\n> This PR establishes document loading and the initial host snapshot.\nLive synchronization with editor changes, reconciliation when a session"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "58be5a93f384dc0fa6e130f98c8688999df74305",
+    "html_url": "https://github.com/marimo-team/marimo/commit/58be5a93f384dc0fa6e130f98c8688999df74305",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-10-14T18:43:54Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-14T18:43:54Z"
+      },
+      "message": "Complete host conformance fixture schema mappings (#11233)\n\nAdditional conformance fixtures were missing from the tests."
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "ca1b15409f87159f5c82fce631ebb6bd860a7d0e",
+    "html_url": "https://github.com/marimo-team/marimo/commit/ca1b15409f87159f5c82fce631ebb6bd860a7d0e",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-10-14T18:38:18Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-14T18:38:18Z"
+      },
+      "message": "Add host protocol conformance tests (#11210)\n\nAdds a Python conformance suite under `protocols/host/conformance/` so\nother hosts can test against the public contract. It talks to a running\nhost over HTTP and SSE, without depending on marimo's implementation.\n\nTo run it against a "
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "cc8628f390e9d94f87aa99c0ac8dd17679d2a66c",
+    "html_url": "https://github.com/marimo-team/marimo/commit/cc8628f390e9d94f87aa99c0ac8dd17679d2a66c",
+    "commit": {
+      "author": {
+        "name": "Kiran Gadhave",
+        "date": "2026-10-14T02:49:24Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-14T02:49:24Z"
+      },
+      "message": "fix: misc host protocol fixes (#11222)"
+    },
+    "author": {
+      "login": "kirangadhave",
+      "id": 14944083,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "6b5b4071dcdf7e6415471e5482d7d4da315838bf",
+    "html_url": "https://github.com/marimo-team/marimo/commit/6b5b4071dcdf7e6415471e5482d7d4da315838bf",
+    "commit": {
+      "author": {
+        "name": "Kiran Gadhave",
+        "date": "2026-10-13T22:57:07Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-13T22:57:07Z"
+      },
+      "message": "Identify host attachments and emit unstable events (#11213)"
+    },
+    "author": {
+      "login": "kirangadhave",
+      "id": 14944083,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "09e13898d48a13f2776381ac199facab0612c5df",
+    "html_url": "https://github.com/marimo-team/marimo/commit/09e13898d48a13f2776381ac199facab0612c5df",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-10-13T21:37:32Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-13T21:37:32Z"
+      },
+      "message": "Define custom notebook events in the host protocol (#11215)\n\n**This pull request was authored by a coding agent.**\n\n#11213 adds notebook events whose type and payload belong to their\nproducer. These changes define the shared envelope in the host protocol\nand generate `Custom` and"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "705115cb758eae21722a39a5557e4a2e8e481d85",
+    "html_url": "https://github.com/marimo-team/marimo/commit/705115cb758eae21722a39a5557e4a2e8e481d85",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-10-13T21:06:55Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-13T21:06:55Z"
+      },
+      "message": "Model client identity on host attachments (#11214)\n\nMotivated by #11213, expose identity as data so clients can group\nconnections without host-managed shared lifetimes. Document identity and\nname headers while preserving one attachment per stream."
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  },
+  {
+    "sha": "20ae65089dd86666aac02a0625d1521b30d97f19",
+    "html_url": "https://github.com/marimo-team/marimo/commit/20ae65089dd86666aac02a0625d1521b30d97f19",
+    "commit": {
+      "author": {
+        "name": "Trevor Manz",
+        "date": "2026-10-13T20:49:17Z"
+      },
+      "committer": {
+        "name": "GitHub",
+        "date": "2026-10-13T20:49:17Z"
+      },
+      "message": "Add the host protocol specification (#11209)\n\nAdd the host protocol specification\n\nThe host protocol is a public marimo contract, so it makes sense for its\nsource of truth to live in the main repo.\n\nThese changes add the protocol as an OpenAPI schema under\n`protocols/host/`, alon"
+    },
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    }
+  }
+]

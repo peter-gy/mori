@@ -7,7 +7,7 @@ import * as NodeHttp from "node:http";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "@effect/vitest";
-import { Effect } from "effect";
+import { Effect, Redacted } from "effect";
 import { data, notebookFile, open, result, until } from "./host.ts";
 import type { State } from "./host.ts";
 
@@ -15,40 +15,52 @@ import type { State } from "./host.ts";
 const outcome = (run: Protocol.Run) =>
   run.state.status === "completed" ? run.state.outcome.kind : undefined;
 
-const login = `POST {{api}}/login
-{"username": "ada", "password": "{{api_password}}"}
-HTTP 200
+const repository = "{{github}}/repos/marimo-team/marimo";
+
+/** Creates a document on the JavaScript host, which changes it, so the cell is manual. */
+const create = `POST {{js_api}}/notebooks
+Authorization: Bearer {{js_token}}
+Idempotency-Key: {{newUuid}}
+{"project_id": "js", "path": "made-{{newUuid}}.js"}
+HTTP 201
 [Captures]
-token: jsonpath "$.token"`;
+notebook: jsonpath "$.id"`;
+
+/** Reads a value of the document `create` made, which answers whatever its state is. */
+const probe = (execution: string) =>
+  `GET {{js_api}}/notebooks/{{notebook}}/value?name=x&execution_id=${execution}&update=0\nAuthorization: Bearer {{js_token}}\nHTTP *`;
 
 describe("requests", () => {
   it("chains a capture into the next request and binds typed values", async () => {
     const s = await open({
-      "shop.hurl": notebookFile({
-        login,
-        me: `GET {{api}}/me\nAuthorization: Bearer {{token}}\nHTTP 200\n[Captures]\nrole: jsonpath "$.role"\nname: jsonpath "$.name"`,
-        count: `GET {{api}}/products\n[Query]\nper_page: 4\nHTTP 200\n[Captures]\ntotal: header "X-Total-Count" toInt\nfirst: jsonpath "$[0]"\nlisted: jsonpath "$"`,
+      "github.hurl": notebookFile({
+        repo: `GET ${repository}\nHTTP 200\n[Captures]\nstars: jsonpath "$.stargazers_count"\nlicense: jsonpath "$.license"`,
+        releases: `GET ${repository}/releases\n[Query]\nper_page: 4\nHTTP 200\n[Captures]\nlatest: jsonpath "$[0].tag_name"\nlisted: jsonpath "$"`,
+        release: `GET ${repository}/releases/tags/{{latest}}\nHTTP 200\n[Captures]\nname: jsonpath "$.name"`,
       }),
     });
 
     try {
-      const notebook = await s.notebook("shop.hurl");
+      const notebook = await s.notebook("github.hurl");
 
       await notebook.start();
-      expect(outcome(await notebook.run("login"))).toBe("succeeded");
-      expect(outcome(await notebook.run("me", "count"))).toBe("succeeded");
+      expect(outcome(await notebook.run("releases"))).toBe("succeeded");
+      expect(outcome(await notebook.run("release", "repo"))).toBe("succeeded");
       const state = await notebook.state();
       const variables = Object.fromEntries(
         state.variables.map((variable) => [variable.name, variable]),
       );
 
-      expect(variables.role?.preview).toBe('"buyer"');
-      expect(variables.total).toMatchObject({ type: "number", preview: "18" });
-      expect(variables.first?.type).toBe("object");
+      expect(variables.name?.preview).toBe('"0.26.1"');
+      expect(variables.stars).toMatchObject({ type: "number", preview: "23940" });
+      expect(variables.license?.type).toBe("object");
       expect(variables.listed).toMatchObject({ type: "table", preview: "4 items" });
-      expect(state.analysis?.cells.me?.refs).toEqual(["token"]);
-      expect(state.analysis?.cells.me?.parents).toEqual(["login"]);
-      expect(state.analysis?.cells.login?.defs).toEqual(["token"]);
+      expect(state.analysis?.cells.release?.refs).toEqual(["latest"]);
+      expect(state.analysis?.cells.release?.parents).toEqual(["releases"]);
+      expect(state.analysis?.cells.releases?.defs).toEqual(["latest", "listed"]);
+      expect(s.github.requests.map((request) => request.path)).toContain(
+        "/repos/marimo-team/marimo/releases/tags/0.26.1",
+      );
     } finally {
       await s.close();
     }
@@ -57,7 +69,7 @@ describe("requests", () => {
   it("shows a JSON list of objects as a table that clients query", async () => {
     const s = await open({
       "list.hurl": notebookFile({
-        products: "GET {{api}}/products\n[Query]\nper_page: 5\nHTTP 200",
+        contributors: `GET ${repository}/contributors\n[Query]\nper_page: 5\nHTTP 200`,
       }),
     });
 
@@ -65,20 +77,19 @@ describe("requests", () => {
       const notebook = await s.notebook("list.hurl");
 
       await notebook.start();
-      await notebook.run("products");
+      await notebook.run("contributors");
       const state = await notebook.state();
-      const shown = result(state, "products");
+      const shown = result(state, "contributors");
       const { media, descriptor: relation } = Relations.detach(shown.output);
       const { exchange } = Http.detach(media);
 
       expect(relation?.rows).toBe(5);
       expect(relation?.columns.map((column) => column.name)).toEqual([
+        "login",
         "id",
-        "name",
-        "category",
-        "origin",
-        "price",
-        "stock",
+        "type",
+        "contributions",
+        "html_url",
       ]);
       expect(exchange).toMatchObject({ method: "GET", status: 200, requests: 1 });
       const page = await Effect.runPromise(
@@ -99,7 +110,7 @@ describe("requests", () => {
   it("reads no template from a comment that ends a line", async () => {
     const s = await open({
       "comment.hurl": notebookFile({
-        health: "GET {{api}}/health # see {{elsewhere}}\nHTTP 200",
+        repo: `GET ${repository} # see {{elsewhere}}\nHTTP 200`,
       }),
     });
 
@@ -107,8 +118,8 @@ describe("requests", () => {
       const notebook = await s.notebook("comment.hurl");
 
       await notebook.start();
-      expect(outcome(await notebook.run("health"))).toBe("succeeded");
-      expect(result(await notebook.state(), "health").outcome?.kind).toBe("succeeded");
+      expect(outcome(await notebook.run("repo"))).toBe("succeeded");
+      expect(result(await notebook.state(), "repo").outcome?.kind).toBe("succeeded");
     } finally {
       await s.close();
     }
@@ -117,10 +128,9 @@ describe("requests", () => {
 
 describe("long responses", () => {
   it("caps a long text response and keeps its exchange beside the preview", async () => {
+    const long = await local({ "content-type": "text/plain" }, "x".repeat(20_000));
     const s = await open({
-      "long.hurl": notebookFile({
-        long: "POST {{api}}/echo\n```\n" + "x".repeat(20_000) + "\n```\nHTTP 200",
-      }),
+      "long.hurl": notebookFile({ long: `GET ${long.url}/\nHTTP 200` }),
     });
 
     try {
@@ -131,12 +141,13 @@ describe("long responses", () => {
       const capped = Output.detach(result(await notebook.state(), "long").output);
       const shown = Http.detach(capped.media);
 
-      expect(capped.preview?.bytes).toBe(20_001);
-      expect(shown.exchange).toMatchObject({ method: "POST", status: 200 });
+      expect(capped.preview?.bytes).toBe(20_000);
+      expect(shown.exchange).toMatchObject({ method: "GET", status: 200 });
       expect(shown.media?.mimetype).toBe("text/plain");
       expect(shown.media?.data.length).toBeLessThan(16_384);
     } finally {
       await s.close();
+      await long.close();
     }
   });
 });
@@ -145,8 +156,8 @@ describe("failures", () => {
   it("fails a cell whose assert fails, keeping the response on screen", async () => {
     const s = await open({
       "bad.hurl": notebookFile({
-        missing: "GET {{api}}/products/99\nHTTP 200",
-        wrong: 'GET {{api}}/catalog\nHTTP 200\n[Asserts]\njsonpath "$" count == 20',
+        missing: `GET ${repository}/releases/tags/0.0.0\nHTTP 200`,
+        wrong: `GET ${repository}\nHTTP 200\n[Asserts]\njsonpath "$.license.spdx_id" == "MIT"`,
       }),
     });
 
@@ -171,7 +182,7 @@ describe("failures", () => {
       expect(wrong.outcome).toMatchObject({
         kind: "failed",
         error: {
-          message: "Assert failure: actual integer <18>, expected integer <20>",
+          message: "Assert failure: actual string <Apache-2.0>, expected string <MIT>",
         },
       });
     } finally {
@@ -180,18 +191,23 @@ describe("failures", () => {
   });
 
   it("surfaces a request that outlasts its max-time as a timeout", async () => {
-    const s = await open({
-      "slow.hurl": notebookFile({
-        slow: "GET {{api}}/slow\n[Query]\nms: 5000\n[Options]\nmax-time: 300ms\nHTTP 200",
-      }),
-    });
+    const s = await open(
+      {
+        "stream.hurl": notebookFile({
+          catalog:
+            "GET {{js_api}}/events\nAuthorization: Bearer {{js_token}}\n[Options]\nmax-time: 300ms\nHTTP 200",
+        }),
+      },
+      {},
+      { protocol: true },
+    );
 
     try {
-      const notebook = await s.notebook("slow.hurl");
+      const notebook = await s.notebook("stream.hurl");
 
       await notebook.start();
-      await notebook.run("slow");
-      expect(result(await notebook.state(), "slow").outcome).toMatchObject({
+      await notebook.run("catalog");
+      expect(result(await notebook.state(), "catalog").outcome).toMatchObject({
         kind: "failed",
         error: { name: "TimeoutError", message: expect.stringContaining("timed out") },
       });
@@ -200,18 +216,22 @@ describe("failures", () => {
     }
   });
 
-  it("ends a slow request when its run is cancelled", async () => {
-    const s = await open({
-      "wait.hurl": notebookFile({
-        wait: "GET {{api}}/slow\n[Query]\nms: 60000\nHTTP 200",
-      }),
-    });
+  it("ends a request to a stream when its run is cancelled", async () => {
+    const s = await open(
+      {
+        "follow.hurl": notebookFile({
+          follow: "GET {{js_api}}/events\nAuthorization: Bearer {{js_token}}\nHTTP 200",
+        }),
+      },
+      {},
+      { protocol: true },
+    );
 
     try {
-      const notebook = await s.notebook("wait.hurl");
+      const notebook = await s.notebook("follow.hurl");
 
       await notebook.start();
-      const run = data(await notebook.client.run({ cells: [{ id: "wait" }] }));
+      const run = data(await notebook.client.run({ cells: [{ id: "follow" }] }));
 
       await until(async () =>
         (await notebook.state()).executions.some(
@@ -222,7 +242,7 @@ describe("failures", () => {
       const done = await notebook.finish(run.id);
 
       expect(outcome(done)).toBe("cancelled");
-      expect(result(await notebook.state(), "wait").outcome?.kind).toBe("cancelled");
+      expect(result(await notebook.state(), "follow").outcome?.kind).toBe("cancelled");
     } finally {
       await s.close();
     }
@@ -231,19 +251,17 @@ describe("failures", () => {
 
 describe("manual cells", () => {
   const cells = {
-    login,
-    per: 'GET {{api}}/products\n[Options]\nvariable: per=3\nHTTP 200\n[Captures]\nsize: jsonpath "$" count',
-    order: `POST {{api}}/orders\nAuthorization: Bearer {{token}}\n[Options]\nvariable: quantity={{size}}\n{"product_id": 1, "quantity": {{quantity}}}\nHTTP 201\n[Captures]\norder_id: jsonpath "$.id"`,
-    placed:
-      "GET {{api}}/orders/{{order_id}}\nAuthorization: Bearer {{token}}\nHTTP 200",
-    listed: "GET {{api}}/products\n[Query]\nper_page: {{size}}\nHTTP 200",
+    per: `GET ${repository}/releases\n[Options]\nvariable: per=3\n[Query]\nper_page: {{per}}\nHTTP 200\n[Captures]\nsize: jsonpath "$" count`,
+    create: `POST {{js_api}}/notebooks\nAuthorization: Bearer {{js_token}}\nIdempotency-Key: {{newUuid}}\n{"project_id": "js", "path": "made-{{size}}-{{newUuid}}.js"}\nHTTP 201\n[Captures]\nnotebook: jsonpath "$.id"`,
+    placed: probe("unknown"),
+    listed: `GET ${repository}/releases\n[Query]\nper_page: {{size}}\nHTTP 200`,
   };
 
   it("runs a write only when a run names it", async () => {
-    const s = await open({ "orders.hurl": notebookFile(cells) });
+    const s = await open({ "made.hurl": notebookFile(cells) }, {}, { protocol: true });
 
     try {
-      const notebook = await s.notebook("orders.hurl");
+      const notebook = await s.notebook("made.hurl");
 
       await notebook.start();
       const first = await notebook.run("per");
@@ -252,7 +270,7 @@ describe("manual cells", () => {
       let state = await notebook.state();
 
       expect(result(state, "listed").outcome?.kind).toBe("succeeded");
-      expect(result(state, "order").execution).toBeUndefined();
+      expect(result(state, "create").execution).toBeUndefined();
 
       const skipped = await notebook.run("placed");
 
@@ -261,22 +279,20 @@ describe("manual cells", () => {
       expect(result(state, "placed").outcome).toMatchObject({
         kind: "skipped",
         reason: "manual",
-        related: [{ cell_id: "order" }, { cell_id: "placed" }],
+        related: [{ cell_id: "create" }, { cell_id: "placed" }],
       });
-      expect(result(state, "login").execution).toBeUndefined();
 
-      await notebook.run("login");
-      await notebook.run("order");
+      await notebook.run("create");
       state = await notebook.state();
-      expect(result(state, "order").outcome?.kind).toBe("succeeded");
+      expect(result(state, "create").outcome?.kind).toBe("succeeded");
       expect(result(state, "placed").outcome?.kind).toBe("succeeded");
 
-      const ordered = result(state, "order").execution?.id;
+      const created = result(state, "create").execution?.id;
 
       await notebook.replace("per", cells.per.replace("per=3", "per=4"));
       await notebook.run("per");
       state = await notebook.state();
-      expect(result(state, "order").execution?.id).toBe(ordered);
+      expect(result(state, "create").execution?.id).toBe(created);
       expect(result(state, "listed").outcome?.kind).toBe("succeeded");
     } finally {
       await s.close();
@@ -323,41 +339,44 @@ describe("response lifetime", () => {
 
 describe("held dependents", () => {
   it("leaves a dependent a manual ancestor holds out of the run, with its result", async () => {
-    const s = await open({
-      "held.hurl": notebookFile({
-        login,
-        order: `POST {{api}}/orders\nAuthorization: Bearer {{token}}\n{"product_id": 1, "quantity": 1}\nHTTP 201\n[Captures]\norder_id: jsonpath "$.id"`,
-        status:
-          "GET {{api}}/orders/{{order_id}}\nAuthorization: Bearer {{token}}\nHTTP 200",
-        me: "GET {{api}}/me\nAuthorization: Bearer {{token}}\nHTTP 200",
-      }),
-    });
+    const s = await open(
+      {
+        "held.hurl": notebookFile({
+          create,
+          write: `POST {{js_api}}/notebooks/{{notebook}}/edits\nAuthorization: Bearer {{js_token}}\nIdempotency-Key: {{newUuid}}\n{"changes": [{"kind": "create_cell", "cell": {"id": "x", "code": "const x = 1;"}}]}\nHTTP 200\n[Captures]\netag: jsonpath "$.cells.x.etag"`,
+          status: probe("{{etag}}"),
+          read: probe("unknown"),
+        }),
+      },
+      {},
+      { protocol: true },
+    );
 
     try {
       const notebook = await s.notebook("held.hurl");
 
       await notebook.start();
-      await notebook.run("login");
-      await notebook.run("order");
+      await notebook.run("create");
+      await notebook.run("write");
       let state = await notebook.state();
-      const order = result(state, "order").execution?.id;
+      const write = result(state, "write").execution?.id;
       const status = result(state, "status");
-      const me = result(state, "me").execution?.id;
+      const read = result(state, "read").execution?.id;
 
       expect(status.outcome?.kind).toBe("succeeded");
-      await notebook.run("login");
+      await notebook.run("create");
       state = await notebook.state();
-      expect(result(state, "order").execution?.id).toBe(order);
+      expect(result(state, "write").execution?.id).toBe(write);
       expect(result(state, "status").execution?.id).toBe(status.execution?.id);
       expect(result(state, "status").output).toEqual(status.output);
-      expect(result(state, "me").execution?.id).not.toBe(me);
-      expect(result(state, "me").outcome?.kind).toBe("succeeded");
+      expect(result(state, "read").execution?.id).not.toBe(read);
+      expect(result(state, "read").outcome?.kind).toBe("succeeded");
 
       await notebook.run("status");
       expect(result(await notebook.state(), "status").outcome).toMatchObject({
         kind: "skipped",
         reason: "manual",
-        related: [{ cell_id: "order" }, { cell_id: "status" }],
+        related: [{ cell_id: "write" }, { cell_id: "status" }],
       });
     } finally {
       await s.close();
@@ -366,11 +385,12 @@ describe("held dependents", () => {
 });
 
 describe("sessions and caches", () => {
-  it("keeps the login's session cookie for later requests in the runtime", async () => {
+  it("keeps a session cookie for later requests in the runtime", async () => {
+    const session = await signIn();
     const s = await open({
       "session.hurl": notebookFile({
-        login,
-        me: 'GET {{api}}/me\nHTTP 200\n[Asserts]\njsonpath "$.username" == "ada"',
+        login: `POST ${session.url}/session\nHTTP 204`,
+        me: `GET ${session.url}/me\nHTTP 200`,
       }),
     });
 
@@ -388,14 +408,15 @@ describe("sessions and caches", () => {
       });
     } finally {
       await s.close();
+      await session.close();
     }
   });
 
   it("describes validators and lifetime, and a 304 as revalidated", async () => {
     const s = await open({
       "cache.hurl": notebookFile({
-        catalog: 'GET {{api}}/catalog\nHTTP 200\n[Captures]\netag: header "ETag"',
-        check: "GET {{api}}/catalog\nIf-None-Match: {{etag}}\nHTTP 304",
+        repo: `GET ${repository}\nHTTP 200\n[Captures]\netag: header "ETag"`,
+        check: `GET ${repository}\nIf-None-Match: {{etag}}\nHTTP 304`,
       }),
     });
 
@@ -403,36 +424,72 @@ describe("sessions and caches", () => {
       const notebook = await s.notebook("cache.hurl");
 
       await notebook.start();
-      await notebook.run("catalog", "check");
+      await notebook.run("repo", "check");
       const state = await notebook.state();
-      const catalog = Http.detach(
-        Relations.detach(result(state, "catalog").output).media,
-      );
+      const repo = Http.detach(result(state, "repo").output);
       const check = Http.detach(result(state, "check").output);
 
-      expect(catalog.exchange?.cache).toMatchObject({
-        etag: '"catalog-1"',
+      expect(repo.exchange?.cache).toMatchObject({
+        etag: expect.stringMatching(/^W\/"[0-9a-f]{64}"$/),
         revalidated: false,
       });
       expect(
-        Date.parse(catalog.exchange!.cache.expires_at!) -
-          Date.parse(catalog.exchange!.started_at),
-      ).toBeGreaterThanOrEqual(29_000);
+        Date.parse(repo.exchange!.cache.expires_at!) -
+          Date.parse(repo.exchange!.started_at),
+      ).toBeGreaterThanOrEqual(59_000);
       expect(check.exchange?.cache.revalidated).toBe(true);
       expect(check.media).toEqual({ mimetype: "text/plain", data: "304 Not Modified" });
+      expect(s.github.requests.map((request) => request.status)).toEqual([200, 304]);
     } finally {
       await s.close();
     }
   });
 });
 
-/** A loopback server answering with `headers`, which records the paths it was asked for. */
-async function local(headers: Readonly<Record<string, string>> = {}) {
+/**
+ * A loopback server that signs a client in with a `session` cookie on `POST /session`
+ * and answers `GET /me` with 200 while the cookie comes back, and 401 otherwise.
+ */
+async function signIn() {
+  const server = NodeHttp.createServer((request, response) => {
+    if (request.method === "POST" && request.url === "/session") {
+      response.writeHead(204, { "set-cookie": "session=s1; Path=/; HttpOnly" });
+    } else {
+      response.writeHead(
+        /(?:^|;\s*)session=s1(?:;|$)/.test(request.headers.cookie ?? "") ? 200 : 401,
+      );
+    }
+    response.end();
+  });
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+
+  if (address === null || typeof address === "string") {
+    throw new Error("The server has no port");
+  }
+  return {
+    url: `http://127.0.0.1:${address.port}`,
+    close: () =>
+      new Promise((resolve) => {
+        server.closeAllConnections();
+        server.close(resolve);
+      }),
+  };
+}
+
+/**
+ * A loopback server answering every request with `headers` and `body`, which records
+ * the paths it was asked for.
+ */
+async function local(headers: Readonly<Record<string, string>> = {}, body = "{}") {
   const paths: Array<string> = [];
   const server = NodeHttp.createServer((request, response) => {
     paths.push(request.url ?? "");
     response.writeHead(200, { "content-type": "application/json", ...headers });
-    response.end("{}");
+    response.end(body);
   });
 
   await new Promise<void>((resolve) => {
@@ -470,17 +527,19 @@ const ended = (state: State, id: string) => {
 describe("request policy", () => {
   it("sends requests under the allowed URLs and refuses every way around them", async () => {
     const elsewhere = await outside();
+    // An allowed server whose answer names the one outside the list.
+    const pointer = await local({}, JSON.stringify({ next: elsewhere.url }));
     const cells = {
-      inside: "GET {{api}}/health?id={{newUuid}}\nHTTP 200",
-      secret: "GET {{api}}/health?key={{api_password}}\nHTTP 200",
-      trusted: "GET {{api}}/health\n[Options]\nlocation-trusted: true\nHTTP *",
-      option: `GET {{api}}/via-option\n[Options]\nvariable: api=${elsewhere.url}\nHTTP *`,
-      capture: `POST {{api}}/echo\n{"next": "${elsewhere.url}"}\nHTTP 200\n[Captures]\napi: jsonpath "$.next"\n\nGET {{api}}/via-capture\nHTTP *`,
-      userinfo: `GET {{api}}@127.0.0.1:${elsewhere.port}/via-userinfo\nHTTP *`,
-      unresolved: "GET {{api}}{{missing}}/x\nHTTP *",
-      sibling: "GET {{api}}0/x\nHTTP *",
+      inside: `GET ${repository}?id={{newUuid}}\nHTTP 200`,
+      secret: `GET ${repository}?key={{token}}\nHTTP 200`,
+      trusted: `GET ${repository}\n[Options]\nlocation-trusted: true\nHTTP *`,
+      option: `GET {{github}}/via-option\n[Options]\nvariable: github=${elsewhere.url}\nHTTP *`,
+      capture: `GET ${pointer.url}/\nHTTP 200\n[Captures]\ngithub: jsonpath "$.next"\n\nGET {{github}}/via-capture\nHTTP *`,
+      userinfo: `GET {{github}}@127.0.0.1:${elsewhere.port}/via-userinfo\nHTTP *`,
+      unresolved: "GET {{github}}{{missing}}/x\nHTTP *",
+      sibling: "GET {{github}}0/x\nHTTP *",
     };
-    // A notebook each, because two of them set `api` and would define it twice.
+    // A notebook each, because two of them set `github` and would define it twice.
     const s = await open(
       Object.fromEntries(
         Object.entries(cells).map(([id, code]) => [
@@ -488,7 +547,10 @@ describe("request policy", () => {
           notebookFile({ [id]: code }),
         ]),
       ),
-      (api) => ({ allow: [api] }),
+      ({ github }) => ({
+        allow: [github, pointer.url],
+        secrets: { token: Redacted.make("policy-secret") },
+      }),
     );
 
     try {
@@ -515,18 +577,19 @@ describe("request policy", () => {
     } finally {
       await s.close();
       await elsewhere.close();
+      await pointer.close();
     }
   });
 
   it("matches an allowed path on a segment boundary", async () => {
     const cells = {
-      under: "GET {{api}}/products/1\nHTTP 200",
-      exact: "GET {{api}}/products\nHTTP 200",
-      beside: "GET {{api}}/products-old\nHTTP *",
-      above: "GET {{api}}/products/../health\nHTTP *",
+      under: `GET ${repository}/releases/tags/0.26.1\nHTTP 200`,
+      exact: `GET ${repository}/releases\nHTTP 200`,
+      beside: `GET ${repository}/releases-old\nHTTP *`,
+      above: `GET ${repository}/releases/../contributors\nHTTP *`,
     };
-    const s = await open({ "paths.hurl": notebookFile(cells) }, (api) => ({
-      allow: [api + "/products"],
+    const s = await open({ "paths.hurl": notebookFile(cells) }, ({ github }) => ({
+      allow: [github + "/repos/marimo-team/marimo/releases"],
     }));
 
     try {
@@ -558,7 +621,7 @@ describe("request policy", () => {
   it("never writes a response to a file, even from a GET", async () => {
     const s = await open({
       "output.hurl": notebookFile({
-        saved: "GET {{api}}/health\n[Options]\noutput: overwritten.txt\nHTTP 200",
+        saved: `GET ${repository}\n[Options]\noutput: overwritten.txt\nHTTP 200`,
       }),
     });
 
@@ -584,8 +647,8 @@ describe("request policy", () => {
     const elsewhere = await outside();
     const cells = {
       netrc: `GET ${elsewhere.url}/with-netrc\n[Options]\nnetrc-file: ${netrc}\nHTTP 200`,
-      cacert: `GET {{api}}/health\n[Options]\ncacert: ${netrc}\nHTTP 200`,
-      pinned: "GET {{api}}/health\n[Options]\npinnedpubkey: sha256//AAAA\nHTTP 200",
+      cacert: `GET ${repository}\n[Options]\ncacert: ${netrc}\nHTTP 200`,
+      pinned: `GET ${repository}\n[Options]\npinnedpubkey: sha256//AAAA\nHTTP 200`,
     };
 
     await NodeFs.writeFile(netrc, "machine 127.0.0.1 login ada password hunter2\n");

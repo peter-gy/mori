@@ -13,11 +13,13 @@ const examples = new URL("../examples/", import.meta.url);
  * answers the directory.
  *
  * A directory that already has files is left as it is, so edits made in the browser
- * survive the next call. The notebooks read the example API's base URL as `{{api}}`
- * and its password as the secret `{{api_password}}`, which a host serving them
- * provides. `shop.hurl` signs in and manages an order, `graphql.hurl` queries and
- * reviews over GraphQL, `pages.hurl` walks a paginated list, `cache.hurl` revalidates
- * with validators, and `failures.hurl` shows how requests fail.
+ * survive the next call. `protocol.hurl` takes a document on a JavaScript host through
+ * its life over the marimo host protocol, reading the host's API as `{{js_api}}` and
+ * its token as the secret `{{js_token}}`. `github.hurl` reads marimo's repository,
+ * releases, and contributors from GitHub's REST API at `{{github}}`, sending
+ * `{{github_auth}}` as its `Authorization` header, and revalidates with an `ETag`.
+ * `failures.hurl` shows how requests fail against both. A host serving them provides
+ * these names.
  */
 export async function writeExamples(directory: string): Promise<string> {
   await NodeFs.mkdir(directory, { recursive: true });

@@ -1,0 +1,1602 @@
+[
+  {
+    "id": 468420981,
+    "tag_name": "0.26.1",
+    "name": "0.26.1",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-12-03T22:18:14Z",
+    "published_at": "2026-12-03T22:18:46Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.26.1",
+    "author": {
+      "login": "dmadisetti",
+      "id": 2689338,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\nThis release lets notebooks send messages to the coding agents that you pair with them, adds Antigravity to `marimo pair`, and opens large notebooks about twice as fast as 0.26.0.\r\n\r\n## ⭐️ Highlights\r\n\r\n### Faster notebooks\r\n\r\nIt's still not Rust, but marimo "
+  },
+  {
+    "id": 457256721,
+    "tag_name": "0.26.0",
+    "name": "0.26.0",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-11-24T23:48:22Z",
+    "published_at": "2026-11-24T23:56:28Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.26.0",
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    },
+    "body": "This release reworks how coding agents pair with marimo notebooks. The editor now recognizes the agent connected to your notebook and can send a cell error back to your conversation. The tools for the [`marimo-pair`](https://marimo.io/pair) skill now ship in the marimo CLI, so pa"
+  },
+  {
+    "id": 417621462,
+    "tag_name": "0.25.2",
+    "name": "0.25.2",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-10-19T20:06:20Z",
+    "published_at": "2026-10-19T20:13:24Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.25.2",
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    },
+    "body": "This release focuses on bug fixes and adds support for Python 3.15 as well as GeoJSON and GeoParquet downloads for geographic data.\r\n\r\n## ⭐️ Highlights\r\n\r\n### Python 3.15 support\r\n\r\nmarimo now supports Python 3.15! Create and run reactive notebooks with the latest Python release."
+  },
+  {
+    "id": 401306776,
+    "tag_name": "0.25.1",
+    "name": "0.25.1",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-10-01T20:57:15Z",
+    "published_at": "2026-10-01T21:17:52Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.25.1",
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    },
+    "body": "## ✨ Enhancements\r\n* Make local agent pairing easier to discover (#10946)\r\n* Update LLM model catalog (#11002)\r\n* Add `expand_outputs` as an argument to `ctx.edit_cell` and `ctx.create_cell` (#10974)\r\n* Record cache entries in a per-notebook manifest (#10838)\r\n* Marimo `cache siz"
+  },
+  {
+    "id": 395049520,
+    "tag_name": "0.25.0",
+    "name": "0.25.0",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-09-23T21:44:15Z",
+    "published_at": "2026-09-23T21:57:18Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.25.0",
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    },
+    "body": "This release reworks sandboxing to improve correctness, recovery, and consistency, and adds [Pixi](https://pixi.prefix.dev/latest/) as a new sandbox backend.\r\n\r\n**We expect most users to be able to upgrade without making changes.** Existing sandbox commands continue to work, but "
+  },
+  {
+    "id": 387201348,
+    "tag_name": "0.24.2",
+    "name": "",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-09-11T16:54:23Z",
+    "published_at": "2026-09-11T16:55:21Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.24.2",
+    "author": {
+      "login": "akshayka",
+      "id": 1994308,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\n## ✨ Enhancements\r\n* Always show storage metadata for files ([#10799](https://github.com/marimo-team/marimo/pull/10799))\r\n\r\n## 🐛 Bug fixes\r\n* Recognize MSSQL DuckDB string type aliases ([#10801](https://github.com/marimo-team/marimo/pull/10801))\r\n* Remove Mar"
+  },
+  {
+    "id": 386619249,
+    "tag_name": "0.24.1",
+    "name": "0.24.1",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-09-10T21:45:36Z",
+    "published_at": "2026-09-10T21:45:54Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.24.1",
+    "author": {
+      "login": "dmadisetti",
+      "id": 2689338,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\nThis release makes it easier to share slide decks, browse files across directories and GitHub repositories, in addition to many other bug fixes. Some other changes include better geospatial data support with GeoPandas, polars and duckdb, web assembly optimiza"
+  },
+  {
+    "id": 371963456,
+    "tag_name": "0.24.0",
+    "name": "0.24.0",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-08-17T21:26:01Z",
+    "published_at": "2026-08-17T21:32:47Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.24.0",
+    "author": {
+      "login": "akshayka",
+      "id": 1994308,
+      "type": "User"
+    },
+    "body": "# What's Changed\r\n\r\nThis release improves the user experience for working with data sources in the marimo editor. It also makes a small breaking change to `mo.ui.file_browser`, restricting navigation outside the target directory by default with `restrict_navigation=True`. Like al"
+  },
+  {
+    "id": 363358265,
+    "tag_name": "0.23.16",
+    "name": "0.23.16",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-07-31T19:59:43Z",
+    "published_at": "2026-07-31T22:44:32Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.23.16",
+    "author": {
+      "login": "akshayka",
+      "id": 1994308,
+      "type": "User"
+    },
+    "body": "## What's changed\r\n\r\n### 🛢️ **Quickly add discovered data sources to your notebook**\r\n\r\nmarimo can now discover data sources configured on your machine. The backend scans environment variables for available connections across Postgres, MySQL, Trino, AWS, PyIceberg, and PySpark, a"
+  },
+  {
+    "id": 358903859,
+    "tag_name": "0.23.15",
+    "name": "0.23.15",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-07-23T19:16:59Z",
+    "published_at": "2026-07-23T19:21:02Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.23.15",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\n## ✨ Enhancements\r\n* Prefill issue-report fields via include toggles (#10307)\r\n* Searchable combobox for secret/env fields (#10253)\r\n* Support default file browser selection (#10255)\r\n* Previewable issue diagnostics in the feedback modal (#10251)\r\n* Stream fi"
+  },
+  {
+    "id": 352305052,
+    "tag_name": "0.23.14",
+    "name": "0.23.14",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-07-10T19:56:25Z",
+    "published_at": "2026-07-10T20:04:08Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.23.14",
+    "author": {
+      "login": "dmadisetti",
+      "id": 2689338,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\nThis release brings anywidget composition with hot reload, an experimental debugger with per-line timing, chat AI improvements, and cached WASM exports.\r\n\r\n**Plus** many fixes across charts, tables, and exports.\r\n\r\n## ⭐️ Highlights\r\n\r\n### Anywidget compositio"
+  },
+  {
+    "id": 351126976,
+    "tag_name": "0.23.13",
+    "name": "0.23.13",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-07-01T17:32:18Z",
+    "published_at": "2026-07-08T19:03:18Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.23.13",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n* fix: edge cases for parsing pasted notebooks by @akshayka in https://github.com/marimo-team/marimo/pull/10033\r\n* WIP: adding a jax/flax formatter by @koaning in https://github.com/marimo-team/marimo/pull/9902\r\n* bug: formatting of exposed classes preserves cl"
+  },
+  {
+    "id": 347534227,
+    "tag_name": "0.23.12",
+    "name": "0.23.12",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-07-01T13:43:22Z",
+    "published_at": "2026-07-01T14:58:36Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.23.12",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\n## ✨ Enhancements\r\n* Improve anywidget invalid module error messages ([#10026](https://github.com/marimo-team/marimo/pull/10026))\r\n* WandB models updated ([#10040](https://github.com/marimo-team/marimo/pull/10040))\r\n* LazyStore dual-mode WASM backend ([#9898]"
+  },
+  {
+    "id": 344952132,
+    "tag_name": "0.23.11",
+    "name": "0.23.11",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-06-25T19:59:35Z",
+    "published_at": "2026-06-25T20:02:44Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.23.11",
+    "author": {
+      "login": "dmadisetti",
+      "id": 2689338,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\nThis release gives `mo.ui.table` finer display control (fixed column widths, a toggleable search bar, and a reusable display config).\r\nAdditionally `mo.output.clear_console()` adds a way to clear console output mid-run, and ships a broad set of fixes across A"
+  },
+  {
+    "id": 341595753,
+    "tag_name": "0.23.10",
+    "name": "0.23.10",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-06-18T19:01:27Z",
+    "published_at": "2026-06-18T19:12:05Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.23.10",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\nThis release brings threading and multiprocessing to WASM notebooks and makes remote storage browsing scale with search and pagination — alongside table column controls, slide editing improvements, and a broad set of fixes.\r\n\r\n## ⭐️ Highlights\r\n\r\n### Pyodide "
+  },
+  {
+    "id": 334649864,
+    "tag_name": "0.23.9",
+    "name": "0.23.9",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-06-04T23:01:26Z",
+    "published_at": "2026-06-04T23:07:14Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.23.9",
+    "author": {
+      "login": "kirangadhave",
+      "id": 14944083,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\nThis release makes opening a notebook in a second tab non-destructive, `mo.ui.table` adds new args for `hidden_columns/visible_columns` (mutually exclusive), and tightens sharing and error-output behavior across the board.\r\n\r\n## ⭐️ Highlights\r\n\r\n### Open the "
+  },
+  {
+    "id": 327325211,
+    "tag_name": "0.23.7",
+    "name": "0.23.7",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-05-21T21:49:05Z",
+    "published_at": "2026-05-21T22:02:07Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.23.7",
+    "author": {
+      "login": "dmadisetti",
+      "id": 2689338,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\nThis release brings major upgrades to table filtering, adds speaker notes to slide view, and lets WASM notebooks query remote files with DuckDB.\r\n\r\n## ⭐ Highlights\r\n\r\n### Powerful new table column filters\r\n\r\nTable columns now support the full operator set acr"
+  },
+  {
+    "id": 320801623,
+    "tag_name": "0.23.6",
+    "name": "0.23.6",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-05-11T21:35:22Z",
+    "published_at": "2026-05-11T21:38:11Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.23.6",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\n## 🚨 Breaking changes\r\n* Propagate notebook filename through MarimoIslandGenerator.from_file ([#9409](https://github.com/marimo-team/marimo/pull/9409)). This is a correctness fix, but could break existing users who relied on broken assumptions.\r\n\r\n## ✨ Enhanc"
+  },
+  {
+    "id": 317926007,
+    "tag_name": "0.23.5",
+    "name": "0.23.5",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-05-04T18:46:31Z",
+    "published_at": "2026-05-05T16:34:44Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.23.5",
+    "author": {
+      "login": "dmadisetti",
+      "id": 2689338,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\nThis release adds editable code in slide view, OpenTelemetry distributed tracing support, and patches polars network I/O in WASM notebooks.\r\n\r\n## ⭐ Highlights\r\n\r\n### Editable code in slide view\r\n\r\nPress `C` (or click the code icon) in slide view to toggle an "
+  },
+  {
+    "id": 314749561,
+    "tag_name": "0.23.4",
+    "name": "0.23.4",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-04-28T17:56:55Z",
+    "published_at": "2026-04-28T17:59:40Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.23.4",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\n## ✨ Enhancements\r\n* Update snapshots and types for altair v6.1.0 / vega-lite v6.4.1 ([#9415](https://github.com/marimo-team/marimo/pull/9415))\r\n* make `_format_plan` respect format_on_save; format enabled/disabled unit tests ([#9380](https://github.com/marim"
+  },
+  {
+    "id": 313349638,
+    "tag_name": "0.23.3",
+    "name": "0.23.3",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-04-24T17:52:00Z",
+    "published_at": "2026-04-24T18:00:48Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.23.3",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\n## ✨ Enhancements\r\n* Add slide config form in sidebar, and reveal slide types ([#9300](https://github.com/marimo-team/marimo/pull/9300))\r\n* Restore LICENSE in sdist via PEP 639 license-files ([#9341](https://github.com/marimo-team/marimo/pull/9341))\r\n* Status"
+  },
+  {
+    "id": 311436896,
+    "tag_name": "0.23.2",
+    "name": "0.23.2",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-04-20T21:44:27Z",
+    "published_at": "2026-04-20T21:48:06Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.23.2",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\n## 🚨 Breaking changes\r\n* Mo.ui.refresh typing and docs ([#9229](https://github.com/marimo-team/marimo/pull/9229))\r\n\r\n## ✨ Enhancements\r\n* Code-mode .screenshot() api ([#9232](https://github.com/marimo-team/marimo/pull/9232))\r\n* Visible markers for leading/tra"
+  },
+  {
+    "id": 307760386,
+    "tag_name": "0.23.1",
+    "name": "0.23.1",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-04-10T23:09:32Z",
+    "published_at": "2026-04-10T23:17:50Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.23.1",
+    "author": {
+      "login": "dmadisetti",
+      "id": 2689338,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\nThis release includes quality of life improvements to marimo slides, bug fixes to marimo islands that revive our quarto extension, a new lint rule, and minor security improvements.\r\n\r\n## ⭐ Highlights\r\n\r\n### Slides minimap\r\n\r\nSlide mode now has a minimap: a sc"
+  },
+  {
+    "id": 307094390,
+    "tag_name": "0.23.0",
+    "name": "0.23.0",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-04-08T17:24:24Z",
+    "published_at": "2026-04-09T14:00:52Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.23.0",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## Security Announcement\r\n\r\nThis release contains important security updates for **CVE-2026-39987**. See [Terminal WebSocket Authentication Bypass](https://links.marimo.app/cwe-306-terminal-ws-auth-bypass)\r\n\r\nThe `/terminal/ws` endpoint is accessible without authentication on def"
+  },
+  {
+    "id": 306222614,
+    "tag_name": "0.22.5",
+    "name": "0.22.5",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-04-07T17:33:11Z",
+    "published_at": "2026-04-07T17:57:15Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.22.5",
+    "author": {
+      "login": "dmadisetti",
+      "id": 2689338,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\nThis release launches [marimo pair](https://marimo.io/blog/marimo-pair) — an agent skill that drops AI agents directly inside a running marimo notebook session — along with a cleaner, more responsive data table experience and a slate of reliability fixes.\r\n\r\n"
+  },
+  {
+    "id": 303935991,
+    "tag_name": "0.22.0",
+    "name": "0.22.0",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-03-31T20:56:06Z",
+    "published_at": "2026-03-31T22:51:56Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.22.0",
+    "author": {
+      "login": "dmadisetti",
+      "id": 2689338,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\nThis release brings a unified data table explorer, reliability improvements to the programmatic notebook API that power the new [marimo-pair](https://github.com/marimo-team/marimo-pair) agent skill, smarter numeric formatting in tables, faster `mo.persistent_"
+  },
+  {
+    "id": 297690581,
+    "tag_name": "0.21.0",
+    "name": "0.21.0",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-03-16T21:45:56Z",
+    "published_at": "2026-03-16T22:00:50Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.21.0",
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    },
+    "body": "### Builtin interactive matplotlib\r\n\r\n`mo.mpl.interactive()` has been rewritten to use marimo's built-in communication channel instead of a separate server and WebSocket proxy. This means interactive matplotlib plots now work with no background threads or separate server process "
+  },
+  {
+    "id": 292709214,
+    "tag_name": "0.20.3",
+    "name": "0.20.3",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-03-03T20:13:36Z",
+    "published_at": "2026-03-03T20:23:46Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.20.3",
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\nThis release brings improved PDF export with slide deck support and interactive widget rasterization, along with spreadsheet-style selection statistics for data tables.\r\n\r\n## ⭐️ Highlights\r\n\r\n### Export slides as PDF\r\n\r\nNotebooks using the slides layout can n"
+  },
+  {
+    "id": 289188987,
+    "tag_name": "0.20.2",
+    "name": "0.20.2",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-02-22T20:18:48Z",
+    "published_at": "2026-02-22T20:28:52Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.20.2",
+    "author": {
+      "login": "akshayka",
+      "id": 1994308,
+      "type": "User"
+    },
+    "body": "This release improves the experience of imperatively writing output with [`mo.Thread`](https://docs.marimo.io/api/control_flow/?h=marimo.thread#marimo.Thread)s, and also includes an important bug fix for [`mo.ui.matplotlib`](https://docs.marimo.io/api/plotting/?h=marimo.ui.matplo"
+  },
+  {
+    "id": 288823006,
+    "tag_name": "0.20.0",
+    "name": "0.20.0",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-02-20T17:29:44Z",
+    "published_at": "2026-02-20T18:07:07Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.20.0",
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    },
+    "body": "This release brings richer interactivity to scientific computing workflows in marimo with new UI primitives and a small breaking change to make `mo.stop` more predictable.\r\n\r\n## ⭐ Highlights\r\n\r\n### Reactive selections for Matplotlib scatter plots\r\n\r\n[`mo.ui.matplotlib`](https://d"
+  },
+  {
+    "id": 285813333,
+    "tag_name": "0.19.11",
+    "name": "0.19.11",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-02-12T18:36:55Z",
+    "published_at": "2026-02-12T18:39:03Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.19.11",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n* docs: minor grammatical corrections to Marimo SQL tutorial. by @gvwilson in https://github.com/marimo-team/marimo/pull/8258\r\n* Bulk notebook state visibility for MCP tools by @nojaf in https://github.com/marimo-team/marimo/pull/8269\r\n* Add Pyrefly support by "
+  },
+  {
+    "id": 285429354,
+    "tag_name": "0.19.10",
+    "name": "0.19.10",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-02-11T20:37:34Z",
+    "published_at": "2026-02-11T20:58:09Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.19.10",
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    },
+    "body": "This release focuses on anywidget improvements, along with UI enhancements and many bug fixes.\r\n\r\n## ⭐️ Highlights\r\n\r\n**anywidget improvements**\r\n\r\nThis release improve marimo's [anywidget](https://anywidget.dev/) integration with better lifecycle management, performance, and sta"
+  },
+  {
+    "id": 283906636,
+    "tag_name": "0.19.9",
+    "name": "0.19.9",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-02-06T21:30:09Z",
+    "published_at": "2026-02-06T21:32:01Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.19.9",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n* docs: molab links by @akshayka in https://github.com/marimo-team/marimo/pull/8112\r\n* docs: fix bold formatting by @akshayka in https://github.com/marimo-team/marimo/pull/8153\r\n* improvement: add terminal width by @mscolnick in https://github.com/marimo-team/m"
+  },
+  {
+    "id": 283540414,
+    "tag_name": "0.19.8",
+    "name": "",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-02-05T21:59:48Z",
+    "published_at": "2026-02-05T22:06:18Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.19.8",
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    },
+    "body": "This release introduces notebook galleries with OpenGraph previews, along with anywidget improvements, AI enhancements, and many bug fixes.\r\n\r\n## ⭐️ Highlights\r\n\r\n**Serve a gallery of notebooks**\r\n\r\nYou can now serve multiple marimo notebooks as a gallery using `marimo run` with "
+  },
+  {
+    "id": 281241531,
+    "tag_name": "0.19.7",
+    "name": "0.19.7",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-01-29T19:08:45Z",
+    "published_at": "2026-01-29T19:14:48Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.19.7",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## ⭐️ Highlights \r\n\r\n**PDF Export**\r\n\r\nmarimo now supports exporting notebooks as PDFs, both from the CLI and directly from the notebook interface. Whether you're generating documentation, creating reports, or sharing your work, you can now produce professional-looking PDF output"
+  },
+  {
+    "id": 279551428,
+    "tag_name": "0.19.6",
+    "name": "0.19.6",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-01-24T00:12:59Z",
+    "published_at": "2026-01-24T00:15:17Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.19.6",
+    "author": {
+      "login": "akshayka",
+      "id": 1994308,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\n## 🐛 Bug fixes\r\n\r\n* fix number component navigation (https://github.com/marimo-team/marimo/pull/7957)\r\n* --sandbox flag should add script metadata when none exists ([#7954](https://github.com/marimo-team/marimo/pull/7954))\r\n* Include rich console outputs in P"
+  },
+  {
+    "id": 279187685,
+    "tag_name": "0.19.5",
+    "name": "0.19.5",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-01-22T22:52:58Z",
+    "published_at": "2026-01-22T22:53:24Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.19.5",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\n## ✨ Enhancements\r\n* inverted flag for pdfDownloadEnabled ([#7936](https://github.com/marimo-team/marimo/pull/7936))\r\n* smartly set chat & edit models based on ai config ([#7901](https://github.com/marimo-team/marimo/pull/7901))\r\n* CLI update secure docker to"
+  },
+  {
+    "id": 277214357,
+    "tag_name": "0.19.4",
+    "name": "0.19.4",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-01-15T22:12:47Z",
+    "published_at": "2026-01-15T22:13:09Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.19.4",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n* Increase codecov timeout by @akshayka in https://github.com/marimo-team/marimo/pull/7852\r\n* refactor: move files and tests around to cleanup `marimo._convert` by @mscolnick in https://github.com/marimo-team/marimo/pull/7858\r\n* fix: skip conencting to terminal"
+  },
+  {
+    "id": 277180141,
+    "tag_name": "0.19.3",
+    "name": "0.19.3",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-01-15T19:58:59Z",
+    "published_at": "2026-01-15T20:03:20Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.19.3",
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    },
+    "body": "This release introduces isolated sandbox environments for multi-notebook directories and migrates our AI integrations to `pydantic-ai` for improved reliability with modern LLM providers.\r\n\r\n## What's Changed\r\n\r\n### Multi-Notebook Sandboxed Home\r\n\r\nYou can now run `marimo edit --s"
+  },
+  {
+    "id": 275781512,
+    "tag_name": "0.19.2",
+    "name": "0.19.2",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-01-11T03:23:03Z",
+    "published_at": "2026-01-11T03:24:00Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.19.2",
+    "author": {
+      "login": "akshayka",
+      "id": 1994308,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\nThis PR fixes a bug that prevented deployed notebooks from accessing request context like user authentication data, cookies, headers, etc.\r\n\r\n* fix: populate mo.app_meta().request in run mode by @Ravinlathigra in https://github.com/marimo-team/marimo/pull/777"
+  },
+  {
+    "id": 275594734,
+    "tag_name": "0.19.1",
+    "name": "0.19.1",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-01-09T19:33:42Z",
+    "published_at": "2026-01-09T19:35:35Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.19.1",
+    "author": {
+      "login": "akshayka",
+      "id": 1994308,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\nThis release includes a new API for formatting values in `mo.ui.dataframe`, as well as small bug fixes.\r\n\r\n## ✨ Enhancements\r\n* Support format_mapping for dataframe as table ([#7745](https://github.com/marimo-team/marimo/pull/7745))\r\n\r\n## 🐛 Bug fixes\r\n* Runni"
+  },
+  {
+    "id": 275339954,
+    "tag_name": "0.19.0",
+    "name": "0.19.0",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2026-01-08T23:22:01Z",
+    "published_at": "2026-01-08T23:28:05Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.19.0",
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    },
+    "body": "This release introduces a refreshed UI with lighter cell styling and a new Developer Panel, along with reorganized sidebar panels and important bug fixes.\r\n\r\n<p align=\"center\">\r\n<img width=\"750\" src=\"https://github.com/user-attachments/assets/6ae89a34-8b80-40c0-9b49-1717b75165df\""
+  },
+  {
+    "id": 268827059,
+    "tag_name": "0.18.4",
+    "name": "0.18.4",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-12-09T17:39:54Z",
+    "published_at": "2025-12-09T17:40:29Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.18.4",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n* fix download_json in tables by adding strict_json arg by @Light2Dark in https://github.com/marimo-team/marimo/pull/7429\r\n* fix: allow generics on top level definitions by @dmadisetti in https://github.com/marimo-team/marimo/pull/7417\r\n* docs: update slurm by "
+  },
+  {
+    "id": 267900342,
+    "tag_name": "0.18.3",
+    "name": "0.18.3",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-12-05T22:44:48Z",
+    "published_at": "2025-12-05T22:45:19Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.18.3",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\n## ✨ Enhancements\r\n* handle nans and infs in table filter ([#7402](https://github.com/marimo-team/marimo/pull/7402))\r\n* Improve scroll position handling when toggling between edit and app mode ([#7406](https://github.com/marimo-team/marimo/pull/7406))\r\n* Enha"
+  },
+  {
+    "id": 267272228,
+    "tag_name": "0.18.2",
+    "name": "0.18.2",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-12-04T01:07:45Z",
+    "published_at": "2025-12-04T01:08:21Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.18.2",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\n## ✨ Enhancements\r\n* Inline relative images inside pyodide ([#7324](https://github.com/marimo-team/marimo/pull/7324))\r\n* add context menu for copy, copy selected and filter for table cells ([#7351](https://github.com/marimo-team/marimo/pull/7351))\r\n* merge Ag"
+  },
+  {
+    "id": 265261577,
+    "tag_name": "0.18.1",
+    "name": "0.18.1",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-11-25T20:33:01Z",
+    "published_at": "2025-11-25T20:41:46Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.18.1",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\n## ✨ Enhancements\r\n* Include mo.sidebar() when using Grid layout ([#7308](https://github.com/marimo-team/marimo/pull/7308))\r\n* load marimo claude.md rules from source (with a fallback to docs.marimo.io) ([#7279](https://github.com/marimo-team/marimo/pull/7279"
+  },
+  {
+    "id": 264136638,
+    "tag_name": "0.18.0",
+    "name": "0.18.0",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-11-20T20:41:07Z",
+    "published_at": "2025-11-20T21:50:48Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.18.0",
+    "author": {
+      "login": "akshayka",
+      "id": 1994308,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\n## 🚨 Breaking changes\r\n* Remove stream argument for built-in AI models ([#7222](https://github.com/marimo-team/marimo/pull/7222))\r\n\r\n## ✨ Enhancements\r\n* frontend tools to be filtered based on chat mode ([#7225](https://github.com/marimo-team/marimo/pull/7225"
+  },
+  {
+    "id": 262279997,
+    "tag_name": "0.17.8",
+    "name": "0.17.8",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-11-13T23:39:27Z",
+    "published_at": "2025-11-13T23:45:33Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.17.8",
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    },
+    "body": "This release focuses on stability improvements and bug fixes across the runtime, with enhancements to error messaging, UI refinements, and better support for third-party integrations like Ibis and DuckDB.\r\n\r\n## Enhancements\r\n* More defensive `can_narwhalify` ([#7160](https://gith"
+  },
+  {
+    "id": 259724931,
+    "tag_name": "0.17.7",
+    "name": "",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-11-04T23:35:43Z",
+    "published_at": "2025-11-04T23:53:59Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.17.7",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "This release focuses on stability with several bug fixes. It also adds SQLAlchemy Supabase support and removes Python 3.9 compatibility.\r\n\r\n## ✨ Enhancements\r\n* Use frontend markdown rendering for `mo.ui.chat` so content stays clean ([#7066](https://github.com/marimo-team/marimo/"
+  },
+  {
+    "id": 258891327,
+    "tag_name": "0.17.6",
+    "name": "0.17.6",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-10-31T18:22:37Z",
+    "published_at": "2025-10-31T18:23:22Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.17.6",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "We've temporarily disabled the SQL linter as it causes freezing in the browser. \r\n\r\n## What's Changed\r\n* disable sql linter by @Light2Dark in https://github.com/marimo-team/marimo/pull/7022\r\n\r\n\r\n**Full Changelog**: https://github.com/marimo-team/marimo/compare/0.17.5...0.17.6"
+  },
+  {
+    "id": 258632277,
+    "tag_name": "0.17.5",
+    "name": "0.17.5",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-10-30T21:31:48Z",
+    "published_at": "2025-10-30T21:39:56Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.17.5",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "We made a few more changes to our markdown parsing. \r\n\r\nYou may have a bit more code-drift at first, but this change aims to prevent common merge-conflicts, ruff formatting conflict, and edge-cases with various markdown syntax.\r\n\r\n## What's Changed\r\n* deps: downgrade vega to fix "
+  },
+  {
+    "id": 258481518,
+    "tag_name": "0.17.4",
+    "name": "0.17.4",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-10-30T13:47:56Z",
+    "published_at": "2025-10-30T13:48:14Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.17.4",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "Important bug fixes for markdown cells.\r\n\r\n## What's Changed\r\n* feat: add errors_summary prompt for easy injection of all notebook errors by @bjoaquinc in https://github.com/marimo-team/marimo/pull/6995\r\n* fix: don't sanitize icons in markdown by @mscolnick in https://github.com/"
+  },
+  {
+    "id": 258297625,
+    "tag_name": "0.17.3",
+    "name": "",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-10-29T21:22:44Z",
+    "published_at": "2025-10-29T21:25:47Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.17.3",
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\nThis release adds support for OpenAI's Codex agent in the AI chat sidebar, improves Altair chart interactivity, and includes important bug fixes and performance improvements.\r\n\r\n**Codex Agent Support**\r\n\r\nUse OpenAI's Codex agent in the AI chat sidebar by sel"
+  },
+  {
+    "id": 257116782,
+    "tag_name": "0.17.2",
+    "name": "0.17.2",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-10-24T20:14:06Z",
+    "published_at": "2025-10-24T20:14:25Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.17.2",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "Important bug fix for plotly charts\r\n\r\n## What's Changed\r\n* fix: plotly rendering by @mscolnick in https://github.com/marimo-team/marimo/pull/6927\r\n\r\n\r\n**Full Changelog**: https://github.com/marimo-team/marimo/compare/0.17.1...0.17.2"
+  },
+  {
+    "id": 257086115,
+    "tag_name": "0.17.1",
+    "name": "",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-10-24T17:49:23Z",
+    "published_at": "2025-10-24T18:06:48Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.17.1",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\n**Important**: Embedded JavaScript in markdown will now be stripped - this is a feature, not a bug! Users who need to render custom HTML/JS should use `mo.Html()` or `mo.iframe()` instead of `mo.md()`.\r\n\r\n**Break:** markdown output (`mo.md`) is always sanitiz"
+  },
+  {
+    "id": 254771492,
+    "tag_name": "0.17.0",
+    "name": "0.17.0",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-10-15T16:40:34Z",
+    "published_at": "2025-10-15T17:15:22Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.17.0",
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    },
+    "body": "This release delivers improvements to the AI user experience and adds support for Python 3.14.\r\n\r\n### AI autofix for cells\r\n\r\nWhen AI generates code suggestions for fixing Python and SQL cells, you can now accept and run the suggested code with a single click of \"Fix with AI\":\r\n\r"
+  },
+  {
+    "id": 251840117,
+    "tag_name": "0.16.5",
+    "name": "0.16.5",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-10-02T19:56:51Z",
+    "published_at": "2025-10-02T20:00:10Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.16.5",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n* fix (gemini): premature client close error when using gemini models in chat by @bjoaquinc in https://github.com/marimo-team/marimo/pull/6634\r\n* feat: news and notices by @dmadisetti in https://github.com/marimo-team/marimo/pull/6635\r\n* tests: fix broken tests"
+  },
+  {
+    "id": 251539677,
+    "tag_name": "0.16.4",
+    "name": "0.16.4 and 0.16.3",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-10-01T18:43:38Z",
+    "published_at": "2025-10-01T19:02:57Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.16.4",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "# 0.16.4\r\n\r\n## Important Upgrade\r\n\r\nThis release includes an important fix for [Security Release - CWE-441 - Unauthenticated Proxy](https://marimo-team.notion.site/cve-proxy-without-authentication).\r\n\r\n## What's Changed\r\n* ci: run changed tests first by @mscolnick in https://gith"
+  },
+  {
+    "id": 249659225,
+    "tag_name": "0.16.2",
+    "name": "0.16.2",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-09-24T12:40:56Z",
+    "published_at": "2025-09-24T12:41:21Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.16.2",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n* docs: i18n by @mscolnick in https://github.com/marimo-team/marimo/pull/6478\r\n* docs: add documentation for mo.outline widget by @mscolnick in https://github.com/marimo-team/marimo/pull/6468\r\n* docs: wide -> medium by @mscolnick in https://github.com/marimo-te"
+  },
+  {
+    "id": 249142770,
+    "tag_name": "0.16.1",
+    "name": "0.16.1",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-09-22T19:31:46Z",
+    "published_at": "2025-09-22T19:46:31Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.16.1",
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    },
+    "body": "This release includes improvements to internationalization and important bug fixes.\r\n\r\n## ✨ Enhancements\r\n* Add to outline `mo.outline()` ([#6430](https://github.com/marimo-team/marimo/pull/6430))\r\n* Display plain output for explain queries in duckdb ([#6439](https://github.com/m"
+  },
+  {
+    "id": 248439981,
+    "tag_name": "0.16.0",
+    "name": "0.16.0",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-09-18T21:18:10Z",
+    "published_at": "2025-09-18T21:46:59Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.16.0",
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    },
+    "body": "This release brings **multi-cell AI code generation** and **`marimo check`** for static code analysis, along with preview features for AI agents.\r\n\r\n## Highlights \r\n\r\n### Generate multiple cells with AI\r\n\r\nYou can now generate entire notebooks with AI _within_ marimo.\r\n\r\nThe \"Gen"
+  },
+  {
+    "id": 247397337,
+    "tag_name": "0.15.5",
+    "name": "0.15.5",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-09-15T18:00:24Z",
+    "published_at": "2025-09-15T18:12:00Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.15.5",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n* fix: show both inputs and task list in TODO mkdocs-marimo example by @superlopuh in https://github.com/marimo-team/marimo/pull/6351\r\n* Fix UI element updates not working in WASM due to request parsing order by @manzt in https://github.com/marimo-team/marimo/p"
+  },
+  {
+    "id": 247338399,
+    "tag_name": "0.15.4",
+    "name": "0.15.4",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-09-15T14:50:36Z",
+    "published_at": "2025-09-15T15:02:31Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.15.4",
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    },
+    "body": "This is a quick follow-up to 0.15.3 with important bug fixes for how messaging works inside marimo.\r\n\r\n## Preview features\r\n* WIP Agent sidebar (Claude Code and Gemini CLI) ([#6331](https://github.com/marimo-team/marimo/pull/6331))\r\n* Add `marimo._ipc` for multi-environment kerne"
+  },
+  {
+    "id": 246580950,
+    "tag_name": "0.15.3",
+    "name": "0.15.3",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-09-11T17:53:27Z",
+    "published_at": "2025-09-11T18:31:20Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.15.3",
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    },
+    "body": "This release focuses on **AI enhancements** and **developer experience improvements**, with better ways to provide context to AI chat and real-time feedback during package installation. Internal messaging improvements also make notebooks more responsive.\r\n\r\n## ✨ Highlights\r\n\r\n###"
+  },
+  {
+    "id": 243542291,
+    "tag_name": "0.15.2",
+    "name": "0.15.2",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-08-29T16:55:39Z",
+    "published_at": "2025-08-29T17:37:33Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.15.2",
+    "author": {
+      "login": "dmadisetti",
+      "id": 2689338,
+      "type": "User"
+    },
+    "body": "This release fixes a breaking dependency issue in [0.15.1](https://github.com/marimo-team/marimo/releases/tag/0.15.1)\r\n\r\n## 🐛 Bug fixes\r\n - Bump Websockets (>=0.14.2) (https://github.com/marimo-team/marimo/pull/6197)"
+  },
+  {
+    "id": 243279632,
+    "tag_name": "0.15.1",
+    "name": "0.15.1",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-08-28T18:53:11Z",
+    "published_at": "2025-08-28T18:57:54Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.15.1",
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    },
+    "body": "This release focuses on **performance improvements** and **AI capabilities**, making marimo notebooks faster and more intelligent.\r\n\r\n## ✨ Highlights\r\n\r\n**Configure \"Displayed models\" in the AI configuration**\r\n\r\nThe new AI Model Configuration interface ([#6140](https://github.co"
+  },
+  {
+    "id": 241656276,
+    "tag_name": "0.15.0",
+    "name": "0.15.0",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-08-21T21:05:44Z",
+    "published_at": "2025-08-21T21:47:14Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.15.0",
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    },
+    "body": "This release comes with improvements to **AI integration and support for multiple models**. While these changes include several **breaking changes** to how models are configured (see below), they provide more flexibility for using different models for different tasks.\r\n\r\n## ✨ Hig"
+  },
+  {
+    "id": 239182219,
+    "tag_name": "0.14.17",
+    "name": "0.14.17",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-08-11T19:30:28Z",
+    "published_at": "2025-08-11T20:38:01Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.14.17",
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    },
+    "body": "This release introduces several conveniences for exploring and visualizing **in-memory objects**, along with bug fixes.\r\n\r\n## ✨ Highlights\r\n\r\n### Inspect objects with `mo.inspect()`\r\n\r\nThis release adds a new [`mo.inspect()`](https://docs.marimo.io/api/inspect/?h=inspect) utility"
+  },
+  {
+    "id": 236909396,
+    "tag_name": "0.14.16",
+    "name": "0.14.16",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-08-01T13:42:37Z",
+    "published_at": "2025-08-01T14:30:16Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.14.16",
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    },
+    "body": "This release extends code completion with [`basedpyright`](https://docs.basedpyright.com) support and includes several important bug fixes.\r\n\r\n## ✨ Enhancements\r\n* Clear selection or autocomplete popup first before exiting to command mode ([#5849](https://github.com/marimo-team/m"
+  },
+  {
+    "id": 236385118,
+    "tag_name": "0.14.15",
+    "name": "0.14.15",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-07-30T19:07:54Z",
+    "published_at": "2025-07-30T19:36:14Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.14.15",
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    },
+    "body": "This release improves marimo's **code intelligence** with runtime completions, expands **notebook conversion** capabilities, and includes several UI/UX improvements and bug fixes.\r\n\r\n## ✨ Highlights\r\n\r\n### Dynamic key completion\r\n\r\nmarimo now offers **runtime key completions** fo"
+  },
+  {
+    "id": 234610433,
+    "tag_name": "0.14.13",
+    "name": "0.14.13",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-07-23T14:20:11Z",
+    "published_at": "2025-07-23T15:46:51Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.14.13",
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    },
+    "body": "This release introduces a new **minimap** for navigating reactive notebooks, along with important fixes for LSP code completions.\r\n\r\n## ✨ Highlights\r\n\r\n### 🗺️ Tracing dataflow with the minimap\r\n\r\nThe new **minimap** offers a _focused slice_ of your notebook's dataflow graph, help"
+  },
+  {
+    "id": 233582971,
+    "tag_name": "0.14.12",
+    "name": "0.14.12",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-07-18T16:43:10Z",
+    "published_at": "2025-07-18T17:45:25Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.14.12",
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    },
+    "body": "This release introduces **safe cell deletion** and expands **vim keybindings** for command mode. See full release notes below.\r\n\r\n## ✨ Highlights\r\n\r\n### 🗑️ Graceful cell deletion with keyboard shortcuts\r\n\r\nmarimo previously avoided cell deletion via keybindings to prevent acciden"
+  },
+  {
+    "id": 232653604,
+    "tag_name": "0.14.11",
+    "name": "0.14.11",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-07-15T19:48:04Z",
+    "published_at": "2025-07-15T19:49:41Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.14.11",
+    "author": {
+      "login": "manzt",
+      "id": 24403730,
+      "type": "User"
+    },
+    "body": "This release adds **command mode** for cell navigation and a **redesigned data editor**. It also includes a **breaking change**, removing the Alt + ` keyboard shortcut. See full release notes below.\r\n\r\n## ✨ Highlights\r\n\r\n### ⌨️ Command mode\r\n\r\nMany of you have told us that **comm"
+  },
+  {
+    "id": 229578089,
+    "tag_name": "0.14.10",
+    "name": "0.14.10",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-07-03T00:49:10Z",
+    "published_at": "2025-07-03T01:00:43Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.14.10",
+    "author": {
+      "login": "akshayka",
+      "id": 1994308,
+      "type": "User"
+    },
+    "body": "# What's Changed\r\n\r\n## ✨ Highlights\r\n\r\n🧮 Dataframes get another upgrade in this release. You can now select table cells with your cursor or keyboard, copy your selection to clipboard, and click nested entries to get a rich view. (#5450)\r\n\r\nhttps://github.com/user-attachments/asse"
+  },
+  {
+    "id": 228540760,
+    "tag_name": "0.14.9",
+    "name": "0.14.9",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-06-28T15:08:45Z",
+    "published_at": "2025-06-28T15:12:42Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.14.9",
+    "author": {
+      "login": "akshayka",
+      "id": 1994308,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\nThis release includes quality-of-life improvements and bug fixes (importantly, restoring compatibility with our VS Code extension).\r\n\r\n## ✨ Enhancements\r\n* Did you know that marimo has a command palette? (`Cmd`/`Ctrl`+`k`). We have a tooltip now to remind you"
+  },
+  {
+    "id": 228086694,
+    "tag_name": "0.14.8",
+    "name": "0.14.8",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-06-26T17:23:07Z",
+    "published_at": "2025-06-26T17:45:46Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.14.8",
+    "author": {
+      "login": "akshayka",
+      "id": 1994308,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\n🖌️ **Variable reference highlighting with go-to-definition.** We have a new quality-of-life feature — the marimo editor can now highlight cell references, i.e. variables that they use but don't define. This helps you understand how data flows through your not"
+  },
+  {
+    "id": 227204423,
+    "tag_name": "0.14.7",
+    "name": "0.14.7",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-06-23T22:28:48Z",
+    "published_at": "2025-06-23T22:32:28Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.14.7",
+    "author": {
+      "login": "akshayka",
+      "id": 1994308,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\n📦 **An improved package viewer for uv projects.**  This release introduces a vastly improved package manager panel for uv projects and uv-sandboxed notebooks (`marimo edit --sandbox my_notebook.py`).  When using `uv` in these ways, the package manager panel w"
+  },
+  {
+    "id": 226209260,
+    "tag_name": "0.14.0",
+    "name": "0.14.0",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-06-18T15:14:39Z",
+    "published_at": "2025-06-18T15:24:08Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.14.0",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## Highlights ⭐\r\n\r\n🧮 **Tables: small touches that go a long way.** We're continuing to craft a delightful user experience for working with dataframes and tables.\r\n\r\nEvery table now comes with an expandable column viewer that lets you drill down into their data distribution:\r\n\r\nht"
+  },
+  {
+    "id": 221933708,
+    "tag_name": "0.13.15",
+    "name": "0.13.15",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-05-29T20:24:06Z",
+    "published_at": "2025-05-29T20:24:25Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.13.15",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n* fix: recursive cell hashing by @dmadisetti in https://github.com/marimo-team/marimo/pull/5056\r\n* fix(deps): update all radix dependencies by @renovate in https://github.com/marimo-team/marimo/pull/5076\r\n* feat: column explorer panel by @Light2Dark in https://"
+  },
+  {
+    "id": 221572844,
+    "tag_name": "0.13.14",
+    "name": "0.13.14",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-05-28T14:14:55Z",
+    "published_at": "2025-05-28T14:15:07Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.13.14",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n* fix: automatic port selection by @pantaray in https://github.com/marimo-team/marimo/pull/5090\r\n* docs: simplify uv guide by @akshayka in https://github.com/marimo-team/marimo/pull/5105\r\n* fix: convert to markdown & sql by @Light2Dark in https://github.com/mar"
+  },
+  {
+    "id": 221366718,
+    "tag_name": "0.13.13",
+    "name": "0.13.13",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-05-27T19:48:20Z",
+    "published_at": "2025-05-27T19:53:13Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.13.13",
+    "author": {
+      "login": "akshayka",
+      "id": 1994308,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\n🤖 **Copilot**: Migrate GitHub copilot to use the official copilot-language-server SDK, while also enabling GitHUb copilot in Conda environments. \r\n\r\n📦 **Support for uv projects**: The uv package installer now automatically detects if you are running as part o"
+  },
+  {
+    "id": 220718269,
+    "tag_name": "0.13.12",
+    "name": "0.13.12",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-05-23T19:05:56Z",
+    "published_at": "2025-05-23T19:06:27Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.13.12",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "[This release was yanked due to GitHub Copilot issues]\r\n\r\n## What's Changed\r\n* governance: org-wide code-of-conduct email by @akshayka in https://github.com/marimo-team/marimo/pull/5013\r\n* governance: add Bennet Meyers by @akshayka in https://github.com/marimo-team/marimo/pull/50"
+  },
+  {
+    "id": 219892815,
+    "tag_name": "0.13.11",
+    "name": "0.13.11",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-05-20T20:23:30Z",
+    "published_at": "2025-05-20T20:32:58Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.13.11",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n* feat: added disabled prop to range-slider by @bjoaquinc in https://github.com/marimo-team/marimo/pull/4953\r\n* refactor: chart items by @Light2Dark in https://github.com/marimo-team/marimo/pull/4952\r\n* fix: slides css for better centering of content by @mscoln"
+  },
+  {
+    "id": 218987431,
+    "tag_name": "0.13.10",
+    "name": "0.13.10",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-05-16T01:43:25Z",
+    "published_at": "2025-05-16T01:44:05Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.13.10",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n* fix: default to syntax highlighting in markdown when Editor is not ready by @mscolnick in https://github.com/marimo-team/marimo/pull/4929\r\n* fix: checkbox width by @mscolnick in https://github.com/marimo-team/marimo/pull/4932\r\n* fix: show update when error de"
+  },
+  {
+    "id": 218688957,
+    "tag_name": "0.13.9",
+    "name": "0.13.9",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-05-14T22:52:30Z",
+    "published_at": "2025-05-14T22:52:52Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.13.9",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n* feat: added disabled prop to number field by @bjoaquinc in https://github.com/marimo-team/marimo/pull/4919\r\n* improvement: add tiered cache store by @mscolnick in https://github.com/marimo-team/marimo/pull/4918\r\n* fix: cell language metadata initialization wh"
+  },
+  {
+    "id": 218452020,
+    "tag_name": "0.13.8",
+    "name": "0.13.8",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-05-14T05:20:24Z",
+    "published_at": "2025-05-14T05:23:08Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.13.8",
+    "author": {
+      "login": "akshayka",
+      "id": 1994308,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\n* feat: `mo.watch.{file, directory}`: reactively watch changes to files and directory structures, letting you write notebooks that automatically update when files on disk update. Learn more at our docs: https://docs.marimo.io/api/watch/.\r\n\r\n---\r\n\r\n* feat: add"
+  },
+  {
+    "id": 218040486,
+    "tag_name": "0.13.7",
+    "name": "0.13.7",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-05-12T16:13:51Z",
+    "published_at": "2025-05-12T16:18:21Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.13.7",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## Highlights ⭐\r\n\r\n- 📊 **Table Enhancements** - Added row expanded view for table data\r\n- 🧵 **Thread and asyncio Management** - Improved `mo.thread` lifecycle management and better handling of asyncio background tasks.\r\n- 🐛 **Improved Debuggability** - Added post-mortem debugging"
+  },
+  {
+    "id": 216752016,
+    "tag_name": "0.13.5",
+    "name": "0.13.5",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-05-06T13:18:56Z",
+    "published_at": "2025-05-06T13:19:50Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.13.5",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n* fix: pyspark schema and add example by @Light2Dark in https://github.com/marimo-team/marimo/pull/4781\r\n* feat: added collapseAll function to CollapsibleTree to handle collapsing of all nested expanded nodes in one call by @bjoaquinc in https://github.com/mari"
+  },
+  {
+    "id": 216051273,
+    "tag_name": "0.13.4",
+    "name": "0.13.4",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-05-01T20:02:12Z",
+    "published_at": "2025-05-01T20:03:49Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.13.4",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n* docs: question format fix by @dmadisetti in https://github.com/marimo-team/marimo/pull/4753\r\n* fix: invalid f-string in markdown mode breaks by @dmadisetti in https://github.com/marimo-team/marimo/pull/4739\r\n* docs: touch up file format / watching guide by @a"
+  },
+  {
+    "id": 215824806,
+    "tag_name": "0.13.3",
+    "name": "0.13.3",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-04-30T17:18:13Z",
+    "published_at": "2025-04-30T17:42:44Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.13.3",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## Highlights ⭐\r\n\r\n📝 **Enhanced Markdown Experience**: Seamlessly toggle between markdown string formats (r-string, f-string). Directly edit f-string markdown in the markdown editor, with Python autocompletion support inside `{ }` brackets.\r\n\r\n🖥️ **Resizable Notebook Columns**: E"
+  },
+  {
+    "id": 214568071,
+    "tag_name": "0.13.2",
+    "name": "0.13.2",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-04-24T16:14:57Z",
+    "published_at": "2025-04-24T16:20:46Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.13.2",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n* fix: export to html when using arrow files by @mscolnick in https://github.com/marimo-team/marimo/pull/4645\r\n* feat: add --include-cloudflare for easy deployment of wasm to cloudflare workers by @mscolnick in https://github.com/marimo-team/marimo/pull/4643\r\n*"
+  },
+  {
+    "id": 214325614,
+    "tag_name": "0.13.1",
+    "name": "0.13.1",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-04-23T19:21:59Z",
+    "published_at": "2025-04-23T19:25:18Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.13.1",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## Highlights ⭐\r\n\r\n- 🔍 **Column filtering** - You can now filter columns by their top most common values for improved data exploration and faster insights (#4531)\r\n- ⚡ **PySpark formatters** - Seamlessly visualize PySpark DataFrames with our rich DataFrame viewer (#4615)\r\n- 🔧 **S"
+  },
+  {
+    "id": 213397098,
+    "tag_name": "0.13.0",
+    "name": "0.13.0",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-04-18T20:42:28Z",
+    "published_at": "2025-04-18T20:58:31Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.13.0",
+    "author": {
+      "login": "akshayka",
+      "id": 1994308,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\nRelease **0.13.0** introduces includes a big new feature: it's now possible to import functions and classes from marimo notebooks, as long as they meet [certain criteria](https://docs.marimo.io/guides/reusing_functions/). This lets you write code like:\r\n\r\n```"
+  },
+  {
+    "id": 212913638,
+    "tag_name": "0.12.10",
+    "name": "0.12.10",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-04-16T19:49:50Z",
+    "published_at": "2025-04-16T20:03:32Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.12.10",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## Highlights ⭐\r\n\r\n**First class LSP Support**: Install the python-lsp-server in the same environment and get the power of a full LSP for completions. See the [documentation](https://docs.marimo.io/guides/editor_features/language_server/) for more details.\r\n\r\n**Environment variab"
+  },
+  {
+    "id": 212270962,
+    "tag_name": "0.12.9",
+    "name": "0.12.9",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-04-14T17:12:32Z",
+    "published_at": "2025-04-14T17:12:46Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.12.9",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## Highlights ⭐\r\n\r\n**.vimrc support** - reference your `.vimrc` file in your user config `marimo.toml` to be picked up in the marimo editor. Huge thanks to @andyrift for this feature. \r\n**mo.ui.data_editor()** - released from experimental. Edit dataframes and get the edits back i"
+  },
+  {
+    "id": 211672749,
+    "tag_name": "0.12.8",
+    "name": "0.12.8",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-04-10T20:23:25Z",
+    "published_at": "2025-04-10T20:27:31Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.12.8",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## Highlights ⭐\r\n\r\n* **Configurable SQL output type** - you can now configure the [output type](https://docs.marimo.io/guides/working_with_data/sql/#sql-output-types) for SQL cells. `native, lazy-polars, pandas, polars, auto`\r\n\r\n* **Reactive tests** - By default, marimo detects a"
+  },
+  {
+    "id": 211406456,
+    "tag_name": "0.12.7",
+    "name": "0.12.7",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-04-09T23:33:31Z",
+    "published_at": "2025-04-09T23:47:55Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.12.7",
+    "author": {
+      "login": "akshayka",
+      "id": 1994308,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\n### Highlights\r\n\r\n**Dataframe completions in DuckDB SQL.** DuckDB SQL cells will now autocomplete your dataframes:\r\n<img width=\"908\" alt=\"image\" src=\"https://github.com/user-attachments/assets/78f57a85-9b0f-486f-be34-8b701e66c7b3\" />\r\n\r\n\r\n**Native LazyFrame s"
+  },
+  {
+    "id": 211124401,
+    "tag_name": "0.12.6",
+    "name": "0.12.6",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-04-08T19:56:31Z",
+    "published_at": "2025-04-08T20:07:15Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.12.6",
+    "author": {
+      "login": "akshayka",
+      "id": 1994308,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\n### Highlights\r\n\r\n✨ **Prompt file support for `marimo new`**. You can now pass a text file to `marimo new`. File contents will be used as the prompt to generate a notebook using an LLM:\r\n\r\n```bash\r\nmarimo new prompt.txt\r\n```\r\n\r\nThis is helpful when working wi"
+  },
+  {
+    "id": 210871551,
+    "tag_name": "0.12.5",
+    "name": "0.12.5",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-04-07T21:47:19Z",
+    "published_at": "2025-04-07T21:52:45Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.12.5",
+    "author": {
+      "login": "mscolnick",
+      "id": 2753772,
+      "type": "User"
+    },
+    "body": "## Highlights ⭐\r\n\r\n**Improved AI prompts** - We've taken a pass at updating our AI prompts for chat, inline completions, and generate cell. We'd love to hear your feedback! If can drop by our [Discord](https://marimo.io/discord) and let us know. Also, you can reference variables "
+  },
+  {
+    "id": 210208268,
+    "tag_name": "0.12.3",
+    "name": "0.12.3",
+    "draft": false,
+    "prerelease": false,
+    "created_at": "2025-04-03T19:48:18Z",
+    "published_at": "2025-04-03T19:52:57Z",
+    "html_url": "https://github.com/marimo-team/marimo/releases/tag/0.12.3",
+    "author": {
+      "login": "akshayka",
+      "id": 1994308,
+      "type": "User"
+    },
+    "body": "## What's Changed\r\n\r\n**✨ Text to notebook!** This release adds an exciting new feature: generate notebooks with a zero-shot prompt using an LLM, straight from the command line. This uses the same endpoint we've hosted at https://marimo.app/ai, but in the future we may extend to a"
+  }
+]

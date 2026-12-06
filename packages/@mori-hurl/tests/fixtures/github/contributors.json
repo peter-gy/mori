@@ -1,0 +1,702 @@
+[
+  {
+    "login": "mscolnick",
+    "id": 2753772,
+    "type": "User",
+    "contributions": 2724,
+    "html_url": "https://github.com/mscolnick"
+  },
+  {
+    "login": "akshayka",
+    "id": 1994308,
+    "type": "User",
+    "contributions": 1254,
+    "html_url": "https://github.com/akshayka"
+  },
+  {
+    "login": "Light2Dark",
+    "id": 19585239,
+    "type": "User",
+    "contributions": 918,
+    "html_url": "https://github.com/Light2Dark"
+  },
+  {
+    "login": "manzt",
+    "id": 24403730,
+    "type": "User",
+    "contributions": 583,
+    "html_url": "https://github.com/manzt"
+  },
+  {
+    "login": "dmadisetti",
+    "id": 2689338,
+    "type": "User",
+    "contributions": 495,
+    "html_url": "https://github.com/dmadisetti"
+  },
+  {
+    "login": "renovate[bot]",
+    "id": 29139614,
+    "type": "Bot",
+    "contributions": 278,
+    "html_url": "https://github.com/apps/renovate"
+  },
+  {
+    "login": "kirangadhave",
+    "id": 14944083,
+    "type": "User",
+    "contributions": 201,
+    "html_url": "https://github.com/kirangadhave"
+  },
+  {
+    "login": "peter-gy",
+    "id": 40776291,
+    "type": "User",
+    "contributions": 85,
+    "html_url": "https://github.com/peter-gy"
+  },
+  {
+    "login": "pre-commit-ci[bot]",
+    "id": 66853113,
+    "type": "Bot",
+    "contributions": 66,
+    "html_url": "https://github.com/apps/pre-commit-ci"
+  },
+  {
+    "login": "koaning",
+    "id": 1019791,
+    "type": "User",
+    "contributions": 65,
+    "html_url": "https://github.com/koaning"
+  },
+  {
+    "login": "bjoaquinc",
+    "id": 75667013,
+    "type": "User",
+    "contributions": 64,
+    "html_url": "https://github.com/bjoaquinc"
+  },
+  {
+    "login": "devin-ai-integration[bot]",
+    "id": 158243242,
+    "type": "Bot",
+    "contributions": 47,
+    "html_url": "https://github.com/apps/devin-ai-integration"
+  },
+  {
+    "login": "Haleshot",
+    "id": 57552973,
+    "type": "User",
+    "contributions": 42,
+    "html_url": "https://github.com/Haleshot"
+  },
+  {
+    "login": "marthacryan",
+    "id": 6673460,
+    "type": "User",
+    "contributions": 32,
+    "html_url": "https://github.com/marthacryan"
+  },
+  {
+    "login": "nojaf",
+    "id": 2621499,
+    "type": "User",
+    "contributions": 25,
+    "html_url": "https://github.com/nojaf"
+  },
+  {
+    "login": "daizutabi",
+    "id": 17495937,
+    "type": "User",
+    "contributions": 23,
+    "html_url": "https://github.com/daizutabi"
+  },
+  {
+    "login": "dependabot[bot]",
+    "id": 49699333,
+    "type": "Bot",
+    "contributions": 20,
+    "html_url": "https://github.com/apps/dependabot"
+  },
+  {
+    "login": "axsseldz",
+    "id": 108027767,
+    "type": "User",
+    "contributions": 16,
+    "html_url": "https://github.com/axsseldz"
+  },
+  {
+    "login": "github-actions[bot]",
+    "id": 41898282,
+    "type": "Bot",
+    "contributions": 16,
+    "html_url": "https://github.com/apps/github-actions"
+  },
+  {
+    "login": "maxkoretskyi",
+    "id": 6124091,
+    "type": "User",
+    "contributions": 15,
+    "html_url": "https://github.com/maxkoretskyi"
+  },
+  {
+    "login": "yairchu",
+    "id": 97606,
+    "type": "User",
+    "contributions": 12,
+    "html_url": "https://github.com/yairchu"
+  },
+  {
+    "login": "AhmadYasser1",
+    "id": 77586860,
+    "type": "User",
+    "contributions": 12,
+    "html_url": "https://github.com/AhmadYasser1"
+  },
+  {
+    "login": "fuenfundachtzig",
+    "id": 8006302,
+    "type": "User",
+    "contributions": 10,
+    "html_url": "https://github.com/fuenfundachtzig"
+  },
+  {
+    "login": "thliang01",
+    "id": 21286104,
+    "type": "User",
+    "contributions": 9,
+    "html_url": "https://github.com/thliang01"
+  },
+  {
+    "login": "VishakBaddur",
+    "id": 136368502,
+    "type": "User",
+    "contributions": 8,
+    "html_url": "https://github.com/VishakBaddur"
+  },
+  {
+    "login": "marimo-github-maintenance-bot[bot]",
+    "id": 267743655,
+    "type": "Bot",
+    "contributions": 8,
+    "html_url": "https://github.com/apps/marimo-github-maintenance-bot"
+  },
+  {
+    "login": "xeniumcode",
+    "id": 76689618,
+    "type": "User",
+    "contributions": 7,
+    "html_url": "https://github.com/xeniumcode"
+  },
+  {
+    "login": "mchav",
+    "id": 10537221,
+    "type": "User",
+    "contributions": 7,
+    "html_url": "https://github.com/mchav"
+  },
+  {
+    "login": "lucharo",
+    "id": 47890755,
+    "type": "User",
+    "contributions": 7,
+    "html_url": "https://github.com/lucharo"
+  },
+  {
+    "login": "liquidcarbon",
+    "id": 47034358,
+    "type": "User",
+    "contributions": 7,
+    "html_url": "https://github.com/liquidcarbon"
+  },
+  {
+    "login": "Abdulrehman-PIAIC80387",
+    "id": 76230556,
+    "type": "User",
+    "contributions": 6,
+    "html_url": "https://github.com/Abdulrehman-PIAIC80387"
+  },
+  {
+    "login": "krassowski",
+    "id": 5832902,
+    "type": "User",
+    "contributions": 6,
+    "html_url": "https://github.com/krassowski"
+  },
+  {
+    "login": "winstxnhdw",
+    "id": 56998716,
+    "type": "User",
+    "contributions": 6,
+    "html_url": "https://github.com/winstxnhdw"
+  },
+  {
+    "login": "andrewsoonqn",
+    "id": 159703254,
+    "type": "User",
+    "contributions": 5,
+    "html_url": "https://github.com/andrewsoonqn"
+  },
+  {
+    "login": "AnirudhDagar",
+    "id": 23621655,
+    "type": "User",
+    "contributions": 5,
+    "html_url": "https://github.com/AnirudhDagar"
+  },
+  {
+    "login": "kyrre",
+    "id": 433518,
+    "type": "User",
+    "contributions": 5,
+    "html_url": "https://github.com/kyrre"
+  },
+  {
+    "login": "rajveer3x",
+    "id": 180775574,
+    "type": "User",
+    "contributions": 5,
+    "html_url": "https://github.com/rajveer3x"
+  },
+  {
+    "login": "Shamik-07",
+    "id": 39588365,
+    "type": "User",
+    "contributions": 5,
+    "html_url": "https://github.com/Shamik-07"
+  },
+  {
+    "login": "tschm",
+    "id": 2046079,
+    "type": "User",
+    "contributions": 5,
+    "html_url": "https://github.com/tschm"
+  },
+  {
+    "login": "winklemad",
+    "id": 24911682,
+    "type": "User",
+    "contributions": 5,
+    "html_url": "https://github.com/winklemad"
+  },
+  {
+    "login": "kjgoodrick",
+    "id": 1909532,
+    "type": "User",
+    "contributions": 5,
+    "html_url": "https://github.com/kjgoodrick"
+  },
+  {
+    "login": "eeshsaxena",
+    "id": 139802361,
+    "type": "User",
+    "contributions": 4,
+    "html_url": "https://github.com/eeshsaxena"
+  },
+  {
+    "login": "bunnyloop7",
+    "id": 298346658,
+    "type": "User",
+    "contributions": 4,
+    "html_url": "https://github.com/bunnyloop7"
+  },
+  {
+    "login": "brenoca",
+    "id": 72074654,
+    "type": "User",
+    "contributions": 4,
+    "html_url": "https://github.com/brenoca"
+  },
+  {
+    "login": "pavelzw",
+    "id": 29506042,
+    "type": "User",
+    "contributions": 4,
+    "html_url": "https://github.com/pavelzw"
+  },
+  {
+    "login": "jpopesculian",
+    "id": 3604901,
+    "type": "User",
+    "contributions": 4,
+    "html_url": "https://github.com/jpopesculian"
+  },
+  {
+    "login": "Antyos",
+    "id": 17516195,
+    "type": "User",
+    "contributions": 4,
+    "html_url": "https://github.com/Antyos"
+  },
+  {
+    "login": "AH-Merii",
+    "id": 43741215,
+    "type": "User",
+    "contributions": 4,
+    "html_url": "https://github.com/AH-Merii"
+  },
+  {
+    "login": "MarcoGorelli",
+    "id": 33491632,
+    "type": "User",
+    "contributions": 3,
+    "html_url": "https://github.com/MarcoGorelli"
+  },
+  {
+    "login": "ktaletsk",
+    "id": 8834829,
+    "type": "User",
+    "contributions": 3,
+    "html_url": "https://github.com/ktaletsk"
+  },
+  {
+    "login": "sanzoghenzo",
+    "id": 977953,
+    "type": "User",
+    "contributions": 3,
+    "html_url": "https://github.com/sanzoghenzo"
+  },
+  {
+    "login": "kiwamizamurai",
+    "id": 24860100,
+    "type": "User",
+    "contributions": 3,
+    "html_url": "https://github.com/kiwamizamurai"
+  },
+  {
+    "login": "tetsugo02",
+    "id": 131431116,
+    "type": "User",
+    "contributions": 3,
+    "html_url": "https://github.com/tetsugo02"
+  },
+  {
+    "login": "szst11",
+    "id": 20880255,
+    "type": "User",
+    "contributions": 3,
+    "html_url": "https://github.com/szst11"
+  },
+  {
+    "login": "ffmiruz",
+    "id": 56591225,
+    "type": "User",
+    "contributions": 3,
+    "html_url": "https://github.com/ffmiruz"
+  },
+  {
+    "login": "pcbeingused33",
+    "id": 82875882,
+    "type": "User",
+    "contributions": 3,
+    "html_url": "https://github.com/pcbeingused33"
+  },
+  {
+    "login": "williambdean",
+    "id": 57733339,
+    "type": "User",
+    "contributions": 3,
+    "html_url": "https://github.com/williambdean"
+  },
+  {
+    "login": "wally-an",
+    "id": 68607983,
+    "type": "User",
+    "contributions": 3,
+    "html_url": "https://github.com/wally-an"
+  },
+  {
+    "login": "schlich",
+    "id": 21191435,
+    "type": "User",
+    "contributions": 3,
+    "html_url": "https://github.com/schlich"
+  },
+  {
+    "login": "BarokDG",
+    "id": 61631544,
+    "type": "User",
+    "contributions": 3,
+    "html_url": "https://github.com/BarokDG"
+  },
+  {
+    "login": "Bartok9",
+    "id": 259807879,
+    "type": "User",
+    "contributions": 3,
+    "html_url": "https://github.com/Bartok9"
+  },
+  {
+    "login": "bxff",
+    "id": 51504045,
+    "type": "User",
+    "contributions": 3,
+    "html_url": "https://github.com/bxff"
+  },
+  {
+    "login": "ericjanto",
+    "id": 55640281,
+    "type": "User",
+    "contributions": 3,
+    "html_url": "https://github.com/ericjanto"
+  },
+  {
+    "login": "olad5",
+    "id": 59811608,
+    "type": "User",
+    "contributions": 3,
+    "html_url": "https://github.com/olad5"
+  },
+  {
+    "login": "julio4",
+    "id": 30329843,
+    "type": "User",
+    "contributions": 3,
+    "html_url": "https://github.com/julio4"
+  },
+  {
+    "login": "mutongx",
+    "id": 18442649,
+    "type": "User",
+    "contributions": 3,
+    "html_url": "https://github.com/mutongx"
+  },
+  {
+    "login": "burrows99",
+    "id": 69508267,
+    "type": "User",
+    "contributions": 3,
+    "html_url": "https://github.com/burrows99"
+  },
+  {
+    "login": "SamarJyoti496",
+    "id": 69706834,
+    "type": "User",
+    "contributions": 3,
+    "html_url": "https://github.com/SamarJyoti496"
+  },
+  {
+    "login": "zilto",
+    "id": 68975210,
+    "type": "User",
+    "contributions": 3,
+    "html_url": "https://github.com/zilto"
+  },
+  {
+    "login": "tigretigre",
+    "id": 68277,
+    "type": "User",
+    "contributions": 3,
+    "html_url": "https://github.com/tigretigre"
+  },
+  {
+    "login": "gvarnavi",
+    "id": 19610677,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/gvarnavi"
+  },
+  {
+    "login": "Yaqoubj",
+    "id": 208371769,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/Yaqoubj"
+  },
+  {
+    "login": "YDX-2147483647",
+    "id": 73375426,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/YDX-2147483647"
+  },
+  {
+    "login": "VedantMadane",
+    "id": 6527493,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/VedantMadane"
+  },
+  {
+    "login": "Sushit-prog",
+    "id": 174958339,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/Sushit-prog"
+  },
+  {
+    "login": "stephenlf",
+    "id": 126091903,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/stephenlf"
+  },
+  {
+    "login": "seantur",
+    "id": 9903535,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/seantur"
+  },
+  {
+    "login": "sswatson",
+    "id": 8516843,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/sswatson"
+  },
+  {
+    "login": "rparkr",
+    "id": 93606249,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/rparkr"
+  },
+  {
+    "login": "harterrt-shopify",
+    "id": 88158685,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/harterrt-shopify"
+  },
+  {
+    "login": "Rowlando13",
+    "id": 67291205,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/Rowlando13"
+  },
+  {
+    "login": "Rosman-Carino",
+    "id": 63485928,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/Rosman-Carino"
+  },
+  {
+    "login": "robmck1995",
+    "id": 6895567,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/robmck1995"
+  },
+  {
+    "login": "robd518",
+    "id": 4267504,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/robd518"
+  },
+  {
+    "login": "Copilot",
+    "id": 198982749,
+    "type": "Bot",
+    "contributions": 2,
+    "html_url": "https://github.com/apps/copilot-swe-agent"
+  },
+  {
+    "login": "wlach",
+    "id": 20569,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/wlach"
+  },
+  {
+    "login": "sebkur",
+    "id": 1633488,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/sebkur"
+  },
+  {
+    "login": "shivang-raj",
+    "id": 271699711,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/shivang-raj"
+  },
+  {
+    "login": "Chinmayrawat15",
+    "id": 88652081,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/Chinmayrawat15"
+  },
+  {
+    "login": "LioSergent",
+    "id": 5408533,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/LioSergent"
+  },
+  {
+    "login": "pepijndevos",
+    "id": 168609,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/pepijndevos"
+  },
+  {
+    "login": "mauro-cerzosimo",
+    "id": 86149120,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/mauro-cerzosimo"
+  },
+  {
+    "login": "ashah03",
+    "id": 25287297,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/ashah03"
+  },
+  {
+    "login": "mrityu75",
+    "id": 186787816,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/mrityu75"
+  },
+  {
+    "login": "vavavavavavavavava",
+    "id": 159633814,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/vavavavavavavavava"
+  },
+  {
+    "login": "singlebeam",
+    "id": 2654822,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/singlebeam"
+  },
+  {
+    "login": "ouatu-ro",
+    "id": 22729030,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/ouatu-ro"
+  },
+  {
+    "login": "ohmdelta",
+    "id": 64962148,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/ohmdelta"
+  },
+  {
+    "login": "namupta-max",
+    "id": 203325969,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/namupta-max"
+  },
+  {
+    "login": "linfanqian",
+    "id": 124747129,
+    "type": "User",
+    "contributions": 2,
+    "html_url": "https://github.com/linfanqian"
+  }
+]

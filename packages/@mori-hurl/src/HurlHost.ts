@@ -24,8 +24,8 @@
  * const app = Http.toWebHandler(
  *   HurlHost.layer({
  *     root: "requests",
- *     variables: { api: "https://api.example.org" },
- *     secrets: { token: Redacted.make(process.env.API_TOKEN ?? "") },
+ *     variables: { github: "https://api.github.com" },
+ *     secrets: { github_auth: Redacted.make(`Bearer ${process.env.GITHUB_TOKEN}`) },
  *   }),
  *   { token: "secret" },
  * );
@@ -74,17 +74,17 @@ export interface Options {
    * host provides. Without it, those forms fail with `spool-unavailable`.
    */
   readonly spool?: Transfer.Spool | undefined;
-  /** Values every cell reads by name, such as `api` for the base URL of an API. */
+  /** Values every cell reads by name, such as `github` for the base URL of GitHub's API. */
   readonly variables?: Readonly<Record<string, Schema.Json>> | undefined;
   /** Secret values every cell reads by name, which mori never shows. */
   readonly secrets?: Readonly<Record<string, Redacted.Redacted<string>>> | undefined;
   /**
    * The URLs a request may reach, each an `http` or `https` URL such as
-   * `https://api.example.org/v1/`. Defaults to any HTTP or HTTPS URL.
+   * `https://api.github.com/repos/`. Defaults to any HTTP or HTTPS URL.
    *
    * A request matches an entry's scheme, host, and port exactly, and its path equals
-   * the entry's or continues past a `/`, so `https://api.example.org/v1` allows
-   * `/v1/orders` and refuses `/v10`. A URL with a user name or password, or one that
+   * the entry's or continues past a `/`, so `https://api.github.com/repos/marimo-team`
+   * allows `/repos/marimo-team/marimo` and refuses `/repos/marimo-team-fork`. A URL with a user name or password, or one that
    * reads a name its own cell sets, is refused. With a list, a cell may set only the
    * `[Options]` that keep a request where its URL points: no redirects, proxies,
    * `connect-to`, `resolve`, `unix-socket`, or `insecure`.

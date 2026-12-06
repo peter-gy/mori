@@ -1,53 +1,99 @@
-import * as ExampleApi from "@mori/hurl/ExampleApi";
+import * as NodeFs from "node:fs/promises";
+import * as NodeHttp from "node:http";
+import * as NodeOs from "node:os";
+import * as NodePath from "node:path";
+import * as Host from "@mori/core/Host";
+import * as Http from "@mori/core/Http";
+import * as Protocol from "@mori/core/Protocol";
+import * as GitHub from "@mori/hurl/testing/GitHub";
+import { JsHost } from "@mori/js";
 import { expect, it } from "vite-plus/test";
-import { Effect, Exit, Redacted, Scope } from "effect";
+import { Effect, Exit, Layer, Redacted, Scope } from "effect";
 import { Engines } from "../src/index.ts";
 import { document, follow, latest, open, until } from "./host.ts";
 
-it("feeds a live JavaScript value to a GET, hands its JSON rows to SQL and Lua, and holds a POST for an explicit run", async () => {
+const token = "js-token-2b9e";
+
+/**
+ * Serves the recorded GitHub API and a JavaScript host on loopback, and answers the
+ * `%%hurl` engine that reads them as `{{github}}`, `{{js_api}}`, and `{{js_token}}`.
+ */
+async function targets() {
   const scope = Scope.makeUnsafe();
-  const api = await Effect.runPromise(ExampleApi.serve().pipe(Scope.provide(scope)));
+  const github = await GitHub.serve();
+  const root = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-js-target-"));
+  const host = await Effect.runPromise(
+    JsHost.make({ root }).pipe(Scope.provide(scope)),
+  );
+  const app = Http.toWebHandler(Layer.succeed(Host.Service, host), { token });
+  const server = NodeHttp.createServer(Http.nodeListener(app));
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  const port = address === null || typeof address === "string" ? 0 : address.port;
+
+  return {
+    engine: Engines.hurl({
+      variables: {
+        github: github.url,
+        github_auth: "",
+        js_api: `http://127.0.0.1:${port}${Protocol.basePath}`,
+      },
+      secrets: { js_token: Redacted.make(token) },
+    }),
+    close: async () => {
+      server.closeAllConnections();
+      await new Promise((resolve) => {
+        server.close(resolve);
+      });
+      await app.dispose();
+      await github.close();
+      await Effect.runPromise(Scope.close(scope, Exit.void));
+      await NodeFs.rm(root, { recursive: true, force: true });
+    },
+  };
+}
+
+/** Creates a document on the JavaScript host, a request that changes it. */
+const create = (path: string, capture: string) =>
+  [
+    "%%hurl",
+    "POST {{js_api}}/notebooks",
+    "Authorization: Bearer {{js_token}}",
+    "Idempotency-Key: {{newUuid}}",
+    `{"project_id": "js", "path": "${path}"}`,
+    "HTTP 201",
+    "[Captures]",
+    capture,
+  ].join("\n");
+
+it("feeds a live JavaScript value to a GET, hands its JSON rows to SQL and Lua, and holds a POST for an explicit run", async () => {
+  const target = await targets();
   const source = await open(
     {
-      "shop.mori": document({
-        floor: "%%js\nconst min_price = 15;",
-        products: [
+      "contributors.mori": document({
+        top: "%%js\nconst top = 6;",
+        contributors: [
           "%%hurl",
-          "GET {{api}}/products",
+          "GET {{github}}/repos/marimo-team/marimo/contributors",
           "[Query]",
-          "per_page: 50",
-          "min_price: {{min_price}}",
+          "per_page: {{top}}",
           "HTTP 200",
           "[Captures]",
-          'products: jsonpath "$"',
+          'contributors: jsonpath "$"',
         ].join("\n"),
-        by_category:
-          "%%sql\nSELECT category, count(*) AS coffees FROM products GROUP BY category ORDER BY category",
-        count: "%%lua\nlocal count = #products",
-        order: [
-          "%%hurl",
-          "POST {{api}}/echo",
-          '{"bags": {{count}}}',
-          "HTTP 200",
-          "[Captures]",
-          'bags: jsonpath "$.bags"',
-        ].join("\n"),
-        doubled: "%%js\nconst doubled = bags * 2;",
+        by_type:
+          "%%sql\nSELECT type, count(*) AS people FROM contributors GROUP BY type ORDER BY type",
+        count: "%%lua\nlocal count = #contributors",
+        publish: create("top-{{count}}.js", 'made: jsonpath "$.path"'),
+        shout: "%%js\nconst shout = made.toUpperCase();",
       }),
     },
-    {
-      engines: [
-        Engines.sql(),
-        Engines.js(),
-        Engines.lua(),
-        Engines.hurl({
-          variables: { api: api.url },
-          secrets: { api_password: Redacted.make(api.password) },
-        }),
-      ],
-    },
+    { engines: [Engines.sql(), Engines.js(), Engines.lua(), target.engine] },
   );
-  const notebook = await source.notebook("shop.mori");
+  const notebook = await source.notebook("contributors.mori");
   const stream = follow(notebook.client);
   const variable = (name: string) =>
     [...stream.state.variables.values()].find((item) => item.name === name);
@@ -55,62 +101,58 @@ it("feeds a live JavaScript value to a GET, hands its JSON rows to SQL and Lua, 
   try {
     await until(() => stream.state.ready);
     await notebook.start();
-    await notebook.run("floor");
+    await notebook.run("top");
     await until(() => latest(stream.state, "count").outcome !== undefined);
-    expect(latest(stream.state, "products").outcome).toMatchObject({
+    expect(latest(stream.state, "contributors").outcome).toMatchObject({
       kind: "succeeded",
     });
-    expect(variable("products")).toMatchObject({ type: "table" });
-    expect(latest(stream.state, "by_category").outcome).toMatchObject({
+    expect(variable("contributors")).toMatchObject({ type: "table" });
+    expect(latest(stream.state, "by_type").outcome).toMatchObject({
       kind: "succeeded",
     });
-    expect(variable("count")?.preview).toBe("11");
-    expect(latest(stream.state, "order").execution).toBeUndefined();
+    expect(variable("count")?.preview).toBe("6");
+    expect(latest(stream.state, "publish").execution).toBeUndefined();
 
-    await notebook.run("doubled");
-    await until(() => latest(stream.state, "doubled").outcome !== undefined);
-    expect(latest(stream.state, "doubled").outcome).toMatchObject({
+    await notebook.run("shout");
+    await until(() => latest(stream.state, "shout").outcome !== undefined);
+    expect(latest(stream.state, "shout").outcome).toMatchObject({
       kind: "skipped",
       reason: "manual",
     });
 
-    await notebook.run("order");
-    await until(() => variable("doubled") !== undefined);
-    expect(variable("bags")?.preview).toBe("11");
-    expect(variable("doubled")?.preview).toBe("22");
-    const ordered = latest(stream.state, "order").execution?.id;
+    await notebook.run("publish");
+    await until(() => variable("shout") !== undefined);
+    expect(variable("made")?.preview).toBe('"top-6.js"');
+    expect(variable("shout")?.preview).toBe("'TOP-6.JS'");
+    const published = latest(stream.state, "publish").execution?.id;
 
-    await notebook.replace("floor", "%%js\nconst min_price = 18;");
-    await notebook.run("floor");
-    await until(() => variable("count")?.preview === "4");
-    expect(latest(stream.state, "order").execution?.id).toBe(ordered);
+    await notebook.replace("top", "%%js\nconst top = 3;");
+    await notebook.run("top");
+    await until(() => variable("count")?.preview === "3");
+    expect(latest(stream.state, "publish").execution?.id).toBe(published);
   } finally {
     stream.close();
     await source.close();
-    await Effect.runPromise(Scope.close(scope, Exit.void));
+    await target.close();
   }
 }, 60_000);
 
 it("leaves a %%hurl reader a manual cell holds out of a rerun, with its result", async () => {
-  const scope = Scope.makeUnsafe();
-  const api = await Effect.runPromise(ExampleApi.serve().pipe(Scope.provide(scope)));
+  const target = await targets();
   const source = await open(
     {
       "held.mori": document({
         quantity: "%%js\nconst quantity = 1;",
-        order: [
-          "%%hurl",
-          "POST {{api}}/echo",
-          '{"id": 7, "quantity": {{quantity}}}',
-          "HTTP 200",
-          "[Captures]",
-          'order_id: jsonpath "$.id"',
-        ].join("\n"),
-        status: "%%hurl\nGET {{api}}/products/{{order_id}}?q={{quantity}}\nHTTP 200",
+        publish: create(
+          "held-{{quantity}}-{{newUuid}}.js",
+          'notebook: jsonpath "$.id"',
+        ),
+        status:
+          "%%hurl\nGET {{js_api}}/notebooks/{{notebook}}/value?name=x&execution_id=e{{quantity}}&update=0\nAuthorization: Bearer {{js_token}}\nHTTP *",
         twice: "%%js\nconst twice = quantity * 2;",
       }),
     },
-    { engines: [Engines.js(), Engines.hurl({ variables: { api: api.url } })] },
+    { engines: [Engines.js(), target.engine] },
   );
   const notebook = await source.notebook("held.mori");
   const stream = follow(notebook.client);
@@ -119,7 +161,7 @@ it("leaves a %%hurl reader a manual cell holds out of a rerun, with its result",
     await until(() => stream.state.ready);
     await notebook.start();
     await notebook.run("quantity");
-    await notebook.run("order");
+    await notebook.run("publish");
     await until(() => latest(stream.state, "status").outcome !== undefined);
     const status = latest(stream.state, "status");
 
@@ -135,6 +177,6 @@ it("leaves a %%hurl reader a manual cell holds out of a rerun, with its result",
   } finally {
     stream.close();
     await source.close();
-    await Effect.runPromise(Scope.close(scope, Exit.void));
+    await target.close();
   }
 }, 60_000);

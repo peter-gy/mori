@@ -2,8 +2,12 @@ import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "@effect/vitest";
+import { Redacted } from "effect";
 import { Hurl } from "../src/index.ts";
 import { notebookFile, open, result } from "./host.ts";
+
+const repository = "GET {{github}}/repos/marimo-team/marimo";
+const secret = "binaries-secret-5d1e";
 
 /**
  * A directory whose `hurlfmt` is the installed one and whose `hurl` reports its version
@@ -71,20 +75,20 @@ describe("a hurl that misbehaves", () => {
       ]),
     );
     const s = await open(
-      { "report.hurl": notebookFile({ health: "GET {{api}}/health\nHTTP 200" }) },
-      { binaries: directory },
+      { "report.hurl": notebookFile({ repo: `${repository}\nHTTP 200` }) },
+      { binaries: directory, secrets: { token: Redacted.make(secret) } },
     );
 
     try {
       const notebook = await s.notebook("report.hurl");
 
       await notebook.start();
-      await notebook.run("health");
-      const found = result(await notebook.state(), "health").outcome;
+      await notebook.run("repo");
+      const found = result(await notebook.state(), "repo").outcome;
 
       expect(found).toMatchObject({ kind: "failed", error: { name: "HurlError" } });
       expect(JSON.stringify(found)).toContain("***");
-      expect(JSON.stringify(found)).not.toContain(s.password);
+      expect(JSON.stringify(found)).not.toContain(secret);
     } finally {
       await s.close();
       await NodeFs.rm(directory, { recursive: true, force: true });
@@ -94,7 +98,7 @@ describe("a hurl that misbehaves", () => {
   it("leaves no runtime directory behind when hurl cannot start", async () => {
     const directory = await binaries("[]");
     const s = await open(
-      { "gone.hurl": notebookFile({ health: "GET {{api}}/health\nHTTP 200" }) },
+      { "gone.hurl": notebookFile({ repo: `${repository}\nHTTP 200` }) },
       { binaries: directory },
     );
     const temporary = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-tmp-"));

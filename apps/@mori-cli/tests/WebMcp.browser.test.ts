@@ -13,7 +13,7 @@ import * as AgentTools from "@mori/agent/Tools";
 import * as WebMcp from "@mori/agent/WebMcp";
 import * as Host from "@mori/core/Host";
 import { HurlHost } from "@mori/hurl";
-import * as ExampleApi from "@mori/hurl/ExampleApi";
+import * as GitHub from "@mori/hurl/testing/GitHub";
 import { JsHost } from "@mori/js";
 import { Effect, Exit, Layer, Schema, Scope } from "effect";
 import * as Playwright from "playwright";
@@ -88,16 +88,16 @@ beforeAll(async () => {
   const requests = NodePath.join(directory, "requests");
   await NodeFs.mkdir(requests);
   await NodeFs.writeFile(
-    NodePath.join(requests, "shop.hurl"),
+    NodePath.join(requests, "repo.hurl"),
     [
-      "# @cell catalog",
-      "GET {{api}}/catalog",
+      "# @cell repo",
+      "GET {{github}}/repos/marimo-team/marimo",
       "HTTP 200",
       "",
-      "# @cell order",
-      "POST {{api}}/echo",
-      '{"quantity": 1}',
-      "HTTP 200",
+      "# @cell issue",
+      "POST {{github}}/repos/marimo-team/marimo/issues",
+      '{"title": "Hello"}',
+      "HTTP 201",
       "",
     ].join("\n"),
   );
@@ -115,9 +115,12 @@ beforeAll(async () => {
         discovery: false,
         name: "memory",
       });
-      const api = yield* ExampleApi.serve();
+      const github = yield* Effect.acquireRelease(
+        Effect.promise(() => GitHub.serve()),
+        (served) => Effect.promise(() => served.close()),
+      );
       const hurl = yield* serveHost({
-        host: HurlHost.layer({ root: requests, variables: { api: api.url } }),
+        host: HurlHost.layer({ root: requests, variables: { github: github.url } }),
         port: 0,
         discovery: false,
         name: "mori-hurl",
@@ -601,7 +604,7 @@ it("registers on Chromium's own WebMCP and answers a call", async () => {
 it("asks the person before an agent runs a manual cell, an unknown one, or code that may write", async () => {
   const page = await open();
   try {
-    await workspace(page, "shop");
+    await workspace(page, "repo");
     const declined = { problem: { type: "urn:mori:agent:declined" } };
     const decline = async (name: string, input: Schema.Json, title: string) => {
       const pending = call(page, name, input);
@@ -614,7 +617,7 @@ it("asks the person before an agent runs a manual cell, an unknown one, or code 
 
     await decline(
       "runtime_run",
-      { cells: ["order"] },
+      { cells: ["issue"] },
       "An agent asks to run a manual cell",
     );
     await decline(
@@ -624,10 +627,12 @@ it("asks the person before an agent runs a manual cell, an unknown one, or code 
     );
     await decline(
       "runtime_execute",
-      { code: 'POST {{api}}/echo\n{"quantity": 2}\nHTTP 200' },
+      {
+        code: 'POST {{github}}/repos/marimo-team/marimo/issues\n{"title": "Again"}\nHTTP 201',
+      },
       "An agent asks to run code",
     );
-    expect(await call(page, "runtime_run", { cells: ["catalog"] })).toMatchObject({
+    expect(await call(page, "runtime_run", { cells: ["repo"] })).toMatchObject({
       run: { outcome: "succeeded" },
     });
     const read = Schema.decodeUnknownSync(
@@ -637,7 +642,7 @@ it("asks the person before an agent runs a manual cell, an unknown one, or code 
         ),
       }),
     )(await call(page, "notebook_read"));
-    expect(read.cells.find((cell) => cell.name === "order")?.status).toBe("unexecuted");
+    expect(read.cells.find((cell) => cell.name === "issue")?.status).toBe("unexecuted");
   } finally {
     await page.close();
   }

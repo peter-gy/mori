@@ -416,7 +416,7 @@ it.live("asks the person before a run that names cells or runs scratch code", ()
     expect(questions).toHaveLength(2);
 
     answer = { _tag: "Declined" };
-    const code = 'POST {{api}}/orders\n{"quantity": 1}';
+    const code = 'POST {{github}}/repos/marimo-team/marimo/issues\n{"title": "Hello"}';
     expect(
       yield* Effect.promise(() => fake.execute("runtime_execute", { code })),
     ).toMatchObject({ problem: { type: "urn:mori:agent:declined" } });

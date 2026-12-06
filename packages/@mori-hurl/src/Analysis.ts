@@ -382,7 +382,7 @@ export function parseCell(code: string, parsed: Hurl.Parsed): Cell {
   }
   const defs = definitions(parsed.entries);
   const reserved = defs.find((name) => functions.has(name));
-  // A comment can end any line, as in `GET {{api}}/a # see {{b}}`, and `hurlfmt`
+  // A comment can end any line, as in `GET {{github}}/a # see {{b}}`, and `hurlfmt`
   // leaves it out. A name reads only when a value it kept spells its template, or is
   // the name alone, as `hurlfmt` writes an assert's bare placeholder.
   const bare = new Set(
