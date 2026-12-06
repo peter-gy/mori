@@ -1,6 +1,6 @@
 # Cell syntax
 
-A host publishes `mori.syntax` on the notebook stream to tell clients how to read and edit each cell: the language to edit and highlight it in, the literals a client may rewrite in place, and the span of SQL the cell evaluates. Each host's own parser produces the record, so a client edits a Lua literal, a JavaScript literal, and a Python literal through the same rules.
+A host publishes `mori.syntax` on the notebook stream to tell clients how to read and edit each cell: the language to edit and highlight it in, the literals a client may rewrite in place, the span of SQL the cell evaluates, and whether the cell is manual. Each host's own parser produces the record, so a client edits a Lua literal, a JavaScript literal, and a Python literal through the same rules.
 
 ```json
 {
@@ -21,7 +21,8 @@ A host publishes `mori.syntax` on the notebook stream to tell clients how to rea
           "literal": { "kind": "number", "value": 0.08, "integer": false }
         }
       ],
-      "sql": null
+      "sql": null,
+      "manual": false
     },
     "orders": {
       "etag": "c4",
@@ -33,7 +34,8 @@ A host publishes `mori.syntax` on the notebook stream to tell clients how to rea
           "end": { "line": 3, "character": 4 }
         },
         "quoted": { "quote": "\"\"\"", "escapes": true, "braces": true }
-      }
+      },
+      "manual": false
     }
   }
 }
@@ -81,3 +83,9 @@ A host declares only literals whose language accepts these spellings. A runtime 
 - With `braces`, `{{` and `}}` stand for one brace each, as in a Python f-string.
 
 A client decodes a selection inside the span by these rules before running it as SQL, and encodes inserted text the reverse way. While a draft keeps the code before and after the span, the span is the code between them.
+
+## Manual cells
+
+`manual` is true for a cell that runs only when a run names it, because running it changes something outside the notebook. An HTTP cell that sends a POST, PUT, PATCH, or DELETE request, or a GraphQL mutation, is manual, while one that sends a GET or a GraphQL query is not.
+
+A host never runs a manual cell as a dependent of a cell it runs, nor as an ancestor that a requested cell needs. A requested cell whose manual ancestor needs a run completes `skipped` with the reason `manual`, and names that ancestor in `related`. A client that runs a notebook's stale cells, as Run stale and `runtime_run` without cells do, leaves manual cells out, and a person or an agent runs one by naming it. Freshness stays as the core defines it: a manual cell whose inputs changed reads outdated until someone runs it.

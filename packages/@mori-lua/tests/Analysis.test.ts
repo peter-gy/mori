@@ -155,6 +155,7 @@ describe("cell syntax", () => {
       ),
     ).toEqual({
       language: "lua",
+      manual: false,
       sql: null,
       parameters: [
         {

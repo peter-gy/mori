@@ -2,9 +2,11 @@
  * Which cells a composite run evaluates, and in which engine segments.
  *
  * A plan starts from the requested cells, adds their descendants across engines under
- * `autorun`, and adds every ancestor whose result is not {@link current}. Two rules close
- * it, so every value a consumer reads exists as bytes and no child needs work the plan
- * left out:
+ * `autorun`, and adds every ancestor whose result is not {@link current}. A manual cell,
+ * such as a `%%hurl` POST, joins a plan only when the run names it: it is never added as
+ * a descendant or an ancestor, and a cell that needs it to run waits on it instead. Two
+ * rules close the plan, so every value a consumer reads exists as bytes and no child
+ * needs work the plan left out:
  *
  * - A consumer reads a foreign name only through a pinned capture of the revision it
  *   reads. A current producer with no such capture joins the plan, so its segment runs
@@ -149,6 +151,8 @@ function current(input: Omit<Input, "requested" | "mode">) {
 export interface Planned {
   readonly cells: ReadonlyArray<string>;
   readonly steps: ReadonlyArray<Step>;
+  /** Each planned cell a manual ancestor keeps from running, with that ancestor. */
+  readonly waiting: ReadonlyMap<string, string>;
 }
 
 /** Plans a run. */
@@ -165,16 +169,37 @@ export function make(input: Input): Planned {
   }
 
   const selected = new Set(input.requested.filter((id) => document.cells.has(id)));
+  const manual = (id: string) =>
+    analysis.info.get(id)?.manual === true && !input.requested.includes(id);
+  const waiting = new Map<string, string>();
+  const wait = (id: string, on: string) => {
+    if (!waiting.has(id)) {
+      waiting.set(id, on);
+    }
+  };
 
   if (input.mode === "autorun") {
     for (const id of selected) {
       for (const child of children.get(id) ?? []) {
-        selected.add(child);
+        if (!manual(child)) {
+          selected.add(child);
+        }
       }
     }
   }
 
   const isCurrent = current(input);
+  /** Whether `to` reads from `from`, directly or through other cells. */
+  const reaches = (from: string, to: string): boolean => {
+    const seen = new Set<string>();
+    const visit = (id: string): boolean =>
+      parentsOf(id).some(
+        (parent) =>
+          parent === from || (!seen.has(parent) && (seen.add(parent), visit(parent))),
+      );
+
+    return visit(to);
+  };
   const foreignReads = (id: string) => {
     const engine = engineOf(analysis, id);
 
@@ -232,8 +257,12 @@ export function make(input: Input): Planned {
           });
 
         if (!isCurrent(parent) || missing) {
-          selected.add(parent);
-          changed = true;
+          if (manual(parent)) {
+            wait(id, parent);
+          } else {
+            selected.add(parent);
+            changed = true;
+          }
         }
       }
     }
@@ -279,8 +308,16 @@ export function make(input: Input): Planned {
 
       for (const id of ancestors) {
         if (stale.has(id) && !selected.has(id)) {
-          selected.add(id);
-          changed = true;
+          if (manual(id)) {
+            for (const reader of selected) {
+              if (engineOf(analysis, reader) === engine && reaches(id, reader)) {
+                wait(reader, id);
+              }
+            }
+          } else {
+            selected.add(id);
+            changed = true;
+          }
         }
       }
     }
@@ -332,5 +369,5 @@ export function make(input: Input): Planned {
     }
   }
 
-  return { cells, steps };
+  return { cells, steps, waiting };
 }

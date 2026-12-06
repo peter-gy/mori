@@ -69,7 +69,7 @@ const syntax: Backend.Backend["syntax"] = {
     const value = Number(literal);
 
     if (name === undefined || equals === undefined || literal === undefined) {
-      return { language: "plaintext", parameters: [], sql: null };
+      return { language: "plaintext", parameters: [], sql: null, manual: false };
     }
     const start = name.length + equals.length;
 
@@ -88,6 +88,7 @@ const syntax: Backend.Backend["syntax"] = {
           ]
         : [],
       sql: null,
+      manual: false,
     };
   },
 };

@@ -93,6 +93,8 @@ export interface RunState {
   readonly executions: Map<string, Mirrored>;
   /** Why a cell did not succeed in this run, so its readers skip. */
   readonly causes: Map<string, { readonly reason: string; readonly cause: string }>;
+  /** The planned cells a manual ancestor keeps from running, with that ancestor. */
+  waiting: ReadonlyMap<string, string>;
   /** Why a name has no capture in this run. */
   readonly transfers: Map<string, string>;
   /** Whether an execution of the run failed. */

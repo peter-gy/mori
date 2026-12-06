@@ -146,6 +146,7 @@ it("describes each literal of a cell that only assigns literals", () => {
     ),
   ).toEqual({
     language: "javascript",
+    manual: false,
     parameters: [
       {
         name: "beta",

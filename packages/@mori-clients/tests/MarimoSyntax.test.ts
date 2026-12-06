@@ -40,6 +40,7 @@ describe("the marimo convention", () => {
 
     expect(MarimoSyntax.describe(code)).toEqual({
       language: "python",
+      manual: false,
       parameters: [],
       sql: {
         range: { start: { line: 1, character: 8 }, end: { line: 3, character: 4 } },

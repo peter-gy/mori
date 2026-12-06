@@ -569,6 +569,7 @@ describe("cell syntax", () => {
                 },
               ],
               sql: null,
+              manual: false,
             },
           },
         },

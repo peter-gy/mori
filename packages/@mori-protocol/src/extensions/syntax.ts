@@ -1,6 +1,7 @@
 /**
  * How a client reads and edits each cell's source: its language, the literals a client
- * may rewrite in place, and the span of SQL a cell embeds.
+ * may rewrite in place, the span of SQL a cell embeds, and whether the cell runs only
+ * when a run names it.
  *
  * A host parses its own language and publishes the result as `mori.syntax`, so a client
  * never guesses a host's language from file names or source patterns. The
@@ -76,6 +77,13 @@ export const Cell = Schema.Struct({
   parameters: Schema.Array(Parameter),
   /** The SQL the cell evaluates, or null when it has none. */
   sql: Schema.NullOr(Embedded),
+  /**
+   * Whether the cell runs only when a run names it, because running it changes
+   * something outside the notebook, as an HTTP POST does. The host never runs it as a
+   * dependent or as an ancestor another cell needs, and clients leave it out of the
+   * stale cells they run.
+   */
+  manual: Schema.Boolean,
 }).annotate({ identifier: "MoriSyntaxCell" });
 export type Cell = typeof Cell.Type;
 

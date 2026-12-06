@@ -1039,6 +1039,7 @@ group("documents", () => {
                 language: code.startsWith("let") ? "mock" : "plaintext",
                 parameters: [],
                 sql: null,
+                manual: false,
               };
             },
           },

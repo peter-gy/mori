@@ -382,7 +382,12 @@ describe("NotebookSession", () => {
       mock: {
         syntax: {
           language: "mock",
-          describe: () => ({ language: "mock", parameters: [], sql: null }),
+          describe: () => ({
+            language: "mock",
+            parameters: [],
+            sql: null,
+            manual: false,
+          }),
         },
       },
     });
@@ -455,7 +460,12 @@ describe("NotebookSession", () => {
       mock: {
         syntax: {
           language: "mock",
-          describe: () => ({ language: "mock", parameters: [], sql: null }),
+          describe: () => ({
+            language: "mock",
+            parameters: [],
+            sql: null,
+            manual: false,
+          }),
         },
       },
     });

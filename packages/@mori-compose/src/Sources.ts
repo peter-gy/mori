@@ -542,8 +542,13 @@ export const prepare = (
     if (runtime === null || analysis === null || running(state)) {
       return;
     }
+    // A manual cell changes something outside the notebook, so a link never runs it.
     const cells = Object.entries(analysis.cells)
-      .filter(([, cell]) => cell.defs.some((def) => defs.includes(def)))
+      .filter(
+        ([id, cell]) =>
+          cell.defs.some((def) => defs.includes(def)) &&
+          state.syntax?.cells[id]?.manual !== true,
+      )
       .map(([id]) => ({ id }));
     if (cells.length === 0) {
       return;

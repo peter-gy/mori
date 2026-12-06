@@ -23,6 +23,7 @@ import * as Protocol from "@mori/core/Protocol";
 import { Deferred, Effect, Schema, Scope, Semaphore } from "effect";
 import * as Grammar from "./Grammar.ts";
 import type * as Projection from "./Projection.ts";
+import * as Syntax from "./Syntax.ts";
 
 /** A composite analysis that could not be computed. */
 export class AnalysisError extends Schema.TaggedError<AnalysisError>()(
@@ -40,6 +41,11 @@ export interface Cell {
   readonly parsed: Grammar.Parsed;
   /** The engine kind that evaluates it, or null for Markdown and cells no engine runs. */
   readonly engine: string | null;
+  /**
+   * Whether the cell runs only when a run names it, as its engine describes it, such
+   * as an HTTP POST in a `%%hurl` cell.
+   */
+  readonly manual: boolean;
 }
 
 /** The composite analysis of one revision. */
@@ -89,7 +95,7 @@ function classify(
 ): Classified {
   const parsed = Grammar.parse(cell.code);
   const blocked = (kind: string, message: string): Classified => ({
-    cell: { id: cell.id, parsed, engine: null },
+    cell: { id: cell.id, parsed, engine: null, manual: false },
     blocked: diagnostic(kind, message),
   });
 
@@ -101,10 +107,13 @@ function classify(
     const link = Grammar.link(parsed);
     return typeof link === "string"
       ? blocked("invalid-link", link)
-      : { cell: { id: cell.id, parsed, engine: "link" }, blocked: null };
+      : { cell: { id: cell.id, parsed, engine: "link", manual: false }, blocked: null };
   }
   if (parsed.kind === "md") {
-    return { cell: { id: cell.id, parsed, engine: null }, blocked: null };
+    return {
+      cell: { id: cell.id, parsed, engine: null, manual: false },
+      blocked: null,
+    };
   }
 
   const projection = projections.get(parsed.kind);
@@ -125,7 +134,15 @@ function classify(
     );
   }
 
-  return { cell: { id: cell.id, parsed, engine: parsed.kind }, blocked: null };
+  return {
+    cell: {
+      id: cell.id,
+      parsed,
+      engine: parsed.kind,
+      manual: Syntax.syntax.describe(cell.code).manual,
+    },
+    blocked: null,
+  };
 }
 
 /** Cells that depend on each other, as strongly connected sets of two or more. */

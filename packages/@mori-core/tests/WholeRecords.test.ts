@@ -83,7 +83,12 @@ const scripted = () => {
       forget: () => Effect.void,
       syntax: {
         language: "mock",
-        describe: () => ({ language: "mock", parameters: [], sql: null }),
+        describe: () => ({
+          language: "mock",
+          parameters: [],
+          sql: null,
+          manual: false,
+        }),
       },
     });
   };

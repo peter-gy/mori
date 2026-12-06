@@ -758,7 +758,12 @@ function parameterLiteral(
  * `const growth = 0.08;`.
  */
 export function describe(code: string): Syntax.Description {
-  const description = { language: "javascript", parameters: [], sql: null };
+  const description = {
+    language: "javascript",
+    parameters: [],
+    sql: null,
+    manual: false,
+  };
   let program: Acorn.Program;
 
   try {

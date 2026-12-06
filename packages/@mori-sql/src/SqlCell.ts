@@ -434,6 +434,7 @@ export function describeSqlCell(code: string): Syntax.Description {
         language: "python",
         parameters: parameter ? [parameter] : [],
         sql: null,
+        manual: false,
       };
     }
     case "sql": {
@@ -444,6 +445,7 @@ export function describeSqlCell(code: string): Syntax.Description {
           language: "sql",
           parameters: [],
           sql: { range: Syntax.range(code, 0, code.length), quoted: null },
+          manual: false,
         };
       }
       const [, prefix, quote] = head;
@@ -465,12 +467,13 @@ export function describeSqlCell(code: string): Syntax.Description {
             braces: prefix.toLowerCase().includes("f"),
           },
         },
+        manual: false,
       };
     }
     case "markdown":
     case "import":
     case "export":
-      return { language: "python", parameters: [], sql: null };
+      return { language: "python", parameters: [], sql: null, manual: false };
   }
 }
 

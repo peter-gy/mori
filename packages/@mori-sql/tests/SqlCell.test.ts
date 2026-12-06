@@ -76,6 +76,7 @@ describe("describeSqlCell", () => {
   it("declares the SQL of a raw query cell as the whole cell", () => {
     expect(Cell.describeSqlCell("SELECT 1\nFROM t")).toEqual({
       language: "sql",
+      manual: false,
       parameters: [],
       sql: {
         range: { start: { line: 0, character: 0 }, end: { line: 1, character: 6 } },
@@ -96,6 +97,7 @@ describe("describeSqlCell", () => {
   it("declares the literal of a parameter cell, unless it is None", () => {
     expect(Cell.describeSqlCell("threshold = 0.5  # share")).toEqual({
       language: "python",
+      manual: false,
       parameters: [
         {
           name: "threshold",

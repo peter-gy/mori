@@ -119,5 +119,5 @@ function sqlOf(code: string): Syntax.Embedded | null {
 
 /** Describes one marimo cell by the marimo convention. */
 export function describe(code: string): Syntax.Description {
-  return { language, parameters: parametersOf(code), sql: sqlOf(code) };
+  return { language, parameters: parametersOf(code), sql: sqlOf(code), manual: false };
 }

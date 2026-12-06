@@ -1200,7 +1200,7 @@ function parameterLiteral(
  * `local floor = 160`.
  */
 export function describe(code: string): Syntax.Description {
-  const description = { language: "lua", parameters: [], sql: null };
+  const description = { language: "lua", parameters: [], sql: null, manual: false };
   let chunk: Lua.Chunk;
   let text: string;
 

@@ -139,6 +139,7 @@ describe("syntax", () => {
       ),
     ).toEqual({
       language: "malloy",
+      manual: false,
       sql: null,
       parameters: [
         {

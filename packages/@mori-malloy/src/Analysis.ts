@@ -955,11 +955,11 @@ export function describe(code: string): Syntax.Description {
   const parsed = parseCell(code);
 
   if (parsed.kind === "markdown") {
-    return { language: "markdown", parameters: [], sql: null };
+    return { language: "markdown", parameters: [], sql: null, manual: false };
   }
 
   if (parsed.kind === "sql") {
-    return { language: "sql", parameters: [], sql: null };
+    return { language: "sql", parameters: [], sql: null, manual: false };
   }
 
   return {
@@ -976,6 +976,7 @@ export function describe(code: string): Syntax.Description {
           ],
     ),
     sql: null,
+    manual: false,
   };
 }
 

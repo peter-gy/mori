@@ -227,10 +227,15 @@ export function inspect(
   const freshness = Freshness.compute(state);
   const residency = Freshness.residency(state);
 
+  // A manual cell changes something outside the notebook, so only a person runs it.
   const stale = order.filter((id) => {
     const cell = freshness.get(id);
 
-    return cell !== undefined && Freshness.needsRun(cell, residency.get(id));
+    return (
+      cell !== undefined &&
+      Freshness.needsRun(cell, residency.get(id)) &&
+      state.syntax?.cells[id]?.manual !== true
+    );
   });
 
   return { state, graph, freshness, residency, stale };

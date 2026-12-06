@@ -75,7 +75,7 @@ const literalOf = (written: string): Snapshot.Parameter["literal"] | undefined =
  */
 const syntax = (
   code: string,
-): Pick<Snapshot.Cell, "language" | "parameters" | "sql"> => {
+): Pick<Snapshot.Cell, "language" | "parameters" | "sql" | "manual"> => {
   const lines = code.split("\n");
   const line = lines.length - 1;
   const [, name, written] = /^(\w+) = (.+)$/.exec(lines[line] ?? "") ?? [];
@@ -97,6 +97,7 @@ const syntax = (
             },
           ],
     sql: null,
+    manual: false,
   };
 };
 
