@@ -1,6 +1,7 @@
 import { Schema } from "effect";
 import { Schemas } from "@mori/protocol/Schemas";
 import { describe, expect, it } from "@effect/vitest";
+import * as Syntax from "@mori/protocol/Syntax";
 import * as Snapshot from "../src/Snapshot.ts";
 import { bound, cell, live, ran, state } from "./fixtures.ts";
 
@@ -50,6 +51,30 @@ const outcome = (execution: ReturnType<typeof ran>, settled: unknown) =>
     ...execution,
     state: { ...execution.state, outcome: settled },
   });
+
+/** A Python syntax record for `cells` that marks the cell `manual` as manual. */
+const manualSyntax = (
+  cells: ReadonlyArray<ReturnType<typeof cell>>,
+  manual: string,
+  parameters: (typeof Syntax.Syntax.Encoded)["cells"][string]["parameters"] = [],
+) =>
+  ({
+    notebook_id: "n1",
+    document_etag: "doc-1",
+    language: "python",
+    cells: Object.fromEntries(
+      cells.map((item) => [
+        item.id,
+        {
+          etag: item.etag,
+          language: "python",
+          parameters: item.id === manual ? parameters : [],
+          sql: null,
+          manual: item.id === manual,
+        },
+      ]),
+    ),
+  }) satisfies typeof Syntax.Syntax.Encoded;
 
 /** An execution skipped because `growth` failed, relating the cells involved. */
 const skipped = (id: string) => ({
@@ -138,6 +163,27 @@ describe("Snapshot.fromState", () => {
       "forecast",
       "summary",
     ]);
+  });
+
+  it("leaves the cells a manual cell holds out of Run stale, with their results", () => {
+    const edited = cell("growth", "growth = 0.09");
+    const snapshot = Snapshot.fromState({
+      ...settled,
+      cells: new Map([...settled.cells, ["growth", edited]]),
+      syntax: Schema.decodeUnknownSync(Syntax.Syntax)(
+        manualSyntax([edited, forecast, summary], "forecast"),
+      ),
+    });
+
+    expect(
+      snapshot.cells.map((item) => [item.id, item.status, item.manual, item.waitsFor]),
+    ).toEqual([
+      ["growth", "outdated", false, null],
+      ["forecast", "outdated", true, null],
+      ["summary", "outdated", false, "forecast"],
+    ]);
+    expect(snapshot.cells[2]?.execution).toBe("e3");
+    expect(Snapshot.stale(snapshot).map((item) => item.id)).toEqual(["growth"]);
   });
 
   it("keeps every result of a runtime that ended current, needing a run until it runs again", () => {

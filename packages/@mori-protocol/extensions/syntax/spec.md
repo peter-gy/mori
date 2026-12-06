@@ -86,6 +86,8 @@ A client decodes a selection inside the span by these rules before running it as
 
 ## Manual cells
 
-`manual` is true for a cell that runs only when a run names it, because running it changes something outside the notebook. An HTTP cell that sends a POST, PUT, PATCH, or DELETE request, or a GraphQL mutation, is manual, while one that sends a GET or a GraphQL query is not.
+`manual` is true for a cell that runs only when a run names it, because running it changes something outside the notebook. An HTTP cell that sends a POST, PUT, PATCH, or DELETE request, or a GraphQL mutation, is manual, while one that sends a GET, or a GraphQL query in a POST, is not.
 
-A host never runs a manual cell as a dependent of a cell it runs, nor as an ancestor that a requested cell needs. A requested cell whose manual ancestor needs a run completes `skipped` with the reason `manual`, and names that ancestor in `related`. A client that runs a notebook's stale cells, as Run stale and `runtime_run` without cells do, leaves manual cells out, and a person or an agent runs one by naming it. Freshness stays as the core defines it: a manual cell whose inputs changed reads outdated until someone runs it.
+A host never runs a manual cell as a dependent of a cell it runs, nor as an ancestor that a requested cell needs. A manual cell needs a run when its result is not current or the run reruns one of its ancestors. A dependent whose manual ancestor needs a run stays out of the run and keeps its result, and a requested cell whose manual ancestor needs a run completes `skipped` with the reason `manual`, and names that ancestor in `related`.
+
+A client that runs a notebook's stale cells, as Run stale and `runtime_run` without cells do, leaves out manual cells and every cell one holds: a cell whose parent needs a run, or failed, and is manual or held itself. `Freshness.held` in `@mori/clients` implements that rule. A control that edits a cell, such as a parameter control, never runs a manual cell after the edit, and a person or an agent runs one by naming it. Freshness stays as the core defines it: a manual cell whose inputs changed reads outdated until someone runs it.

@@ -90,3 +90,51 @@ it("feeds a live JavaScript value to a GET, hands its JSON rows to SQL and Lua, 
     await Effect.runPromise(Scope.close(scope, Exit.void));
   }
 }, 60_000);
+
+it("leaves a %%hurl reader a manual cell holds out of a rerun, with its result", async () => {
+  const scope = Scope.makeUnsafe();
+  const api = await Effect.runPromise(ExampleApi.serve().pipe(Scope.provide(scope)));
+  const source = await open(
+    {
+      "held.mori": document({
+        quantity: "%%js\nconst quantity = 1;",
+        order: [
+          "%%hurl",
+          "POST {{api}}/echo",
+          '{"id": 7, "quantity": {{quantity}}}',
+          "HTTP 200",
+          "[Captures]",
+          'order_id: jsonpath "$.id"',
+        ].join("\n"),
+        status: "%%hurl\nGET {{api}}/products/{{order_id}}?q={{quantity}}\nHTTP 200",
+        twice: "%%js\nconst twice = quantity * 2;",
+      }),
+    },
+    { engines: [Engines.js(), Engines.hurl({ variables: { api: api.url } })] },
+  );
+  const notebook = await source.notebook("held.mori");
+  const stream = follow(notebook.client);
+
+  try {
+    await until(() => stream.state.ready);
+    await notebook.start();
+    await notebook.run("quantity");
+    await notebook.run("order");
+    await until(() => latest(stream.state, "status").outcome !== undefined);
+    const status = latest(stream.state, "status");
+
+    expect(status.outcome).toMatchObject({ kind: "succeeded" });
+    await notebook.replace("quantity", "%%js\nconst quantity = 2;");
+    const before = latest(stream.state, "twice").execution?.id;
+
+    await notebook.run("quantity");
+    await until(() => latest(stream.state, "twice").execution?.id !== before);
+    await until(() => latest(stream.state, "twice").outcome !== undefined);
+    expect(latest(stream.state, "status").execution?.id).toBe(status.execution?.id);
+    expect(latest(stream.state, "status").outcome).toMatchObject({ kind: "succeeded" });
+  } finally {
+    stream.close();
+    await source.close();
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+  }
+}, 60_000);

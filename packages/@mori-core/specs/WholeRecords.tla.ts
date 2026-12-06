@@ -25,7 +25,7 @@
  * @covers packages/@mori-core/src/internal/executions.ts 133ea05cab3fa4e6
  * @covers packages/@mori-core/src/Notebook.ts a8880e8e0e7cc97c
  * @covers packages/@mori-clients/src/Session.ts ab39894c9e48f5f4
- * @covers packages/@mori-view/src/Snapshot.ts 959f094caa5ba626
+ * @covers packages/@mori-view/src/Snapshot.ts db7871734e04c5a3
  * @bounds one edit in either order, one rerun that displays tables r2 and r3 and media at most once each, then retires the first execution
  * @module
  */

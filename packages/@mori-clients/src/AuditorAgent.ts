@@ -227,16 +227,24 @@ export function inspect(
   const freshness = Freshness.compute(state);
   const residency = Freshness.residency(state);
 
-  // A manual cell changes something outside the notebook, so only a person runs it.
-  const stale = order.filter((id) => {
+  // A manual cell changes something outside the notebook, so only a person runs it,
+  // and the cells that wait for it keep their results until it ran.
+  const manual = (id: string) => state.syntax?.cells[id]?.manual === true;
+  const needs = (id: string) => {
     const cell = freshness.get(id);
 
-    return (
-      cell !== undefined &&
-      Freshness.needsRun(cell, residency.get(id)) &&
-      state.syntax?.cells[id]?.manual !== true
-    );
-  });
+    return cell !== undefined && Freshness.needsRun(cell, residency.get(id));
+  };
+  const waiting = Freshness.held(
+    order.map((id) => ({
+      id,
+      parents: graph.nodes.find((node) => node.id === id)?.parents ?? [],
+      manual: manual(id),
+      pending:
+        needs(id) || Freshness.isFailed(freshness.get(id) ?? { status: "unexecuted" }),
+    })),
+  );
+  const stale = order.filter((id) => needs(id) && !manual(id) && !waiting.has(id));
 
   return { state, graph, freshness, residency, stale };
 }

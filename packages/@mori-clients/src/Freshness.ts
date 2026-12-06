@@ -449,6 +449,64 @@ export function needsRun(freshness: Freshness, residency?: Residency): boolean {
   );
 }
 
+/** A cell as {@link held} reads it. */
+export interface Dependent {
+  readonly id: string;
+  readonly parents: ReadonlyArray<string>;
+  /** Whether the cell runs only when a run names it, as `mori.syntax` says. */
+  readonly manual: boolean;
+  /** Whether a host runs the cell again before a cell that reads it: it needs a run or failed. */
+  readonly pending: boolean;
+}
+
+/**
+ * The manual cell each held cell waits for, by cell id.
+ *
+ * A host runs a manual cell, such as an HTTP POST, only when a run names it. A cell is
+ * held while a parent that is pending is manual or held itself, because a run that
+ * leaves the manual cell out can only skip the cell with the reason `manual`. Clients
+ * leave held cells out of the stale cells they run, so the cells keep their results
+ * until someone runs the manual cell.
+ */
+export function held(cells: Iterable<Dependent>): ReadonlyMap<string, string> {
+  const byId = new Map([...cells].map((cell) => [cell.id, cell]));
+  const memo = new Map<string, string | null>();
+
+  const visit = (id: string): string | null => {
+    const known = memo.get(id);
+
+    if (known !== undefined) {
+      return known;
+    }
+    memo.set(id, null);
+    let found: string | null = null;
+
+    for (const parentId of byId.get(id)?.parents ?? []) {
+      const parent = byId.get(parentId);
+
+      if (parent?.pending === true) {
+        found = parent.manual ? parent.id : visit(parent.id);
+      }
+      if (found !== null) {
+        break;
+      }
+    }
+    memo.set(id, found);
+    return found;
+  };
+
+  const result = new Map<string, string>();
+
+  for (const id of byId.keys()) {
+    const found = visit(id);
+
+    if (found !== null) {
+      result.set(id, found);
+    }
+  }
+  return result;
+}
+
 /** Whether the latest execution completed with a failure. */
 export function isFailed(freshness: Freshness): boolean {
   return (

@@ -53,6 +53,7 @@ const cell = (
   startedAt: execution === null ? null : 1000,
   completedAt: execution === null ? null : 1004,
   ...syntax(code),
+  waitsFor: null,
 });
 
 /** The literal a host declares for `written`, a number, quoted text, or a Python boolean. */

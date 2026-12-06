@@ -49,6 +49,7 @@ const cell = (shows: Shows, index = 0): Snapshot.Cell => ({
   parameters: [],
   sql: null,
   manual: false,
+  waitsFor: null,
 });
 
 /** A live notebook of `cells`. */

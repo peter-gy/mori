@@ -542,12 +542,27 @@ export const prepare = (
     if (runtime === null || analysis === null || running(state)) {
       return;
     }
-    // A manual cell changes something outside the notebook, so a link never runs it.
+    // A manual cell changes something outside the notebook, so a link never runs it,
+    // nor a cell it holds, which a run could only skip.
+    const manual = (id: string) => state.syntax?.cells[id]?.manual === true;
+    const freshness = Freshness.compute(state);
+    const residency = Freshness.residency(state);
+    const held = Freshness.held(
+      Object.entries(analysis.cells).map(([id, cell]) => {
+        const fresh = freshness.get(id) ?? { status: "unexecuted" as const };
+        return {
+          id,
+          parents: cell.parents ?? [],
+          manual: manual(id),
+          pending:
+            Freshness.needsRun(fresh, residency.get(id)) || Freshness.isFailed(fresh),
+        };
+      }),
+    );
     const cells = Object.entries(analysis.cells)
       .filter(
         ([id, cell]) =>
-          cell.defs.some((def) => defs.includes(def)) &&
-          state.syntax?.cells[id]?.manual !== true,
+          cell.defs.some((def) => defs.includes(def)) && !manual(id) && !held.has(id),
       )
       .map(([id]) => ({ id }));
     if (cells.length === 0) {

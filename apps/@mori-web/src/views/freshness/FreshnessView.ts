@@ -152,6 +152,9 @@ export const FreshnessView = FreshnessViewDef.make({
         const count = (status: Snapshot.Status) =>
           snapshot.cells.filter((cell) => cell.status === status).length;
         const stale = Snapshot.stale(snapshot);
+        const waiting = snapshot.cells.filter(
+          (cell) => cell.waitsFor !== null && cell.needsRun,
+        );
         const runnable =
           snapshot.operations.includes("runtime.run") &&
           Notebook.ready(h.queries.notebook) !== undefined;
@@ -192,12 +195,13 @@ export const FreshnessView = FreshnessViewDef.make({
               ),
           ),
           stale.length === 0
-            ? h.div
-                .class("fresh-clear")
-                .children(
-                  Icon(h, "check", 18),
-                  h.p.children("Every result describes the notebook as it is now."),
-                )
+            ? waiting.length === 0 &&
+                h.div
+                  .class("fresh-clear")
+                  .children(
+                    Icon(h, "check", 18),
+                    h.p.children("Every result describes the notebook as it is now."),
+                  )
             : h.div.class("fresh-groups").children(
                 groups.map((group) => {
                   const cells = stale.filter(group.matches);
@@ -273,6 +277,48 @@ export const FreshnessView = FreshnessViewDef.make({
                           ),
                         );
                 }),
+              ),
+          waiting.length > 0 &&
+            h.section
+              .class("fresh-group")
+              .attr("data-reason", "waiting")
+              .children(
+                h.h3
+                  .class("fresh-group-title md-label")
+                  .children(
+                    "Waits for a cell you run",
+                    h.span.class("fresh-group-count").children(String(waiting.length)),
+                  ),
+                h.ul.class("fresh-list").children(
+                  waiting.map((cell) =>
+                    h.li
+                      .key(cell.id)
+                      .class("fresh-row")
+                      .children(
+                        h.span
+                          .class("fresh-row-main")
+                          .children(
+                            Dot(h, cell.status),
+                            h.span
+                              .class("fresh-row-text")
+                              .children(
+                                h.span
+                                  .class("fresh-row-label md-mono")
+                                  .children(cell.label),
+                                h.span
+                                  .class("fresh-row-detail")
+                                  .children(
+                                    `Keeps its last result until you run ${
+                                      Snapshot.cell(snapshot, cell.waitsFor)?.label ??
+                                      cell.waitsFor
+                                    }, which changes something outside the notebook.`,
+                                  ),
+                              ),
+                            Tag(h, cell.status).children(statusText(cell)),
+                          ),
+                      ),
+                  ),
+                ),
               ),
         );
       },

@@ -28,6 +28,36 @@ describe("FreshnessView", () => {
       }),
   );
 
+  it.effect("leaves a cell a manual cell holds out of Run stale and says why", () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(FreshnessView, props);
+      const notebook = forecast(
+        ["outdated", "outdated", "outdated"],
+        "a",
+        "growth = 0.09",
+      );
+      const [growth, held, summary] = notebook.cells;
+
+      s.loaded("notebook", {
+        ...notebook,
+        cells: [
+          growth,
+          { ...held, manual: true },
+          { ...summary, waitsFor: "forecast" },
+        ],
+      })
+        .expect(Locator.text("Waits for a cell you run"))
+        .toHaveCount(1)
+        .click(HtmlLocator.role("button", { name: "Run 1 stale" }));
+
+      assert.deepStrictEqual(s.pending[0]?.command.args, {
+        target: { host: "py", notebook: "n1" },
+        cells: [{ id: "growth", etag: "etag-growth = 0.09" }],
+      });
+      s.resolve(Notebook.Run, "run-2");
+    }),
+  );
+
   it.effect("runs every stale cell in one run", () =>
     Effect.gen(function* () {
       const s = yield* HtmlScene.make(FreshnessView, props);

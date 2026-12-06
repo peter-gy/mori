@@ -321,6 +321,50 @@ describe("response lifetime", () => {
   });
 });
 
+describe("held dependents", () => {
+  it("leaves a dependent a manual ancestor holds out of the run, with its result", async () => {
+    const s = await open({
+      "held.hurl": notebookFile({
+        login,
+        order: `POST {{api}}/orders\nAuthorization: Bearer {{token}}\n{"product_id": 1, "quantity": 1}\nHTTP 201\n[Captures]\norder_id: jsonpath "$.id"`,
+        status:
+          "GET {{api}}/orders/{{order_id}}\nAuthorization: Bearer {{token}}\nHTTP 200",
+        me: "GET {{api}}/me\nAuthorization: Bearer {{token}}\nHTTP 200",
+      }),
+    });
+
+    try {
+      const notebook = await s.notebook("held.hurl");
+
+      await notebook.start();
+      await notebook.run("login");
+      await notebook.run("order");
+      let state = await notebook.state();
+      const order = result(state, "order").execution?.id;
+      const status = result(state, "status");
+      const me = result(state, "me").execution?.id;
+
+      expect(status.outcome?.kind).toBe("succeeded");
+      await notebook.run("login");
+      state = await notebook.state();
+      expect(result(state, "order").execution?.id).toBe(order);
+      expect(result(state, "status").execution?.id).toBe(status.execution?.id);
+      expect(result(state, "status").output).toEqual(status.output);
+      expect(result(state, "me").execution?.id).not.toBe(me);
+      expect(result(state, "me").outcome?.kind).toBe("succeeded");
+
+      await notebook.run("status");
+      expect(result(await notebook.state(), "status").outcome).toMatchObject({
+        kind: "skipped",
+        reason: "manual",
+        related: [{ cell_id: "order" }, { cell_id: "status" }],
+      });
+    } finally {
+      await s.close();
+    }
+  });
+});
+
 describe("sessions and caches", () => {
   it("keeps the login's session cookie for later requests in the runtime", async () => {
     const s = await open({

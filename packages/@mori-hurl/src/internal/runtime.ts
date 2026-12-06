@@ -5,8 +5,10 @@
  * A run evaluates the requested cells, the cells that read from them when the notebook
  * runs dependents automatically, and every ancestor whose result is not current, in
  * dependency order. A manual cell, one that changes something on the server, runs only
- * when the run names it: it joins no run as a dependent, and a cell whose manual
- * ancestor needs a run completes `skipped` with the reason `manual`.
+ * when the run names it: it joins no run as a dependent or an ancestor. A dependent
+ * whose manual ancestor needs a run stays out of the run and keeps its last result, as
+ * the protocol lets a runtime leave dependents out, and a requested cell that needs
+ * one completes `skipped` with the reason `manual`.
  *
  * Each cell's process passes the values its templates read as variables and shares
  * the runtime's cookie jar, so a session cookie a login sets reaches every later
@@ -378,8 +380,29 @@ export const make = (options: Options): Backend.Make =>
      */
     const plan = (run: Backend.CellRun, graph: Analysis.Graph) => {
       const manual = (id: string) => graph.sources.get(id)?.manual === true;
-      const selected = new Set<string>(run.cellIds);
+      const requested = new Set<string>(run.cellIds);
+      const selected = new Set<string>(requested);
       const waiting = new Map<string, Protocol.CellId>();
+      const settled = currency(run.document, graph, requested);
+      const holding = new Map<string, boolean>();
+      /** Whether a manual cell the run does not name needs a run before `id` can run. */
+      const held = (id: string): boolean => {
+        const known = holding.get(id);
+
+        if (known !== undefined) {
+          return known;
+        }
+        holding.set(id, false);
+        const found = (graph.cells[id]?.parents ?? []).some(
+          (parent) =>
+            !requested.has(parent) &&
+            !settled(parent) &&
+            (manual(parent) || held(parent)),
+        );
+
+        holding.set(id, found);
+        return found;
+      };
 
       if (options.onCellChange === "autorun") {
         const children = new Map<string, Array<string>>();
@@ -391,7 +414,7 @@ export const make = (options: Options): Backend.Make =>
         }
         for (const id of selected) {
           for (const child of children.get(id) ?? []) {
-            if (!manual(child)) {
+            if (!manual(child) && !held(child)) {
               selected.add(child);
             }
           }

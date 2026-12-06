@@ -1,7 +1,8 @@
 /**
  * Every example notebook `mori demo` ships, run from the production web build: each
- * notebook on each host finishes with every cell current, and none fails, so the demo
- * shows no error to someone who opens a notebook and chooses **Run notebook**.
+ * notebook on each host finishes with every cell current, and none fails but the cells
+ * that show a failure by design, so the demo shows no other error to someone who opens
+ * a notebook and chooses **Run notebook**.
  */
 import * as Child from "node:child_process";
 import * as Fs from "node:fs/promises";
@@ -26,7 +27,13 @@ const files = {
   malloy: (name) => name.endsWith(".malloy") || name.endsWith(".malloynb"),
   python: (name) => name.endsWith(".py"),
   compose: (name) => name.endsWith(".mori"),
+  hurl: (name) => name.endsWith(".hurl"),
 } satisfies Record<string, (name: string) => boolean>;
+
+/** The cells each example shows failing on purpose, by the notebook's launcher name. */
+const failing = {
+  "failures.hurl": ["missing", "wrong", "timeout"],
+} satisfies Record<string, ReadonlyArray<string>>;
 
 beforeAll(async () => {
   if (!checkout) {
@@ -116,7 +123,7 @@ async function notebooks(page: Playwright.Page, host: string) {
 
 /**
  * The cells of the open notebook that are not current, other than manual cells no run
- * has named, with the text they show.
+ * has named and the cells that wait for one, with the text they show.
  */
 const unsettled = (page: Playwright.Page) =>
   page.locator("article.nb-cell").evaluateAll((cells) =>
@@ -124,9 +131,11 @@ const unsettled = (page: Playwright.Page) =>
       const status = cell.getAttribute("data-status");
       const text = (cell.textContent ?? "").replaceAll(/\s+/g, " ").slice(0, 300);
 
-      // A manual cell, such as an HTTP POST, waits for someone to run it.
+      // A manual cell, such as an HTTP POST, waits for someone to run it, and so do
+      // the cells that read it.
       return status === "current" ||
-        (status === "unexecuted" && cell.hasAttribute("data-manual"))
+        (status === "unexecuted" &&
+          (cell.hasAttribute("data-manual") || cell.hasAttribute("data-waits")))
         ? []
         : [`${cell.getAttribute("data-cell")} ${status}: ${text}`];
     }),
@@ -170,7 +179,7 @@ async function run(page: Playwright.Page, href: string) {
     const settled = await page.getByRole("button", { name: "Run stale 0" }).count();
     const busy = await page
       .locator(
-        'article.nb-cell:is([data-status="queued"], [data-status="running"], [data-status="unexecuted"]:not([data-manual]))',
+        'article.nb-cell:is([data-status="queued"], [data-status="running"], [data-status="unexecuted"]:not([data-manual], [data-waits]))',
       )
       .count();
 
@@ -210,7 +219,12 @@ for (const [host, matches] of Object.entries(files)) {
 
         const report: Record<string, ReadonlyArray<string>> = {};
         for (const link of links) {
-          const left = await run(page, link.href);
+          const expected: ReadonlyArray<string> =
+            Object.entries(failing).find(([name]) => link.text.startsWith(name))?.[1] ??
+            [];
+          const left = (await run(page, link.href)).filter(
+            (line) => !expected.some((id) => line.startsWith(`${id} failed:`)),
+          );
           if (left.length > 0) {
             report[link.text] = left;
           }

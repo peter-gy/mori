@@ -453,17 +453,44 @@ export function summary(state: State, execution: ExecutionOutput): string | null
   return console === "" ? null : line(`console: ${console.split("\n").at(-1) ?? ""}`);
 }
 
-/** The cells in document order with what each needs, read once for the whole notebook. */
-const described = (state: State) => {
+/**
+ * What a run of the stale cells needs to know of each cell: whether it needs a run,
+ * and the manual cell it waits for, as `Freshness.held` finds it.
+ */
+const needs = (state: State) => {
   const freshness = Freshness.compute(state);
   const residency = Freshness.residency(state);
-  const executions = Freshness.cellExecutions(state.executions);
   const descriptions = syntax(state);
+  const analysis = Session.analysis(state);
+  const pending = (id: string) => {
+    const fresh = freshness.get(id) ?? { status: "unexecuted" as const };
+    return Freshness.needsRun(fresh, residency.get(id)) || Freshness.isFailed(fresh);
+  };
+  const waiting = Freshness.held(
+    Session.cells(state).map((cell) => ({
+      id: cell.id,
+      parents: analysis?.cells[cell.id]?.parents ?? [],
+      manual: descriptions.get(cell.id)?.manual === true,
+      pending: pending(cell.id),
+    })),
+  );
+  return { freshness, residency, descriptions, pending, waiting };
+};
+
+/** The cells in document order with what each needs, read once for the whole notebook. */
+const described = (state: State) => {
+  const { freshness, residency, descriptions, waiting } = needs(state);
+  const executions = Freshness.cellExecutions(state.executions);
+  const label = (id: string) => {
+    const cell = state.cells.get(id);
+    return cell === undefined || cell.name === "_" ? id : cell.name;
+  };
   return Session.cells(state).map((cell) => {
     const description = descriptions.get(cell.id);
     const analysis = state.analysis?.cells[cell.id];
     const fresh = freshness.get(cell.id) ?? { status: "unexecuted" as const };
     const latest = executions.current.get(cell.id);
+    const holder = waiting.get(cell.id);
     return {
       cell,
       description,
@@ -471,6 +498,7 @@ const described = (state: State) => {
       reads: analysis?.refs ?? [],
       fresh,
       held: residency.get(cell.id),
+      waitsFor: holder === undefined ? null : label(holder),
       latest,
       result: executions.completed.get(cell.id) ?? latest,
     };
@@ -487,11 +515,15 @@ const parameters = (entry: Described) =>
   }));
 
 /**
- * Marks a manual cell, which runs only when a run names it, as `manual: true`, and
- * leaves other cells' entries as they are.
+ * Marks a manual cell, which runs only when a run names it, as `manual: true`, and a
+ * cell that waits for one with `waits_for` and its name, leaving other cells' entries
+ * as they are.
  */
-const marked = <A extends object>(entry: Described, shown: A) =>
-  entry.description?.manual === true ? { ...shown, manual: true } : shown;
+const marked = <A extends object>(entry: Described, shown: A) => {
+  const manual =
+    entry.description?.manual === true ? { ...shown, manual: true } : shown;
+  return entry.waitsFor === null ? manual : { ...manual, waits_for: entry.waitsFor };
+};
 
 /** A cell as the overview lists it: what it is, what it defines and reads, and what its result is. */
 const outline = (state: State, entry: Described) =>
@@ -630,21 +662,17 @@ export function combined(state: State, records: ReadonlyArray<RunOutput>) {
 /**
  * The cells a run of the stale cells reaches, in document order: those that never ran,
  * are outdated, failed, or hold values the live runtime does not, other than manual
- * cells, which run only when the caller names them.
+ * cells, which run only when the caller names them, and the cells that wait for one.
  */
 export function stale(state: State): ReadonlyArray<string> {
-  const freshness = Freshness.compute(state);
-  const residency = Freshness.residency(state);
-  const described = syntax(state);
-  return Session.cells(state).flatMap((cell) => {
-    const fresh = freshness.get(cell.id);
-    return described.get(cell.id)?.manual !== true &&
-      (fresh === undefined ||
-        Freshness.needsRun(fresh, residency.get(cell.id)) ||
-        Freshness.isFailed(fresh))
+  const { descriptions, pending, waiting } = needs(state);
+  return Session.cells(state).flatMap((cell) =>
+    descriptions.get(cell.id)?.manual !== true &&
+    !waiting.has(cell.id) &&
+    pending(cell.id)
       ? [cell.id]
-      : [];
-  });
+      : [],
+  );
 }
 
 /** A cell of an Arrow table as JSON: integers as numbers when exact, dates as text. */

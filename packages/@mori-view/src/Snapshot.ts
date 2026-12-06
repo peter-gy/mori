@@ -202,6 +202,11 @@ export const Cell = Schema.Struct({
    * something outside the notebook, such as an HTTP POST.
    */
   manual: Schema.Boolean,
+  /**
+   * The manual cell that has to run before this one can, or null. Run stale leaves
+   * the cell out until then, and it keeps its result.
+   */
+  waitsFor: Schema.NullOr(Schema.String),
 });
 export type Cell = typeof Cell.Type;
 
@@ -1120,6 +1125,7 @@ export function projector() {
             ? null
             : millis(execution.state.started_at),
         completedAt: completed === undefined ? null : millis(completed.completed_at),
+        waitsFor: null,
         ...(described.get(cell.id) ?? {
           language: state.syntax?.language ?? MarimoSyntax.language,
           parameters: [],
@@ -1128,11 +1134,22 @@ export function projector() {
         }),
       };
     });
-    const cells = settled.map((cell) =>
-      cell.status === "skipped"
-        ? { ...cell, detail: skippedBecause(cell, settled, causes.get(cell.id)) }
-        : cell,
+    const waiting = Freshness.held(
+      settled.map((cell) => ({
+        id: cell.id,
+        parents: cell.parents,
+        manual: cell.manual,
+        pending: cell.needsRun || cell.status === "failed",
+      })),
     );
+    const cells = settled.map((cell) => ({
+      ...cell,
+      detail:
+        cell.status === "skipped"
+          ? skippedBecause(cell, settled, causes.get(cell.id))
+          : cell.detail,
+      waitsFor: waiting.get(cell.id) ?? null,
+    }));
 
     const runtime = state.runtime;
     const document = state.document;
@@ -1252,11 +1269,22 @@ export function fromState(state: State): Snapshot {
 
 /**
  * The cells Run stale runs: ones that never ran, are outdated, or hold values the live
- * runtime does not, other than manual cells, which run only when someone names them.
+ * runtime does not, other than manual cells, which run only when someone names them,
+ * and the cells that wait for one.
  */
 export function stale(snapshot: Snapshot): ReadonlyArray<Cell> {
-  return snapshot.cells.filter((cell) => cell.needsRun && !cell.manual);
+  return snapshot.cells.filter(
+    (cell) => cell.needsRun && !cell.manual && cell.waitsFor === null,
+  );
 }
+
+/**
+ * Whether a control may run `cell` on its own after changing it, as a parameter edit
+ * does: never for a manual cell, which runs only when someone runs it, nor for a
+ * disabled one.
+ */
+export const runsOnEdit = (cell: Cell): boolean =>
+  !cell.manual && !cell.config.disabled;
 
 /** The cell with `id`, if the notebook has it. */
 export function cell(snapshot: Snapshot, id: string | null): Cell | undefined {

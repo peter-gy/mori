@@ -328,6 +328,7 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
       "data-collapsed": !showsCode && !output && cell.code !== null ? "" : undefined,
       "data-engine": cell.engine ?? undefined,
       "data-manual": cell.manual ? "" : undefined,
+      "data-waits": cell.waitsFor ?? undefined,
       "data-selected": selected ? "" : undefined,
       "data-dirty": dirty ? "" : undefined,
       "data-menu": props.active ? "" : undefined,
@@ -390,6 +391,16 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
           "Changes something outside the notebook, such as data on a server, so it runs only when you run it",
         )
         .children("runs when you ask"),
+    cell.waitsFor !== null &&
+      h.span
+        .class("nb-flag")
+        .attr(
+          "title",
+          "Reads a cell that runs only when you run it, so Run stale leaves this cell with its last result until you do",
+        )
+        .children(
+          `waits for ${Snapshot.cell(snapshot, cell.waitsFor)?.label ?? cell.waitsFor}`,
+        ),
     (cell.status !== "current" || cell.needsRun) &&
       h.span
         .class("nb-status")

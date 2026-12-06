@@ -4,7 +4,10 @@
  * A plan starts from the requested cells, adds their descendants across engines under
  * `autorun`, and adds every ancestor whose result is not {@link current}. A manual cell,
  * such as a `%%hurl` POST, joins a plan only when the run names it: it is never added as
- * a descendant or an ancestor, and a cell that needs it to run waits on it instead. Two
+ * a descendant or an ancestor. It needs a run when its result is not current or the
+ * plan reruns one of its ancestors. A descendant whose manual ancestor needs a run stays
+ * out of the plan with its last result, and a requested cell that needs one waits on it
+ * instead. Two
  * rules close the plan, so every value a consumer reads exists as bytes and no child
  * needs work the plan left out:
  *
@@ -178,16 +181,6 @@ export function make(input: Input): Planned {
     }
   };
 
-  if (input.mode === "autorun") {
-    for (const id of selected) {
-      for (const child of children.get(id) ?? []) {
-        if (!manual(child)) {
-          selected.add(child);
-        }
-      }
-    }
-  }
-
   const isCurrent = current(input);
   /** Whether `to` reads from `from`, directly or through other cells. */
   const reaches = (from: string, to: string): boolean => {
@@ -200,6 +193,36 @@ export function make(input: Input): Planned {
 
     return visit(to);
   };
+  const requested = [...selected];
+  /** Whether a manual cell must run before the cells that read it hold. */
+  const needed = (id: string) =>
+    !isCurrent(id) || requested.some((from) => reaches(from, id));
+  const holding = new Map<string, boolean>();
+  /** Whether a manual cell the run does not name needs a run before `id` can run. */
+  const held = (id: string): boolean => {
+    const known = holding.get(id);
+
+    if (known !== undefined) {
+      return known;
+    }
+    holding.set(id, false);
+    const found = parentsOf(id).some((parent) =>
+      manual(parent) ? needed(parent) : !requested.includes(parent) && held(parent),
+    );
+
+    holding.set(id, found);
+    return found;
+  };
+
+  if (input.mode === "autorun") {
+    for (const id of selected) {
+      for (const child of children.get(id) ?? []) {
+        if (!manual(child) && !held(child)) {
+          selected.add(child);
+        }
+      }
+    }
+  }
   const foreignReads = (id: string) => {
     const engine = engineOf(analysis, id);
 
@@ -256,7 +279,7 @@ export function make(input: Input): Planned {
             );
           });
 
-        if (!isCurrent(parent) || missing) {
+        if (!isCurrent(parent) || missing || (manual(parent) && needed(parent))) {
           if (manual(parent)) {
             wait(id, parent);
           } else {
