@@ -1,6 +1,6 @@
 # The mori protocol
 
-mori serves SQL, JavaScript, Lua, Malloy, and composite notebooks over the [marimo host protocol](https://github.com/marimo-team/marimo/blob/f119058f56be2c3050981ccf8a78466be8480cf2/protocols/host/guide.md), the contract between a program that owns reactive notebooks (the host) and the programs that work with them (clients). marimo's [guide](https://github.com/marimo-team/marimo/blob/f119058f56be2c3050981ccf8a78466be8480cf2/protocols/host/guide.md) and [specification](https://github.com/marimo-team/marimo/blob/748136961df0b38703f1306b815d152c49d29582/protocols/host/spec.md) define the core: records, streams, operations, etags, and the notebook model. This guide covers what mori adds on top and how each addition keeps the core's rules.
+mori serves SQL, JavaScript, Lua, Malloy, HTTP, and composite notebooks over the [marimo host protocol](https://github.com/marimo-team/marimo/blob/f119058f56be2c3050981ccf8a78466be8480cf2/protocols/host/guide.md), the contract between a program that owns reactive notebooks (the host) and the programs that work with them (clients). marimo's [guide](https://github.com/marimo-team/marimo/blob/f119058f56be2c3050981ccf8a78466be8480cf2/protocols/host/guide.md) and [specification](https://github.com/marimo-team/marimo/blob/748136961df0b38703f1306b815d152c49d29582/protocols/host/spec.md) define the core: records, streams, operations, etags, and the notebook model. This guide covers what mori adds on top and how each addition keeps the core's rules.
 
 A mori addition is either a **protocol feature** or a **host API extension**. A feature is a candidate shared contract that any host may serve and any client, agents included, may rely on. Each one has a spec and conformance tests that run against every host that advertises it. An extension is internal to mori's hosts and mori's own clients: the web app, the CLI, and the agent toolkit. The contract for both lives in [@mori/protocol](../../packages/@mori-protocol/README.md).
 
@@ -149,6 +149,7 @@ Every extension lives in [`packages/@mori-protocol/src/extensions`](../../packag
 | [`mori.composite`][composite] | `mori.composite` and `mori.links` per document revision, `mori.segment` per engine step of a run, removed with it | none                                                                                | It exposes how mori's composite host splits a run across engines and samples linked values. |
 | [`mori.sql`][sql]             | none                                                                                                              | `mori.sql.catalog`, `.catalog.query`, `.preview`, `.selection`, `.sources`, `.join` | It serves mori's SQL editor, catalog browser, and joins of a project's data notebooks.      |
 | [`mori.files`][files]         | none                                                                                                              | `mori.files.formats`, `mori.files.import`                                           | It serves the web app's file drop onto a SQL project.                                       |
+| [`mori.http`][http]           | an HTTP exchange inside the `output` that shows it, as long as that output                                        | none                                                                                | It drives mori's output header and expiry label. Stock clients draw the output without it.  |
 
 ### Client configuration in the app config
 
@@ -156,12 +157,33 @@ Every extension lives in [`packages/@mori-protocol/src/extensions`](../../packag
 
 ### Cell syntax and document groups
 
-A host's parser describes each document revision in one `mori.syntax` record: each cell's language, the literals a client may rewrite in place, and the span of SQL it evaluates. The core publishes a live document change as one group that ends with `document`. A mori host publishes the revision's syntax inside that group, and `NotebookSession` exposes a group's cells and its syntax together at the `document`, so a parameter control stays on screen through an edit whatever order the group's records arrive in. [Spec](../../packages/@mori-protocol/extensions/syntax/spec.md)
+A host's parser describes each document revision in one `mori.syntax` record: each cell's language, the literals a client may rewrite in place, the span of SQL it evaluates, and whether it is manual. A manual cell, such as an HTTP POST, changes something outside the notebook, so the host runs it only when a run names it and mori's clients leave it out of the stale cells they run. The core's freshness is unchanged: a manual cell whose inputs changed reads outdated until someone runs it. The core publishes a live document change as one group that ends with `document`. A mori host publishes the revision's syntax inside that group, and `NotebookSession` exposes a group's cells and its syntax together at the `document`, so a parameter control stays on screen through an edit whatever order the group's records arrive in. [Spec](../../packages/@mori-protocol/extensions/syntax/spec.md)
 
 ```text
 event: mori.syntax      (document_etag d8, cell growth at etag c9)
 event: cell             (growth at etag c9)
 event: document         (etag d8)          <- the session exposes both here
+```
+
+### HTTP exchanges
+
+An output an HTTP cell made describes the request and response behind it under `mori.http` in its mimebundle metadata, beside any table it shows. `cache.expires_at` is when the response stops being fresh by its `Cache-Control` and `Expires` headers. That is a different question from the core's freshness, which follows the notebook's code and inputs only: a client shows an expired response as "may have changed" and leaves its status current, so Run stale never sends a request that nothing in the notebook changed. Rerunning the cell fetches it again. [Spec](../../packages/@mori-protocol/extensions/http/spec.md)
+
+```json
+{
+  "text/plain": "304 Not Modified",
+  "__metadata__": {
+    "mori.http": {
+      "method": "GET",
+      "status": 304,
+      "cache": {
+        "etag": "\"catalog-1\"",
+        "expires_at": "2026-12-06T09:14:32.381Z",
+        "revalidated": true
+      }
+    }
+  }
+}
 ```
 
 ## Building on the contract
@@ -200,4 +222,5 @@ Start from the notebook objects the addition touches, their lifetimes, and the o
 [composite]: ../../packages/@mori-protocol/extensions/composite/spec.md
 [sql]: ../../packages/@mori-protocol/extensions/sql/spec.md
 [files]: ../../packages/@mori-protocol/extensions/files/spec.md
+[http]: ../../packages/@mori-protocol/extensions/http/spec.md
 [canvas]: ../../packages/@mori-protocol/config/canvas/spec.md

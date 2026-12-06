@@ -61,3 +61,46 @@
 .console-line[data-stream="stderr"] {
   color: var(--signal-ink);
 }
+
+/* The request and response behind an HTTP cell's output, on one line above it. */
+.media-exchange {
+  display: grid;
+  gap: 6px;
+}
+
+.media-http {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.media-http-method {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.media-http-url {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-body);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.media-http-status {
+  color: var(--data);
+  font-weight: 600;
+}
+
+.media-http:is([data-status="4xx"], [data-status="5xx"]) .media-http-status {
+  color: var(--tone-failed);
+}
+
+.media-http[data-expired] .media-http-cache {
+  color: var(--signal-ink);
+}

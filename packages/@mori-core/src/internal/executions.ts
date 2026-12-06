@@ -5,6 +5,7 @@
  * them under the host lock, so clients see a cell's bindings leave before the next
  * execution is queued and its displayed result survive until the replacement settles.
  */
+import * as Bundle from "@mori/protocol/Bundle";
 import * as Output from "@mori/protocol/Output";
 import * as Relations from "@mori/protocol/Relations";
 import * as Ids from "../Ids.ts";
@@ -468,20 +469,20 @@ export class Executions {
     let shown = media;
     result.fullOutput = null;
 
-    if (preview && media?.mimetype === "text/plain") {
-      const bytes = Buffer.byteLength(media.data, "utf8");
+    // Text with metadata, such as an HTTP response's, caps like plain text and keeps it.
+    const text = media === null ? undefined : Bundle.plainText(media);
+
+    if (preview && media !== null && text !== undefined) {
+      const bytes = Buffer.byteLength(text, "utf8");
 
       if (bytes > previewBytes) {
         const buffer = new Uint8Array(previewBytes - Buffer.byteLength(suffix, "utf8"));
-        const { written } = encoder.encodeInto(media.data, buffer);
-        shown = {
-          mimetype: media.mimetype,
-          data: decoder.decode(buffer.subarray(0, written)) + suffix,
-        };
-        result.fullOutput = {
-          preview: { id, revision: Ids.item(), bytes },
-          text: media.data,
-        };
+        const { written } = encoder.encodeInto(text, buffer);
+        shown = Bundle.withPlainText(
+          media,
+          decoder.decode(buffer.subarray(0, written)) + suffix,
+        );
+        result.fullOutput = { preview: { id, revision: Ids.item(), bytes }, text };
       }
     }
 
@@ -493,7 +494,7 @@ export class Executions {
     const previewed =
       result.fullOutput === null || shown === null
         ? shown
-        : Output.attach(shown.data, {
+        : Bundle.annotate(shown, Output.metadataKey, {
             revision: result.fullOutput.preview.revision,
             bytes: result.fullOutput.preview.bytes,
           });

@@ -22,6 +22,7 @@ import type { View } from "effect/ui";
 import { Effect, Schema, Stream } from "effect";
 import type { Scope } from "effect";
 import * as Bundle from "@mori/protocol/Bundle";
+import * as Http from "@mori/protocol/Http";
 import type { Html } from "effect/ui/html";
 import { Markdown, MarkdownParser } from "effect/ui/html";
 import type { Accepted, Target } from "@mori/view/Notebook";
@@ -336,6 +337,61 @@ const MediaView = <M>(h: Html.H<M>, media: Snapshot.Media, form: Form) => {
 };
 
 /** Renders a cell's current relation or its ordinary media output. */
+/** A size such as `2.1 kB`. */
+const size = (bytes: number) =>
+  bytes < 1000
+    ? `${bytes} B`
+    : bytes < 1_000_000
+      ? `${(bytes / 1000).toFixed(1)} kB`
+      : `${(bytes / 1_000_000).toFixed(1)} MB`;
+
+/** A clock time such as `09:14:32`, in the viewer's time zone. */
+const clock = (at: string) =>
+  new Date(at).toLocaleTimeString("en-GB", { hour12: false });
+
+/**
+ * The request and response behind an HTTP output, above it: the method and path, the
+ * status, how long it took and how large it was, and what its validators and lifetime
+ * say about the server's copy now.
+ */
+export const ExchangeView = <M>(
+  h: Html.H<M>,
+  exchange: Http.Exchange,
+  now: Date = new Date(),
+) => {
+  const url = new URL(exchange.url, "http://host.invalid");
+  const { cache } = exchange;
+  const lifetime = cache.revalidated
+    ? "304, the copy is still the server's"
+    : cache.expires_at === null
+      ? null
+      : Http.expired(exchange, now)
+        ? `may have changed since ${clock(cache.expires_at)}`
+        : `fresh until ${clock(cache.expires_at)}`;
+
+  return h.div
+    .class("media-http")
+    .attrs({
+      "data-status": String(Math.floor(exchange.status / 100)) + "xx",
+      "data-expired": Http.expired(exchange, now) ? "" : undefined,
+    })
+    .children(
+      h.span.class("media-http-method").children(exchange.method),
+      h.span
+        .class("media-http-url")
+        .attr("title", exchange.url)
+        .children(url.pathname + url.search),
+      h.span.class("media-http-status").children(String(exchange.status)),
+      h.span.children(
+        `${exchange.duration_ms.toFixed(exchange.duration_ms < 10 ? 1 : 0)} ms`,
+      ),
+      h.span.children(size(exchange.bytes)),
+      cache.etag !== null &&
+        h.span.class("media-http-etag").attr("title", "ETag").children(cache.etag),
+      lifetime !== null && h.span.class("media-http-cache").children(lifetime),
+    );
+};
+
 export const CellOutputView = <M>(
   h: Html.H<M>,
   target: typeof Target.Type,
@@ -344,6 +400,27 @@ export const CellOutputView = <M>(
   addQuery?: (event: { cell: string; accepted: Accepted }) => M,
   after: string | null = cell.id,
   form: Form = "live",
+) => {
+  if (cell.output === null) {
+    return null;
+  }
+  const exchange = cell.output.exchange;
+  const body = OutputBody(h, target, cell, operations, addQuery, after, form);
+
+  return exchange === undefined
+    ? body
+    : h.div.class("media-exchange").children(ExchangeView(h, exchange), body);
+};
+
+/** What an output shows: its media, or the table it describes. */
+const OutputBody = <M>(
+  h: Html.H<M>,
+  target: typeof Target.Type,
+  cell: Pick<Snapshot.Cell, "id" | "output" | "label">,
+  operations: ReadonlyArray<string>,
+  addQuery: ((event: { cell: string; accepted: Accepted }) => M) | undefined,
+  after: string | null,
+  form: Form,
 ) => {
   if (cell.output === null) {
     return null;

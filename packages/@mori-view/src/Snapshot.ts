@@ -22,6 +22,7 @@
 import { Binding as ProtocolBinding } from "@mori/protocol/Bindings";
 import { Links } from "@mori/protocol/Composite";
 import { Relation } from "@mori/protocol/Relations";
+import { Exchange } from "@mori/protocol/Http";
 import { OutputPreview } from "@mori/protocol/Output";
 import type { CellOutput, InputOutput, OutputOutput } from "@mori/protocol/Schemas";
 import { Schemas } from "@mori/protocol/Schemas";
@@ -70,6 +71,8 @@ export const Media = Schema.Struct({
   data: Schema.String,
   preview: Schema.optional(OutputPreview),
   relation: Schema.optional(Relation),
+  /** The HTTP request and response behind the output, when an HTTP cell made it. */
+  exchange: Schema.optional(Exchange),
 });
 export type Media = typeof Media.Type;
 
@@ -194,6 +197,11 @@ export const Cell = Schema.Struct({
   parameters: Schema.Array(Parameter),
   /** The SQL the cell evaluates, or null when it has none. */
   sql: Schema.NullOr(Embedded),
+  /**
+   * Whether the cell runs only when a run names it, because running it changes
+   * something outside the notebook, such as an HTTP POST.
+   */
+  manual: Schema.Boolean,
 });
 export type Cell = typeof Cell.Type;
 
@@ -469,6 +477,7 @@ function describe(
         language: syntax?.language ?? MarimoSyntax.language,
         parameters: [],
         sql: null,
+        manual: false,
       });
     } else if (syntax === null) {
       described.set(cell.id, MarimoSyntax.describe(cell.code));
@@ -482,6 +491,7 @@ function describe(
           syntax.language === "sql"
             ? { range: Syntax.range(cell.code, 0, cell.code.length), quoted: null }
             : null,
+        manual: false,
       });
     }
   }
@@ -905,13 +915,13 @@ function mediaOf(state: State, output: OutputOutput | undefined): Media | null {
   if (output === undefined) {
     return null;
   }
-  const { media, relation, preview } = Session.shown(output);
+  const { media, relation, preview, exchange } = Session.shown(output);
   if (media === null) {
     return relation && state.notebook?.operations.includes("mori.relation.query")
-      ? { mimetype: "text/plain", data: "", relation }
+      ? { mimetype: "text/plain", data: "", relation, exchange }
       : null;
   }
-  return { ...media, preview, relation };
+  return { ...media, preview, relation, exchange };
 }
 
 /** Projects successive states of one session, reusing results while their input resources are unchanged. */
@@ -1114,6 +1124,7 @@ export function projector() {
           language: state.syntax?.language ?? MarimoSyntax.language,
           parameters: [],
           sql: null,
+          manual: false,
         }),
       };
     });
@@ -1240,11 +1251,11 @@ export function fromState(state: State): Snapshot {
 }
 
 /**
- * The cells whose results need a run: ones that never ran, are outdated, or hold values
- * the live runtime does not.
+ * The cells Run stale runs: ones that never ran, are outdated, or hold values the live
+ * runtime does not, other than manual cells, which run only when someone names them.
  */
 export function stale(snapshot: Snapshot): ReadonlyArray<Cell> {
-  return snapshot.cells.filter((cell) => cell.needsRun);
+  return snapshot.cells.filter((cell) => cell.needsRun && !cell.manual);
 }
 
 /** The cell with `id`, if the notebook has it. */

@@ -29,6 +29,7 @@
  *
  * @module
  */
+import * as Http from "@mori/protocol/Http";
 import * as Output from "@mori/protocol/Output";
 import * as Relations from "@mori/protocol/Relations";
 import { Client } from "./Client.ts";
@@ -814,17 +815,22 @@ export interface Shown {
   readonly relation: Relations.Relation | undefined;
   /** The full text behind a capped text output, addressed by its output. */
   readonly preview: Output.OutputPreview | undefined;
+  /** The HTTP request and response behind the output, when an HTTP cell made it. */
+  readonly exchange: Http.Exchange | undefined;
 }
 
 /**
  * Reads an output record whole: the media it shows, the table its `relation` feature
- * description names, and the full text its `output` feature preview names.
+ * description names, the full text its `output` feature preview names, and the HTTP
+ * exchange its `mori.http` metadata describes.
  */
 export function shown(output: OutputOutput): Shown {
   const table = Relations.detach(output.media);
   const capped = Output.detach(table.media);
+  const http = Http.detach(capped.media);
   return {
-    media: capped.media,
+    media: http.media,
+    exchange: http.exchange,
     relation:
       table.descriptor === undefined
         ? undefined

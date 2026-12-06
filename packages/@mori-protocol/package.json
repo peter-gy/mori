@@ -20,7 +20,8 @@
     "./Relations": "./src/features/relations.ts",
     "./Sql": "./src/extensions/sql.ts",
     "./Syntax": "./src/extensions/syntax.ts",
-    "./Bundle": "./src/Bundle.ts"
+    "./Bundle": "./src/Bundle.ts",
+    "./Http": "./src/extensions/http.ts"
   },
   "scripts": {
     "openapi": "bun src/openapi.ts"

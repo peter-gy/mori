@@ -123,6 +123,34 @@ export function annotate(media: Media, key: string, value: Json): Media {
   return write({ ...parsed, metadata: { ...parsed.metadata, [key]: value } });
 }
 
+/**
+ * The text a client draws of `media`: its data when it is `text/plain`, or the
+ * `text/plain` representation of a bundle that has no other, or undefined otherwise.
+ */
+export function plainText(media: Media): string | undefined {
+  if (media.mimetype === "text/plain") {
+    return media.data;
+  }
+  const parsed = parse(media);
+  const entries = parsed === undefined ? [] : Object.entries(parsed.representations);
+  const [only] = entries;
+
+  return entries.length === 1 &&
+    only?.[0] === "text/plain" &&
+    typeof only[1] === "string"
+    ? only[1]
+    : undefined;
+}
+
+/** `media` showing `text` as its `text/plain`, in its own shape and with its metadata. */
+export function withPlainText(media: Media, text: string): Media {
+  const parsed = parse(media);
+
+  return parsed === undefined
+    ? { mimetype: "text/plain", data: text }
+    : write({ ...parsed, representations: { "text/plain": text } });
+}
+
 /** Metadata taken out of a bundle, and the media left without it. */
 export interface Taken {
   readonly media: Media | null;
