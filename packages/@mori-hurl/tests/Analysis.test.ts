@@ -15,6 +15,20 @@ describe("manual cells", () => {
     ],
     ["# POST {{api}}/orders\n# a note", false],
     ["GET {{api}}/x\nETAG : abc\nHTTP 200", false],
+    ["DELETE {{api}}/graphql\n```graphql\nquery { categories }\n```", true],
+    ["PUT {{api}}/graphql\n```graphql\nquery { categories }\n```", true],
+    [
+      "POST {{api}}/graphql\n```graphql\nquery A { id } mutation B { restock(productId: 1) { stock } }\n```",
+      true,
+    ],
+    [
+      'POST {{api}}/graphql\n```graphql\nquery { search(text: "mutation") } # mutation\n```',
+      false,
+    ],
+    [
+      'POST {{api}}/graphql\n```graphql\nquery { a }\nvariables { "mutation": true }\n```',
+      false,
+    ],
   ])("%s is manual: %s", (code, manual) => {
     expect(Analysis.manual(code)).toBe(manual);
     expect(Analysis.describe(code).manual).toBe(manual);
@@ -90,6 +104,7 @@ describe("description", () => {
             response: { captures: [{ name: "status" }] },
           },
         ],
+        strings: ["{{api}}/orders/{{order_id}}?d={{newDate}}", "order_id=3"],
       },
     );
 
@@ -101,8 +116,45 @@ describe("description", () => {
     const cell = Analysis.parseCell("# # Title\n#\n# Some *text*.", {
       kind: "parsed",
       entries: [],
+      strings: [],
     });
 
     expect(cell.markdown).toBe("# Title\n\nSome *text*.");
+  });
+
+  it("reads a template only where hurlfmt kept it, as an assert's bare placeholder", () => {
+    const cell = Analysis.parseCell(
+      'GET {{api}}/catalog # see {{other}}\nHTTP 200\n[Asserts]\njsonpath "$.n" == {{count}}',
+      {
+        kind: "parsed",
+        entries: [
+          {
+            request: { method: "GET", url: "{{api}}/catalog" },
+            response: { asserts: [{ predicate: { value: "count" } }] },
+          },
+        ],
+        strings: ["{{api}}/catalog", "$.n", "count"],
+      },
+    );
+
+    expect(cell.reads).toEqual(["api", "count"]);
+  });
+
+  it("holds back a cell whose parsed entries change the server", () => {
+    const cell = Analysis.parseCell("GET {{api}}/a", {
+      kind: "parsed",
+      entries: [
+        {
+          request: {
+            method: "DELETE",
+            url: "{{api}}/a",
+            body: { type: "graphql", value: "query { a }" },
+          },
+        },
+      ],
+      strings: [],
+    });
+
+    expect(cell.manual).toBe(true);
   });
 });

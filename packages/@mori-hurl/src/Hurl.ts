@@ -195,14 +195,33 @@ export const Entry = Schema.Struct({
       captures: Schema.optionalKey(
         Schema.Array(Schema.Struct({ name: Schema.String })),
       ),
+      /** A bare placeholder, `== {{x}}`, is a predicate value of the name alone. */
+      asserts: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({
+            predicate: Schema.Struct({ value: Schema.optionalKey(Value) }),
+          }),
+        ),
+      ),
     }),
   ),
 });
 export type Entry = typeof Entry.Type;
 
+const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Json));
 const decodeEntries = Schema.decodeUnknownEffect(
-  Schema.fromJsonString(Schema.Struct({ entries: Schema.Array(Entry) })),
+  Schema.Struct({ entries: Schema.Array(Entry) }),
 );
+
+/** Every string a JSON value holds, keys aside. */
+const strings = (value: Schema.Json): ReadonlyArray<string> =>
+  typeof value === "string"
+    ? [value]
+    : Array.isArray(value)
+      ? value.flatMap(strings)
+      : value !== null && typeof value === "object"
+        ? Object.values(value).flatMap(strings)
+        : [];
 
 /** Where `hurlfmt` or `hurl` found a problem, in a file of one cell. */
 export interface Problem {
@@ -248,8 +267,20 @@ export function problem(text: string): Problem {
 
 /** A cell's entries, or the problem that keeps it from parsing. */
 export type Parsed =
-  | { readonly kind: "parsed"; readonly entries: ReadonlyArray<Entry> }
+  | {
+      readonly kind: "parsed";
+      readonly entries: ReadonlyArray<Entry>;
+      /**
+       * Every string value of the entries, such as a URL, a header value, a body, or
+       * an assert's expected value, with templates as the source spells them. Hurl
+       * leaves comments out of them.
+       */
+      readonly strings: ReadonlyArray<string>;
+    }
   | { readonly kind: "invalid"; readonly problem: Problem };
+
+const answered = (cause: Schema.SchemaError) =>
+  new HurlError({ message: "hurlfmt answered " + cause.message });
 
 /** Parses Hurl source with `hurlfmt --out json`. */
 export const parse = (binaries: Binaries, code: string) =>
@@ -266,12 +297,13 @@ export const parse = (binaries: Binaries, code: string) =>
       const parsed: Parsed = { kind: "invalid", problem: problem(ended.stderr) };
       return parsed;
     }
-    const decoded = yield* decodeEntries(ended.stdout).pipe(
-      Effect.mapError(
-        (cause) => new HurlError({ message: "hurlfmt answered " + cause.message }),
-      ),
-    );
-    const parsed: Parsed = { kind: "parsed", entries: decoded.entries };
+    const tree = yield* decodeJson(ended.stdout).pipe(Effect.mapError(answered));
+    const decoded = yield* decodeEntries(tree).pipe(Effect.mapError(answered));
+    const parsed: Parsed = {
+      kind: "parsed",
+      entries: decoded.entries,
+      strings: strings(tree),
+    };
 
     return parsed;
   });

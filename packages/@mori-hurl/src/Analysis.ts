@@ -6,18 +6,21 @@
  * with `variable: name=value`, and reads the names its `{{name}}` templates use that
  * it does not define itself, other than Hurl's functions `newUuid` and `newDate` and
  * the names the host provides. `hurlfmt` reads the entries, so a cell that stock
- * `hurl` rejects gets a `syntax-error` with the place `hurlfmt` reports, and the
- * template names come from the cell's lines outside comments.
+ * `hurl` rejects gets a `syntax-error` with the place `hurlfmt` reports. The template
+ * names come from the cell's lines, kept where a value `hurlfmt` read spells them, so
+ * a name in a comment that ends a line is not a read.
  *
  * A cell of comment lines alone is Markdown: its text without each line's `#` renders
  * as the cell's output, and stock `hurl` skips it. A cell whose whole code is
  * `# name = mori.load("handle")` or `# mori.export(name)` is an import or export
  * {@link Form}, which a composite host writes into the notebooks it projects.
  *
- * A request whose method is not GET, HEAD, OPTIONS, or TRACE, or that sends a GraphQL
- * mutation, changes something on the server, so its cell is manual: it runs only when
- * a run names it, never as a dependent or an ancestor another cell needs.
- * {@link describe} reports it to clients through `mori.syntax`.
+ * A request whose method is not GET, HEAD, OPTIONS, or TRACE changes something on the
+ * server, unless it is a POST whose GraphQL document holds no mutation. Its cell is
+ * manual: it runs only when a run names it, never as a dependent or an ancestor
+ * another cell needs. {@link describe} reads the methods from the cell's lines and
+ * reports them to clients through `mori.syntax`, and {@link parseCell} also reads the
+ * entries `hurlfmt` read, so the runtime holds a cell back when either finds a change.
  *
  * {@link analyze} publishes the protocol's `multiple-definitions` and
  * `cycle-dependencies` diagnostics on every cell involved.
@@ -129,7 +132,7 @@ function lines(code: string): ReadonlyArray<Line> {
 
 const template = /\{\{\s*([\p{L}\p{N}_-]+)\s*\}\}/gu;
 
-/** The names a cell's templates read, outside comments, in source order. */
+/** The names a cell's templates read, outside comment lines, in source order. */
 function templates(code: string): ReadonlyArray<string> {
   const names: Array<string> = [];
 
@@ -160,9 +163,62 @@ function methodOf(text: string): string | undefined {
   return method === "HTTP" ? undefined : method;
 }
 
-/** Whether a GraphQL document sends a mutation. */
-const mutates = (document: string) =>
-  /(^|\n)\s*mutation\b/.test(document.replaceAll(/#[^\n]*/g, ""));
+/**
+ * Whether a GraphQL document sends a mutation: the word `mutation` outside every
+ * comment, string, and bracket, where an operation's type stands. A fragment named
+ * `mutation` counts too, which errs toward running only when named.
+ */
+function mutates(document: string): boolean {
+  let depth = 0;
+
+  for (let at = 0; at < document.length;) {
+    const char = document[at] ?? "";
+
+    if (char === "#") {
+      const end = document.indexOf("\n", at);
+      at = end === -1 ? document.length : end + 1;
+    } else if (document.startsWith('"""', at)) {
+      let end = document.indexOf('"""', at + 3);
+      while (end !== -1 && document[end - 1] === "\\") {
+        end = document.indexOf('"""', end + 3);
+      }
+      at = end === -1 ? document.length : end + 3;
+    } else if (char === '"') {
+      at++;
+      while (at < document.length && document[at] !== '"' && document[at] !== "\n") {
+        at += document[at] === "\\" ? 2 : 1;
+      }
+      at++;
+    } else if ("{([".includes(char)) {
+      depth++;
+      at++;
+    } else if ("})]".includes(char)) {
+      depth = Math.max(0, depth - 1);
+      at++;
+    } else if (/[A-Za-z_]/.test(char)) {
+      const word = /^[A-Za-z_][A-Za-z0-9_]*/.exec(document.slice(at))?.[0] ?? char;
+
+      if (depth === 0 && word === "mutation") {
+        return true;
+      }
+      at += word.length;
+    } else {
+      at++;
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether one request changes something on the server: any method RFC 9110 does not
+ * call safe, other than a POST whose GraphQL document sends no mutation.
+ */
+const changes = (method: string, graphql: string | null) =>
+  safeMethods.has(method)
+    ? false
+    : method === "POST" && graphql !== null
+      ? mutates(graphql)
+      : true;
 
 /** Every request of the code: its method, and the GraphQL document it sends, if any. */
 function requests(code: string) {
@@ -188,14 +244,23 @@ function requests(code: string) {
 }
 
 /**
- * Whether running the code changes something on the server: a GraphQL mutation, or a
- * request without a GraphQL document whose method is not safe.
+ * Whether running the code changes something on the server: a request whose method
+ * is not safe, other than a POST that sends a GraphQL query.
  */
 export function manual(code: string): boolean {
-  return requests(code).some(({ method, graphql }) =>
-    graphql === null ? !safeMethods.has(method) : mutates(graphql),
-  );
+  return requests(code).some(({ method, graphql }) => changes(method, graphql));
 }
+
+/** {@link manual}, from the entries `hurlfmt` read. */
+const changesServer = (entries: ReadonlyArray<Hurl.Entry>) =>
+  entries.some(({ request }) =>
+    changes(
+      request.method,
+      request.body?.type === "graphql" && typeof request.body.value === "string"
+        ? request.body.value
+        : null,
+    ),
+  );
 
 const loadForm =
   /^#\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*mori\.load\((null|"[^"\\]*")\)\s*$/;
@@ -317,14 +382,32 @@ export function parseCell(code: string, parsed: Hurl.Parsed): Cell {
   }
   const defs = definitions(parsed.entries);
   const reserved = defs.find((name) => functions.has(name));
+  // A comment can end any line, as in `GET {{api}}/a # see {{b}}`, and `hurlfmt`
+  // leaves it out. A name reads only when a value it kept spells its template, or is
+  // the name alone, as `hurlfmt` writes an assert's bare placeholder.
+  const bare = new Set(
+    parsed.entries.flatMap(
+      (entry) =>
+        entry.response?.asserts?.flatMap(({ predicate }) =>
+          typeof predicate.value === "string" ? [predicate.value] : [],
+        ) ?? [],
+    ),
+  );
+  const spelled = new Set(
+    parsed.strings.flatMap((text) =>
+      [...text.matchAll(template)].map((match) => match[1] ?? ""),
+    ),
+  );
 
   return {
     entries: parsed.entries,
     markdown: parsed.entries.length === 0 ? markdownOf(code) : null,
     form: null,
     defs,
-    reads: reads.filter((name) => !defs.includes(name)),
-    manual: manual(code),
+    reads: reads.filter(
+      (name) => !defs.includes(name) && (spelled.has(name) || bare.has(name)),
+    ),
+    manual: manual(code) || changesServer(parsed.entries),
     error:
       reserved === undefined
         ? null

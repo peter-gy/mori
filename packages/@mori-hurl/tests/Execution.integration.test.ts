@@ -95,6 +95,24 @@ describe("requests", () => {
       await s.close();
     }
   });
+
+  it("reads no template from a comment that ends a line", async () => {
+    const s = await open({
+      "comment.hurl": notebookFile({
+        health: "GET {{api}}/health # see {{elsewhere}}\nHTTP 200",
+      }),
+    });
+
+    try {
+      const notebook = await s.notebook("comment.hurl");
+
+      await notebook.start();
+      expect(outcome(await notebook.run("health"))).toBe("succeeded");
+      expect(result(await notebook.state(), "health").outcome?.kind).toBe("succeeded");
+    } finally {
+      await s.close();
+    }
+  });
 });
 
 describe("long responses", () => {

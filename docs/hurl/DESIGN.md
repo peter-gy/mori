@@ -28,7 +28,7 @@ HTTP 200
 | ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | The request language            | Hurl's own format and binaries. mori writes no HTTP parser or client.                                                        |
 | The cell format                 | `# @cell name {settings}` comment markers, as `-- @cell` in Lua and `// @cell` in JavaScript, so stock `hurl` runs the file. |
-| Analysis                        | `hurlfmt --out json` per cell for entries, captures, and options, and a scan of template names outside comments.             |
+| Analysis                        | `hurlfmt --out json` per cell for entries, captures, and options, and a scan of template names `hurlfmt` confirms.           |
 | Execution                       | One `hurl --report-json` process per cell with the values it reads, sharing the runtime's cookie jar.                        |
 | Requests that change the server | Manual cells, reported in `mori.syntax`, which run only when a run names them.                                               |
 | What a response says of its age | `mori.http` metadata in the output, a host extension beside the core's freshness.                                            |
@@ -40,7 +40,7 @@ HTTP 200
 
 A cell is the text between two markers, and holds one or more Hurl entries, Markdown comments, or a composite import or export form. Running a cell writes its text to a file of its own and runs `hurl` on it, so errors and assert lines point into the cell and the cell's own captures are local to it. Cells run in mori's order rather than the file's: mori owns scheduling, and Hurl's `--from-entry` and `--to-entry` are left to people who run the file themselves.
 
-`hurlfmt`'s JSON writes a template the way the source spells it, except a bare placeholder in an assert, which it writes as the name alone. The template names come from the cell's lines outside comments instead, where every `{{` opens a template, because Hurl has no escape for one. The method of each request, and whether a GraphQL body is a mutation, come from the same lines, because `mori.syntax` describes a cell synchronously from its code.
+`hurlfmt`'s JSON writes a template the way the source spells it, except a bare placeholder in an assert, which it writes as the name alone, and it leaves comments out. The template names come from the cell's lines outside comment lines, where every `{{` opens a template, because Hurl has no escape for one, and a name counts as read only where a value `hurlfmt` kept spells its template or an assert's value is the name alone. A comment can end any line, as in `GET {{api}}/catalog # see {{other}}`, so the scan alone would read `other`. The method of each request, and whether a GraphQL body is a mutation, come from the same lines, because `mori.syntax` describes a cell synchronously from its code. A GraphQL mutation counts wherever the word `mutation` stands outside comments, strings, and brackets, and only a POST may send a GraphQL query without being manual. The runtime also reads the methods and GraphQL bodies of `hurlfmt`'s entries, and holds a cell back when either reading finds a change.
 
 Each value passes to Hurl through `--variables-file`, quoted when it is a string so Hurl keeps it as text. A list or an object passes as its JSON text, which a template writes as a string: Hurl infers no list or object type from a variable, so such a value cannot be spliced into a JSON body unquoted.
 
