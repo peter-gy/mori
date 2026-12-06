@@ -14,7 +14,7 @@ export const guide: Guide.Guide = {
   languages: null,
   source: "@mori/compose",
   title: "Composite notebooks",
-  body: `A composite notebook's cells run in different engines, and the first line of each cell names it: \`%%sql\`, \`%%python\`, \`%%js\`, \`%%lua\`, \`%%malloy\`, \`%%md\`, or \`%%link\`. Keep that line when you replace a cell. Every engine shares one graph of names, so a \`%%js\` cell reads a table a \`%%sql\` cell defines as an array of row objects, and a \`%%malloy\` cell reads a JavaScript number as \`$attending\`. A name that starts with \`_\` stays private to its cell.
+  body: `A composite notebook's cells run in different engines, and the first line of each cell names it: \`%%sql\`, \`%%python\`, \`%%js\`, \`%%lua\`, \`%%malloy\`, \`%%hurl\`, \`%%md\`, or \`%%link\`. Keep that line when you replace a cell. Every engine shares one graph of names, so a \`%%js\` cell reads a table a \`%%sql\` cell defines as an array of row objects, and a \`%%malloy\` cell reads a JavaScript number as \`$attending\`. A name that starts with \`_\` stays private to its cell.
 
 A \`%%link\` cell binds names from a notebook on another host: \`%%link sql:../sql/research_graph.sqlite\` followed by lines such as \`papers = papers\`. Each line imports a name the source must bind, so read the source notebook to check it does. \`links\` in notebook_read shows each link's status and freshness, and a link resolves only for a source the host was granted. A link to another composite on this host runs the cells of it that bind the names, and waits for a run of it in progress, so running a cell downstream of a link is enough. Change a linked notebook on its own host, not here.
 
@@ -25,7 +25,7 @@ This host has no runtime_execute: explore with a new cell, run it, and delete it
 
 /** The guide for each engine's cells, published by a composite host that runs it. */
 export const engines: Readonly<
-  Record<"sql" | "js" | "lua" | "malloy" | "python", Guide.Guide>
+  Record<"sql" | "js" | "lua" | "malloy" | "hurl" | "python", Guide.Guide>
 > = {
   sql: {
     id: "mori.compose.sql",
@@ -62,6 +62,15 @@ export const engines: Readonly<
     source: "@mori/compose",
     title: "%%malloy cells",
     body: `\`%%malloy\` cells define sources and queries over linked models, and read values from other engines as givens such as \`$attending\`. Givens declared in the notebook under \`##! experimental.givens\` are source parameters you change with notebook_edit set_parameter.`,
+  },
+  hurl: {
+    id: "mori.compose.hurl",
+    layer: "engine",
+    project_id: null,
+    languages: ["hurl"],
+    source: "@mori/compose",
+    title: "%%hurl cells",
+    body: `\`%%hurl\` cells send HTTP requests written in Hurl. \`{{name}}\` reads a value any engine bound, a list or an object as its JSON text, and a capture such as \`rows: jsonpath "$"\` binds a value other engines read, so a JSON array of objects arrives in \`%%sql\` and \`%%malloy\` as a table. A GET or GraphQL query reruns when what it reads changes. A POST, PUT, PATCH, DELETE, or GraphQL mutation is manual: it runs only when runtime_run names it, and the cells that read it complete skipped with reason \`manual\` until it ran. The host provides names such as \`{{api}}\` and secrets whose values never show.`,
   },
   python: {
     id: "mori.compose.python",

@@ -1,0 +1,21 @@
+# mori-compose notebook v1
+# {}
+# %% {"id":"intro","name":"intro","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":275}
+%%md
+# What the catalog is worth
+
+This notebook links `catalog` from **shop.hurl** on the Hurl host, the roaster's
+whole catalog as a GET returned it, and works with it in DuckDB and JavaScript. When
+**shop.hurl** fetches the catalog again, the link brings the new rows here.
+# %% {"id":"catalog","name":"catalog","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":47}
+%%link hurl:../hurl/shop.hurl
+catalog = catalog
+# %% {"id":"origins","name":"origins","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":148}
+%%sql
+SELECT origin, count(*) AS coffees, sum(stock) AS bags, round(sum(stock * price), 2) AS worth
+FROM catalog
+GROUP BY origin
+ORDER BY worth DESC
+# %% {"id":"worth","name":"worth","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":101}
+%%js
+chart.bar(origins.slice(0, 8), { x: "origin", y: "worth", title: "Stock value by origin, USD" })

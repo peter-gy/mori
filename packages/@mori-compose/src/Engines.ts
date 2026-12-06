@@ -4,7 +4,8 @@
  * An {@link Engine} launches a private host in the composite host's scope and writes
  * that engine's import and export forms. {@link sql} serves DuckDB scratch notebooks,
  * {@link js} serves JavaScript notebooks, {@link lua} serves Lua notebooks, and
- * {@link malloy} serves Malloy notebooks, each in the composite's process: the
+ * {@link malloy} serves Malloy notebooks, and {@link hurl} serves Hurl notebooks, each
+ * in the composite's process: the
  * coordinator holds each host's service and calls it directly, so every call answers
  * with its result or a typed problem, and follows each child notebook through the
  * host's log. {@link python} runs a stock `marimo edit` the composite owns and reaches
@@ -36,6 +37,7 @@ import * as Guides from "./Guide.ts";
 import * as Protocol from "@mori/core/Protocol";
 import type * as Transfer from "@mori/core/Transfer";
 import { Analysis, JsHost } from "@mori/js";
+import { Analysis as HurlAnalysis, HurlHost } from "@mori/hurl";
 import { Analysis as LuaAnalysis, LuaHost } from "@mori/lua";
 import { Analysis as MalloyAnalysis, MalloyHost } from "@mori/malloy";
 import { parseSqlCell, SqlHost } from "@mori/sql";
@@ -96,7 +98,7 @@ export interface Launch {
 /** An engine a composite host evaluates cells of one kind with. */
 export interface Engine {
   /** The marker kind of the cells it evaluates, such as `sql`. */
-  readonly kind: "sql" | "js" | "lua" | "malloy" | "python";
+  readonly kind: "sql" | "js" | "lua" | "malloy" | "hurl" | "python";
   /** Starts the engine's private host for the lifetime of the scope. */
   readonly launch: (context: Launch) => Effect.Effect<Connection, never, Scope.Scope>;
   readonly forms: Forms;
@@ -266,6 +268,54 @@ const malloyForms: Forms = {
   load: (name, handle) => `${name} = mori.load(${literal(handle)})`,
   export: (name) => `mori.export(${name})`,
   isForm: (body) => MalloyAnalysis.parseCell(body).form !== null,
+  declares: () => false,
+};
+
+/** What `%%hurl` cells may reach and read, as the Hurl host takes it. */
+export type HurlOptions = Pick<
+  HurlHost.Options,
+  "variables" | "secrets" | "allow" | "timeout" | "binaries"
+>;
+
+/**
+ * HTTP requests, through a private `@mori/hurl` host whose projections are notebooks in
+ * its folder. Request body files resolve against the composite project root.
+ */
+export const hurl = (options: HurlOptions = {}): Engine => ({
+  kind: "hurl",
+  guide: Guides.engines.hurl,
+  launch: ({ root, directory, spool }) =>
+    Effect.gen(function* () {
+      yield* Effect.promise(() =>
+        NodeFs.mkdir(directory, { recursive: true, mode: 0o700 }),
+      );
+      const host = yield* build(
+        HurlHost.layer({
+          ...options,
+          root: directory,
+          workspace: root,
+          onCellChange: "lazy",
+          spool,
+        }),
+      );
+
+      return {
+        host,
+        create: (name: string) => ({
+          project_id: project("hurl"),
+          path: name + ".hurl",
+        }),
+        forms: hurlForms,
+      };
+    }),
+  forms: hurlForms,
+});
+
+const hurlForms: Forms = {
+  accepts: HurlAnalysis.isIdentifier,
+  load: (name, handle) => `# ${name} = mori.load(${literal(handle)})`,
+  export: (name) => `# mori.export(${name})`,
+  isForm: (body) => HurlAnalysis.form(body) !== null,
   declares: () => false,
 };
 

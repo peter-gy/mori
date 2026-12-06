@@ -1,0 +1,90 @@
+# mori-compose notebook v1
+# {}
+# %% {"id":"intro","name":"intro","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":489}
+%%md
+# The roaster's shelf
+
+A coffee roaster's catalog, fetched over HTTP with [Hurl](https://hurl.dev) from the
+demo's example API. Under **Inputs**, drag `min_price` and the `%%hurl` request runs
+again with the new floor: DuckDB groups the coffees by category, Malloy models what the
+shelf is worth, JavaScript charts it, and Lua draws the jars.
+
+**restock** sends a GraphQL mutation that changes the shop, so it waits until you run
+it. Run it, then run **coffees** to see the new stock.
+# %% {"id":"floor","name":"floor","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":117}
+%%js
+// The cheapest bag the shelf shows, in dollars.
+const min_price = mori.live(14, { min: 10, max: 30, step: 1 });
+# %% {"id":"coffees","name":"coffees","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":151}
+%%hurl
+GET {{api}}/products
+[Query]
+per_page: 50
+min_price: {{min_price}}
+HTTP 200
+[Captures]
+coffees: jsonpath "$"
+shown: header "X-Total-Count" toInt
+# %% {"id":"by_category","name":"by_category","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":147}
+%%sql
+SELECT category, count(*) AS coffees, sum(stock) AS bags, round(avg(price), 2) AS avg_price
+FROM coffees
+GROUP BY category
+ORDER BY bags DESC
+# %% {"id":"shelf","name":"shelf","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":121}
+%%malloy
+source: shelf is coffees extend {
+  measure:
+    bags is stock.sum()
+    worth is round(sum(stock * price), 2)
+}
+# %% {"id":"worth","name":"worth","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":95}
+%%malloy
+run: shelf -> {
+  group_by: category
+  aggregate: bags, worth
+  order_by: worth desc
+}
+# %% {"id":"chart","name":"chart","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":97}
+%%js
+chart.bar(by_category, { x: "category", y: "bags", title: "Bags on the shelf by category" })
+# %% {"id":"jars","name":"jars","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":912}
+%%lua
+-- One jar per coffee, filled to its stock, lowest stock first.
+local _sorted = {}
+for _, row in ipairs(coffees) do _sorted[#_sorted + 1] = row end
+table.sort(_sorted, function(a, b) return a.stock < b.stock end)
+local _w, _h = 640, 220
+local _c = draw.canvas(_w, _h, {
+  title = "Bags left of each coffee",
+  description = string.format("%d coffees at $%d or more", #_sorted, min_price),
+})
+local _top = 1
+for _, row in ipairs(_sorted) do _top = math.max(_top, row.stock) end
+local _step = (_w - 32) / math.max(1, #_sorted)
+for i, row in ipairs(_sorted) do
+  local x = 16 + (i - 1) * _step
+  local full = (row.stock / _top) * 150
+  _c:rect(x + 4, 30, _step - 8, 150, { fill = "#efe6dc", radius = 4 })
+  _c:rect(x + 4, 180 - full, _step - 8, full, { fill = draw.palette[(i % 3) + 1], radius = 4 })
+  _c:text(x + _step / 2, 200, tostring(row.stock), { fill = draw.ink, size = 11, anchor = "middle" })
+end
+_c
+# %% {"id":"lowest","name":"lowest","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":77}
+%%js
+const lowest = coffees.reduce((a, b) => (b.stock < a.stock ? b : a)).id;
+# %% {"id":"restock","name":"restock","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":226}
+%%hurl
+POST {{api}}/graphql
+```graphql
+mutation Restock($id: Int!) {
+  restock(productId: $id, quantity: 12) { name stock }
+}
+
+variables {
+  "id": {{lowest}}
+}
+```
+HTTP 200
+[Captures]
+restocked: jsonpath "$.data.restock.stock"

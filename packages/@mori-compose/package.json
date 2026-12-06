@@ -8,6 +8,7 @@
   "dependencies": {
     "@mori/clients": "workspace:*",
     "@mori/core": "workspace:*",
+    "@mori/hurl": "workspace:*",
     "@mori/js": "workspace:*",
     "@mori/lua": "workspace:*",
     "@mori/malloy": "workspace:*",

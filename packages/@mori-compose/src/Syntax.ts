@@ -4,15 +4,16 @@
  *
  * A `%%sql` body reads as the SQL host reads it, a `%%js` body as the JavaScript host
  * does, a `%%lua` body as the Lua host does, a `%%malloy` body as the Malloy host does,
- * and Python, marked or not, by the marimo convention. Ranges the engine's parser
- * reports for a body move down past the marker line. Markdown and link cells have no
- * parameters.
+ * a `%%hurl` body as the Hurl host does, and Python, marked or not, by the marimo
+ * convention. Ranges the engine's parser reports for a body move down past the marker
+ * line. Markdown and link cells have no parameters and are never manual.
  *
  * @module
  */
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
 import { Analysis } from "@mori/js";
 import { Analysis as LuaAnalysis } from "@mori/lua";
+import { Analysis as HurlAnalysis } from "@mori/hurl";
 import { Analysis as MalloyAnalysis } from "@mori/malloy";
 import type * as Syntax from "@mori/protocol/Syntax";
 import { describeSqlCell } from "@mori/sql";
@@ -22,6 +23,7 @@ const plain = (language: string): Syntax.Description => ({
   language,
   parameters: [],
   sql: null,
+  manual: false,
 });
 
 /** Moves a body's description into the cell's code, below the marker line. */
@@ -54,6 +56,8 @@ function describe(code: string): Syntax.Description {
       return shifted(LuaAnalysis.describe(parsed.body), parsed);
     case "malloy":
       return shifted(MalloyAnalysis.describe(parsed.body), parsed);
+    case "hurl":
+      return shifted(HurlAnalysis.describe(parsed.body), parsed);
     case "md":
       return plain("markdown");
     case "link":

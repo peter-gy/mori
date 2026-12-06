@@ -221,6 +221,7 @@ export const make =
                 kind === "js" ||
                 kind === "lua" ||
                 kind === "malloy" ||
+                kind === "hurl" ||
                 kind === "sql",
             ),
         );
@@ -777,8 +778,9 @@ export const make =
         });
 
       /**
-       * Completes cells a step cannot run: disabled, kept from running by an error in
-       * the run's analysis, or below a cell that did not succeed.
+       * Completes cells a step cannot run: disabled, waiting for a manual ancestor,
+       * kept from running by an error in the run's analysis, or below a cell that did
+       * not succeed.
        */
       const gate = (run: RunState, cells: ReadonlyArray<string>) =>
         Effect.gen(function* () {
@@ -798,6 +800,25 @@ export const make =
                 reason: "disabled",
                 message: "This cell is disabled.",
                 related: [],
+              });
+              continue;
+            }
+
+            const held = run.waiting.get(cell);
+
+            if (held !== undefined) {
+              yield* completed(exec, {
+                kind: "skipped",
+                reason: "manual",
+                message: `Cell ${held} changes something outside the notebook, so it runs only when you run it. Run it first.`,
+                related: [
+                  {
+                    cell_id: Protocol.Schemas.CellId.make(held),
+                    range: null,
+                    message: "Runs only when you run it",
+                  },
+                  { cell_id: source.id, range: null, message: "Reads from it" },
+                ],
               });
               continue;
             }
@@ -829,7 +850,9 @@ export const make =
                 message:
                   cause.reason === "disabled"
                     ? "A cell this one reads from is disabled."
-                    : "A cell this one reads from did not complete.",
+                    : cause.reason === "manual"
+                      ? "A cell this one reads from waits for a cell that runs only when you run it."
+                      : "A cell this one reads from did not complete.",
                 related: [
                   {
                     cell_id: Protocol.Schemas.CellId.make(cause.cause),
@@ -1279,6 +1302,7 @@ export const make =
               },
             });
 
+            run.waiting = made.waiting;
             yield* planned(run, made.cells);
 
             run.segments = made.steps.map((step): Segment => ({
@@ -1779,6 +1803,7 @@ export const make =
               analysis: null,
               executions: new Map(),
               causes: new Map(),
+              waiting: new Map(),
               transfers: new Map(),
               failed: false,
               done: false,

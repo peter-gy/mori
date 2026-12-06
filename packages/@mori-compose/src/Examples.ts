@@ -14,6 +14,10 @@
  * `conference.mori` weighs an in-person conference against an online one with every
  * engine, and links a SQLite database, a JavaScript, a Lua, and a Malloy notebook,
  * `coffee.mori`, and the stock marimo notebook `carbon_budget.py`.
+ * `roastery.mori` fetches a roaster's catalog over HTTP with a live price floor,
+ * groups it in DuckDB, models it in Malloy, charts it in JavaScript, draws it in Lua,
+ * and holds a restocking mutation until someone runs it. `catalog.mori` links the
+ * catalog a Hurl notebook fetched and values it by origin.
  *
  * @module
  */
