@@ -525,6 +525,13 @@
   margin-top: 4px;
 }
 
+.agent-run-code {
+  max-height: 12rem;
+  margin: 8px 0;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
 .save-decision-choice {
   display: grid;
   gap: 8px;

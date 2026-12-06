@@ -44,6 +44,7 @@ const toolkit = Toolkit.make(
   Tools.GuideRead,
   Tools.NotebookRead,
   Tools.RuntimeRun,
+  Tools.RuntimeExecute,
   Tools.NotebookSave,
   Tools.NotebookDelete,
   Tools.NotebookCreate,
@@ -83,6 +84,7 @@ const handlers = (calls: Array<string>, run: Effect.Effect<void> = Effect.void) 
         return { deleted: notebook };
       }),
     notebook_create: () => Effect.succeed({ created: true }),
+    runtime_execute: ({ code }) => Effect.succeed({ executed: code }),
   });
 
 const registerIn = (
@@ -110,6 +112,7 @@ it.live("registers every tool while the scope is open and unregisters on close",
       "guide_read",
       "notebook_read",
       "runtime_run",
+      "runtime_execute",
       "notebook_save",
       "notebook_delete",
       "notebook_create",
@@ -220,6 +223,7 @@ it.live("hints at what each call does from the tool's annotations", () =>
     });
     expect(hints("notebook_delete")?.consequentialHint).toBe(true);
     expect(hints("notebook_save")?.consequentialHint).toBe(true);
+    expect(hints("runtime_execute")?.consequentialHint).toBe(true);
     expect(fake.registered.get("guide_read")?.tool.description).toContain(
       "catalog_read lists",
     );
@@ -382,7 +386,7 @@ it.live("asks the person before a delete and answers declined when they refuse",
   }),
 );
 
-it.live("asks the person before a run that names cells", () =>
+it.live("asks the person before a run that names cells or runs scratch code", () =>
   Effect.gen(function* () {
     const fake = fakeContext();
     const questions: Array<WebMcp.Question> = [];
@@ -410,6 +414,18 @@ it.live("asks the person before a run that names cells", () =>
     ).toMatchObject({ run: { executions: [{ cell_id: "id-order" }] } });
     yield* Effect.promise(() => fake.execute("runtime_run"));
     expect(questions).toHaveLength(2);
+
+    answer = { _tag: "Declined" };
+    const code = 'POST {{api}}/orders\n{"quantity": 1}';
+    expect(
+      yield* Effect.promise(() => fake.execute("runtime_execute", { code })),
+    ).toMatchObject({ problem: { type: "urn:mori:agent:declined" } });
+    expect(questions.at(-1)).toEqual({
+      _tag: "Execute",
+      host: "hurl",
+      notebook: "n1",
+      code,
+    });
   }),
 );
 

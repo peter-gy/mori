@@ -129,9 +129,20 @@ export type Question =
       readonly notebook: string;
       /**
        * The cells the call names, as the caller wrote them. The page asks the person
-       * when one of them is manual, such as an HTTP POST, and confirms at once otherwise.
+       * when one of them is manual, such as an HTTP POST, or names no cell it knows,
+       * and confirms at once otherwise.
        */
       readonly cells: ReadonlyArray<string>;
+    }
+  | {
+      readonly _tag: "Execute";
+      readonly host: string;
+      readonly notebook: string;
+      /**
+       * The scratch code `runtime_execute` runs. The page asks the person when such
+       * code may change something outside the notebook, as an HTTP POST does.
+       */
+      readonly code: string;
     };
 
 /**
@@ -167,9 +178,9 @@ export interface Options<R = never> {
   readonly only?: ReadonlyArray<string> | undefined;
   /**
    * Asks the person before a consequential step: deleting a notebook, a save whose
-   * host needs decisions, or a run that names cells, which the page lets through unless
-   * one of them is manual. Without it, deletes and such saves are declined, and runs go
-   * ahead.
+   * host needs decisions, a run that names cells, which the page lets through unless
+   * one of them is manual, or scratch code that may change something outside the
+   * notebook. Without it, deletes and such saves are declined, and runs go ahead.
    */
   readonly ask?: ((question: Question) => Effect.Effect<Answer>) | undefined;
 }
@@ -387,6 +398,17 @@ export const register = Effect.fnUntraced(function* <
       const answer = yield* ask({ _tag: "Run", host, notebook, cells });
       if (answer._tag === "Declined") {
         return declined(`The person did not run ${cells.join(", ")}.`);
+      }
+    }
+    const code = Option.getOrUndefined(decodeString(params.code));
+    if (
+      name === Tools.RuntimeExecute.name &&
+      code !== undefined &&
+      options.ask !== undefined
+    ) {
+      const answer = yield* ask({ _tag: "Execute", host, notebook, code });
+      if (answer._tag === "Declined") {
+        return declined("The person did not run the code.");
       }
     }
     const outcome = yield* handle(name, params);

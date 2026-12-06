@@ -63,6 +63,11 @@ export const Question = Schema.Union([
     notebook: Schema.String,
     cells: Schema.Array(Schema.String),
   }),
+  Schema.TaggedStruct("Execute", {
+    host: Schema.String,
+    notebook: Schema.String,
+    code: Schema.String,
+  }),
   Schema.TaggedStruct("Read", {}),
   Schema.TaggedStruct("Show", Show),
   /** The call stopped waiting, as when the agent cancelled it. */

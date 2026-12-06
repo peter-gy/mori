@@ -386,7 +386,7 @@ export const RuntimeExecute = operation(
   "notebook",
   { code: Schema.String, wait, timeout_ms: timeout },
   "Runs scratch code in the notebook's language. On marimo, start with `import marimo._code_mode as cm; help(cm)`.",
-);
+).annotate(Consequential, true);
 
 export const RuntimeInterrupt = operation("runtime.interrupt", "notebook", {});
 

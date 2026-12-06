@@ -98,6 +98,16 @@ type WorkspacePageMessage = typeof WorkspacePageMessage.Type;
 
 const decodeDecisions = Schema.decodeUnknownOption(Schema.Array(Notebook.Decision));
 
+/**
+ * Whether scratch code may change something outside the notebook: the notebook runs
+ * Hurl, whose requests may write to a server, the code is a `%%hurl` cell's, or the
+ * notebook already holds a manual cell.
+ */
+const mayWrite = (live: Snapshot.Snapshot, code: string) =>
+  live.language === "hurl" ||
+  /^\s*%%hurl\b/.test(code) ||
+  live.cells.some((cell) => cell.manual || cell.engine === "hurl");
+
 /** Answers an agent's question about running manual cells. */
 const answerRun = (asked: number, confirmed: boolean) =>
   Bridge.AnswerAgent.make({
@@ -217,6 +227,8 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       runConsent: Schema.NullOr(Schema.Number),
       /** The manual cells the latest such question names, kept while its dialog closes. */
       runCells: Schema.Array(Schema.String),
+      /** The scratch code the latest such question asks to run, or null. */
+      runCode: Schema.NullOr(Schema.String),
       /** The route and operations the agent's tools were last offered. */
       offered: Schema.NullOr(Schema.String),
     }),
@@ -702,9 +714,12 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       }),
   );
 
-  /** Asks the person whether an agent may run cells that change something outside. */
+  /**
+   * Asks the person whether an agent may run cells, or scratch code, that change
+   * something outside the notebook.
+   */
   const AgentRun = WorkspacePageDef.fragment(
-    (h, open: boolean, cells: ReadonlyArray<string>) =>
+    (h, open: boolean, cells: ReadonlyArray<string>, code: string | null) =>
       Dialog(h, {
         key: "agent-run",
         props: { open },
@@ -724,16 +739,24 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                   .children(
                     dialog
                       .title(h.h2.class("md-heading"))
-                      .children("An agent asks to run a manual cell"),
+                      .children(
+                        code === null
+                          ? "An agent asks to run a manual cell"
+                          : "An agent asks to run code",
+                      ),
                     dialog
                       .description(h.p.class("md-caption"))
                       .children(
-                        `Run ${cells.join(", ")}? ${
-                          cells.length === 1 ? "It changes" : "They change"
-                        } something outside the notebook, such as data on a server, so ${
-                          cells.length === 1 ? "it runs" : "they run"
-                        } only when someone asks.`,
+                        code === null
+                          ? `Run ${cells.join(", ")}? ${
+                              cells.length === 1 ? "It changes" : "They change"
+                            } something outside the notebook, such as data on a server, so ${
+                              cells.length === 1 ? "it runs" : "they run"
+                            } only when someone asks.`
+                          : "This code may change something outside the notebook, such as data on a server.",
                       ),
+                    code !== null &&
+                      h.pre.class("md-code agent-run-code").children(code),
                     h.div
                       .class("dialog-actions")
                       .children(
@@ -758,6 +781,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       consent: null,
       runConsent: null,
       runCells: [],
+      runCode: null,
       offered: null,
     }),
     update: {
@@ -1005,15 +1029,33 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
               SaveDecisionProvider,
               decide(target, live?.document?.etag ?? "*", saveFailure(question), id),
             );
-          case "Run": {
-            const manual = question.cells.flatMap((reference) => {
-              const found =
-                live === undefined ? undefined : Bridge.cellOf(live, reference);
-              return found?.manual === true ? [found.label] : [];
-            });
-            return manual.length === 0
+          case "Run":
+          case "Execute": {
+            // Without the notebook, the page cannot tell a manual cell, so it declines.
+            if (live === undefined) {
+              return $.run(answerRun(id, false));
+            }
+            // A cell the page does not know may be manual, so the person decides.
+            const asked =
+              question._tag === "Execute"
+                ? mayWrite(live, question.code)
+                  ? [question.code]
+                  : []
+                : question.cells.flatMap((reference) => {
+                    const found = Bridge.cellOf(live, reference);
+                    return found === undefined
+                      ? [reference]
+                      : found.manual
+                        ? [found.label]
+                        : [];
+                  });
+            return asked.length === 0
               ? $.run(answerRun(id, true))
-              : $.evolve({ runConsent: id, runCells: manual }).run(
+              : $.evolve({
+                  runConsent: id,
+                  runCells: question._tag === "Run" ? asked : [],
+                  runCode: question._tag === "Execute" ? question.code : null,
+                }).run(
                   ...($.model.runConsent === null
                     ? []
                     : [answerRun($.model.runConsent, false)]),
@@ -1313,7 +1355,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
             ),
           ),
         AgentDelete(h, model.consent !== null, snapshot),
-        AgentRun(h, model.runConsent !== null, model.runCells),
+        AgentRun(h, model.runConsent !== null, model.runCells, model.runCode),
       );
     },
   });

@@ -2,8 +2,8 @@
  * The web app as a WebMCP provider, in the production build in Chromium with the
  * W3C polyfill standing in for the browser's own `document.modelContext`: the tools a
  * workspace and the launcher register, calls that change what every pane shows, and a
- * delete that waits for the person. One case runs on Chromium's own WebMCP, which
- * its `WebMCPTesting` feature turns on.
+ * delete or a manual run that waits for the person. One case runs on Chromium's own
+ * WebMCP, which its `WebMCPTesting` feature turns on.
  */
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
@@ -12,6 +12,8 @@ import * as NodeUrl from "node:url";
 import * as AgentTools from "@mori/agent/Tools";
 import * as WebMcp from "@mori/agent/WebMcp";
 import * as Host from "@mori/core/Host";
+import { HurlHost } from "@mori/hurl";
+import * as ExampleApi from "@mori/hurl/ExampleApi";
 import { JsHost } from "@mori/js";
 import { Effect, Exit, Layer, Schema, Scope } from "effect";
 import * as Playwright from "playwright";
@@ -83,6 +85,22 @@ beforeAll(async () => {
       NodeFs.writeFile(NodePath.join(notebooks, `${name}.js`), source),
     ),
   );
+  const requests = NodePath.join(directory, "requests");
+  await NodeFs.mkdir(requests);
+  await NodeFs.writeFile(
+    NodePath.join(requests, "shop.hurl"),
+    [
+      "# @cell catalog",
+      "GET {{api}}/catalog",
+      "HTTP 200",
+      "",
+      "# @cell order",
+      "POST {{api}}/echo",
+      '{"quantity": 1}',
+      "HTTP 200",
+      "",
+    ].join("\n"),
+  );
   const served = await Effect.runPromise(
     Effect.gen(function* () {
       const js = yield* serveHost({
@@ -97,9 +115,16 @@ beforeAll(async () => {
         discovery: false,
         name: "memory",
       });
+      const api = yield* ExampleApi.serve();
+      const hurl = yield* serveHost({
+        host: HurlHost.layer({ root: requests, variables: { api: api.url } }),
+        port: 0,
+        discovery: false,
+        name: "mori-hurl",
+      });
       // Six hosts in all, as many as a browser opens connections to one origin, so
       // a page that kept a stream open per host would starve its own requests.
-      const more = yield* Effect.forEach([1, 2, 3, 4], (index) =>
+      const more = yield* Effect.forEach([1, 2, 3], (index) =>
         serveHost({
           host: scripted,
           port: 0,
@@ -122,6 +147,7 @@ beforeAll(async () => {
         hosts: [
           { id: "js", name: "Scripts", url: js.api, token: js.token },
           { id: "memory", name: "Memory", url: memory.api, token: memory.token },
+          { id: "hurl", name: "Requests", url: hurl.api, token: hurl.token },
           ...more.map((served, index) => ({
             id: `memory-${index + 1}`,
             name: `Memory ${index + 1}`,
@@ -571,3 +597,48 @@ it("registers on Chromium's own WebMCP and answers a call", async () => {
     await page.close();
   }
 }, 60_000);
+
+it("asks the person before an agent runs a manual cell, an unknown one, or code that may write", async () => {
+  const page = await open();
+  try {
+    await workspace(page, "shop");
+    const declined = { problem: { type: "urn:mori:agent:declined" } };
+    const decline = async (name: string, input: Schema.Json, title: string) => {
+      const pending = call(page, name, input);
+      const dialog = page.getByRole("dialog", { name: title });
+      await dialog.waitFor({ timeout: 30_000 });
+      await dialog.getByRole("button", { name: "Don't run" }).click();
+      expect(await pending).toMatchObject(declined);
+      await dialog.waitFor({ state: "hidden" });
+    };
+
+    await decline(
+      "runtime_run",
+      { cells: ["order"] },
+      "An agent asks to run a manual cell",
+    );
+    await decline(
+      "runtime_run",
+      { cells: ["nowhere"] },
+      "An agent asks to run a manual cell",
+    );
+    await decline(
+      "runtime_execute",
+      { code: 'POST {{api}}/echo\n{"quantity": 2}\nHTTP 200' },
+      "An agent asks to run code",
+    );
+    expect(await call(page, "runtime_run", { cells: ["catalog"] })).toMatchObject({
+      run: { outcome: "succeeded" },
+    });
+    const read = Schema.decodeUnknownSync(
+      Schema.Struct({
+        cells: Schema.Array(
+          Schema.Struct({ name: Schema.String, status: Schema.String }),
+        ),
+      }),
+    )(await call(page, "notebook_read"));
+    expect(read.cells.find((cell) => cell.name === "order")?.status).toBe("unexecuted");
+  } finally {
+    await page.close();
+  }
+}, 90_000);
