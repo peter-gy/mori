@@ -136,6 +136,7 @@ const theme: ThemeRegistration = {
 type Grammar = Exclude<Language, "text">;
 
 const grammars: Record<Grammar, () => LanguageInput> = {
+  hurl: () => import("@shikijs/langs/hurl"),
   javascript: () => import("@shikijs/langs/javascript"),
   lua: () => import("@shikijs/langs/lua"),
   malloy: () => import("./malloyGrammar.ts"),
@@ -146,6 +147,7 @@ const grammars: Record<Grammar, () => LanguageInput> = {
 
 /** The grammars a language's code needs, embedded languages included. */
 const needs: Record<Language, ReadonlyArray<Grammar>> = {
+  hurl: ["hurl"],
   javascript: ["javascript"],
   lua: ["lua"],
   malloy: ["malloy", "sql"],

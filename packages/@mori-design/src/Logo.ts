@@ -9,6 +9,7 @@
  */
 import type { Html } from "effect/ui/html";
 import duckdb from "./logos/duckdb.svg";
+import hurl from "./logos/hurl.svg";
 import javascript from "./logos/javascript.svg";
 import lua from "./logos/lua.svg";
 import malloy from "./logos/malloy.svg";
@@ -19,6 +20,7 @@ import sqlite from "./logos/sqlite.svg";
 /** A logo mori can draw. */
 export type LogoName =
   | "duckdb"
+  | "hurl"
   | "javascript"
   | "lua"
   | "malloy"
@@ -28,6 +30,7 @@ export type LogoName =
 
 const sources: Record<LogoName, string> = {
   duckdb,
+  hurl,
   javascript,
   lua,
   malloy,
@@ -38,6 +41,7 @@ const sources: Record<LogoName, string> = {
 
 const labels: Record<LogoName, string> = {
   duckdb: "DuckDB",
+  hurl: "Hurl",
   javascript: "JavaScript",
   lua: "Lua",
   malloy: "Malloy",
@@ -71,8 +75,8 @@ export const Logo = <Msg>(
 
 /**
  * The logo of the engine a composite cell's marker names: DuckDB for `sql`, JavaScript
- * for `js`, Lua for `lua`, Malloy for `malloy`, and Python for `python`. Markers that name no engine, such as `md`, have
- * none.
+ * for `js`, Lua for `lua`, Malloy for `malloy`, Hurl for `hurl`, and Python for
+ * `python`. Markers that name no engine, such as `md`, have none.
  */
 export function cellLogo(marker: string): LogoName | undefined {
   switch (marker) {
@@ -84,6 +88,8 @@ export function cellLogo(marker: string): LogoName | undefined {
       return "lua";
     case "malloy":
       return "malloy";
+    case "hurl":
+      return "hurl";
     case "python":
       return "python";
     default:
@@ -123,6 +129,8 @@ export function notebookFileLogo(path: string): LogoName | undefined {
     case "malloy":
     case "malloynb":
       return "malloy";
+    case "hurl":
+      return "hurl";
     case "py":
       return "python";
     default:
