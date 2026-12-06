@@ -190,7 +190,7 @@ for _, p in ipairs(pulse) do
     { anchor = "end", fill = "#c9d3e6", font = "mono", size = 17 })
 end
 _c
-# %% {"id":"curves","name":"curves","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1623}
+# %% {"id":"curves","name":"curves","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1637}
 %%lua
 -- Left: sync at every coupling of the sweep, with this run marked. Right: this
 -- run's sync over forty seconds, with the animated window shaded.
@@ -206,21 +206,21 @@ local _ky = draw.scale(0, 1, _h - 36, 40)
 _c:axes(_kx, _ky, { x = "coupling", grid = true })
 local _line = {}
 for _, row in ipairs(sweep) do _line[#_line + 1] = { _kx(row.coupling), _ky(row.sync) } end
-_c:path(_line, { stroke = "#8a94a8", width = 2, round = true })
+_c:path(_line, { stroke = draw.series[2], width = 2, round = true })
 local _edge = critical[1] and critical[1].coupling
 if _edge then
-  _c:line(_kx(_edge), _ky(0), _kx(_edge), _ky(1), { stroke = "#d1603d", dash = "4 3" })
-  _c:text(_kx(_edge) + 5, _ky(0.08), string.format("locks from %g", _edge), { fill = "#d1603d", size = 12 })
+  _c:line(_kx(_edge), _ky(0), _kx(_edge), _ky(1), { stroke = draw.series[3], dash = "4 3" })
+  _c:text(_kx(_edge) + 5, _ky(0.08), string.format("locks from %g", _edge), { fill = draw.text, size = 12 })
 end
-_c:circle(_kx(coupling), _ky(rhythm[#rhythm].sync), 5.5, { fill = draw.palette[1] })
+_c:circle(_kx(coupling), _ky(rhythm[#rhythm].sync), 5.5, { fill = draw.series[1] })
 
 local _tx = draw.scale(0, 40, 380, _w - 12)
 local _ty = draw.scale(0, 1, _h - 36, 40)
-_c:rect(_tx(watch), 40, _tx(watch + 4) - _tx(watch), _h - 76, { fill = "#f4d35e", opacity = 0.3 })
+_c:rect(_tx(watch), 40, _tx(watch + 4) - _tx(watch), _h - 76, { fill = draw.series[5], opacity = 0.16 })
 _c:axes(_tx, _ty, { x = "seconds", grid = true })
 local _trace = {}
 for _, row in ipairs(rhythm) do _trace[#_trace + 1] = { _tx(row.second), _ty(row.sync) } end
-_c:path(_trace, { stroke = draw.palette[1], width = 2, round = true })
+_c:path(_trace, { stroke = draw.series[1], width = 2, round = true })
 _c
 # %% {"id":"summary","name":"summary","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":376}
 %%js

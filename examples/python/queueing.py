@@ -152,21 +152,21 @@ def _(arrival_rate, closing, day, mo, opening):
         dots = "".join(
             f'<circle cx="{sx(c["arrived"]):.1f}" cy="{sy(c["wait"]):.1f}" r="2" fill="#111a4a" fill-opacity="0.45"/>'
             if c["stayed"]
-            else f'<path d="M{sx(c["arrived"]) - 3:.1f},{pad - 12} l6,6 m0,-6 l-6,6" stroke="#ec652b" stroke-width="1.5"/>'
+            else f'<path d="M{sx(c["arrived"]) - 3:.1f},{pad - 12} l6,6 m0,-6 l-6,6" stroke="#d16022" stroke-width="1.5"/>'
             for c in customers
         )
         hours = "".join(
-            f'<text x="{sx(h * 60):.1f}" y="{height - 16}" font-size="11" text-anchor="middle" fill="#6b7089">{h}:00</text>'
+            f'<text x="{sx(h * 60):.1f}" y="{height - 16}" font-size="11" text-anchor="middle" fill="#6f737d">{h}:00</text>'
             for h in range(8, 22, 2)
         )
         return mo.Html(
             f'<svg viewBox="0 0 {width} {height}" width="100%" role="img" '
             f'aria-label="Waits through the day" font-family="system-ui, sans-serif">'
-            f'<polygon points="{sx(opening):.1f},{height - pad} {rate} {sx(closing):.1f},{height - pad}" fill="#44b48b" fill-opacity="0.15"/>'
-            f'<line x1="{pad}" x2="{width - pad}" y1="{height - pad}" y2="{height - pad}" stroke="#c9cbd3"/>'
+            f'<polygon points="{sx(opening):.1f},{height - pad} {rate} {sx(closing):.1f},{height - pad}" fill="#009172" fill-opacity="0.15"/>'
+            f'<line x1="{pad}" x2="{width - pad}" y1="{height - pad}" y2="{height - pad}" stroke="#b9bdc7"/>'
             f"{dots}{hours}"
-            f'<text x="{pad}" y="16" font-size="12" fill="#6b7089">wait, up to {top:.0f} min · '
-            f'shaded: arrival rate · <tspan fill="#ec652b">×</tspan> walked out</text></svg>'
+            f'<text x="{pad}" y="16" font-size="12" fill="#6f737d">wait, up to {top:.0f} min · '
+            f'shaded: arrival rate · <tspan fill="#d16022">×</tspan> walked out</text></svg>'
         )
 
     timeline(day)
@@ -215,17 +215,17 @@ def _(mo, staffing, target_p95):
         bars = "".join(
             f'<rect x="{pad + i * band + 8:.1f}" y="{sy(r["p95 wait"]):.1f}" width="{band - 16:.1f}" '
             f'height="{height - pad - sy(r["p95 wait"]):.1f}" rx="2" '
-            f'fill="{"#44b48b" if r["p95 wait"] <= target else "#111a4a"}"/>'
-            f'<text x="{pad + (i + 0.5) * band:.1f}" y="{height - 18}" font-size="11" text-anchor="middle" fill="#6b7089">{r["tills"]} till{"s" if r["tills"] > 1 else ""}</text>'
+            f'fill="{"#009172" if r["p95 wait"] <= target else "#5366ce"}"/>'
+            f'<text x="{pad + (i + 0.5) * band:.1f}" y="{height - 18}" font-size="11" text-anchor="middle" fill="#6f737d">{r["tills"]} till{"s" if r["tills"] > 1 else ""}</text>'
             f'<text x="{pad + (i + 0.5) * band:.1f}" y="{sy(r["p95 wait"]) - 6:.1f}" font-size="11" text-anchor="middle" fill="#111a4a">{r["p95 wait"]:.1f}</text>'
             for i, r in enumerate(rows)
         )
         return mo.Html(
             f'<svg viewBox="0 0 {width} {height}" width="100%" role="img" '
             f'aria-label="95th percentile wait by tills" font-family="system-ui, sans-serif">{bars}'
-            f'<line x1="{pad}" x2="{width - pad}" y1="{sy(target):.1f}" y2="{sy(target):.1f}" stroke="#ec652b" stroke-dasharray="4 4"/>'
-            f'<text x="{pad}" y="{sy(target) - 6:.1f}" font-size="11" fill="#ec652b">target {target:g} min</text>'
-            f'<text x="{pad}" y="16" font-size="12" fill="#6b7089">95th percentile wait in minutes</text></svg>'
+            f'<line x1="{pad}" x2="{width - pad}" y1="{sy(target):.1f}" y2="{sy(target):.1f}" stroke="#d16022" stroke-dasharray="4 4"/>'
+            f'<text x="{width - pad}" y="{sy(target) - 6:.1f}" font-size="11" text-anchor="end" fill="#3b3e47">target {target:g} min</text>'
+            f'<text x="{pad}" y="16" font-size="12" fill="#6f737d">95th percentile wait in minutes</text></svg>'
         )
 
     staffing_chart(staffing, target_p95)

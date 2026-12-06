@@ -114,7 +114,7 @@ const _dollars = (value) => (value < 0 ? "−$" : "$") + Math.abs(Math.round(val
 md`Delivery costs **$${_deliveryCost.toFixed(2)}** per member each month, at ${_orders.toFixed(2)} orders. At a fee of
 **$${fee}**, ${plan.at(-1).members.toLocaleString("en-US")} members after ${months} months bring
 **${_dollars(_margin(fee))}** of margin over the horizon. The best fee is **$${_best.fee}**, at ${_dollars(_best.margin)}.`
-# %% {"id":"outlook","name":"outlook","config":{"column":null,"disabled":false,"hide_code":true,"expand_output":false},"length":2579}
+# %% {"id":"outlook","name":"outlook","config":{"column":null,"disabled":false,"hide_code":true,"expand_output":false},"length":2570}
 %%lua
 -- Left: members by month, with the band between the 10th and 90th percentile
 -- futures at the chosen fee. Right: the margin over the horizon at every fee,
@@ -134,12 +134,12 @@ _c:axes(_x, _y, { x = "month", grid = true })
 local _band = {}
 for i = 1, #plan do _band[#_band + 1] = { _x(plan[i].month), _y(plan[i].high) } end
 for i = #plan, 1, -1 do _band[#_band + 1] = { _x(plan[i].month), _y(plan[i].low) } end
-_c:path(_band, { fill = draw.palette[1], opacity = 0.18, close = true })
+_c:path(_band, { fill = draw.series[1], opacity = 0.18, close = true })
 local _line = {}
 for _, row in ipairs(plan) do _line[#_line + 1] = { _x(row.month), _y(row.members) } end
-_c:path(_line, { stroke = draw.palette[1], width = 2.5, round = true })
+_c:path(_line, { stroke = draw.series[1], width = 2.5, round = true })
 _c:text(_x(#plan), _y(plan[#plan].members) - 10, tostring(plan[#plan].members),
-  { anchor = "end", size = 13, weight = 700, fill = draw.palette[1] })
+  { anchor = "end", size = 13, weight = 700, fill = draw.ink })
 
 local _best, _most, _least = curve[1], 0, 0
 for _, row in ipairs(curve) do
@@ -149,17 +149,17 @@ end
 local _fx = draw.scale(3, 25, 408, _w - 12)
 local _fy = draw.scale(_least, math.max(_most, 1) * 1.1, _h - 36, 40)
 _c:axes(_fx, _fy, { x = "fee, $ a month", grid = true })
-_c:line(_fx(3), _fy(0), _fx(25), _fy(0), { stroke = draw.muted, width = 1 })
+_c:line(_fx(3), _fy(0), _fx(25), _fy(0), { stroke = draw.axis, width = 1 })
 local _margins = {}
 for _, row in ipairs(curve) do _margins[#_margins + 1] = { _fx(row.fee), _fy(row.margin) } end
-_c:path(_margins, { stroke = "#8a94a8", width = 2, round = true })
-_c:circle(_fx(_best.fee), _fy(_best.margin), 6, { fill = "none", stroke = draw.palette[1], width = 2 })
+_c:path(_margins, { stroke = draw.series[2], width = 2, round = true })
+_c:circle(_fx(_best.fee), _fy(_best.margin), 6, { fill = "none", stroke = draw.ink, width = 2 })
 _c:text(_fx(_best.fee), _fy(_best.margin) - 12, string.format("best $%d", _best.fee),
-  { anchor = "middle", size = 12, fill = draw.palette[1], weight = 700 })
+  { anchor = "middle", size = 12, fill = draw.ink, weight = 700 })
 for _, row in ipairs(curve) do
   if row.fee == fee then
-    _c:line(_fx(fee), _fy(_least), _fx(fee), _fy(row.margin), { stroke = "#d1603d", dash = "3 3" })
-    _c:circle(_fx(fee), _fy(row.margin), 5, { fill = "#d1603d" })
+    _c:line(_fx(fee), _fy(_least), _fx(fee), _fy(row.margin), { stroke = draw.series[3], dash = "3 3" })
+    _c:circle(_fx(fee), _fy(row.margin), 5, { fill = draw.series[3] })
   end
 end
 _c

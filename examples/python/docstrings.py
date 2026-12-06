@@ -112,13 +112,13 @@ def _(math, mo):
         height = row * len(rows) + 30
         marks = "".join(
             f'<text x="{pad - 8}" y="{24 + i * row + 12}" font-size="11" text-anchor="end" fill="#111a4a">{name}</text>'
-            f'<rect x="{pad}" y="{24 + i * row + 2}" width="{(width - pad - 50) * value / top:.1f}" height="{row - 5}" rx="2" fill="#44b48b"/>'
-            f'<text x="{pad + (width - pad - 50) * value / top + 6:.1f}" y="{24 + i * row + 12}" font-size="11" fill="#6b7089">{value:,}</text>'
+            f'<rect x="{pad}" y="{24 + i * row + 2}" width="{(width - pad - 50) * value / top:.1f}" height="{row - 5}" rx="2" fill="#009172"/>'
+            f'<text x="{pad + (width - pad - 50) * value / top + 6:.1f}" y="{24 + i * row + 12}" font-size="11" fill="#6f737d">{value:,}</text>'
             for i, (name, value) in enumerate(rows)
         )
         return mo.Html(
             f'<svg viewBox="0 0 {width} {height}" width="100%" role="img" aria-label="{label}" '
-            f'font-family="system-ui, sans-serif"><text x="{pad}" y="14" font-size="12" fill="#6b7089">{label}</text>{marks}</svg>'
+            f'font-family="system-ui, sans-serif"><text x="{pad}" y="14" font-size="12" fill="#6f737d">{label}</text>{marks}</svg>'
         )
 
     def loglog(points, fit, label, xlabel, width=680, height=280, pad=48):
@@ -132,16 +132,16 @@ def _(math, mo):
             for a, b in zip(lx, ly)
         )
         (x0, y0), (x1, y1) = fit
-        line = f'<line x1="{sx(x0):.1f}" y1="{sy(y0):.1f}" x2="{sx(x1):.1f}" y2="{sy(y1):.1f}" stroke="#ec652b" stroke-width="2"/>'
+        line = f'<line x1="{sx(x0):.1f}" y1="{sy(y0):.1f}" x2="{sx(x1):.1f}" y2="{sy(y1):.1f}" stroke="#d16022" stroke-width="2"/>'
         ticks = "".join(
-            f'<text x="{sx(p):.1f}" y="{height - 20}" font-size="11" text-anchor="middle" fill="#6b7089">{10 ** p:,.0f}</text>'
+            f'<text x="{sx(p):.1f}" y="{height - 20}" font-size="11" text-anchor="middle" fill="#6f737d">{10 ** p:,.0f}</text>'
             for p in range(int(min(lx)), int(max(lx)) + 1)
         )
         return mo.Html(
             f'<svg viewBox="0 0 {width} {height}" width="100%" role="img" aria-label="{label}" '
-            f'font-family="system-ui, sans-serif"><text x="{pad}" y="16" font-size="12" fill="#6b7089">{label}</text>'
-            f'<line x1="{pad}" x2="{width - pad}" y1="{height - pad}" y2="{height - pad}" stroke="#c9cbd3"/>'
-            f'{dots}{line}{ticks}<text x="{width - pad}" y="{height - 6}" font-size="11" text-anchor="end" fill="#6b7089">{xlabel}</text></svg>'
+            f'font-family="system-ui, sans-serif"><text x="{pad}" y="16" font-size="12" fill="#6f737d">{label}</text>'
+            f'<line x1="{pad}" x2="{width - pad}" y1="{height - pad}" y2="{height - pad}" stroke="#b9bdc7"/>'
+            f'{dots}{line}{ticks}<text x="{width - pad}" y="{height - 6}" font-size="11" text-anchor="end" fill="#6f737d">{xlabel}</text></svg>'
         )
 
     return bars, loglog
@@ -286,9 +286,9 @@ def concordance(corpus, counts, difflib, html, mo, re, word):
             )
     if _hits:
         _rows = "".join(
-            f'<tr><td style="color:#6b7089;padding-right:1em">{_name}</td>'
+            f'<tr><td style="opacity:0.7;padding-right:1em">{_name}</td>'
             f'<td style="text-align:right;white-space:pre">{html.escape(_left)}</td>'
-            f'<td style="font-weight:600;color:#111a4a;padding:0 .35em">{html.escape(_found)}</td>'
+            f'<td style="font-weight:700;padding:0 .35em">{html.escape(_found)}</td>'
             f'<td style="white-space:pre">{html.escape(_right)}</td></tr>'
             for _name, _left, _found, _right in _hits[:15]
         )

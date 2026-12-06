@@ -94,12 +94,12 @@ run: sales -> {
     limit: 2
   }
 }
-# %% {"id":"chart","name":"chart","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1261}
+# %% {"id":"chart","name":"chart","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1264}
 %%lua
 -- Cups an hour stacked by kind, with the rush hours shaded.
 local _w, _h = 640, 300
 local _kinds = { "coffee", "tea", "other" }
-local _colors = { coffee = draw.palette[1], tea = draw.palette[2], other = draw.palette[3] }
+local _colors = { coffee = draw.series[1], tea = draw.series[2], other = draw.series[3] }
 local _top = 0
 for _, row in ipairs(hourly) do _top = math.max(_top, row.cups_sold) end
 local _x = draw.scale(7, 19, 48, _w - 16)
@@ -109,7 +109,7 @@ local _c = draw.canvas(_w, _h, {
   description = string.format("%d rush hours at %d cups or more", #rushes, busy),
 })
 for _, row in ipairs(rushes) do
-  _c:rect(_x(row.clock), 32, _x(row.clock + 1) - _x(row.clock), _h - 68, { fill = "#f4d35e", opacity = 0.3 })
+  _c:rect(_x(row.clock), 32, _x(row.clock + 1) - _x(row.clock), _h - 68, { fill = draw.series[5], opacity = 0.16 })
 end
 _c:axes(_x, _y, { x = "hour", y = "cups", grid = true })
 local _below = {}

@@ -190,7 +190,7 @@ const attending = Math.round(in_person * _people);
 const online = _people - attending;
 const tonnes = Math.round(in_person * travel.reduce((sum, row) => sum + row.people * row.kg, 0) / 100) / 10;
 md`**${attending}** of ${_people} people travel and emit **${tonnes} t** of COâ‚‚, and **${online}** join online.`
-# %% {"id":"journeys","name":"journeys","config":{"column":null,"disabled":false,"hide_code":true,"expand_output":false},"length":3934}
+# %% {"id":"journeys","name":"journeys","config":{"column":null,"disabled":false,"hide_code":true,"expand_output":false},"length":3949}
 %%lua
 -- The world as seen from the host: each institution sits at its true bearing,
 -- and its distance from the centre grows with the square root of the kilometres,
@@ -198,7 +198,7 @@ md`**${attending}** of ${_people} people travel and emit **${tonnes} t** of COâ‚
 -- the centre of this projection are, and their width counts who travels.
 local _w, _h = 460, 660
 local _cx, _cy, _radius = 230, 300, 186
-local _colors = { flight = "#e08a2c", train = "#2f8f63", walk = "#1f3a5f" }
+local _colors = { flight = draw.series[3], train = draw.series[1], walk = draw.series[2] }
 local _hlat, _hlon = 0, 0
 for _, place in ipairs(places) do
   if place.institution == host then _hlat, _hlon = math.rad(place.lat), math.rad(place.lon) end
@@ -226,7 +226,7 @@ for i, mode in ipairs({ "flight", "train", "walk" }) do
 end
 _c:text(_w - 16, 58, "Trains inside 700 km, the green ring", { fill = draw.muted, size = 12, anchor = "end" })
 
-_c:circle(_cx, _cy, _radius, { fill = "#f4f6f8" })
+_c:circle(_cx, _cy, _radius, { fill = draw.wash })
 for _, km in ipairs({ 700, 2000, 5000, 10000 }) do
   local r = _radius * math.sqrt(km) / _far
   _c:circle(_cx, _cy, r, { fill = "none", stroke = km == 700 and _colors.train or draw.grid,
@@ -249,7 +249,7 @@ _c:text(_cx + 9, _cy + 17, host, { fill = draw.ink, size = 13, weight = 700 })
 -- Distance labels sit on the rings due north, above the journeys.
 for _, km in ipairs({ 2000, 5000, 10000 }) do
   local y = _cy - _radius * math.sqrt(km) / _far
-  _c:rect(_cx - 24, y - 8, 48, 15, { fill = "#f4f6f8", radius = 3 })
+  _c:rect(_cx - 24, y - 8, 48, 15, { fill = draw.wash, radius = 3 })
   _c:text(_cx, y + 4, string.format("%d km", km), { fill = draw.muted, size = 11, anchor = "middle" })
 end
 
@@ -406,7 +406,7 @@ under the `rule` set in `automata.lua`. Drag `rule` there and the badge follows.
 # %% {"id":"pattern","name":"pattern","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":42}
 %%link lua:../lua/automata.lua
 rule = rule
-# %% {"id":"badge","name":"badge","config":{"column":null,"disabled":false,"hide_code":true,"expand_output":false},"length":1054}
+# %% {"id":"badge","name":"badge","config":{"column":null,"disabled":false,"hide_code":true,"expand_output":false},"length":1048}
 %%lua
 local _w, _h, _cells, _rows = 360, 216, 90, 45
 local _c = draw.canvas(_w, _h, {
@@ -422,9 +422,11 @@ for g = 2, _rows do
   end
   _grid[g] = row
 end
-_c:rect(0, 0, _w, _h, { fill = "#ffffff", stroke = "#c3ccd7", radius = 10 })
+_c:rect(0.5, 0.5, _w - 1, _h - 1, { fill = draw.paper, stroke = draw.axis, radius = 10 })
 _c:pixels(0, 0, _w, 120, _cells, _rows, function(col, row)
-  return _grid[row][col] == 1 and draw.ramp(0.2 + 0.6 * row / _rows) or "#f4f6f8"
+  if _grid[row][col] == 1 then
+    return draw.series[1]
+  end
 end)
 _c:text(18, 150, venue, { fill = draw.ink, size = 18, weight = 700 })
 _c:text(18, 174, string.format("%d at %s", editions[#editions].year + 1, host), { fill = draw.muted, size = 14 })

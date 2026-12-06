@@ -141,7 +141,7 @@ FROM stations s
 LEFT JOIN counts c ON c.station = s.id, weekdays
 ORDER BY net
 """)
-# %% {"id":"city","name":"city","config":{"column":null,"disabled":false,"hide_code":true,"expand_output":false},"length":3362}
+# %% {"id":"city","name":"city","config":{"column":null,"disabled":false,"hide_code":true,"expand_output":false},"length":3687}
 %%lua
 -- Stations sit at their coordinates, coloured by whether the hour drains or
 -- fills them. Each dot is one trip from the closest day, riding from its start
@@ -159,15 +159,15 @@ local _c = draw.canvas(_w, _h, {
   description = string.format("%d trips that started between %02d:00 and %02d:00, over 96 stations.", #rides, hour, hour + 1),
   fps = 20,
 })
-_c:rect(0, 0, _w, _h, { fill = "#f4f6f8" })
+_c:rect(0, 0, _w, _h, { fill = draw.wash })
 
 local _river = {}
 for _, p in ipairs({ { 4.8, 3.0 }, { 3.6, 1.8 }, { 2.4, 0.3 }, { 1.4, -1.2 }, { 0.6, -2.6 }, { -0.6, -3.5 }, { -2.2, -4.2 } }) do
   _river[#_river + 1] = { _px(p[1]), _py(p[2]) }
 end
-_c:path(_river, { stroke = "#dde8f0", width = 22, round = true })
+_c:path(_river, { stroke = draw.series[6], opacity = 0.16, width = 22, round = true })
 
-local _drain, _fill = "#d1603d", "#2a8c82"
+local _drain, _fill = draw.series[3], draw.series[1]
 local _centres = {}
 for _, s in ipairs(flows) do
   local x, y = _project(s.latitude, s.longitude)
@@ -179,15 +179,16 @@ for _, s in ipairs(flows) do
     opacity = 0.15 + 0.55 * math.min(1, math.abs(s.net) / 4),
   })
 end
+-- District names sit above the riders, so each frame draws them last.
+local _labels = {}
 for name, entry in pairs(_centres) do
-  local x, y = entry.x / entry.n, entry.y / entry.n
-  _c:text(x, y + 5, name, { size = 17, weight = 700, anchor = "middle", fill = "#f4f6f8", stroke = "#f4f6f8", width = 5 })
-  _c:text(x, y + 5, name, { size = 17, weight = 700, anchor = "middle", fill = "#3d4660" })
+  _labels[#_labels + 1] = { name = name, x = entry.x / entry.n, y = entry.y / entry.n }
 end
+table.sort(_labels, function(a, b) return a.name < b.name end)
 
 _c:text(20, _h - 16, string.format("%s, %g °C, %g mm rain", _day.label, _day.temperature_c, _day.rain_mm),
   { fill = draw.ink, weight = 600, size = 16 })
-for i, key in ipairs({ { "member", "#1f3a5f" }, { "casual", "#e08a2c" }, { "drains", _drain }, { "fills", _fill } }) do
+for i, key in ipairs({ { "member", draw.series[2] }, { "casual", draw.series[7] }, { "drains", _drain }, { "fills", _fill } }) do
   local x = _w - 316 + (i - 1) * 80
   _c:circle(x, _h - 21, 5, { fill = key[2] })
   _c:text(x + 10, _h - 16, key[1], { fill = draw.muted, size = 15 })
@@ -200,7 +201,7 @@ for frame = 1, _frames do
   for i = 1, _drops do
     local x = (i * 97 + frame * 3) % (_w + 40) - 20
     local y = (i * 53 + frame * 11) % _h
-    _c:line(x, y, x - 3, y + 9, { stroke = "#7f9bb3", opacity = 0.45 })
+    _c:line(x, y, x - 3, y + 9, { stroke = draw.muted, opacity = 0.45 })
   end
   for _, r in ipairs(rides) do
     local t = (minute - r.minute) / math.max(r.minutes, 1)
@@ -209,10 +210,14 @@ for frame = 1, _frames do
       local x2, y2 = _project(r.to_lat, r.to_lon)
       local e = t * t * (3 - 2 * t)
       local x, y = x1 + (x2 - x1) * e, y1 + (y2 - y1) * e
-      local color = r.rider == "member" and "#1f3a5f" or "#e08a2c"
+      local color = r.rider == "member" and draw.series[2] or draw.series[7]
       _c:line(x1, y1, x, y, { stroke = color, width = 1.5, opacity = 0.22, round = true })
-      _c:circle(x, y, 5, { fill = color, stroke = "#ffffff", width = 1.5 })
+      _c:circle(x, y, 5, { fill = color, stroke = draw.paper, width = 1.5 })
     end
+  end
+  for _, label in ipairs(_labels) do
+    _c:text(label.x, label.y + 5, label.name, { size = 17, weight = 700, anchor = "middle", fill = draw.wash, stroke = draw.wash, width = 5 })
+    _c:text(label.x, label.y + 5, label.name, { size = 17, weight = 700, anchor = "middle", fill = draw.text })
   end
   _c:text(_w - 20, 40, string.format("%02d:%02d", hour, math.floor(minute)),
     { anchor = "end", size = 30, weight = 700, fill = draw.ink, font = "mono" })
@@ -225,7 +230,7 @@ SELECT hour, round(count(*) / (SELECT count(*) FROM days WHERE weekday) * {deman
 FROM legs
 GROUP BY hour ORDER BY hour
 """)
-# %% {"id":"day","name":"day","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":841}
+# %% {"id":"day","name":"day","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":845}
 %%lua
 local _w, _h = 640, 200
 local _c = draw.canvas(_w, _h, {
@@ -242,9 +247,9 @@ local _y = draw.scale(0, _most * 1.15, _h - 36, 28)
 _c:axes(_x, _y, { x = "hour of the day", y = "trips", grid = true })
 for _, row in ipairs(profile) do
   _c:rect(_x(row.hour - 0.4), _y(row.trips), _x(0.8) - _x(0), _y(0) - _y(row.trips),
-    { fill = row.hour == hour and "#d1603d" or "#c3ccd7", radius = 2 })
+    { fill = row.hour == hour and draw.series[3] or draw.axis, radius = 2 })
 end
-_c:text(_x(hour), _y(_now) - 6, string.format("%d", _now), { anchor = "middle", size = 13, weight = 700, fill = "#d1603d" })
+_c:text(_x(hour), _y(_now) - 6, string.format("%d", _now), { anchor = "middle", size = 13, weight = 700, fill = draw.ink })
 _c
 # %% {"id":"docks-note","name":"docks-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":410}
 %%md

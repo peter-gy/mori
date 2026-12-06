@@ -249,22 +249,24 @@ const wire = [
   preview: _preview(value),
 }));
 wire
-# %% {"id":"drawing","name":"drawing","config":{"column":null,"disabled":false,"hide_code":true,"expand_output":false},"length":1890}
+# %% {"id":"drawing","name":"drawing","config":{"column":null,"disabled":false,"hide_code":true,"expand_output":false},"length":1981}
 %%lua
 -- The hosts sit on a ring around this document. Each link's value travels in along
--- its spoke as a stream of dots, one more dot for every tenfold of its bytes.
-local _w, _h = 840, 600
-local _cx, _cy, _r = 420, 310, 190
+-- its spoke as a stream of dots, one more dot for every tenfold of its bytes, and
+-- each dot ends its trip at the document's edge.
+local _w, _h = 900, 600
+local _cx, _cy, _r = 450, 310, 190
 local _c = draw.canvas(_w, _h, {
   title = "Values crossing the host protocol",
   description = string.format("%d documents on other hosts each send a value to marimo.mori.", #wire),
   fps = 20,
 })
 local _spokes = {}
+local _reach = 1 - 50 / _r
 for i, row in ipairs(wire) do
   local angle = -math.pi / 2 + (i - 1) * 2 * math.pi / #wire
   local x, y = _cx + _r * math.cos(angle), _cy + _r * math.sin(angle)
-  local color = draw.palette[(i - 1) % #draw.palette + 1]
+  local color = draw.series[(i - 1) % #draw.series + 1]
   _spokes[i] = { x = x, y = y, color = color, dots = math.max(1, math.ceil(math.log(row.bytes, 10))) }
   _c:line(x, y, _cx, _cy, { stroke = draw.grid, width = 1.5 })
   _c:circle(x, y, 9, { fill = color })
@@ -276,13 +278,13 @@ for i, row in ipairs(wire) do
   _c:text(x + dx, y + dy + 32, row.name .. " = " .. row.preview, { fill = draw.muted, size = 11, anchor = anchor, font = "mono" })
 end
 _c:circle(_cx, _cy, 42, { fill = draw.ink })
-_c:text(_cx, _cy + 4, "marimo.mori", { fill = "#ffffff", size = 11, weight = 700, anchor = "middle" })
+_c:text(_cx, _cy + 4, "marimo.mori", { fill = draw.paper, size = 11, weight = 700, anchor = "middle" })
 
 for frame = 0, 39 do
   _c:frame()
   for _, spoke in ipairs(_spokes) do
     for d = 1, spoke.dots do
-      local t = ((frame / 40) + (d - 1) / spoke.dots) % 1
+      local t = (((frame / 40) + (d - 1) / spoke.dots) % 1) * _reach
       local x = spoke.x + (_cx - spoke.x) * t
       local y = spoke.y + (_cy - spoke.y) * t
       _c:circle(x, y, 3.5, { fill = spoke.color })
