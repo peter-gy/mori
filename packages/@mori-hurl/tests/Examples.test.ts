@@ -71,7 +71,7 @@ it("sends GitHub only reads, and holds every request that changes a host for a n
       "github.hurl": { manual: [], parameters: ["releases.per_page"] },
       "protocol.hurl": {
         manual: ["create", "write", "start", "run", "stop", "delete"],
-        parameters: [],
+        parameters: ["create.name"],
       },
     });
   } finally {

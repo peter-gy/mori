@@ -2059,39 +2059,23 @@ describe("Hurl notebooks over MCP", () => {
 
   it("keeps an edited manual cell for a named run", async () => {
     const session = await mcp();
-    const Created = Schema.Struct({ notebook: Schema.Struct({ id: Schema.String }) });
-    const made = await session.call(Created, "notebook_create", {
-      host: "mori-hurl",
-      path: "edited.hurl",
-    });
-    const target = { host: "mori-hurl", notebook: made.notebook.id };
+    const target = { host: "mori-hurl", notebook: "protocol.hurl" };
     try {
       await session.call(Read, "notebook_read", target);
-      await session.call(Edited, "notebook_edit", {
-        ...target,
-        changes: [
-          {
-            kind: "create_cell",
-            cell: {
-              name: "make",
-              code: 'POST {{js_api}}/notebooks\nAuthorization: Bearer {{js_token}}\nIdempotency-Key: {{newUuid}}\n[Options]\nvariable: copies=1\n{"project_id": "js", "path": "copies-{{copies}}-{{newUuid}}.js"}\nHTTP 201',
-            },
-          },
-        ],
-      });
-      await session.call(Schema.Json, "runtime_run", { ...target, cells: ["make"] });
       const edited = Schema.decodeUnknownSync(
         Schema.fromJsonString(Schema.Struct({ run: Schema.Null, next: Schema.String })),
       )(
         await session.text("notebook_edit", {
           ...target,
-          changes: [{ kind: "set_parameter", cell: "make", name: "copies", value: 4 }],
+          changes: [
+            { kind: "set_parameter", cell: "create", name: "name", value: "walk" },
+          ],
           run: true,
         }),
       );
-      expect(edited.next).toContain("make is manual");
+      expect(edited.next).toContain("create is manual");
       const read = await session.call(Read, "notebook_read", target);
-      expect(read.cells.find((cell) => cell.name === "make")?.status).toBe(
+      expect(read.cells.find((cell) => cell.name === "create")?.status).toBe(
         "outdated (edited)",
       );
     } finally {

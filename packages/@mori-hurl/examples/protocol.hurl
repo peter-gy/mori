@@ -11,13 +11,16 @@
 # secret `js_token`, so the token never shows in a request, a value, or an
 # error. Every step but **value** changes the host, so it waits until you run
 # it. Run them in order, and open the JavaScript host beside this document to
-# watch the new document appear, run, and go.
+# watch the new document appear, run, and go. `name` names the document, with a
+# unique suffix so a second walk never meets the first.
 
 # @cell create
 POST {{js_api}}/notebooks
 Authorization: Bearer {{js_token}}
 Idempotency-Key: {{newUuid}}
-{"project_id": "js", "path": "tour-{{newUuid}}.js"}
+[Options]
+variable: name="tour"
+{"project_id": "js", "path": "{{name}}-{{newUuid}}.js"}
 HTTP 201
 [Captures]
 notebook: jsonpath "$.id"
