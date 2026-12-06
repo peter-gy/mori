@@ -11,9 +11,10 @@
  * Each cell's process passes the values its templates read as variables and shares
  * the runtime's cookie jar, so a session cookie a login sets reaches every later
  * request until the runtime stops. Secret values never leave the host: they reach Hurl
- * through a private file, and every text mori keeps from a run, from captured values to
- * error messages and response bodies, has them replaced by `***`. Cancelling a run
- * interrupts its fiber, which ends the process.
+ * through a private file, and mori replaces them by `***` in every text it keeps from
+ * a run, such as captured values, error messages, and response bodies. Before a cell
+ * runs, its requests and options pass the host's policy, as `policy.ts` describes.
+ * Cancelling a run interrupts its fiber, which ends the process.
  *
  * @module
  */
@@ -36,6 +37,7 @@ import type { ChildProcessSpawner } from "effect/process";
 import { marked } from "marked";
 import * as Analysis from "../Analysis.ts";
 import * as Hurl from "../Hurl.ts";
+import * as Policy from "./policy.ts";
 import * as Response from "./response.ts";
 
 /** Whether running a cell runs the cells that read from it, as in marimo. */
@@ -65,7 +67,9 @@ export interface Options {
   /** Secret values every cell reads by name, which mori never shows. */
   readonly secrets: ReadonlyMap<string, string>;
   /** The URL prefixes requests may reach, or undefined for any HTTP or HTTPS URL. */
-  readonly allow: ReadonlyArray<string> | undefined;
+  readonly allow: ReadonlyArray<Policy.Prefix> | undefined;
+  /** Whether a cell may set the `[Options]` that read files of the host. */
+  readonly hostFiles: boolean;
   readonly timeout: Duration.Duration;
   readonly save?: Backend.Backend["save"];
   readonly spool?: Transfer.Spool | undefined;
@@ -204,13 +208,13 @@ const refused = (error: Transfer.TransferError) =>
 
 const isJson = Schema.is(Schema.Json);
 
-/** Request options that would send a request past a URL allow list. */
-const rerouting = new Set([
-  "location",
-  "connect-to",
-  "resolve",
-  "proxy",
-  "unix-socket",
+/**
+ * What Hurl's functions write, in a URL mori checks: a UUID and a date of the shapes
+ * Hurl writes.
+ */
+const functionValues: ReadonlyMap<string, string> = new Map([
+  ["newUuid", "00000000-0000-4000-8000-000000000000"],
+  ["newDate", "2000-01-01T00:00:00.000000Z"],
 ]);
 
 /** The outcome of a cell a run skips. */
@@ -422,34 +426,46 @@ export const make = (options: Options): Backend.Make =>
     const known = (name: string): Hurl.Json | undefined =>
       owners.has(name) ? values.get(name) : options.variables.get(name);
 
-    /** Refuses a request outside the allowed URL prefixes, before it is sent. */
+    /**
+     * Refuses an option the host does not allow, and with `allow`, a request outside
+     * the allowed URLs or whose URL reads a name the cell itself sets, before any is
+     * sent.
+     */
     const permitted = Effect.fnUntraced(function* (cell: Analysis.Cell) {
-      const allow = options.allow;
+      const { allow, hostFiles } = options;
+      const option = Policy.refused(cell.entries, { allow, hostFiles });
 
+      if (option !== undefined) {
+        return yield* fail("BlockedRequest", "blocked", option);
+      }
       if (allow === undefined) {
         return;
       }
-      for (const entry of cell.entries) {
-        const option = (entry.request.options ?? []).find((found) =>
-          rerouting.has(found.name),
-        );
+      const listed = allow.map((prefix) => prefix.text).join(", ");
 
-        if (option !== undefined) {
+      for (const { request } of cell.entries) {
+        const local = [...request.url.matchAll(template)]
+          .map((match) => match[1] ?? "")
+          .find((name) => cell.defs.includes(name));
+
+        if (local !== undefined) {
           return yield* fail(
             "BlockedRequest",
             "blocked",
-            `This host allows requests to ${allow.join(", ")} only, so a request may not set the ${option.name} option`,
+            `This host allows requests to ${listed} only, and ${request.url} reads ${local}, which the cell sets after mori checks the URL`,
           );
         }
-        const url = render(entry.request.url, (name) =>
-          options.secrets.has(name) ? undefined : known(name),
+        const url = render(
+          request.url,
+          (name) =>
+            known(name) ?? options.secrets.get(name) ?? functionValues.get(name),
         );
 
-        if (!allow.some((prefix) => url.startsWith(prefix))) {
+        if (!Policy.permits(allow, url)) {
           return yield* fail(
             "BlockedRequest",
             "blocked",
-            `This host allows requests to ${allow.join(", ")} only, and ${entry.request.url} is not under one`,
+            `This host allows requests to ${listed} only, and ${request.url} is not under one`,
           );
         }
       }

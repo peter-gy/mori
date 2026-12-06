@@ -159,11 +159,14 @@ interface Notebook {
 /**
  * Serves `files` from a fresh root through the HTTP API, for the stock client, beside
  * a fresh example API whose origin cells read as `{{api}}` and whose password they
- * read as the secret `{{api_password}}`.
+ * read as the secret `{{api_password}}`. `options` may take the API's origin, to
+ * allow it.
  */
 export async function open(
   files: Readonly<Record<string, string>>,
-  options: Omit<HurlHost.Options, "root"> = {},
+  options:
+    | Omit<HurlHost.Options, "root">
+    | ((api: string) => Omit<HurlHost.Options, "root">) = {},
 ): Promise<Opened> {
   const root = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-hurl-test-"));
   const scope = Scope.makeUnsafe();
@@ -192,7 +195,7 @@ export async function open(
         root,
         variables: { api: api.url },
         secrets: { api_password: Redacted.make(api.password) },
-        ...options,
+        ...(typeof options === "function" ? options(api.url) : options),
       }).pipe(Scope.provide(scope)),
     );
     const app = Http.toWebHandler(Layer.succeed(Host.Service, host), { token: "hurl" });

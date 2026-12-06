@@ -2,9 +2,14 @@ import * as Http from "@mori/protocol/Http";
 import * as Output from "@mori/protocol/Output";
 import * as Relations from "@mori/protocol/Relations";
 import * as Protocol from "@mori/core/Protocol";
+import * as NodeFs from "node:fs/promises";
+import * as NodeHttp from "node:http";
+import * as NodeOs from "node:os";
+import * as NodePath from "node:path";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { data, notebookFile, open, result, until } from "./host.ts";
+import type { State } from "./host.ts";
 
 /** How a run ended, or undefined while it has not. */
 const outcome = (run: Protocol.Run) =>
@@ -320,29 +325,200 @@ describe("sessions and caches", () => {
       await s.close();
     }
   });
+});
 
-  it("refuses a request outside the allowed URL prefixes", async () => {
+/** A loopback server answering with `headers`, which records the paths it was asked for. */
+async function local(headers: Readonly<Record<string, string>> = {}) {
+  const paths: Array<string> = [];
+  const server = NodeHttp.createServer((request, response) => {
+    paths.push(request.url ?? "");
+    response.writeHead(200, { "content-type": "application/json", ...headers });
+    response.end("{}");
+  });
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+
+  if (address === null || typeof address === "string") {
+    throw new Error("The server has no port");
+  }
+  return {
+    url: `http://127.0.0.1:${address.port}`,
+    port: address.port,
+    paths,
+    close: () =>
+      new Promise((resolve) => {
+        server.closeAllConnections();
+        server.close(resolve);
+      }),
+  };
+}
+
+/** A loopback server outside every allow list. */
+const outside = () => local();
+
+/** How a cell ended: `blocked` when the host refused its requests, or its outcome. */
+const ended = (state: State, id: string) => {
+  const found = result(state, id).outcome;
+
+  return found?.kind === "failed" && found.error.name === "BlockedRequest"
+    ? "blocked"
+    : found?.kind;
+};
+
+describe("request policy", () => {
+  it("sends requests under the allowed URLs and refuses every way around them", async () => {
+    const elsewhere = await outside();
+    const cells = {
+      inside: "GET {{api}}/health?id={{newUuid}}\nHTTP 200",
+      secret: "GET {{api}}/health?key={{api_password}}\nHTTP 200",
+      trusted: "GET {{api}}/health\n[Options]\nlocation-trusted: true\nHTTP *",
+      option: `GET {{api}}/via-option\n[Options]\nvariable: api=${elsewhere.url}\nHTTP *`,
+      capture: `POST {{api}}/echo\n{"next": "${elsewhere.url}"}\nHTTP 200\n[Captures]\napi: jsonpath "$.next"\n\nGET {{api}}/via-capture\nHTTP *`,
+      userinfo: `GET {{api}}@127.0.0.1:${elsewhere.port}/via-userinfo\nHTTP *`,
+      unresolved: "GET {{api}}{{missing}}/x\nHTTP *",
+      sibling: "GET {{api}}0/x\nHTTP *",
+    };
+    // A notebook each, because two of them set `api` and would define it twice.
     const s = await open(
-      {
-        "allow.hurl": notebookFile({
-          inside: "GET {{api}}/health\nHTTP 200",
-          outside: "GET http://localhost:9/elsewhere\nHTTP 200",
-        }),
-      },
-      { allow: ["http://127.0.0.1:"] },
+      Object.fromEntries(
+        Object.entries(cells).map(([id, code]) => [
+          id + ".hurl",
+          notebookFile({ [id]: code }),
+        ]),
+      ),
+      (api) => ({ allow: [api] }),
     );
 
     try {
-      const notebook = await s.notebook("allow.hurl");
+      const outcomes: Record<string, string | undefined> = {};
+
+      for (const id of Object.keys(cells)) {
+        const notebook = await s.notebook(id + ".hurl");
+
+        await notebook.start();
+        await notebook.run(id);
+        outcomes[id] = ended(await notebook.state(), id);
+      }
+      expect(outcomes).toEqual({
+        inside: "succeeded",
+        secret: "succeeded",
+        trusted: "blocked",
+        option: "blocked",
+        capture: "blocked",
+        userinfo: "blocked",
+        unresolved: "blocked",
+        sibling: "blocked",
+      });
+      expect(elsewhere.paths).toEqual([]);
+    } finally {
+      await s.close();
+      await elsewhere.close();
+    }
+  });
+
+  it("matches an allowed path on a segment boundary", async () => {
+    const cells = {
+      under: "GET {{api}}/products/1\nHTTP 200",
+      exact: "GET {{api}}/products\nHTTP 200",
+      beside: "GET {{api}}/products-old\nHTTP *",
+      above: "GET {{api}}/products/../health\nHTTP *",
+    };
+    const s = await open({ "paths.hurl": notebookFile(cells) }, (api) => ({
+      allow: [api + "/products"],
+    }));
+
+    try {
+      const notebook = await s.notebook("paths.hurl");
 
       await notebook.start();
-      await notebook.run("outside");
-      expect(result(await notebook.state(), "outside").outcome).toMatchObject({
-        kind: "failed",
-        error: { name: "BlockedRequest" },
+      await notebook.run(...Object.keys(cells));
+      const state = await notebook.state();
+
+      expect(
+        Object.fromEntries(Object.keys(cells).map((id) => [id, ended(state, id)])),
+      ).toEqual({
+        under: "succeeded",
+        exact: "succeeded",
+        beside: "blocked",
+        above: "blocked",
       });
     } finally {
       await s.close();
+    }
+  });
+
+  it("refuses an allow entry that is not a URL prefix", async () => {
+    await expect(open({}, { allow: ["http://user@127.0.0.1/"] })).rejects.toThrow(
+      /allow takes http or https URLs/,
+    );
+  });
+
+  it("never writes a response to a file, even from a GET", async () => {
+    const s = await open({
+      "output.hurl": notebookFile({
+        saved: "GET {{api}}/health\n[Options]\noutput: overwritten.txt\nHTTP 200",
+      }),
+    });
+
+    try {
+      const notebook = await s.notebook("output.hurl");
+
+      await notebook.start();
+      await notebook.run("saved");
+      expect(ended(await notebook.state(), "saved")).toBe("blocked");
+      await expect(
+        NodeFs.access(NodePath.join(s.root, "overwritten.txt")),
+      ).rejects.toThrow();
+    } finally {
+      await s.close();
+    }
+  });
+
+  it("reads a host file an option names only on a host that allows it", async () => {
+    const directory = await NodeFs.mkdtemp(
+      NodePath.join(NodeOs.tmpdir(), "mori-hurl-netrc-"),
+    );
+    const netrc = NodePath.join(directory, "netrc");
+    const elsewhere = await outside();
+    const cells = {
+      netrc: `GET ${elsewhere.url}/with-netrc\n[Options]\nnetrc-file: ${netrc}\nHTTP 200`,
+      cacert: `GET {{api}}/health\n[Options]\ncacert: ${netrc}\nHTTP 200`,
+      pinned: "GET {{api}}/health\n[Options]\npinnedpubkey: sha256//AAAA\nHTTP 200",
+    };
+
+    await NodeFs.writeFile(netrc, "machine 127.0.0.1 login ada password hunter2\n");
+    const closed = await open({ "files.hurl": notebookFile(cells) });
+    const trusted = await open(
+      { "files.hurl": notebookFile({ netrc: cells.netrc }) },
+      { hostFiles: true },
+    );
+
+    try {
+      const notebook = await closed.notebook("files.hurl");
+
+      await notebook.start();
+      await notebook.run(...Object.keys(cells));
+      const state = await notebook.state();
+
+      expect(ended(state, "netrc")).toBe("blocked");
+      expect(ended(state, "cacert")).toBe("blocked");
+      expect(ended(state, "pinned")).toBe("succeeded");
+      expect(elsewhere.paths).toEqual([]);
+
+      const opened = await trusted.notebook("files.hurl");
+
+      await opened.start();
+      await opened.run("netrc");
+      expect(ended(await opened.state(), "netrc")).toBe("succeeded");
+      expect(elsewhere.paths).toEqual(["/with-netrc"]);
+    } finally {
+      await closed.close();
+      await trusted.close();
+      await elsewhere.close();
+      await NodeFs.rm(directory, { recursive: true, force: true });
     }
   });
 });

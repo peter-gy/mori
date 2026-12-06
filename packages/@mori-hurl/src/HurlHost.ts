@@ -8,7 +8,9 @@
  * captured, and each cell runs as one `hurl` process with the values it reads.
  *
  * A cell may reach any HTTP or HTTPS URL unless `allow` lists the URL prefixes it may
- * reach, and its request body files resolve inside the notebook's directory. The host
+ * reach, and its request body files resolve inside the notebook's directory. A cell
+ * never sets Hurl's `output` option, and sets the options that read other files of
+ * the host, such as `cacert` and `netrc-file`, only with `hostFiles`. The host
  * passes `variables` to every cell by name, such as the base URL of an API, and
  * `secrets` the same way, which reach Hurl through a private file and never appear in
  * an output, a variable, a console, or an error.
@@ -45,6 +47,7 @@ import * as Analysis from "./Analysis.ts";
 import * as Format from "./Format.ts";
 import * as Guides from "./Guide.ts";
 import * as Hurl from "./Hurl.ts";
+import * as Policy from "./internal/policy.ts";
 import * as Runtime from "./internal/runtime.ts";
 
 /** Where a Hurl host keeps its notebooks and how it runs them. */
@@ -76,11 +79,24 @@ export interface Options {
   /** Secret values every cell reads by name, which mori never shows. */
   readonly secrets?: Readonly<Record<string, Redacted.Redacted<string>>> | undefined;
   /**
-   * The URL prefixes a request may start with, such as `https://api.example.org/`.
-   * Defaults to any HTTP or HTTPS URL. With a list, a cell may not follow redirects
-   * or set Hurl's `connect-to`, `resolve`, `proxy`, or `unix-socket` options.
+   * The URLs a request may reach, each an `http` or `https` URL such as
+   * `https://api.example.org/v1/`. Defaults to any HTTP or HTTPS URL.
+   *
+   * A request matches an entry's scheme, host, and port exactly, and its path equals
+   * the entry's or continues past a `/`, so `https://api.example.org/v1` allows
+   * `/v1/orders` and refuses `/v10`. A URL with a user name or password, or one that
+   * reads a name its own cell sets, is refused. With a list, a cell may set only the
+   * `[Options]` that keep a request where its URL points: no redirects, proxies,
+   * `connect-to`, `resolve`, `unix-socket`, or `insecure`.
    */
   readonly allow?: ReadonlyArray<string> | undefined;
+  /**
+   * Whether a cell may set the `[Options]` that read files of the host: `cacert`,
+   * `cert`, `key`, `netrc`, `netrc-file`, `netrc-optional`, and a `pinnedpubkey` file.
+   * Defaults to false. Hurl reads these from any path, outside the notebook's
+   * directory.
+   */
+  readonly hostFiles?: boolean | undefined;
   /**
    * The longest one request may take, which an entry's `max-time` option overrides.
    * Defaults to 30 seconds.
@@ -161,6 +177,12 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       `The secret ${invalid[0]} needs a name of letters, digits, and underscores and a value on one line`,
     );
   }
+  const allow =
+    options.allow === undefined ? undefined : Policy.prefixes(options.allow);
+
+  if (typeof allow === "string") {
+    return yield* internal(allow);
+  }
   const variables = new Map(Object.entries(options.variables ?? {}));
   const projectId = Protocol.Schemas.ProjectId.make("hurl");
   const store = yield* FileStore.make({
@@ -209,7 +231,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       cell,
       variables,
       secrets,
-      allow: options.allow,
+      allow,
+      hostFiles: options.hostFiles ?? false,
       timeout: Duration.fromInputUnsafe(options.timeout ?? "30 seconds"),
       save: store.save(ctx.notebookId),
       spool: options.spool,

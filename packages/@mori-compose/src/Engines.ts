@@ -274,7 +274,7 @@ const malloyForms: Forms = {
 /** What `%%hurl` cells may reach and read, as the Hurl host takes it. */
 export type HurlOptions = Pick<
   HurlHost.Options,
-  "variables" | "secrets" | "allow" | "timeout" | "binaries"
+  "variables" | "secrets" | "allow" | "hostFiles" | "timeout" | "binaries"
 >;
 
 /**

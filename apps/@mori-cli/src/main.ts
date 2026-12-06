@@ -211,6 +211,7 @@ Command flags
           hurl and compose: --variable <name=value> (repeatable, a value every HTTP cell reads)
                     --secret <ENV_NAME> (repeatable, a secret read from the environment)
                     --allow <url-prefix> (repeatable, the URLs requests may reach, default any)
+                    --host-files (let [Options] such as cacert and netrc-file read host files)
                     --timeout <seconds> (per request, default 30)
                     --example-api (serve the example API and bind api and api_password)
   web     --port <n>  --key-file <path>  --print-launch-link  --public-origin <origin> (repeatable)
@@ -250,6 +251,7 @@ const options = {
   variable: { type: "string", multiple: true },
   secret: { type: "string", multiple: true },
   allow: { type: "string", multiple: true },
+  "host-files": { type: "boolean" },
   timeout: { type: "string" },
   "example-api": { type: "boolean" },
   web: { type: "string" },
@@ -322,6 +324,7 @@ const commands = new Map<
         "variable",
         "secret",
         "allow",
+        "host-files",
         "timeout",
         "example-api",
       ],
@@ -364,6 +367,7 @@ function validate(command: string, args: ReadonlyArray<string>, values: Values) 
       "variable",
       "secret",
       "allow",
+      "host-files",
       "timeout",
       "example-api",
     ] as const) {
@@ -542,6 +546,7 @@ function httpSettings(values: Values): HttpSettings {
     variables,
     secrets,
     allow: values.allow,
+    hostFiles: values["host-files"] === true,
     timeout: timeout === undefined ? undefined : `${timeout} seconds`,
     exampleApi: values["example-api"] === true,
   };
