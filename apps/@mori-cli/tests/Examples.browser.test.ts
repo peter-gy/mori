@@ -114,14 +114,19 @@ async function notebooks(page: Playwright.Page, host: string) {
   );
 }
 
-/** The cells of the open notebook that are not current, with the text they show. */
+/**
+ * The cells of the open notebook that are not current, other than manual cells no run
+ * has named, with the text they show.
+ */
 const unsettled = (page: Playwright.Page) =>
   page.locator("article.nb-cell").evaluateAll((cells) =>
     cells.flatMap((cell) => {
       const status = cell.getAttribute("data-status");
       const text = (cell.textContent ?? "").replaceAll(/\s+/g, " ").slice(0, 300);
 
-      return status === "current"
+      // A manual cell, such as an HTTP POST, waits for someone to run it.
+      return status === "current" ||
+        (status === "unexecuted" && cell.hasAttribute("data-manual"))
         ? []
         : [`${cell.getAttribute("data-cell")} ${status}: ${text}`];
     }),
@@ -165,7 +170,7 @@ async function run(page: Playwright.Page, href: string) {
     const settled = await page.getByRole("button", { name: "Run stale 0" }).count();
     const busy = await page
       .locator(
-        'article.nb-cell:is([data-status="queued"], [data-status="running"], [data-status="unexecuted"])',
+        'article.nb-cell:is([data-status="queued"], [data-status="running"], [data-status="unexecuted"]:not([data-manual]))',
       )
       .count();
 

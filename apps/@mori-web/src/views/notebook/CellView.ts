@@ -327,6 +327,7 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
           : undefined,
       "data-collapsed": !showsCode && !output && cell.code !== null ? "" : undefined,
       "data-engine": cell.engine ?? undefined,
+      "data-manual": cell.manual ? "" : undefined,
       "data-selected": selected ? "" : undefined,
       "data-dirty": dirty ? "" : undefined,
       "data-menu": props.active ? "" : undefined,
