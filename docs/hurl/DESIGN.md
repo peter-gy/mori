@@ -79,7 +79,7 @@ A host that serves notebooks it does not trust, or whose network reaches private
 
 ## Installing Hurl
 
-The root `package.json` pins Hurl under `hurl.version`, and a host runs the `hurl` and `hurlfmt` on `PATH`, or in an explicit `binaries` directory. `bun setup` reports the version it finds against the pin and says how to install Hurl. CI installs the pinned version's `.deb` from the pool of Hurl's PPA, `ppa:lepapareil/hurl`, which builds each release against the runner's Ubuntu, by file name and SHA-256, because the runner's apt reads the `amd64v3` index the PPA leaves empty. The `@orangeopensource/hurl` npm package was the first choice, because `bun install` would download a checksummed release on every platform, but its Linux binary links `libxml2.so.2`, which Ubuntu 26.04, the CI image, replaced with `libxml2.so.16`. `mori demo` starts without the Hurl host and says how to install Hurl when none is found.
+The root `package.json` pins Hurl under `hurl.version`, and a host runs the `hurl` and `hurlfmt` on `PATH`, or in an explicit `binaries` directory. `bun setup` reports the version it finds against the pin and says how to install Hurl. CI downloads the pinned version's `x86_64-unknown-linux-gnu` archive from Hurl's GitHub release, checks it against the SHA-256 the workflow names, which Hurl publishes beside it, and puts its `bin` on `PATH`. The archive links `libxml2.so.2`, which Ubuntu 24.04 ships and 26.04 replaced with `libxml2.so.16`, so the test jobs run on `ubuntu-24.04`. Updating Hurl changes the pin and that checksum together. `mori demo` starts without the Hurl host and says how to install Hurl when none is found.
 
 ## Open ideas
 

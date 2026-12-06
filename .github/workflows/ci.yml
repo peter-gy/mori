@@ -67,7 +67,9 @@ jobs:
 
   test:
     name: Test (${{ matrix.suite }}${{ matrix.shard && format(' {0}/{1}', matrix.shard, matrix.shards) || '' }})
-    runs-on: "${{ vars.CI_RUNNER_SMALL || 'ubuntu-latest' }}"
+    # Hurl's Linux release links libxml2.so.2, which Ubuntu 24.04 ships and 26.04
+    # replaced with libxml2.so.16, so the tests run on 24.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.minutes }}
     strategy:
       fail-fast: false
@@ -99,20 +101,20 @@ jobs:
           key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
           restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
 
-      # Hurl's PPA builds each release against the runner's Ubuntu. The runner's apt
-      # reads the amd64v3 index, which the PPA leaves empty, so CI installs the
-      # pinned build from the PPA's pool by name and checksum.
+      # The root package.json pins the version, and SHA256 is the checksum of that
+      # version's release archive, which Hurl publishes beside it as a .sha256 file.
       - name: Install the pinned Hurl
         if: matrix.suite != 'pure'
         env:
-          DEB: hurl_8.1.0+resolute-1_amd64.deb
-          SHA256: b150012481b2f5b8bb6bf0ffa959639992c0798936869f64196e6c0d0df42ec7
+          SHA256: b497e7ab328100c507f1f3323ebe7cc5990d831ae4f9473b74d40b02971da4ca
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/$DEB" "https://ppa.launchpadcontent.net/lepapareil/hurl/ubuntu/pool/main/h/hurl/$DEB"
-          echo "$SHA256  $RUNNER_TEMP/$DEB" | sha256sum -c -
-          sudo apt-get update -qq
-          sudo apt-get install -y "$RUNNER_TEMP/$DEB"
-          test "$(hurl --version | awk 'NR == 1 { print $2 }')" = "$(bun -p 'require("./package.json").hurl.version')"
+          version="$(bun -p 'require("./package.json").hurl.version')"
+          name="hurl-$version-x86_64-unknown-linux-gnu"
+          curl -fsSL -o "$RUNNER_TEMP/$name.tar.gz" "https://github.com/Orange-OpenSource/hurl/releases/download/$version/$name.tar.gz"
+          echo "$SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name/bin" >> "$GITHUB_PATH"
+          test "$("$RUNNER_TEMP/$name/bin/hurl" --version | awk 'NR == 1 { print $2 }')" = "$version"
 
       - name: Prepare the pinned marimo checkout
         run: |
