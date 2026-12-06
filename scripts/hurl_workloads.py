@@ -1,9 +1,11 @@
 """Hurl requests for the pinned host suite's Python-only cell, run, and queue scenarios.
 
-The host under test serves the example API beside itself and binds its origin as
-`{{api}}`. The run case echoes "conformance", which the console's `curl` line shows,
-the cell case binds `x` to 1 from an echoed body, and a slow request stands in for a
-long computation.
+The host under test reads a JavaScript host through the marimo host protocol as
+`{{js_api}}`, with its token as the secret `{{js_token}}`, and the id of a notebook
+there whose cell bound `price` to 17 as `{{source}}`. The run case asks for a name
+spelled "conformance", which the console's `curl` line shows, the cell case binds `x`
+to the status of a read the host refuses, and the catalog's event stream, which never
+ends, stands in for a long computation.
 """
 
 import os
@@ -24,11 +26,13 @@ CASES = {
     "test_idle_interrupt_does_not_arm_future_work",
 }
 
+READ = "GET {{js_api}}/notebooks/{{source}}/value?name=%s&execution_id=unknown&update=0\nAuthorization: Bearer {{js_token}}\nHTTP 412"
+
 WORKLOADS = {
-    "x = 1": 'POST {{api}}/echo\n{"x": 1}\nHTTP 200\n[Captures]\nx: jsonpath "$.x"',
-    'print("conformance")': "POST {{api}}/echo\n```\nconformance\n```\nHTTP 200",
-    "pass": "GET {{api}}/health\nHTTP 200",
-    "import time\ntime.sleep(60)": "GET {{api}}/slow?ms=60000\nHTTP 200",
+    "x = 1": READ % "price" + '\n[Captures]\nx: jsonpath "$.status"',
+    'print("conformance")': READ % "conformance",
+    "pass": READ % "price",
+    "import time\ntime.sleep(60)": "GET {{js_api}}/events\nAuthorization: Bearer {{js_token}}\nHTTP 200",
 }
 
 

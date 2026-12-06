@@ -25,6 +25,14 @@ from test_host import create_cell, edit, finish_run, notebook_path, require, sta
 ROOT = Path(__file__).resolve().parents[3]
 BUNDLE = "application/vnd.marimo+mimebundle"
 
+HURL_READ = "\n\n".join((
+    "GET {{js_api}}/notebooks/{{source}}/value?name=price&execution_id=unknown&update=0\n"
+    "Authorization: Bearer {{js_token}}\nHTTP 412\n[Captures]\n"
+    'bound_by: jsonpath "$.variable.revision.execution_id"',
+    "GET {{js_api}}/notebooks/{{source}}/value?name=price&execution_id={{bound_by}}&update=0\n"
+    "Authorization: Bearer {{js_token}}\nHTTP 200",
+))
+
 PROGRAMS: dict[str, dict[str, str]] = {
     "js": {
         "value": "const price = 17;",
@@ -43,12 +51,14 @@ PROGRAMS: dict[str, dict[str, str]] = {
         "table": "SELECT 1 AS a, 'x' AS b UNION ALL SELECT 2, 'y' ORDER BY a",
         "long": "long = '" + "x" * 20000 + "'",
     },
-    # The Hurl host under test serves the example API, whose /echo answers a body with
-    # itself, and binds its origin as {{api}}.
+    # The Hurl host under test reads `price` from a JavaScript notebook through the host
+    # protocol: a read under a made-up revision answers 412 with the revision the name
+    # holds, which the second request reads. The protocol sends a table as Arrow, so the
+    # table and the long text are static files.
     "hurl": {
-        "value": 'POST {{api}}/echo\n{"price": 17}\nHTTP 200\n[Captures]\nprice: jsonpath "$.price"',
-        "table": 'POST {{api}}/echo\n[{"a": 1, "b": "x"}, {"a": 2, "b": "y"}]\nHTTP 200',
-        "long": "POST {{api}}/echo\n```\n" + "x" * 20000 + "\n```\nHTTP 200",
+        "value": HURL_READ + '\n[Captures]\nprice: jsonpath "$"',
+        "table": "GET {{files}}/rows.json\nHTTP 200",
+        "long": "GET {{files}}/long.txt\nHTTP 200",
     },
     "malloy": {
         "value": "##! experimental.givens\ngiven: price :: number is 17",

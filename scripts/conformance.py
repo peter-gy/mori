@@ -3,13 +3,93 @@
 marimo's suite checks the host protocol and its experimental features. Each mori
 protocol feature keeps its own tests under `packages/@mori-protocol/features/<feature>/
 conformance`, which run against the same host with the programs `--mori-engine` picks.
+
+The Hurl host's programs read a value from a JavaScript host this script serves beside
+it, through the marimo host protocol, and a table and a long text from static files,
+because the protocol sends a table as Arrow and other values as JSON.
 """
 import argparse
+from functools import partial
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 import time
+import urllib.error
+import urllib.request
+import uuid
+
+
+def wait_for_record(root, name, process):
+    """The discovery record the host process named `name` published under `root`."""
+    for _ in range(600):
+        for path in root.glob("state/marimo/hosts-v1/*.json"):
+            record = json.loads(path.read_text())
+            if record["name"] == name:
+                return path, record
+        if process.poll() is not None:
+            raise RuntimeError(f"{name} exited before publishing its record")
+        time.sleep(0.1)
+    raise RuntimeError(f"Timed out waiting for the discovery record of {name}")
+
+
+def request(record, method, path, body=None, key=None):
+    """Sends one host protocol request and answers its status and JSON body."""
+    headers = {"Authorization": "Bearer " + record["token"], "Content-Type": "application/json"}
+    if key is not None:
+        headers["Idempotency-Key"] = key
+    data = None if body is None else json.dumps(body).encode()
+    sent = urllib.request.Request(record["url"] + path, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(sent, timeout=30) as response:
+            return response.status, json.loads(response.read() or b"null")
+    except urllib.error.HTTPError as error:
+        return error.code, json.loads(error.read() or b"null")
+
+
+def repeat(send, done):
+    """Sends a request until its answer is `done`, the way a client without streams polls."""
+    for _ in range(300):
+        answer = send()
+        if done(*answer):
+            return answer
+        time.sleep(0.1)
+    raise RuntimeError(f"The host never answered as expected: {answer}")
+
+
+def write_source(record):
+    """Creates and runs the JavaScript notebook whose `price` the Hurl programs read."""
+    status, notebook = request(
+        record, "POST", "/notebooks", {"project_id": "js", "path": "workloads.js"}, uuid.uuid4().hex
+    )
+    assert status == 201, notebook
+    path = "/notebooks/" + notebook["id"]
+    cells = {"price": "const price = 17;"}
+    status, edited = request(record, "POST", path + "/edits", {
+        "changes": [{"kind": "create_cell", "cell": {"id": id, "code": code}} for id, code in cells.items()],
+    }, uuid.uuid4().hex)
+    assert status == 200, edited
+    repeat(
+        lambda: request(record, "PUT", path + "/runtime", {}, uuid.uuid4().hex),
+        lambda status, runtime: status in (200, 202) and runtime["state"]["status"] == "ready",
+    )
+    key = uuid.uuid4().hex
+    run = {"cells": [{"id": id} for id in cells]}
+    repeat(
+        lambda: request(record, "POST", path + "/runtime/runs", run, key),
+        lambda status, run: status == 202 and run["state"]["status"] == "completed",
+    )
+    return notebook["id"]
+
+
+def serve_files(directory):
+    """Serves `directory` on a loopback port until the process exits, and answers its origin."""
+    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=directory))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{server.server_port}"
 
 
 def main():
@@ -24,22 +104,24 @@ def main():
         env = {**os.environ, "XDG_STATE_HOME": str(root / "state")}
         subprocess.run([*cli, "examples", str(root)], check=True, env=env)
         target = root / engine
-        options = (
-            ["--python", str(checkout)] if engine == "compose"
-            else ["--example-api"] if engine == "hurl"
-            else []
-        )
-        host = subprocess.Popen([*cli, "serve", engine, str(target), "--port", "0", *options], env=env)
+        options = ["--python", str(checkout)] if engine == "compose" else []
+        processes = []
         try:
-            for _ in range(600):
-                record = next(root.glob("state/marimo/hosts-v1/*.json"), None)
-                if record:
-                    break
-                if host.poll() is not None:
-                    raise RuntimeError("Host exited before publishing its record")
-                time.sleep(0.1)
-            else:
-                raise RuntimeError("Timed out waiting for the discovery record")
+            if engine == "hurl":
+                processes.append(subprocess.Popen([*cli, "serve", "js", str(root / "js"), "--port", "0"], env=env))
+                _, js = wait_for_record(root, "mori-js", processes[-1])
+                (root / "files").mkdir()
+                (root / "files" / "rows.json").write_text('[{"a": 1, "b": "x"}, {"a": 2, "b": "y"}]')
+                (root / "files" / "long.txt").write_text("x" * 20000)
+                env["js_token"] = js["token"]
+                options = [
+                    "--variable", "js_api=" + js["url"],
+                    "--variable", "source=" + write_source(js),
+                    "--variable", "files=" + serve_files(str(root / "files")),
+                    "--secret", "js_token",
+                ]
+            processes.append(subprocess.Popen([*cli, "serve", engine, str(target), "--port", "0", *options], env=env))
+            record, _ = wait_for_record(root, "mori-" + engine, processes[-1])
             suite = protocol / "conformance"
             mori = Path(__file__).resolve().parent.parent / "packages" / "@mori-protocol"
             env["PYTHONPATH"] = os.pathsep.join(filter(None, (
@@ -55,12 +137,13 @@ def main():
                 str(mori / "features"), "--record", str(record), "--slow", *profile,
             ], env=env, timeout=300).returncode
         finally:
-            host.terminate()
-            try:
-                host.wait(timeout=20)
-            except subprocess.TimeoutExpired:
-                host.kill()
-                host.wait()
+            for host in reversed(processes):
+                host.terminate()
+                try:
+                    host.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    host.kill()
+                    host.wait()
 
 
 if __name__ == "__main__":
