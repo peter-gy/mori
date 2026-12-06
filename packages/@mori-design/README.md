@@ -62,6 +62,32 @@ Every view colors a cell's state with the same `Tone`, and `--tone-<state>` and 
 
 Running seafoam is deepened from `#44b48b` to reach 3:1 against white, so a mark reads on its own.
 
+## Charts
+
+`@mori/design/Chart` holds the colors every chart and drawing mori makes is drawn in, for the light and the dark theme. JavaScript's `chart` helpers and `chart.colors`, the Lua prelude's `draw` colors, and Vega and Vega-Lite charts read them here.
+
+```ts
+import * as Chart from "@mori/design/Chart";
+
+const bar = `<rect width="40" height="20" fill="${Chart.light.series[0]}"/>`;
+const svg = `<svg xmlns="http://www.w3.org/2000/svg">${Chart.style}${bar}</svg>`;
+```
+
+A chart writes each color as its light value in a `fill` or `stroke` attribute and carries `Chart.style`, a `<style>` element whose rules match those values and give them their dark values under `@media (prefers-color-scheme: dark)`. One SVG then shows in the reader's theme wherever it appears: as an `<img>` in a cell or a canvas card, inline in a sandboxed output frame, which carries the same rules for HTML outputs such as a Python cell's SVG, or as a file opened on its own. `@mori/render` resolves the media query for the theme it draws before resvg rasterizes an SVG, so an agent's dark render matches the dark web. A color outside the theme stays as its author wrote it in both themes. Raster images, such as matplotlib figures, keep their own colors and sit on a white sheet in the dark theme.
+
+| Token    | Role                                                          | Light                                                                           | Dark                                                                            |
+| -------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `ink`    | Titles, strong labels, a drawing's default mark               | `#111a4a`                                                                       | `#e4e7f3`                                                                       |
+| `text`   | Labels and notes                                              | `#3b3e47`                                                                       | `#c2c6d2`                                                                       |
+| `muted`  | Tick labels, legends, captions                                | `#6f737d`                                                                       | `#8f95a5`                                                                       |
+| `axis`   | Baselines, a zero line, tick marks                            | `#b9bdc7`                                                                       | `#4a5060`                                                                       |
+| `grid`   | Gridlines                                                     | `#e9eaee`                                                                       | `#272c37`                                                                       |
+| `wash`   | A quiet panel or band behind marks                            | `#f4f5f8`                                                                       | `#1d2129`                                                                       |
+| `paper`  | The surface: halos, text on an `ink` fill                     | `#ffffff`                                                                       | `#161a22`                                                                       |
+| `series` | Seafoam, indigo, orange, violet, amber, ocean, magenta, olive | `#009172` `#5366ce` `#d16022` `#8c54b2` `#b7810f` `#0e84b7` `#bf4a7f` `#60892c` | `#2eb090` `#7d92e8` `#e27641` `#b180d4` `#ca932e` `#4aa3d2` `#da709d` `#7da84c` |
+
+Text tokens reach 4.5:1 on their theme's paper, series reach 3:1, and gridlines sit below the axis, which sits below the data. Assign series colors in order and fold a ninth series into "other". Adjacent series stay apart for readers with color-vision deficiencies, and the first three stay apart from each other in any pairing, which suits scatter plots and maps. The light series also reach 3:1 on the dark paper, so a raster drawn in them, such as a Lua `pixels` grid, reads in both themes.
+
 ## Code
 
 `@mori/design/Code` draws code in mori's syntax colors with [Shiki](https://shiki.style), the TextMate-grammar highlighter. `CodeTokens` shows the code as plain text at once and colors it when Shiki's core, its [JavaScript regex engine](https://shiki.style/guide/regex-engines#javascript-regexp-engine), and the grammar of its language arrive. Each of those loads in a chunk of its own the first time code of that language mounts, so a page without code downloads none of them, and no WebAssembly is involved.
