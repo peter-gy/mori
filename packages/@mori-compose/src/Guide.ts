@@ -70,7 +70,7 @@ export const engines: Readonly<
     languages: ["hurl"],
     source: "@mori/compose",
     title: "%%hurl cells",
-    body: `\`%%hurl\` cells send HTTP requests written in Hurl. \`{{name}}\` reads a value any engine bound, a list or an object as its JSON text, and a capture such as \`rows: jsonpath "$"\` binds a value other engines read, so a JSON array of objects arrives in \`%%sql\` and \`%%malloy\` as a table. A GET or GraphQL query reruns when what it reads changes. A POST, PUT, PATCH, DELETE, or GraphQL mutation is manual: it runs only when runtime_run names it, and the cells that read it complete skipped with reason \`manual\` until it ran. The host provides names such as \`{{api}}\` and secrets whose values never show.`,
+    body: `\`%%hurl\` cells send HTTP requests written in Hurl. \`{{name}}\` reads a value any engine bound, a list or an object as its JSON text, and a capture such as \`rows: jsonpath "$"\` binds a value other engines read, so a JSON array of objects arrives in \`%%sql\` and \`%%malloy\` as a table. A GET or GraphQL query reruns when what it reads changes. A POST, PUT, PATCH, DELETE, or GraphQL mutation is manual: it runs only when runtime_run names it, never from notebook_edit with \`run: true\`. A cell that reads it while it is not current shows \`waits_for\` and keeps its result, and naming that cell skips it with reason \`manual\` until the manual cell ran. The host provides names such as \`{{api}}\` and secrets whose values never show.`,
   },
   python: {
     id: "mori.compose.python",

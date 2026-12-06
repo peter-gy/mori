@@ -1331,7 +1331,8 @@ function reach(
 }
 
 /**
- * The parameter a guide should offer to nudge first.
+ * The parameter a guide should offer to nudge first, in a cell that runs after the
+ * edit, as {@link runsOnEdit} says.
  *
  * Rates and shares, floats below one such as `growth = 0.08`, show propagation best,
  * then any float, then any integer.
@@ -1343,7 +1344,7 @@ export function featured(
     return undefined;
   }
   const all = snapshot.cells.flatMap((cell) =>
-    cell.code === null
+    cell.code === null || !runsOnEdit(cell)
       ? []
       : cell.parameters.flatMap((parameter) =>
           parameter.literal.kind === "number"

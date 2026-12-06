@@ -283,7 +283,7 @@ export const NotebookEdit = operation(
     run: Schema.optionalKey(Schema.Boolean),
     timeout_ms: timeout,
   },
-  "Applies the changes as one unit, each checked against your last notebook_read. A replaced cell keeps its name and settings unless you pass new ones. set_parameter rewrites a source parameter's literal. `after` or `before` places a new cell. With `run`, runs the cells you created or changed and returns their results.",
+  "Applies the changes as one unit, each checked against your last notebook_read. A replaced cell keeps its name and settings unless you pass new ones. set_parameter rewrites a source parameter's literal. `after` or `before` places a new cell. With `run`, runs the cells you created or changed, other than manual cells, and returns their results.",
 );
 
 /** Patches a notebook's canvas wherever its notebook keeps one. */

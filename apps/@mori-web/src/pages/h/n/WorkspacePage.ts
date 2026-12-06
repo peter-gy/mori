@@ -932,12 +932,19 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       SucceededEditNudge: ($, { cell, accepted }) => {
         const etag = Notebook.acceptedEtag(accepted, cell);
         const live = Notebook.ready($.queries.notebook);
+        const found = live === undefined ? undefined : Snapshot.cell(live, cell);
         const saving =
           live !== undefined && View.permits(live, "notebook.save")
             ? [save($.props.target, accepted.document)]
             : [];
 
-        if (etag === undefined || live === undefined || !Snapshot.canRun(live)) {
+        if (
+          etag === undefined ||
+          live === undefined ||
+          found === undefined ||
+          !Snapshot.runsOnEdit(found) ||
+          !Snapshot.canRun(live)
+        ) {
           return $.evolve({ nudge: null }).run(...saving);
         }
 

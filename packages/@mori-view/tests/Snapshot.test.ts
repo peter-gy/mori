@@ -747,6 +747,27 @@ describe("cell syntax", () => {
     expect(Snapshot.step(offset, -1)).toBe(-440);
   });
 
+  it("features no parameter of a manual cell, which an edit does not run", () => {
+    const order = cell("order", "quantity = 3");
+    const snapshot = Snapshot.fromState(
+      state({
+        cells: [order],
+        graph: { order: { defs: ["quantity"], refs: [] } },
+        syntax: manualSyntax([order], "order", [
+          {
+            name: "quantity",
+            range: at(0, 11, 12),
+            literal: { kind: "number", value: 3, integer: true },
+          },
+        ]),
+      }),
+    );
+
+    expect(only(snapshot).parameters).toHaveLength(1);
+    expect(Snapshot.runsOnEdit(only(snapshot))).toBe(false);
+    expect(Snapshot.featured(snapshot)).toBeUndefined();
+  });
+
   it("features a rate before other parameters", () => {
     const featured = Snapshot.featured(
       Snapshot.fromState(

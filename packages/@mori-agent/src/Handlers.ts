@@ -904,11 +904,22 @@ export const layer = toolkit.toLayer(
             opened.record.operations.includes("notebook.save") &&
             accepted.document.saved_etag !== accepted.document.etag;
           const save = unsaved ? " Call notebook_save when your change is done." : "";
-          if (run === true && cells.length > 0) {
+          // An edit never runs a manual cell, such as an HTTP POST: only a run that
+          // names it does, which a person in the page confirms.
+          const described = Digest.syntax(opened.session.state);
+          const manual = cells.filter(
+            (entry) => described.get(entry.id)?.manual === true,
+          );
+          const runnable = cells.filter((entry) => !manual.includes(entry));
+          const held =
+            run === true && manual.length > 0
+              ? ` ${manual.map((entry) => entry.name).join(", ")} ${manual.length === 1 ? "is" : "are"} manual, so the edit did not run ${manual.length === 1 ? "it" : "them"}. Name ${manual.length === 1 ? "it" : "them"} in runtime_run when the person asked for that change.`
+              : "";
+          if (run === true && runnable.length > 0) {
             yield* ready(opened, hosts.key(), undefined, timeout_ms ?? 60_000);
             const started = yield* reply((signal) =>
               opened.session.client.run({
-                cells: cells.map((entry) => ({ id: entry.id, etag: entry.etag })),
+                cells: runnable.map((entry) => ({ id: entry.id, etag: entry.etag })),
                 signal,
                 idempotencyKey: hosts.key(),
               }),
@@ -919,7 +930,16 @@ export const layer = toolkit.toLayer(
               saved: !unsaved,
               run: result.run,
               cursor: result.cursor,
-              next: `${result.next ?? ""}${save}`.trim() || null,
+              next: `${result.next ?? ""}${held}${save}`.trim() || null,
+            });
+          }
+          if (held !== "") {
+            return json({
+              cells,
+              saved: !unsaved,
+              run: null,
+              cursor: opened.session.cursor,
+              next: `${held}${save}`.trim(),
             });
           }
           const rerun = yield* followups(opened, before, timeout_ms ?? 60_000);

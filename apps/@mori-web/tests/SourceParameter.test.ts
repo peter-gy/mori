@@ -97,4 +97,25 @@ describe("SourceParameter", () => {
         }).expectNone();
       }),
   );
+
+  it.effect("saves an edit to a manual cell without running it", () =>
+    Effect.gen(function* () {
+      const input = props("%%hurl\nquantity = 3");
+      const s = yield* HtmlScene.make(SourceParameter, {
+        ...input,
+        cell: { ...input.cell, manual: true },
+      });
+
+      s.click(HtmlLocator.role("button", { name: "Increase quantity" })).expectExact(
+        Notebook.Edit,
+      );
+      s.resolve(Notebook.Edit, {
+        cells: [{ id: "growth", etag: "etag-2" }],
+        document: "doc-2",
+      })
+        .expectExact(Notebook.Save)
+        .resolve(Notebook.Save, "doc-2")
+        .expectNone();
+    }),
+  );
 });

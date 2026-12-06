@@ -93,7 +93,7 @@ export const InputsView = Html.component({
                             cell,
                             parameter,
                             writable: edit,
-                            run: run && !cell.config.disabled,
+                            run,
                             save,
                           },
                         }),

@@ -1,4 +1,10 @@
-/** Edits a literal in the source document and runs the revision the host accepts. @module */
+/**
+ * Edits a literal in the source document and runs the revision the host accepts, when
+ * the cell runs on an edit as `Snapshot.runsOnEdit` says. A manual cell, such as an
+ * HTTP POST, keeps its edit and waits for someone to run it.
+ *
+ * @module
+ */
 import { Command, Component, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { ToastProvider } from "effect/ui/kit";
@@ -32,6 +38,7 @@ export const SourceParameter = Html.component({
     cell: Snapshot.Cell,
     parameter: Snapshot.Parameter,
     writable: Schema.Boolean,
+    /** Whether the page may run cells. A manual or disabled cell still waits. */
     run: Schema.Boolean,
     save: Schema.Boolean,
   }),
@@ -112,7 +119,7 @@ export const SourceParameter = Html.component({
           draft: null,
         });
         // The host admits the run before the save, which can change cell revisions.
-        return $.props.run && etag !== undefined
+        return $.props.run && Snapshot.runsOnEdit(cell) && etag !== undefined
           ? next.run(
               Notebook.Run.make({ target, cells: [{ id: cell.id, etag }] }).pipe(
                 Command.match({

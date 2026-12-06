@@ -600,7 +600,7 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
               cell,
               parameter,
               writable: props.inputActions.edit && !hasDraft(cell, draft),
-              run: props.inputActions.run && !cell.config.disabled,
+              run: props.inputActions.run,
               save: props.inputActions.save,
             },
           }),

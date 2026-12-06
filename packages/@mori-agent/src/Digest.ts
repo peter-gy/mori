@@ -732,19 +732,41 @@ export function boundInRuntime(state: State, name: string): boolean {
   });
 }
 
-/** The cells that define `name` and every cell downstream of them, in document order. */
+/**
+ * The cells that define `name` and every cell downstream of them, in document order,
+ * other than manual cells, which run only when the caller names them, and the cells
+ * that read one of those.
+ */
 export function downstream(state: State, name: string): ReadonlyArray<string> {
   const graph = Graph.build(state.document?.order ?? [], state.analysis);
-  const children = new Map(graph.nodes.map((node) => [node.id, node.children]));
-  const found = new Set(
+  const described = syntax(state);
+  const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
+  const reached = new Set(
     graph.nodes.flatMap((node) => (node.defs.includes(name) ? [node.id] : [])),
   );
-  for (const id of found) {
-    for (const child of children.get(id) ?? []) {
-      found.add(child);
+  for (const id of reached) {
+    if (described.get(id)?.manual !== true) {
+      for (const child of nodes.get(id)?.children ?? []) {
+        reached.add(child);
+      }
     }
   }
-  return graph.nodes.flatMap((node) => (found.has(node.id) ? [node.id] : []));
+  const left = new Set([...reached].filter((id) => described.get(id)?.manual === true));
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const id of reached) {
+      if (
+        !left.has(id) &&
+        (nodes.get(id)?.parents ?? []).some((parent) => left.has(parent))
+      ) {
+        left.add(id);
+        changed = true;
+      }
+    }
+  }
+  return graph.nodes.flatMap((node) =>
+    reached.has(node.id) && !left.has(node.id) ? [node.id] : [],
+  );
 }
 
 /** The canvas the notebook keeps in its app config, or the default arrangement. */
