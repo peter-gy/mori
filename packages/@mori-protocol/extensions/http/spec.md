@@ -40,7 +40,7 @@ A host whose cells send HTTP requests describes the exchange an output shows und
 | `requests`      | How many requests the cell sent, redirects and earlier entries included.                                          |
 | `cache`         | The response's validators and lifetime, from its `ETag`, `Last-Modified`, `Cache-Control`, and `Expires` headers. |
 
-`cache.expires_at` is when the response stops being fresh by [RFC 9111](https://www.rfc-editor.org/rfc/rfc9111#name-freshness): `Cache-Control: s-maxage` or `max-age` counted from the response's arrival, or else `Expires`. A response marked `no-cache` or `no-store`, or with a zero lifetime, is stale when it arrives. Without any of these, `expires_at` is null and the response says nothing about its lifetime. `cache.revalidated` is true for a `304 Not Modified` answer to a conditional request, which confirms that the copy the cell's validator names is still the server's.
+`cache.expires_at` is when the response stops being fresh by [RFC 9111](https://www.rfc-editor.org/rfc/rfc9111#name-freshness): `Cache-Control: max-age` counted from the response's arrival, or else `Expires`. A notebook's runtime is a private cache, so `s-maxage`, which binds shared caches only, does not count. A response marked `no-cache` or `no-store`, or with a zero lifetime, is stale when it arrives. Without any of these, `expires_at` is null and the response says nothing about its lifetime. `cache.revalidated` is true for a `304 Not Modified` answer to a conditional request, which confirms that the copy the cell's validator names is still the server's.
 
 ## Freshness and expiry
 

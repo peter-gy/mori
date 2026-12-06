@@ -520,7 +520,11 @@ export const make = (options: Options): Backend.Make =>
           secrets: options.secrets,
           timeout: options.timeout,
         }),
-      ).pipe(Effect.mapError((error) => fail("HurlError", "exception", error.message)));
+      ).pipe(
+        Effect.mapError((error) =>
+          fail("HurlError", "exception", redact(error.message)),
+        ),
+      );
       const file = /-->\s+(\S+?cell\.hurl):/.exec(ran.stderr)?.[1];
       // The runtime's directory holds the cookie jar the commands name, which is
       // mori's own detail, so console lines show the jar by its file name.
@@ -1009,13 +1013,21 @@ export const make = (options: Options): Backend.Make =>
       start: (runtimeId) =>
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
-          const directory = yield* fs.makeTempDirectory({
-            directory: NodeOs.tmpdir(),
-            prefix: "mori-hurl-",
-          });
           const version = yield* Hurl.version(options.binaries);
 
-          runtime = { id: runtimeId, directory };
+          // The directory belongs to the runtime from the moment it exists, so `close`
+          // removes it whatever ends the runtime.
+          yield* Effect.uninterruptible(
+            Effect.map(
+              fs.makeTempDirectory({
+                directory: NodeOs.tmpdir(),
+                prefix: "mori-hurl-",
+              }),
+              (directory) => {
+                runtime = { id: runtimeId, directory };
+              },
+            ),
+          );
           report(Backend.Event.Running({ runtimeId, version: "Hurl " + version }));
         }).pipe(
           platformed,

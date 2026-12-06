@@ -57,7 +57,8 @@ function expiry(call: Hurl.Call): string | null {
   if (directives.includes("no-store") || directives.includes("no-cache")) {
     return new Date(arrived).toISOString();
   }
-  const lifetime = seconds(directives, "s-maxage") ?? seconds(directives, "max-age");
+  // `s-maxage` binds shared caches only, and a notebook's runtime is a private one.
+  const lifetime = seconds(directives, "max-age");
 
   if (lifetime !== undefined) {
     return new Date(arrived + lifetime * 1000).toISOString();

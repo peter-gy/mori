@@ -284,6 +284,43 @@ describe("manual cells", () => {
   });
 });
 
+describe("response lifetime", () => {
+  it("counts max-age and leaves s-maxage to shared caches", async () => {
+    const both = await local({ "cache-control": "s-maxage=600, max-age=30" });
+    const shared = await local({ "cache-control": "s-maxage=600" });
+    const s = await open({
+      "age.hurl": notebookFile({
+        both: `GET ${both.url}/\nHTTP 200`,
+        shared: `GET ${shared.url}/\nHTTP 200`,
+      }),
+    });
+
+    try {
+      const notebook = await s.notebook("age.hurl");
+
+      await notebook.start();
+      await notebook.run("both", "shared");
+      const state = await notebook.state();
+      const lifetime = (id: string) => {
+        const exchange = Http.detach(result(state, id).output).exchange;
+
+        return exchange?.cache.expires_at === null || exchange === undefined
+          ? null
+          : (Date.parse(exchange.cache.expires_at) - Date.parse(exchange.started_at)) /
+              1000;
+      };
+
+      expect(lifetime("both")).toBeGreaterThanOrEqual(29);
+      expect(lifetime("both")).toBeLessThan(60);
+      expect(lifetime("shared")).toBeNull();
+    } finally {
+      await s.close();
+      await both.close();
+      await shared.close();
+    }
+  });
+});
+
 describe("sessions and caches", () => {
   it("keeps the login's session cookie for later requests in the runtime", async () => {
     const s = await open({

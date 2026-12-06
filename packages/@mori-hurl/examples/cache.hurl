@@ -30,11 +30,11 @@ GET {{api}}/catalog
 If-Modified-Since: {{modified}}
 HTTP 304
 
-# @cell restock
+# @cell revalidate
 # **restock** changes the catalog. Run it, then rerun **check**: the server
 # answers 200 with a new `ETag`, because the copy **catalog** holds is old.
 
-# @cell refill
+# @cell restock
 POST {{api}}/graphql
 ```graphql
 mutation { restock(productId: 13, quantity: 6) { stock } }

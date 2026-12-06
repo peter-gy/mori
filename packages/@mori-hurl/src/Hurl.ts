@@ -402,7 +402,7 @@ export interface Report {
  * command line carries.
  *
  * Hurl infers a variable's type from its text, so strings are quoted, and lists and
- * objects pass as their JSON text, which a JSON body template writes unquoted.
+ * objects pass as their JSON text, a string, which a JSON body reads inside quotes.
  */
 function variableText(value: Json): string {
   if (typeof value === "string") {
