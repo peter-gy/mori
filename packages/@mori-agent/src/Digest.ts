@@ -18,6 +18,7 @@ import * as Bundle from "@mori/protocol/Bundle";
 import * as Canvas from "@mori/protocol/Canvas";
 import * as Guide from "@mori/protocol/Guide";
 import * as Svg from "@mori/render/Svg";
+import type * as Http from "@mori/protocol/Http";
 import type * as Syntax from "@mori/protocol/Syntax";
 import type { ExecutionOutput, MediaOutput, RunOutput } from "@mori/protocol/Schemas";
 
@@ -143,13 +144,17 @@ const failure = (execution: ExecutionOutput | undefined) => {
   return null;
 };
 
-/** What one execution produced: its output, a table's identity, console, and inputs. */
+/**
+ * What one execution produced: its output, a table's identity, console, and inputs,
+ * and `http`, the `mori.http` exchange its output describes, or null.
+ */
 export function results(state: State, execution: ExecutionOutput) {
   const produced = Session.results(state, execution.id);
   const output = produced.output;
   const shown = output === null ? undefined : Session.shown(output);
   const relation = shown?.relation;
   const preview = shown?.preview;
+  const exchange = shown?.exchange;
   const console = produced.console
     .map((entry) =>
       entry.content.kind === "text"
@@ -166,6 +171,7 @@ export function results(state: State, execution: ExecutionOutput) {
       output === null
         ? null
         : media(shown?.media ?? null, relation === undefined ? textLimit : tableLimit),
+    http: exchange ?? null,
     full_output:
       preview === undefined || output === null
         ? null
@@ -426,6 +432,30 @@ export function summary(state: State, execution: ExecutionOutput): string | null
   if (waiting !== undefined) {
     return line(`waiting for input: ${waiting.prompt}`);
   }
+  const output = produced.output;
+  const exchange = output === null ? undefined : Session.shown(output).exchange;
+  const shown = shownLine(state, execution);
+  return exchange === undefined
+    ? shown
+    : line(
+        shown === null ? exchanged(exchange) : `${exchanged(exchange)}; ${shown}`,
+        200,
+      );
+}
+
+/** An HTTP exchange in a few words: `GET 200, fresh until <time>`. */
+const exchanged = (exchange: Http.Exchange) =>
+  [
+    `${exchange.method} ${exchange.status}`,
+    ...(exchange.cache.revalidated ? ["revalidated"] : []),
+    ...(exchange.cache.expires_at === null
+      ? []
+      : [`fresh until ${exchange.cache.expires_at}`]),
+  ].join(", ");
+
+/** The one line an execution's summary shows of its output and console. */
+function shownLine(state: State, execution: ExecutionOutput): string | null {
+  const produced = Session.results(state, execution.id);
   const output = produced.output;
   const read = output === null ? undefined : Session.shown(output);
   const relation = read?.relation;

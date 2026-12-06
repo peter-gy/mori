@@ -1857,6 +1857,64 @@ describe("notebook_render", () => {
 });
 
 describe("Hurl notebooks over MCP", () => {
+  it("never runs a cell a manual cell holds to fill a link", async () => {
+    const session = await mcp();
+    const Created = Schema.Struct({ notebook: Schema.Struct({ id: Schema.String }) });
+    const create = async (path: string, cells: Readonly<Record<string, string>>) => {
+      const made = await session.call(Created, "notebook_create", {
+        host: "mori-compose",
+        path,
+      });
+      const target = { host: "mori-compose", notebook: made.notebook.id };
+      await session.call(Read, "notebook_read", target);
+      await session.call(Edited, "notebook_edit", {
+        ...target,
+        changes: Object.entries(cells).map(([name, code]) => ({
+          kind: "create_cell",
+          cell: { name, code },
+        })),
+      });
+      return target;
+    };
+    try {
+      const source = await create("signed.mori", {
+        login:
+          '%%hurl\nPOST {{api}}/login\n{"username": "ada", "password": "{{api_password}}"}\nHTTP 200\n[Captures]\ntoken: jsonpath "$.token"',
+        who: '%%hurl\nGET {{api}}/me\nAuthorization: Bearer {{token}}\nHTTP 200\n[Captures]\nuser: jsonpath "$.username"',
+      });
+      const linking = await create("signed-link.mori", {
+        link: "%%link ./signed.mori\nuser = user",
+      });
+      await session.call(Schema.Json, "runtime_run", { ...linking, cells: ["link"] });
+      const read = await session.call(Read, "notebook_read", source);
+      expect(read.cells.find((cell) => cell.name === "who")?.status).toBe("unexecuted");
+      expect(read.cells.find((cell) => cell.name === "login")?.status).toBe(
+        "unexecuted",
+      );
+    } finally {
+      await session.close();
+    }
+  }, 120_000);
+
+  it("never runs a manual cell downstream of a binding it commits", async () => {
+    const session = await mcp();
+    const target = { host: "mori-compose", notebook: "roastery.mori" };
+    try {
+      await stopped(session, target);
+      const committed = await session.call(Committed, "binding_commit", {
+        ...target,
+        id: "min_price",
+        value: 18,
+      });
+      const cells = committed.run?.executions.map((execution) => execution.cell) ?? [];
+      expect(cells).toContain("coffees");
+      expect(cells).toContain("lowest");
+      expect(cells).not.toContain("restock");
+    } finally {
+      await session.close();
+    }
+  }, 120_000);
+
   it("runs reads, holds writes for a named run, and never shows a secret", async () => {
     const session = await mcp();
     const target = { host: "mori-hurl", notebook: "shop.hurl" };
@@ -1870,42 +1928,112 @@ describe("Hurl notebooks over MCP", () => {
       cells: Schema.Array(
         Schema.Struct({
           name: Schema.String,
+          status: Schema.String,
           manual: Schema.optionalKey(Schema.Boolean),
+          waits_for: Schema.optionalKey(Schema.String),
+          output: Schema.NullOr(Schema.String),
         }),
       ),
     });
+    const Exchanged = Schema.Struct({
+      run: Schema.NullOr(
+        Schema.Struct({
+          executions: Schema.Array(
+            Schema.Struct({
+              cell: Schema.NullOr(Schema.String),
+              outcome: Schema.NullOr(Schema.String),
+              http: Schema.NullOr(
+                Schema.Struct({
+                  method: Schema.String,
+                  status: Schema.Number,
+                  cache: Schema.Struct({ expires_at: Schema.NullOr(Schema.String) }),
+                }),
+              ),
+            }),
+          ),
+        }),
+      ),
+      next: Schema.NullOr(Schema.String),
+    });
+    const cells = async () =>
+      new Map(
+        Schema.decodeUnknownSync(Schema.fromJsonString(Cells))(
+          await text("notebook_read", target),
+        ).cells.map((cell) => [cell.name, cell]),
+      );
+    const run = async (named?: ReadonlyArray<string>) =>
+      Schema.decodeUnknownSync(Schema.fromJsonString(Exchanged))(
+        await text(
+          "runtime_run",
+          named === undefined ? target : { ...target, cells: named },
+        ),
+      );
     try {
-      const read = Schema.decodeUnknownSync(Schema.fromJsonString(Cells))(
-        await text("notebook_read", target),
+      let read = await cells();
+      const manual = [...read.values()].flatMap((cell) =>
+        cell.manual === true ? [cell.name] : [],
       );
-      const manual = read.cells.flatMap((cell) => (cell.manual ? [cell.name] : []));
       expect(manual).toEqual(["login", "order", "roast", "cancel"]);
+      expect(read.get("me")?.waits_for).toBe("login");
 
-      const stale = Schema.decodeUnknownSync(Schema.fromJsonString(Ran))(
-        await text("runtime_run", target),
-      );
+      const stale = await run();
       const ran = new Map(
-        stale.run.executions.map((execution) => [execution.cell, execution.outcome]),
+        (stale.run?.executions ?? []).map((execution) => [execution.cell, execution]),
       );
-      expect(ran.get("me")).toBe("skipped");
+      expect(ran.has("me")).toBe(false);
       expect(ran.has("login")).toBe(false);
+      const catalog = (await run(["catalog"])).run?.executions[0]?.http;
+      expect(catalog).toMatchObject({ method: "GET", status: 200 });
+      expect(catalog?.cache.expires_at).not.toBeNull();
 
       const login = Schema.decodeUnknownSync(Schema.fromJsonString(Ran))(
         await text("runtime_run", { ...target, cells: ["login", "me"] }),
       );
       expect(login.run.outcome).toBe("succeeded");
+      await run(["order"]);
+      read = await cells();
+      expect(read.get("status")?.status).toBe("current");
+      expect(read.get("catalog")?.output).toMatch(/^GET 200, fresh until /);
+
+      // An edit to a manual cell's parameter keeps the request for a named run.
+      const edited = Schema.decodeUnknownSync(
+        Schema.fromJsonString(Schema.Struct({ run: Schema.Null, next: Schema.String })),
+      )(
+        await text("notebook_edit", {
+          ...target,
+          changes: [
+            { kind: "set_parameter", cell: "order", name: "quantity", value: 4 },
+          ],
+          run: true,
+        }),
+      );
+      expect(edited.next).toContain("order is manual");
+      read = await cells();
+      expect(read.get("order")?.status).toBe("outdated (edited)");
+
+      // Rerunning login outdates order, which status reads, so Run stale leaves status
+      // with its result until someone runs order.
+      await run(["login"]);
+      read = await cells();
+      expect(read.get("status")).toMatchObject({ waits_for: "order" });
+      expect(read.get("status")?.output).not.toBeNull();
+      expect((await run()).run).toBeNull();
 
       const echoed = await text("runtime_execute", {
         ...target,
         code: 'POST {{api}}/echo\n{"password": "{{api_password}}"}\nHTTP 200',
       });
       expect(echoed).toContain("***");
-      const catalog = Schema.decodeUnknownSync(
+      expect(
+        Schema.decodeUnknownSync(Schema.fromJsonString(Exchanged))(echoed).run
+          ?.executions[0]?.http,
+      ).toMatchObject({ method: "POST", status: 200 });
+      const value = Schema.decodeUnknownSync(
         Schema.fromJsonString(
           Schema.Struct({ table: Schema.Struct({ rows: Schema.Number }) }),
         ),
       )(await text("value_read", { ...target, name: "catalog", limit: 2 }));
-      expect(catalog.table.rows).toBe(18);
+      expect(value.table.rows).toBe(18);
       for (const result of texts) {
         expect(result).not.toContain(ExampleApi.defaultPassword);
       }
