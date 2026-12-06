@@ -2,7 +2,7 @@
 import { Command, Router, UiSchema } from "effect/ui";
 import { Dialog } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
-import { Button } from "@mori/design";
+import { Button, Icon } from "@mori/design";
 import type * as Sql from "@mori/protocol/Sql";
 import * as Host from "@mori/view/Host";
 import { Schema } from "effect";
@@ -134,7 +134,9 @@ export const JoinData = Def.make({
       },
       view: (dialog) =>
         h.div.children(
-          dialog.trigger(Button(h, { variant: "quiet" })).children("Join data"),
+          dialog
+            .trigger(Button(h, { variant: "quiet" }))
+            .children(Icon(h, "join", 14), "Join data"),
           dialog.portal(h.div)?.children(
             dialog.backdrop(h.div.class("md-dialog-backdrop")),
             dialog.popup(h.div.class("md-dialog")).children(

@@ -101,7 +101,7 @@ export function cellActions(facts: CellFacts): ReadonlyArray<CellActionGroup> {
               ]
             : []),
         ...(facts.sql && facts.code && !facts.expanded
-          ? [action("expand", "Expand cell", "split")]
+          ? [action("expand", "Expand cell", "expand")]
           : []),
       ],
     },
@@ -114,7 +114,7 @@ export function cellActions(facts: CellFacts): ReadonlyArray<CellActionGroup> {
               action("add-below", "Add cell below", "plus"),
             ]
           : []),
-        ...(configurable ? [action("rename", "Rename", "pencil")] : []),
+        ...(configurable ? [action("rename", "Rename", "rename")] : []),
         ...(facts.code ? [action("copy", "Copy code", "copy")] : []),
         ...(configurable
           ? [

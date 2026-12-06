@@ -708,7 +708,7 @@ it("offers Retry once the database schema keeps failing to load", async () => {
   }
 }, 20_000);
 
-it("serves the marks' and fonts' notices with the built app", async () => {
+it("serves the icons', marks' and fonts' notices with the built app", async () => {
   const site = await serve({});
   const response = await fetch(new URL("/THIRD-PARTY-NOTICES.txt", site.open));
   expect(response.status).toBe(200);
@@ -718,6 +718,7 @@ it("serves the marks' and fonts' notices with the built app", async () => {
     "redrawn from marimo's MarimoIcon",
     "Copyright 2026 Marimo. All rights reserved.",
     "Apache License",
+    "Copyright (c) 2026 Lucide Icons and Contributors",
     "Copyright 2016 The Inter Project Authors",
     "Copyright 2020 The JetBrains Mono Project Authors",
     "SIL OPEN FONT LICENSE",

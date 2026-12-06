@@ -10,6 +10,7 @@ import {
   cellLogo,
   isIconName,
 } from "@mori/design";
+import type { IconName } from "@mori/design";
 import * as Host from "@mori/view/Host";
 import * as View from "@mori/view/View";
 import { Schema } from "effect";
@@ -26,6 +27,14 @@ const labels = {
   delete: "Delete notebook",
   close: "Close notebook",
 } satisfies Record<Action, string>;
+
+const icons = {
+  new: "new-document",
+  rename: "rename",
+  duplicate: "duplicate",
+  delete: "trash",
+  close: "close",
+} satisfies Record<Action, IconName>;
 
 const NotebookMenuMessage = UiSchema.TaggedEnum({
   RequestedOpenMenu: {},
@@ -310,7 +319,7 @@ export const NotebookMenu = Html.component({
       notebook === undefined && !inWorkspace
         ? Button(h, { variant: "quiet" })
             .on("click", NotebookMenuMessage.PickedMenuItem({ value: "new" }))
-            .children(Icon(h, "plus", 14), "New notebook")
+            .children(Icon(h, "new-document", 14), "New notebook")
         : Menu(h, {
             props: {
               open: model.menu,
@@ -393,7 +402,7 @@ export const NotebookMenu = Html.component({
                                 ),
                               value,
                             })
-                            .children(labels[value]),
+                            .children(Icon(h, icons[value], 16), labels[value]),
                         ),
                     ),
                 ),

@@ -2,7 +2,7 @@
 import { Command, Router, UiSchema } from "effect/ui";
 import { Dialog } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
-import { Button } from "@mori/design";
+import { Button, Icon } from "@mori/design";
 import * as Host from "@mori/view/Host";
 import type * as Files from "@mori/protocol/Files";
 import { Schema } from "effect";
@@ -135,7 +135,9 @@ export const DataImport = Html.component({
       },
       view: (dialog) =>
         h.div.children(
-          dialog.trigger(Button(h, { variant: "quiet" })).children("Import data"),
+          dialog
+            .trigger(Button(h, { variant: "quiet" }))
+            .children(Icon(h, "import", 14), "Import data"),
           dialog.portal(h.div)?.children(
             dialog.backdrop(h.div.class("md-dialog-backdrop")),
             dialog.popup(h.div.class("md-dialog")).children(

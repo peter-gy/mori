@@ -149,7 +149,7 @@ const LogoStack = LauncherPageDef.fragment((h, marks: ReadonlyArray<Mark>) => {
         ? h.span
             .class("logo-tile")
             .attr("aria-hidden", "true")
-            .children(Icon(h, "notebook", 14))
+            .children(Icon(h, "document", 14))
         : marks.map(({ logo, label }, index) =>
             h.span
               .class("logo-tile")

@@ -26,7 +26,7 @@
  */
 import type { Html } from "effect/ui/html";
 import { Icon } from "./Icon.ts";
-import type { IconName } from "./Icon.ts";
+import type { IconH, IconName } from "./Icon.ts";
 import { Logo } from "./Logo.ts";
 import type { LogoName } from "./Logo.ts";
 
@@ -62,7 +62,7 @@ export const Button = <Msg>(
 
 /** A square button that shows only an icon, named by `label` for assistive technology. */
 export const IconButton = <Msg>(
-  h: Pick<Html.H<Msg>, "button" | "svg" | "path">,
+  h: Pick<Html.H<Msg>, "button"> & IconH<Msg>,
   options: { readonly label: string; readonly icon: IconName },
 ) =>
   h.button
@@ -142,7 +142,7 @@ export function engineOf(engine: string): Engine {
 
 /** A tile with the logos of an engine, such as DuckDB and SQLite for `sql`. */
 export const EngineMark = <Msg>(
-  h: Pick<Html.H<Msg>, "span" | "svg" | "path" | "img">,
+  h: Pick<Html.H<Msg>, "span" | "img"> & IconH<Msg>,
   engine: string,
   size: "sm" | "md" = "md",
 ) => {

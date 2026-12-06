@@ -703,6 +703,10 @@ samp {
   stroke-linejoin: round;
 }
 
+.md-icon[data-solid] {
+  fill: currentColor;
+}
+
 .md-tip {
   display: inline-flex;
 }
