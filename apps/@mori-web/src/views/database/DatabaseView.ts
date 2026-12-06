@@ -240,7 +240,7 @@ export const DatabaseView = Def.make({
       return h.p.class("view-empty").children("Connecting to the database…");
     }
     if (!live.operations.includes("mori.sql.catalog")) {
-      return h.p.class("view-empty").children("This notebook has no database catalog.");
+      return h.p.class("view-empty").children("This document has no database catalog.");
     }
     if (!AsyncResult.isSuccess(catalog)) {
       return h.div

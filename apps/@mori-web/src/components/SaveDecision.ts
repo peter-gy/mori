@@ -286,12 +286,12 @@ export const SaveDecisionDialog = Html.component({
           dialog.portal(h.div)?.children(
             dialog.backdrop(h.div.class("md-dialog-backdrop")),
             dialog.popup(h.div.class("md-dialog save-decision")).children(
-              dialog.title(h.h2.class("md-heading")).children("Save this notebook?"),
+              dialog.title(h.h2.class("md-heading")).children("Save this document?"),
               dialog
                 .description(h.p.class("md-caption"))
                 .children(
                   pending?.detail ??
-                    "The host needs a choice before it saves this notebook.",
+                    "The host needs a choice before it saves this document.",
                 ),
               (pending?.decisions ?? []).map((decision) =>
                 h.fieldset

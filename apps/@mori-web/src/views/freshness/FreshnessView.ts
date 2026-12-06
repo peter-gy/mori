@@ -145,9 +145,9 @@ export const FreshnessView = FreshnessViewDef.make({
   },
   view: (h) =>
     AsyncResult.match(h.queries.notebook, {
-      onInitial: () => h.p.class("view-empty").children("Connecting to the notebook…"),
+      onInitial: () => h.p.class("view-empty").children("Connecting to the document…"),
       onFailure: () =>
-        h.p.class("view-empty").children("The notebook's stream stopped."),
+        h.p.class("view-empty").children("The document's stream stopped."),
       onSuccess: ({ value: snapshot }) => {
         const count = (status: Snapshot.Status) =>
           snapshot.cells.filter((cell) => cell.status === status).length;
@@ -200,7 +200,7 @@ export const FreshnessView = FreshnessViewDef.make({
                   .class("fresh-clear")
                   .children(
                     Icon(h, "check", 18),
-                    h.p.children("Every result describes the notebook as it is now."),
+                    h.p.children("Every result describes the document as it is now."),
                   )
             : h.div.class("fresh-groups").children(
                 groups.map((group) => {

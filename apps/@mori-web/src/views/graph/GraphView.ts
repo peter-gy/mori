@@ -422,9 +422,9 @@ export const GraphView = GraphViewDef.make({
   ],
   view: (h, model) =>
     AsyncResult.match(h.queries.notebook, {
-      onInitial: () => h.p.class("view-empty").children("Connecting to the notebook…"),
+      onInitial: () => h.p.class("view-empty").children("Connecting to the document…"),
       onFailure: () =>
-        h.p.class("view-empty").children("The notebook's stream stopped."),
+        h.p.class("view-empty").children("The document's stream stopped."),
       onSuccess: ({ value: snapshot }) => {
         const selected = Snapshot.cell(snapshot, h.props.selected);
         const hasHandoffs = snapshot.composite && Composite.handoffs(snapshot).size > 0;
@@ -451,8 +451,8 @@ export const GraphView = GraphViewDef.make({
                   .class("view-empty")
                   .children(
                     snapshot.phase === "live"
-                      ? "This notebook has no cells yet."
-                      : "Reading the notebook…",
+                      ? "This document has no cells yet."
+                      : "Reading the document…",
                   )
               : h.div
                   .class("graph-scroll")

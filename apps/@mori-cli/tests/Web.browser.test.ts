@@ -630,7 +630,7 @@ it.each(["unchanged", "saved", "replaced"] as const)(
       await page.goto(bookmark.href);
 
       if (revision === "replaced") {
-        await page.getByRole("heading", { name: "Notebook unavailable" }).waitFor();
+        await page.getByRole("heading", { name: "Document unavailable" }).waitFor();
         expect(streams.size).toBe(1);
         await page.getByRole("link", { name: "All hosts" }).click();
         await row.click();
@@ -639,7 +639,7 @@ it.each(["unchanged", "saved", "replaced"] as const)(
         expect(new URL(page.url()).pathname).not.toBe(bookmark.pathname);
         expect((await save("select 89")).status()).toBe(200);
         await page.goto(bookmark.href);
-        await page.getByRole("heading", { name: "Notebook unavailable" }).waitFor();
+        await page.getByRole("heading", { name: "Document unavailable" }).waitFor();
         return;
       }
 
@@ -671,7 +671,7 @@ it.each(["unchanged", "saved", "replaced"] as const)(
       }
 
       await page.goto(new URL(transient, gateway.origin).href);
-      await page.getByRole("heading", { name: "Notebook unavailable" }).waitFor();
+      await page.getByRole("heading", { name: "Document unavailable" }).waitFor();
     } finally {
       await page.close();
       await host.stop();
@@ -937,7 +937,7 @@ it("opens the game and its inputs together, runs its scene, and navigates direct
     await page.getByRole("link", { name: /^physics\.lua/ }).click();
     const game = page.getByRole("region", { name: "Notebook view" });
     const inputs = page.getByRole("region", { name: "Inputs view" });
-    await page.getByRole("button", { name: /^Run notebook/ }).click();
+    await page.getByRole("button", { name: /^Run document/ }).click();
     // The notebook mounts each output as its cell comes near the visible part.
     await game.getByRole("article", { name: /: scene$/ }).scrollIntoViewIfNeeded();
     const ball = game.getByRole("img", { name: "Bouncing balls at gravity 240" });
@@ -956,7 +956,7 @@ it("opens the game and its inputs together, runs its scene, and navigates direct
 
     await page.getByRole("link", { name: "All hosts" }).click();
     await page
-      .getByRole("button", { name: "Notebook actions for physics.lua" })
+      .getByRole("button", { name: "Document actions for physics.lua" })
       .focus();
     await page.keyboard.press("Enter");
     await page.getByRole("menuitem", { name: "Inputs" }).click();
@@ -965,7 +965,7 @@ it("opens the game and its inputs together, runs its scene, and navigates direct
     expect(await game.count()).toBe(0);
 
     await page.getByRole("link", { name: "All hosts" }).click();
-    await page.getByRole("button", { name: "Notebook actions for model.js" }).click();
+    await page.getByRole("button", { name: "Document actions for model.js" }).click();
     await page.getByRole("menuitem", { name: "Graph" }).waitFor();
     await page.getByRole("menuitem", { name: "Inputs" }).click();
     await inputs.getByRole("spinbutton", { name: "rate" }).waitFor();
@@ -984,7 +984,7 @@ it("mounts a long notebook's editors and output frames as they come near", async
 
     const notebookPane = page.getByRole("region", { name: "Notebook view" });
 
-    await page.getByRole("button", { name: /^Run (notebook|stale)/ }).click();
+    await page.getByRole("button", { name: /^Run (document|stale)/ }).click();
     await expect
       .poll(
         () =>
@@ -1066,13 +1066,13 @@ it("filters the notebook catalog while keeping a direct link to each match", asy
   try {
     await page.goto(site.open);
     await page.getByRole("link", { name: /^model\.js/ }).waitFor();
-    const filter = page.getByRole("searchbox", { name: "Filter notebooks or hosts" });
+    const filter = page.getByRole("searchbox", { name: "Filter documents or hosts" });
     await filter.fill("SLIDER-CONFLICT");
     const match = page.getByRole("link", { name: /^slider-conflict\.js/ });
     await match.waitFor();
     expect(await page.getByRole("link", { name: /^model\.js/ }).count()).toBe(0);
     await filter.fill("not-a-served-notebook");
-    await page.getByText("No notebooks match your filter.").waitFor();
+    await page.getByText("No documents match your filter.").waitFor();
     await filter.fill("");
     await match.click();
     await expect.poll(() => page.title()).toBe("slider-conflict.js · mori");
@@ -1226,7 +1226,7 @@ async function openCanvas(
   await page.goto(workspace.toString());
   const canvas = page.getByRole("region", { name: "Canvas view" });
   if (run) {
-    await page.getByRole("button", { name: /^Run (notebook|stale)/ }).click();
+    await page.getByRole("button", { name: /^Run (document|stale)/ }).click();
   }
   await expect
     .poll(
@@ -1739,7 +1739,7 @@ it("selects the cell that bound a variable with the keyboard", async () => {
     const workspace = new URL(path, site.open);
     workspace.searchParams.set("panes", "variables,graph");
     await page.goto(workspace.toString());
-    await page.getByRole("button", { name: /^Run (notebook|stale)/ }).click();
+    await page.getByRole("button", { name: /^Run (document|stale)/ }).click();
 
     const boundBy = page
       .getByRole("region", { name: "Variables view" })
@@ -1781,7 +1781,7 @@ it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
       const workspace = new URL(path, site.open);
       workspace.searchParams.set("panes", "variables");
       await page.goto(workspace.toString());
-      await page.getByRole("button", { name: /^Run (notebook|stale)/ }).click();
+      await page.getByRole("button", { name: /^Run (document|stale)/ }).click();
 
       const variables = page.getByRole("region", { name: "Variables view" });
       const origin = (name: string) =>
@@ -1920,7 +1920,7 @@ it("downloads the full UTF-8 text behind a bounded preview after reload", async 
   try {
     await page.goto(site.open);
     await page.getByRole("link", { name: /^large-output\.js/ }).click();
-    await page.getByRole("button", { name: /^Run (notebook|stale)/ }).click();
+    await page.getByRole("button", { name: /^Run (document|stale)/ }).click();
     const downloadButton = page.getByRole("button", { name: "Download full text" });
     await downloadButton.waitFor();
     await page.reload();
@@ -2014,7 +2014,7 @@ it.skipIf(!process.env.MARIMO_CHECKOUT)(
     try {
       page.on("pageerror", (error) => errors.push(error.message));
       const { notebook, bindings } = await openInputs(page, site, /^fireflies\.mori/);
-      await page.getByRole("button", { name: /^Run (notebook|stale)/ }).click();
+      await page.getByRole("button", { name: /^Run (document|stale)/ }).click();
       await notebook
         .getByRole("article", { name: /: scene$/ })
         .scrollIntoViewIfNeeded();
@@ -2059,7 +2059,7 @@ it("previews the parameter while dragging and commits a drag or typed value once
     const doubled = page
       .getByRole("article", { name: /doubled/ })
       .locator(".media-text");
-    await page.getByRole("button", { name: /^Run (notebook|stale)/ }).click();
+    await page.getByRole("button", { name: /^Run (document|stale)/ }).click();
     // The first run also starts the runtime, so it can outlast a short poll.
     await doubled.filter({ hasText: /^4$/ }).waitFor();
     await slider.waitFor();
@@ -2150,7 +2150,7 @@ it("names SVG images using their root title in text and base64 outputs", async (
   try {
     await page.goto(site.open);
     await page.getByRole("link", { name: /^Image samples/ }).click();
-    await page.getByRole("button", { name: /^Run (notebook|stale)/ }).click();
+    await page.getByRole("button", { name: /^Run (document|stale)/ }).click();
     const named = page.getByRole("img", { name: "Mass & énergie" });
     await expect.poll(() => named.count()).toBe(2);
     for (const image of await named.all()) {
@@ -2184,7 +2184,7 @@ it("queries and exports a retained table in the normal notebook output", async (
   try {
     await page.goto(site.open);
     await page.getByRole("link", { name: /^records\.js/ }).click();
-    await page.getByRole("button", { name: /^Run notebook/ }).click();
+    await page.getByRole("button", { name: /^Run document/ }).click();
     const table = page.getByRole("region", { name: "Table output for records" });
     const grid = table.getByRole("grid", { name: "Rows of records" });
     await table.getByText(/^1–\d+ of 680 rows$/).waitFor();
@@ -2353,7 +2353,7 @@ it("scrolls a table's rows with a touch drag on a phone", async () => {
   try {
     await page.goto(site.open);
     await page.getByRole("link", { name: /^records\.js/ }).click();
-    await page.getByRole("button", { name: /^Run notebook/ }).click();
+    await page.getByRole("button", { name: /^Run document/ }).click();
     const table = page.getByRole("region", { name: "Table output for records" });
     const grid = table.getByRole("grid", { name: "Rows of records" });
     await table.getByText(/^1–\d+ of 680 rows$/).waitFor();
@@ -2411,7 +2411,7 @@ it("moves through a table's headers and cells from the keyboard", async () => {
   try {
     await page.goto(site.open);
     await page.getByRole("link", { name: /^records\.js/ }).click();
-    await page.getByRole("button", { name: /^Run notebook/ }).click();
+    await page.getByRole("button", { name: /^Run document/ }).click();
     const table = page.getByRole("region", { name: "Table output for records" });
     const grid = table.getByRole("grid", { name: "Rows of records" });
     await table.getByText(/^1–\d+ of 680 rows$/).waitFor();
@@ -2505,32 +2505,32 @@ it("manages a notebook from the launcher and workspace menus", async () => {
     const host = page.locator(".host-card").filter({
       has: page.getByRole("heading", { name: "JavaScript", exact: true }),
     });
-    await host.getByRole("button", { name: "New notebook" }).click();
+    await host.getByRole("button", { name: "New document" }).click();
     const dialog = page.getByRole("dialog");
     await dialog.getByLabel("Path").fill("named-source.js");
-    await dialog.getByRole("button", { name: "New notebook" }).click();
+    await dialog.getByRole("button", { name: "New document" }).click();
     await dialog
       .getByRole("alert")
       .filter({ hasText: "A file already exists at named-source.js" })
       .waitFor();
     await dialog.getByLabel("Path").fill("named-new.js");
-    await dialog.getByRole("button", { name: "New notebook" }).click();
+    await dialog.getByRole("button", { name: "New document" }).click();
     await page.waitForURL("**/h/js/n/**");
-    await page.getByRole("combobox", { name: "Notebook: named-new.js" }).waitFor();
+    await page.getByRole("combobox", { name: "Document: named-new.js" }).waitFor();
 
-    await page.getByRole("button", { name: "Notebook actions" }).click();
-    await page.getByRole("menuitem", { name: "Close notebook" }).click();
+    await page.getByRole("button", { name: "Document actions" }).click();
+    await page.getByRole("menuitem", { name: "Close document" }).click();
     await host.getByRole("link", { name: /^named-new.js/ }).waitFor();
     expect((await NodeFs.stat(NodePath.join(files, "named-new.js"))).isFile()).toBe(
       true,
     );
 
     await host
-      .getByRole("button", { name: "Notebook actions for named-settings.js" })
+      .getByRole("button", { name: "Document actions for named-settings.js" })
       .click();
-    await page.getByRole("menuitem", { name: "Duplicate notebook" }).click();
+    await page.getByRole("menuitem", { name: "Duplicate document" }).click();
     await dialog.getByLabel("Path").fill("named-settings-copy.js");
-    await dialog.getByRole("button", { name: "Duplicate notebook" }).click();
+    await dialog.getByRole("button", { name: "Duplicate document" }).click();
     await dialog
       .getByRole("alert")
       .getByText(/app settings/)
@@ -2539,39 +2539,39 @@ it("manages a notebook from the launcher and workspace menus", async () => {
     expect(await NodeFs.readdir(files)).not.toContain("named-settings-copy.js");
 
     await host
-      .getByRole("button", { name: "Notebook actions for named-source.js" })
+      .getByRole("button", { name: "Document actions for named-source.js" })
       .click();
-    await page.getByRole("menuitem", { name: "Duplicate notebook" }).click();
+    await page.getByRole("menuitem", { name: "Duplicate document" }).click();
     await dialog.getByLabel("Path").fill("named-copy.js");
-    await dialog.getByRole("button", { name: "Duplicate notebook" }).click();
+    await dialog.getByRole("button", { name: "Duplicate document" }).click();
     await page.waitForURL("**/h/js/n/**");
-    await page.getByRole("combobox", { name: "Notebook: named-copy.js" }).waitFor();
+    await page.getByRole("combobox", { name: "Document: named-copy.js" }).waitFor();
     expect(await NodeFs.readFile(NodePath.join(files, "named-copy.js"), "utf8")).toBe(
       await NodeFs.readFile(NodePath.join(files, "named-source.js"), "utf8"),
     );
 
-    const actions = page.getByRole("button", { name: "Notebook actions" });
+    const actions = page.getByRole("button", { name: "Document actions" });
     await actions.click();
-    await page.getByRole("menuitem", { name: "Rename notebook" }).click();
+    await page.getByRole("menuitem", { name: "Rename document" }).click();
     await dialog.getByLabel("Path").fill("named-new.js");
-    await dialog.getByRole("button", { name: "Rename notebook" }).click();
+    await dialog.getByRole("button", { name: "Rename document" }).click();
     await dialog
       .getByRole("alert")
       .getByText(/already exists/)
       .waitFor();
     const before = new URL(page.url()).pathname;
     await dialog.getByLabel("Path").fill("named-renamed.js");
-    await dialog.getByRole("button", { name: "Rename notebook" }).click();
-    await page.getByRole("combobox", { name: "Notebook: named-renamed.js" }).waitFor();
+    await dialog.getByRole("button", { name: "Rename document" }).click();
+    await page.getByRole("combobox", { name: "Document: named-renamed.js" }).waitFor();
     expect(new URL(page.url()).pathname).toBe(before);
 
     await actions.click();
-    await page.getByRole("menuitem", { name: "Delete notebook" }).click();
+    await page.getByRole("menuitem", { name: "Delete document" }).click();
     await dialog.getByRole("button", { name: "Cancel" }).click();
     expect(await NodeFs.readdir(files)).toContain("named-renamed.js");
     await actions.click();
-    await page.getByRole("menuitem", { name: "Delete notebook" }).click();
-    await dialog.getByRole("button", { name: "Delete notebook" }).click();
+    await page.getByRole("menuitem", { name: "Delete document" }).click();
+    await dialog.getByRole("button", { name: "Delete document" }).click();
     await page.waitForURL((url) => url.pathname === "/");
     await host.getByRole("link", { name: /^named-source.js/ }).waitFor();
     await expect
@@ -2594,7 +2594,7 @@ it("creates a named notebook in the selected memory project", async () => {
       .filter({
         has: page.getByRole("heading", { name: "Images", exact: true }),
       })
-      .getByRole("button", { name: "New notebook" })
+      .getByRole("button", { name: "New document" })
       .click();
     const dialog = page.getByRole("dialog");
     await dialog.getByLabel("Project").selectOption("drafts");
@@ -2604,12 +2604,12 @@ it("creates a named notebook in the selected memory project", async () => {
         request.method() === "POST" &&
         new URL(request.url()).pathname.endsWith("/notebooks"),
     );
-    await dialog.getByRole("button", { name: "New notebook" }).click();
+    await dialog.getByRole("button", { name: "New document" }).click();
     expect((await created).postDataJSON()).toEqual({
       project_id: "drafts",
       name: "Image study",
     });
-    await page.getByRole("combobox", { name: "Notebook: Image study" }).waitFor();
+    await page.getByRole("combobox", { name: "Document: Image study" }).waitFor();
   } finally {
     await page.close();
   }
@@ -3123,7 +3123,7 @@ it.each(["duckdb", "sqlite"] as const)(
       await dialog.getByLabel("Source 2").selectOption({
         label: engine + "-inventory.csv · " + label + " snapshot",
       });
-      await dialog.getByRole("button", { name: "Open join notebook" }).click();
+      await dialog.getByRole("button", { name: "Open join document" }).click();
 
       const database = page.getByRole("region", { name: "Database view" });
       const left = engine === "duckdb" ? "source_1.main" : "source_1";
@@ -3174,7 +3174,7 @@ async function adjust(page: Playwright.Page, site: Site, name: RegExp) {
 
   await parameters.getByRole("spinbutton", { name: "rate" }).waitFor();
   expect(await bindings.count()).toBe(0);
-  await page.getByRole("button", { name: /^Run (notebook|stale)/ }).click();
+  await page.getByRole("button", { name: /^Run (document|stale)/ }).click();
   await product.filter({ hasText: "product 6" }).waitFor({ timeout: 30_000 });
 
   const speed = bindings.getByRole("spinbutton", { name: "speed" });
@@ -3234,7 +3234,7 @@ it("edits a Lua notebook's ball count in its source and keeps the live gravity o
     expect(await parameters.getByRole("spinbutton").count()).toBe(2);
 
     const gravity = bindings.getByRole("spinbutton", { name: "gravity" });
-    await page.getByRole("button", { name: /^Run notebook/ }).click();
+    await page.getByRole("button", { name: /^Run document/ }).click();
     await gravity.press("Enter");
     await gravity.fill("500");
     await gravity.press("Enter");

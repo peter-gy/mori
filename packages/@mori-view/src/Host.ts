@@ -557,11 +557,11 @@ const duplicate = Effect.fnUntraced(function* (
   const cells: Array<typeof Schemas.CellInput.Encoded> = [];
 
   if (source.notebook?.project_id !== location.project) {
-    return yield* refused("Choose a destination in the source notebook’s project.");
+    return yield* refused("Choose a destination in the source document’s project.");
   }
   if (Object.keys(source.document.app_config).length !== 0) {
     return yield* refused(
-      "This notebook has app settings that the host protocol cannot copy.",
+      "This document has app settings that the host protocol cannot copy.",
     );
   }
   for (const { id, code, name, config } of source.cells) {
@@ -576,12 +576,12 @@ const duplicate = Effect.fnUntraced(function* (
 
   return yield* Effect.gen(function* () {
     if (!created.operations.includes("notebook.edit")) {
-      return yield* refused("The host did not grant editing on the new notebook.", 403);
+      return yield* refused("The host did not grant editing on the new document.", 403);
     }
     const initial = yield* documentOf(target);
 
     if (Object.keys(initial.document.app_config).length !== 0) {
-      return yield* refused("The new notebook has different app settings.");
+      return yield* refused("The new document has different app settings.");
     }
 
     const incoming = new Set(cells.map((cell) => cell.id));

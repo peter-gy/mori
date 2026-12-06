@@ -105,9 +105,9 @@ export const VariablesView = VariablesViewDef.make({
   },
   view: (h) =>
     AsyncResult.match(h.queries.notebook, {
-      onInitial: () => h.p.class("view-empty").children("Connecting to the notebook…"),
+      onInitial: () => h.p.class("view-empty").children("Connecting to the document…"),
       onFailure: () =>
-        h.p.class("view-empty").children("The notebook's stream stopped."),
+        h.p.class("view-empty").children("The document's stream stopped."),
       onSuccess: ({ value: snapshot }) => {
         const cells = new Map(snapshot.cells.map((cell) => [cell.id, cell]));
         const executions = new Map(

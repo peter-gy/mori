@@ -153,9 +153,9 @@ export const LineageView = Definition.make({
   update: { SelectedCell: ($, { cell }) => $.emit(View.Events.Selected({ cell })) },
   view: (h) =>
     AsyncResult.match(h.queries.notebook, {
-      onInitial: () => h.p.class("view-empty").children("Connecting to the notebook…"),
+      onInitial: () => h.p.class("view-empty").children("Connecting to the document…"),
       onFailure: () =>
-        h.p.class("view-empty").children("The notebook's stream stopped."),
+        h.p.class("view-empty").children("The document's stream stopped."),
       onSuccess: ({ value: snapshot }) => {
         const selected = Snapshot.cell(snapshot, h.props.selected);
 

@@ -131,7 +131,7 @@ it.each([
       await page.goto(workspace.toString());
       const inputs = page.getByRole("region", { name: "Inputs view" });
       const gravity = inputs.getByRole("spinbutton", { name: "gravity" });
-      await page.getByRole("button", { name: /^Run notebook/ }).click();
+      await page.getByRole("button", { name: /^Run document/ }).click();
       const scene = page.getByRole("img", { name: "Bouncing balls at gravity 240" });
       await scene.waitFor();
 
@@ -162,7 +162,7 @@ it("draws the table a SQL cell produces in a Lua cell of a composite notebook", 
   try {
     await page.goto(launch);
     await page.getByRole("link", { name: /^sales\.mori/ }).click();
-    await page.getByRole("button", { name: /^Run notebook/ }).click();
+    await page.getByRole("button", { name: /^Run document/ }).click();
     const chart = page.getByRole("img", { name: "Units by region" });
     await chart.waitFor({ timeout: 30_000 });
 
@@ -183,7 +183,7 @@ it("renders each drawn text at the size, weight, and color its style sets", asyn
   try {
     await page.goto(launch);
     await page.getByRole("link", { name: /^styles\.mori/ }).click();
-    await page.getByRole("button", { name: /^Run notebook/ }).click();
+    await page.getByRole("button", { name: /^Run document/ }).click();
     const chart = page.getByRole("img", { name: "Units by region" });
     await chart.waitFor({ timeout: 30_000 });
     const svg = decodeURIComponent((await chart.getAttribute("src")) ?? "");

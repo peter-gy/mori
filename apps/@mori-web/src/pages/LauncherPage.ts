@@ -191,7 +191,7 @@ const NotebookRows = LauncherPageDef.fragment(
     if (catalog.notebooks.length === 0) {
       return h.p
         .class("host-empty md-caption")
-        .children("This host serves no notebooks yet.");
+        .children("This host serves no documents yet.");
     }
 
     const marks = catalog.notebooks.map(notebookMarks);
@@ -384,7 +384,7 @@ export const LauncherPage = LauncherPageDef.make({
   subscriptions: () => [
     Agent.launcher((target) => LauncherPageMessage.AgentOpenedNotebook(target)),
   ],
-  head: () => [Head.title("Notebooks")],
+  head: () => [Head.title("Documents")],
   view: (h, model) => {
     const hosts = AsyncResult.isSuccess(h.queries.hosts) ? h.queries.hosts.value : [];
     const catalogs = h.queries.catalogs;
@@ -513,14 +513,14 @@ export const LauncherPage = LauncherPageDef.make({
       ),
       h.main.class("launcher-main").children(
         h.header.class("launcher-heading").children(
-          h.h1.class("md-display").children("Notebooks"),
+          h.h1.class("md-display").children("Documents"),
           hosts.length > 0 &&
             h.input
               .class("md-input notebook-filter")
               .attrs({
                 type: "search",
-                placeholder: "Filter notebooks or hosts",
-                "aria-label": "Filter notebooks or hosts",
+                placeholder: "Filter documents or hosts",
+                "aria-label": "Filter documents or hosts",
               })
               .value(model.filter)
               .on("input", ({ value }) => LauncherPageMessage.Filtered({ value })),
@@ -541,7 +541,7 @@ export const LauncherPage = LauncherPageDef.make({
                   .children(
                     h.h2.class("md-heading").children("No connected hosts"),
                     h.p.children(
-                      "Start a host on the gateway machine, then open a notebook here.",
+                      "Start a host on the gateway machine, then open a document here.",
                     ),
                     h.code
                       .class("md-mono")
@@ -551,7 +551,7 @@ export const LauncherPage = LauncherPageDef.make({
                 ? h.p
                     .class("launcher-empty")
                     .attr("role", "status")
-                    .children("No notebooks match your filter.")
+                    .children("No documents match your filter.")
                 : h.div.class("host-grid").children(cards),
       ),
     );

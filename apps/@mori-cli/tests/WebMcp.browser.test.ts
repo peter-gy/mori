@@ -445,7 +445,7 @@ it("waits for the person before a delete and answers declined when they refuse",
     await workspace(page, "keep");
     const pending = call(page, "notebook_delete");
     const dialog = page.getByRole("dialog", {
-      name: "An agent asks to delete this notebook",
+      name: "An agent asks to delete this document",
     });
 
     await dialog.waitFor({ timeout: 30_000 });
@@ -530,7 +530,7 @@ it("declines a delete request that a newer one replaces", async () => {
   try {
     await workspace(page, "twice");
     const dialog = page.getByRole("dialog", {
-      name: "An agent asks to delete this notebook",
+      name: "An agent asks to delete this document",
     });
     const first = call(page, "notebook_delete");
     await dialog.waitFor({ timeout: 30_000 });

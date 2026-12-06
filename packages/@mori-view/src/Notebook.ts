@@ -372,7 +372,7 @@ const follow = (open: Effect.Effect<Session.NotebookSession, never, Scope.Scope>
               Queue.failCauseUnsafe(
                 queue,
                 Cause.fail(
-                  new Disconnected({ message: "The notebook's stream stopped." }),
+                  new Disconnected({ message: "The document's stream stopped." }),
                 ),
               );
             } else if (event?.event === "ready") {
@@ -940,7 +940,7 @@ export class Control extends Command.Service<Control>()("@mori/view/Notebook/Con
                       new OperationFailed({
                         operation,
                         status: 405,
-                        title: "The notebook cannot start a runtime",
+                        title: "The document cannot start a runtime",
                         detail: null,
                         cell: null,
                         current: null,

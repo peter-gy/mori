@@ -1,4 +1,4 @@
-/** Opens and manages notebooks using the operations granted by their host. @module */
+/** Opens and manages documents using the operations granted by their host. @module */
 import { Command, Router, UiSchema } from "effect/ui";
 import { Dialog, Menu } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
@@ -21,11 +21,11 @@ type Action = typeof Action.Type;
 const actionOf = Schema.decodeUnknownOption(Action);
 
 const labels = {
-  new: "New notebook",
-  rename: "Rename notebook",
-  duplicate: "Duplicate notebook",
-  delete: "Delete notebook",
-  close: "Close notebook",
+  new: "New document",
+  rename: "Rename document",
+  duplicate: "Duplicate document",
+  delete: "Delete document",
+  close: "Close document",
 } satisfies Record<Action, string>;
 
 const icons = {
@@ -196,7 +196,7 @@ export const NotebookMenu = Html.component({
             error: new Host.NotebookActionFailed({
               message:
                 project?.root === null
-                  ? "Enter a notebook name."
+                  ? "Enter a document name."
                   : "Enter a project-relative path.",
               status: 400,
               draft: null,
@@ -225,7 +225,7 @@ export const NotebookMenu = Html.component({
         if (name.trim() === "" || (base.path !== null && path.trim() === "")) {
           return $.evolve({
             error: new Host.NotebookActionFailed({
-              message: "Enter a name and keep a path for a file-backed notebook.",
+              message: "Enter a name and keep a path for a file-backed document.",
               status: 400,
               draft: null,
             }),
@@ -319,7 +319,7 @@ export const NotebookMenu = Html.component({
       notebook === undefined && !inWorkspace
         ? Button(h, { variant: "quiet" })
             .on("click", NotebookMenuMessage.PickedMenuItem({ value: "new" }))
-            .children(Icon(h, "new-document", 14), "New notebook")
+            .children(Icon(h, "new-document", 14), "New document")
         : Menu(h, {
             props: {
               open: model.menu,
@@ -343,9 +343,9 @@ export const NotebookMenu = Html.component({
                     element: h.button.class("md-icon-button").attrs({
                       type: "button",
                       "aria-label": inWorkspace
-                        ? "Notebook actions"
-                        : `Notebook actions for ${notebook?.name ?? ""}`,
-                      title: inWorkspace ? "Notebook actions" : "Open in a view",
+                        ? "Document actions"
+                        : `Document actions for ${notebook?.name ?? ""}`,
+                      title: inWorkspace ? "Document actions" : "Open in a view",
                     }),
                   })
                   .children(Icon(h, "more", 18)),
@@ -442,7 +442,7 @@ export const NotebookMenu = Html.component({
                     .description(h.p.class("md-caption"))
                     .children(
                       project.root === null
-                        ? "This project creates notebooks by name."
+                        ? "This project creates documents by name."
                         : "The path is relative to the project root.",
                     ),
                 h.form
@@ -540,7 +540,7 @@ export const NotebookMenu = Html.component({
                                 workspace(h.props.host, draft, h.props.panes),
                               ),
                             })
-                            .children("Open the created notebook")
+                            .children("Open the created document")
                         : Button(h, { variant: "primary" })
                             .attrs({
                               type: "submit",

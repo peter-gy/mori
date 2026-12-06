@@ -41,7 +41,7 @@ prints the SQL host's projects and notebooks, each with its runtime, who is atta
 
 Run `mori serve sql <path>` with an existing database, tabular file, or project directory. In another terminal run `mori web --port 0 --print-launch-link` and open the link. Select the data notebook to query its tables and views. Database files open read-only by default. The host writes notebook edits beside the data file in a `.mori.json` sidecar. Pass `--read-write` when SQL should change the underlying database. [Data source formats](../../packages/@mori-sql/README.md#data-sources)
 
-A `.duckdb` or `.sqlite` file uses its own engine and SQL dialect. Tabular files such as CSV and Parquet open as a table named `data`. For tabular files, `--data-engine` defaults to the scratch engine. The scratch engine defaults to DuckDB. Set `--scratch-engine sqlite` to give new notebooks independent in-memory SQLite databases. For a [rooted project](../@mori-web/README.md#manage-notebooks), the notebook document is saved at the path you choose.
+A `.duckdb` or `.sqlite` file uses its own engine and SQL dialect. Tabular files such as CSV and Parquet open as a table named `data`. For tabular files, `--data-engine` defaults to the scratch engine. The scratch engine defaults to DuckDB. Set `--scratch-engine sqlite` to give new notebooks independent in-memory SQLite databases. For a [rooted project](../@mori-web/README.md#manage-documents), the notebook document is saved at the path you choose.
 
 ### Enable browser imports
 
@@ -51,11 +51,11 @@ Pass `--allow-import` when serving an existing project directory where the host 
 bun apps/@mori-cli/src/main.ts serve sql ./datasets --allow-import
 ```
 
-With `mori web` running, choose **Import data** on the SQL host. Choose a local file or enter a file URL the browser can read. URL servers must allow cross-origin reads from the web app. Imports accept up to 16 MiB and store the original in `datasets/.mori-imports`. Use a new filename for each file. A URL import opens a file as local data. To connect to a running host, use its host-protocol URL and token in **Add host** on the gateway's loopback page. [Browser imports](../@mori-web/README.md#manage-notebooks)
+With `mori web` running, choose **Import data** on the SQL host. Choose a local file or enter a file URL the browser can read. URL servers must allow cross-origin reads from the web app. Imports accept up to 16 MiB and store the original in `datasets/.mori-imports`. Use a new filename for each file. A URL import opens a file as local data. To connect to a running host, use its host-protocol URL and token in **Add host** on the gateway's loopback page. [Browser imports](../@mori-web/README.md#manage-documents)
 
 ### Join project data
 
-Choose **Join data** on the SQL host in the workbench. Pick two data notebooks from the same project, then choose **Open join notebook**. The selected sources must use the same engine. The workbench opens a scratch notebook beside its Database pane, where you can browse tables, columns, and qualified names. Run the `joined` cell, then edit its join condition for your data.
+Choose **Join data** on the SQL host in the workbench. Pick two data notebooks from the same project, then choose **Open join document**. The selected sources must use the same engine. The workbench opens a scratch notebook beside its Database pane, where you can browse tables, columns, and qualified names. Run the `joined` cell, then edit its join condition for your data.
 
 For example, put `orders.csv` and `inventory.csv` in `./datasets` with an `id` column in each. Run `mori serve sql ./datasets` and select orders before inventory. The joined DuckDB notebook can run this query.
 

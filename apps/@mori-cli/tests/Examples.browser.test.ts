@@ -2,7 +2,7 @@
  * Every example notebook `mori demo` ships, run from the production web build: each
  * notebook on each host finishes with every cell current, and none fails but the cells
  * that show a failure by design, so the demo shows no other error to someone who opens
- * a notebook and chooses **Run notebook**.
+ * a notebook and chooses **Run document**.
  */
 import * as Child from "node:child_process";
 import * as Fs from "node:fs/promises";
@@ -151,7 +151,7 @@ const unsettled = (page: Playwright.Page) =>
  */
 async function run(page: Playwright.Page, href: string) {
   await page.goto(new URL(href, launch).toString());
-  const button = page.getByRole("button", { name: /^Run (notebook|stale)/ });
+  const button = page.getByRole("button", { name: /^Run (document|stale)/ });
   const stale = async () => (await button.getAttribute("data-stale")) !== null;
   const current = () =>
     page

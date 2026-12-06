@@ -42,7 +42,7 @@ mori demo
 Ctrl-C to stop
 ```
 
-Open the printed `web` link in a browser to see the host launcher with the example notebooks. Open **coffee.mori** under **Composite**, choose **Run stale**, and switch the view picker to **Canvas** to inspect every cell's live output and cross-engine dependencies. Keep the launch link private because it grants access to the running hosts with your user privileges.
+Open the printed `web` link in a browser to see the host launcher with the example documents. Open **coffee.mori** under **Composite**, choose **Run stale**, and switch the view picker to **Canvas** to inspect every cell's live output and cross-engine dependencies. Keep the launch link private because it grants access to the running hosts with your user privileges.
 
 ### Add Python
 
@@ -57,7 +57,7 @@ The demo now also starts marimo's Python host and enables Python cells and Pytho
 ## What you can do
 
 - **Mix engines in one dependency graph.** Serve [DuckDB](https://duckdb.org/) (an in-process analytical SQL database) and SQLite files, JavaScript workers, [Lua](https://www.lua.org/) (an embedded scripting language) states, [Malloy](https://www.malloydata.dev/) (a semantic modeling and query language that compiles to SQL), HTTP requests written for [Hurl](https://hurl.dev) (a command line HTTP client with a plain text format), and Python notebooks. In a composite `.mori` notebook, `%%sql`, `%%js`, `%%lua`, `%%malloy`, `%%hurl`, `%%python`, and `%%link` cells share one graph and pass scalars and Apache Arrow tables across runtimes. Requests that change a server, such as a POST, run only when someone runs them.
-- **Inspect one notebook in linked views.** Open up to three side-by-side panes in the web app (`Notebook`, `Canvas`, `Graph`, `Database`, `Results`, `Inputs`, `Variables`, `Runs`, `Lineage`, `Flow`, and `Freshness`). Every pane follows the same live event stream and cell selection.
+- **Inspect one document in linked views.** The web app calls what a notebook file holds a document and shows it in up to three side-by-side panes (`Notebook`, `Canvas`, `Graph`, `Database`, `Results`, `Inputs`, `Variables`, `Runs`, `Lineage`, `Flow`, and `Freshness`). Every pane follows the same live event stream and cell selection.
 - **Arrange cells on a canvas and compose frames.** Lay cells out in dependency layers, by engine lane, in document order, or freely by dragging. Group chosen cell outputs into named frames saved with the notebook.
 - **Query tables and drive live inputs.** Page, filter, sort, profile, and export retained results as CSV, TSV, JSON, or Parquet, turn table filters into SQL cells, or drag source parameters and live bindings while dependent cells rerun.
 - **Work alongside coding agents.** Agents attach to running notebooks through the host protocol, read host-declared guides, edit and run cells, configure canvas frames, and render any cell, frame, or canvas to PNG.

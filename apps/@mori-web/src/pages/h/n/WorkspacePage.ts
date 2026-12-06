@@ -417,7 +417,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
               .trigger(
                 h.button
                   .class("crumb-trigger")
-                  .attr("aria-label", `Notebook: ${snapshot.name ?? notebook}`),
+                  .attr("aria-label", `Document: ${snapshot.name ?? notebook}`),
               )
               .children(
                 NotebookLogo(h, snapshot),
@@ -691,7 +691,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                   .children(
                     dialog
                       .title(h.h2.class("md-heading"))
-                      .children("An agent asks to delete this notebook"),
+                      .children("An agent asks to delete this document"),
                     dialog
                       .description(h.p.class("md-caption"))
                       .children(
@@ -706,7 +706,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                         Button(h, { variant: "primary" })
                           .attr("data-tone", "danger")
                           .on("click", WorkspacePageMessage.ClickedConfirmAgentDelete())
-                          .children("Delete notebook"),
+                          .children("Delete document"),
                       ),
                   ),
               ),
@@ -753,7 +753,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                             } something outside the notebook, such as data on a server, so ${
                               cells.length === 1 ? "it runs" : "they run"
                             } only when someone asks.`
-                          : "This code may change something outside the notebook, such as data on a server.",
+                          : "This code may change something outside the document, such as data on a server.",
                       ),
                     code !== null &&
                       h.pre.class("md-code agent-run-code").children(code),
@@ -1161,8 +1161,8 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
     head: ({ queries }) => [
       Head.title(
         AsyncResult.isSuccess(queries.notebook)
-          ? (queries.notebook.value.name ?? "Notebook")
-          : "Notebook",
+          ? (queries.notebook.value.name ?? "Document")
+          : "Document",
       ),
     ],
     view: (h, model) => {
@@ -1211,7 +1211,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
         h.header.class("ws-bar").children(
           h.nav
             .class("ws-crumbs")
-            .attr("aria-label", "Notebook")
+            .attr("aria-label", "Document")
             .children(
               h.a
                 .class("app-home")
@@ -1240,7 +1240,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                     .class("ws-status-text")
                     .children(
                       AsyncResult.isFailure(result)
-                        ? "Lost the notebook's stream"
+                        ? "Lost the document's stream"
                         : snapshot.phase === "live"
                           ? `Live · ${counts.cells} ${counts.cells === 1 ? "cell" : "cells"}`
                           : "Connecting…",
@@ -1306,7 +1306,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                 .children(
                   Icon(h, "play", 13),
                   snapshot.cells.every((cell) => cell.status === "unexecuted")
-                    ? "Run notebook"
+                    ? "Run document"
                     : "Run stale",
                   h.span.class("run-stale-count").children(String(stale.length)),
                 ),

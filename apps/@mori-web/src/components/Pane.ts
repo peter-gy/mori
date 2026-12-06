@@ -76,7 +76,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
             ? `Checking whether ${title} is available…`
             : h.props.capabilities === "failed"
               ? `Could not check whether ${title} is available.`
-              : `${title} is unavailable for this notebook. Choose another view above.`;
+              : `${title} is unavailable for this document. Choose another view above.`;
 
       return h.section
         .class("pane")

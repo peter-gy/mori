@@ -15,7 +15,7 @@ function stale(operation: string): string | undefined {
     case "notebook.edit":
       return "Another client edited this cell first. Your draft is kept, so run it again to replace theirs.";
     case "notebook.save":
-      return "The notebook changed before it was saved. Save again to store it as it is now.";
+      return "The document changed before it was saved. Save again to store it as it is now.";
     case "runtime.run":
       return "The cell changed before it ran. Run it again to run it as it is now.";
     default:

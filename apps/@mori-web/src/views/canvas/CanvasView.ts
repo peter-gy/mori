@@ -616,7 +616,7 @@ const Toolbar = CanvasViewDef.fragment(
             .attr("role", "status")
             .children(
               model.refused ??
-                "This notebook keeps no canvas, so changes stay in this browser",
+                "This document keeps no canvas, so changes stay in this browser",
             ),
       );
   },
@@ -951,7 +951,7 @@ const Board = CanvasViewDef.fragment((h, snapshot: Snapshot.Snapshot, model: Mod
         .class("canvas-keys")
         .attr("id", "canvas-keys")
         .children(
-          "Arrow keys move between cells along the graph. Enter opens the cell in the notebook. Escape clears the selection. Plus and minus zoom, Shift 1 fits every cell.",
+          "Arrow keys move between cells along the graph. Enter opens the cell in the Notebook view. Escape clears the selection. Plus and minus zoom, Shift 1 fits every cell.",
         ),
     );
 });
@@ -1261,17 +1261,17 @@ const CanvasViewNoDeps = CanvasViewDef.make({
   ],
   view: (h, model) =>
     AsyncResult.match(h.queries.notebook, {
-      onInitial: () => h.p.class("view-empty").children("Connecting to the notebook…"),
+      onInitial: () => h.p.class("view-empty").children("Connecting to the document…"),
       onFailure: () =>
-        h.p.class("view-empty").children("The notebook's stream stopped."),
+        h.p.class("view-empty").children("The document's stream stopped."),
       onSuccess: ({ value: snapshot }) =>
         snapshot.cells.length === 0
           ? h.p
               .class("view-empty")
               .children(
                 snapshot.phase === "live"
-                  ? "This notebook has no cells yet."
-                  : "Reading the notebook…",
+                  ? "This document has no cells yet."
+                  : "Reading the document…",
               )
           : Board(h, withLayout(snapshot, layoutOf(h.queries.layout)), model),
     }),

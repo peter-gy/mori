@@ -144,7 +144,7 @@ export const JoinData = Def.make({
               dialog
                 .description(h.p.class("md-caption"))
                 .children(
-                  "Choose two project sources served by the same engine. The new notebook opens both read-only.",
+                  "Choose two project sources served by the same engine. The new document opens both read-only.",
                 ),
               h.form
                 .class("data-import-form")
@@ -181,7 +181,7 @@ export const JoinData = Def.make({
                           loading
                             ? "Reading project sources…"
                             : AsyncResult.isSuccess(h.queries.sources)
-                              ? "This project needs two data notebooks served by the same engine."
+                              ? "This project needs two data documents served by the same engine."
                               : "Could not read the project sources.",
                         )
                     : [
@@ -233,7 +233,7 @@ export const JoinData = Def.make({
                     Button(h, { variant: "primary" })
                       .attr("type", "submit")
                       .disabled(!first || busy)
-                      .children(busy ? "Opening…" : "Open join notebook"),
+                      .children(busy ? "Opening…" : "Open join document"),
                   ),
                 ),
             ),

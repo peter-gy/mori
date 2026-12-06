@@ -22,13 +22,13 @@ const emptyText = (snapshot: Snapshot.Snapshot) => {
     snapshot.operations.includes("mori.binding.commit")
   ) {
     if (Snapshot.canRun(snapshot) && snapshot.cells.length > 0) {
-      return "Run the notebook to see its live bindings.";
+      return "Run the document to see its live bindings.";
     }
     if (snapshot.operations.includes("runtime.start")) {
       return "Start the runtime to see its live bindings.";
     }
   }
-  return "This notebook has no inputs to show.";
+  return "This document has no inputs to show.";
 };
 
 /** Renders the notebook's inputs as their host publishes them. */
@@ -51,9 +51,9 @@ export const InputsView = Html.component({
   update: ($) => $.model,
   view: (h) =>
     AsyncResult.match(h.queries.notebook, {
-      onInitial: () => h.p.class("view-empty").children("Connecting to the notebook…"),
+      onInitial: () => h.p.class("view-empty").children("Connecting to the document…"),
       onFailure: () =>
-        h.p.class("view-empty").children("The notebook’s stream stopped."),
+        h.p.class("view-empty").children("The document’s stream stopped."),
       onSuccess: ({ value: snapshot }) => {
         const connected = Notebook.ready(h.queries.notebook) !== undefined;
         const { bindings, prompts } = snapshot;
@@ -70,7 +70,7 @@ export const InputsView = Html.component({
           return h.p
             .class("view-empty")
             .children(
-              connected ? emptyText(snapshot) : "Waiting for the notebook’s inputs…",
+              connected ? emptyText(snapshot) : "Waiting for the document’s inputs…",
             );
         }
         return h.div.class("binding-list").children(

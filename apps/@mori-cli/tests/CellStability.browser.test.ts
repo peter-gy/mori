@@ -120,7 +120,7 @@ const run = async (page: Playwright.Page, notebook: RegExp) => {
   await page.goto(launch);
   await page.getByRole("link", { name: notebook }).click();
   const pane = page.getByRole("region", { name: "Notebook view" });
-  const button = page.getByRole("button", { name: /^Run (notebook|stale)/ });
+  const button = page.getByRole("button", { name: /^Run (document|stale)/ });
   const current = () =>
     pane
       .getByRole("article")
@@ -376,7 +376,7 @@ it.each([
       hasTouch: touch,
     });
     try {
-      // A narrow top bar folds Run notebook into its menu, so the run starts wide.
+      // A narrow top bar folds Run document into its menu, so the run starts wide.
       const pane = await run(page, new RegExp(`^hidden-${width}\\.js`));
       await page.setViewportSize({ width, height: 900 });
       const base = pane.getByRole("article", { name: "Cell 1: base" });

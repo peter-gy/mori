@@ -8,7 +8,7 @@ import * as View from "@mori/view/View";
 export const notebook = View.define({
   id: "notebook",
   title: "Notebook",
-  description: "Notebook cells and their outputs.",
+  description: "The document's cells in order, with their code and outputs.",
   icon: "notebook",
   defaultPane: { slot: "primary" },
   component: Component.lazy("NotebookView", () =>
@@ -98,7 +98,7 @@ export const inputs = View.define({
 export const results = View.define({
   id: "results",
   title: "Results",
-  description: "Browse the outputs and tables produced by notebook cells.",
+  description: "Browse the outputs and tables the document's cells produced.",
   icon: "results",
   component: Component.lazy("ResultsView", () =>
     import("./results/ResultsView.ts").then((module) => module.ResultsView),

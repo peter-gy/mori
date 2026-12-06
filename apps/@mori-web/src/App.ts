@@ -165,9 +165,9 @@ const root = <R, Services>(
             h.div.class("gate-card md-card").children(
               Wordmark(h),
               model.reason === null
-                ? h.p.class("md-caption").children("Opening notebook…")
+                ? h.p.class("md-caption").children("Opening document…")
                 : h.div.class("gate-body").children(
-                    h.h1.class("md-heading").children("Notebook unavailable"),
+                    h.h1.class("md-heading").children("Document unavailable"),
                     h.p.class("md-body").children(model.reason),
                     Button(h, { variant: "secondary" })
                       .on("click", WorkspaceLinkMessage.ClickedRetry())

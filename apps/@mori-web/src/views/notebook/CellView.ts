@@ -388,7 +388,7 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
         .class("nb-flag")
         .attr(
           "title",
-          "Changes something outside the notebook, such as data on a server, so it runs only when you run it",
+          "Changes something outside the document, such as data on a server, so it runs only when you run it",
         )
         .children("runs when you ask"),
     cell.waitsFor !== null &&

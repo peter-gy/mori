@@ -291,7 +291,7 @@ it.layer(cold.layer, { buildPerTest: true })("Cold catalog", (it) => {
       Effect.gen(function* () {
         const play = yield* HtmlPlay.make(ViewWeb, props);
         yield* play
-          .expect(HtmlLocator.role("button", { name: "Notebook actions for ledger" }))
+          .expect(HtmlLocator.role("button", { name: "Document actions for ledger" }))
           .toExist();
         yield* play
           .expect(HtmlLocator.role("link", { name: /^forecast/ }))
@@ -300,7 +300,7 @@ it.layer(cold.layer, { buildPerTest: true })("Cold catalog", (it) => {
           .expect(HtmlLocator.role("link", { name: /^ledger/ }))
           .toHaveAttribute("href", "/h/other/n/n1");
         yield* play.keydown(
-          HtmlLocator.role("button", { name: "Notebook actions for forecast" }),
+          HtmlLocator.role("button", { name: "Document actions for forecast" }),
           "ArrowDown",
         );
         yield* play
@@ -317,7 +317,7 @@ it.layer(cold.layer, { buildPerTest: true })("Cold catalog", (it) => {
           "Escape",
         );
         yield* play.keydown(
-          HtmlLocator.role("button", { name: "Notebook actions for ledger" }),
+          HtmlLocator.role("button", { name: "Document actions for ledger" }),
           "ArrowDown",
         );
         yield* play
@@ -366,7 +366,7 @@ it.layer(restricted.layer, { buildPerTest: true })("Unavailable view link", (it)
           Locator.inside(
             region("Database view"),
             Locator.text(
-              "Database is unavailable for this notebook. Choose another view above.",
+              "Database is unavailable for this document. Choose another view above.",
             ),
           ),
         )
@@ -567,7 +567,7 @@ it.layer(streaming.layer, { buildPerTest: true })(
         const play = yield* HtmlPlay.make(Web, props);
 
         yield* play
-          .expect(HtmlLocator.role("button", { name: /^Run (notebook|stale)/ }))
+          .expect(HtmlLocator.role("button", { name: /^Run (document|stale)/ }))
           .toBeDisabled();
         assert.deepStrictEqual(streaming.sent, []);
       }),

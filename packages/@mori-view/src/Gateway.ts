@@ -385,7 +385,7 @@ export class ResolveNotebook extends Command.Service<ResolveNotebook>()(
           if (!response.ok) {
             const { message } = yield* reasonOf(
               response,
-              "The gateway could not open the notebook.",
+              "The gateway could not open the document.",
             );
             return yield* response.status === 503
               ? new Unreachable({ message })

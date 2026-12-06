@@ -1008,9 +1008,9 @@ export const NotebookView = NotebookViewDef.make({
   ],
   view: (h, model) =>
     AsyncResult.match(h.queries.notebook, {
-      onInitial: () => h.p.class("view-empty").children("Connecting to the notebook…"),
+      onInitial: () => h.p.class("view-empty").children("Connecting to the document…"),
       onFailure: () =>
-        h.p.class("view-empty").children("The notebook's stream stopped."),
+        h.p.class("view-empty").children("The document's stream stopped."),
       onSuccess: ({ value: snapshot }) => {
         const editable = snapshot.operations.includes("notebook.edit");
         const runnable = snapshot.operations.includes("runtime.run");
@@ -1142,7 +1142,7 @@ export const NotebookView = NotebookViewDef.make({
             ),
           snapshot.cells.length === 0 &&
             snapshot.phase === "live" &&
-            h.p.class("view-empty").children("This notebook has no cells yet."),
+            h.p.class("view-empty").children("This document has no cells yet."),
           snapshot.bindings.length > 0 &&
             h.section
               .class("input-group")

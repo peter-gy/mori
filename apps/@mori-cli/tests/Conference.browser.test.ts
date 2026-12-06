@@ -88,7 +88,7 @@ async function run(page: Playwright.Page, launch: string) {
   const workspace = new URL(page.url());
   workspace.searchParams.set("panes", "notebook,inputs");
   await page.goto(workspace.toString());
-  await page.getByRole("button", { name: /^Run notebook/ }).click();
+  await page.getByRole("button", { name: /^Run document/ }).click();
   await page.getByRole("img", { name: /^259 journeys to ETH Zurich$/ }).waitFor({
     timeout: 120_000,
   });

@@ -101,7 +101,7 @@ describe("FreshnessView", () => {
       const s = yield* HtmlScene.make(FreshnessView, props);
 
       s.loaded("notebook", forecast(["current", "current", "current"]))
-        .expect(Locator.text("Every result describes the notebook as it is now."))
+        .expect(Locator.text("Every result describes the document as it is now."))
         .toExist()
         .expect(HtmlLocator.role("button", { name: "Everything is current" }))
         .toBeDisabled();

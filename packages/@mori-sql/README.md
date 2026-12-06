@@ -21,7 +21,7 @@ Set `onCellChange: "lazy"` to run only the requested cells and the stale cells t
 
 Files open read-only by default. Saving writes notebook edits to `<database>.mori.json`. Set `readWrite: true` to let SQL change the database itself. For an isolated writable copy of a database, use `forkDatabase(notebookId)` on the workspace returned by `SqlHost.make`.
 
-Choose **New notebook** to write queries in a scratch notebook with its own in-memory database. Set `scratchEngine: "sqlite"` to use SQLite for scratch notebooks. The default is DuckDB, regardless of which databases the workspace serves. In a project directory the scratch notebook’s path stores its cells and settings. Restart the host with the same scratch engine to reopen those documents. Each scratch database starts empty after a host restart. A workspace serving a single database accepts named scratch notebooks in memory for the lifetime of the host.
+Choose **New document** to write queries in a scratch notebook with its own in-memory database. Set `scratchEngine: "sqlite"` to use SQLite for scratch notebooks. The default is DuckDB, regardless of which databases the workspace serves. In a project directory the scratch notebook’s path stores its cells and settings. Restart the host with the same scratch engine to reopen those documents. Each scratch database starts empty after a host restart. A workspace serving a single database accepts named scratch notebooks in memory for the lifetime of the host.
 
 Open a listed database notebook to query that database and save the document to its sidecar. Rename and delete apply to scratch documents. Database and imported data files keep their paths.
 

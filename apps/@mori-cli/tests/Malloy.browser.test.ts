@@ -124,7 +124,7 @@ it.each([
       const workspace = new URL(page.url());
       workspace.searchParams.set("panes", "notebook,inputs");
       await page.goto(workspace.toString());
-      await page.getByRole("button", { name: /^Run notebook/ }).click();
+      await page.getByRole("button", { name: /^Run document/ }).click();
       const regulars = page.getByRole("grid", { name: "Rows of regulars" });
 
       await regulars.getByRole("gridcell", { name: "Ben Moss", exact: true }).waitFor({
@@ -170,7 +170,7 @@ it("draws a composite day whose Malloy cells read SQL, JavaScript, and a linked 
   try {
     await page.goto(launch);
     await page.getByRole("link", { name: /^coffee\.mori/ }).click();
-    await page.getByRole("button", { name: /^Run notebook/ }).click();
+    await page.getByRole("button", { name: /^Run document/ }).click();
     const chart = page.getByRole("img", { name: "Cups sold by hour" });
 
     await chart.waitFor({ timeout: 60_000 });
