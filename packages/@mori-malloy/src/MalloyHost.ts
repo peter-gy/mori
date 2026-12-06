@@ -223,7 +223,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         ? Effect.fail(
             new Protocol.Problems.InvalidRequestProblem({
               detail:
-                "A notebook keeps its format, so keep its .malloynb or .malloy extension",
+                "A document keeps its format, so keep its .malloynb or .malloy extension",
             }),
           )
         : storeOf(notebook.path).update(notebook, request),

@@ -282,7 +282,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
 
   const project: Protocol.Project = {
     id: projectId,
-    name: scratchName + " scratch notebooks",
+    name: scratchName + " scratch documents",
     root,
     status: "indexed",
     message: null,
@@ -319,7 +319,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
   const scratchPath = Effect.fnUntraced(function* (path: string) {
     if (root === null) {
       return yield* new Protocol.Problems.InvalidRequestProblem({
-        detail: "Provide a name for an in-memory SQL notebook.",
+        detail: "Provide a name for an in-memory SQL document.",
       });
     }
 
@@ -342,7 +342,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
     ) {
       return yield* new Protocol.Problems.InvalidRequestProblem({
         detail:
-          "Choose a notebook path in an indexed directory outside notebook sidecars.",
+          "Choose a document path in an indexed directory outside document sidecars.",
       });
     }
 
@@ -358,7 +358,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
       const right = sourceOf(selection.right);
       if (!left || !right) {
         return yield* new Protocol.Problems.ForbiddenProblem({
-          detail: "Choose data notebooks from this project's SQL sources.",
+          detail: "Choose data documents from this project's SQL sources.",
         });
       }
       if (sameFile(left.file.identity, right.file.identity)) {
@@ -388,7 +388,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         const [a, b] = examples;
         if (!a || !b) {
           return yield* new Protocol.Problems.InvalidRequestProblem({
-            detail: "Each source needs a table or view for the join notebook.",
+            detail: "Each source needs a table or view for the join document.",
           });
         }
         const column = a.columns.find(
@@ -442,7 +442,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         const record = host.record(notebook.id);
         if (!record) {
           return yield* new Protocol.Problems.InternalProblem({
-            detail: "Could not register the join notebook.",
+            detail: "Could not register the join document.",
           });
         }
         return record;
@@ -490,8 +490,8 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
       if (path === undefined || store === undefined) {
         return yield* new Protocol.Problems.InvalidRequestProblem({
           detail: root
-            ? "Provide a notebook path or name."
-            : "Provide a name for an in-memory SQL notebook.",
+            ? "Provide a document path or name."
+            : "Provide a name for an in-memory SQL document.",
         });
       }
 
@@ -505,7 +505,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
 
         if (store === undefined || notebook.path === null) {
           return yield* new Protocol.Problems.ConflictProblem({
-            detail: "This notebook has no file to move.",
+            detail: "This document has no file to move.",
           });
         }
 
@@ -859,12 +859,12 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
 
     if (!record || !control) {
       return yield* new Protocol.Problems.NotFoundProblem({
-        detail: "No SQL notebook " + notebookId,
+        detail: "No SQL document " + notebookId,
       });
     }
     if (!control.copy) {
       return yield* new Protocol.Problems.ConflictProblem({
-        detail: "Open a new join notebook using the project sources.",
+        detail: "Open a new join document using the project sources.",
       });
     }
     const doc = yield* source.document;
@@ -886,7 +886,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
 
       if (!control) {
         return yield* new Protocol.Problems.NotFoundProblem({
-          detail: "No SQL notebook " + notebookId,
+          detail: "No SQL document " + notebookId,
         });
       }
       yield* control.check();

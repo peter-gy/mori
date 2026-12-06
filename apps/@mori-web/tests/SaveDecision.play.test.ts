@@ -186,7 +186,7 @@ it.layer(layer, { buildPerTest: true })("the save decision dialog", (it) => {
       saves.length = 0;
       const play = yield* HtmlPlay.make(Page, {});
       const detail =
-        "The notebook file changed on disk since it was read. Another program's version is kept in `notes/Alice`s notes.js.7a6d27841c96eeba.conflict`.";
+        "The document's file changed on disk since it was read. Another program's version is kept in `notes/Alice`s notes.js.7a6d27841c96eeba.conflict`.";
 
       yield* play.click(button("A"));
       yield* play.click(button("Overwrite"));

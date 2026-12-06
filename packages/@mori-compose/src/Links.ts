@@ -267,7 +267,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           : downstream.has(ancestor.cell_id)),
     );
     if (fed !== undefined) {
-      return `${local} derives from ${fed.cell_id === link.cell.id ? "this link" : `cell ${fed.cell_id}`} of this notebook, which reads the link, so the link would feed the notebook its own output`;
+      return `${local} derives from ${fed.cell_id === link.cell.id ? "this link" : `cell ${fed.cell_id}`} of this document, which reads the link, so the link would feed the document its own output`;
     }
     if (provenance.depth > options.depth) {
       return `${local} crossed ${provenance.depth} links, more than this host's limit of ${options.depth}, so a chain of composites may be feeding back into itself`;

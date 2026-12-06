@@ -462,7 +462,7 @@ export class Deliver extends Command.Service<Deliver>()("@mori/view/Table/Delive
           Effect.gen(function* () {
             if (source.kind === "catalog") {
               return yield* new Unavailable({
-                message: "Run a notebook query to export a catalog relation.",
+                message: "Run a query cell to export a catalog relation.",
               });
             }
             const filename =

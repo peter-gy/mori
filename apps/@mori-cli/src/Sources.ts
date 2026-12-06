@@ -57,7 +57,7 @@ export async function granted(
         });
         if (eligible.length !== 1) {
           throw new UsageError(
-            `Expected one notebook permitting ${operation} at ${name}:${path}`,
+            `Expected one document permitting ${operation} at ${name}:${path}`,
           );
         }
         return eligible[0];

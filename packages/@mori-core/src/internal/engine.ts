@@ -182,7 +182,7 @@ export const make = (
       Effect.suspend(() => {
         if (retired) {
           return Effect.fail(
-            new Fault({ operation, message: "The notebook's engine was released" }),
+            new Fault({ operation, message: "The document's engine was released" }),
           );
         }
         active += 1;

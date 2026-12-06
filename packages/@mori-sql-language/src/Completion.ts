@@ -136,7 +136,7 @@ export function suggestions(
       }
       for (const name of bindings) {
         if (!scope.ctes.has(key(name)) && !temporary.has(key(name))) {
-          add(name, "Notebook binding");
+          add(name, "Document binding");
         }
       }
     }

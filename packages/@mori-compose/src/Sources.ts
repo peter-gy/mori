@@ -244,12 +244,12 @@ export class Sources {
     }
     const [match] = matches;
     if (!match) {
-      return { status: "unresolved", message: "No grant admits a notebook at " + path };
+      return { status: "unresolved", message: "No grant admits a document at " + path };
     }
     if (matches.length !== 1) {
       return {
         status: "ambiguous",
-        message: "Multiple granted notebooks serve " + path,
+        message: "Multiple granted documents serve " + path,
       };
     }
     const { source, host, notebook, read } = match;

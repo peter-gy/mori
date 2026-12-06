@@ -750,7 +750,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                         code === null
                           ? `Run ${cells.join(", ")}? ${
                               cells.length === 1 ? "It changes" : "They change"
-                            } something outside the notebook, such as data on a server, so ${
+                            } something outside the document, such as data on a server, so ${
                               cells.length === 1 ? "it runs" : "they run"
                             } only when someone asks.`
                           : "This code may change something outside the document, such as data on a server.",

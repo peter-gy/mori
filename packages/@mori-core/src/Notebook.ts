@@ -742,7 +742,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const require = Effect.fnUntraced(function* () {
     if (closed) {
       return yield* new Problems.NotFoundProblem({
-        detail: `No notebook ${notebookId}`,
+        detail: `No document ${notebookId}`,
       });
     }
   });
@@ -752,7 +752,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
     if (runtime === null || runtime.state.status === "ended") {
       return yield* new Problems.NoRuntimeProblem({
-        detail: `Notebook ${notebookId} has no runtime; start one first`,
+        detail: `Document ${notebookId} has no runtime. Start one first.`,
       });
     }
 
@@ -1877,7 +1877,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         !(Result.isSuccess(result) && result.success?.mode === "snapshot")
       ) {
         return yield* new Problems.NoRuntimeProblem({
-          detail: "The notebook has no live runtime or held capture of this revision",
+          detail: "The document has no live runtime or held capture of this revision",
         });
       }
       if (Result.isFailure(result) || result.success === null) {
@@ -2060,7 +2060,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
             if (deleting) {
               return yield* new Problems.ConflictProblem({
-                detail: `Notebook ${notebookId} is being deleted`,
+                detail: `Document ${notebookId} is being deleted`,
               });
             }
 
@@ -2097,7 +2097,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
               if (deleting || preparation.discarded) {
                 return yield* new Problems.ConflictProblem({
                   detail: deleting
-                    ? `Notebook ${notebookId} is being deleted`
+                    ? `Document ${notebookId} is being deleted`
                     : "Another start gave up the runtime's preparation",
                 });
               }
@@ -2142,7 +2142,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
               (yield* cancelPreparation)
             ) {
               return yield* new Problems.NoRuntimeProblem({
-                detail: `Notebook ${notebookId} has no runtime; the stop cancelled the one being prepared`,
+                detail: `Document ${notebookId} has no runtime. The stop cancelled the one being prepared.`,
               });
             }
 
@@ -2262,7 +2262,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         Effect.gen(function* () {
           if (!engine.execute) {
             return yield* new Problems.UnsupportedOperationProblem({
-              detail: "This notebook's engine has no scratch execution",
+              detail: "This document's engine has no scratch execution",
             });
           }
 
@@ -2307,7 +2307,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
             if (run === undefined) {
               return yield* new Problems.NotFoundProblem({
-                detail: `Notebook ${notebookId} has no run ${runId}`,
+                detail: `Document ${notebookId} has no run ${runId}`,
               });
             }
 
@@ -2656,13 +2656,13 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       Effect.suspend(() => {
         if (runtime !== null && runtime.state.status !== "ended") {
           return Effect.fail(
-            new Problems.ConflictProblem({ detail: "The notebook has a runtime" }),
+            new Problems.ConflictProblem({ detail: "The document has a runtime" }),
           );
         }
 
         if (deleting) {
           return Effect.fail(
-            new Problems.ConflictProblem({ detail: "The notebook is being deleted" }),
+            new Problems.ConflictProblem({ detail: "The document is being deleted" }),
           );
         }
 

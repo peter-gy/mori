@@ -61,7 +61,7 @@ const linuxCalls: Partial<
 const load = () =>
   (loaded ??= bind().catch((error: unknown) => {
     throw new Error(
-      `mori saves and moves notebook files through the system's C library, which it could not reach on ${process.platform} ${process.arch}: ${Predicate.isError(error) ? error.message : String(error)}. It needs macOS, or Linux with glibc or musl on ${Object.keys(linuxCalls).join(", ")}.`,
+      `mori saves and moves document files through the system's C library, which it could not reach on ${process.platform} ${process.arch}: ${Predicate.isError(error) ? error.message : String(error)}. It needs macOS, or Linux with glibc or musl on ${Object.keys(linuxCalls).join(", ")}.`,
       { cause: error },
     );
   }));
@@ -136,7 +136,7 @@ function failure(errno: number, syscall: string, path: string, dest?: string) {
   if (code === "ENOSYS") {
     return Object.assign(
       new Error(
-        `This Linux kernel has no ${syscall === "flock" ? "flock" : "renameat2"} system call, which mori needs to save notebook files. Linux 3.15 and later have both.`,
+        `This Linux kernel has no ${syscall === "flock" ? "flock" : "renameat2"} system call, which mori needs to save document files. Linux 3.15 and later have both.`,
       ),
       { code, errno, syscall, path },
     );
@@ -173,7 +173,7 @@ const probes = new Map<bigint, Promise<void>>();
 const unsupported = (directory: string) =>
   Object.assign(
     new Error(
-      `The file system at ${directory} reports that it exchanges two files but replaces one instead, so mori cannot change notebook files there without risking another program's write`,
+      `The file system at ${directory} reports that it exchanges two files but replaces one instead, so mori cannot change document files there without risking another program's write`,
     ),
     { code: "ENOTSUP" },
   );

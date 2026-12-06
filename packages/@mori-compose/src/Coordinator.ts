@@ -810,7 +810,7 @@ export const make =
               yield* completed(exec, {
                 kind: "skipped",
                 reason: "manual",
-                message: `Cell ${held} changes something outside the notebook, so it runs only when you run it. Run it first.`,
+                message: `Cell ${held} changes something outside the document, so it runs only when you run it. Run it first.`,
                 related: [
                   {
                     cell_id: Protocol.Schemas.CellId.make(held),

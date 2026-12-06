@@ -92,7 +92,7 @@ export interface Link {
 /** Parses the local assignment on each nonblank line of a link cell. */
 export function link(parsed: Parsed): Link | string {
   if (!parsed.argument) {
-    return "A link marker needs a notebook path";
+    return "A link marker needs a document path";
   }
   const names = new Map<string, string>();
   for (const line of parsed.body.split("\n")) {

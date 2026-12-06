@@ -450,7 +450,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       }
 
       if (staged.get(notebookId)?.has(digest) !== true) {
-        return yield* refused(`${handle} is not staged for this notebook`);
+        return yield* refused(`${handle} is not staged for this document`);
       }
 
       const held = yield* read(digest);

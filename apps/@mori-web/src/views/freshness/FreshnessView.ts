@@ -311,7 +311,7 @@ export const FreshnessView = FreshnessViewDef.make({
                                     `Keeps its last result until you run ${
                                       Snapshot.cell(snapshot, cell.waitsFor)?.label ??
                                       cell.waitsFor
-                                    }, which changes something outside the notebook.`,
+                                    }, which changes something outside the document.`,
                                   ),
                               ),
                             Tag(h, cell.status).children(statusText(cell)),

@@ -513,7 +513,7 @@ const documentOf = (client: NotebookClient) =>
         catch: (cause) =>
           Schema.is(StreamRefused)(cause)
             ? refused(cause.message, cause.status)
-            : refused("The host did not send the notebook document.", 0),
+            : refused("The host did not send the document.", 0),
       }).pipe(
         Effect.flatMap((state) => {
           const { document } = state;
@@ -522,9 +522,7 @@ const documentOf = (client: NotebookClient) =>
           return document === null ||
             cells.length !== document.order.length ||
             cells.some((cell, index) => cell.id !== document.order[index])
-            ? Effect.fail(
-                refused("The host did not send a complete notebook document."),
-              )
+            ? Effect.fail(refused("The host did not send a complete document."))
             : Effect.succeed({ document, cells, notebook: state.notebook });
         }),
       ),

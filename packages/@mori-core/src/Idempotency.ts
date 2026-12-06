@@ -132,7 +132,7 @@ export const check = Effect.fnUntraced(function* (
 
   if (permitted && !needed.some((operation) => permitted.includes(operation))) {
     return yield* new Problems.ForbiddenProblem({
-      detail: `This notebook does not allow ${request.operation}`,
+      detail: `This document does not allow ${request.operation}`,
     });
   }
 });

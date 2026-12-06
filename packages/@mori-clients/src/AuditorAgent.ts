@@ -397,7 +397,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     (session) => Effect.sync(() => session.close()),
   );
 
-  yield* attempt("The notebook stream did not deliver a snapshot", () =>
+  yield* attempt("The document stream did not deliver a snapshot", () =>
     session.waitFor((state) => state.phase === "live", timeout),
   );
   const notebook: NotebookClient = session.client;

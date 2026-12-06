@@ -545,18 +545,18 @@ export function createHandler(options: Options & { readonly origin: () => string
       json(response, 404, {
         code: "notebook-link-unavailable",
         error:
-          "The bookmarked notebook is unavailable. Check its host or reopen it from All hosts.",
+          "The bookmarked document is unavailable. Check its host or reopen it from All hosts.",
       });
     const conflict = () =>
       json(response, 409, {
         code: "notebook-link-ambiguous",
         error:
-          "More than one discovery record or catalog entry matches this notebook link.",
+          "More than one discovery record or catalog entry matches this document link.",
       });
 
     if (source !== null ? locator === undefined : !hostId || !notebook) {
       json(response, 400, {
-        error: "Enter a notebook address or a valid source locator.",
+        error: "Enter a document address or a valid source locator.",
       });
       return;
     }
@@ -608,7 +608,7 @@ export function createHandler(options: Options & { readonly origin: () => string
           json(response, 503, {
             code: "notebook-link-catalog-unavailable",
             error:
-              "The notebook's host did not answer with its notebooks. Try again shortly.",
+              "The document's host did not answer with its documents. Try again shortly.",
           });
         }
         return;
@@ -632,13 +632,13 @@ export function createHandler(options: Options & { readonly origin: () => string
         json(response, 503, {
           code: "notebook-link-indexing",
           error:
-            "The notebook's host is still indexing its project. Try again shortly.",
+            "The document's host is still indexing its project. Try again shortly.",
         });
       } else if (result.status === "changing") {
         json(response, 503, {
           code: "notebook-link-changing",
           error:
-            "The notebook's file kept changing as it was saved. Try again shortly.",
+            "The document's file kept changing as it was saved. Try again shortly.",
         });
       } else if (result.status === "found") {
         json(response, 200, {
@@ -695,14 +695,14 @@ export function createHandler(options: Options & { readonly origin: () => string
     if (record === undefined || root === null || record.path === null) {
       json(response, 404, {
         code: "layout-unavailable",
-        error: "The notebook has no file to keep a canvas beside.",
+        error: "The document has no file to keep a canvas beside.",
       });
       return;
     }
     if (record.operations.includes("mori.notebook.configure")) {
       json(response, 409, {
         code: "layout-in-notebook",
-        error: "The notebook keeps its canvas in its app config.",
+        error: "The document keeps its canvas in its app config.",
       });
       return;
     }
@@ -710,7 +710,7 @@ export function createHandler(options: Options & { readonly origin: () => string
     if (!isInside(NodePath.resolve(root), file)) {
       json(response, 404, {
         code: "layout-unavailable",
-        error: "No such notebook file.",
+        error: "No such document file.",
       });
       return;
     }

@@ -127,8 +127,8 @@ const changed = (path: string, conflict: Files.Conflict) =>
   new Protocol.Problems.DecisionRequiredProblem({
     detail:
       (conflict.gone
-        ? "The notebook file was deleted since it was read."
-        : "The notebook file changed on disk since it was read.") +
+        ? "The document's file was deleted since it was read."
+        : "The document's file changed on disk since it was read.") +
       keptCopies(conflict.copies),
     decisions: [
       {
@@ -218,7 +218,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     create: Effect.fnUntraced(function* ({ name, path }) {
       if (path === undefined) {
         return yield* new Protocol.Problems.InvalidRequestProblem({
-          detail: "Provide a path for the notebook file",
+          detail: "Provide a path for the document's file",
         });
       }
 
@@ -250,7 +250,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         if (request.path === undefined || request.path === from || from === null) {
           if (request.path !== undefined && from === null) {
             return yield* new Protocol.Problems.ConflictProblem({
-              detail: "This notebook has no file to move",
+              detail: "This document has no file to move",
             });
           }
 
@@ -272,7 +272,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         if (moved.kind === "conflict") {
           return yield* new Protocol.Problems.ConflictProblem({
             detail:
-              `The file at ${from} changed on disk since the host read it. Save or reload the notebook, then move it.` +
+              `The file at ${from} changed on disk since the host read it. Save or reload the document, then move it.` +
               keptCopies(moved.copies),
           });
         }

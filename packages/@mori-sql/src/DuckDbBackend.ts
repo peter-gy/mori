@@ -208,7 +208,7 @@ export const open = Effect.fnUntraced(function* (
         attachments.length &&
         [StatementType.ATTACH, StatementType.DETACH].includes(prepared.statementType)
       ) {
-        throw new Error("The joined notebook's attachments are fixed.");
+        throw new Error("The joined document's attachments are fixed.");
       }
       return await prepared.startStream().getResult();
     } finally {

@@ -33,7 +33,7 @@ function resolve(code: string, parameters: ReadonlyMap<string, Literal>) {
   if (missing.length > 0) {
     const names = [...new Set(missing)].map((name) => `{${name}}`).join(", ");
     throw new Error(
-      `Live preview reads ${names} from the notebook's parameter cells, and no cell assigns ${missing.length === 1 ? "it" : "them"} a literal. Add a parameter cell, or write the value into the draft.`,
+      `Live preview reads ${names} from the document's parameter cells, and no cell assigns ${missing.length === 1 ? "it" : "them"} a literal. Add a parameter cell, or write the value into the draft.`,
     );
   }
   return interpolate(draft, (name) => ` ${parameters.get(name)?.sql ?? "NULL"} `);
@@ -108,7 +108,7 @@ export function preview(
         resume(
           Effect.fail(
             new Protocol.Problems.ConflictProblem({
-              detail: "A live SQL preview is already running for this notebook.",
+              detail: "A live SQL preview is already running for this document.",
             }),
           ),
         );

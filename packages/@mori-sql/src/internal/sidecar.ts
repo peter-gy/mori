@@ -22,7 +22,7 @@ export const overlay = Schema.Struct({
  */
 const changed = (copies: ReadonlyArray<string> = []) =>
   new Protocol.Problems.DecisionRequiredProblem({
-    detail: "The notebook sidecar changed on disk." + FileStore.keptCopies(copies),
+    detail: "The document's sidecar changed on disk." + FileStore.keptCopies(copies),
     decisions: [
       {
         id: "sidecar",

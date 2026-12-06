@@ -198,7 +198,7 @@ it("runs every other engine and link when the demo has no marimo checkout", asyn
     for (const id of ["growth", "fair_share"]) {
       await shows(page, id, "This host has no python engine");
     }
-    await shows(page, "budget", /No grant admits a notebook/);
+    await shows(page, "budget", /No grant admits a document/);
   } finally {
     await page.close();
   }

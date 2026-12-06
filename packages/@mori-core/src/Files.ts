@@ -68,14 +68,14 @@ export async function target(root: string, path: string): Promise<string> {
     NodePath.isAbsolute(path) ||
     !within(NodePath.relative(root, full))
   ) {
-    throw new Error("Expected a relative notebook path inside the project");
+    throw new Error("Expected a relative document path inside the project");
   }
 
   const directory = await NodeFs.realpath(NodePath.dirname(full));
   const resolved = NodePath.join(directory, NodePath.basename(full));
 
   if (!within(NodePath.relative(root, resolved))) {
-    throw new Error("The notebook's directory is outside the project");
+    throw new Error("The document's directory is outside the project");
   }
 
   return resolved;
@@ -131,7 +131,7 @@ async function openVerified(root: string, path: string, flags: number) {
     await handle.close();
 
     if (attempt >= retries) {
-      throw new Error("The notebook file kept changing while the host opened it");
+      throw new Error("The document's file kept changing while the host opened it");
     }
   }
 }
@@ -282,7 +282,7 @@ export const reserved = (name: string) => RESERVED.test(name);
 class ReservedName extends Error {
   constructor(name: string) {
     super(
-      `${name} has the shape of a name saves give the conflict copies and temporary files they keep beside a notebook, which hosts never list. Choose another name.`,
+      `${name} has the shape of a name saves give the conflict copies and temporary files they keep beside a document, which hosts never list. Choose another name.`,
     );
   }
 }
@@ -374,7 +374,7 @@ class FileChanged extends Error {
   readonly copies: ReadonlyArray<string>;
 
   constructor(gone: boolean, copies: ReadonlyArray<string> = []) {
-    super("The notebook file changed while the host saved it");
+    super("The document's file changed while the host saved it");
     this.gone = gone;
     this.copies = copies;
   }
@@ -672,7 +672,7 @@ export async function move(
       }
 
       if ((await target(root, to)) !== destination) {
-        throw new Error("The notebook's new directory changed while the host moved it");
+        throw new Error("The document's new directory changed while the host moved it");
       }
 
       await Names.renameExclusive(source, destination).catch((error: unknown) => {

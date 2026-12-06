@@ -151,7 +151,7 @@ const host = (
               operation: "notebook.save",
               status: 409,
               title: "Decision required",
-              detail: "The notebook file changed on disk since it was read.",
+              detail: "The document's file changed on disk since it was read.",
               cell: null,
               current: null,
               decisions: [

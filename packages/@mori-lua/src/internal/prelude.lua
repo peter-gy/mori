@@ -88,7 +88,7 @@ function debug.sethook()
 end
 
 function os.exit()
-  raw.error("A notebook cell cannot exit the runtime", 2)
+  raw.error("A cell cannot exit the runtime", 2)
 end
 
 function io.read()

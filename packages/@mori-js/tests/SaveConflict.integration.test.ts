@@ -60,7 +60,7 @@ it("names the conflict copy it kept in the decision it asks for", async () => {
       ok: false,
       status: 409,
       problem: {
-        detail: `The notebook file changed on disk since it was read. Another program's version is kept in \`${copies[0]}\`.`,
+        detail: `The document's file changed on disk since it was read. Another program's version is kept in \`${copies[0]}\`.`,
       },
     });
   } finally {

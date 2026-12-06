@@ -755,7 +755,7 @@ export class NotebookSession {
     }
 
     return this.#closed
-      ? { reason: new SessionClosed("The notebook session was closed") }
+      ? { reason: new SessionClosed("The document session was closed") }
       : undefined;
   }
 

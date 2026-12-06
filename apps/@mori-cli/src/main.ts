@@ -128,21 +128,21 @@ export const engines = new Map<string, Engine>([
   [
     "js",
     {
-      description: "JavaScript notebooks evaluated in a worker",
+      description: "JavaScript documents evaluated in a worker",
       build: (path) => JsHost.layer({ root: NodePath.resolve(path) }),
     },
   ],
   [
     "lua",
     {
-      description: "Lua notebooks with live inputs and drawings, evaluated in a worker",
+      description: "Lua documents with live inputs and drawings, evaluated in a worker",
       build: (path) => LuaHost.layer({ root: NodePath.resolve(path) }),
     },
   ],
   [
     "malloy",
     {
-      description: "Malloy notebooks and models whose queries run on DuckDB",
+      description: "Malloy documents and models whose queries run on DuckDB",
       build: (path) => MalloyHost.layer({ root: NodePath.resolve(path) }),
     },
   ],
@@ -160,7 +160,7 @@ export const engines = new Map<string, Engine>([
     "compose",
     {
       description:
-        "Composite notebooks whose cells run in DuckDB, Malloy, Python, JavaScript, Lua, and Hurl as one graph",
+        "Composite documents whose cells run in DuckDB, Malloy, Python, JavaScript, Lua, and Hurl as one graph",
       build: (path, options) =>
         withExampleApi(options.http, (http) =>
           ComposeHost.layer({
@@ -176,20 +176,20 @@ export const engines = new Map<string, Engine>([
 
 const engineNames = [...engines.keys()].join("|");
 
-const usage = `mori serves marimo hosts and works with the notebooks they serve.
+const usage = `mori serves marimo hosts and works with the documents they serve.
 
 Usage
-  mori mcp                                   serve every host's notebooks to an agent over MCP on stdio
+  mori mcp                                   serve every host's documents to an agent over MCP on stdio
   mori agent [tool] [json]                   call the same tools from a shell, JSON in and JSON out
   mori demo [dir]                            serve example SQL, JavaScript, Lua, Malloy, Hurl, composite, and Python hosts in the browser
   mori web                                   open every host on this machine in the browser
   mori serve <${engineNames}> <path>              serve a host's API and publish its record
-  mori examples [dir]                        write the example databases and notebooks
-  mori hosts                                 list running hosts and their notebooks
-  mori inspect [notebook]                    print the computation graph and freshness
-  mori watch [notebook]                      stream live events until Ctrl-C
-  mori query <notebook> <sql-or-code>        write a query cell, run it, print the result
-  mori audit [notebook]                      run the auditor agent and print its report
+  mori examples [dir]                        write the example databases and documents
+  mori hosts                                 list running hosts and their documents
+  mori inspect [document]                    print the computation graph and freshness
+  mori watch [document]                      stream live events until Ctrl-C
+  mori query <document> <sql-or-code>        write a query cell, run it, print the result
+  mori audit [document]                      run the auditor agent and print its report
 
 Connection flags
   --url <url>        a host's API URL or origin, instead of local discovery
@@ -204,7 +204,7 @@ Command flags
   serve   --port <n>  --token-file <path>  --print-token  --cors-origin <origin> (repeatable)  --no-discovery
           sql only: --read-write  --cell-format <mo-sql|raw>
                     --allow-import (enable browser uploads to a directory)
-                    --scratch-engine <duckdb|sqlite> (new scratch notebooks, default duckdb)
+                    --scratch-engine <duckdb|sqlite> (new scratch documents, default duckdb)
                     --data-engine <duckdb|sqlite> (serve tabular data, defaults to scratch engine)
           compose only: --on-cell-change <autorun|lazy>  --python <marimo checkout>
           --grant <host:project-relative-path> (repeatable)
@@ -912,7 +912,7 @@ async function demo(values: Values, target: string | undefined) {
           url: js.api,
           token: js.token,
           engine: "js",
-          description: "Notebooks evaluated reactively in a worker thread",
+          description: "Documents evaluated reactively in a worker thread",
         },
         {
           id: "lua",
@@ -920,7 +920,7 @@ async function demo(values: Values, target: string | undefined) {
           url: luaHost.api,
           token: luaHost.token,
           engine: "lua",
-          description: "Notebooks with live inputs and animated drawings in Lua",
+          description: "Documents with live inputs and animated drawings in Lua",
         },
         {
           id: "malloy",
@@ -948,7 +948,7 @@ async function demo(values: Values, target: string | undefined) {
           url: compose.api,
           token: compose.token,
           engine: "compose",
-          description: `Notebooks whose ${[
+          description: `Documents whose ${[
             "DuckDB",
             "Malloy",
             ...(checkout === undefined ? [] : ["Python"]),
@@ -966,7 +966,7 @@ async function demo(values: Values, target: string | undefined) {
           url: marimo.url,
           token: marimo.token,
           engine: "python",
-          description: "marimo's reference host running Python notebooks",
+          description: "Python documents served by marimo's reference host",
         });
       }
 
@@ -989,17 +989,17 @@ async function demo(values: Values, target: string | undefined) {
           checkout === undefined
             ? paint(
                 "dim",
-                "  python skipped, in its own host and in composite notebooks: pass --marimo <checkout> or set MARIMO_CHECKOUT",
+                "  python skipped, in its own host and in composite documents: pass --marimo <checkout> or set MARIMO_CHECKOUT",
               )
             : "",
           hurlInstalled
             ? paint(
                 "dim",
-                `  api     ${api.url}, the example API the Hurl notebooks call`,
+                `  api     ${api.url}, the example API the Hurl documents call`,
               )
             : paint(
                 "dim",
-                `  hurl skipped, in its own host and in composite notebooks: ${Hurl.installHint}`,
+                `  hurl skipped, in its own host and in composite documents: ${Hurl.installHint}`,
               ),
           "",
           Web.describe(served, values["print-launch-link"] === true),
@@ -1103,7 +1103,7 @@ async function main(argv: ReadonlyArray<string>) {
       const [workspace, ...text] = rest;
 
       if (workspace === undefined || text.length === 0) {
-        throw new UsageError("Usage: mori query <workspace> <sql-or-code>");
+        throw new UsageError("Usage: mori query <document> <sql-or-code>");
       }
 
       return Commands.query(

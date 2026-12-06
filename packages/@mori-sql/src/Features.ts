@@ -218,7 +218,7 @@ export const sql = Feature.make(SqlApi, {
               notebook.use(SqlEngine, ({ catalog }) =>
                 Effect.gen(function* () {
                   if (catalog === undefined) {
-                    return yield* unsupported("The notebook has no SQL catalog");
+                    return yield* unsupported("The document has no SQL catalog");
                   }
                   const document = yield* notebook.document;
                   return yield* catalog(document).pipe(Effect.mapError(internal));

@@ -80,7 +80,7 @@ it("names what it needs when it cannot reach the C library", async () => {
   library.loads = false;
 
   await expect(saveOnce()).rejects.toThrow(
-    `mori saves and moves notebook files through the system's C library, which it could not reach on ${process.platform} ${process.arch}: Failed to load shared library. It needs macOS, or Linux with glibc or musl on x64, ia32, arm, ppc64, arm64, riscv64, loong64.`,
+    `mori saves and moves document files through the system's C library, which it could not reach on ${process.platform} ${process.arch}: Failed to load shared library. It needs macOS, or Linux with glibc or musl on x64, ia32, arm, ppc64, arm64, riscv64, loong64.`,
   );
   expect(await NodeFs.readFile(NodePath.join(root, "a.js"), "utf8")).toBe("base");
 });

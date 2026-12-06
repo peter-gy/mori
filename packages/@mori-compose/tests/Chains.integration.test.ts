@@ -210,7 +210,7 @@ it("keeps independent values flowing both ways and refuses a value that feeds ba
         (s) => s.links?.links.link?.status === "cyclic",
       );
       expect(cyclic.links?.links.link?.message).toMatch(
-        /^seed derives from cell grown of this notebook, which reads the link/,
+        /^seed derives from cell grown of this document, which reads the link/,
       );
       // The refused sample published nothing, so left keeps its previous value.
       expect(

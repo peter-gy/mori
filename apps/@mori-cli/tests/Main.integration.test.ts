@@ -189,7 +189,7 @@ describe("mori serve", () => {
           throw new Error("The SQL host did not grant creation.");
         }
         expect(project.name).toBe(
-          engine === "duckdb" ? "DuckDB scratch notebooks" : "SQLite scratch notebooks",
+          engine === "duckdb" ? "DuckDB scratch documents" : "SQLite scratch documents",
         );
         expect(project.root).toBe(rooted ? await NodeFs.realpath(directory) : null);
         const result = await client.createNotebook({
@@ -383,7 +383,7 @@ describe("mori serve", () => {
     );
     expect(await missing.exited).toBe(1);
     expect(missing.stderr()).toContain(
-      "Expected one notebook permitting mori.value.read at mori-js:missing.js",
+      "Expected one document permitting mori.value.read at mori-js:missing.js",
     );
 
     const sourceRecord = (

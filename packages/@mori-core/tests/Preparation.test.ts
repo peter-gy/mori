@@ -206,7 +206,7 @@ group("a runtime's preparation", () => {
         expect(stopped).toMatchObject({
           _tag: "NoRuntimeProblem",
           detail:
-            "Notebook n1 has no runtime; the stop cancelled the one being prepared",
+            "Document n1 has no runtime. The stop cancelled the one being prepared.",
         });
         expect(refused).toMatchObject({
           _tag: "ConflictProblem",

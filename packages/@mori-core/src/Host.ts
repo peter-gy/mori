@@ -410,7 +410,7 @@ interface Entry {
 const kindNames = new Set<string>(Protocol.events.ObjectKind.literals);
 
 const notFound = (id: string) =>
-  new Problems.NotFoundProblem({ detail: `No notebook ${id}` });
+  new Problems.NotFoundProblem({ detail: `No document ${id}` });
 
 /** `handler`, called inside its effect, so one that throws fails that effect instead. */
 const suspended = <Args extends ReadonlyArray<unknown>, A, E>(
@@ -628,7 +628,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
             if (notebooks.has(id) || reserved.has(id)) {
               return Effect.fail(
                 new Problems.ConflictProblem({
-                  detail: `Notebook ${id} is already in the catalog`,
+                  detail: `Document ${id} is already in the catalog`,
                 }),
               );
             }
@@ -1195,7 +1195,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
 
           if (!owner?.open) {
             return yield* new Problems.ConflictProblem({
-              detail: "This host has no interface to show notebooks in",
+              detail: "This host has no interface to show documents in",
             });
           }
 
