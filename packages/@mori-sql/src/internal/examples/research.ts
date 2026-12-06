@@ -735,7 +735,7 @@ const cells: ReadonlyArray<Notebook.Cell> = [
     ## Keep exploring
 
     \`venue_impact\` compares the 24 venues. Open it in **Database**, choose
-    **Preview rows**, and **Insert query** to keep a query in this notebook.
+    **Preview rows**, and **Insert query** to keep a query in this document.
     `,
   ),
 ];

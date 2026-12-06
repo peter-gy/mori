@@ -1,31 +1,31 @@
 # @mori/cli
 
-The `mori` command runs hosts, opens them in the browser, and works with the notebooks of any host on this machine.
+The `mori` command runs hosts, opens them in the browser, and works with the documents of any host on this machine.
 
 Start with the [local demo](../../README.md#getting-started), then follow the [data workspace walkthrough](../@mori-web/README.md#query-the-demo-data). In this guide, `mori` means `bun apps/@mori-cli/src/main.ts` run at the repository root.
 
-`mori demo [dir]` builds its example data under the given directory, which defaults to `./mori-examples`. It preserves populated example directories and runs the source cells needed by the linked examples. Use a fresh directory for a new demo. Set `MARIMO_CHECKOUT` or pass `--marimo <checkout>` to add the Python host and the composite notebook's Python engine.
+`mori demo [dir]` builds its example data under the given directory, which defaults to `./mori-examples`. It preserves populated example directories and runs the source cells needed by the linked examples. Use a fresh directory for a new demo. Set `MARIMO_CHECKOUT` or pass `--marimo <checkout>` to add the Python host and the composite host's Python engine.
 
 ## Commands
 
 | Command                        | What it does                                                                                                                                                                                                                                        |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mori mcp`                     | An MCP server on stdio that gives an agent every host's notebooks as tools. `--host <id>` (repeatable), `--name <name>`, `--url`, `--token-file`                                                                                                    |
+| `mori mcp`                     | An MCP server on stdio that gives an agent every host's documents as tools. `--host <id>` (repeatable), `--name <name>`, `--url`, `--token-file`                                                                                                    |
 | `mori agent [tool] [json]`     | The same tools from a shell, JSON in and JSON out. `mori agent help <tool>` and `mori agent skill <dir>`. Takes the `mcp` flags                                                                                                                     |
 | `mori demo [dir]`              | Example hosts in the web app. Takes the `web` flags and `--marimo <checkout>`                                                                                                                                                                       |
 | `mori web`                     | The web app for every host that published a discovery record: `--port` (2780), `--key-file <path>`, `--print-launch-link`, `--public-origin`, `--no-discovery`, `--web <dir>`                                                                       |
 | `mori serve sql <path>`        | A SQL database, tabular file, or directory of sources as a host. `--read-write`, `--cell-format <mo-sql\|raw>`, `--scratch-engine <duckdb\|sqlite>`, `--data-engine <duckdb\|sqlite>`, `--allow-import`                                             |
-| `mori serve js <dir>`          | A directory of JavaScript notebooks as a host                                                                                                                                                                                                       |
-| `mori serve lua <dir>`         | A directory of Lua notebooks, with live inputs and drawings, as a host                                                                                                                                                                              |
-| `mori serve malloy <dir>`      | A directory of Malloy notebooks (`.malloynb`) and models (`.malloy`), queried on DuckDB, as a host                                                                                                                                                  |
-| `mori serve hurl <dir>`        | A directory of Hurl files as HTTP notebooks, whose captures feed later requests, as a host. `--variable <name=value>`, `--secret <ENV_NAME>`, `--allow <url-prefix>`, `--host-files`, `--timeout <seconds>`, `--example-api`                        |
-| `mori serve compose <dir>`     | A directory of composite notebooks, whose `%%sql`, `%%python`, `%%js`, `%%lua`, `%%malloy`, and `%%hurl` cells form one graph, as a host. `--on-cell-change <autorun\|lazy>`, `--python <marimo checkout>`, and the HTTP flags of `mori serve hurl` |
-| `mori examples [dir]`          | Writes the example databases and notebooks without serving them                                                                                                                                                                                     |
-| `mori hosts`                   | Lists running hosts and their notebooks                                                                                                                                                                                                             |
-| `mori inspect [notebook]`      | Prints the computation graph, freshness, and variables                                                                                                                                                                                              |
-| `mori watch [notebook]`        | Streams attachments, edits, runs, and custom events                                                                                                                                                                                                 |
-| `mori query <notebook> <code>` | Writes a query cell, runs it, and prints the result                                                                                                                                                                                                 |
-| `mori audit [notebook]`        | Runs the auditor agent and prints its report                                                                                                                                                                                                        |
+| `mori serve js <dir>`          | A directory of JavaScript documents as a host                                                                                                                                                                                                       |
+| `mori serve lua <dir>`         | A directory of Lua documents, with live inputs and drawings, as a host                                                                                                                                                                              |
+| `mori serve malloy <dir>`      | A directory of Malloy documents (`.malloynb`) and models (`.malloy`), queried on DuckDB, as a host                                                                                                                                                  |
+| `mori serve hurl <dir>`        | A directory of Hurl files as HTTP documents, whose captures feed later requests, as a host. `--variable <name=value>`, `--secret <ENV_NAME>`, `--allow <url-prefix>`, `--host-files`, `--timeout <seconds>`, `--example-api`                        |
+| `mori serve compose <dir>`     | A directory of composite documents, whose `%%sql`, `%%python`, `%%js`, `%%lua`, `%%malloy`, and `%%hurl` cells form one graph, as a host. `--on-cell-change <autorun\|lazy>`, `--python <marimo checkout>`, and the HTTP flags of `mori serve hurl` |
+| `mori examples [dir]`          | Writes the example databases and documents without serving them                                                                                                                                                                                     |
+| `mori hosts`                   | Lists running hosts and their documents                                                                                                                                                                                                             |
+| `mori inspect [document]`      | Prints the computation graph, freshness, and variables                                                                                                                                                                                              |
+| `mori watch [document]`        | Streams attachments, edits, runs, and custom events                                                                                                                                                                                                 |
+| `mori query <document> <code>` | Writes a query cell, runs it, and prints the result                                                                                                                                                                                                 |
+| `mori audit [document]`        | Runs the auditor agent and prints its report                                                                                                                                                                                                        |
 
 ## Connect an agent
 
@@ -35,13 +35,13 @@ Start with the [local demo](../../README.md#getting-started), then follow the [d
 mori agent catalog_read '{"host": "mori-sql"}'
 ```
 
-prints the SQL host's projects and notebooks, each with its runtime, who is attached, and the operations it permits, and the guides the host declares. `mori agent notebook_render` writes what a person sees of a cell, a frame, or the canvas to a PNG in `~/.cache/mori/renders` and prints its path, drawing in a headless Chromium it installs on first use when the output needs a browser. [Connecting an agent](../../README.md#connect-an-agent) shows how to register `mori mcp` with a harness.
+prints the SQL host's projects and documents, each with its runtime, who is attached, and the operations it permits, and the guides the host declares. `mori agent notebook_render` writes what a person sees of a cell, a frame, or the canvas to a PNG in `~/.cache/mori/renders` and prints its path, drawing in a headless Chromium it installs on first use when the output needs a browser. [Connecting an agent](../../README.md#connect-an-agent) shows how to register `mori mcp` with a harness.
 
 ## Open data
 
-Run `mori serve sql <path>` with an existing database, tabular file, or project directory. In another terminal run `mori web --port 0 --print-launch-link` and open the link. Select the data notebook to query its tables and views. Database files open read-only by default. The host writes notebook edits beside the data file in a `.mori.json` sidecar. Pass `--read-write` when SQL should change the underlying database. [Data source formats](../../packages/@mori-sql/README.md#data-sources)
+Run `mori serve sql <path>` with an existing database, tabular file, or project directory. In another terminal run `mori web --port 0 --print-launch-link` and open the link. Select the data document to query its tables and views. Database files open read-only by default. The host writes document edits beside the data file in a `.mori.json` sidecar. Pass `--read-write` when SQL should change the underlying database. [Data source formats](../../packages/@mori-sql/README.md#data-sources)
 
-A `.duckdb` or `.sqlite` file uses its own engine and SQL dialect. Tabular files such as CSV and Parquet open as a table named `data`. For tabular files, `--data-engine` defaults to the scratch engine. The scratch engine defaults to DuckDB. Set `--scratch-engine sqlite` to give new notebooks independent in-memory SQLite databases. For a [rooted project](../@mori-web/README.md#manage-documents), the notebook document is saved at the path you choose.
+A `.duckdb` or `.sqlite` file uses its own engine and SQL dialect. Tabular files such as CSV and Parquet open as a table named `data`. For tabular files, `--data-engine` defaults to the scratch engine. The scratch engine defaults to DuckDB. Set `--scratch-engine sqlite` to give new documents independent in-memory SQLite databases. For a [rooted project](../@mori-web/README.md#manage-documents), the document is saved at the path you choose.
 
 ### Enable browser imports
 
@@ -55,9 +55,9 @@ With `mori web` running, choose **Import data** on the SQL host. Choose a local 
 
 ### Join project data
 
-Choose **Join data** on the SQL host in the workbench. Pick two data notebooks from the same project, then choose **Open join document**. The selected sources must use the same engine. The workbench opens a scratch notebook beside its Database pane, where you can browse tables, columns, and qualified names. Run the `joined` cell, then edit its join condition for your data.
+Choose **Join data** on the SQL host in the workbench. Pick two data documents from the same project, then choose **Open join document**. The selected sources must use the same engine. The workbench opens a scratch document beside its Database pane, where you can browse tables, columns, and qualified names. Run the `joined` cell, then edit its join condition for your data.
 
-For example, put `orders.csv` and `inventory.csv` in `./datasets` with an `id` column in each. Run `mori serve sql ./datasets` and select orders before inventory. The joined DuckDB notebook can run this query.
+For example, put `orders.csv` and `inventory.csv` in `./datasets` with an `id` column in each. Run `mori serve sql ./datasets` and select orders before inventory. The joined DuckDB document can run this query.
 
 ```sql
 SELECT *
@@ -66,25 +66,25 @@ JOIN "source_2"."main"."data" USING ("id")
 LIMIT 100;
 ```
 
-Set `--data-engine sqlite` for SQLite tabular snapshots and use `"source_1"."data"` and `"source_2"."data"`. Native database sources use their original engine. [Attachment and snapshot lifetimes](../../packages/@mori-sql/README.md#join-notebooks)
+Set `--data-engine sqlite` for SQLite tabular snapshots and use `"source_1"."data"` and `"source_2"."data"`. Native database sources use their original engine. [Attachment and snapshot lifetimes](../../packages/@mori-sql/README.md#join-data)
 
 ### Run a query
 
-With the demo running, use `mori hosts` to find the workspace ID on the `research_graph.sqlite` row for the demo SQL host. Set `notebook_id` to that ID. The query adds a cell to the SQLite notebook and prints 24 rows.
+With the demo running, use `mori hosts` to find the workspace ID on the `research_graph.sqlite` row for the demo SQL host. Set `document_id` to that ID. The query adds a cell to the SQLite document and prints 24 rows.
 
 ```sh
-bun apps/@mori-cli/src/main.ts query "$notebook_id" \
+bun apps/@mori-cli/src/main.ts query "$document_id" \
   'SELECT name, papers, mean_citations FROM venue_impact ORDER BY name'
 ```
 
-`mori query` writes SQL through `mo.sql` on hosts discovered as `mori-sql` or `marimo`, sends source as typed to custom hosts, and exits with status 1 when the query cell does not succeed. With `--no-start`, it stops before writing the cell when the notebook has no running runtime.
+`mori query` writes SQL through `mo.sql` on hosts discovered as `mori-sql` or `marimo`, sends source as typed to custom hosts, and exits with status 1 when the query cell does not succeed. With `--no-start`, it stops before writing the cell when the document has no running runtime.
 
 `mori inspect` lists each live runtime input with its control type, accepted value and revision. `mori watch` prints committed input changes and reports when the runtime releases an input.
 
-On a composite notebook, identified by its composite catalog record or discovered as `mori-compose`, `mori query` writes SQL under a `%%sql` marker and any other text as Python. Start the text with a marker line to pick the engine yourself:
+On a composite document, identified by its composite catalog record or discovered as `mori-compose`, `mori query` writes SQL under a `%%sql` marker and any other text as Python. Start the text with a marker line to pick the engine yourself:
 
 ```sh
-mori query <notebook> $'%%js\nfee * 12'
+mori query <document> $'%%js\nfee * 12'
 ```
 
 ### Connect to a host
@@ -103,6 +103,6 @@ Configure a reverse proxy to point at the gateway's loopback address and pass th
 
 `serveHost` in [Serve.ts](src/Serve.ts) serves any layer that provides `Host.Service`, and `engines` in [main.ts](src/main.ts) names the engines `mori serve` can run. [Web.ts](src/Web.ts) runs the web app with managed hosts.
 
-`mori serve compose ./notebooks --grant mori-js:pricing.js` permits value reads from `pricing.js` on the local JavaScript host. Use the exact project-relative path shown in the host catalog. Repeat `--grant` for each additional notebook. Custom hosts can participate by advertising `mori.value.read` on the notebook. The CLI uses the discovery name with a leading `mori-` stripped as the link qualifier, so `--grant mori-lua:physics.lua` admits `%%link lua:../lua/physics.lua` when those paths resolve to the same notebook. A grant on a `marimo` host, such as `--grant marimo:queueing.py`, permits `runtime.execute` instead: the composite samples that stock marimo notebook by running scratch code there, which its clients see in the notebook's runs. Each host name must resolve to one live discovery record, and each path must identify one notebook that permits the operation its grant uses. Composite notebooks served by one host link each other without a grant.
+`mori serve compose ./notebooks --grant mori-js:pricing.js` permits value reads from `pricing.js` on the local JavaScript host. Use the exact project-relative path shown in the host catalog. Repeat `--grant` for each additional document. Custom hosts can participate by advertising `mori.value.read` on the document. The CLI uses the discovery name with a leading `mori-` stripped as the link qualifier, so `--grant mori-lua:physics.lua` admits `%%link lua:../lua/physics.lua` when those paths resolve to the same document. A grant on a `marimo` host, such as `--grant marimo:queueing.py`, permits `runtime.execute` instead: the composite samples that marimo document by running scratch code there, which its clients see in the document's runs. Each host name must resolve to one live discovery record, and each path must identify one document that permits the operation its grant uses. Composite documents served by one host link each other without a grant.
 
-`mori demo` runs the linked cells of `city_bikes.duckdb`, `ecommerce_analytics.duckdb`, `research_graph.sqlite`, `pricing.js`, `automata.lua`, `shop.malloynb`, `models/catalog.malloy`, and the `catalog` cell of `shop.hurl` and grants the composite access to those paths. It serves the example API that the Hurl notebooks call, binds its origin as `{{api}}` and its password as the secret `{{api_password}}`, and `catalog.mori` links the catalog `shop.hurl` fetched. It also runs the `hourly` query of `coffee.mori`, which `conference.mori` links on the composite host itself. `coffee.mori` links the `regulars` query of `shop.malloynb` on the Malloy host and summarizes it in a `%%malloy` cell. `rides.mori` reads the bike trips and runs without Python. `members.mori` forecasts a membership from the shop's customers and the assumptions in `pricing.js`, and its Python cell needs the marimo checkout. Changing `churn` in `pricing.js` updates the linked value and reruns the forecast cells that use it. With the marimo checkout, the demo also runs `queueing.py` and `carbon_budget.py` on marimo's host and grants the composite `runtime.execute` on both, so `checkout.mori` can read the queue's `summary`, and its link runs `members.mori` for the `plan` when that notebook has not run yet, and `conference.mori` reads the remaining carbon `budgets`.
+`mori demo` runs the linked cells of `city_bikes.duckdb`, `ecommerce_analytics.duckdb`, `research_graph.sqlite`, `pricing.js`, `automata.lua`, `shop.malloynb`, `models/catalog.malloy`, and the `catalog` cell of `shop.hurl` and grants the composite access to those paths. It serves the example API that the Hurl documents call, binds its origin as `{{api}}` and its password as the secret `{{api_password}}`, and `catalog.mori` links the catalog `shop.hurl` fetched. It also runs the `hourly` query of `coffee.mori`, which `conference.mori` links on the composite host itself. `coffee.mori` links the `regulars` query of `shop.malloynb` on the Malloy host and summarizes it in a `%%malloy` cell. `rides.mori` reads the bike trips and runs without Python. `members.mori` forecasts a membership from the shop's customers and the assumptions in `pricing.js`, and its Python cell needs the marimo checkout. Changing `churn` in `pricing.js` updates the linked value and reruns the forecast cells that use it. With the marimo checkout, the demo also runs `queueing.py` and `carbon_budget.py` on marimo's host and grants the composite `runtime.execute` on both, so `checkout.mori` can read the queue's `summary`, and its link runs `members.mori` for the `plan` when that document has not run yet, and `conference.mori` reads the remaining carbon `budgets`.

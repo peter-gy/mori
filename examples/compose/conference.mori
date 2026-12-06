@@ -4,14 +4,14 @@
 %%md
 # Next year's conference
 
-A research community meets once a year at its conference. This notebook asks
+A research community meets once a year at its conference. This document asks
 what next year's meeting costs if some of it moves online: in flights, in
 coffee, and in money. Each engine answers the part it is best at, and six
-notebooks on other hosts supply the facts.
+documents on other hosts supply the facts.
 
 DuckDB finds who would come and how far they travel from the papers in
 `research_graph.sqlite`. Python fits how fast the community grows and sets the
-flights against the carbon budget from the marimo notebook `carbon_budget.py`.
+flights against the carbon budget from the marimo document `carbon_budget.py`.
 Malloy models the coffee shop's sales from `shop.malloynb` and `catalog.malloy`
 into an order for the coffee breaks, and `coffee.mori` says whether the café can
 brew it. JavaScript prices the online tickets with the subscription model in

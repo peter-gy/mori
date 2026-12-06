@@ -1,6 +1,6 @@
 # @mori/lua
 
-Serve a directory of Lua notebooks to any marimo host client, with reactive execution in one Lua 5.4 state per runtime and a small drawing API for interactive visuals. [Host protocol](../../vendor/host-protocol/README.md) · [Serving a notebook](../@mori-core/README.md)
+Serve a directory of Lua documents to any marimo host client, with reactive execution in one Lua 5.4 state per runtime and a small drawing API for interactive visuals. [Host protocol](../../vendor/host-protocol/README.md) · [Serving a document](../@mori-core/README.md)
 
 ```ts
 import * as Http from "@mori/core/Http";
@@ -12,11 +12,11 @@ const app = Http.toWebHandler(LuaHost.layer({ root: "notebooks" }), {
 });
 ```
 
-Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes, or run `mori serve lua notebooks`. The catalog has one project for the root, with a notebook for each file the host finds there. `writeExamples` writes `physics.lua`, which bounces balls under a live gravity and radius, and `automata.lua`, which grows cellular automata from a live rule, into an empty directory.
+Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes, or run `mori serve lua notebooks`. The catalog has one project for the root, with a document for each file the host finds there. `writeExamples` writes `physics.lua`, which bounces balls under a live gravity and radius, and `automata.lua`, which grows cellular automata from a live rule, into an empty directory.
 
 ## Notebook files
 
-A notebook is a plain Lua file whose cells start at `-- @cell` lines. A marker may name its cell and carry the cell's settings as JSON, and an optional `-- @app` first line carries the notebook's app config.
+A document is a plain Lua file whose cells start at `-- @cell` lines. A marker may name its cell and carry the cell's settings as JSON, and an optional `-- @app` first line carries the document's app config.
 
 ```lua
 -- @cell growth
@@ -30,7 +30,7 @@ for year = 1, 3 do forecast[year] = 100 * (1 + growth) ^ year end
 forecast[3]
 ```
 
-The host lists every file under the root whose first line is a cell or app marker, whatever its extension, and skips hidden and `node_modules` directories. A cell's id is its name, so reopening an unchanged file gives the same ids. Creating, renaming, moving, saving, and deleting notebooks behave as in [@mori/js](../@mori-js/README.md#notebook-files), with `--` in place of `//`.
+The host lists every file under the root whose first line is a cell or app marker, whatever its extension, and skips hidden and `node_modules` directories. A cell's id is its name, so reopening an unchanged file gives the same ids. Creating, renaming, moving, saving, and deleting documents behave as in [@mori/js](../@mori-js/README.md#notebook-files), with `--` in place of `//`.
 
 ## Cells and the graph
 
@@ -44,17 +44,17 @@ Running a cell also runs every cell that reads from it, and first runs any ances
 
 The cell's last statement gives its output: a `return`, a function call, or an expression on its own lines, such as `total` or `a + b`. A `return` inside a top-level block, such as `if done then return "early" end`, ends the cell with that value as its output, and the names the cell defines bind `nil`. Strings, numbers, and booleans display as text, and other tables as JSON. `mori.md(text)` displays Markdown and `mori.html(text)` displays HTML. Each execution binds the names it defines, with their type, such as `integer`, `float`, or `table`, and a short preview.
 
-A list of records, such as `{ { region = "north", units = 120 }, ... }`, opens in the notebook’s table viewer, which can page, sort, filter, and profile the snapshot recorded when the cell ran. Lua tables have no field order, so columns are sorted by name unless `mori.records(rows, { "region", "units" })` names their order. Records imported from another engine keep the order they arrived in.
+A list of records, such as `{ { region = "north", units = 120 }, ... }`, opens in the document’s table viewer, which can page, sort, filter, and profile the snapshot recorded when the cell ran. Lua tables have no field order, so columns are sorted by name unless `mori.records(rows, { "region", "units" })` names their order. Records imported from another engine keep the order they arrived in.
 
 `print`, `io.write`, `io.stdout`, and `io.stderr` write to the execution's console. An error fails the execution with its message, the line it came from, and a traceback of cell frames.
 
-`runtime.execute` evaluates scratch code against the notebook's values. Its assignments stay local, and when the contents of a table it reads by name differ afterwards, as after `table.insert(list, 3)`, the variable's revision advances and the results that read it become outdated.
+`runtime.execute` evaluates scratch code against the document's values. Its assignments stay local, and when the contents of a table it reads by name differ afterwards, as after `table.insert(list, 3)`, the variable's revision advances and the results that read it become outdated.
 
-A composite host supplies a spool for cross-engine values. The cell form `local plan = mori.load("<handle>")` binds a fresh copy of a staged value, and the form `mori.export(plan)` captures its binding as JSON or, for a list of records, as an Arrow table. JSON `null` becomes `nil`, so it drops a field from a record. [Composite notebooks](../@mori-compose/README.md)
+A composite host supplies a spool for cross-engine values. The cell form `local plan = mori.load("<handle>")` binds a fresh copy of a staged value, and the form `mori.export(plan)` captures its binding as JSON or, for a list of records, as an Arrow table. JSON `null` becomes `nil`, so it drops a field from a record. [Composite documents](../@mori-compose/README.md)
 
 Read a published variable with `GET /api/marimo/v1/notebooks/{id}/value`, as for [@mori/js](../@mori-js/README.md#interrupting). Records are served as Arrow IPC and other values as JSON. A function or a table with a metatable has no JSON form, so reading it answers 406 with the reason.
 
-Notebook code runs with the Lua standard library. `os.exit`, `io.read`, and `debug.sethook` raise errors, because the runtime owns the process, has no input, and interrupts cells with a hook.
+Document code runs with the Lua standard library. `os.exit`, `io.read`, and `debug.sethook` raise errors, because the runtime owns the process, has no input, and interrupts cells with a hook.
 
 ## Drawing
 

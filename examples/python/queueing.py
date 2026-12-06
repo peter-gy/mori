@@ -21,7 +21,7 @@ def _(mo):
 
     A grocery store is open from 08:00 to 21:00. Customers arrive faster at lunch
     and after work, each till serves one customer at a time, and a customer who
-    finds too long a line walks out. This notebook simulates a day at the tills,
+    finds too long a line walks out. This document simulates a day at the tills,
     one customer at a time, and then asks how many tills keep the wait short.
 
     Every number below comes from a seeded generator, so a run is reproducible

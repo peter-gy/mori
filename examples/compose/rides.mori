@@ -5,12 +5,12 @@
 # Rush hour in Riverton
 
 Riverton's bike share logged 100,000 trips between April and September. This
-notebook replays one weekday hour of them on a map of the city. DuckDB finds the
+document replays one weekday hour of them on a map of the city. DuckDB finds the
 day in the record whose weather comes closest to the weather you pick, JavaScript
 fits how rain and temperature change the number of riders, and Lua draws the city
 with that day's trips in motion.
 
-Open **Inputs** beside the notebook. Drag `hour` and `rain`, two Lua live values,
+Open **Inputs** beside the document. Drag `hour` and `rain`, two Lua live values,
 and `temperature`, a JavaScript live value, and the SQL, JavaScript, and Lua cells
 that read them run again while their code stays as it is. `start_fill` is a SQL
 source parameter, so changing it rewrites the `start_fill` cell.

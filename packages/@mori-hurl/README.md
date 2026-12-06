@@ -1,6 +1,6 @@
 # @mori/hurl
 
-Serve a directory of [Hurl](https://hurl.dev) files as reactive HTTP notebooks to any marimo host client. Hurl is a command line HTTP client that runs requests written in plain text and checks their responses, and each cell of a notebook is one or more of its entries. [Host protocol](../../vendor/host-protocol/README.md) · [Serving a notebook](../@mori-core/README.md)
+Serve a directory of [Hurl](https://hurl.dev) files as reactive HTTP documents to any marimo host client. Hurl is a command line HTTP client that runs requests written in plain text and checks their responses, and each cell of a document is one or more of its entries. [Host protocol](../../vendor/host-protocol/README.md) · [Serving a document](../@mori-core/README.md)
 
 ```ts
 import { Redacted } from "effect";
@@ -18,11 +18,11 @@ const app = Http.toWebHandler(
 );
 ```
 
-Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes, or run `mori serve hurl requests`. The host runs the `hurl` and `hurlfmt` binaries on `PATH`, or in the directory `binaries` names, and mori pins Hurl 8.1.0 in the root `package.json`. Install it with `brew install hurl` or from [Hurl's installation guide](https://hurl.dev/docs/installation.html). `writeExamples` writes five notebooks that call the example API in [`ExampleApi.ts`](src/ExampleApi.ts), which `mori serve hurl requests --example-api` and `mori demo` serve beside the host.
+Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes, or run `mori serve hurl requests`. The host runs the `hurl` and `hurlfmt` binaries on `PATH`, or in the directory `binaries` names, and mori pins Hurl 8.1.0 in the root `package.json`. Install it with `brew install hurl` or from [Hurl's installation guide](https://hurl.dev/docs/installation.html). `writeExamples` writes five documents that call the example API in [`ExampleApi.ts`](src/ExampleApi.ts), which `mori serve hurl requests --example-api` and `mori demo` serve beside the host.
 
 ## Notebook files
 
-A notebook is a plain `.hurl` file, so stock `hurl` still runs it from top to bottom. Its cells start at `# @cell` comment lines, which may name the cell and carry its settings as JSON, and an optional `# @app` first line carries the notebook's app config.
+A document is a plain `.hurl` file, so stock `hurl` still runs it from top to bottom. Its cells start at `# @cell` comment lines, which may name the cell and carry its settings as JSON, and an optional `# @app` first line carries the document's app config.
 
 ```hurl
 # @cell login
@@ -38,7 +38,7 @@ Authorization: Bearer {{token}}
 HTTP 200
 ```
 
-Every `.hurl` file under the root is a notebook, and a file without markers is one cell. A cell of comment lines alone renders its text as Markdown. Creating, renaming, moving, saving, and deleting notebooks behave as in [@mori/js](../@mori-js/README.md#notebook-files), with `#` in place of `//`.
+Every `.hurl` file under the root is a document, and a file without markers is one cell. A cell of comment lines alone renders its text as Markdown. Creating, renaming, moving, saving, and deleting documents behave as in [@mori/js](../@mori-js/README.md#notebook-files), with `#` in place of `//`.
 
 ## Cells and the graph
 
@@ -64,6 +64,6 @@ Each capture binds its JSON value with its type, such as `string`, `number`, `ob
 
 A cell runs with the host user's network access. It may reach any `http` or `https` URL unless `allow` lists the URLs it may reach. A request then matches an entry's scheme, host, and port exactly, and its path equals the entry's or continues past a `/`, so `https://api.example.org/v1` allows `/v1/orders` and refuses `/v10`. A URL with a user name or password, or one that reads a name its own cell sets through `[Options]` variables or an earlier entry's captures, is refused, and a cell may set only the `[Options]` that keep a request where its URL points, with no redirects, proxies, `connect-to`, `resolve`, `unix-socket`, or `insecure`.
 
-Request body files resolve inside the notebook's directory, or inside `workspace` when a composite host passes its project root. mori reads every response from Hurl's report, so a cell never sets the `output` option. Hurl reads the files that `cacert`, `cert`, `key`, `netrc`, `netrc-file`, `netrc-optional`, and a `pinnedpubkey` file name from any path, so a cell sets them only on a host started with `hostFiles`, or `mori serve hurl --host-files`. Each process starts with a cleared environment that keeps the search path, the locale, and the proxy and certificate settings curl reads, so `HURL_*` variables and the user's Hurl configuration never reach a cell.
+Request body files resolve inside the document's directory, or inside `workspace` when a composite host passes its project root. mori reads every response from Hurl's report, so a cell never sets the `output` option. Hurl reads the files that `cacert`, `cert`, `key`, `netrc`, `netrc-file`, `netrc-optional`, and a `pinnedpubkey` file name from any path, so a cell sets them only on a host started with `hostFiles`, or `mori serve hurl --host-files`. Each process starts with a cleared environment that keeps the search path, the locale, and the proxy and certificate settings curl reads, so `HURL_*` variables and the user's Hurl configuration never reach a cell.
 
-A composite host's `%%hurl` cells run on this host. The cell form `# rows = mori.load("<handle>")` binds a value another engine staged, and `# mori.export(rows)` captures a binding as JSON or, for a list of objects, as an Arrow table that DuckDB and Malloy query. [Composite notebooks](../@mori-compose/README.md)
+A composite host's `%%hurl` cells run on this host. The cell form `# rows = mori.load("<handle>")` binds a value another engine staged, and `# mori.export(rows)` captures a binding as JSON or, for a list of objects, as an Arrow table that DuckDB and Malloy query. [Composite documents](../@mori-compose/README.md)

@@ -1,6 +1,6 @@
 # @mori/js
 
-Serve a directory of JavaScript notebooks to any marimo host client, with reactive execution in a worker thread per notebook. [Host protocol](../../vendor/host-protocol/README.md) · [Serving a notebook](../@mori-core/README.md)
+Serve a directory of JavaScript documents to any marimo host client, with reactive execution in a worker thread per document. [Host protocol](../../vendor/host-protocol/README.md) · [Serving a document](../@mori-core/README.md)
 
 ```ts
 import * as Http from "@mori/core/Http";
@@ -10,11 +10,11 @@ await writeExamples("notebooks");
 const app = Http.toWebHandler(JsHost.layer({ root: "notebooks" }), { token: "secret" });
 ```
 
-Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes. The catalog has one project for the root, with a notebook for each file the host finds there. `writeExamples` creates the directory if needed and writes `pricing.js`, `orbits.js`, and `automata.js`, which forecast a subscription business under live assumptions, integrate a planet's orbit with three numerical methods, and survey the 256 elementary cellular automata.
+Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes. The catalog has one project for the root, with a document for each file the host finds there. `writeExamples` creates the directory if needed and writes `pricing.js`, `orbits.js`, and `automata.js`, which forecast a subscription business under live assumptions, integrate a planet's orbit with three numerical methods, and survey the 256 elementary cellular automata.
 
 ## Notebook files
 
-A notebook is a plain JavaScript file whose cells start at `// @cell` lines. A marker may name its cell and carry the cell's settings as JSON, and an optional `// @app` first line carries the notebook's app config.
+A document is a plain JavaScript file whose cells start at `// @cell` lines. A marker may name its cell and carry the cell's settings as JSON, and an optional `// @app` first line carries the document's app config.
 
 ```js
 // @cell growth
@@ -30,7 +30,7 @@ chart.line(
 );
 ```
 
-The host lists every file under the root whose first line is a cell or app marker, whatever its extension, and skips hidden and `node_modules` directories. A cell's id is its name, so reopening an unchanged file gives the same ids. `notebook.create` writes a new file at the requested path and refuses one that exists. Renaming a notebook changes its name, and moving it renames the file without replacing another. Saving writes the document back in the same form, so a file the host wrote reads back to the same cells. A code line that looks like a marker, such as one inside a template literal, is saved with a backslash before its `@` and reads back without it, and a notebook without cells is saved as its `// @app` line. When the file changed or was deleted since the host read or wrote it, a save asks the client to reload it or overwrite it. The `Format` module reads and writes these files on its own.
+The host lists every file under the root whose first line is a cell or app marker, whatever its extension, and skips hidden and `node_modules` directories. A cell's id is its name, so reopening an unchanged file gives the same ids. `notebook.create` writes a new file at the requested path and refuses one that exists. Renaming a document changes its name, and moving it renames the file without replacing another. Saving writes the document back in the same form, so a file the host wrote reads back to the same cells. A code line that looks like a marker, such as one inside a template literal, is saved with a backslash before its `@` and reads back without it, and a document without cells is saved as its `// @app` line. When the file changed or was deleted since the host read or wrote it, a save asks the client to reload it or overwrite it. The `Format` module reads and writes these files on its own.
 
 Serve roots whose parent directories and contents you and trusted local processes control. The host changes notebook files one request at a time. Each save, move, and delete resolves the file's path again, refuses a path whose directory now leads outside the root, and refuses to write or move through a symbolic link.
 
@@ -44,7 +44,7 @@ Running a cell also runs every cell that reads from it, and first runs any ances
 
 Each execution receives the values of the names it reads and binds the names it defines, with their type and a short preview. Top-level `await` works, and a final expression that is a promise shows its resolved value. Strings and other primitives display as plain text. Plain objects and arrays display as JSON unless the result is an array of records.
 
-A result containing records or an Apache Arrow table opens in the notebook’s table viewer. The viewer can page, sort, filter, and profile the snapshot recorded when the cell ran. Plain records infer types across all rows. Apache Arrow stores column types with the data. The `Arrow` global exposes its [JavaScript API](https://arrow.apache.org/js/main/).
+A result containing records or an Apache Arrow table opens in the document’s table viewer. The viewer can page, sort, filter, and profile the snapshot recorded when the cell ran. Plain records infer types across all rows. Apache Arrow stores column types with the data. The `Arrow` global exposes its [JavaScript API](https://arrow.apache.org/js/main/).
 
 ```js
 Arrow.tableFromArrays({ quantity: new BigInt64Array([9007199254740993n, 2n]) });
@@ -54,11 +54,11 @@ The viewer keeps exact integer text when it sorts and filters these rows. Snapsh
 
 Every cell can use `md`, `html`, and `svg` template tags, which render as HTML and nest inside each other. Each tag shows interpolated values as text, so only the template's own Markdown or markup renders, and values made by the tags and `chart` render as markup. `chart.bar`, `chart.line`, and `chart.scatter` take rows and `{ x, y, title }` and draw an SVG chart, where `y` may name several columns. `console` and `print` write to the console of the execution whose code calls them, so a function one cell defines logs to the cell that calls it, and work an execution leaves running, such as a timer, keeps writing to that execution. A thrown error fails the execution with its name, message, the line it came from, and a traceback of cell frames, and an error thrown later by background work appears on its execution's console.
 
-`runtime.execute` evaluates scratch code against the notebook's values. Its declarations and assignments stay local, so it binds nothing, and an assigned name starts from the notebook's value, so `a += 1` reads `a`. Scratch code shares the objects cells hold. When the contents of a value it reads by name differ afterwards, as after `list.push(1)`, the variable's revision advances and the results that read it become outdated. Changes cells make to the values they read, and changes made through closures or by background work, are not tracked.
+`runtime.execute` evaluates scratch code against the document's values. Its declarations and assignments stay local, so it binds nothing, and an assigned name starts from the document's value, so `a += 1` reads `a`. Scratch code shares the objects cells hold. When the contents of a value it reads by name differ afterwards, as after `list.push(1)`, the variable's revision advances and the results that read it become outdated. Changes cells make to the values they read, and changes made through closures or by background work, are not tracked.
 
-A composite host supplies a spool for cross-engine values. The cell form `const plan = await mori.load("<handle>");` binds a fresh copy of a staged value. The form `mori.export(plan);` captures its binding as JSON or, for an array of plain records, as an Arrow table. Both forms require a spool. [Composite notebooks](../@mori-compose/README.md)
+A composite host supplies a spool for cross-engine values. The cell form `const plan = await mori.load("<handle>");` binds a fresh copy of a staged value. The form `mori.export(plan);` captures its binding as JSON or, for an array of plain records, as an Arrow table. Both forms require a spool. [Composite documents](../@mori-compose/README.md)
 
-Notebook code runs in the worker with the privileges of the user running the host, so serve only notebooks you trust.
+Document code runs in the worker with the privileges of the user running the host, so serve only documents you trust.
 
 ## Live values
 

@@ -24,7 +24,7 @@ def _(mo):
     # Reading the standard library
 
     Python ships with its own corpus: the docstrings of every module, class, and
-    function in the standard library. This notebook reads the modules you list,
+    function in the standard library. This document reads the modules you list,
     counts their words, and checks two laws of language on them. Zipf's law says
     the n-th most common word appears about 1/n as often as the most common one.
     Heaps' law says vocabulary keeps growing, ever more slowly, as a text gets

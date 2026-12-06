@@ -5,7 +5,7 @@
 # Will the tills cope?
 
 Members collect their orders at the shop's store, at the same tills as everyone
-else. This notebook reads three other notebooks: the membership `plan` from
+else. This document reads three other documents: the membership `plan` from
 `members.mori`, today's checkout queue from `queueing.py` in marimo, and the
 hours at which customers place orders from `ecommerce_analytics.duckdb`. Python
 sizes the tills with queueing theory, and Lua plays the busiest hour customer by

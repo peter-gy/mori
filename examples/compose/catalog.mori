@@ -4,7 +4,7 @@
 %%md
 # What the catalog is worth
 
-This notebook links `catalog` from **shop.hurl** on the Hurl host, the roaster's
+This document links `catalog` from **shop.hurl** on the Hurl host, the roaster's
 whole catalog as a GET returned it, and works with it in DuckDB and JavaScript. When
 **shop.hurl** fetches the catalog again, the link brings the new rows here.
 # %% {"id":"catalog","name":"catalog","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":47}

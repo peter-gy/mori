@@ -18,7 +18,7 @@ def _(mo):
 
     Warming tracks the total carbon dioxide humanity has emitted, roughly 0.45 °C
     for every thousand gigatonnes. That makes a temperature limit a budget: a
-    fixed amount of CO₂ left to emit. This notebook derives the budget for three
+    fixed amount of CO₂ left to emit. This document derives the budget for three
     limits, spends it along three pathways to net zero, and reads off the peak
     warming each pathway locks in.
 

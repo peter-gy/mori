@@ -5,7 +5,7 @@
 # A membership for the best customers
 
 The online shop plans a monthly membership with free delivery, offered to the
-customers who already spend the most. This notebook links the shop's customer
+customers who already spend the most. This document links the shop's customer
 lifetime values from `ecommerce_analytics.duckdb` and the subscription
 assumptions from `pricing.js`. DuckDB picks who gets an invitation, Python
 simulates how the membership grows, JavaScript prices it, and Lua draws the
@@ -13,7 +13,7 @@ outlook.
 
 Under **Inputs**, `min_revenue` is a SQL source parameter that sets who gets
 invited, and `fee` is a JavaScript live value. Drag `churn` in `pricing.js` and
-the link brings the new value here. `checkout.mori` reads this notebook's `plan`.
+the link brings the new value here. `checkout.mori` reads this document's `plan`.
 # %% {"id":"shop","name":"shop","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":89}
 %%link sql:../sql/ecommerce_analytics.duckdb
 customers = analytics__customer_ltv_segments
