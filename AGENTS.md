@@ -9,10 +9,10 @@ bun setup
 Requires Bun and Git. Setup fetches the GitHub revision in the `marimo` field in
 [package.json](package.json), builds marimo's host protocol and client packages with
 the pnpm version that checkout declares, copies them into [vendor](vendor/), and
-installs workspace dependencies. Installing them runs the install script of the
-pinned `@orangeopensource/hurl` package, which downloads [Hurl](https://hurl.dev), the
-HTTP client behind [@mori/hurl](packages/@mori-hurl/README.md), and setup reports its
-version.
+installs workspace dependencies. It also reports whether [Hurl](https://hurl.dev), the
+HTTP client behind [@mori/hurl](packages/@mori-hurl/README.md), is on `PATH` at the
+version `hurl.version` in [package.json](package.json) pins. Install it with
+`brew install hurl` or from Hurl's installation guide.
 
 ## Local marimo checkout
 

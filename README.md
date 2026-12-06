@@ -6,7 +6,7 @@ mori is a local data workspace for people and coding agents who build and explor
 
 ## Getting started
 
-Install [Bun](https://bun.sh/), the JavaScript runtime and workspace manager, along with Git and [Node.js 24.16+ on the 24.x line or Node.js 26+](https://nodejs.org/download/release/v24.16.0/docs/api/sqlite.html#databaseserializedbname) on `PATH` for the [SQLite](https://sqlite.org/) embedded database worker.
+Install [Bun](https://bun.sh/), the JavaScript runtime and workspace manager, along with Git and [Node.js 24.16+ on the 24.x line or Node.js 26+](https://nodejs.org/download/release/v24.16.0/docs/api/sqlite.html#databaseserializedbname) on `PATH` for the [SQLite](https://sqlite.org/) embedded database worker. The HTTP notebooks need [Hurl](https://hurl.dev) 8.1 on `PATH`, such as from `brew install hurl`, and the demo runs without them otherwise.
 
 Clone the repository, fetch the pinned marimo protocol packages, and build the web app:
 

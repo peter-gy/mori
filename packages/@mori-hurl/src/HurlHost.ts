@@ -86,7 +86,7 @@ export interface Options {
    * Defaults to 30 seconds.
    */
   readonly timeout?: Duration.Input | undefined;
-  /** A directory holding `hurl` and `hurlfmt`. Defaults to the pinned package's, then `PATH`. */
+  /** A directory holding `hurl` and `hurlfmt`. Defaults to the ones on `PATH`. */
   readonly binaries?: string | undefined;
 }
 

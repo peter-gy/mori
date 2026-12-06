@@ -18,7 +18,7 @@ const app = Http.toWebHandler(
 );
 ```
 
-Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes, or run `mori serve hurl requests`. The host runs the `hurl` and `hurlfmt` binaries that the pinned `@orangeopensource/hurl` package downloads during `bun install`, and falls back to the ones on `PATH`. `writeExamples` writes five notebooks that call the example API in [`ExampleApi.ts`](src/ExampleApi.ts), which `mori serve hurl requests --example-api` and `mori demo` serve beside the host.
+Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes, or run `mori serve hurl requests`. The host runs the `hurl` and `hurlfmt` binaries on `PATH`, or in the directory `binaries` names, and mori pins Hurl 8.1.0 in the root `package.json`. Install it with `brew install hurl` or from [Hurl's installation guide](https://hurl.dev/docs/installation.html). `writeExamples` writes five notebooks that call the example API in [`ExampleApi.ts`](src/ExampleApi.ts), which `mori serve hurl requests --example-api` and `mori demo` serve beside the host.
 
 ## Notebook files
 

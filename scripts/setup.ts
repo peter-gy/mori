@@ -2,6 +2,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
+import { hurl } from "../package.json";
 import * as Marimo from "./marimo.ts";
 
 // CI reuses the committed lockfile instead of resolving dependencies again.
@@ -144,22 +145,19 @@ run(
 );
 process.stdout.write(`Prepared marimo ${revision}\n`);
 
-// `bun install` runs the pinned @orangeopensource/hurl package's install script, which
-// downloads Hurl and checks its checksum. The Hurl host and %%hurl cells need it.
-const hurl = NodePath.join(
-  Marimo.root,
-  "packages/@mori-hurl/node_modules/@orangeopensource/hurl/dist/bin/hurl",
-);
+// The Hurl host and %%hurl cells run the `hurl` and `hurlfmt` on PATH, at the version
+// package.json pins. Setup reports what it finds and goes on without it.
+const pinned = hurl.version;
+let found: string | undefined;
 try {
-  const version = NodeChildProcess.execFileSync(hurl, ["--version"], {
-    encoding: "utf8",
-  });
-  process.stdout.write(`Prepared ${version.split(" (")[0] ?? "hurl"}\n`);
+  found = /^hurl (\S+)/.exec(
+    NodeChildProcess.execFileSync("hurl", ["--version"], { encoding: "utf8" }),
+  )?.[1];
 } catch {
-  const message =
-    "Hurl did not install, so the Hurl host and %%hurl cells are off. Allow the install script of @orangeopensource/hurl, or install Hurl 8.1 from https://hurl.dev/docs/installation.html.";
-  if (checks) {
-    throw new Error(message);
-  }
-  process.stderr.write(message + "\n");
+  found = undefined;
 }
+process.stdout.write(
+  found === pinned
+    ? `Found hurl ${found}\n`
+    : `${found === undefined ? "No hurl on PATH" : `Found hurl ${found}`}, and mori pins Hurl ${pinned} for the Hurl host and %%hurl cells. Install it from https://hurl.dev/docs/installation.html, such as with \`brew install hurl\`.\n`,
+);

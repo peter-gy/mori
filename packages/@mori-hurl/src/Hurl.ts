@@ -2,9 +2,8 @@
  * Finds and runs the `hurl` and `hurlfmt` binaries.
  *
  * [Hurl](https://hurl.dev) is a command line HTTP client that runs requests written
- * in plain text files and checks their responses. {@link locate} finds its binaries:
- * a path given explicitly, the binaries the pinned `@orangeopensource/hurl` package
- * downloads during `bun install`, or `hurl` on `PATH`. {@link parse} reads a cell's
+ * in plain text files and checks their responses. {@link locate} finds its binaries in
+ * a directory given explicitly or on `PATH`. {@link parse} reads a cell's
  * syntax tree with `hurlfmt --out json`, and {@link run} runs one cell's entries with
  * `hurl --report-json`, which reports each request, response, capture, and assert
  * with the response bodies beside them.
@@ -26,7 +25,6 @@
  * @module
  */
 import * as NodeFs from "node:fs";
-import * as NodeModule from "node:module";
 import * as NodePath from "node:path";
 import * as NodeFileSystem from "@effect/platform-node-shared/NodeFileSystem";
 import * as NodePlatformPath from "@effect/platform-node-shared/NodePath";
@@ -46,7 +44,7 @@ export class HurlError extends Schema.TaggedError<HurlError>()("HurlError", {
 
 /** How to install Hurl, as a message names it. */
 export const installHint =
-  "Run `bun install`, which downloads the pinned Hurl, or install Hurl 8.1 from https://hurl.dev/docs/installation.html, such as with `brew install hurl`.";
+  "Install Hurl 8.1 from https://hurl.dev/docs/installation.html, such as with `brew install hurl`.";
 
 /** The paths of the two binaries. */
 export interface Binaries {
@@ -68,24 +66,6 @@ const executable = (path: string) => {
   }
 };
 
-/** The binaries the pinned npm package downloaded, when its install script ran. */
-function packaged(): Binaries | undefined {
-  try {
-    const manifest = NodeModule.createRequire(import.meta.url).resolve(
-      "@orangeopensource/hurl/package.json",
-    );
-    const bin = NodePath.join(NodePath.dirname(manifest), "dist", "bin");
-    const found = {
-      hurl: NodePath.join(bin, "hurl"),
-      hurlfmt: NodePath.join(bin, "hurlfmt"),
-    };
-
-    return executable(found.hurl) && executable(found.hurlfmt) ? found : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /** The binaries on `PATH`. */
 function onPath(): Binaries | undefined {
   for (const directory of (process.env.PATH ?? "").split(NodePath.delimiter)) {
@@ -101,10 +81,7 @@ function onPath(): Binaries | undefined {
   return undefined;
 }
 
-/**
- * The binaries in `directory`, those of the pinned npm package, or those on `PATH`,
- * in that order, or undefined when none is installed.
- */
+/** The binaries in `directory`, or on `PATH` without one, or undefined when absent. */
 export function find(directory?: string): Binaries | undefined {
   if (directory !== undefined) {
     const found = {
@@ -114,7 +91,7 @@ export function find(directory?: string): Binaries | undefined {
 
     return executable(found.hurl) && executable(found.hurlfmt) ? found : undefined;
   }
-  return packaged() ?? onPath();
+  return onPath();
 }
 
 /** {@link find}, failing with {@link HurlMissing} when Hurl is not installed. */
