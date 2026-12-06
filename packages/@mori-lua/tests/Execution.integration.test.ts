@@ -1,4 +1,6 @@
+import * as NodeZlib from "node:zlib";
 import * as Protocol from "@mori/core/Protocol";
+import * as Chart from "@mori/design/Chart";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { notebookFile, open, result } from "./host.ts";
@@ -240,7 +242,7 @@ describe("drawing", () => {
         "c:axes(x, y, { x = 'x', y = 'x²', grid = true })",
         "local points = {}",
         "for i = 0, 10 do points[#points + 1] = { x(i), y(i * i) } end",
-        "c:path(points, { stroke = draw.palette[1], width = 2 })",
+        "c:path(points, { stroke = draw.series[1], width = 2 })",
         "c:circle(x(5), y(25), 4):text(10, 14, 'a < b')",
         "c",
       ].join("\n"),
@@ -253,6 +255,41 @@ describe("drawing", () => {
     expect(svg?.data).toContain('<polyline points="40,170 66,168.5 92,164');
     expect(svg?.data).toContain(">a &lt; b</text>");
     expect(svg?.data).toContain(">100</text>");
+  });
+
+  it("draws in the chart theme and carries its stylesheet", async () => {
+    const state = await ran({
+      themed: [
+        "local c = draw.canvas(200, 120)",
+        "local x, y = draw.scale(0, 4, 30, 190), draw.scale(0, 4, 100, 10)",
+        "c:axes(x, y, { x = 'x', y = 'y', grid = true })",
+        "c:path({ { x(0), y(1) }, { x(4), y(3) } }, { stroke = draw.series[1] })",
+        "c:circle(x(2), y(2), 3):text(4, 12, 'label')",
+        "c:rect(0, 0, 4, 4, { fill = '#ff0000' })",
+        "c",
+      ].join("\n"),
+    });
+    const svg = result(state, "themed").output?.data ?? "";
+    const colors = new Set(
+      Array.from(
+        svg.matchAll(/\s(?:fill|stroke)="(#[0-9a-f]{6})"/g),
+        (match) => match[1],
+      ),
+    );
+
+    expect(svg).toContain(Chart.stylesheet);
+    expect([...colors].sort()).toEqual(
+      [
+        Chart.light.paper,
+        Chart.light.grid,
+        Chart.light.axis,
+        Chart.light.muted,
+        Chart.light.text,
+        Chart.light.series[0],
+        Chart.light.ink,
+        "#ff0000",
+      ].sort(),
+    );
   });
 
   it("plays the frames a canvas starts after its background", async () => {
@@ -284,6 +321,7 @@ describe("drawing", () => {
         "c:pixels(0, 0, 64, 32, 8, 4, function(col, row)",
         "  if row == 1 then return '#ff0000' end",
         "  if row == 2 then return 0, 128, 255 end",
+        "  if row == 3 and col == 1 then return nil end",
         "  return (col - 1) / 7",
         "end)",
         "c",
@@ -297,6 +335,12 @@ describe("drawing", () => {
     expect(png.subarray(1, 4).toString("ascii")).toBe("PNG");
     expect(png.readUInt32BE(16)).toBe(8);
     expect(png.readUInt32BE(20)).toBe(4);
+    // Each scanline is a filter byte and eight RGBA pixels.
+    const pixels = NodeZlib.inflateSync(png.subarray(41, 41 + png.readUInt32BE(33)));
+    const alpha = (col: number, row: number) => pixels[row * 33 + 1 + col * 4 + 3];
+    expect(alpha(0, 0)).toBe(255);
+    expect(alpha(0, 2)).toBe(0);
+    expect(alpha(1, 2)).toBe(255);
   });
 
   it("refuses a pixel color it cannot read", async () => {

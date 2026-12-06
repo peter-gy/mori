@@ -21,6 +21,7 @@ import * as Transfer from "@mori/core/Transfer";
 import * as Value from "@mori/core/Value";
 import { Result, Schema } from "effect";
 import { LuaFactory } from "wasmoon";
+import * as Chart from "@mori/design/Chart";
 import * as Media from "./media.ts";
 import * as Messages from "./messages.ts";
 
@@ -82,13 +83,23 @@ const lua = await new LuaFactory().createEngine({
 });
 const prelude = NodeFs.readFileSync(new URL("prelude.lua", import.meta.url), "utf8");
 
+/** `@mori/design/Chart`'s light colors and stylesheet, as the Lua table `draw` reads. */
+const theme = (() => {
+  const text = JSON.stringify;
+  const { series, ...roles } = Chart.light;
+  const fields = Object.entries(roles).map(
+    ([role, color]) => `${role} = ${text(color)}`,
+  );
+  return `{ ${fields.join(", ")}, series = { ${series.map((color) => text(color)).join(", ")} }, stylesheet = ${text(Chart.stylesheet)} }`;
+})();
+
 lua.global.set("__mori_host", [stopped, write, Media.png]);
 const [run, bind, exportJson, forget, bound] = decodeEntries(
   lua.doStringSync(
     `local host = __mori_host
      __mori_host = nil
      local prelude = assert(load(${JSON.stringify(prelude)}, "=prelude"))
-     return { prelude(host[1], host[2], host[3]) }`,
+     return { prelude(host[1], host[2], host[3], ${theme}) }`,
   ),
 );
 const version = String(lua.global.get("_VERSION"));

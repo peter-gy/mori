@@ -1,8 +1,9 @@
 -- The runtime a Lua notebook's cells run in, loaded once into each Lua state.
 --
--- The worker hands in three host functions: `stopped` answers whether the running
--- execution was interrupted or cancelled, `write` appends console text, and `png`
--- encodes RGB pixels as a base64 PNG. The prelude answers the entry points the worker
+-- The worker hands in three host functions and the chart theme: `stopped` answers
+-- whether the running execution was interrupted or cancelled, `write` appends console
+-- text, `png` encodes RGB pixels as a base64 PNG, and `theme` holds the light colors
+-- and stylesheet of `@mori/design/Chart`. The prelude answers the entry points the worker
 -- calls, which take and return strings so values never cross the boundary as
 -- wasmoon proxies.
 --
@@ -10,7 +11,7 @@
 -- environment that holds the values of the names it reads and falls back to the
 -- globals, so a cell's global assignments stay in that environment until the
 -- execution binds them.
-local stopped, write, png = ...
+local stopped, write, png, theme = ...
 
 local NS = {}
 local INTERRUPTED = setmetatable({}, { __tostring = function() return "Interrupted" end })
@@ -502,14 +503,20 @@ end
 
 -- Drawing -----------------------------------------------------------------------
 
+-- The theme's colors. A drawing carries the theme's stylesheet, which gives each of
+-- them its dark value when the reader's theme is dark, so marks drawn in them follow
+-- the theme and any other color stays as written.
 draw = {
-  ink = "#111a4a",
-  text = "#3b3e47",
-  muted = "#6f737d",
-  grid = "#e3e4e8",
-  paper = "#ffffff",
-  palette = { "#167e6c", "#111a4a", "#c2410c", "#6d5bd0", "#b7791f", "#0e7490", "#be185d", "#4d7c0f" },
+  ink = theme.ink,
+  text = theme.text,
+  muted = theme.muted,
+  axis = theme.axis,
+  grid = theme.grid,
+  wash = theme.wash,
+  paper = theme.paper,
+  series = theme.series,
 }
+local stylesheet = theme.stylesheet
 
 local function coordinate(value)
   if math.type(value) == "integer" then
@@ -706,8 +713,11 @@ end
 
 --- Draws a raster of `cols` by `rows` pixels into the box at `x`, `y`.
 -- `color(col, row)` answers each pixel, counting from 1, as a number from 0 to 1 on
--- `draw.ramp`, a `#rrggbb` string, or red, green, and blue from 0 to 255.
--- `style.smooth` blends pixels instead of drawing them as squares.
+-- `draw.ramp`, a `#rrggbb` string, red, green, and blue from 0 to 255, or nil for a
+-- transparent pixel that shows the canvas behind it. A raster keeps its colors in
+-- both themes, so the theme's series colors, which reach 3:1 on either surface, and
+-- transparent pixels read in both. `style.smooth` blends pixels instead of drawing
+-- them as squares.
 function Canvas:pixels(x, y, w, h, cols, rows, color, style)
   if math.type(cols) ~= "integer" or math.type(rows) ~= "integer" or cols < 1 or rows < 1 then
     raw.error("pixels takes whole numbers of columns and rows", 2)
@@ -720,10 +730,12 @@ function Canvas:pixels(x, y, w, h, cols, rows, color, style)
     for col = 1, cols do
       local r, g, b = color(col, row)
       local text
-      if g ~= nil then
-        text = channel(r) .. channel(g) .. channel(b)
+      if r == nil or r == false then
+        text = "00000000"
+      elseif g ~= nil then
+        text = channel(r) .. channel(g) .. channel(b) .. "ff"
       elseif type(r) == "number" then
-        text = draw.ramp(r):sub(2)
+        text = draw.ramp(r):sub(2) .. "ff"
       else
         text = cache[r]
         if text == nil then
@@ -733,9 +745,9 @@ function Canvas:pixels(x, y, w, h, cols, rows, color, style)
             digits = short3:gsub(".", "%0%0")
           end
           if not digits then
-            raw.error("A pixel color is #rrggbb, a number from 0 to 1, or red, green, and blue, not " .. tostring(r), 2)
+            raw.error("A pixel color is #rrggbb, a number from 0 to 1, red, green, and blue, or nil, not " .. tostring(r), 2)
           end
-          text = digits:lower()
+          text = digits:lower() .. "ff"
           cache[r] = text
         end
       end
@@ -836,16 +848,16 @@ function Canvas:axes(x, y, labels)
     if labels.grid then
       self:line(left, at, right, at, { stroke = draw.grid })
     end
-    self:line(left - 4, at, left, at, { stroke = draw.muted })
+    self:line(left - 4, at, left, at, { stroke = draw.axis })
     self:text(left - 7, at + 4, draw.label(value), { size = 11, fill = draw.muted, anchor = "end" })
   end
   for _, value in ipairs(x:ticks(labels.xticks or 6)) do
     local at = x(value)
-    self:line(at, bottom, at, bottom + 4, { stroke = draw.muted })
+    self:line(at, bottom, at, bottom + 4, { stroke = draw.axis })
     self:text(at, bottom + 16, draw.label(value), { size = 11, fill = draw.muted, anchor = "middle" })
   end
-  self:line(left, bottom, right, bottom, { stroke = draw.muted })
-  self:line(left, top, left, bottom, { stroke = draw.muted })
+  self:line(left, bottom, right, bottom, { stroke = draw.axis })
+  self:line(left, top, left, bottom, { stroke = draw.axis })
   if labels.x then
     self:text(right, bottom + 32, labels.x, { size = 12, fill = draw.text, anchor = "end" })
   end
@@ -868,7 +880,7 @@ local function svg(canvas)
   if canvas.description then
     parts[#parts + 1] = "<desc>" .. xml(canvas.description) .. "</desc>"
   end
-  parts[#parts + 1] = "<style>text{font-variant-numeric:tabular-nums}"
+  parts[#parts + 1] = "<style>text{font-variant-numeric:tabular-nums}" .. stylesheet
   if frames > 1 then
     local seconds = frames / canvas.fps
     parts[#parts + 1] = string.format(

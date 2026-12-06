@@ -42,12 +42,12 @@ function chunk(type: string, data: Uint8Array) {
 }
 
 /**
- * Encodes `cols` by `rows` RGB pixels, given as hexadecimal text row by row, as a
+ * Encodes `cols` by `rows` RGBA pixels, given as hexadecimal text row by row, as a
  * base64 PNG.
  */
 export function png(cols: number, rows: number, hex: string): string {
   const pixels = Buffer.from(hex, "hex");
-  const stride = cols * 3;
+  const stride = cols * 4;
 
   if (pixels.length !== stride * rows) {
     throw new RangeError("The pixels do not fill the raster");
@@ -61,7 +61,7 @@ export function png(cols: number, rows: number, hex: string): string {
 
   header.writeUInt32BE(cols, 0);
   header.writeUInt32BE(rows, 4);
-  header.set([8, 2, 0, 0, 0], 8);
+  header.set([8, 6, 0, 0, 0], 8);
 
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
@@ -112,7 +112,7 @@ export function table(
   const head = shown
     .map(
       (column) =>
-        `<th style="${align(column)};padding:4px 14px 4px 0;border-bottom:1px solid #111a4a;font-weight:600">${escape(column)}</th>`,
+        `<th style="${align(column)};padding:4px 14px 4px 0;border-bottom:1px solid currentColor;font-weight:600">${escape(column)}</th>`,
     )
     .join("");
   const body = rows
@@ -122,7 +122,7 @@ export function table(
         shown
           .map(
             (column) =>
-              `<td style="${align(column)};padding:3px 14px 3px 0;border-bottom:1px solid #e3e4e8">${escape(cellText(row[column]).slice(0, 1024))}</td>`,
+              `<td style="${align(column)};padding:3px 14px 3px 0;border-bottom:1px solid color-mix(in srgb,currentColor 14%,transparent)">${escape(cellText(row[column]).slice(0, 1024))}</td>`,
           )
           .join("") +
         "</tr>",
@@ -137,10 +137,10 @@ export function table(
     (records.length > shownRows ? ", showing the first " + shownRows : "");
 
   return (
-    '<div style="font:13px/1.45 system-ui,sans-serif;color:#111a4a;overflow-x:auto">' +
+    '<div style="font:13px/1.45 system-ui,sans-serif;overflow-x:auto">' +
     '<table style="border-collapse:collapse;font-variant-numeric:tabular-nums">' +
     `<thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>` +
-    `<div style="color:#6b7089;font-size:12px;margin-top:6px">${summary}</div></div>`
+    `<div style="opacity:0.7;font-size:12px;margin-top:6px">${summary}</div></div>`
   );
 }
 

@@ -47,18 +47,17 @@ for n = 0, 7 do
   local left = gap / 2 + n * (3 * box + gap)
   for bit = 0, 2 do
     local on = (pattern >> (2 - bit)) & 1 == 1
-    c:rect(left + bit * box, 8, box - 1, box - 1, { fill = on and draw.ink or "#e9ebf0" })
+    c:rect(left + bit * box, 8, box - 1, box - 1, { fill = on and draw.ink or draw.wash })
   end
   local born = (rule >> pattern) & 1 == 1
-  c:rect(left + box, 8 + box + 2, box - 1, box - 1, { fill = born and draw.palette[1] or "#e9ebf0" })
+  c:rect(left + box, 8 + box + 2, box - 1, box - 1, { fill = born and draw.series[1] or draw.wash })
   c:text(left + 1.5 * box, 46, tostring((rule >> pattern) & 1), { size = 10, fill = draw.muted, anchor = "middle" })
 end
 
 c:pixels(0, legend, cells * zoom, generations * zoom, cells, generations, function(col, row)
-  if history[row][col] == 0 then
-    return "#f7f8fa"
+  if history[row][col] == 1 then
+    return draw.series[1]
   end
-  return draw.ramp(0.15 + 0.7 * row / generations)
 end)
 c
 
@@ -135,15 +134,13 @@ local board = draw.canvas(columns * cell, rows * cell + 30, {
 })
 board:text(0, rows * cell + 20, string.format("density %g  seed %d", density, seed), { fill = draw.ink, weight = 600 })
 
-local fading = { "#9ccfc3", "#c3e2da", "#dfeeea", "#edf5f3" }
 for generation, snapshot in ipairs(ages) do
   board:frame()
   board:pixels(0, 0, columns * cell, rows * cell, columns, rows, function(c, r)
     local a = snapshot[r][c]
     if a > 0 then
-      return a == 1 and "#2aa38c" or "#167e6c"
+      return a == 1 and draw.series[3] or draw.series[1]
     end
-    return fading[-a] or "#f7f8fa"
   end)
   board:text(columns * cell, rows * cell + 20, string.format("generation %d of %d", generation, steps),
     { fill = draw.muted, anchor = "end" })
@@ -163,6 +160,6 @@ local line = {}
 for generation, count in ipairs(population) do
   line[generation] = { x(generation), y(count) }
 end
-plot:path(line, { stroke = draw.palette[1], width = 2, round = true })
-plot:circle(x(steps), y(population[steps]), 3.5, { fill = draw.palette[1] })
+plot:path(line, { stroke = draw.series[1], width = 2, round = true })
+plot:circle(x(steps), y(population[steps]), 3.5, { fill = draw.series[1] })
 plot

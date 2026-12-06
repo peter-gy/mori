@@ -34,7 +34,7 @@ const sales = Format.encode({
       "for i, row in ipairs(sales) do",
       "  local y = 4 + (i - 1) * 28",
       "  chart:text(62, y + 15, row.region, { anchor = 'end', size = 14, weight = 600 })",
-      "  chart:rect(70, y, x(row.units) - 70, 20, { fill = draw.palette[i], radius = 2 })",
+      "  chart:rect(70, y, x(row.units) - 70, 20, { fill = draw.series[i], radius = 2 })",
       "  chart:text(x(row.units) + 6, y + 15, tostring(row.units), { fill = draw.muted })",
       "end",
       "chart",

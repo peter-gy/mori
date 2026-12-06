@@ -25,7 +25,7 @@ it("draws a SQL table in Lua and hands Lua's records to JavaScript and SQL", asy
           "for _, row in ipairs(sales) do total = total + row.units end",
           "local c = draw.canvas(200, 60, { title = 'Units by region' })",
           "for i, row in ipairs(sales) do",
-          "  c:rect(10, i * 15, row.units, 10, { fill = draw.palette[i] })",
+          "  c:rect(10, i * 15, row.units, 10, { fill = draw.series[i] })",
           "end",
           "c",
         ].join("\n"),

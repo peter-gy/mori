@@ -68,7 +68,7 @@ for t = 1, 60 do
   c:frame()
   local angle = t / 60 * 2 * math.pi
   c:circle(160 + 100 * math.cos(angle), 100 + 60 * math.sin(angle), 8,
-    { fill = draw.palette[1] })
+    { fill = draw.series[1] })
 end
 c
 ```
@@ -77,9 +77,11 @@ c
 
 `c:frame()` starts the next animation frame. What the canvas drew before its first frame stays behind every frame, and the frames loop at `options.fps`, 30 by default. With reduced motion requested, the output shows the last frame.
 
-`c:pixels(x, y, w, h, cols, rows, color)` draws a raster for fractals, heat maps, and cellular automata. `color(col, row)` answers each pixel as a number from 0 to 1 on `draw.ramp`, a `#rrggbb` string, or red, green, and blue from 0 to 255, and the host embeds the raster as a PNG.
+`c:pixels(x, y, w, h, cols, rows, color)` draws a raster for fractals, heat maps, and cellular automata. `color(col, row)` answers each pixel as a number from 0 to 1 on `draw.ramp`, a `#rrggbb` string, red, green, and blue from 0 to 255, or nil for a transparent pixel, and the host embeds the raster as a PNG.
 
-`draw.scale(d0, d1, r0, r1)` maps a domain onto canvas units, called as `s(value)`, with `s:ticks(count)` for round tick values. `c:axes(x, y, { x = "label", y = "label", grid = true })` draws a plot's axes from two scales. `draw.extent(rows, "field")` answers the smallest and largest values, `draw.label(n)` formats a tick, and `draw.rgb`, `draw.hsl`, `draw.ramp`, and `draw.palette` give colors.
+`draw.scale(d0, d1, r0, r1)` maps a domain onto canvas units, called as `s(value)`, with `s:ticks(count)` for round tick values. `c:axes(x, y, { x = "label", y = "label", grid = true })` draws a plot's axes from two scales. `draw.extent(rows, "field")` answers the smallest and largest values, `draw.label(n)` formats a tick, and `draw.rgb`, `draw.hsl`, and `draw.ramp` make colors.
+
+`draw.ink`, `draw.text`, `draw.muted`, `draw.axis`, `draw.grid`, `draw.wash`, `draw.paper`, and the eight `draw.series` colors are mori's [chart theme](../@mori-design/README.md#charts). A canvas fills with `draw.paper` unless `options.background` says otherwise, and its SVG carries the theme's stylesheet, so marks in these colors follow the reader's light or dark theme while any other color stays as written. Give series their colors in order, `draw.series[1]` first.
 
 ## Live values
 

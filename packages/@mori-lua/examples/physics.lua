@@ -107,11 +107,11 @@ local c = draw.canvas(width, height + 34, {
     "%d balls of radius %g units in a %d by %d box, losing %d%% of their speed at each bounce.",
     balls, radius, width, height, math.floor((1 - restitution) * 100 + 0.5)),
 })
-c:rect(0, 0, width, height, { fill = "#f7f8fa" })
+c:rect(0, 0, width, height, { fill = draw.wash })
 for x = 80, width - 1, 80 do
   c:line(x, 0, x, height, { stroke = draw.grid, dash = "2 4" })
 end
-c:line(0, height, width, height, { stroke = draw.muted, width = 1.5 })
+c:line(0, height, width, height, { stroke = draw.axis, width = 1.5 })
 c:text(0, height + 22, string.format("gravity %g u/s²", gravity), { fill = draw.ink, weight = 600 })
 c:text(130, height + 22, string.format("radius %g u", radius), { fill = draw.ink, weight = 600 })
 c:text(width, height + 22, string.format("%d frames at 30 fps", #frames), { fill = draw.muted, anchor = "end" })
@@ -124,7 +124,7 @@ for index, frame in ipairs(frames) do
       local p = frames[back][i]
       trail[#trail + 1] = { p.x, p.y }
     end
-    local color = draw.palette[(i - 1) % #draw.palette + 1]
+    local color = draw.series[(i - 1) % #draw.series + 1]
     if #trail > 1 then
       c:path(trail, { stroke = color, width = radius * 0.7, opacity = 0.18, round = true })
     end
@@ -147,7 +147,7 @@ for i = 1, balls do
   for index, frame in ipairs(frames) do
     line[index] = { x(index / 30), y(height - radius - frame[i].y) }
   end
-  plot:path(line, { stroke = draw.palette[(i - 1) % #draw.palette + 1], width = 1.5, round = true })
+  plot:path(line, { stroke = draw.series[(i - 1) % #draw.series + 1], width = 1.5, round = true })
 end
 plot
 
