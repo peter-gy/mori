@@ -1,0 +1,67 @@
+# @mori/hurl
+
+Serve a directory of [Hurl](https://hurl.dev) files as reactive HTTP notebooks to any marimo host client. Hurl is a command line HTTP client that runs requests written in plain text and checks their responses, and each cell of a notebook is one or more of its entries. [Host protocol](../../vendor/host-protocol/README.md) · [Serving a notebook](../@mori-core/README.md)
+
+```ts
+import { Redacted } from "effect";
+import * as Http from "@mori/core/Http";
+import { HurlHost, writeExamples } from "@mori/hurl";
+
+await writeExamples("requests");
+const app = Http.toWebHandler(
+  HurlHost.layer({
+    root: "requests",
+    variables: { api: "https://api.example.org" },
+    secrets: { api_password: Redacted.make(process.env.API_PASSWORD ?? "") },
+  }),
+  { token: "secret" },
+);
+```
+
+Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes, or run `mori serve hurl requests`. The host runs the `hurl` and `hurlfmt` binaries that the pinned `@orangeopensource/hurl` package downloads during `bun install`, and falls back to the ones on `PATH`. `writeExamples` writes five notebooks that call the example API in [`ExampleApi.ts`](src/ExampleApi.ts), which `mori serve hurl requests --example-api` and `mori demo` serve beside the host.
+
+## Notebook files
+
+A notebook is a plain `.hurl` file, so stock `hurl` still runs it from top to bottom. Its cells start at `# @cell` comment lines, which may name the cell and carry its settings as JSON, and an optional `# @app` first line carries the notebook's app config.
+
+```hurl
+# @cell login
+POST {{api}}/login
+{"username": "ada", "password": "{{api_password}}"}
+HTTP 200
+[Captures]
+token: jsonpath "$.token"
+
+# @cell orders
+GET {{api}}/orders
+Authorization: Bearer {{token}}
+HTTP 200
+```
+
+Every `.hurl` file under the root is a notebook, and a file without markers is one cell. A cell of comment lines alone renders its text as Markdown. Creating, renaming, moving, saving, and deleting notebooks behave as in [@mori/js](../@mori-js/README.md#notebook-files), with `#` in place of `//`.
+
+## Cells and the graph
+
+A cell defines the names its `[Captures]` capture and the names its `[Options]` sections set with `variable: name=value`, and reads the names its `{{name}}` templates use that it does not define. `hurlfmt --out json` parses each cell, so a cell that stock `hurl` rejects gets a `syntax-error` at the place `hurlfmt` reports and fails without running. The cells defining a name a cell reads are its parents, and two cells that define one name or read from each other get error diagnostics.
+
+`variable: per_page=6` sets a source parameter, which clients rewrite in place like any other literal. Names the host provides through `variables` and `secrets`, such as `{{api}}`, need no cell.
+
+A request whose method is GET, HEAD, OPTIONS, or TRACE, or that sends a GraphQL query, only reads, so it reruns like any reactive cell: running a cell runs the cells that read from it, and first runs any ancestor whose result is not current. A POST, PUT, PATCH, or DELETE, or a GraphQL mutation, changes something on the server, so its cell is manual. It runs only when a run names it, never as a dependent or as an ancestor another cell needs, and a cell that reads its captures completes `skipped` with the reason `manual` until it ran. The host reports manual cells to clients in `mori.syntax`, and Run stale, the auditor, and `runtime_run` without cells leave them out. [Manual cells](../@mori-protocol/extensions/syntax/spec.md#manual-cells)
+
+## Running a cell
+
+Each cell runs as one `hurl` process with the values its templates read, written to a private variables file. A string passes as text, a number, a boolean, or null with its type, and a list or an object as its JSON text. Every process of a runtime shares one cookie jar, so a session cookie a login sets reaches later requests until the runtime stops. Cancelling or interrupting a run ends the process.
+
+A request may take 30 seconds unless the host's `timeout` or an entry's `max-time` option says otherwise, and a request that outlasts it fails the cell with a `TimeoutError`. A failed assert fails the cell with the assert's message at its line, and a status the `HTTP 200` line rejects does the same. The response still shows below the error.
+
+The cell's output is its last response. A JSON array of objects becomes a table that clients page, sort, filter, and profile through `mori.relation`, other JSON shows indented, and HTML, text, SVG, and images show as such. The output carries the exchange under `mori.http`: the method, URL, status, timings, size, and what the response's `ETag`, `Last-Modified`, `Cache-Control`, and `Expires` headers say about the server's copy. A client shows when that lifetime has passed, and running the cell again fetches the response again, with whatever conditional headers the cell writes. A `304 Not Modified` answer reads as revalidated. [HTTP exchanges](../@mori-protocol/extensions/http/spec.md)
+
+Each capture binds its JSON value with its type, such as `string`, `number`, `object`, or `table` for a list of objects, and a short preview. Read it with `GET /api/marimo/v1/notebooks/{id}/value`: a table as Arrow IPC and other values as JSON. The cell's console shows the `curl` command Hurl ran. `runtime.execute` runs scratch Hurl against the runtime's values and binds nothing.
+
+## Secrets and trust
+
+`secrets` name values a cell reads as `{{name}}` without ever seeing them. The host passes them to Hurl in a private file, and replaces every occurrence of a secret value with `***` in everything it keeps from a run: captured values, response bodies, headers, console lines, and error messages. A secret value that a server echoes or transforms into something else, such as its base64 form, is not recognized. `mori serve hurl --secret API_TOKEN` reads the secret from the host's environment variable of that name.
+
+A cell runs with the host user's network access. It may reach any `http` or `https` URL unless `allow` lists the URL prefixes it may reach, and then a cell may not follow redirects or set Hurl's `connect-to`, `resolve`, `proxy`, or `unix-socket` options. Request body files resolve inside the notebook's directory, or inside `workspace` when a composite host passes its project root. Each process starts with a cleared environment that keeps the search path, the locale, and the proxy and certificate settings curl reads, so `HURL_*` variables and the user's Hurl configuration never reach a cell.
+
+A composite host's `%%hurl` cells run on this host. The cell form `# rows = mori.load("<handle>")` binds a value another engine staged, and `# mori.export(rows)` captures a binding as JSON or, for a list of objects, as an Arrow table that DuckDB and Malloy query. [Composite notebooks](../@mori-compose/README.md)

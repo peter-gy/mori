@@ -1,0 +1,22 @@
+{
+  "name": "@mori/hurl",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./ExampleApi": "./src/ExampleApi.ts"
+  },
+  "dependencies": {
+    "@effect/platform-node-shared": "4.2.0",
+    "@mori/core": "workspace:*",
+    "@mori/protocol": "workspace:*",
+    "@mori/relations": "workspace:*",
+    "@orangeopensource/hurl": "8.1.1",
+    "effect": "4.2.0",
+    "graphql": "17.1.0",
+    "marked": "18.3.0"
+  },
+  "devDependencies": {
+    "@marimo-team/client": "file:../../vendor/client"
+  }
+}

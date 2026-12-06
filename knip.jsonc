@@ -4,9 +4,11 @@
   // `mori demo` runs marimo through uv from a marimo checkout.
   "ignoreBinaries": ["uv"],
   // @mori/design loads its fonts with CSS `@import`, which knip doesn't read.
+  // @mori/hurl runs the binaries @orangeopensource/hurl downloads, found by path.
   "ignoreDependencies": [
     "@fontsource-variable/inter",
     "@fontsource-variable/jetbrains-mono",
+    "@orangeopensource/hurl",
   ],
   "workspaces": {
     // tla-ts loads every spec by path, and tests load some through a dynamic import.

@@ -143,3 +143,23 @@ run(
   Marimo.root,
 );
 process.stdout.write(`Prepared marimo ${revision}\n`);
+
+// `bun install` runs the pinned @orangeopensource/hurl package's install script, which
+// downloads Hurl and checks its checksum. The Hurl host and %%hurl cells need it.
+const hurl = NodePath.join(
+  Marimo.root,
+  "packages/@mori-hurl/node_modules/@orangeopensource/hurl/dist/bin/hurl",
+);
+try {
+  const version = NodeChildProcess.execFileSync(hurl, ["--version"], {
+    encoding: "utf8",
+  });
+  process.stdout.write(`Prepared ${version.split(" (")[0] ?? "hurl"}\n`);
+} catch {
+  const message =
+    "Hurl did not install, so the Hurl host and %%hurl cells are off. Allow the install script of @orangeopensource/hurl, or install Hurl 8.1 from https://hurl.dev/docs/installation.html.";
+  if (checks) {
+    throw new Error(message);
+  }
+  process.stderr.write(message + "\n");
+}

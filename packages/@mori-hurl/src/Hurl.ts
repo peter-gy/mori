@@ -1,0 +1,512 @@
+/**
+ * Finds and runs the `hurl` and `hurlfmt` binaries.
+ *
+ * [Hurl](https://hurl.dev) is a command line HTTP client that runs requests written
+ * in plain text files and checks their responses. {@link locate} finds its binaries:
+ * a path given explicitly, the binaries the pinned `@orangeopensource/hurl` package
+ * downloads during `bun install`, or `hurl` on `PATH`. {@link parse} reads a cell's
+ * syntax tree with `hurlfmt --out json`, and {@link run} runs one cell's entries with
+ * `hurl --report-json`, which reports each request, response, capture, and assert
+ * with the response bodies beside them.
+ *
+ * Every process runs with a cleared environment, so `HURL_*` variables and the
+ * user's Hurl configuration never reach a cell, and its scope ends the process.
+ *
+ * @example
+ * ```ts
+ * import { Effect } from "effect";
+ * import * as Hurl from "@mori/hurl/Hurl";
+ *
+ * const program = Effect.gen(function* () {
+ *   const binaries = yield* Hurl.locate();
+ *   const parsed = yield* Hurl.parse(binaries, "GET https://example.org\nHTTP 200\n");
+ * }).pipe(Effect.provide(Hurl.platform));
+ * ```
+ *
+ * @module
+ */
+import * as NodeFs from "node:fs";
+import * as NodeModule from "node:module";
+import * as NodePath from "node:path";
+import * as NodeFileSystem from "@effect/platform-node-shared/NodeFileSystem";
+import * as NodePlatformPath from "@effect/platform-node-shared/NodePath";
+import * as NodeChildProcessSpawner from "@effect/platform-node-shared/NodeChildProcessSpawner";
+import { Duration, Effect, FileSystem, Layer, Schema, Stream } from "effect";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+
+/** Hurl is not installed where mori looks for it. */
+export class HurlMissing extends Schema.TaggedError<HurlMissing>()("HurlMissing", {
+  message: Schema.String,
+}) {}
+
+/** Hurl could not run, or answered something mori cannot read. */
+export class HurlError extends Schema.TaggedError<HurlError>()("HurlError", {
+  message: Schema.String,
+}) {}
+
+/** How to install Hurl, as a message names it. */
+export const installHint =
+  "Run `bun install`, which downloads the pinned Hurl, or install Hurl 8.1 from https://hurl.dev/docs/installation.html, such as with `brew install hurl`.";
+
+/** The paths of the two binaries. */
+export interface Binaries {
+  readonly hurl: string;
+  readonly hurlfmt: string;
+}
+
+/** The services the processes and files of a run need on Node. */
+export const platform = NodeChildProcessSpawner.layer.pipe(
+  Layer.provideMerge(Layer.merge(NodeFileSystem.layer, NodePlatformPath.layer)),
+);
+
+const executable = (path: string) => {
+  try {
+    NodeFs.accessSync(path, NodeFs.constants.X_OK);
+    return NodeFs.statSync(path).isFile();
+  } catch {
+    return false;
+  }
+};
+
+/** The binaries the pinned npm package downloaded, when its install script ran. */
+function packaged(): Binaries | undefined {
+  try {
+    const manifest = NodeModule.createRequire(import.meta.url).resolve(
+      "@orangeopensource/hurl/package.json",
+    );
+    const bin = NodePath.join(NodePath.dirname(manifest), "dist", "bin");
+    const found = {
+      hurl: NodePath.join(bin, "hurl"),
+      hurlfmt: NodePath.join(bin, "hurlfmt"),
+    };
+
+    return executable(found.hurl) && executable(found.hurlfmt) ? found : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The binaries on `PATH`. */
+function onPath(): Binaries | undefined {
+  for (const directory of (process.env.PATH ?? "").split(NodePath.delimiter)) {
+    const found = {
+      hurl: NodePath.join(directory, "hurl"),
+      hurlfmt: NodePath.join(directory, "hurlfmt"),
+    };
+
+    if (directory !== "" && executable(found.hurl) && executable(found.hurlfmt)) {
+      return found;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The binaries in `directory`, those of the pinned npm package, or those on `PATH`,
+ * in that order, or undefined when none is installed.
+ */
+export function find(directory?: string): Binaries | undefined {
+  if (directory !== undefined) {
+    const found = {
+      hurl: NodePath.join(directory, "hurl"),
+      hurlfmt: NodePath.join(directory, "hurlfmt"),
+    };
+
+    return executable(found.hurl) && executable(found.hurlfmt) ? found : undefined;
+  }
+  return packaged() ?? onPath();
+}
+
+/** {@link find}, failing with {@link HurlMissing} when Hurl is not installed. */
+export const locate = (directory?: string) =>
+  Effect.suspend(() => {
+    const found = find(directory);
+
+    return found === undefined
+      ? Effect.fail(
+          new HurlMissing({
+            message:
+              (directory === undefined
+                ? "Hurl is not installed. "
+                : `No hurl and hurlfmt in ${directory}. `) + installHint,
+          }),
+        )
+      : Effect.succeed(found);
+  });
+
+/**
+ * The environment every process starts with: the search path, the locale, the proxy
+ * and certificate settings curl reads, and a configuration home of mori's own.
+ */
+function environment(home: string) {
+  const kept = [
+    "PATH",
+    "LANG",
+    "LC_ALL",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "CURL_CA_BUNDLE",
+  ];
+
+  return {
+    ...Object.fromEntries(
+      kept.flatMap((name) => {
+        const value = process.env[name];
+        return value === undefined ? [] : [[name, value]];
+      }),
+    ),
+    HOME: home,
+    XDG_CONFIG_HOME: home,
+    NO_COLOR: "1",
+  };
+}
+
+/** What a process wrote and how it exited. */
+interface Ended {
+  readonly code: number;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+/** Runs a command to its end, collecting both outputs. Interruption ends the process. */
+const execute = (command: ChildProcess.Command) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const handle = yield* spawner.spawn(command);
+      const [stdout, stderr, code] = yield* Effect.all(
+        [
+          Stream.mkString(Stream.decodeText(handle.stdout)),
+          Stream.mkString(Stream.decodeText(handle.stderr)),
+          handle.exitCode,
+        ],
+        { concurrency: "unbounded" },
+      );
+      const ended: Ended = { code: Number(code), stdout, stderr };
+
+      return ended;
+    }),
+  ).pipe(Effect.mapError((cause) => new HurlError({ message: cause.message })));
+
+const Value = Schema.Unknown;
+
+/** A request option as `hurlfmt` writes it, such as `{"name":"variable","value":"n=1"}`. */
+const Option = Schema.Struct({
+  name: Schema.String,
+  value: Schema.optionalKey(Value),
+  unit: Schema.optionalKey(Schema.String),
+});
+
+/** One entry of a parsed file, keeping what mori reads of it. */
+export const Entry = Schema.Struct({
+  request: Schema.Struct({
+    method: Schema.String,
+    url: Schema.String,
+    body: Schema.optionalKey(
+      Schema.Struct({ type: Schema.String, value: Schema.optionalKey(Value) }),
+    ),
+    options: Schema.optionalKey(Schema.Array(Option)),
+  }),
+  response: Schema.optionalKey(
+    Schema.Struct({
+      captures: Schema.optionalKey(
+        Schema.Array(Schema.Struct({ name: Schema.String })),
+      ),
+    }),
+  ),
+});
+export type Entry = typeof Entry.Type;
+
+const decodeEntries = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(Schema.Struct({ entries: Schema.Array(Entry) })),
+);
+
+/** Where `hurlfmt` or `hurl` found a problem, in a file of one cell. */
+export interface Problem {
+  readonly message: string;
+  /** Zero-based line and UTF-16 column, or null when the message names no place. */
+  readonly line: number | null;
+  readonly column: number | null;
+}
+
+/**
+ * Reads the first problem from Hurl's error format: its title, then what the caret
+ * line or the `actual` and `expected` lines say about it.
+ *
+ * ```text
+ * error: Parsing literal
+ *   --> -:2:10
+ *    |
+ *  2 | HTTP 2000x
+ *    |          ^ expecting 'line_terminator'
+ * ```
+ */
+export function problem(text: string): Problem {
+  const lines = text.split("\n");
+  const first = lines.find((line) => line.trim() !== "")?.trim() ?? "";
+  const title = first.replace(/^error:\s*/, "");
+  const place = /-->\s+\S*?:(\d+):(\d+)/.exec(text);
+  const caret = /^\s*\|\s*\^+\s*(.+)$/m.exec(text)?.[1]?.trim();
+  const compared = lines.flatMap((line) => {
+    const found = /^\s*\|\s+(actual|expected):\s+(.+)$/.exec(line);
+    return found === null ? [] : [`${found[1]} ${found[2]?.trim() ?? ""}`];
+  });
+  const detail = caret ?? (compared.length > 0 ? compared.join(", ") : undefined);
+  const message =
+    [title, detail].filter((part) => part !== undefined && part !== "").join(": ") ||
+    "Hurl failed without a message";
+
+  return {
+    message,
+    line: place === null ? null : Number(place[1]) - 1,
+    column: place === null ? null : Math.max(0, Number(place[2]) - 1),
+  };
+}
+
+/** A cell's entries, or the problem that keeps it from parsing. */
+export type Parsed =
+  | { readonly kind: "parsed"; readonly entries: ReadonlyArray<Entry> }
+  | { readonly kind: "invalid"; readonly problem: Problem };
+
+/** Parses Hurl source with `hurlfmt --out json`. */
+export const parse = (binaries: Binaries, code: string) =>
+  Effect.gen(function* () {
+    const ended = yield* execute(
+      ChildProcess.make(binaries.hurlfmt, ["--out", "json", "--no-color"], {
+        env: environment(NodePath.dirname(binaries.hurlfmt)),
+        extendEnv: false,
+        stdin: { stream: Stream.make(new TextEncoder().encode(code)) },
+      }),
+    );
+
+    if (ended.code !== 0) {
+      const parsed: Parsed = { kind: "invalid", problem: problem(ended.stderr) };
+      return parsed;
+    }
+    const decoded = yield* decodeEntries(ended.stdout).pipe(
+      Effect.mapError(
+        (cause) => new HurlError({ message: "hurlfmt answered " + cause.message }),
+      ),
+    );
+    const parsed: Parsed = { kind: "parsed", entries: decoded.entries };
+
+    return parsed;
+  });
+
+/** The installed Hurl's version, such as `8.1.0`. */
+export const version = (binaries: Binaries) =>
+  execute(
+    ChildProcess.make(binaries.hurl, ["--version"], {
+      env: environment(NodePath.dirname(binaries.hurl)),
+      extendEnv: false,
+    }),
+  ).pipe(Effect.map((ended) => /^hurl (\S+)/.exec(ended.stdout)?.[1] ?? "unknown"));
+
+const Header = Schema.Struct({ name: Schema.String, value: Schema.String });
+
+/** One HTTP exchange of an entry, as the JSON report records it. */
+export const Call = Schema.Struct({
+  request: Schema.Struct({
+    method: Schema.String,
+    url: Schema.String,
+    headers: Schema.Array(Header),
+  }),
+  response: Schema.Struct({
+    status: Schema.Number,
+    http_version: Schema.String,
+    headers: Schema.Array(Header),
+    /** The response body's file, relative to the report directory. */
+    body: Schema.optionalKey(Schema.String),
+  }),
+  timings: Schema.Struct({
+    begin_call: Schema.String,
+    end_call: Schema.String,
+    /** Microseconds, as are the other phases. */
+    total: Schema.Number,
+    name_lookup: Schema.Number,
+    connect: Schema.Number,
+    app_connect: Schema.Number,
+    pre_transfer: Schema.Number,
+    start_transfer: Schema.Number,
+  }),
+});
+export type Call = typeof Call.Type;
+
+/** One entry's result. */
+export const EntryResult = Schema.Struct({
+  index: Schema.Number,
+  calls: Schema.Array(Call),
+  captures: Schema.Array(Schema.Struct({ name: Schema.String, value: Schema.Json })),
+  asserts: Schema.Array(
+    Schema.Struct({
+      line: Schema.Number,
+      success: Schema.Boolean,
+      message: Schema.optionalKey(Schema.String),
+    }),
+  ),
+  curl_cmd: Schema.String,
+});
+export type EntryResult = typeof EntryResult.Type;
+
+const decodeReport = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Array(Schema.Struct({ entries: Schema.Array(EntryResult) })),
+  ),
+);
+
+/** A value Hurl reads as a variable. */
+export type Json = Schema.Json;
+
+/** What one run of a cell needs. */
+export interface Request {
+  /** The cell's Hurl source. */
+  readonly code: string;
+  /** The directory request body files resolve against and must lie in. */
+  readonly root: string;
+  /** The runtime's private directory, which holds its cookie jar. */
+  readonly directory: string;
+  readonly variables: ReadonlyMap<string, Json>;
+  /** Values Hurl redacts from its own messages and logs. */
+  readonly secrets: ReadonlyMap<string, string>;
+  /** The longest a request may take, which an entry's `max-time` option overrides. */
+  readonly timeout: Duration.Duration;
+}
+
+/** How a run ended, with the bodies of every response it received. */
+export interface Report {
+  /** Hurl's exit code: 0, 3 for a runtime error, 4 for a failed assert. */
+  readonly code: number;
+  readonly stderr: string;
+  readonly entries: ReadonlyArray<EntryResult>;
+  /** Response bodies by the path the report names them with. */
+  readonly bodies: ReadonlyMap<string, Uint8Array>;
+}
+
+/**
+ * A variables file line, or undefined for a string with a line break, which only the
+ * command line carries.
+ *
+ * Hurl infers a variable's type from its text, so strings are quoted, and lists and
+ * objects pass as their JSON text, which a JSON body template writes unquoted.
+ */
+function variableText(value: Json): string {
+  if (typeof value === "string") {
+    return '"' + value + '"';
+  }
+  if (typeof value === "number" || typeof value === "boolean" || value === null) {
+    return String(value);
+  }
+  return '"' + JSON.stringify(value) + '"';
+}
+
+/** Runs a cell's entries, sharing the runtime's cookie jar. */
+export const run = (binaries: Binaries, request: Request) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const work = yield* fs.makeTempDirectoryScoped({
+        directory: request.directory,
+        prefix: "run-",
+      });
+      const file = NodePath.join(work, "cell.hurl");
+      const variables = NodePath.join(work, "variables.env");
+      const secrets = NodePath.join(work, "secrets.env");
+      const report = NodePath.join(work, "report");
+      const jar = NodePath.join(request.directory, "cookies.txt");
+      const lines = [...request.variables].map(
+        ([name, value]) => [name, variableText(value)] as const,
+      );
+
+      yield* fs.writeFileString(file, request.code, { mode: 0o600 });
+      yield* fs.writeFileString(
+        variables,
+        lines
+          .flatMap(([name, text]) => (/[\r\n]/.test(text) ? [] : [`${name}=${text}\n`]))
+          .join(""),
+        { mode: 0o600 },
+      );
+      yield* fs.writeFileString(
+        secrets,
+        [...request.secrets].map(([name, value]) => `${name}=${value}\n`).join(""),
+        { mode: 0o600 },
+      );
+      if (!(yield* fs.exists(jar))) {
+        yield* fs.writeFileString(jar, "", { mode: 0o600 });
+      }
+
+      const ended = yield* execute(
+        ChildProcess.make(
+          binaries.hurl,
+          [
+            "--no-output",
+            "--no-color",
+            "--report-json",
+            report,
+            "--variables-file",
+            variables,
+            "--secrets-file",
+            secrets,
+            ...lines.flatMap(([name, text]) =>
+              /[\r\n]/.test(text) ? ["--variable", `${name}=${text}`] : [],
+            ),
+            "--cookie",
+            jar,
+            "--cookie-jar",
+            jar,
+            "--file-root",
+            request.root,
+            "--max-time",
+            `${Math.max(1, Math.ceil(Duration.toMillis(request.timeout)))}ms`,
+            file,
+          ],
+          {
+            cwd: request.root,
+            env: environment(request.directory),
+            extendEnv: false,
+            stdin: "ignore",
+            forceKillAfter: "2 seconds",
+          },
+        ),
+      );
+      const written = NodePath.join(report, "report.json");
+
+      if (!(yield* fs.exists(written))) {
+        const failed: Report = {
+          code: ended.code,
+          stderr: ended.stderr,
+          entries: [],
+          bodies: new Map(),
+        };
+        return failed;
+      }
+      const results = yield* decodeReport(yield* fs.readFileString(written)).pipe(
+        Effect.mapError(
+          (cause) => new HurlError({ message: "hurl reported " + cause.message }),
+        ),
+      );
+      const entries = results.flatMap((result) => result.entries);
+      const bodies = new Map<string, Uint8Array>();
+
+      for (const call of entries.flatMap((entry) => entry.calls)) {
+        const body = call.response.body;
+
+        if (body !== undefined && !bodies.has(body)) {
+          bodies.set(body, yield* fs.readFile(NodePath.join(report, body)));
+        }
+      }
+
+      const done: Report = { code: ended.code, stderr: ended.stderr, entries, bodies };
+
+      return done;
+    }),
+  ).pipe(
+    Effect.mapError((cause) =>
+      cause._tag === "HurlError" ? cause : new HurlError({ message: cause.message }),
+    ),
+  );
