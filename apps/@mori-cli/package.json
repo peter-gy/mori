@@ -14,6 +14,7 @@
     "@mori/compose": "workspace:*",
     "@mori/core": "workspace:*",
     "@mori/gateway": "workspace:*",
+    "@mori/hurl": "workspace:*",
     "@mori/js": "workspace:*",
     "@mori/lua": "workspace:*",
     "@mori/malloy": "workspace:*",

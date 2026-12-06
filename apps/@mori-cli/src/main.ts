@@ -15,12 +15,14 @@ import { ComposeHost, Engines, Marimo } from "@mori/compose";
 import { stateDir } from "@mori/protocol/Discovery";
 import type * as Host from "@mori/core/Host";
 import type * as Gateway from "@mori/gateway/Gateway";
+import { Hurl, HurlHost, writeExamples as writeHurlExamples } from "@mori/hurl";
+import * as ExampleApi from "@mori/hurl/ExampleApi";
 import { JsHost } from "@mori/js";
 import { LuaHost, writeExamples as writeLuaExamples } from "@mori/lua";
 import { MalloyHost, writeExamples as writeMalloyExamples } from "@mori/malloy";
 import { checkSqliteNode, SqlHost } from "@mori/sql";
 import type { CellFormat } from "@mori/sql";
-import { Cause, Effect, Exit, Fiber, Layer } from "effect";
+import { Cause, Effect, Exit, Fiber, Layer, Redacted } from "effect";
 import type { Scope } from "effect";
 import * as Sources from "./Sources.ts";
 import * as Commands from "./Commands.ts";
@@ -43,7 +45,38 @@ export interface BuildOptions {
   readonly onCellChange?: "autorun" | "lazy" | undefined;
   /** A marimo checkout whose `marimo edit` runs a composite host's Python cells. */
   readonly python?: string | undefined;
+  /** What HTTP cells may reach and read, for the Hurl host and `%%hurl` cells. */
+  readonly http?: HttpSettings | undefined;
 }
+
+/** What HTTP cells may reach and read, from `mori serve` flags. */
+export interface HttpSettings extends Engines.HurlOptions {
+  /** Whether to serve the example API beside the host and bind `api` and `api_password`. */
+  readonly exampleApi: boolean;
+}
+
+/**
+ * The Hurl host's options for `settings`, serving the example API in the layer's scope
+ * when they ask for it.
+ */
+const withExampleApi = <A, E>(
+  settings: HttpSettings | undefined,
+  build: (options: Engines.HurlOptions) => Layer.Layer<A, E>,
+) =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      if (settings?.exampleApi !== true) {
+        return build(settings ?? {});
+      }
+      const api = yield* ExampleApi.serve();
+
+      return build({
+        ...settings,
+        variables: { ...settings.variables, api: api.url },
+        secrets: { ...settings.secrets, api_password: Redacted.make(api.password) },
+      });
+    }),
+  );
 
 /** An engine `mori serve <engine> <path>` can run. */
 export interface Engine {
@@ -60,8 +93,11 @@ const sqlTarget = (path: string) =>
     ? { directory: path }
     : { files: [path] };
 
-/** A composite host's engines, with Python when a marimo checkout is given. */
-const composeEngines = (python: string | undefined) => [
+/**
+ * A composite host's engines, with Python when a marimo checkout is given and HTTP when
+ * Hurl is installed.
+ */
+const composeEngines = (python: string | undefined, http: Engines.HurlOptions = {}) => [
   Engines.sql(),
   ...(python === undefined
     ? []
@@ -69,6 +105,7 @@ const composeEngines = (python: string | undefined) => [
   Engines.js(),
   Engines.lua(),
   Engines.malloy(),
+  ...(Hurl.find() === undefined ? [] : [Engines.hurl(http)]),
 ];
 
 /** The engines `mori serve` offers. */
@@ -110,17 +147,29 @@ export const engines = new Map<string, Engine>([
     },
   ],
   [
+    "hurl",
+    {
+      description: "HTTP requests written in Hurl, whose captures feed later requests",
+      build: (path, options) =>
+        withExampleApi(options.http, (http) =>
+          HurlHost.layer({ ...http, root: NodePath.resolve(path) }),
+        ),
+    },
+  ],
+  [
     "compose",
     {
       description:
-        "Composite notebooks whose cells run in DuckDB, Malloy, Python, JavaScript, and Lua as one graph",
+        "Composite notebooks whose cells run in DuckDB, Malloy, Python, JavaScript, Lua, and Hurl as one graph",
       build: (path, options) =>
-        ComposeHost.layer({
-          root: NodePath.resolve(path),
-          engines: composeEngines(options.python),
-          onCellChange: options.onCellChange,
-          grants: options.grants,
-        }),
+        withExampleApi(options.http, (http) =>
+          ComposeHost.layer({
+            root: NodePath.resolve(path),
+            engines: composeEngines(options.python, http),
+            onCellChange: options.onCellChange,
+            grants: options.grants,
+          }),
+        ),
     },
   ],
 ]);
@@ -132,7 +181,7 @@ const usage = `mori serves marimo hosts and works with the notebooks they serve.
 Usage
   mori mcp                                   serve every host's notebooks to an agent over MCP on stdio
   mori agent [tool] [json]                   call the same tools from a shell, JSON in and JSON out
-  mori demo [dir]                            serve example SQL, JavaScript, Lua, Malloy, composite, and Python hosts in the browser
+  mori demo [dir]                            serve example SQL, JavaScript, Lua, Malloy, Hurl, composite, and Python hosts in the browser
   mori web                                   open every host on this machine in the browser
   mori serve <${engineNames}> <path>              serve a host's API and publish its record
   mori examples [dir]                        write the example databases and notebooks
@@ -159,6 +208,11 @@ Command flags
                     --data-engine <duckdb|sqlite> (serve tabular data, defaults to scratch engine)
           compose only: --on-cell-change <autorun|lazy>  --python <marimo checkout>
           --grant <host:project-relative-path> (repeatable)
+          hurl and compose: --variable <name=value> (repeatable, a value every HTTP cell reads)
+                    --secret <ENV_NAME> (repeatable, a secret read from the environment)
+                    --allow <url-prefix> (repeatable, the URLs requests may reach, default any)
+                    --timeout <seconds> (per request, default 30)
+                    --example-api (serve the example API and bind api and api_password)
   web     --port <n>  --key-file <path>  --print-launch-link  --public-origin <origin> (repeatable)
           --no-discovery  --web <dir> (a built web app, default apps/@mori-web/dist)
   demo    the web flags, and --marimo <checkout> to add marimo's Python host and
@@ -193,6 +247,11 @@ const options = {
   "public-origin": { type: "string", multiple: true },
   marimo: { type: "string" },
   python: { type: "string" },
+  variable: { type: "string", multiple: true },
+  secret: { type: "string", multiple: true },
+  allow: { type: "string", multiple: true },
+  timeout: { type: "string" },
+  "example-api": { type: "boolean" },
   web: { type: "string" },
   host: { type: "string", multiple: true },
   name: { type: "string" },
@@ -260,6 +319,11 @@ const commands = new Map<
         "on-cell-change",
         "python",
         "grant",
+        "variable",
+        "secret",
+        "allow",
+        "timeout",
+        "example-api",
       ],
       min: 2,
       max: 2,
@@ -294,6 +358,19 @@ function validate(command: string, args: ReadonlyArray<string>, values: Values) 
     ] as const) {
       if (values[flag] !== undefined && args[0] !== engine) {
         throw new UsageError(`--${flag} applies to mori serve ${engine}.`);
+      }
+    }
+    for (const flag of [
+      "variable",
+      "secret",
+      "allow",
+      "timeout",
+      "example-api",
+    ] as const) {
+      if (values[flag] !== undefined && args[0] !== "hurl" && args[0] !== "compose") {
+        throw new UsageError(
+          `--${flag} applies to mori serve hurl and mori serve compose.`,
+        );
       }
     }
   }
@@ -358,6 +435,10 @@ async function credential(values: Values, flag: "token-file" | "key-file") {
 const luaExamples = (paths: Examples.Layout) =>
   writeLuaExamples(NodePath.join(NodePath.dirname(paths.js), "lua"));
 
+/** Where the Hurl examples live, beside the other engines' examples. */
+const hurlExamples = (paths: Examples.Layout) =>
+  writeHurlExamples(NodePath.join(NodePath.dirname(paths.js), "hurl"));
+
 /** Where the Malloy project lives, beside the other engines' examples. */
 const malloyExamples = (paths: Examples.Layout) =>
   writeMalloyExamples(NodePath.join(NodePath.dirname(paths.js), "malloy"));
@@ -366,6 +447,7 @@ async function examples(target: string | undefined) {
   const paths = await Examples.write(target ?? "mori-examples");
   const lua = await luaExamples(paths);
   const malloy = await malloyExamples(paths);
+  const hurl = await hurlExamples(paths);
   process.stdout.write(
     [
       `${paint("bold", "mori")} examples`,
@@ -373,6 +455,7 @@ async function examples(target: string | undefined) {
       `  js      ${paths.js}`,
       `  lua     ${lua}`,
       `  malloy  ${malloy}`,
+      `  hurl    ${hurl}`,
       `  python  ${paths.python}`,
       `  compose ${paths.compose}`,
       "",
@@ -413,6 +496,55 @@ async function untilSignal(
   if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)) {
     throw new UsageError(`mori ${command} stopped: ${Cause.pretty(exit.cause)}`);
   }
+}
+
+/** A `--variable` value as Hurl infers its type: a boolean, null, a number, or text. */
+function inferred(text: string) {
+  if (text === "true" || text === "false") {
+    return text === "true";
+  }
+  if (text === "null") {
+    return null;
+  }
+  return text.trim() !== "" && Number.isFinite(Number(text)) ? Number(text) : text;
+}
+
+/** Reads the HTTP flags, taking each `--secret` from the environment variable it names. */
+function httpSettings(values: Values): HttpSettings {
+  const variables = Object.fromEntries(
+    (values.variable ?? []).map((entry) => {
+      const at = entry.indexOf("=");
+
+      if (at <= 0) {
+        throw new UsageError(`--variable takes name=value, not ${entry}.`);
+      }
+      return [entry.slice(0, at), inferred(entry.slice(at + 1))];
+    }),
+  );
+  const secrets = Object.fromEntries(
+    (values.secret ?? []).map((name) => {
+      const value = process.env[name];
+
+      if (value === undefined || value === "") {
+        throw new UsageError(
+          `--secret ${name} reads the environment variable ${name}, which is not set.`,
+        );
+      }
+      return [name, Redacted.make(value)];
+    }),
+  );
+  const timeout = values.timeout === undefined ? undefined : Number(values.timeout);
+
+  if (timeout !== undefined && !(timeout > 0)) {
+    throw new UsageError(`--timeout takes a number of seconds, not ${values.timeout}.`);
+  }
+  return {
+    variables,
+    secrets,
+    allow: values.allow,
+    timeout: timeout === undefined ? undefined : `${timeout} seconds`,
+    exampleApi: values["example-api"] === true,
+  };
 }
 
 function portOf(values: Values, fallback: number) {
@@ -473,6 +605,19 @@ async function serve(
   }
 
   const grants = await Sources.granted(values.grant ?? []);
+  const http = httpSettings(values);
+
+  if ((name === "hurl" || name === "compose") && Hurl.find() === undefined) {
+    if (name === "hurl") {
+      throw new UsageError(`mori serve hurl needs Hurl. ${Hurl.installHint}`);
+    }
+    process.stderr.write(
+      paint(
+        "dim",
+        `%%hurl cells are off because Hurl is not installed. ${Hurl.installHint}\n`,
+      ),
+    );
+  }
   const port = portOf(values, 2718);
   const token = await credential(values, "token-file");
   await untilSignal(
@@ -488,6 +633,7 @@ async function serve(
           onCellChange,
           grants,
           python: values.python,
+          http,
         }),
         port,
         token,
@@ -559,6 +705,8 @@ async function demo(values: Values, target: string | undefined) {
   const paths = await Examples.write(target ?? "mori-examples");
   const lua = await luaExamples(paths);
   const malloy = await malloyExamples(paths);
+  const hurl = await hurlExamples(paths);
+  const hurlInstalled = Hurl.find() !== undefined;
   const fromEnv = process.env.MARIMO_CHECKOUT;
   const checkout = values.marimo ?? (fromEnv === "" ? undefined : fromEnv);
   await untilSignal(
@@ -591,6 +739,18 @@ async function demo(values: Values, target: string | undefined) {
         port: 0,
         name: "mori-malloy",
       });
+      const api = yield* ExampleApi.serve();
+      const http: Engines.HurlOptions = {
+        variables: { api: api.url },
+        secrets: { api_password: Redacted.make(api.password) },
+      };
+      const hurlHost = hurlInstalled
+        ? yield* serveHost({
+            host: HurlHost.layer({ ...http, root: hurl }),
+            port: 0,
+            name: "mori-hurl",
+          })
+        : undefined;
       const marimo = python === undefined ? undefined : yield* Fiber.join(python);
       const sources: Array<{
         grant: ComposeHost.Grant;
@@ -683,6 +843,16 @@ async function demo(values: Values, target: string | undefined) {
         ["rule"],
         "conference.mori",
       );
+      if (hurlHost !== undefined) {
+        source(
+          "hurl",
+          { name: "mori-hurl", url: hurlHost.api, token: hurlHost.token },
+          hurl,
+          "shop.hurl",
+          ["catalog"],
+          "catalog.mori",
+        );
+      }
       if (marimo !== undefined) {
         const reference = { name: "marimo", url: marimo.url, token: marimo.token };
         source(
@@ -711,7 +881,7 @@ async function demo(values: Values, target: string | undefined) {
         host: ComposeHost.layer({
           root: paths.compose,
           grants: sources.map(({ grant }) => grant),
-          engines: composeEngines(checkout),
+          engines: composeEngines(checkout, http),
         }),
         port: 0,
         name: "mori-compose",
@@ -755,16 +925,32 @@ async function demo(values: Values, target: string | undefined) {
           engine: "malloy",
           description: "Semantic models whose imports compose, queried on DuckDB",
         },
+        ...(hurlHost === undefined
+          ? []
+          : [
+              {
+                id: "hurl",
+                name: "Hurl",
+                url: hurlHost.api,
+                token: hurlHost.token,
+                engine: "hurl",
+                description: "HTTP requests against the demo's example API",
+              },
+            ]),
         {
           id: "compose",
           name: "Composite",
           url: compose.api,
           token: compose.token,
           engine: "compose",
-          description:
-            checkout === undefined
-              ? "Notebooks whose DuckDB, Malloy, JavaScript, and Lua cells form one graph"
-              : "Notebooks whose DuckDB, Malloy, Python, JavaScript, and Lua cells form one graph",
+          description: `Notebooks whose ${[
+            "DuckDB",
+            "Malloy",
+            ...(checkout === undefined ? [] : ["Python"]),
+            "JavaScript",
+            "Lua",
+            ...(hurlInstalled ? ["HTTP"] : []),
+          ].join(", ")} cells form one graph`,
         },
       ];
 
@@ -801,6 +987,15 @@ async function demo(values: Values, target: string | undefined) {
                 "  python skipped, in its own host and in composite notebooks: pass --marimo <checkout> or set MARIMO_CHECKOUT",
               )
             : "",
+          hurlInstalled
+            ? paint(
+                "dim",
+                `  api     ${api.url}, the example API the Hurl notebooks call`,
+              )
+            : paint(
+                "dim",
+                `  hurl skipped, in its own host and in composite notebooks: ${Hurl.installHint}`,
+              ),
           "",
           Web.describe(served, values["print-launch-link"] === true),
           "",

@@ -1291,6 +1291,7 @@ describe("mori demo", () => {
     const origin = run.match[1] ?? "";
     expect(await records(run.stateDir)).toEqual([
       "mori-compose",
+      "mori-hurl",
       "mori-js",
       "mori-lua",
       "mori-malloy",
@@ -1310,12 +1311,21 @@ describe("mori demo", () => {
       { id: "js", engine: "js", source: "managed" },
       { id: "lua", engine: "lua", source: "managed" },
       { id: "malloy", engine: "malloy", source: "managed" },
+      { id: "hurl", engine: "hurl", source: "managed" },
       { id: "compose", engine: "compose", source: "managed" },
     ]);
     const files = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "js"));
     expect(files.toSorted()).toEqual(["automata.js", "orbits.js", "pricing.js"]);
     const lua = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "lua"));
     expect(lua.toSorted()).toEqual(["automata.lua", "physics.lua"]);
+    const hurl = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "hurl"));
+    expect(hurl.toSorted()).toEqual([
+      "cache.hurl",
+      "failures.hurl",
+      "graphql.hurl",
+      "pages.hurl",
+      "shop.hurl",
+    ]);
     const malloy = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "malloy"), {
       recursive: true,
     });
@@ -1333,12 +1343,14 @@ describe("mori demo", () => {
       NodePath.join(run.cwd, "examples", "compose"),
     );
     expect(composite.toSorted()).toEqual([
+      "catalog.mori",
       "checkout.mori",
       "coffee.mori",
       "conference.mori",
       "fireflies.mori",
       "members.mori",
       "rides.mori",
+      "roastery.mori",
     ]);
 
     run.child.kill("SIGTERM");

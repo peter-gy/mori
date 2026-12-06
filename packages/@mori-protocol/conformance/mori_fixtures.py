@@ -43,6 +43,13 @@ PROGRAMS: dict[str, dict[str, str]] = {
         "table": "SELECT 1 AS a, 'x' AS b UNION ALL SELECT 2, 'y' ORDER BY a",
         "long": "long = '" + "x" * 20000 + "'",
     },
+    # The Hurl host under test serves the example API, whose /echo answers a body with
+    # itself, and binds its origin as {{api}}.
+    "hurl": {
+        "value": 'POST {{api}}/echo\n{"price": 17}\nHTTP 200\n[Captures]\nprice: jsonpath "$.price"',
+        "table": 'POST {{api}}/echo\n[{"a": 1, "b": "x"}, {"a": 2, "b": "y"}]\nHTTP 200',
+        "long": "POST {{api}}/echo\n```\n" + "x" * 20000 + "\n```\nHTTP 200",
+    },
     "malloy": {
         "value": "##! experimental.givens\ngiven: price :: number is 17",
         "table": 'run: duckdb.sql("SELECT 1 AS a, \'x\' AS b UNION ALL SELECT 2, \'y\' ORDER BY a")',
