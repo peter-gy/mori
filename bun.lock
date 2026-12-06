@@ -161,6 +161,7 @@
       "name": "@mori/js",
       "dependencies": {
         "@mori/core": "workspace:*",
+        "@mori/design": "workspace:*",
         "@mori/protocol": "workspace:*",
         "@mori/relations": "workspace:*",
         "acorn": "8.19.0",
@@ -179,6 +180,7 @@
       "name": "@mori/lua",
       "dependencies": {
         "@mori/core": "workspace:*",
+        "@mori/design": "workspace:*",
         "@mori/protocol": "workspace:*",
         "@mori/relations": "workspace:*",
         "effect": "4.2.0",

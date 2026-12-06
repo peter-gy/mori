@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import type * as Protocol from "@mori/core/Protocol";
 import * as Bundle from "@mori/protocol/Bundle";
+import * as Chart from "@mori/design/Chart";
 import { notebookFile, open, result, until } from "./host.ts";
 import type { Notebook, Opened, State } from "./host.ts";
 
@@ -88,7 +89,7 @@ describe("evaluation", () => {
           'svg`<svg viewBox="0 0 2 2"><circle r="${base}"/></svg>`',
         )
       ).output?.data,
-    ).toBe('<svg viewBox="0 0 2 2"><circle r="10"/></svg>');
+    ).toBe(`<svg viewBox="0 0 2 2">${Chart.style}<circle r="10"/></svg>`);
     const rows = "[{ k: 'a', v: 3, w: 1 }, { k: 'b', v: 5, w: 2 }]";
 
     for (const kind of ["bar", "line", "scatter"]) {
@@ -104,8 +105,25 @@ describe("evaluation", () => {
       expect(shown?.get("image/svg+xml")).toBe(html);
       expect(html).toMatch(/^<svg /);
       expect(html).toContain("Chart &lt;" + kind + "&gt;");
-      expect(html).toContain("#111a4a");
-      expect(html).toContain("#44b48b");
+      // Every mark wears a theme color, which the carried stylesheet themes.
+      const colors = new Set(
+        Array.from(
+          html.matchAll(/\s(?:fill|stroke)="(#[0-9a-f]{6})"/g),
+          (match) => match[1],
+        ),
+      );
+      expect(html).toContain(Chart.style);
+      expect(colors).toContain(Chart.light.ink);
+      expect(colors).toContain(Chart.light.series[0]);
+      expect(colors).toContain(Chart.light.series[1]);
+      expect(
+        [...colors].filter(
+          (color) =>
+            !Object.values(Chart.light)
+              .flat()
+              .includes(color ?? ""),
+        ),
+      ).toEqual([]);
     }
 
     expect((await evaluate("misuse", "chart.bar(3, {})")).outcome).toMatchObject({

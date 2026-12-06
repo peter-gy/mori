@@ -3,18 +3,18 @@
  *
  * Every cell can call `chart.bar(rows, { x, y })`, `chart.line(rows, { x, y })`, and
  * `chart.scatter(rows, { x, y })`. `y` may name several columns, which draws one bar
- * group, line, or point series per column with a legend. The charts use a navy,
- * seafoam, and orange palette on hairline gridlines, and scale to their container.
+ * group, line, or point series per column with a legend. The charts draw in
+ * `@mori/design/Chart`'s colors and carry its stylesheet, so they follow the reader's
+ * light or dark theme, and they scale to their container.
  *
  * @module
  */
 import { Predicate, Schema } from "effect";
+import * as Chart from "@mori/design/Chart";
 import * as Render from "./render.ts";
 
-const palette = ["#111a4a", "#44b48b", "#ec652b", "#8a8fa8", "#2f6db5"];
-const hairline = "#e3e4e8";
-const ink = "#111a4a";
-const muted = "#6b7089";
+const { axis, grid, ink, muted } = Chart.light;
+const colors = Chart.light.series;
 
 const Options = Schema.Struct({
   x: Schema.String,
@@ -146,6 +146,7 @@ function svg(kind: string, options: Options, area: Frame, body: string): Render.
     '" aria-label="' +
     Render.escape(options.title ?? "Chart") +
     '" style="max-width:100%;height:auto;font-family:system-ui,-apple-system,sans-serif">' +
+    Chart.style +
     title +
     body +
     "</svg>";
@@ -170,7 +171,7 @@ function legend(options: Options, columns: ReadonlyArray<string>, area: Frame): 
         '" y="' +
         (y - 8) +
         '" width="10" height="10" fill="' +
-        palette[index % palette.length] +
+        colors[index % colors.length] +
         '"/><text x="' +
         (x + 14) +
         '" y="' +
@@ -206,7 +207,7 @@ function yAxis(
         '" y2="' +
         scale(value) +
         '" stroke="' +
-        (value === 0 ? "#c9cbd3" : hairline) +
+        (value === 0 ? axis : grid) +
         '" stroke-width="1"/><text x="' +
         (area.left - 8) +
         '" y="' +
@@ -275,7 +276,7 @@ export function bar(rows: unknown, options: unknown): Render.Html {
             '" height="' +
             Math.abs(y(value) - y(0)) +
             '" fill="' +
-            palette[series % palette.length] +
+            colors[series % colors.length] +
             '"><title>' +
             Render.escape(
               textOf(row[decoded.options.x]) + ": " + Render.formatNumber(value),
@@ -346,7 +347,7 @@ function plot(kind: "line" | "scatter", rows: unknown, options: unknown): Render
   const x = xScale(decoded.rows, decoded.options.x, area);
   const marks = columns
     .map((column, series) => {
-      const color = palette[series % palette.length] ?? ink;
+      const color = colors[series % colors.length] ?? ink;
       const points = decoded.rows.flatMap((row, index) => {
         const value = numberOf(row[column]);
 

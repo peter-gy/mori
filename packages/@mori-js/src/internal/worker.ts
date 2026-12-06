@@ -16,7 +16,10 @@
  * execution returns are bound in the namespace by name.
  *
  * Every cell sees `md`, `html`, `svg`, `chart`, and `Arrow` as globals, and `print` and
- * `console` write to the console of the execution they run in.
+ * `console` write to the console of the execution they run in. `chart.colors` holds
+ * `@mori/design/Chart`'s light colors, and an `svg` template whose markup is an
+ * `<svg>` element carries the theme's stylesheet, so a drawing in those colors follows
+ * the reader's theme as `chart` helpers do.
  *
  * Import and export cells reach the namespace without running code: `load` binds a
  * fresh value decoded from the JSON text the runtime resolved, and `export` serializes
@@ -38,6 +41,7 @@ import * as Transfer from "@mori/core/Transfer";
 import * as Arrow from "apache-arrow";
 import { Predicate, Result, Schema } from "effect";
 import { marked } from "marked";
+import * as Chart from "@mori/design/Chart";
 import * as Charts from "./charts.ts";
 import * as Messages from "./messages.ts";
 import * as Render from "./render.ts";
@@ -171,8 +175,22 @@ Object.assign(globalThis, {
   html: (strings: TemplateStringsArray, ...values: Array<unknown>) =>
     Render.html(template(strings, values, Render.escape)),
   svg: (strings: TemplateStringsArray, ...values: Array<unknown>) =>
-    Render.html(template(strings, values, Render.escape)),
-  chart: { bar: Charts.bar, line: Charts.line, scatter: Charts.scatter },
+    Render.html(
+      template(strings, values, Render.escape).replace(
+        /^\s*<svg\b[^>]*>/,
+        (root) => root + Chart.style,
+      ),
+    ),
+  chart: {
+    bar: Charts.bar,
+    line: Charts.line,
+    scatter: Charts.scatter,
+    // Frozen, so a cell can't recolor the charts every later cell draws.
+    colors: Object.freeze({
+      ...Chart.light,
+      series: Object.freeze([...Chart.light.series]),
+    }),
+  },
 });
 
 /** A stream whose writes become console entries of the execution writing them. */

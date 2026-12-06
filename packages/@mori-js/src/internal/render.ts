@@ -208,7 +208,8 @@ function toJson(value: unknown, depth: number, seen: Set<object>): Json {
 
 const tableRows = 50;
 const tableColumns = 20;
-const cellStyle = "padding:3px 14px 3px 0;border-bottom:1px solid #e3e4e8;";
+const cellStyle =
+  "padding:3px 14px 3px 0;border-bottom:1px solid color-mix(in srgb,currentColor 14%,transparent);";
 
 function cellText(value: unknown): string {
   if (Predicate.isNumber(value)) {
@@ -251,7 +252,7 @@ function table(rows: ReadonlyArray<Row>): string {
       (column) =>
         '<th style="' +
         align(column) +
-        "padding:4px 14px 4px 0;border-bottom:1px solid #111a4a;font-weight:600" +
+        "padding:4px 14px 4px 0;border-bottom:1px solid currentColor;font-weight:600" +
         '">' +
         escape(column) +
         "</th>",
@@ -289,14 +290,14 @@ function table(rows: ReadonlyArray<Row>): string {
     (columns.length > tableColumns ? " and " + tableColumns + " columns" : "");
 
   return (
-    '<div style="font:13px/1.45 system-ui,-apple-system,sans-serif;color:#111a4a;overflow-x:auto">' +
+    '<div style="font:13px/1.45 system-ui,-apple-system,sans-serif;overflow-x:auto">' +
     '<table style="border-collapse:collapse;font-variant-numeric:tabular-nums">' +
     "<thead><tr>" +
     head +
     "</tr></thead><tbody>" +
     body +
     "</tbody></table>" +
-    '<div style="color:#6b7089;font-size:12px;margin-top:6px">' +
+    '<div style="opacity:0.7;font-size:12px;margin-top:6px">' +
     summary +
     "</div></div>"
   );

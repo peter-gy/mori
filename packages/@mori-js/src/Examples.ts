@@ -343,16 +343,17 @@ const _scale = 220 / _extent;
 const _px = (value) => (240 + value * _scale).toFixed(1);
 const _py = (value) => (240 - value * _scale).toFixed(1);
 const _visible = orbit.filter(({ x, y }) => Math.abs(x) < _extent && Math.abs(y) < _extent);
+const _colors = chart.colors;
 
-svg\`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 480" width="480" height="480" role="img" aria-label="Orbit at \${speed} times circular speed" style="max-width:100%;height:auto;background:#fbfbfc;font-family:system-ui,sans-serif">
-  <circle cx="240" cy="240" r="\${_scale * radius}" fill="none" stroke="#d6d8e0" stroke-dasharray="4 4"/>
-  <polyline points="\${_visible.map(({ x, y }) => _px(x) + "," + _py(y)).join(" ")}" fill="none" stroke="#111a4a" stroke-width="1.6"/>
-  <circle cx="240" cy="240" r="9" fill="#ec652b"/>
-  <circle cx="\${_px(radius)}" cy="\${_py(0)}" r="5" fill="#44b48b"/>
-  <circle cx="\${_px(nearest.x)}" cy="\${_py(nearest.y)}" r="3.5" fill="#111a4a"/>
-  <text x="\${_px(nearest.x)}" y="\${Number(_py(nearest.y)) + 20}" font-size="11" text-anchor="middle" fill="#6b7089">closest \${nearest.distance.toFixed(2)} AU</text>
-  <text x="16" y="24" font-size="12" fill="#6b7089">\${integrator}, \${timestep} yr steps, \${years} years</text>
-  <text x="16" y="464" font-size="11" fill="#6b7089">dashed: circular orbit · green: start · \${_extent.toFixed(1)} AU to the edge</text>
+svg\`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 480" width="480" height="480" role="img" aria-label="Orbit at \${speed} times circular speed" style="max-width:100%;height:auto;font-family:system-ui,sans-serif">
+  <circle cx="240" cy="240" r="\${_scale * radius}" fill="none" stroke="\${_colors.axis}" stroke-dasharray="4 4"/>
+  <polyline points="\${_visible.map(({ x, y }) => _px(x) + "," + _py(y)).join(" ")}" fill="none" stroke="\${_colors.series[1]}" stroke-width="1.6"/>
+  <circle cx="240" cy="240" r="9" fill="\${_colors.series[2]}"/>
+  <circle cx="\${_px(radius)}" cy="\${_py(0)}" r="5" fill="\${_colors.series[0]}"/>
+  <circle cx="\${_px(nearest.x)}" cy="\${_py(nearest.y)}" r="3.5" fill="\${_colors.ink}"/>
+  <text x="\${_px(nearest.x)}" y="\${Number(_py(nearest.y)) + 20}" font-size="11" text-anchor="middle" fill="\${_colors.muted}">closest \${nearest.distance.toFixed(2)} AU</text>
+  <text x="16" y="24" font-size="12" fill="\${_colors.muted}">\${integrator}, \${timestep} yr steps, \${years} years</text>
+  <text x="16" y="464" font-size="11" fill="\${_colors.muted}">dashed: circular orbit · green: start · \${_extent.toFixed(1)} AU to the edge</text>
 </svg>\``,
   ],
   [
@@ -536,8 +537,8 @@ const _runs = generations.flatMap((cells, row) => {
   return runs;
 });
 
-svg\`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 \${width * _cell} \${steps * _cell}" width="\${width * _cell}" height="\${steps * _cell}" role="img" aria-label="Rule \${rule} from a \${start} start" style="max-width:100%;height:auto;background:#fbfbfc">
-  \${_runs.map(([x, y, length]) => svg\`<rect x="\${x * _cell}" y="\${y * _cell}" width="\${length * _cell}" height="\${_cell}" fill="#111a4a"/>\`)}
+svg\`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 \${width * _cell} \${steps * _cell}" width="\${width * _cell}" height="\${steps * _cell}" role="img" aria-label="Rule \${rule} from a \${start} start" style="max-width:100%;height:auto">
+  \${_runs.map(([x, y, length]) => svg\`<rect x="\${x * _cell}" y="\${y * _cell}" width="\${length * _cell}" height="\${_cell}" fill="\${chart.colors.ink}"/>\`)}
 </svg>\``,
   ],
   [
