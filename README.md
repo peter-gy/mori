@@ -35,7 +35,7 @@ mori demo
   hurl    http://127.0.0.1:<port>/api/marimo/v1
   compose http://127.0.0.1:<port>/api/marimo/v1
   python skipped, in its own host and in composite documents: pass --marimo <checkout> or set MARIMO_CHECKOUT
-  api     http://127.0.0.1:<port>, the example API the Hurl documents call
+  github  https://api.github.com, anonymous at 60 requests an hour
 
   web    http://127.0.0.1:<port>/#key=<launch-key>
 
@@ -52,7 +52,7 @@ Install [uv](https://docs.astral.sh/uv/), the Python package manager used to lau
 bun apps/@mori-cli/src/main.ts demo "$(mktemp -d)" --port 0 --no-discovery --print-launch-link --marimo ".cache/marimo/$(bun -p 'require("./package.json").marimo.revision')"
 ```
 
-The demo now also starts marimo's Python host and enables Python cells and links to Python documents in composite documents such as **conference.mori**.
+The demo now also starts marimo's Python host and enables Python cells and links to Python documents in composite documents. Open **marimo.mori** under **Composite** and choose **Run document**: it fetches marimo's releases and the commits to its host protocol from GitHub, forecasts the next protocol change across DuckDB, Malloy, Python, JavaScript, and Lua, and links a document on every other host. The GitHub documents spend a few of the 60 requests an hour GitHub answers without a token, and set `GITHUB_TOKEN` before you start the demo to send a token instead, as the [CLI README](apps/@mori-cli/README.md#embedding) explains.
 
 ## What you can do
 

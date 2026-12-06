@@ -14,10 +14,12 @@
  * `conference.mori` weighs an in-person conference against an online one with every
  * engine, and links a SQLite database, a JavaScript, a Lua, and a Malloy notebook,
  * `coffee.mori`, and the stock marimo notebook `carbon_budget.py`.
- * `roastery.mori` fetches a roaster's catalog over HTTP with a live price floor,
- * groups it in DuckDB, models it in Malloy, charts it in JavaScript, draws it in Lua,
- * and holds a restocking mutation until someone runs it. `catalog.mori` links the
- * catalog a Hurl notebook fetched and values it by origin.
+ * `marimo.mori` fetches marimo's releases and the commits to its host protocol from
+ * GitHub under a live release count, places each commit in a release with DuckDB,
+ * models the changes in Malloy, forecasts the next protocol change in Python, charts
+ * and draws in JavaScript and Lua, links a document on every other host including the
+ * Hurl notebook `protocol.hurl`, and holds two requests that publish the forecast to
+ * the JavaScript host until someone runs them.
  *
  * @module
  */

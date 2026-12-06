@@ -8,6 +8,7 @@ import * as NodeUtil from "node:util";
 import * as NodeUrl from "node:url";
 import * as Session from "@mori/clients/Session";
 import { Format, writeExamples } from "@mori/compose";
+import * as GitHub from "@mori/hurl/testing/GitHub";
 import { writeExamples as writeLuaExamples } from "@mori/lua";
 import { writeExamples as writeMalloyExamples } from "@mori/malloy";
 import { Schemas } from "@mori/protocol/Schemas";
@@ -1273,6 +1274,7 @@ describe("mori demo", () => {
   it("serves the example hosts in the web app and stops them on SIGTERM", async () => {
     const web = await webBuild();
     const key = await credential("key", "demo-key");
+    const github = await GitHub.serve();
     const run = await launch(
       [
         "demo",
@@ -1285,9 +1287,13 @@ describe("mori demo", () => {
         "--no-discovery",
         "--web",
         web,
+        "--variable",
+        `github=${github.url}`,
       ],
       /web +(http:\/\/127\.0\.0\.1:\d+)\/#key=demo-key/,
     );
+    // Startup is over once the launch link shows, so the recording is complete.
+    await github.close();
     const origin = run.match[1] ?? "";
     expect(await records(run.stateDir)).toEqual([
       "mori-compose",
@@ -1319,13 +1325,10 @@ describe("mori demo", () => {
     const lua = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "lua"));
     expect(lua.toSorted()).toEqual(["automata.lua", "physics.lua"]);
     const hurl = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "hurl"));
-    expect(hurl.toSorted()).toEqual([
-      "cache.hurl",
-      "failures.hurl",
-      "graphql.hurl",
-      "pages.hurl",
-      "shop.hurl",
-    ]);
+    expect(hurl.toSorted()).toEqual(["failures.hurl", "github.hurl", "protocol.hurl"]);
+    // Startup runs the protocol tour, which deletes the document it made, and never
+    // calls GitHub.
+    expect(github.requests).toEqual([]);
     const malloy = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "malloy"), {
       recursive: true,
     });
@@ -1343,14 +1346,13 @@ describe("mori demo", () => {
       NodePath.join(run.cwd, "examples", "compose"),
     );
     expect(composite.toSorted()).toEqual([
-      "catalog.mori",
       "checkout.mori",
       "coffee.mori",
       "conference.mori",
       "fireflies.mori",
+      "marimo.mori",
       "members.mori",
       "rides.mori",
-      "roastery.mori",
     ]);
 
     run.child.kill("SIGTERM");

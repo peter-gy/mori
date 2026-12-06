@@ -2,12 +2,14 @@
  * Every example notebook `mori demo` ships, run from the production web build: each
  * notebook on each host finishes with every cell current, and none fails but the cells
  * that show a failure by design, so the demo shows no other error to someone who opens
- * a notebook and chooses **Run document**.
+ * a notebook and chooses **Run document**. The GitHub documents read GitHub's API from
+ * recorded responses, which also count the requests a pass sends.
  */
 import * as Child from "node:child_process";
 import * as Fs from "node:fs/promises";
 import * as Os from "node:os";
 import * as Path from "node:path";
+import * as GitHub from "@mori/hurl/testing/GitHub";
 import * as Playwright from "playwright";
 import { afterAll, beforeAll, expect, inject, it } from "vite-plus/test";
 
@@ -18,6 +20,7 @@ let demo: Child.ChildProcess | undefined;
 let browser: Playwright.Browser;
 let directory: string;
 let launch: string;
+let github: GitHub.Served;
 
 /** The example files each host serves, by the host id in a notebook's address. */
 const files = {
@@ -32,14 +35,21 @@ const files = {
 
 /** The cells each example shows failing on purpose, by the notebook's launcher name. */
 const failing = {
-  "failures.hurl": ["missing", "wrong", "timeout"],
+  "failures.hurl": ["missing", "wrong", "timeout", "follow"],
 } satisfies Record<string, ReadonlyArray<string>>;
+
+/** The GitHub requests one run of every example on a host sends. */
+const budget = new Map([
+  ["hurl", 6],
+  ["compose", 2],
+]);
 
 beforeAll(async () => {
   if (!checkout) {
     return;
   }
   directory = await Fs.mkdtemp(Path.join(Os.tmpdir(), "mori-examples-browser-"));
+  github = await GitHub.serve();
   const web = inject("web");
   const child = Child.spawn(
     "bun",
@@ -55,10 +65,17 @@ beforeAll(async () => {
       web,
       "--marimo",
       checkout,
+      "--variable",
+      `github=${github.url}`,
     ],
     {
       cwd: directory,
-      env: { ...process.env, XDG_STATE_HOME: directory, MARIMO_CHECKOUT: "" },
+      env: {
+        ...process.env,
+        XDG_STATE_HOME: directory,
+        MARIMO_CHECKOUT: "",
+        GITHUB_TOKEN: "",
+      },
       stdio: ["ignore", "pipe", "pipe"],
     },
   );
@@ -85,6 +102,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await browser?.close();
+  await github?.close();
   if (demo && demo.exitCode === null) {
     const exited = new Promise<void>((resolve) => {
       demo?.once("exit", () => resolve());
@@ -218,6 +236,7 @@ for (const [host, matches] of Object.entries(files)) {
         }
 
         const report: Record<string, ReadonlyArray<string>> = {};
+        const sent = github.requests.length;
         for (const link of links) {
           const expected: ReadonlyArray<string> =
             Object.entries(failing).find(([name]) => link.text.startsWith(name))?.[1] ??
@@ -231,6 +250,7 @@ for (const [host, matches] of Object.entries(files)) {
         }
         expect(report).toEqual({});
         expect(crashes).toEqual([]);
+        expect(github.requests.length - sent).toBe(budget.get(host) ?? 0);
       } finally {
         await page.close();
       }

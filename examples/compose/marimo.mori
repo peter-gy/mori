@@ -1,0 +1,344 @@
+# mori-compose notebook v1
+# {}
+# %% {"id":"intro","name":"intro","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1052}
+%%md
+# The marimo host protocol
+
+Every host in this demo serves its documents over marimo's
+[host protocol](https://github.com/marimo-team/marimo/blob/main/protocols/host/spec.md),
+the contract between a program that owns notebooks and the clients that work with
+them. This document asks GitHub how the protocol has changed and when it will next
+change, then reads a value from a document on every other host through it.
+
+`%%hurl` fetches marimo's latest releases and the commits that touched
+`protocols/host`. JavaScript flattens GitHub's JSON into rows, DuckDB finds the
+release that shipped each commit, Malloy models the changes per release, and Python
+forecasts when the next release that changes the protocol arrives. JavaScript charts
+the cadence under a live input, and Lua draws the values that crossed the protocol to
+reach this document.
+
+A run of the whole document sends GitHub two requests, two of the 60 an hour it
+answers without a token. **publish** and **write** at the end change the
+JavaScript host, so they wait until you run them.
+# %% {"id":"cadence-note","name":"cadence-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":200}
+%%md
+## How often marimo ships
+
+`recent` is how many of the latest releases to learn the cadence from. Drag it under
+**Inputs** and **releases** asks GitHub for that many again, one request each time.
+# %% {"id":"recent","name":"recent","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":67}
+%%js
+const recent = mori.live(40, { min: 10, max: 100, step: 10 });
+# %% {"id":"releases","name":"releases","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":227}
+%%hurl
+GET {{github}}/repos/marimo-team/marimo/releases
+Accept: application/vnd.github+json
+X-GitHub-Api-Version: 2022-11-28
+Authorization: {{github_auth}}
+[Query]
+per_page: {{recent}}
+HTTP 200
+[Captures]
+releases: jsonpath "$"
+# %% {"id":"commits","name":"commits","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":239}
+%%hurl
+GET {{github}}/repos/marimo-team/marimo/commits
+Accept: application/vnd.github+json
+X-GitHub-Api-Version: 2022-11-28
+Authorization: {{github_auth}}
+[Query]
+path: protocols/host
+per_page: 100
+HTTP 200
+[Captures]
+commits: jsonpath "$"
+# %% {"id":"rows","name":"rows","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":569}
+%%js
+// GitHub nests a commit's date and message, and a release's author, as objects.
+// DuckDB and Malloy read flat rows, so keep the fields the queries below need.
+const shipped = releases
+  .filter((release) => !release.draft && !release.prerelease)
+  .map((release) => ({ release: release.tag_name, published: release.published_at }));
+const touched = commits.map((commit) => ({
+  sha: commit.sha.slice(0, 7),
+  committed: commit.commit.committer.date,
+  title: commit.commit.message.split("\n")[0],
+  author: commit.author?.login ?? commit.commit.author.name,
+}));
+# %% {"id":"cadence","name":"cadence","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":249}
+%%sql
+cadence = mo.sql(f"""
+SELECT release, published::TIMESTAMPTZ AS published,
+  round(date_diff('minute', lag(published::TIMESTAMPTZ) OVER (ORDER BY published),
+    published::TIMESTAMPTZ) / 1440.0, 1) AS days
+FROM shipped
+ORDER BY published
+""")
+# %% {"id":"changes-note","name":"changes-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":235}
+%%md
+## What changed in the protocol
+
+A commit reaches people in the first release published after it. DuckDB's `ASOF`
+join pairs each commit with that release, and a commit newer than every release
+waits on `main` with no release yet.
+# %% {"id":"changes","name":"changes","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":216}
+%%sql
+changes = mo.sql(f"""
+SELECT c.sha, c.committed::TIMESTAMPTZ AS committed, c.title, c.author, r.release
+FROM touched c
+ASOF LEFT JOIN cadence r ON c.committed::TIMESTAMPTZ <= r.published
+ORDER BY committed
+""")
+# %% {"id":"protocol","name":"protocol","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":224}
+%%malloy
+source: protocol is changes extend {
+  dimension: shipped_in is release ?? 'main'
+  measure:
+    commits is count()
+    authors is count(author)
+    first_commit is min(committed)
+    last_commit is max(committed)
+}
+# %% {"id":"by_release","name":"by_release","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":150}
+%%malloy
+query: by_release is protocol -> {
+  group_by: shipped_in
+  aggregate: commits, authors, first_commit, last_commit
+  order_by: first_commit
+}
+# %% {"id":"chart","name":"chart","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":451}
+%%js
+const _commits = new Map(by_release.map((row) => [row.shipped_in, row.commits]));
+chart.bar(
+  cadence.slice(1).map((row) => ({
+    release: row.release,
+    days: row.days,
+    protocol: _commits.get(row.release) ?? 0,
+  })),
+  {
+    x: "release",
+    y: ["days", "protocol"],
+    labels: { days: "Days since the release before", protocol: "Commits to protocols/host" },
+    title: "marimo releases and the protocol changes they shipped",
+  },
+)
+# %% {"id":"forecast-note","name":"forecast-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":488}
+%%md
+## When does it change next?
+
+A client author wants to know when the protocol moves again. Python learns two
+things from the rows above: the gaps between releases, from `cadence`, and how many
+releases since the protocol's first commit changed it, from `by_release`. It samples
+a chance from those releases, then steps forward one gap at a time, each drawn from
+the observed gaps, until a release changes the protocol. Commits waiting on `main`
+mean the very next release ships them.
+# %% {"id":"next_change","name":"next_change","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":2156}
+%%python
+import datetime as _dt
+import random as _random
+
+import marimo as _mo
+
+
+def _when(text):
+    return _dt.datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+
+
+_gaps = [row["days"] for row in cadence if row["days"] is not None]
+_first = min(_when(row["committed"]) for row in changes)
+_since = [row["release"] for row in cadence if _when(row["published"]) >= _first]
+_changed = {row["shipped_in"] for row in by_release}
+_hits = sum(release in _changed for release in _since)
+_waiting = sum(row["commits"] for row in by_release if row["shipped_in"] == "main")
+_last = max(_when(row["published"]) for row in cadence)
+_quiet = max(0.0, (_dt.datetime.now(_dt.UTC) - _last).total_seconds() / 86400)
+# The next release has not come yet, so its gap is one of those longer than the
+# quiet days since the last.
+_longer = [gap for gap in _gaps if gap > _quiet] or [_quiet]
+_rng = _random.Random(7)
+_draws = []
+for _ in range(4000):
+    _chance = 1.0 if _waiting else _rng.betavariate(1 + _hits, 1 + len(_since) - _hits)
+    _days = _rng.choice(_longer)
+    while _rng.random() >= _chance:
+        _days += _rng.choice(_gaps)
+    _draws.append(_days)
+_draws.sort()
+
+
+def _date(share):
+    return (_last + _dt.timedelta(days=_draws[int(share * (len(_draws) - 1))])).date()
+
+
+def _day(date):
+    return f"{date.day} {date:%B}"
+
+
+next_change = {
+    "releases": len(_since),
+    "changed": _hits,
+    "waiting": _waiting,
+    "likely": _date(0.5).isoformat(),
+    "early": _date(0.1).isoformat(),
+    "late": _date(0.9).isoformat(),
+}
+_mo.md(
+    f"Of the **{len(_since)}** releases since the protocol's first commit on "
+    f"{_day(_first)} {_first.year}, **{_hits}** changed it. "
+    + (
+        f"**{_waiting}** {'commit' if _waiting == 1 else 'commits'} to it "
+        f"{'waits' if _waiting == 1 else 'wait'} on `main`, so the next release ships "
+        f"{'it' if _waiting == 1 else 'them'}. "
+        if _waiting
+        else ""
+    )
+    + f"The next release that changes the protocol most likely lands around "
+    f"**{_day(_date(0.5))}**, and eight times in ten between {_day(_date(0.1))} "
+    f"and {_day(_date(0.9))} {_date(0.9).year}."
+)
+# %% {"id":"wire-note","name":"wire-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":368}
+%%md
+## Every host speaks it
+
+Each link below reads one value from a document on another host the way any
+client would: a `mori.value.read` request on the mori hosts, and a scratch run on
+marimo's own. `sentence` has crossed the protocol twice: **protocol.hurl** wrote a
+JavaScript document over HTTP and read the value back, and this link reads it from
+the Hurl host.
+# %% {"id":"research","name":"research","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":55}
+%%link sql:../sql/research_graph.sqlite
+venues = venues
+# %% {"id":"pricing","name":"pricing","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":38}
+%%link js:../js/pricing.js
+arpu = arpu
+# %% {"id":"automata","name":"automata","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":42}
+%%link lua:../lua/automata.lua
+rule = rule
+# %% {"id":"shop","name":"shop","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":53}
+%%link malloy:../malloy/shop.malloynb
+region = region
+# %% {"id":"tour","name":"tour","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":53}
+%%link hurl:../hurl/protocol.hurl
+sentence = sentence
+# %% {"id":"cafe","name":"cafe","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":36}
+%%link ./coffee.mori
+hourly = hourly
+# %% {"id":"carbon","name":"carbon","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":58}
+%%link python:../python/carbon_budget.py
+budgets = budgets
+# %% {"id":"wire","name":"wire","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":786}
+%%js
+const _bytes = (value) => new TextEncoder().encode(JSON.stringify(value)).length;
+const _preview = (value) => {
+  const text = typeof value === "number" ? String(Number(value.toFixed(2))) : JSON.stringify(value);
+  return text.length > 24 ? text.slice(0, 23) + "…" : text;
+};
+const wire = [
+  ["DuckDB + SQLite", "research_graph.sqlite", "venues", venues],
+  ["JavaScript", "pricing.js", "arpu", arpu],
+  ["Lua", "automata.lua", "rule", rule],
+  ["Malloy", "shop.malloynb", "region", region],
+  ["Hurl", "protocol.hurl", "sentence", sentence],
+  ["Composite", "coffee.mori", "hourly", hourly],
+  ["marimo", "carbon_budget.py", "budgets", budgets],
+].map(([host, document, name, value]) => ({
+  host,
+  document,
+  name,
+  bytes: _bytes(value),
+  preview: _preview(value),
+}));
+wire
+# %% {"id":"drawing","name":"drawing","config":{"column":null,"disabled":false,"hide_code":true,"expand_output":false},"length":1890}
+%%lua
+-- The hosts sit on a ring around this document. Each link's value travels in along
+-- its spoke as a stream of dots, one more dot for every tenfold of its bytes.
+local _w, _h = 840, 600
+local _cx, _cy, _r = 420, 310, 190
+local _c = draw.canvas(_w, _h, {
+  title = "Values crossing the host protocol",
+  description = string.format("%d documents on other hosts each send a value to marimo.mori.", #wire),
+  fps = 20,
+})
+local _spokes = {}
+for i, row in ipairs(wire) do
+  local angle = -math.pi / 2 + (i - 1) * 2 * math.pi / #wire
+  local x, y = _cx + _r * math.cos(angle), _cy + _r * math.sin(angle)
+  local color = draw.palette[(i - 1) % #draw.palette + 1]
+  _spokes[i] = { x = x, y = y, color = color, dots = math.max(1, math.ceil(math.log(row.bytes, 10))) }
+  _c:line(x, y, _cx, _cy, { stroke = draw.grid, width = 1.5 })
+  _c:circle(x, y, 9, { fill = color })
+  local anchor = x < _cx - 20 and "end" or (x > _cx + 20 and "start" or "middle")
+  local dx = anchor == "end" and -16 or (anchor == "start" and 16 or 0)
+  local dy = y < _cy and (anchor == "middle" and -62 or -30) or 22
+  _c:text(x + dx, y + dy, row.host, { fill = draw.ink, size = 13, weight = 700, anchor = anchor })
+  _c:text(x + dx, y + dy + 16, row.document, { fill = draw.muted, size = 12, anchor = anchor })
+  _c:text(x + dx, y + dy + 32, row.name .. " = " .. row.preview, { fill = draw.muted, size = 11, anchor = anchor, font = "mono" })
+end
+_c:circle(_cx, _cy, 42, { fill = draw.ink })
+_c:text(_cx, _cy + 4, "marimo.mori", { fill = "#ffffff", size = 11, weight = 700, anchor = "middle" })
+
+for frame = 0, 39 do
+  _c:frame()
+  for _, spoke in ipairs(_spokes) do
+    for d = 1, spoke.dots do
+      local t = ((frame / 40) + (d - 1) / spoke.dots) % 1
+      local x = spoke.x + (_cx - spoke.x) * t
+      local y = spoke.y + (_cy - spoke.y) * t
+      _c:circle(x, y, 3.5, { fill = spoke.color })
+    end
+  end
+end
+_c
+# %% {"id":"publish-note","name":"publish-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":478}
+%%md
+## Hand the forecast on
+
+**publish** creates `protocol-forecast.js` on the JavaScript host, and **write**
+fills it with the forecast as a JavaScript document of its own and saves it. Both change another
+host, so each waits until you run it, **publish** first. Open the JavaScript host
+afterwards to find the document. Publishing again answers `409 conflict`, the
+protocol's answer for a path that already holds a file, so delete the document
+there before you publish again.
+# %% {"id":"publish","name":"publish","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":196}
+%%hurl
+POST {{js_api}}/notebooks
+Authorization: Bearer {{js_token}}
+Idempotency-Key: {{newUuid}}
+{"project_id": "js", "path": "protocol-forecast.js"}
+HTTP 201
+[Captures]
+published: jsonpath "$.id"
+# %% {"id":"publication","name":"publication","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":472}
+%%js
+const publication = JSON.stringify({
+  changes: [
+    {
+      kind: "create_cell",
+      cell: { id: "forecast", code: `const forecast = ${JSON.stringify(next_change, null, 2)};` },
+    },
+    {
+      kind: "create_cell",
+      cell: {
+        id: "summary",
+        code: "md`The next marimo release that changes the host protocol lands around **${forecast.likely}**, and eight times in ten between ${forecast.early} and ${forecast.late}.`",
+      },
+    },
+  ],
+});
+# %% {"id":"write","name":"write","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":302}
+%%hurl
+POST {{js_api}}/notebooks/{{published}}/edits
+Authorization: Bearer {{js_token}}
+Idempotency-Key: {{newUuid}}
+Content-Type: application/json
+```
+{{publication}}
+```
+HTTP 200
+
+POST {{js_api}}/notebooks/{{published}}/save
+Authorization: Bearer {{js_token}}
+Idempotency-Key: {{newUuid}}
+{}
+HTTP 200

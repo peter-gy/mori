@@ -209,14 +209,13 @@ describe("discovering composite notebooks", () => {
 
     try {
       expect(await writeExamples(root)).toEqual([
-        NodePath.join(root, "catalog.mori"),
         NodePath.join(root, "checkout.mori"),
         NodePath.join(root, "coffee.mori"),
         NodePath.join(root, "conference.mori"),
         NodePath.join(root, "fireflies.mori"),
+        NodePath.join(root, "marimo.mori"),
         NodePath.join(root, "members.mori"),
         NodePath.join(root, "rides.mori"),
-        NodePath.join(root, "roastery.mori"),
       ]);
 
       const s = await open({}, { root, state: NodePath.join(parent, "state") });
@@ -227,14 +226,13 @@ describe("discovering composite notebooks", () => {
             .map((record) => record.path)
             .toSorted((a, b) => String(a).localeCompare(String(b))),
         ).toEqual([
-          "catalog.mori",
           "checkout.mori",
           "coffee.mori",
           "conference.mori",
           "fireflies.mori",
+          "marimo.mori",
           "members.mori",
           "rides.mori",
-          "roastery.mori",
         ]);
       } finally {
         await s.close();
