@@ -1,9 +1,8 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
   "treatConfigHintsAsErrors": true,
-  // `mori demo` runs marimo through uv from a marimo checkout, and setup checks the
-  // Hurl on PATH, which the Hurl host runs.
-  "ignoreBinaries": ["uv", "hurl"],
+  // `mori demo` runs marimo through uv from a marimo checkout.
+  "ignoreBinaries": ["uv"],
   // @mori/design loads its fonts with CSS `@import`, which knip doesn't read.
   "ignoreDependencies": [
     "@fontsource-variable/inter",

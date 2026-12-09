@@ -20,13 +20,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      # pixi.toml pins Bun, Node, uv, and Hurl, and pixi.lock resolves them.
+      - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
         with:
-          node-version: 24.16.0
-          package-manager-cache: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version-file: package.json
+          pixi-version: v0.85.0
+          activate-environment: true
 
       - name: Cache Bun downloads
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -67,8 +65,6 @@ jobs:
 
   test:
     name: Test (${{ matrix.suite }}${{ matrix.shard && format(' {0}/{1}', matrix.shard, matrix.shards) || '' }})
-    # Hurl's Linux release links libxml2.so.2, which Ubuntu 24.04 ships and 26.04
-    # replaced with libxml2.so.16, so the tests run on 24.04.
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ matrix.minutes }}
     strategy:
@@ -86,13 +82,10 @@ jobs:
           - { suite: conformance, minutes: 35 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
         with:
-          node-version: 24.16.0
-          package-manager-cache: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version-file: package.json
+          pixi-version: v0.85.0
+          activate-environment: true
 
       - name: Cache Bun downloads
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -101,33 +94,11 @@ jobs:
           key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock') }}
           restore-keys: bun-${{ runner.os }}-${{ runner.arch }}-
 
-      # The root package.json pins the version, and SHA256 is the checksum of that
-      # version's release archive, which Hurl publishes beside it as a .sha256 file.
-      - name: Install the pinned Hurl
-        if: matrix.suite != 'pure'
-        env:
-          SHA256: b497e7ab328100c507f1f3323ebe7cc5990d831ae4f9473b74d40b02971da4ca
-        run: |
-          version="$(bun -p 'require("./package.json").hurl.version')"
-          name="hurl-$version-x86_64-unknown-linux-gnu"
-          curl -fsSL -o "$RUNNER_TEMP/$name.tar.gz" "https://github.com/Orange-OpenSource/hurl/releases/download/$version/$name.tar.gz"
-          echo "$SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/$name/bin" >> "$GITHUB_PATH"
-          test "$("$RUNNER_TEMP/$name/bin/hurl" --version | awk 'NR == 1 { print $2 }')" = "$version"
-
       - name: Prepare the pinned marimo checkout
         run: |
           bun setup --checks
           echo "MARIMO_CHECKOUT=$(bun -p 'require("node:path").resolve(".cache/marimo", require("./package.json").marimo.revision)')" >> "$GITHUB_ENV"
           echo "CPUs: $(nproc), Node availableParallelism: $(node -p 'require("node:os").availableParallelism()')"
-
-      - name: Install uv
-        if: matrix.suite != 'pure'
-        run: |
-          python3 -m venv "$RUNNER_TEMP/uv"
-          "$RUNNER_TEMP/uv/bin/pip" install uv==0.13.10
-          echo "$RUNNER_TEMP/uv/bin" >> "$GITHUB_PATH"
 
       - name: Prepare the Python engine
         if: matrix.suite != 'pure'

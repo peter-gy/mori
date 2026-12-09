@@ -10,3 +10,4 @@ vendor/*
 __marimo__/
 mori-examples/
 __pycache__/
+.pixi/

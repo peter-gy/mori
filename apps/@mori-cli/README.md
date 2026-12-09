@@ -2,7 +2,7 @@
 
 The `mori` command runs hosts, opens them in the browser, and works with the documents of any host on this machine.
 
-Start with the [local demo](../../README.md#getting-started), then follow the [data workspace walkthrough](../@mori-web/README.md#query-the-demo-data). In this guide, `mori` means `bun apps/@mori-cli/src/main.ts` run at the repository root.
+Start with the [local demo](../../README.md#getting-started), then follow the [data workspace walkthrough](../@mori-web/README.md#query-the-demo-data). In this guide, `mori` means `pixi run mori` at the repository root, which runs the CLI with the Bun and Hurl that the repository's pixi.lock pins.
 
 `mori demo [dir]` builds its example data under the given directory, which defaults to `./mori-examples`. It preserves populated example directories and runs the source cells needed by the linked examples. Use a fresh directory for a new demo. Set `MARIMO_CHECKOUT` or pass `--marimo <checkout>` to add the Python host and the composite host's Python engine.
 
@@ -50,7 +50,7 @@ A `.duckdb` or `.sqlite` file uses its own engine and SQL dialect. Tabular files
 Pass `--allow-import` when serving an existing project directory where the host may store uploaded files. A regular local project can open files already on disk with the default settings.
 
 ```sh
-bun apps/@mori-cli/src/main.ts serve sql ./datasets --allow-import
+pixi run mori serve sql ./datasets --allow-import
 ```
 
 With `mori web` running, choose **Import data** on the SQL host. Choose a local file or enter a file URL the browser can read. URL servers must allow cross-origin reads from the web app. Imports accept up to 16 MiB and store the original in `datasets/.mori-imports`. Use a new filename for each file. A URL import opens a file as local data. To connect to a running host, use its host-protocol URL and token in **Add host** on the gateway's loopback page. [Browser imports](../@mori-web/README.md#manage-documents)
@@ -75,7 +75,7 @@ Set `--data-engine sqlite` for SQLite tabular snapshots and use `"source_1"."dat
 With the demo running, use `mori hosts` to find the workspace ID on the `research_graph.sqlite` row for the demo SQL host. Set `document_id` to that ID. The query adds a cell to the SQLite document and prints 24 rows.
 
 ```sh
-bun apps/@mori-cli/src/main.ts query "$document_id" \
+pixi run mori query "$document_id" \
   'SELECT name, papers, mean_citations FROM venue_impact ORDER BY name'
 ```
 

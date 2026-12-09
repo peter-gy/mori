@@ -2,7 +2,6 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
-import { hurl } from "../package.json";
 import * as Marimo from "./marimo.ts";
 
 // CI reuses the committed lockfile instead of resolving dependencies again.
@@ -82,11 +81,11 @@ if (!/^pnpm@\d+\.\d+\.\d+$/.test(upstream.packageManager)) {
   throw new Error(`Unsupported upstream package manager: ${upstream.packageManager}`);
 }
 const packages = ["host-protocol", "client"] as const;
-run("bun", [
-  "x",
-  "--trust",
-  "--package",
-  upstream.packageManager,
+run("npm", [
+  "exec",
+  "--yes",
+  `--package=${upstream.packageManager}`,
+  "--",
   "pnpm",
   "install",
   "--frozen-lockfile",
@@ -145,19 +144,10 @@ run(
 );
 process.stdout.write(`Prepared marimo ${revision}\n`);
 
-// The Hurl host and %%hurl cells run the `hurl` and `hurlfmt` on PATH, at the version
-// package.json pins. Setup reports what it finds and goes on without it.
-const pinned = hurl.version;
-let found: string | undefined;
-try {
-  found = /^hurl (\S+)/.exec(
-    NodeChildProcess.execFileSync("hurl", ["--version"], { encoding: "utf8" }),
-  )?.[1];
-} catch {
-  found = undefined;
+// pixi.toml pins Bun, Node, uv, and Hurl. Outside `pixi run`, the tools on PATH may be
+// other versions or missing, and the Hurl host stays off without Hurl.
+if (process.env.PIXI_PROJECT_ROOT === undefined) {
+  process.stdout.write(
+    "Run mori through `pixi run` to use the Bun, Node, uv, and Hurl that pixi.lock pins.\n",
+  );
 }
-process.stdout.write(
-  found === pinned
-    ? `Found hurl ${found}\n`
-    : `${found === undefined ? "No hurl on PATH" : `Found hurl ${found}`}, and mori pins Hurl ${pinned} for the Hurl host and %%hurl cells. Install it from https://hurl.dev/docs/installation.html, such as with \`brew install hurl\`.\n`,
-);

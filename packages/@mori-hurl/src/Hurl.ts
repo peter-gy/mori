@@ -44,7 +44,7 @@ export class HurlError extends Schema.TaggedError<HurlError>()("HurlError", {
 
 /** How to install Hurl, as a message names it. */
 export const installHint =
-  "Install Hurl 8.1 from https://hurl.dev/docs/installation.html, such as with `brew install hurl`.";
+  "Run mori through `pixi run` in the mori repository, which provides the Hurl that pixi.lock pins.";
 
 /** The paths of the two binaries. */
 export interface Binaries {

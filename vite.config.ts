@@ -57,7 +57,7 @@ export default Vite.defineConfig({
       reportOnFailure: true,
     },
   },
-  fmt: { printWidth: 88 },
+  fmt: { printWidth: 88, ignorePatterns: ["pixi.lock"] },
   lint: {
     extends: [cloudflare],
     env: cloudflare.env,

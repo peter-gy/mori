@@ -80,7 +80,7 @@ A host that serves notebooks it does not trust, or whose network reaches private
 
 ## Installing Hurl
 
-The root `package.json` pins Hurl under `hurl.version`, and a host runs the `hurl` and `hurlfmt` on `PATH`, or in an explicit `binaries` directory. `bun setup` reports the version it finds against the pin and says how to install Hurl. CI downloads the pinned version's `x86_64-unknown-linux-gnu` archive from Hurl's GitHub release, checks it against the SHA-256 the workflow names, which Hurl publishes beside it, and puts its `bin` on `PATH`. The archive links `libxml2.so.2`, which Ubuntu 24.04 ships and 26.04 replaced with `libxml2.so.16`, so the test jobs run on `ubuntu-24.04`. Updating Hurl changes the pin and that checksum together. `mori demo` starts without the Hurl host and says how to install Hurl when none is found.
+[pixi.toml](../../pixi.toml) pins Hurl with the rest of the repository's toolchain, and a host runs the `hurl` and `hurlfmt` on `PATH`, or in an explicit `binaries` directory. `pixi run` puts the pinned Hurl on `PATH` locally, and CI installs the same lock through `prefix-dev/setup-pixi`, so updating Hurl changes `pixi.toml` and `pixi.lock` together. `mori demo` starts without the Hurl host and says how to get Hurl when none is found.
 
 ## Open ideas
 

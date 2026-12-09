@@ -6,21 +6,21 @@ mori is a local data workspace for people and coding agents who build and explor
 
 ## Getting started
 
-Install [Bun](https://bun.sh/), the JavaScript runtime and workspace manager, along with Git and [Node.js 24.16+ on the 24.x line or Node.js 26+](https://nodejs.org/download/release/v24.16.0/docs/api/sqlite.html#databaseserializedbname) on `PATH` for the [SQLite](https://sqlite.org/) embedded database worker. The HTTP documents need [Hurl](https://hurl.dev) 8.1 on `PATH`, such as from `brew install hurl`, and the demo runs without them otherwise.
+Install Git and [pixi](https://pixi.sh/latest/#installation), a cross-platform package manager. `pixi run` runs every command below with the tools that [pixi.toml](pixi.toml) pins and [pixi.lock](pixi.lock) resolves: [Bun](https://bun.sh/), the JavaScript runtime and workspace manager, Node.js for the [SQLite](https://sqlite.org/) embedded database worker, [uv](https://docs.astral.sh/uv/) to launch marimo, and [Hurl](https://hurl.dev) for the HTTP documents. The first `pixi run` installs them into `.pixi` in the repository.
 
 Clone the repository, fetch the pinned marimo protocol packages, and build the web app:
 
 ```sh
 git clone https://github.com/peter-gy/mori.git
 cd mori
-bun setup
-bun run --cwd apps/@mori-web build
+pixi run setup
+pixi run build-web
 ```
 
 Start the local demo in a temporary directory:
 
 ```sh
-bun apps/@mori-cli/src/main.ts demo "$(mktemp -d)" --port 0 --no-discovery --print-launch-link
+pixi run demo "$(mktemp -d)" --port 0 --no-discovery --print-launch-link
 ```
 
 The command seeds example databases and documents, starts local hosts on loopback, and prints their addresses with a private `web` launch link:
@@ -46,10 +46,10 @@ Open the printed `web` link in a browser to see the host launcher with the examp
 
 ### Add Python
 
-Install [uv](https://docs.astral.sh/uv/), the Python package manager used to launch marimo, and pass the fetched marimo checkout to the demo:
+Pass the marimo checkout that setup fetched to the demo, which launches marimo through uv:
 
 ```sh
-bun apps/@mori-cli/src/main.ts demo "$(mktemp -d)" --port 0 --no-discovery --print-launch-link --marimo ".cache/marimo/$(bun -p 'require("./package.json").marimo.revision')"
+pixi run demo "$(mktemp -d)" --port 0 --no-discovery --print-launch-link --marimo ".cache/marimo/$(pixi run bun -p 'require("./package.json").marimo.revision')"
 ```
 
 The demo now also starts marimo's Python host and enables Python cells and links to Python documents in composite documents. Open **marimo.mori** under **Composite** and choose **Run document**: it fetches marimo's releases and the commits to its host protocol from GitHub, forecasts the next protocol change across DuckDB, Malloy, Python, JavaScript, and Lua, and links a document on every other host. The GitHub documents spend a few of the 60 requests an hour GitHub answers without a token, and set `GITHUB_TOKEN` before you start the demo to send a token instead, as the [CLI README](apps/@mori-cli/README.md#embedding) explains.
@@ -67,7 +67,7 @@ The demo now also starts marimo's Python host and enables Python cells and links
 Start a host for your own files in one terminal, then open the web app in another. For example, serve the bundled composite examples:
 
 ```sh
-bun apps/@mori-cli/src/main.ts serve compose examples/compose --port 0
+pixi run mori serve compose examples/compose --port 0
 ```
 
 ```text
@@ -82,7 +82,7 @@ Open it with `mori web`. Ctrl-C to stop.
 Then start the web gateway to discover running local hosts, including stock `marimo edit` sessions, and print a launch link:
 
 ```sh
-bun apps/@mori-cli/src/main.ts web --port 0 --print-launch-link
+pixi run mori web --port 0 --print-launch-link
 ```
 
 ```text
@@ -93,7 +93,7 @@ mori web
 Ctrl-C to stop
 ```
 
-In the table below, `mori` stands for `bun apps/@mori-cli/src/main.ts` run at the repository root.
+In the table below, `mori` stands for `pixi run mori` at the repository root.
 
 | Command                        | Serves                                                                     | Guide                                             |
 | ------------------------------ | -------------------------------------------------------------------------- | ------------------------------------------------- |
@@ -112,15 +112,23 @@ Run `mori hosts` to list active hosts and documents from a terminal. Pass `--gra
 `mori mcp` exposes every running host's documents over [MCP](https://modelcontextprotocol.io/), the Model Context Protocol for tool-calling agents over stdio. With a host or demo running, register it with Claude Code from the repository root:
 
 ```sh
-claude mcp add mori -- bun "$PWD/apps/@mori-cli/src/main.ts" mcp --name claude
+claude mcp add mori -- pixi run --manifest-path "$PWD/pixi.toml" mori mcp --name claude
 ```
 
 For Codex, add the server to `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.mori]
-command = "bun"
-args = ["/path/to/mori/apps/@mori-cli/src/main.ts", "mcp", "--name", "codex"]
+command = "pixi"
+args = [
+  "run",
+  "--manifest-path",
+  "/path/to/mori/pixi.toml",
+  "mori",
+  "mcp",
+  "--name",
+  "codex",
+]
 ```
 
 Every host protocol operation appears as a tool (such as `runtime_run` and `notebook_edit`), beside `catalog_read`, `guide_read`, `notebook_read`, `notebook_follow`, `notebook_configure`, and `notebook_render`. Each host declares a guide for its runtime and syntax, and `notebook_read` delivers unread guide sections automatically. Connected agents show up in the browser as live attachments named by `--name`, and host tokens never leave the server. Pass `--host <id>` (repeatable) to restrict which hosts an agent can access.
@@ -128,8 +136,8 @@ Every host protocol operation appears as a tool (such as `runtime_run` and `note
 `mori agent` runs the same tools from a shell with JSON input and JSON output. With the demo running, update a live binding or render a cell output to PNG:
 
 ```sh
-bun apps/@mori-cli/src/main.ts agent binding_commit '{"host": "mori-lua", "notebook": "physics.lua", "id": "gravity", "value": 120}'
-bun apps/@mori-cli/src/main.ts agent notebook_render '{"host": "mori-compose", "notebook": "coffee.mori", "cell": "chart"}'
+pixi run mori agent binding_commit '{"host": "mori-lua", "notebook": "physics.lua", "id": "gravity", "value": 120}'
+pixi run mori agent notebook_render '{"host": "mori-compose", "notebook": "coffee.mori", "cell": "chart"}'
 ```
 
 The first command starts the Lua runtime if needed, commits `gravity` at revision 1 with value `120`, and prints the JSON run results for every dependent cell (`simulate`, `scene`, `heights`, and `summary`) while leaving the cell's source unchanged. The second renders the `chart` cell to a PNG under `~/.cache/mori/renders` and prints its dimensions, alt text, and `path`. `notebook_render` also accepts a `frame` id or `"canvas": true`. See [@mori/agent](packages/@mori-agent/README.md) and [@mori/render](packages/@mori-render/README.md) for details.

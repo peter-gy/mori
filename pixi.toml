@@ -1,0 +1,29 @@
+# The toolchain every mori command runs with. pixi.lock pins each package exactly.
+[workspace]
+name = "mori"
+channels = ["conda-forge"]
+platforms = ["osx-arm64", "osx-64", "linux-64", "linux-aarch64"]
+requires-pixi = ">=0.85"
+
+[dependencies]
+bun = "==1.4.2"
+nodejs = "==24.22.3"
+uv = "==0.13.9"
+hurl = "==8.1.0"
+
+[tasks]
+setup = "bun run setup"
+check = "bun run check"
+knip = "bun run knip"
+format = "bun run format"
+verify = "bun run verify"
+verify-drift = "bun run verify:drift"
+test = "bun run test"
+test-pure = "bun run test:pure"
+test-coverage = "bun run test:coverage"
+test-integration = "bun run test:integration"
+test-browser = "bun run test:browser"
+build-web = { cmd = "bun run build", cwd = "apps/@mori-web" }
+conformance = "python3 scripts/conformance.py"
+mori = "bun apps/@mori-cli/src/main.ts"
+demo = "bun apps/@mori-cli/src/main.ts demo"

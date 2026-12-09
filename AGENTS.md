@@ -2,24 +2,28 @@
 
 ## Setup
 
+Install Git and [pixi](https://pixi.sh/latest/#installation), then run setup:
+
 ```sh
-bun setup
+pixi run setup
 ```
 
-Requires Bun and Git. Setup fetches the GitHub revision in the `marimo` field in
-[package.json](package.json), builds marimo's host protocol and client packages with
-the pnpm version that checkout declares, copies them into [vendor](vendor/), and
-installs workspace dependencies. It also reports whether [Hurl](https://hurl.dev), the
-HTTP client behind [@mori/hurl](packages/@mori-hurl/README.md), is on `PATH` at the
-version `hurl.version` in [package.json](package.json) pins. Install it with
-`brew install hurl` or from Hurl's installation guide.
+[pixi.toml](pixi.toml) pins the toolchain, and [pixi.lock](pixi.lock) resolves it for
+macOS and Linux: Bun, Node.js, uv, and Hurl. Run every command through `pixi run`, either a task that mirrors a
+[package.json](package.json) script, such as `pixi run test-pure`, or any command, such
+as `pixi run bunx vp lint --fix <path>`. pixi.toml is the one place a tool's version
+lives, so change the version there and run `pixi lock`.
+
+Setup fetches the GitHub revision in the `marimo` field in [package.json](package.json),
+builds marimo's host protocol and client packages with the pnpm version that checkout
+declares, copies them into [vendor](vendor/), and installs workspace dependencies.
 
 ## Local marimo checkout
 
 Run setup with `MARIMO_CHECKOUT` to build the vendored packages from a local checkout.
 
 ```sh
-MARIMO_CHECKOUT=../marimo bun setup
+MARIMO_CHECKOUT=../marimo pixi run setup
 ```
 
 Setup installs the upstream workspace dependencies it needs and regenerates the host
@@ -94,7 +98,7 @@ A host declares what agents need to know about its notebooks as a `Guide` from [
 
 ## Lint
 
-`bun run check` lints with [@cloudflare/oxlint-config](https://github.com/cloudflare/oxlint-config)
+`pixi run check` lints with [@cloudflare/oxlint-config](https://github.com/cloudflare/oxlint-config)
 through `lint.extends` in [vite.config.ts](vite.config.ts), with type-aware rules and
 type checking. Fix findings in the code. Run `vp lint --fix <path>` with one path per
 call, then `vp fmt`.
@@ -199,9 +203,9 @@ Run one shard locally the way CI does, and refresh the durations from a CI run's
 reports after adding a slow file or when the shards drift apart:
 
 ```sh
-bunx vp test run --project integration --shard 2/3
+pixi run bunx vp test run --project integration --shard 2/3
 gh run download <run> --pattern 'tests-*' --dir .cache/reports
-bun scripts/shard.ts .cache/reports/*/tests.xml
+pixi run bun scripts/shard.ts .cache/reports/*/tests.xml
 ```
 
 The browser project builds the production web app once per run in
@@ -239,9 +243,9 @@ boolean is a rule checked in every reachable state, `@terminating` marks a state
 where stopping is correct, and `@fair` with `@leadsTo` states liveness.
 
 ```sh
-bun run verify                                            # every spec
-bun run verify -- packages/@mori-core/specs/RunDispatch.tla.ts
-bun run verify:drift                                      # covered files changed since each check
+pixi run verify                                           # every spec
+pixi run verify packages/@mori-core/specs/RunDispatch.tla.ts
+pixi run verify-drift                                     # covered files changed since each check
 ```
 
 Work on a machine in this order:
@@ -257,7 +261,7 @@ Work on a machine in this order:
    rules for what they promise, such as `cancelledRunNeverReachesBackend`. Keep a
    spec under about 10,000 distinct states by using two actors and small bounds.
 3. Make it fail once. Remove the guard a rule depends on, in the spec or in the code
-   it imports, run `bun run verify` on it, read the counterexample, and restore the
+   it imports, run `pixi run verify` on it, read the counterexample, and restore the
    guard. A rule that never failed proves nothing.
 4. Replay every counterexample as a test through the boundary a consumer uses: Host
    operations and the event stream, HTTP, real files, or the calls a backend
@@ -270,7 +274,7 @@ Work on a machine in this order:
    the code once and check that the property shrinks to a short sequence.
 6. Fix the bug where the state is owned, then run the spec, the replay, and the
    property again.
-7. When `bun run verify:drift` warns that a covered file changed, read the change
+7. When `pixi run verify-drift` warns that a covered file changed, read the change
    against the spec, update the spec where the code changed, and record the new
    fingerprints with `node scripts/verify.ts --sync <spec>`.
 
@@ -281,13 +285,14 @@ because a runtime import of Effect makes the generated TLA+ too large to check.
 ## Checks
 
 ```sh
-bun run check
-bun run knip
-bun run format
-bun run verify
-bun run test              # every project in turn
-bun run test:pure
-bun run test:coverage     # pure, with V8 coverage
-bun run test:integration  # needs MARIMO_CHECKOUT for the Python tests
-bun run test:browser      # needs `bunx playwright install chromium` in apps/@mori-cli
+pixi run check
+pixi run knip
+pixi run format
+pixi run verify
+pixi run test              # every project in turn
+pixi run test-pure
+pixi run test-coverage     # pure, with V8 coverage
+pixi run test-integration  # needs MARIMO_CHECKOUT for the Python tests
+pixi run test-browser      # needs `bunx playwright install chromium` in apps/@mori-cli
+pixi run conformance lua   # one host against marimo's conformance suite
 ```
