@@ -1338,6 +1338,13 @@ export const layer = toolkit.toLayer(
               idempotencyKey: hosts.key(),
             }),
           );
+          // The reply can arrive before the catalog event, and a followed catalog is
+          // what notebook_read resolves the id against. A closed one rejects at once.
+          yield* Effect.ignore(
+            Effect.tryPromise(() =>
+              found.catalog.waitFor((state) => state.notebooks.has(created.id)),
+            ),
+          );
           return json({
             notebook: created,
             next: "Call notebook_read with its id to start working in it.",
