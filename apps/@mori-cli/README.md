@@ -27,6 +27,8 @@ Start with the [local demo](../../README.md#getting-started), then follow the [d
 | `mori query <document> <code>` | Writes a query cell, runs it, and prints the result                                                                                                                                                                                                 |
 | `mori audit [document]`        | Runs the auditor agent and prints its report                                                                                                                                                                                                        |
 
+Every command accepts `--help` (`-h`), `--version` (`-v`), `--log-level`, and `--completions <bash|zsh|fish|powershell|sh|pwsh>` from Effect's CLI runtime.
+
 ## Connect an agent
 
 `mori mcp` serves the agent toolkit over MCP on stdio for a harness to launch, and `mori agent` runs the same tools from a shell. Both find hosts through local discovery, or connect to one host with `--url` and `--token-file`. `--host <id>` limits them to the hosts you name, and `--name` sets the name people see on the agent's attachment, which defaults to `MORI_AGENT_NAME` or `agent`.

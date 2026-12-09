@@ -1,5 +1,5 @@
 /**
- * Waits for the signals that ask `mori` to shut down.
+ * Waits for the signals that ask `mori` to shut down and protects teardown stdio.
  *
  * `Ctrl-C` sends `SIGINT`, and process managers, `kill`, and container runtimes send
  * `SIGTERM`. Both go through the same shutdown path, so a server's finalizers, such as
@@ -7,9 +7,13 @@
  *
  * @module
  */
+import { Effect } from "effect";
+import { paint } from "./Terminal.ts";
 
 /** The signals {@link shutdown} waits for. */
 const signals = ["SIGINT", "SIGTERM"] as const;
+
+const SHUTDOWN_FEEDBACK_DELAY_MS = 500;
 
 /**
  * Resolves with the first shutdown signal the process receives.
@@ -40,4 +44,38 @@ export function shutdown(signal?: AbortSignal): Promise<NodeJS.Signals> {
     }
     signal?.addEventListener("abort", stop, { once: true });
   });
+}
+
+let closedStdioIgnored = false;
+
+/**
+ * Prevents `EPIPE` on stdout or stderr from aborting a CLI process before its
+ * Effect finalizers remove discovery records and stop child servers.
+ */
+export const ignoreClosedStdio: Effect.Effect<void> = Effect.sync(() => {
+  if (closedStdioIgnored) {
+    return;
+  }
+  closedStdioIgnored = true;
+  for (const stream of [process.stdout, process.stderr]) {
+    stream.on("error", (error: NodeJS.ErrnoException) => {
+      if (error.code !== "EPIPE") {
+        throw error;
+      }
+    });
+  }
+});
+
+/**
+ * Schedules a quiet notice on stderr if teardown takes longer than 500ms after a
+ * shutdown signal. Returns a cancel callback so fast shutdowns print nothing.
+ */
+export function scheduleShutdownFeedback(
+  delayMs = SHUTDOWN_FEEDBACK_DELAY_MS,
+): () => void {
+  const timer = setTimeout(() => {
+    process.stderr.write(`\n${paint("dim", "Shutting down...")}\n`);
+  }, delayMs);
+  timer.unref();
+  return () => clearTimeout(timer);
 }

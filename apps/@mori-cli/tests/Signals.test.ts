@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vite-plus/test";
+import * as NodeTimers from "node:timers/promises";
+import { describe, expect, it, vi } from "vite-plus/test";
 import * as Signals from "../src/Signals.ts";
 
 const listening = () =>
@@ -22,5 +23,26 @@ describe("shutdown", () => {
     abandon.abort();
 
     expect(listening()).toBe(before);
+  });
+});
+
+describe("scheduleShutdownFeedback", () => {
+  it("stays silent when canceled before the delay elapses", async () => {
+    const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const cancel = Signals.scheduleShutdownFeedback(25);
+    cancel();
+    await NodeTimers.setTimeout(50);
+    expect(write).not.toHaveBeenCalled();
+    write.mockRestore();
+  });
+
+  it("writes a notice to stderr when teardown exceeds the delay", async () => {
+    const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const cancel = Signals.scheduleShutdownFeedback(15);
+    await NodeTimers.setTimeout(40);
+    cancel();
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(String(write.mock.calls[0]?.[0])).toContain("Shutting down...");
+    write.mockRestore();
   });
 });

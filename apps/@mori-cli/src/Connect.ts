@@ -10,6 +10,7 @@
  */
 import { discoverHosts } from "@mori/protocol/Discovery";
 import { Schema } from "effect";
+import { CliError } from "effect/cli";
 import { StreamRefused } from "@mori/clients/Client";
 import * as Session from "@mori/clients/Session";
 
@@ -31,6 +32,10 @@ export interface Flags {
 /** A command failed in a way the person can fix, so it prints without a stack. */
 export class UsageError extends Error {
   override readonly name = "UsageError";
+
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
 }
 
 const apiPath = "/api/marimo/v1";

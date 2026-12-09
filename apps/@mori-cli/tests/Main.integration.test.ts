@@ -538,20 +538,20 @@ async function jsHost() {
 
 describe("mori usage", () => {
   it.each([
-    { args: ["inspect", "--no-run"], reason: "mori inspect does not accept --no-run" },
+    { args: ["inspect", "--no-run"], reason: "Unrecognized flag: --no-run" },
     {
       args: ["query", "n", "SELECT 1", "--start"],
-      reason: "mori query does not accept --start",
+      reason: "Unrecognized flag: --start",
     },
     {
       args: ["serve", "js", ".", "--read-write"],
-      reason: "--read-write applies to mori serve sql",
+      reason: "Unrecognized flag: --read-write",
     },
     {
       args: ["serve", "sql", ".", "--on-cell-change", "lazy"],
-      reason: "--on-cell-change applies to mori serve compose",
+      reason: "Unrecognized flag: --on-cell-change",
     },
-    { args: ["demo", "a", "b"], reason: "Wrong number of arguments for mori demo" },
+    { args: ["demo", "a", "b"], reason: 'Unexpected positional argument: "b"' },
     {
       args: ["hosts", "--url", "invalid"],
       reason: "--url takes a host's http or https URL",
