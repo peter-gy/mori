@@ -29,7 +29,7 @@
     "@marimo-team/host-protocol": "file:../../vendor/host-protocol",
     "@mori/protocol": "workspace:*",
     "apache-arrow": "^21.2.0",
-    "effect": "4.2.0",
+    "effect": "4.2.1",
     "koffi": "3.4.0"
   },
   "devDependencies": {

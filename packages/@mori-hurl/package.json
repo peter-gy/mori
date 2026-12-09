@@ -7,11 +7,11 @@
     "./testing/GitHub": "./tests/GitHub.ts"
   },
   "dependencies": {
-    "@effect/platform-node-shared": "4.2.0",
+    "@effect/platform-node-shared": "4.2.1",
     "@mori/core": "workspace:*",
     "@mori/protocol": "workspace:*",
     "@mori/relations": "workspace:*",
-    "effect": "4.2.0",
+    "effect": "4.2.1",
     "marked": "18.3.0"
   },
   "devDependencies": {

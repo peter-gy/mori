@@ -9,6 +9,7 @@
     "./Serve": "./src/Serve.ts"
   },
   "dependencies": {
+    "@effect/platform-node-shared": "4.2.1",
     "@mori/agent": "workspace:*",
     "@mori/clients": "workspace:*",
     "@mori/compose": "workspace:*",
@@ -21,7 +22,7 @@
     "@mori/protocol": "workspace:*",
     "@mori/render": "workspace:*",
     "@mori/sql": "workspace:*",
-    "effect": "4.2.0"
+    "effect": "4.2.1"
   },
   "devDependencies": {
     "@types/pngjs": "6.0.5",

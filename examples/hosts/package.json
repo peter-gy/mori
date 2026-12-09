@@ -5,7 +5,7 @@
   "dependencies": {
     "@mori/cli": "workspace:*",
     "@mori/core": "workspace:*",
-    "effect": "4.2.0"
+    "effect": "4.2.1"
   },
   "devDependencies": {
     "@marimo-team/client": "file:../../vendor/client",

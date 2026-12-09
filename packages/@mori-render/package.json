@@ -31,7 +31,7 @@
     "@mori/protocol": "workspace:*",
     "@mori/view": "workspace:*",
     "@resvg/resvg-js": "2.6.2",
-    "effect": "4.2.0",
+    "effect": "4.2.1",
     "playwright-core": "1.64.0",
     "vega": "6.4.0",
     "vega-lite": "6.5.0"

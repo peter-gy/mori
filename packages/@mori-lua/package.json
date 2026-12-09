@@ -10,7 +10,7 @@
     "@mori/design": "workspace:*",
     "@mori/protocol": "workspace:*",
     "@mori/relations": "workspace:*",
-    "effect": "4.2.0",
+    "effect": "4.2.1",
     "luaparse": "0.3.1",
     "wasmoon": "1.16.0"
   },

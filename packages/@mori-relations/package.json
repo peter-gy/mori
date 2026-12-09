@@ -9,6 +9,6 @@
   },
   "dependencies": {
     "@mori/protocol": "workspace:*",
-    "effect": "4.2.0"
+    "effect": "4.2.1"
   }
 }

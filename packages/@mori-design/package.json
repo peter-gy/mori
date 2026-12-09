@@ -16,7 +16,7 @@
     "@fontsource-variable/jetbrains-mono": "5.3.0",
     "@malloydata/syntax-highlight": "0.0.441",
     "@shikijs/langs": "4.6.0",
-    "effect": "4.2.0",
+    "effect": "4.2.1",
     "lucide": "1.77.0",
     "shiki": "4.6.0"
   }
