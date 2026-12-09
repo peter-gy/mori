@@ -55,6 +55,14 @@ if (!Marimo.local) {
   }
 }
 const revision = git("rev-parse", "HEAD");
+// marimo resolves its Python dependencies afresh without a uv.lock, and that resolution
+// drifts with PyPI, so a fetched checkout gets the lock mori keeps beside the pin.
+if (!Marimo.local) {
+  await NodeFs.copyFile(
+    NodePath.join(Marimo.root, "scripts", "marimo.uv.lock"),
+    NodePath.join(Marimo.checkout, "uv.lock"),
+  );
+}
 if (Marimo.local && revision !== Marimo.revision) {
   process.stderr.write(
     `MARIMO_CHECKOUT uses ${revision}. The workspace pins ${Marimo.revision}.\n`,

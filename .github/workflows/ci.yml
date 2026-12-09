@@ -105,7 +105,7 @@ jobs:
 
       - name: Prepare the Python engine
         if: matrix.suite != 'pure'
-        run: uv sync --no-dev --extra sql --python 3.13 --project "$MARIMO_CHECKOUT"
+        run: uv sync --locked --no-dev --extra sql --python 3.13 --project "$MARIMO_CHECKOUT"
 
       - name: Install Chromium
         if: matrix.suite == 'browser'

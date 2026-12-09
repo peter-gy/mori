@@ -32,7 +32,10 @@ Setup installs the upstream workspace dependencies it needs and regenerates the 
 protocol and client build outputs in that checkout. Use a dedicated checkout for
 parallel builds. Setup warns if its revision differs from the GitHub pin in
 [package.json](package.json). Update the pin with the checkout's `git rev-parse HEAD`
-when mori adopts a newer protocol. Configure the source in [marimo.ts](scripts/marimo.ts).
+when mori adopts a newer protocol, and refresh [marimo.uv.lock](scripts/marimo.uv.lock)
+with `pixi run uv lock --project <checkout>` and a copy of the checkout's `uv.lock`.
+Setup puts that lock in the checkout it fetches, because marimo keeps no lock of its
+own and resolving its Python dependencies afresh depends on the day. Configure the source in [marimo.ts](scripts/marimo.ts).
 
 ## Host protocol
 
