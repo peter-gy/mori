@@ -116,6 +116,8 @@ export function state(options: {
     phase: "live",
     composite: null,
     links: null,
+    breakpoints: null,
+    configuration: null,
     syntax:
       options.syntax === undefined
         ? null

@@ -191,7 +191,7 @@ An output an HTTP cell made describes the request and response behind it under `
 The contract is Effect [`HttpApi`](https://effect.website/docs/v4/api/effect/http-api/HttpApi), the same way marimo declares `Host.Api`. [`Contract.ts`](../../packages/@mori-protocol/src/Contract.ts) composes marimo's experimental features with mori's features and extensions.
 
 - `Api` is what every mori host serves through `@mori/core`, which type-checks its handlers with `HttpApiBuilder`. A host package serves an extension's routes beside it with `Feature.make`, such as `@mori/sql` with `SqlApi` and `FilesApi`.
-- `ClientApi` adds every extension group. `@mori/protocol/Client` builds an Effect client from it with `HttpApiClient`, so `client["mori.sql"].catalog(...)` is checked against the same schemas the host serves.
+- `ClientApi` adds every extension group, including stock marimo extensions (`marimo.breakpoints` and `marimo.configuration`), and admits unknown SSE event names alongside validated known records. `@mori/protocol/Client` builds an Effect client from it with `HttpApiClient`, decodes unrecognized `application/problem+json` types into `UnknownProblem`, and `proxyAllowlist` derives the gateway's forwarded request headers and response media types directly from `OpenApi.fromApi(ClientApi)`.
 - `bun run --cwd packages/@mori-protocol openapi` prints the OpenAPI document, which the conformance suites validate records and replies against.
 - The agent toolkit reflects `ClientApi` with `HttpApi.reflect`: every operation gets a tool named after its id, described by its summary, and targeted by its route, and the toolkit fails to load when an operation has none. [@mori/agent](../../packages/@mori-agent/README.md)
 

@@ -48,8 +48,9 @@ import * as NodeUtil from "node:util";
 import * as NodeZlib from "node:zlib";
 import { StreamRefused } from "@mori/clients/Client";
 import * as Session from "@mori/clients/Session";
-import { discoverHosts, stateDir } from "@mori/protocol/Discovery";
+import { proxyAllowlist } from "@mori/protocol";
 import { parquetMediaType } from "@mori/protocol/Relations";
+import { discoverHosts, stateDir } from "@mori/protocol/Discovery";
 import type { HostRecordOutput } from "@mori/protocol/Schemas";
 import * as Canvas from "@mori/protocol/Canvas";
 import { Effect, Option, Schema } from "effect";
@@ -349,39 +350,11 @@ async function catalogError(url: string, token: string, signal: AbortSignal) {
   }
 }
 
-// Request headers a host reads. Everything else, cookies included, stays here.
-const forwarded = [
-  "accept",
-  "content-type",
-  "last-event-id",
-  "idempotency-key",
-  "if-match",
-  "marimo-session-id",
-  "marimo-attachment-identity",
-  "marimo-attachment-kind",
-  "marimo-attachment-name",
-];
-
-// Response headers a client reads.
-const returned = [
-  "content-type",
-  "cache-control",
-  "etag",
-  "location",
-  "mori-capture",
-  "mori-captured-at",
-  "mori-digest",
-];
-
-// The media types the host protocol answers with. Anything else, such as an HTML page
-// a host serves next to its API, would render as a document on the gateway's origin.
-const protocolTypes = new Set([
-  parquetMediaType,
-  "application/vnd.apache.arrow.stream",
-  "application/json",
-  "application/problem+json",
-  "text/event-stream",
-]);
+// Request headers, response headers, and media types derived from the protocol contract.
+// Everything else, cookies included, stays on the gateway origin.
+const forwarded = proxyAllowlist.requestHeaders;
+const returned = proxyAllowlist.responseHeaders;
+const protocolTypes = proxyAllowlist.mediaTypes;
 
 const mediaType = (header: string | null) =>
   (header ?? "").split(";")[0]?.trim().toLowerCase() ?? "";

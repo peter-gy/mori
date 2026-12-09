@@ -14,10 +14,19 @@ spec and conformance tests each under `features/`. Host API extensions, in
 their routes under `/extensions/<name>/`.
 
 Every mori host serves `Api`. The `mori.sql` and `mori.files` extensions are `SqlApi`
-and `FilesApi`, which the host that offers them mounts beside it. The Effect client
-from `@mori/protocol/Client` reaches every operation through `ClientApi`'s groups:
-`Host`, `Notebook`, and one group per extension route scope, such as
-`client["mori.sql"].catalog`.
+and `FilesApi`, which the host that offers them mounts beside it. `ClientApi` combines
+`Api`, `SqlApi`, `FilesApi`, and stock marimo extensions such as `marimo.breakpoints`
+and `marimo.configuration`. The Effect client from `@mori/protocol/Client` reaches every
+operation through `ClientApi`'s groups: `Host`, `Notebook`, and one group per extension
+route scope, such as `client["mori.sql"].catalog` or
+`client["marimo.breakpoints"].replaceBreakpoints`.
+
+Unrecognized `application/problem+json` types decode into `UnknownProblem` (via
+`decodeUnknownProblem`), keeping `type`, `title`, `status`, `detail`, and custom
+`extensions` intact when a host returns a newer problem type than this client compiled
+against. `UnknownStreamEvent` preserves unrecognized SSE event names and JSON payloads
+for forward compatibility, and `proxyAllowlist` derives the protocol's forwarded request
+headers and response media types directly from `OpenApi.fromApi(ClientApi)`.
 
 The catalog and notebook streams carry a `mori.composite` record for each composite
 notebook, which names its document revision and engines. Notebook streams also carry

@@ -539,7 +539,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         return { ...written, summary: { cell_id: summaryCell, attempts, bases } };
       }
 
-      if (result.problem.type !== "urn:marimo:problem:precondition-failed") {
+      if (result.problem._tag !== "PreconditionFailedProblem") {
         return yield* new AuditError({
           message: `notebook.edit failed with ${result.status} ${result.problem.title}`,
           cause: result.problem,

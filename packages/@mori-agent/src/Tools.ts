@@ -535,6 +535,36 @@ export const FilesImport = operation(
   "Registers a notebook for the file, which files_formats says the project imports.",
 );
 
+export const NotebookExtensionsBreakpointsReplace = operation(
+  "notebook.extensions.breakpoints.replace",
+  "notebook",
+  {
+    cells: Schema.Record(Schema.String, Schema.Array(Schema.Number)).annotate({
+      description: "One-based breakpoint line numbers by cell id or name.",
+    }),
+  },
+  "Replaces the notebook's debugger breakpoints on a marimo host.",
+);
+
+export const NotebookExtensionsConfigurationSet = operation(
+  "notebook.extensions.configuration.set",
+  "notebook",
+  {
+    source_id: Schema.String.annotate({
+      description:
+        "Writable configuration source id from the notebook's configuration.",
+    }),
+    changes: Schema.Array(
+      Schema.Struct({
+        path: Schema.Array(Schema.String),
+        value: Schema.optionalKey(Schema.Json),
+        unset: Schema.optionalKey(Schema.Boolean),
+      }),
+    ),
+  },
+  "Updates writable configuration values on a marimo host.",
+);
+
 /** Every tool, in the order an agent meets them. */
 export const toolkit = Toolkit.make(
   CatalogRead,
@@ -544,6 +574,8 @@ export const toolkit = Toolkit.make(
   NotebookEdit,
   CanvasEdit,
   NotebookConfigure,
+  NotebookExtensionsBreakpointsReplace,
+  NotebookExtensionsConfigurationSet,
   RuntimeRun,
   RuntimeExecute,
   BindingCommit,

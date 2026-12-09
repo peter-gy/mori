@@ -476,7 +476,7 @@ export function ready(
 type NotebookProblem = Problem | StaleBindingProblem;
 
 const failure = (operation: string, problem: NotebookProblem, status: number) => {
-  const stale = problem.type === "urn:marimo:problem:precondition-failed";
+  const stale = problem._tag === "PreconditionFailedProblem";
 
   const data = {
     operation,
@@ -489,10 +489,9 @@ const failure = (operation: string, problem: NotebookProblem, status: number) =>
         ? problem.document.etag
         : (problem.cell?.etag ?? null)
       : null,
-    decisions:
-      problem.type === "urn:marimo:problem:decision-required" ? problem.decisions : [],
+    decisions: problem._tag === "DecisionRequiredProblem" ? problem.decisions : [],
   };
-  return problem.type === "urn:mori:problem:stale-binding"
+  return problem._tag === "StaleBindingProblem"
     ? new OperationFailed({ ...data, binding: problem.binding })
     : new OperationFailed(data);
 };
@@ -761,10 +760,10 @@ export class Reply extends Command.Service<Reply>()("@mori/view/Notebook/Reply",
       const gateway = yield* Gateway.Service;
 
       return ({ target, input, value }) => {
-        const idempotencyKey = globalThis.crypto.randomUUID();
+        const client = gateway.client(target.host);
+        const idempotencyKey = client.nextIdempotencyKey();
         return send("input.reply", (signal) =>
-          gateway
-            .client(target.host)
+          client
             .notebook(target.notebook)
             .input(input, { value: Redacted.value(value) }, { signal, idempotencyKey }),
         ).pipe(
@@ -1003,10 +1002,11 @@ export class CommitBinding extends Command.Service<CommitBinding>()(
       const gateway = yield* Gateway.Service;
       return ({ target, id, commit }) => {
         // The engine may already have applied a commit whose response was lost.
-        const idempotencyKey = globalThis.crypto.randomUUID();
-        const client = gateway.client(target.host).notebook(target.notebook);
+        const client = gateway.client(target.host);
+        const idempotencyKey = client.nextIdempotencyKey();
+        const notebook = client.notebook(target.notebook);
         return send("mori.binding.commit", (signal) =>
-          client.commitBinding(id, commit, { signal, idempotencyKey }),
+          notebook.commitBinding(id, commit, { signal, idempotencyKey }),
         ).pipe(Effect.retry({ times: 1, while: (error) => error.status === 0 }));
       };
     }),

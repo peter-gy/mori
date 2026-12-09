@@ -85,8 +85,14 @@ const summarize = (event: NotebookStreamEvent) => {
       return { kind: event.data.attachment.kind, name: event.data.attachment.name };
     case "mori.binding":
       return event.data["mori.binding"];
+    case "marimo.breakpoints":
+      return event.data["marimo.breakpoints"];
+    case "marimo.configuration":
+      return event.data["marimo.configuration"];
     case "custom":
       return event.data.custom;
+    case "unknown":
+      return { name: event.name, data: event.data };
     default:
       return null;
   }
@@ -1617,6 +1623,38 @@ export const layer = toolkit.toLayer(
               found.client.sqlSources(target.id, { signal }),
             ),
           });
+        }),
+
+      notebook_extensions_breakpoints_replace: ({ host, notebook, cells }) =>
+        Effect.gen(function* () {
+          const opened = yield* hosts.open({ host, notebook });
+          const resolved: Record<string, ReadonlyArray<number>> = {};
+          for (const [reference, lines] of Object.entries(cells)) {
+            const found = cellOf(opened, reference);
+            if (found === undefined) {
+              return yield* Effect.fail(unknownCell(opened, reference));
+            }
+            resolved[found.id] = lines;
+          }
+          const updated = yield* reply((signal) =>
+            opened.session.client.replaceBreakpoints(resolved, {
+              signal,
+              idempotencyKey: hosts.key(),
+            }),
+          );
+          return json({ breakpoints: updated });
+        }),
+
+      notebook_extensions_configuration_set: ({ host, notebook, source_id, changes }) =>
+        Effect.gen(function* () {
+          const opened = yield* hosts.open({ host, notebook });
+          const updated = yield* reply((signal) =>
+            opened.session.client.setConfiguration(
+              { source_id, changes },
+              { signal, idempotencyKey: hosts.key() },
+            ),
+          );
+          return json({ configuration: updated });
         }),
 
       sql_join: ({ host, project, left, right }) =>

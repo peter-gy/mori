@@ -56,16 +56,18 @@ const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json));
 const firstSentence = (text: string | undefined) =>
   (text ?? "").split(/(?<=\.)\s/)[0] ?? "";
 
-const usage = (tools: ReadonlyArray<Name>) =>
-  [
+const usage = (tools: ReadonlyArray<Name>) => {
+  const width = Math.max(20, ...tools.map((name) => name.length + 2));
+  return [
     "Tools",
     ...tools.map(
       (name) =>
-        `  ${name.padEnd(20)}${firstSentence(Tool.getDescription(Tools.toolkit.tools[name]))}`,
+        `  ${name.padEnd(width)}${firstSentence(Tool.getDescription(Tools.toolkit.tools[name]))}`,
     ),
     "",
     "Run `mori agent <tool> '<json>'`. `mori agent help <tool>` prints a tool's parameters, and `mori agent skill <dir>` writes the mori-notebooks skill.",
   ].join("\n");
+};
 
 /**
  * A result with its rendered bytes written to mori's render cache and replaced by the

@@ -29,6 +29,7 @@
  *
  * @module
  */
+import { UnknownProblem } from "@mori/protocol";
 import * as Http from "@mori/protocol/Http";
 import * as Output from "@mori/protocol/Output";
 import * as Relations from "@mori/protocol/Relations";
@@ -39,6 +40,7 @@ import type {
   NotebookStreamEvent,
   Problem,
 } from "./Client.ts";
+import * as Edit from "./Edit.ts";
 import { Effect, Schema } from "effect";
 import { Schemas } from "@mori/protocol/Schemas";
 import type { Binding } from "@mori/protocol/Bindings";
@@ -82,6 +84,8 @@ export interface Connection {
   readonly token?: string | undefined;
   /** Sent on notebook streams so other clients see who is attached. */
   readonly attachment?: Attachment | undefined;
+  /** Prefix for generated `Idempotency-Key` values, enabling echo attribution. */
+  readonly sessionId?: string | undefined;
   /** Sends each request. Defaults to `globalThis.fetch`. */
   readonly fetch?: typeof globalThis.fetch | undefined;
 }
@@ -124,12 +128,11 @@ export function connect(connection: Connection): Client {
     return base(input, { ...init, headers: sent });
   };
 
-  return new Client(
-    connection.url,
-    connection.token === undefined
-      ? { fetch: send }
-      : { fetch: send, token: connection.token },
-  );
+  return new Client(connection.url, {
+    fetch: send,
+    token: connection.token,
+    sessionId: connection.sessionId,
+  });
 }
 
 /** Whether a stream is receiving events. */
@@ -159,9 +162,16 @@ class Listeners<State, Event> {
 }
 
 /** The stream stopped before the state a caller waited for arrived. */
-export class SessionClosed extends Error {
-  override readonly name = "SessionClosed";
-}
+export class SessionClosed extends Schema.TaggedError<SessionClosed>()(
+  "SessionClosed",
+  { message: Schema.String },
+) {}
+
+/** A wait on a session timed out before its predicate held. */
+export class SessionTimeout extends Schema.TaggedError<SessionTimeout>()(
+  "SessionTimeout",
+  { timeoutMs: Schema.Number, message: Schema.String },
+) {}
 
 interface StreamFailure {
   readonly reason: unknown;
@@ -188,7 +198,12 @@ function until<State, Event>(
 
     const timer = setTimeout(() => {
       remove();
-      reject(new Error(`Timed out after ${timeout}ms waiting for the session`));
+      reject(
+        new SessionTimeout({
+          timeoutMs: timeout,
+          message: `Timed out after ${timeout}ms waiting for the session`,
+        }),
+      );
     }, timeout);
 
     const remove = listeners.add((state, event) => {
@@ -276,6 +291,8 @@ function reduceCatalog(s: CatalogReduced, e: CatalogStreamEvent): CatalogReduced
       return { ...s, attachments: put(s.attachments, e.data.attachment) };
     case "attachment.removed":
       return { ...s, attachments: drop(s.attachments, e.data.id) };
+    case "unknown":
+      return s;
   }
 }
 
@@ -362,7 +379,7 @@ export class HostSession {
     }
 
     return this.#closed
-      ? { reason: new SessionClosed("The catalog session was closed") }
+      ? { reason: new SessionClosed({ message: "The catalog session was closed" }) }
       : undefined;
   }
 
@@ -437,6 +454,34 @@ export interface CustomEvent {
   readonly cursor: string | null;
 }
 
+/** The `marimo.breakpoints` extension record delivered on a marimo notebook stream. */
+export type BreakpointsRecord = Extract<
+  NotebookStreamEvent,
+  { readonly event: "marimo.breakpoints" }
+>["data"]["marimo.breakpoints"];
+
+/** The `marimo.configuration` extension record delivered on a marimo notebook stream. */
+export type ConfigurationRecord = Extract<
+  NotebookStreamEvent,
+  { readonly event: "marimo.configuration" }
+>["data"]["marimo.configuration"];
+
+/** Returns the `request_id` carried by a stream event, or null when absent. */
+export function requestIdOf(
+  event: CatalogStreamEvent | NotebookStreamEvent,
+): string | null {
+  if (
+    event.data !== null &&
+    typeof event.data === "object" &&
+    !Array.isArray(event.data) &&
+    "request_id" in event.data &&
+    typeof event.data.request_id === "string"
+  ) {
+    return event.data.request_id;
+  }
+  return null;
+}
+
 /** Everything a notebook stream has said about one notebook. */
 export interface NotebookState {
   /** The engines of a composite notebook. */
@@ -448,6 +493,10 @@ export interface NotebookState {
    * session exposes a revision's record together with that revision's cells.
    */
   readonly syntax: Syntax | null;
+  /** The notebook's debugger breakpoints when served by a marimo host. */
+  readonly breakpoints: BreakpointsRecord | null;
+  /** The notebook's resolved configuration when served by a marimo host. */
+  readonly configuration: ConfigurationRecord | null;
   readonly phase: "snapshot" | "replay" | "live";
   readonly status: Status;
   readonly notebook: NotebookOutput | null;
@@ -527,6 +576,8 @@ const emptyNotebook: NotebookReduced = {
   composite: null,
   links: null,
   syntax: null,
+  breakpoints: null,
+  configuration: null,
   cells: new Map(),
   attachments: new Map(),
   runs: new Map(),
@@ -567,6 +618,10 @@ function reduceNotebook(
       return { ...s, links: e.data["mori.links"] };
     case "mori.syntax":
       return { ...s, syntax: e.data["mori.syntax"] };
+    case "marimo.breakpoints":
+      return { ...s, breakpoints: e.data["marimo.breakpoints"] };
+    case "marimo.configuration":
+      return { ...s, configuration: e.data["marimo.configuration"] };
     case "mori.segment":
       return { ...s, segments: put(s.segments, e.data["mori.segment"]) };
     case "mori.segment.removed":
@@ -628,6 +683,8 @@ function reduceNotebook(
       return { ...s, variables: put(s.variables, e.data.variable) };
     case "variable.removed":
       return { ...s, variables: drop(s.variables, e.data.id) };
+    case "unknown":
+      return s;
   }
 }
 
@@ -741,6 +798,29 @@ export class NotebookSession {
     return run;
   }
 
+  /** Whether `event` was echoed from a mutation sent by this session's client. */
+  isOwnEvent(event: NotebookStreamEvent): boolean {
+    return this.client.isOwnRequest(requestIdOf(event));
+  }
+
+  /**
+   * Runs `callback` synchronously against this session's observed document and cells and
+   * submits the resulting atomic edit request through the notebook client.
+   */
+  edit(callback: Edit.EditCallback, options?: Parameters<NotebookClient["edit"]>[1]) {
+    const reserved = new Set<string>([
+      ...this.#state.cells.keys(),
+      ...(this.#state.document?.order ?? []),
+    ]);
+    const request = Edit.build(
+      this.client.id,
+      reserved,
+      callback,
+      this.#state.document,
+    );
+    return this.client.edit(request.changes, options);
+  }
+
   /** Closes the stream, which detaches this client from the notebook. */
   close(): void {
     this.#closed = true;
@@ -755,7 +835,7 @@ export class NotebookSession {
     }
 
     return this.#closed
-      ? { reason: new SessionClosed("The document session was closed") }
+      ? { reason: new SessionClosed({ message: "The document session was closed" }) }
       : undefined;
   }
 
@@ -936,7 +1016,10 @@ export interface RuntimeOptions {
 /** A runtime request was refused, or the stream could not confirm readiness. */
 export class RuntimeStartFailed extends Schema.TaggedError<RuntimeStartFailed>()(
   "RuntimeStartFailed",
-  { message: Schema.String, problem: Schema.NullOr(Schemas.Problem) },
+  {
+    message: Schema.String,
+    problem: Schema.NullOr(Schema.Union([Schemas.Problem, UnknownProblem])),
+  },
 ) {}
 
 const runtimeFailure = (message: string) =>
@@ -996,7 +1079,7 @@ export const readyRuntime = Effect.fnUntraced(function* (
 
     let result = yield* start();
 
-    if (!result.ok && result.problem.type === "urn:marimo:problem:decision-required") {
+    if (!result.ok && result.problem._tag === "DecisionRequiredProblem") {
       const decisions = options.decide?.(result.problem);
       if (decisions !== undefined) {
         result = yield* start(decisions);

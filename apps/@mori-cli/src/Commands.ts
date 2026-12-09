@@ -248,6 +248,12 @@ function line(
     }
     case "mori.binding.removed":
       return `  input ${terminalLabel(event.data.id)} released`;
+    case "marimo.breakpoints": {
+      const cells = Object.keys(event.data["marimo.breakpoints"].cells);
+      return `  ${paint("dim", "●")} breakpoints updated (${cells.length} ${cells.length === 1 ? "cell" : "cells"})`;
+    }
+    case "marimo.configuration":
+      return `  ${paint("dim", "⚙")} configuration updated`;
     case "output": {
       const { output } = event.data;
       const cellId = state.executions.get(output.execution_id)?.cell_id ?? null;
@@ -441,10 +447,7 @@ export async function query(
 
     let edited = await session.client.edit(changes(state));
 
-    if (
-      !edited.ok &&
-      edited.problem.type === "urn:marimo:problem:precondition-failed"
-    ) {
+    if (!edited.ok && edited.problem._tag === "PreconditionFailedProblem") {
       const { document } = edited.problem;
       print(
         paint(

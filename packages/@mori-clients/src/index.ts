@@ -9,6 +9,8 @@ export * as AsciiGraph from "./AsciiGraph.ts";
 
 export * as AuditorAgent from "./AuditorAgent.ts";
 
+export * as Edit from "./Edit.ts";
+
 export * as Freshness from "./Freshness.ts";
 
 export * as Graph from "./Graph.ts";

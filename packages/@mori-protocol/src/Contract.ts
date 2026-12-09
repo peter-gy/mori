@@ -15,9 +15,11 @@ import {
   features as upstream,
   makeHostContract,
 } from "@marimo-team/host-protocol/experimental";
+import { extensions as marimoExtensions } from "@marimo-team/host-protocol/marimo";
 import { objects } from "@marimo-team/host-protocol/Objects";
-import { Schema } from "effect";
-import { HttpApi } from "effect/http-api";
+import { UnknownProblem as WireUnknownProblem } from "@marimo-team/host-protocol/Problems";
+import { Effect, Schema } from "effect";
+import { HttpApi, OpenApi } from "effect/http-api";
 import type { HttpApiGroup } from "effect/http-api";
 import composite from "./extensions/composite.ts";
 import files, { groups as filesGroups } from "./extensions/files.ts";
@@ -42,16 +44,58 @@ export const extensions = [syntax, composite, sql, files] as const;
  */
 const served = [...upstream, ...features, syntax, composite] as const;
 const contract = makeHostContract(served);
+const clientContract = makeHostContract([...served, ...marimoExtensions]);
 
-/** The stream event schemas, including mori's features and extensions. */
+/** The stream event schemas served by mori hosts, including mori's features and extensions. */
 export const events = contract.events;
-/** Objects and the streams that carry each one. */
+
+/** The stream event schemas a client recognizes, including stock marimo extensions. */
+export const clientEvents = clientContract.events;
+
+/** Objects served by mori hosts and the streams that carry each one. */
 export const objectDefinitions = [
   ...objects,
   ...[...upstream, ...features, ...extensions].flatMap((feature) => [
     ...feature.objects,
   ]),
 ];
+
+/** Objects a client recognizes, including stock marimo extensions. */
+export const clientObjectDefinitions = [
+  ...objectDefinitions,
+  ...marimoExtensions.flatMap((extension) => [...extension.objects]),
+];
+
+/** An unrecognized stream event from a newer host or extension, kept intact for forward compatibility. */
+export const UnknownStreamEvent = Schema.Struct({
+  event: Schema.String,
+  id: Schema.optionalKey(Schema.String),
+  data: Schema.Json,
+});
+export type UnknownStreamEvent = typeof UnknownStreamEvent.Type;
+
+/** An RFC 9457 problem whose type is newer than the union this client compiles against. */
+export class UnknownProblem extends Schema.TaggedError<UnknownProblem>()(
+  "UnknownProblem",
+  {
+    type: Schema.String,
+    title: Schema.String,
+    status: Schema.Number,
+    detail: Schema.optionalKey(Schema.String),
+    extensions: Schema.Record(Schema.String, Schema.Json),
+  },
+) {}
+
+/** Decodes an RFC 9457 problem JSON body into {@link UnknownProblem}, preserving extensions. */
+export const decodeUnknownProblem = (input: unknown) =>
+  Schema.decodeUnknownEffect(WireUnknownProblem)(input).pipe(
+    Effect.map(({ type, title, status, detail, ...extensions }) =>
+      detail === undefined
+        ? new UnknownProblem({ type, title, status, extensions })
+        : new UnknownProblem({ type, title, status, detail, extensions }),
+    ),
+  );
+
 /** The versioned HTTP mount shared with marimo. */
 export const basePath = "/api/marimo/v1";
 /** The routes every host serves, mounted under {@link basePath}. */
@@ -90,7 +134,7 @@ const openEvent = (stream: "catalog" | "notebook") => {
     "ready",
     "reset",
     ...(stream === "notebook" ? ["custom"] : []),
-    ...objectDefinitions
+    ...clientObjectDefinitions
       .filter((object) => object.streams.some((s) => s === stream))
       .flatMap((object) =>
         object.removable ? [object.kind, object.kind + ".removed"] : [object.kind],
@@ -104,19 +148,93 @@ const openEvent = (stream: "catalog" | "notebook") => {
 };
 
 /**
- * Every operation a client may request: the core protocol, the features, and the
- * extensions. Its event schemas admit future event names while validating every known
- * payload.
+ * Every operation a client may request: the core protocol, marimo's host extensions,
+ * mori's features, and mori's extensions. Its event schemas admit future event names
+ * while validating every known payload.
  */
 export const ClientApi = HttpApi.make("Host").add(
   Host.group(
-    Schema.Union([events.CatalogStreamEvent, openEvent("catalog")]),
+    Schema.Union([clientEvents.CatalogStreamEvent, openEvent("catalog")]),
     ...served.flatMap((feature) => [...feature.catalogEndpoints]),
   ),
   Notebook.group(
-    Schema.Union([events.NotebookStreamEvent, openEvent("notebook")]),
+    Schema.Union([clientEvents.NotebookStreamEvent, openEvent("notebook")]),
     ...served.flatMap((feature) => [...feature.notebookEndpoints]),
   ),
+  ...marimoExtensions.flatMap((extension) => [...extension.groups]),
   ...sqlGroups,
   ...filesGroups,
 );
+
+/**
+ * Wire headers and response media types derived from {@link ClientApi}.
+ *
+ * A gateway uses these allowlists so forwarding tracks the protocol contract instead of
+ * a hand-maintained list that drifts when marimo or mori adds an endpoint or header.
+ */
+export const proxyAllowlist = (() => {
+  const document = OpenApi.fromApi(ClientApi);
+  const requestHeaders = new Set<string>([
+    "accept",
+    "content-type",
+    "marimo-session-id",
+  ]);
+  const responseHeaders = new Set<string>([
+    "content-type",
+    "cache-control",
+    "etag",
+    "location",
+  ]);
+  const mediaTypes = new Set<string>([
+    "application/json",
+    "application/problem+json",
+    "text/event-stream",
+  ]);
+
+  const httpMethods = [
+    "get",
+    "put",
+    "post",
+    "delete",
+    "options",
+    "head",
+    "patch",
+    "trace",
+  ] as const;
+
+  for (const pathItem of Object.values(document.paths)) {
+    for (const parameter of pathItem.parameters ?? []) {
+      if (parameter.in === "header") {
+        requestHeaders.add(parameter.name.toLowerCase());
+      }
+    }
+    for (const method of httpMethods) {
+      const operation = pathItem[method];
+      if (operation === undefined) {
+        continue;
+      }
+      for (const parameter of operation.parameters ?? []) {
+        if (parameter.in === "header") {
+          requestHeaders.add(parameter.name.toLowerCase());
+        }
+      }
+      for (const response of Object.values(operation.responses)) {
+        for (const header of Object.keys(response.headers ?? {})) {
+          responseHeaders.add(header.toLowerCase());
+        }
+        for (const type of Object.keys(response.content ?? {})) {
+          const normalized = type.split(";")[0]?.trim().toLowerCase();
+          if (normalized && normalized !== "*/*") {
+            mediaTypes.add(normalized);
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    requestHeaders: [...requestHeaders].toSorted() as ReadonlyArray<string>,
+    responseHeaders: [...responseHeaders].toSorted() as ReadonlyArray<string>,
+    mediaTypes: mediaTypes as ReadonlySet<string>,
+  };
+})();

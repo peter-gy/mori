@@ -6,6 +6,7 @@
     ".": "./src/index.ts",
     "./AsciiGraph": "./src/AsciiGraph.ts",
     "./AuditorAgent": "./src/AuditorAgent.ts",
+    "./Edit": "./src/Edit.ts",
     "./Freshness": "./src/Freshness.ts",
     "./Graph": "./src/Graph.ts",
     "./Session": "./src/Session.ts",
@@ -15,7 +16,7 @@
   },
   "dependencies": {
     "@mori/protocol": "workspace:*",
-    "effect": "4.2.0"
+    "effect": "4.2.1"
   },
   "devDependencies": {
     "@mori/core": "workspace:*"

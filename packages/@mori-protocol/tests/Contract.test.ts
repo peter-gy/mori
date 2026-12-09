@@ -1,7 +1,17 @@
 import { Api as stableApi, referencePolicy } from "@marimo-team/host-protocol/Host";
+import { Effect, Schema } from "effect";
 import { OpenApi } from "effect/http-api";
 import { describe, expect, it } from "vite-plus/test";
-import { Api, basePath } from "../src/Contract.ts";
+import {
+  Api,
+  basePath,
+  ClientApi,
+  decodeUnknownProblem,
+  proxyAllowlist,
+  UnknownProblem,
+  UnknownStreamEvent,
+} from "../src/Contract.ts";
+import { parquetMediaType } from "../src/features/relations.ts";
 import { mediaTypes } from "../src/features/values.ts";
 
 describe("mori's host contract", () => {
@@ -50,5 +60,78 @@ describe("mori's host contract", () => {
     });
     expect(operation?.description).toContain("nonnegative integer update");
     expect(operation?.responses).toHaveProperty("412");
+  });
+
+  it("includes marimo host extensions in ClientApi and derives gateway allowlists", () => {
+    const clientDoc = OpenApi.fromApi(ClientApi, { referencePolicy });
+    expect(
+      clientDoc.paths["/extensions/marimo.configuration/notebooks/{notebook_id}"]
+        ?.patch,
+    ).toBeDefined();
+    expect(
+      clientDoc.paths["/extensions/marimo.breakpoints/notebooks/{notebook_id}"]?.put,
+    ).toBeDefined();
+
+    expect(proxyAllowlist.requestHeaders).toEqual(
+      expect.arrayContaining([
+        "accept",
+        "content-type",
+        "idempotency-key",
+        "if-match",
+        "last-event-id",
+        "marimo-attachment-identity",
+        "marimo-attachment-kind",
+        "marimo-attachment-name",
+        "marimo-session-id",
+      ]),
+    );
+    expect(proxyAllowlist.responseHeaders).toEqual(
+      expect.arrayContaining([
+        "cache-control",
+        "content-type",
+        "etag",
+        "location",
+        "mori-capture",
+        "mori-captured-at",
+        "mori-digest",
+      ]),
+    );
+    expect(proxyAllowlist.mediaTypes.has(parquetMediaType)).toBe(true);
+    expect(proxyAllowlist.mediaTypes.has(mediaTypes.arrow)).toBe(true);
+    expect(proxyAllowlist.mediaTypes.has("application/json")).toBe(true);
+    expect(proxyAllowlist.mediaTypes.has("application/problem+json")).toBe(true);
+    expect(proxyAllowlist.mediaTypes.has("text/event-stream")).toBe(true);
+    expect(proxyAllowlist.mediaTypes.has("text/html")).toBe(false);
+  });
+
+  it("decodes forward-compatible unknown stream events and problem payloads", () => {
+    const event = Schema.decodeUnknownSync(UnknownStreamEvent)({
+      event: "future.widget",
+      id: "1-42",
+      data: { value: 3 },
+    });
+    expect(event).toEqual({
+      event: "future.widget",
+      id: "1-42",
+      data: { value: 3 },
+    });
+
+    const problem = Effect.runSync(
+      decodeUnknownProblem({
+        type: "urn:marimo:problem:future-limit",
+        title: "Rate limited",
+        status: 429,
+        detail: "Slow down",
+        retry_after: 5,
+      }),
+    );
+    expect(Schema.is(UnknownProblem)(problem)).toBe(true);
+    expect(problem).toMatchObject({
+      _tag: "UnknownProblem",
+      type: "urn:marimo:problem:future-limit",
+      status: 429,
+      detail: "Slow down",
+      extensions: { retry_after: 5 },
+    });
   });
 });
