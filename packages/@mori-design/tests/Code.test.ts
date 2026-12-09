@@ -79,12 +79,27 @@ describe("CodeTokens", () => {
       yield* play.expect(keywords).toHaveCount(4);
     }).pipe(Effect.scoped, Effect.provide(TestHost.layer())),
   );
+  it.effect("colors R code and its composite marker", () =>
+    Effect.gen(function* () {
+      yield* Effect.promise(async () =>
+        (await import("../src/highlighter.ts")).load("r"),
+      );
+      const play = yield* HtmlPlay.make(CodeTokens, {
+        code: "%%r\nfit <- function(x) if (x > 0) x else 0",
+        language: "r",
+      });
+
+      yield* play.expect(Locator.attr("class", "md-tok-marker")).toHaveText("%%r");
+      yield* play.expect(keywords).toHaveCount(3);
+    }).pipe(Effect.scoped, Effect.provide(TestHost.layer())),
+  );
 });
 
 describe("languageOf", () => {
   it("colors the languages a host declares by their LSP identifiers", () => {
     assert.strictEqual(languageOf("lua"), "lua");
     assert.strictEqual(languageOf("malloy"), "malloy");
+    assert.strictEqual(languageOf("r"), "r");
     assert.strictEqual(languageOf("typescript"), "javascript");
     assert.strictEqual(languageOf("sql"), "sql");
   });

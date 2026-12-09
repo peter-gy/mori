@@ -25,6 +25,7 @@ import { JsHost } from "@mori/js";
 import { LuaHost, writeExamples as writeLuaExamples } from "@mori/lua";
 import { MalloyHost, writeExamples as writeMalloyExamples } from "@mori/malloy";
 import { stateDir } from "@mori/protocol/Discovery";
+import { R, RHost, writeExamples as writeRExamples } from "@mori/r";
 import { checkSqliteNode, SqlHost } from "@mori/sql";
 import type { CellFormat } from "@mori/sql";
 import { Cause, Console, Effect, Exit, Fiber, Layer, Option, Redacted } from "effect";
@@ -73,8 +74,8 @@ const sqlTarget = (path: string) =>
     : { files: [path] };
 
 /**
- * A composite host's engines, with Python when a marimo checkout is given and HTTP when
- * Hurl is installed.
+ * A composite host's engines, with Python when a marimo checkout is given, HTTP when
+ * Hurl is installed, and R when Rscript is installed.
  */
 const composeEngines = (python: string | undefined, http: Engines.HurlOptions = {}) => [
   Engines.sql(),
@@ -85,6 +86,7 @@ const composeEngines = (python: string | undefined, http: Engines.HurlOptions = 
   Engines.lua(),
   Engines.malloy(),
   ...(Hurl.find() === undefined ? [] : [Engines.hurl(http)]),
+  ...(R.find() === undefined ? [] : [Engines.r()]),
 ];
 
 /** The engines `mori serve` offers. */
@@ -134,10 +136,17 @@ export const engines = new Map<string, Engine>([
     },
   ],
   [
+    "r",
+    {
+      description: "R documents with live inputs, tables, and ggplot2 charts",
+      build: (path) => RHost.layer({ root: NodePath.resolve(path) }),
+    },
+  ],
+  [
     "compose",
     {
       description:
-        "Composite documents whose cells run in DuckDB, Malloy, Python, JavaScript, Lua, and Hurl as one graph",
+        "Composite documents whose cells run in DuckDB, Malloy, Python, JavaScript, Lua, Hurl, and R as one graph",
       build: (path, options) =>
         ComposeHost.layer({
           root: NodePath.resolve(path),
@@ -208,6 +217,10 @@ const hurlExamples = (paths: Examples.Layout) =>
 /** Where the Malloy project lives, beside the other engines' examples. */
 const malloyExamples = (paths: Examples.Layout) =>
   writeMalloyExamples(NodePath.join(NodePath.dirname(paths.js), "malloy"));
+
+/** Where the R examples live, beside the other engines' examples. */
+const rExamples = (paths: Examples.Layout) =>
+  writeRExamples(NodePath.join(NodePath.dirname(paths.js), "r"));
 
 /** The built web app the flags name, or a usage error telling how to build it. */
 function resolveWebBuild(webDir: string | undefined) {
@@ -649,6 +662,25 @@ const serveHurlCommand = Command.make(
     }),
 ).pipe(Command.withDescription(engines.get("hurl")?.description ?? "Serve Hurl host"));
 
+const serveRCommand = Command.make(
+  "r",
+  {
+    ...serveCommonFlags,
+    path: Argument.String("path").pipe(
+      Argument.withDescription("Directory of R documents to serve"),
+    ),
+  },
+  (config) =>
+    Effect.gen(function* () {
+      if (R.find() === undefined) {
+        return yield* Effect.fail(
+          new UsageError(`mori serve r needs Rscript. ${R.installHint}`),
+        );
+      }
+      yield* runServe("r", config, {});
+    }),
+).pipe(Command.withDescription(engines.get("r")?.description ?? "Serve R host"));
+
 const serveComposeCommand = Command.make(
   "compose",
   {
@@ -684,6 +716,14 @@ const serveComposeCommand = Command.make(
           ),
         );
       }
+      if (R.find() === undefined) {
+        process.stderr.write(
+          paint(
+            "dim",
+            `%%r cells are off because Rscript is not installed. ${R.installHint}\n`,
+          ),
+        );
+      }
       yield* runServe("compose", config, {
         onCellChange: Option.getOrUndefined(config.onCellChange),
         python: Option.getOrUndefined(config.python),
@@ -705,6 +745,7 @@ const serveCommand = Command.make("serve").pipe(
     makeSimpleServeCommand("lua"),
     makeSimpleServeCommand("malloy"),
     serveHurlCommand,
+    serveRCommand,
     serveComposeCommand,
   ]),
 );
@@ -842,7 +883,9 @@ const demoCommand = Command.make(
       const lua = yield* runAsync(() => luaExamples(paths));
       const malloy = yield* runAsync(() => malloyExamples(paths));
       const hurl = yield* runAsync(() => hurlExamples(paths));
+      const r = yield* runAsync(() => rExamples(paths));
       const hurlInstalled = Hurl.find() !== undefined;
+      const rInstalled = R.find() !== undefined;
       const fromEnv = process.env.MARIMO_CHECKOUT;
       const checkout =
         Option.getOrUndefined(config.marimo) ?? (fromEnv === "" ? undefined : fromEnv);
@@ -878,6 +921,13 @@ const demoCommand = Command.make(
             port: 0,
             name: "mori-malloy",
           });
+          const rHost = rInstalled
+            ? yield* serveHost({
+                host: RHost.layer({ root: r }),
+                port: 0,
+                name: "mori-r",
+              })
+            : undefined;
           const marimo = python === undefined ? undefined : yield* Fiber.join(python);
           const http = demoHttp(
             [
@@ -885,6 +935,7 @@ const demoCommand = Command.make(
               ["js", js],
               ["lua", luaHost],
               ["malloy", malloyHost],
+              ...(rHost === undefined ? [] : [["r", rHost] as const]),
               ...(marimo === undefined
                 ? []
                 : [["marimo", { api: marimo.url, token: marimo.token }] as const]),
@@ -1082,6 +1133,18 @@ const demoCommand = Command.make(
                     description: "HTTP requests to the demo's hosts and to GitHub",
                   },
                 ]),
+            ...(rHost === undefined
+              ? []
+              : [
+                  {
+                    id: "r",
+                    name: "R",
+                    url: rHost.api,
+                    token: rHost.token,
+                    engine: "r",
+                    description: "Statistical models and ggplot2 charts in R",
+                  },
+                ]),
             {
               id: "compose",
               name: "Composite",
@@ -1095,6 +1158,7 @@ const demoCommand = Command.make(
                 "JavaScript",
                 "Lua",
                 ...(hurlInstalled ? ["HTTP"] : []),
+                ...(rInstalled ? ["R"] : []),
               ].join(", ")} cells form one graph`,
             },
           ];
@@ -1146,6 +1210,12 @@ const demoCommand = Command.make(
                     "dim",
                     `  hurl skipped, in its own host and in composite documents: ${Hurl.installHint}`,
                   ),
+              rInstalled
+                ? ""
+                : paint(
+                    "dim",
+                    `  r skipped, in its own host and in composite documents: ${R.installHint}`,
+                  ),
               "",
               Web.describe(served, config.printLaunchLink),
               "",
@@ -1160,10 +1230,10 @@ const demoCommand = Command.make(
     }),
 ).pipe(
   Command.withShortDescription(
-    "Serve example SQL, JavaScript, Lua, Malloy, Hurl, composite, and Python hosts in the browser",
+    "Serve example SQL, JavaScript, Lua, Malloy, Hurl, R, composite, and Python hosts in the browser",
   ),
   Command.withDescription(
-    "Serve example SQL, JavaScript, Lua, Malloy, Hurl, composite, and Python hosts in the browser. --no-discovery stops the gateway from scanning for hosts. Demo hosts still publish records.",
+    "Serve example SQL, JavaScript, Lua, Malloy, Hurl, R, composite, and Python hosts in the browser. --no-discovery stops the gateway from scanning for hosts. Demo hosts still publish records.",
   ),
 );
 
@@ -1181,6 +1251,7 @@ const examplesCommand = Command.make(
       const lua = await luaExamples(paths);
       const malloy = await malloyExamples(paths);
       const hurl = await hurlExamples(paths);
+      const r = await rExamples(paths);
       process.stdout.write(
         [
           `${paint("bold", "mori")} examples`,
@@ -1189,6 +1260,7 @@ const examplesCommand = Command.make(
           `  lua     ${lua}`,
           `  malloy  ${malloy}`,
           `  hurl    ${hurl}`,
+          `  r       ${r}`,
           `  python  ${paths.python}`,
           `  compose ${paths.compose}`,
           "",

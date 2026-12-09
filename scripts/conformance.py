@@ -94,7 +94,7 @@ def serve_files(directory):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("engine", choices=("sql", "compose", "js", "lua", "malloy", "hurl"))
+    parser.add_argument("engine", choices=("sql", "compose", "js", "lua", "malloy", "hurl", "r"))
     engine = parser.parse_args().engine
     checkout = Path(os.environ["MARIMO_CHECKOUT"]).resolve()
     protocol = checkout / "protocols" / "host"
@@ -128,7 +128,7 @@ def main():
                 str(Path(__file__).resolve().parent), str(mori / "conformance"), env.get("PYTHONPATH"),
             )))
             profile = ["-p", "mori_fixtures", "--mori-engine", engine]
-            if engine in ("js", "lua", "sql", "malloy", "hurl"):
+            if engine in ("js", "lua", "sql", "malloy", "hurl", "r"):
                 profile += ["-p", engine + "_workloads", "--require-operation", "runtime.execute"]
             return subprocess.run([
                 "uv", "run", "--locked", "--project", str(suite), "--with", "pyarrow==22.0.0",

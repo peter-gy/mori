@@ -31,6 +31,7 @@ const files = {
   python: (name) => name.endsWith(".py"),
   compose: (name) => name.endsWith(".mori"),
   hurl: (name) => name.endsWith(".hurl"),
+  r: (name) => name.endsWith(".R"),
 } satisfies Record<string, (name: string) => boolean>;
 
 /** The cells each example shows failing on purpose, by the notebook's launcher name. */

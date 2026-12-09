@@ -222,6 +222,7 @@ export const make =
                 kind === "lua" ||
                 kind === "malloy" ||
                 kind === "hurl" ||
+                kind === "r" ||
                 kind === "sql",
             ),
         );

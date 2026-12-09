@@ -13,6 +13,7 @@ import * as Protocol from "@mori/core/Protocol";
 import { JsHost } from "@mori/js";
 import { LuaHost } from "@mori/lua";
 import { MalloyHost } from "@mori/malloy";
+import { RHost } from "@mori/r";
 import { SqlHost } from "@mori/sql";
 import { Effect, Schema, Stream } from "effect";
 import type { Scope } from "effect";
@@ -63,6 +64,13 @@ const cases: ReadonlyArray<Case> = [
     project: "malloy",
     file: "book.malloynb",
     make: () => MalloyHost.make({ root }),
+  },
+  {
+    name: "R",
+    project: "r",
+    file: "book.R",
+    lookalike: "study.0123456789abcdef.tmp",
+    make: () => RHost.make({ root }),
   },
   {
     name: "SQL",

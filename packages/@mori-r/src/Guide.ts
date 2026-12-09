@@ -1,0 +1,23 @@
+/**
+ * What an agent needs to know to work with R notebooks.
+ *
+ * @module
+ */
+import type * as Guide from "@mori/protocol/Guide";
+
+/** The guide an R host publishes as `mori.guide`. */
+export const guide: Guide.Guide = {
+  id: "mori.r",
+  layer: "host",
+  project_id: null,
+  languages: null,
+  source: "@mori/r",
+  title: "R notebooks with live inputs and ggplot2 charts",
+  body: `Each runtime keeps one R process. A top-level \`<-\`, \`=\`, or \`->\` assignment defines a variable other cells read, and a name that starts with \`.\` stays private to its cell. A cell depends on the cells that define the variables it reads and the functions it calls. Column names inside dplyr verbs and \`aes()\` count as reads, so give a value a name no column uses.
+
+Attach packages in a setup cell with \`library(dplyr, warn.conflicts = FALSE)\`: the runtime attaches every package the document's \`library()\` calls name when it starts. ggplot2, dplyr, tidyr, tibble, broom, and scales are installed.
+
+A top-level literal assignment such as \`alpha <- 0.05\` is a source parameter: change it with notebook_edit set_parameter. \`span <- mori$live(0.5, min = 0.2, max = 1, step = 0.05)\` declares a runtime binding, which appears under \`bindings\` while the runtime runs: change it with binding_commit, which reruns the cells that read it and leaves the source default intact.
+
+A cell's last visible value is its output: a data.frame shows as a table, a ggplot as SVG, and \`mori$md(...)\` as Markdown. Style every chart with \`theme_mori()\`, \`scale_colour_mori()\` or \`scale_fill_mori()\`, and colors from \`mori$theme\`, such as \`mori$theme$axis\`, so it follows the reader's light or dark theme, and give it \`labs(title = ..., alt = ...)\`. runtime_execute runs scratch R against the document's values.`,
+};

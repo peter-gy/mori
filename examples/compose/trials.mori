@@ -1,0 +1,186 @@
+# mori-compose notebook v1
+# {}
+# %% {"id":"intro","name":"intro","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":766}
+%%md
+# A blood pressure trial
+
+Six clinics test whether a new drug lowers systolic blood pressure more than a
+placebo does. Half of each clinic's patients take the drug, and every patient's
+blood pressure is measured at enrolment and again after twelve weeks. Each engine
+does one job:
+
+- **DuckDB** (`%%sql`) keeps the register of clinics and reports each clinic's
+  results from the patients R simulates.
+- **R** (`%%r`) simulates the patients, fits the trial's model with `lm()`, and
+  draws the forest plot with `ggplot2`.
+- **Lua** (`%%lua`) animates every patient's blood pressure over the twelve weeks.
+
+Drag `effect` under **Inputs** to change how strongly the drug really works, and
+the clinics' report, the model, the forest plot, and the animation follow.
+# %% {"id":"clinics","name":"clinics","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":408}
+%%sql
+-- The clinics, how many patients each enrolled, and their patients' mean systolic
+-- blood pressure at enrolment, in mmHg.
+SELECT * FROM (VALUES
+  ('Basel', 'Switzerland', 32, 152),
+  ('Lyon', 'France', 40, 148),
+  ('Turin', 'Italy', 28, 158),
+  ('Leeds', 'United Kingdom', 44, 146),
+  ('Graz', 'Austria', 24, 155),
+  ('Utrecht', 'Netherlands', 36, 150)
+) AS t(clinic, country, enrolled, baseline_sbp)
+# %% {"id":"setup","name":"setup","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":59}
+%%r
+library(dplyr, warn.conflicts = FALSE)
+library(ggplot2)
+# %% {"id":"effect","name":"effect","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":140}
+%%r
+# The drug's true effect on systolic blood pressure after twelve weeks, in mmHg.
+effect <- mori$live(-6, min = -14, max = 2, step = 0.5)
+# %% {"id":"patients","name":"patients","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":573}
+%%r
+set.seed(2026)
+
+patients <- clinics |>
+  tidyr::uncount(enrolled) |>
+  mutate(patient = row_number()) |>
+  mutate(
+    arm = rep_len(c("placebo", "drug"), n()),
+    baseline = round(rnorm(n(), baseline_sbp, 11)),
+    # High readings drift back toward the mean in both arms, and each clinic's
+    # patients respond a little differently.
+    week_12 = round(
+      baseline - 0.25 * (baseline - 140) + rnorm(1, 0, 2) +
+        if_else(arm == "drug", effect, 0) + rnorm(n(), 0, 9)
+    ),
+    .by = clinic
+  ) |>
+  select(patient, clinic, arm, baseline, week_12)
+
+patients
+# %% {"id":"by_clinic","name":"by_clinic","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":362}
+%%sql
+-- Each clinic's mean change from enrolment to week 12, by arm, in mmHg.
+SELECT
+  clinic,
+  count(*) AS patients,
+  round(avg(week_12 - baseline) FILTER (WHERE arm = 'drug'), 1) AS drug,
+  round(avg(week_12 - baseline) FILTER (WHERE arm = 'placebo'), 1) AS placebo,
+  round(drug - placebo, 1) AS difference
+FROM patients
+GROUP BY clinic
+ORDER BY difference
+# %% {"id":"estimates","name":"estimates","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":663}
+%%r
+# The effect of the drug against placebo, adjusted for each patient's blood pressure
+# at enrolment, at each clinic and across all of them.
+.trial <- patients |>
+  mutate(arm = factor(arm, levels = c("placebo", "drug")))
+
+.pooled <- lm(week_12 ~ arm + baseline + clinic, data = .trial) |>
+  broom::tidy(conf.int = TRUE) |>
+  mutate(clinic = "All clinics")
+
+estimates <- .trial |>
+  reframe(
+    broom::tidy(lm(week_12 ~ arm + baseline), conf.int = TRUE),
+    .by = clinic
+  ) |>
+  bind_rows(.pooled) |>
+  filter(term == "armdrug") |>
+  select(clinic, estimate, conf.low, conf.high, p.value) |>
+  mutate(across(where(is.numeric), \(x) signif(x, 3)))
+
+estimates
+# %% {"id":"forest","name":"forest","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1209}
+%%r
+.pooled <- filter(estimates, clinic == "All clinics")
+
+estimates |>
+  mutate(
+    pooled = clinic == "All clinics",
+    clinic = reorder(clinic, if_else(pooled, Inf, -estimate))
+  ) |>
+  ggplot(aes(estimate, clinic, colour = pooled)) +
+  geom_vline(xintercept = 0, colour = mori$theme$axis) +
+  geom_vline(xintercept = effect, colour = mori$theme$muted, linetype = "dashed") +
+  geom_pointrange(aes(xmin = conf.low, xmax = conf.high), linewidth = 0.9) +
+  scale_colour_mori(guide = "none") +
+  labs(
+    title = "The drug's effect at each clinic and across all six",
+    subtitle = sprintf(
+      "Drug minus placebo at week 12 with 95%% intervals. The dashed line is the true effect, %+.1f mmHg.",
+      effect
+    ),
+    x = "Change in systolic blood pressure (mmHg)",
+    y = NULL,
+    alt = sprintf(
+      paste(
+        "Forest plot of the drug's effect on systolic blood pressure against placebo",
+        "at six clinics and across all of them, with 95%% confidence intervals.",
+        "Across all clinics the drug changes blood pressure by %+.1f mmHg,",
+        "between %+.1f and %+.1f."
+      ),
+      .pooled$estimate,
+      .pooled$conf.low,
+      .pooled$conf.high
+    )
+  ) +
+  theme_mori()
+# %% {"id":"pressure","name":"pressure","config":{"column":null,"disabled":false,"hide_code":true,"expand_output":false},"length":2400}
+%%lua
+-- Every patient's blood pressure moves from enrolment to week 12. A dot is one
+-- patient, and the bar across each arm marks its mean.
+local _w, _h = 560, 400
+local _y = draw.scale(100, 200, _h - 46, 64)
+local _arms = { "placebo", "drug" }
+local _x = { placebo = 190, drug = 410 }
+local _colors = { placebo = draw.series[1], drug = draw.series[2] }
+
+local _n, _start, _finish = {}, {}, {}
+for _, arm in ipairs(_arms) do _n[arm], _start[arm], _finish[arm] = 0, 0, 0 end
+for _, p in ipairs(patients) do
+  _n[p.arm] = _n[p.arm] + 1
+  _start[p.arm] = _start[p.arm] + p.baseline
+  _finish[p.arm] = _finish[p.arm] + p.week_12
+end
+local function _mean(arm, t)
+  return (_start[arm] + (_finish[arm] - _start[arm]) * t) / _n[arm]
+end
+
+local _c = draw.canvas(_w, _h, {
+  title = "Blood pressure from enrolment to week 12",
+  description = string.format(
+    "Animated dot plot of %d patients' systolic blood pressure over twelve weeks. "
+      .. "The drug arm's mean moves from %.0f to %.0f mmHg and the placebo arm's from %.0f to %.0f.",
+    #patients, _mean("drug", 0), _mean("drug", 1), _mean("placebo", 0), _mean("placebo", 1)),
+  fps = 12,
+})
+_c:text(16, 30, "Blood pressure from enrolment to week 12", { fill = draw.ink, size = 16, weight = 700 })
+_c:text(16, 50, "Systolic, in mmHg", { fill = draw.muted, size = 12 })
+for _, v in ipairs(_y:ticks(5)) do
+  _c:line(56, _y(v), _w - 16, _y(v), { stroke = draw.grid })
+  _c:text(48, _y(v) + 4, draw.label(v), { fill = draw.muted, size = 11, anchor = "end" })
+end
+for _, arm in ipairs(_arms) do
+  _c:text(_x[arm], _h - 18, arm, { fill = draw.text, size = 13, anchor = "middle" })
+end
+
+local _frames = 24
+for f = 0, _frames do
+  _c:frame()
+  local t = f / _frames
+  t = t * t * (3 - 2 * t)
+  for _, p in ipairs(patients) do
+    local jitter = (p.patient * 7919 % 101) / 100 - 0.5
+    _c:circle(_x[p.arm] + jitter * 130, _y(p.baseline + (p.week_12 - p.baseline) * t), 2.4,
+      { fill = _colors[p.arm], opacity = 0.6 })
+  end
+  for _, arm in ipairs(_arms) do
+    local mean = _mean(arm, t)
+    _c:line(_x[arm] - 76, _y(mean), _x[arm] + 76, _y(mean), { stroke = draw.ink, width = 2.5, round = true })
+    _c:text(_x[arm] + 82, _y(mean) + 4, string.format("%.0f", mean), { fill = draw.ink, size = 12, weight = 700 })
+  end
+  _c:text(_w - 16, 30, string.format("week %d", math.floor(12 * t + 0.5)), { fill = draw.muted, size = 13, anchor = "end" })
+end
+_c

@@ -11,6 +11,7 @@ import { Format, writeExamples } from "@mori/compose";
 import * as GitHub from "@mori/hurl/testing/GitHub";
 import { writeExamples as writeLuaExamples } from "@mori/lua";
 import { writeExamples as writeMalloyExamples } from "@mori/malloy";
+import { writeExamples as writeRExamples } from "@mori/r";
 import { Schemas } from "@mori/protocol/Schemas";
 import { discoverHosts } from "@mori/protocol/Discovery";
 import { Effect, Schema } from "effect";
@@ -303,6 +304,59 @@ describe("mori serve", () => {
       catalog.close();
     }
   }, 30_000);
+
+  it("serves a directory of R notebooks whose live input reruns its ggplot2 charts", async () => {
+    const directory = await writeRExamples(await temporary("mori-r-serve-"));
+    const token = "r-serve-test";
+    const tokenFile = await credential("r-serve", token);
+    const served = await launch(
+      [
+        "serve",
+        "r",
+        directory,
+        "--port",
+        "0",
+        "--no-discovery",
+        "--token-file",
+        tokenFile,
+      ],
+      /api +(http:\S+)/,
+    );
+    const client = Session.connect({ url: served.match[1] ?? "", token });
+    const catalog = new Session.HostSession(client);
+
+    try {
+      const notebook = await notebookAt(catalog, "fuel_economy.R");
+
+      try {
+        await notebook.ready;
+        const runtime = await notebook.client.start();
+
+        if (!runtime.ok) {
+          throw new Error(runtime.problem.title);
+        }
+        expect((await runCell(notebook, "max_weight")).state).toMatchObject({
+          outcome: { kind: "succeeded" },
+        });
+        expect(
+          await notebook.client.commitBinding("max_weight", {
+            runtime_id: runtime.data.id,
+            revision: 0,
+            value: 3.5,
+          }),
+        ).toMatchObject({ ok: true, data: { value: 3.5, revision: 1 } });
+        await notebook.waitFor((state) =>
+          [...state.outputs.values()].some((output) =>
+            output.media?.data.includes("up to 3.50 thousand lb"),
+          ),
+        );
+      } finally {
+        notebook.close();
+      }
+    } finally {
+      catalog.close();
+    }
+  }, 60_000);
 
   it("serves a Malloy project whose notebook queries its imported models", async () => {
     const directory = await writeMalloyExamples(await temporary("mori-malloy-serve-"));
@@ -1301,6 +1355,7 @@ describe("mori demo", () => {
       "mori-js",
       "mori-lua",
       "mori-malloy",
+      "mori-r",
       "mori-sql",
     ]);
 
@@ -1318,6 +1373,7 @@ describe("mori demo", () => {
       { id: "lua", engine: "lua", source: "managed" },
       { id: "malloy", engine: "malloy", source: "managed" },
       { id: "hurl", engine: "hurl", source: "managed" },
+      { id: "r", engine: "r", source: "managed" },
       { id: "compose", engine: "compose", source: "managed" },
     ]);
     const files = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "js"));
@@ -1326,6 +1382,8 @@ describe("mori demo", () => {
     expect(lua.toSorted()).toEqual(["automata.lua", "physics.lua"]);
     const hurl = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "hurl"));
     expect(hurl.toSorted()).toEqual(["failures.hurl", "github.hurl", "protocol.hurl"]);
+    const r = await NodeFs.readdir(NodePath.join(run.cwd, "examples", "r"));
+    expect(r.toSorted()).toEqual(["ab_experiment.R", "fuel_economy.R"]);
     // Startup runs the protocol tour, which deletes the document it made, and never
     // calls GitHub.
     expect(github.requests).toEqual([]);
@@ -1353,6 +1411,7 @@ describe("mori demo", () => {
       "marimo.mori",
       "members.mori",
       "rides.mori",
+      "trials.mori",
     ]);
 
     run.child.kill("SIGTERM");

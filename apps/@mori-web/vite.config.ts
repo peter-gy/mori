@@ -35,7 +35,7 @@ export default Vite.defineConfig({
         );
         const notices = [
           [
-            "Python, JavaScript, DuckDB and SQLite marks by Devicon",
+            "Python, JavaScript, R, DuckDB and SQLite marks by Devicon",
             "./src/logos/LICENSE-devicon",
           ],
           [

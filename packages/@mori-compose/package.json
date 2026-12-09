@@ -13,6 +13,7 @@
     "@mori/lua": "workspace:*",
     "@mori/malloy": "workspace:*",
     "@mori/protocol": "workspace:*",
+    "@mori/r": "workspace:*",
     "@mori/sql": "workspace:*",
     "effect": "4.2.1",
     "marked": "18.3.0"

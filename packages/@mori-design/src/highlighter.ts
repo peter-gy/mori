@@ -142,6 +142,7 @@ const grammars: Record<Grammar, () => LanguageInput> = {
   malloy: () => import("./malloyGrammar.ts"),
   markdown: () => import("@shikijs/langs/markdown"),
   python: () => import("@shikijs/langs/python"),
+  r: () => import("@shikijs/langs/r"),
   sql: () => import("@shikijs/langs/sql"),
 };
 
@@ -154,6 +155,7 @@ const needs: Record<Language, ReadonlyArray<Grammar>> = {
   text: [],
   markdown: ["markdown"],
   python: ["python", "sql", "markdown"],
+  r: ["r"],
   sql: ["sql"],
 };
 

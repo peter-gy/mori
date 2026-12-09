@@ -64,6 +64,12 @@ PROGRAMS: dict[str, dict[str, str]] = {
         "value": "##! experimental.givens\ngiven: price :: number is 17",
         "table": 'run: duckdb.sql("SELECT 1 AS a, \'x\' AS b UNION ALL SELECT 2, \'y\' ORDER BY a")',
     },
+    "r": {
+        "value": "price <- 17",
+        "table": 'rows <- data.frame(a = c(1L, 2L), b = c("x", "y"))\nrows',
+        "long": 'long <- strrep("x", 20000L)\nlong',
+        "binding": "rate <- mori$live(0.5, min = 0, max = 1, step = 0.1)",
+    },
 }
 for engine in ("sql", "malloy"):
     PROGRAMS[engine]["export"] = PROGRAMS[engine]["table"]

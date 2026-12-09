@@ -216,6 +216,7 @@ describe("discovering composite notebooks", () => {
         NodePath.join(root, "marimo.mori"),
         NodePath.join(root, "members.mori"),
         NodePath.join(root, "rides.mori"),
+        NodePath.join(root, "trials.mori"),
       ]);
 
       const s = await open({}, { root, state: NodePath.join(parent, "state") });
@@ -233,6 +234,7 @@ describe("discovering composite notebooks", () => {
           "marimo.mori",
           "members.mori",
           "rides.mori",
+          "trials.mori",
         ]);
       } finally {
         await s.close();

@@ -15,6 +15,7 @@ import { Analysis } from "@mori/js";
 import { Analysis as LuaAnalysis } from "@mori/lua";
 import { Analysis as HurlAnalysis } from "@mori/hurl";
 import { Analysis as MalloyAnalysis } from "@mori/malloy";
+import { Analysis as RAnalysis } from "@mori/r";
 import type * as Syntax from "@mori/protocol/Syntax";
 import { describeSqlCell } from "@mori/sql";
 import * as Grammar from "./Grammar.ts";
@@ -58,6 +59,8 @@ function describe(code: string): Syntax.Description {
       return shifted(MalloyAnalysis.describe(parsed.body), parsed);
     case "hurl":
       return shifted(HurlAnalysis.describe(parsed.body), parsed);
+    case "r":
+      return shifted(RAnalysis.describe(parsed.body), parsed);
     case "md":
       return plain("markdown");
     case "link":

@@ -40,6 +40,7 @@ import { Analysis, JsHost } from "@mori/js";
 import { Analysis as HurlAnalysis, HurlHost } from "@mori/hurl";
 import { Analysis as LuaAnalysis, LuaHost } from "@mori/lua";
 import { Analysis as MalloyAnalysis, MalloyHost } from "@mori/malloy";
+import { Analysis as RAnalysis, RHost } from "@mori/r";
 import { parseSqlCell, SqlHost } from "@mori/sql";
 import { Context, Effect, Layer } from "effect";
 import type { Scope } from "effect";
@@ -98,7 +99,7 @@ export interface Launch {
 /** An engine a composite host evaluates cells of one kind with. */
 export interface Engine {
   /** The marker kind of the cells it evaluates, such as `sql`. */
-  readonly kind: "sql" | "js" | "lua" | "malloy" | "hurl" | "python";
+  readonly kind: "sql" | "js" | "lua" | "malloy" | "hurl" | "r" | "python";
   /** Starts the engine's private host for the lifetime of the scope. */
   readonly launch: (context: Launch) => Effect.Effect<Connection, never, Scope.Scope>;
   readonly forms: Forms;
@@ -317,6 +318,58 @@ const hurlForms: Forms = {
   export: (name) => `# mori.export(${name})`,
   isForm: (body) => HurlAnalysis.form(body) !== null,
   declares: () => false,
+};
+
+/** Options for the R composite engine. */
+export type ROptions = Pick<RHost.Options, "binary">;
+
+/**
+ * R, through a private `@mori/r` host whose projections are `.R` files in its folder.
+ */
+export const r = (options: ROptions = {}): Engine => ({
+  kind: "r",
+  guide: Guides.engines.r,
+  launch: ({ directory, spool }) =>
+    Effect.gen(function* () {
+      yield* Effect.promise(() =>
+        NodeFs.mkdir(directory, { recursive: true, mode: 0o700 }),
+      );
+      const host = yield* build(
+        RHost.layer({
+          ...options,
+          root: directory,
+          onCellChange: "lazy",
+          spool,
+        }),
+      );
+
+      return {
+        host,
+        create: (name: string) => ({ project_id: project("r"), path: name + ".R" }),
+        forms: rForms,
+      };
+    }),
+  forms: rForms,
+});
+
+const rForms: Forms = {
+  // R's prelude and a few base names keep their meaning, so a Lua `local c = ...`
+  // leaves `c` in R cells as R's own combine function wherever R reads it.
+  accepts: (name) =>
+    !name.startsWith("_") &&
+    !name.startsWith(".") &&
+    !RAnalysis.prelude.has(name) &&
+    !RAnalysis.builtins.has(name) &&
+    RAnalysis.isIdentifier(name),
+  load: (name, handle) =>
+    `${name} <- mori$load(${handle === null ? "NULL" : JSON.stringify(handle)})`,
+  export: (name) => `mori$export(${name})`,
+  isForm: (body) => {
+    const kind = RAnalysis.parseCell(body).form?.kind;
+
+    return kind === "load" || kind === "export";
+  },
+  declares: (body) => RAnalysis.parseCell(body).form?.kind === "live",
 };
 
 /** How to run the Python engine. */

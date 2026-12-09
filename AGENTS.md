@@ -9,10 +9,12 @@ pixi run setup
 ```
 
 [pixi.toml](pixi.toml) pins the toolchain, and [pixi.lock](pixi.lock) resolves it for
-macOS and Linux: Bun, Node.js, uv, and Hurl. Run every command through `pixi run`, either a task that mirrors a
+macOS and Linux: Bun, Node.js, uv, Hurl, and R with the packages the R host and its
+examples use. Run every command through `pixi run`, either a task that mirrors a
 [package.json](package.json) script, such as `pixi run test-pure`, or any command, such
 as `pixi run bunx vp lint --fix <path>`. pixi.toml is the one place a tool's version
-lives, so change the version there and run `pixi lock`.
+lives, so change the version there and run `pixi lock`. The `check` environment leaves
+out R for jobs that never start an R worker.
 
 Setup fetches the GitHub revision in the `marimo` field in [package.json](package.json),
 builds marimo's host protocol and client packages with the pnpm version that checkout
@@ -294,5 +296,5 @@ pixi run test-pure
 pixi run test-coverage     # pure, with V8 coverage
 pixi run test-integration  # needs MARIMO_CHECKOUT for the Python tests
 pixi run test-browser      # needs `bunx playwright install chromium` in apps/@mori-cli
-pixi run conformance lua   # one host against marimo's conformance suite
+pixi run conformance r     # one host against marimo's conformance suite
 ```

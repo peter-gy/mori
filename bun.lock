@@ -30,6 +30,7 @@
         "@mori/lua": "workspace:*",
         "@mori/malloy": "workspace:*",
         "@mori/protocol": "workspace:*",
+        "@mori/r": "workspace:*",
         "@mori/render": "workspace:*",
         "@mori/sql": "workspace:*",
         "effect": "4.2.1",
@@ -101,6 +102,7 @@
         "@mori/lua": "workspace:*",
         "@mori/malloy": "workspace:*",
         "@mori/protocol": "workspace:*",
+        "@mori/r": "workspace:*",
         "@mori/sql": "workspace:*",
         "effect": "4.2.1",
         "marked": "18.3.0",
@@ -213,6 +215,19 @@
       "dependencies": {
         "@marimo-team/host-protocol": "file:../../vendor/host-protocol",
         "effect": "4.2.1",
+      },
+    },
+    "packages/@mori-r": {
+      "name": "@mori/r",
+      "dependencies": {
+        "@mori/core": "workspace:*",
+        "@mori/design": "workspace:*",
+        "@mori/protocol": "workspace:*",
+        "@mori/relations": "workspace:*",
+        "effect": "4.2.1",
+      },
+      "devDependencies": {
+        "@marimo-team/client": "file:../../vendor/client",
       },
     },
     "packages/@mori-relations": {
@@ -427,6 +442,8 @@
     "@mori/malloy": ["@mori/malloy@workspace:packages/@mori-malloy"],
 
     "@mori/protocol": ["@mori/protocol@workspace:packages/@mori-protocol"],
+
+    "@mori/r": ["@mori/r@workspace:packages/@mori-r"],
 
     "@mori/relations": ["@mori/relations@workspace:packages/@mori-relations"],
 
@@ -1340,6 +1357,7 @@
 
     "@mori/protocol/@marimo-team/host-protocol": ["@marimo-team/host-protocol@file:vendor/host-protocol", { "dependencies": { "effect": "4.1.0" } }],
 
+    "@mori/r/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
 
     "@mori/sql/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
 

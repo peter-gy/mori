@@ -346,6 +346,7 @@ describe("mori mcp", () => {
           "mori-js",
           "mori-lua",
           "mori-malloy",
+          "mori-r",
           "mori-sql",
         ]),
       );
@@ -783,6 +784,9 @@ describe("guides for agents", () => {
 
       const lua = await session.call(Guided, "guide_read", { host: "mori-lua" });
       expect(lua.sections).toEqual(["Lua notebooks with live inputs and drawings"]);
+
+      const r = await session.call(Guided, "guide_read", { host: "mori-r" });
+      expect(r.sections).toEqual(["R notebooks with live inputs and ggplot2 charts"]);
 
       const conference = await session.call(Guided, "guide_read", {
         host: "mori-compose",

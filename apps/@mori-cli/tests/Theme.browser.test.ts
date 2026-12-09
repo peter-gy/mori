@@ -43,6 +43,15 @@ const notebook = Format.encode({
       "c:text(40, 18, 'Squares of x', { fill = draw.ink, size = 14, weight = 700 })",
       "c",
     ].join("\n"),
+    ggplot: [
+      "%%r",
+      ".df <- data.frame(day = c('Mon', 'Tue', 'Wed'), cups = c(30, 42, 25))",
+      "ggplot2::ggplot(.df, ggplot2::aes(x = day, y = cups, fill = day)) +",
+      "  ggplot2::geom_col() +",
+      "  scale_fill_mori() +",
+      "  ggplot2::labs(title = 'Cups in R', alt = 'Cups in R') +",
+      "  theme_mori()",
+    ].join("\n"),
   }).map(([id, code]) => ({ id: Protocol.Schemas.CellId.make(id), name: id, code })),
 });
 
@@ -82,7 +91,7 @@ interface Painted {
 const paint = (
   page: Playwright.Page,
   svg: string,
-  kind: "js" | "lua" | "vega",
+  kind: "js" | "lua" | "r" | "vega",
   background: string,
 ) =>
   page.evaluate(
@@ -115,11 +124,23 @@ const paint = (
                 series: root?.querySelector("polyline"),
                 grid: topmost,
               }
-            : {
-                title: root?.querySelector(".role-title-text text"),
-                series: root?.querySelector(".role-mark path"),
-                grid: root?.querySelector(".role-axis-grid line"),
-              };
+            : kind === "r"
+              ? {
+                  title: [...(root?.querySelectorAll("text") ?? [])].find(
+                    (text) => text.textContent === "Cups in R",
+                  ),
+                  series: [...(root?.querySelectorAll("rect") ?? [])].find(
+                    (rect) => rect.getAttribute("fill") === "#009172",
+                  ),
+                  grid: [...(root?.querySelectorAll("polyline") ?? [])].find(
+                    (line) => line.getAttribute("stroke") === "#e9eaee",
+                  ),
+                }
+              : {
+                  title: root?.querySelector(".role-title-text text"),
+                  series: root?.querySelector(".role-mark path"),
+                  grid: root?.querySelector(".role-axis-grid line"),
+                };
       const [title, series, grid, paper] = [
         elements.title,
         elements.series,
@@ -182,7 +203,7 @@ beforeAll(async () => {
         host: ComposeHost.layer({
           root: compose,
           state: Path.join(directory, "state"),
-          engines: [Engines.js(), Engines.lua()],
+          engines: [Engines.js(), Engines.lua(), Engines.r()],
         }),
         port: 0,
         discovery: false,
@@ -231,13 +252,16 @@ describe.each(["light", "dark"] as const)("in the %s theme", (theme) => {
       await page.getByRole("button", { name: /^Run document/ }).click();
       const bars = page.getByRole("img", { name: "Cups and teas by day" });
       const drawing = page.getByRole("img", { name: "Squares" });
+      const ggplot = page.getByRole("img", { name: "Cups in R" });
       await bars.waitFor({ timeout: 30_000 });
       await drawing.waitFor({ timeout: 30_000 });
+      await ggplot.waitFor({ timeout: 30_000 });
       const surface = await surfaceOf(bars);
 
       const charts: ReadonlyArray<readonly [string, Painted]> = [
         ["js", await paint(page, await source(bars), "js", surface)],
         ["lua", await paint(page, await source(drawing), "lua", surface)],
+        ["r", await paint(page, await source(ggplot), "r", surface)],
         ["vega", await paint(page, vega, "vega", surface)],
       ];
 

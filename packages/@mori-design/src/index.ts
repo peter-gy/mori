@@ -97,6 +97,7 @@ export interface Engine {
     | "lua"
     | "malloy"
     | "hurl"
+    | "r"
     | "compose"
     | "other";
   readonly label: string;
@@ -129,6 +130,8 @@ export function engineOf(engine: string): Engine {
       return { id: "malloy", label: "Malloy", logos: ["malloy", "duckdb"] };
     case "hurl":
       return { id: "hurl", label: "Hurl", logos: ["hurl"] };
+    case "r":
+      return { id: "r", label: "R", logos: ["r"] };
     case "compose":
       return { id: "compose", label: "Composite", logos: [] };
     default:

@@ -4,7 +4,7 @@
  * ```text
  * code    = [marker LF] body
  * marker  = "%%" kind [SP argument]
- * kind    = "sql" | "js" | "lua" | "malloy" | "hurl" | "python" | "link" | "md"
+ * kind    = "sql" | "js" | "lua" | "malloy" | "hurl" | "r" | "python" | "link" | "md"
  * ```
  *
  * A cell whose first line does not start with `%%` is Python, whatever host serves it,
@@ -16,7 +16,7 @@
 import type * as Protocol from "@mori/core/Protocol";
 
 /** What a marker can name: an engine, a link to another notebook, or Markdown. */
-type Kind = "sql" | "js" | "lua" | "malloy" | "hurl" | "python" | "link" | "md";
+type Kind = "sql" | "js" | "lua" | "malloy" | "hurl" | "r" | "python" | "link" | "md";
 
 const kinds = new Set<string>([
   "sql",
@@ -24,6 +24,7 @@ const kinds = new Set<string>([
   "lua",
   "malloy",
   "hurl",
+  "r",
   "python",
   "link",
   "md",

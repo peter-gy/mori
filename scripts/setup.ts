@@ -144,10 +144,10 @@ run(
 );
 process.stdout.write(`Prepared marimo ${revision}\n`);
 
-// pixi.toml pins Bun, Node, uv, and Hurl. Outside `pixi run`, the tools on PATH may be
-// other versions or missing, and the Hurl host stays off without Hurl.
+// pixi.toml pins Bun, Node, uv, Hurl, and R. Outside `pixi run`, the tools on PATH
+// may be other versions or missing, and the Hurl and R hosts stay off without theirs.
 if (process.env.PIXI_PROJECT_ROOT === undefined) {
   process.stdout.write(
-    "Run mori through `pixi run` to use the Bun, Node, uv, and Hurl that pixi.lock pins.\n",
+    "Run mori through `pixi run` to use the Bun, Node, uv, Hurl, and R that pixi.lock pins.\n",
   );
 }
