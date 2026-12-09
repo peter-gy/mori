@@ -127,35 +127,13 @@ async function expectEnginesAndLinks(page: Playwright.Page) {
     .getByRole("gridcell", { name: "University of Melbourne", exact: true })
     .waitFor();
   await page
-    .getByRole("grid", { name: "Rows of break_order" })
-    .getByRole("gridcell", { name: "Espresso beans", exact: true })
+    .getByRole("grid", { name: "Rows of by_mode" })
+    .getByRole("gridcell", { name: "flight", exact: true })
     .waitFor();
   await shows(page, "attending", /259 of 432 people travel/);
-
-  const links = {
-    graph: "research_graph.sqlite",
-    subscription: "pricing.js",
-    pattern: "automata.lua",
-    shop: "shop.malloynb",
-    catalog: "catalog.malloy",
-    cafe: "coffee.mori",
-  };
-  for (const [id, source] of Object.entries(links)) {
-    await shows(
-      page,
-      id,
-      new RegExp(`${source.replace(".", String.raw`\.`)} · .* · resolved`),
-    );
-  }
-  // The café's busiest hour comes from coffee.mori, and the badge's rule from automata.lua.
-  await shows(page, "verdict", /the café's busiest hour pours 78/);
+  await shows(page, "graph", /research_graph\.sqlite · .* · resolved/);
   // Every reader ran from the values it now shows, so no cell needs another run.
   await page.getByRole("button", { name: "Run stale 0" }).waitFor();
-  const badge = cell(page, "badge").getByRole("img");
-  await badge.scrollIntoViewIfNeeded();
-  expect(await badge.getAttribute("aria-description")).toBe(
-    "Rule 30 grown from one cell above the conference name.",
-  );
 }
 
 it.skipIf(!checkout)(
@@ -167,7 +145,6 @@ it.skipIf(!checkout)(
     try {
       await run(page, launch);
       await expectEnginesAndLinks(page);
-      await shows(page, "growth", /grow by \d+% a year/);
       await shows(page, "fair_share", "One trip spends");
       await shows(page, "budget", /carbon_budget\.py · marimo · resolved/);
 
@@ -195,9 +172,7 @@ it("runs every other engine and link when the demo has no marimo checkout", asyn
   try {
     await run(page, launch);
     await expectEnginesAndLinks(page);
-    for (const id of ["growth", "fair_share"]) {
-      await shows(page, id, "This host has no python engine");
-    }
+    await shows(page, "fair_share", "This host has no python engine");
     await shows(page, "budget", /No grant admits a document/);
   } finally {
     await page.close();

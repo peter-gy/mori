@@ -1,27 +1,24 @@
 # mori-compose notebook v1
 # {}
-# %% {"id":"intro","name":"intro","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1102}
+# %% {"id":"intro","name":"intro","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":821}
 %%md
 # Next year's conference
 
 A research community meets once a year at its conference. This document asks
-what next year's meeting costs if some of it moves online: in flights, in
-coffee, and in money. Each engine answers the part it is best at, and six
-documents on other hosts supply the facts.
+what next year's meeting costs the climate if some of it moves online. Each
+engine handles one step:
 
-DuckDB finds who would come and how far they travel from the papers in
-`research_graph.sqlite`. Python fits how fast the community grows and sets the
-flights against the carbon budget from the marimo document `carbon_budget.py`.
-Malloy models the coffee shop's sales from `shop.malloynb` and `catalog.malloy`
-into an order for the coffee breaks, and `coffee.mori` says whether the café can
-brew it. JavaScript prices the online tickets with the subscription model in
-`pricing.js`, and Lua draws the journeys and the badge, whose pattern comes from
-`automata.lua`.
+- **DuckDB** (`%%sql`) joins `research_graph.sqlite` to find who comes and how
+  far they travel to `host`.
+- **JavaScript** (`%%js`) defines the live `in_person` slider and sums the
+  travellers and CO₂.
+- **Malloy** (`%%malloy`) breaks the trips down by travel mode.
+- **Python** (`%%python`) compares one trip against each person's share of the
+  carbon budget from the marimo document `carbon_budget.py`.
+- **Lua** (`%%lua`) draws the animated journeys map and top emitters.
 
-Drag `in_person` under **Inputs** and the map, the coffee order, the carbon
-account, and the bill follow. `venue`, `host`, and `since_year` choose the
-conference, and `cups_per_day`, `event_days`, `fee`, and `carbon_price` set its
-terms.
+Drag `in_person` under **Inputs** and every downstream engine follows. Change
+`host` to move the conference to another institution.
 # %% {"id":"graph","name":"graph","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":143}
 %%link sql:../sql/research_graph.sqlite
 papers = papers
@@ -29,89 +26,6 @@ venues = venues
 authorships = authorships
 authors = authors
 institutions = institutions
-# %% {"id":"who-note","name":"who-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":143}
-%%md
-## Who would come
-
-The community is everyone who has published at `venue` since `since_year`,
-counted once however many papers they wrote.
-# %% {"id":"venue","name":"venue","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":40}
-%%sql
-venue = 'Visualization Conference'
-# %% {"id":"since_year","name":"since_year","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":23}
-%%sql
-since_year = 2021
-# %% {"id":"bylines","name":"bylines","config":{"column":null,"disabled":false,"hide_code":true,"expand_output":false},"length":507}
-%%sql
--- Every author of every paper, with the paper's venue and year and the author's
--- institution. The queries below read this view, so changing the venue or the
--- window reruns them without loading the linked tables again.
-SELECT p.id AS paper, p.year, v.name AS venue, a.id AS author, a.name,
-  i.name AS institution, i.country
-FROM papers p
-JOIN venues v ON v.id = p.venue_id
-JOIN authorships s ON s.paper_id = p.id
-JOIN authors a ON a.id = s.author_id
-JOIN institutions i ON i.id = a.institution_id
-# %% {"id":"community","name":"community","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":240}
-%%sql
-community = mo.sql(f"""
-SELECT name, institution, country, count(*) AS papers, max(year) AS latest
-FROM bylines
-WHERE venue = {venue} AND year >= {since_year}
-GROUP BY author, name, institution, country
-ORDER BY papers DESC, name
-""")
-# %% {"id":"editions","name":"editions","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":176}
-%%sql
-editions = mo.sql(f"""
-SELECT year, count(DISTINCT paper) AS papers, count(DISTINCT author) AS authors
-FROM bylines
-WHERE venue = {venue}
-GROUP BY year
-ORDER BY year
-""")
-# %% {"id":"growth","name":"growth","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1203}
-%%python
-# Authors per edition grow roughly exponentially, so a line through their
-# logarithm over the last twelve editions gives the yearly growth. Resampling the
-# residuals gives a range for next year.
-import math
-import random
-import statistics
-
-import marimo as _mo
-
-_recent = [row for row in editions if row["year"] > editions[-1]["year"] - 12]
-_years = [row["year"] for row in _recent]
-_logs = [math.log(row["authors"]) for row in _recent]
-_fit = statistics.linear_regression(_years, _logs)
-_residuals = [y - (_fit.intercept + _fit.slope * x) for x, y in zip(_years, _logs)]
-_next = _years[-1] + 1
-_rng = random.Random(7)
-_draws = sorted(
-    math.exp(_fit.intercept + _fit.slope * _next + _rng.choice(_residuals))
-    for _ in range(2000)
-)
-growth = {
-    "year": _next,
-    "authors": round(math.exp(_fit.intercept + _fit.slope * _next)),
-    "low": round(_draws[200]),
-    "high": round(_draws[1800]),
-    "per_year": round(math.exp(_fit.slope) - 1, 3),
-}
-_mo.md(
-    f"Authors at {venue} grow by **{growth['per_year']:.0%} a year**. "
-    f"In {growth['year']}, about **{growth['authors']}** will publish there, "
-    f"and eight times in ten between {growth['low']} and {growth['high']}."
-)
-# %% {"id":"travel-note","name":"travel-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":227}
-%%md
-## How far they travel
-
-Each author travels from their institution to the one at `host` and back.
-Trips under 700 km go by train at 0.03 kg of CO₂ per kilometre, and longer
-ones fly at 0.15 kg. Colleagues at the host walk.
 # %% {"id":"host","name":"host","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":25}
 %%sql
 host = 'ETH Zurich'
@@ -150,10 +64,19 @@ SELECT institution, lat::DOUBLE AS lat, lon::DOUBLE AS lon FROM (VALUES
   ('University of Warsaw', 52.24, 21.02),
   ('National University of Singapore', 1.30, 103.78)
 ) AS t(institution, lat, lon)
-# %% {"id":"travel","name":"travel","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":862}
+# %% {"id":"travel","name":"travel","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1219}
 %%sql
 travel = mo.sql(f"""
-WITH legs AS (
+WITH community AS (
+  SELECT a.id AS author, i.name AS institution, i.country
+  FROM papers p
+  JOIN venues v ON v.id = p.venue_id
+  JOIN authorships s ON s.paper_id = p.id
+  JOIN authors a ON a.id = s.author_id
+  JOIN institutions i ON i.id = a.institution_id
+  WHERE v.name = 'Visualization Conference' AND p.year >= 2021
+  GROUP BY a.id, i.name, i.country
+), legs AS (
   SELECT c.institution, any_value(c.country) AS country, count(*) AS people,
     any_value(p.lat) AS lat, any_value(p.lon) AS lon,
     any_value(h.lat) AS host_lat, any_value(h.lon) AS host_lon
@@ -174,12 +97,6 @@ SELECT institution, country, people, lat, lon, round(km)::INTEGER AS km,
 FROM measured
 ORDER BY kg * people DESC
 """)
-# %% {"id":"choice-note","name":"choice-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":169}
-%%md
-## In person or online
-
-`in_person` is the share of the community that travels. The rest joins online
-and pays for a year of the recorded talks instead of a ticket.
 # %% {"id":"in_person","name":"in_person","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":70}
 %%js
 const in_person = mori.live(0.6, { min: 0, max: 1, step: 0.05 });
@@ -190,6 +107,40 @@ const attending = Math.round(in_person * _people);
 const online = _people - attending;
 const tonnes = Math.round(in_person * travel.reduce((sum, row) => sum + row.people * row.kg, 0) / 100) / 10;
 md`**${attending}** of ${_people} people travel and emit **${tonnes} t** of CO₂, and **${online}** join online.`
+# %% {"id":"by_mode","name":"by_mode","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":272}
+%%malloy
+query: by_mode is travel -> {
+  group_by: mode
+  aggregate:
+    institutions is count()
+    travellers is round(people.sum() * $in_person)
+    avg_km is round(km.avg())
+    tonnes_co2 is round(sum(people * kg) * $in_person / 1000, 1)
+  order_by: tonnes_co2 desc
+}
+# %% {"id":"budget","name":"budget","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":58}
+%%link python:../python/carbon_budget.py
+budgets = budgets
+# %% {"id":"fair_share","name":"fair_share","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":751}
+%%python
+import marimo as _mo
+
+_travellers = sum(row["people"] for row in travel if row["mode"] != "walk") * in_person
+_tonnes = sum(row["people"] * row["kg"] for row in travel) * in_person / 1000
+_trip = _tonnes / _travellers if _travellers else 0.0
+_rows = "\n".join(
+    f"| {limit} | {gigatonnes * 1e9 / 8.2e9:.1f} t | {_trip / (gigatonnes * 1e9 / 8.2e9):.0%} |"
+    if gigatonnes > 0
+    else f"| {limit} | spent | |"
+    for limit, gigatonnes in budgets.items()
+)
+_mo.md(
+    "Nobody travels, so the meeting spends none of anyone's share."
+    if _trip == 0
+    else f"An average trip emits **{_trip:.2f} t** of CO₂ there and back.\n\n"
+    "| Limit | Each person's share of the budget left | One trip spends |\n"
+    "|---|---|---|\n" + _rows
+)
 # %% {"id":"journeys","name":"journeys","config":{"column":null,"disabled":false,"hide_code":true,"expand_output":false},"length":3949}
 %%lua
 -- The world as seen from the host: each institution sits at its true bearing,
@@ -272,164 +223,4 @@ for frame = 0, 39 do
     _c:circle(route.x + (_cx - route.x) * t, route.y + (_cy - route.y) * t, 2.6, { fill = draw.ink })
   end
 end
-_c
-# %% {"id":"climate-note","name":"climate-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":297}
-%%md
-## What the trips cost the climate
-
-Warming follows the CO₂ emitted in total, so each temperature limit leaves a
-fixed budget. `carbon_budget.py` derives the budgets in marimo, and Python
-shares them equally among 8.2 billion people to price one trip against a
-person's share of what is left.
-# %% {"id":"budget","name":"budget","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":58}
-%%link python:../python/carbon_budget.py
-budgets = budgets
-# %% {"id":"fair_share","name":"fair_share","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":751}
-%%python
-import marimo as _mo
-
-_travellers = sum(row["people"] for row in travel if row["mode"] != "walk") * in_person
-_tonnes = sum(row["people"] * row["kg"] for row in travel) * in_person / 1000
-_trip = _tonnes / _travellers if _travellers else 0.0
-_rows = "\n".join(
-    f"| {limit} | {gigatonnes * 1e9 / 8.2e9:.1f} t | {_trip / (gigatonnes * 1e9 / 8.2e9):.0%} |"
-    if gigatonnes > 0
-    else f"| {limit} | spent | |"
-    for limit, gigatonnes in budgets.items()
-)
-_mo.md(
-    "Nobody travels, so the meeting spends none of anyone's share."
-    if _trip == 0
-    else f"An average trip emits **{_trip:.2f} t** of CO₂ there and back.\n\n"
-    "| Limit | Each person's share of the budget left | One trip spends |\n"
-    "|---|---|---|\n" + _rows
-)
-# %% {"id":"coffee-note","name":"coffee-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":330}
-%%md
-## Coffee for the breaks
-
-The coffee shop sells beans, tea, and snacks, and its model lives on the Malloy
-host. Malloy joins the shop's orders to its catalog and orders supplies in the
-mix its customers buy: `cups_per_day` cups of coffee or tea a person, one snack,
-for `event_days` days. A bag of beans or tea makes 30 cups.
-# %% {"id":"shop","name":"shop","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":53}
-%%link malloy:../malloy/shop.malloynb
-orders = orders
-# %% {"id":"catalog","name":"catalog","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":65}
-%%link malloy:../malloy/models/catalog.malloy
-products = products
-# %% {"id":"terms","name":"terms","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":97}
-%%malloy
-##! experimental.givens
-given:
-  cups_per_day :: number is 3
-  event_days :: number is 3
-# %% {"id":"supplies","name":"supplies","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":348}
-%%malloy
-source: supplies is orders extend {
-  join_one: products on product_id = products.id
-  where: products.category != 'Brewing' and status != 'returned'
-
-  dimension:
-    course is pick 'snack' when products.category = 'Snacks' else 'drink'
-    servings is pick 1 when products.category = 'Snacks' else 30
-
-  measure: sold is quantity.sum()
-}
-# %% {"id":"break_order","name":"break_order","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":414}
-%%malloy
-query: break_order is supplies -> {
-  group_by: course, servings, item is products.name, price is products.price
-  aggregate: share is sold / all(sold, course)
-} -> {
-  select: course, item, price, share
-    units is ceil(share * $attending * $event_days * (pick $cups_per_day when course = 'drink' else 1) / servings)
-  order_by: course, item
-} -> {
-  select: course, item, units, cost is units * price
-}
-# %% {"id":"cafe","name":"cafe","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":36}
-%%link ./coffee.mori
-hourly = hourly
-# %% {"id":"bill-note","name":"bill-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":312}
-%%md
-## The bill
-
-Travellers pay `fee` for a ticket, and the coffee comes out of it. Online
-attendees subscribe to the recorded talks at the price per month that
-`pricing.js` works out for its plans, and leave at its monthly churn. The
-flights cost `carbon_price` dollars a tonne if the conference pays for them.
-# %% {"id":"fee","name":"fee","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":46}
-%%js
-const fee = 480;
-const carbon_price = 80;
-# %% {"id":"subscription","name":"subscription","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":61}
-%%link js:../js/pricing.js
-arpu = arpu
-churn = effectiveChurn
-# %% {"id":"verdict","name":"verdict","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":1752}
-%%js
-const _coffee = break_order.reduce((sum, row) => sum + row.cost, 0);
-const _months = Array.from({ length: 12 }, (_, month) => (1 - churn) ** month).reduce((a, b) => a + b, 0);
-const _online = online * arpu * _months;
-const _tickets = attending * fee;
-const _rush = Math.max(...hourly.map((row) => row.cups_sold));
-const _break = attending * 2;
-const _carbon = tonnes * carbon_price;
-const _dollars = (value) => (value < 0 ? "−$" : "$") + Math.abs(Math.round(value)).toLocaleString("en-US");
-// What one more traveller adds, at the community's average trip.
-const _trip = travel.reduce((sum, row) => sum + row.people * row.kg, 0) / travel.reduce((sum, row) => sum + row.people, 0) / 1000;
-const _swap = fee - (attending ? _coffee / attending : 0) - _trip * carbon_price - arpu * _months;
-
-md`| | In person | Online |
-|---|---|---|
-| People | ${attending} | ${online} |
-| CO₂ from travel | ${tonnes} t | none |
-| Tickets or talks | ${_dollars(_tickets)} | ${_dollars(_online)} |
-| Coffee and snacks | ${_dollars(-_coffee)} | |
-| CO₂ at $${carbon_price}/t | ${_dollars(-_carbon)} | |
-| **Net** | **${_dollars(_tickets - _coffee - _carbon)}** | **${_dollars(_online)}** |
-
-Each person who travels instead of joining online changes the net by **${_swap >= 0 ? "+" : ""}${_dollars(_swap)}**
-and adds **${_trip.toFixed(2)} t** of CO₂. The two break even at a carbon price of **${_dollars(carbon_price + _swap / _trip)} a tonne**.
-
-${attending === 0
-  ? "Nobody travels, so the café brews no breaks."
-  : `A thirty-minute break pours ${attending} cups, ${_break} an hour, where the café's busiest hour pours ${_rush}.
-${_break > _rush ? `The breaks need ${Math.ceil(_break / _rush)} cafés' worth of baristas.` : "The café can brew a break on its own."}`}`
-# %% {"id":"badge-note","name":"badge-note","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":178}
-%%md
-## The badge
-
-Every badge carries an elementary cellular automaton, grown from one live cell
-under the `rule` set in `automata.lua`. Drag `rule` there and the badge follows.
-# %% {"id":"pattern","name":"pattern","config":{"column":null,"disabled":false,"hide_code":false,"expand_output":false},"length":42}
-%%link lua:../lua/automata.lua
-rule = rule
-# %% {"id":"badge","name":"badge","config":{"column":null,"disabled":false,"hide_code":true,"expand_output":false},"length":1048}
-%%lua
-local _w, _h, _cells, _rows = 360, 216, 90, 45
-local _c = draw.canvas(_w, _h, {
-  title = venue .. " badge",
-  description = string.format("Rule %d grown from one cell above the conference name.", rule),
-})
-local _grid = { {} }
-for i = 1, _cells do _grid[1][i] = i == _cells // 2 and 1 or 0 end
-for g = 2, _rows do
-  local above, row = _grid[g - 1], {}
-  for i = 1, _cells do
-    row[i] = (rule >> ((above[i - 1] or 0) * 4 + above[i] * 2 + (above[i + 1] or 0))) & 1
-  end
-  _grid[g] = row
-end
-_c:rect(0.5, 0.5, _w - 1, _h - 1, { fill = draw.paper, stroke = draw.axis, radius = 10 })
-_c:pixels(0, 0, _w, 120, _cells, _rows, function(col, row)
-  if _grid[row][col] == 1 then
-    return draw.series[1]
-  end
-end)
-_c:text(18, 150, venue, { fill = draw.ink, size = 18, weight = 700 })
-_c:text(18, 174, string.format("%d at %s", editions[#editions].year + 1, host), { fill = draw.muted, size = 14 })
-_c:text(18, 198, string.format("rule %d · %d in person · %d online", rule, attending, online),
-  { fill = draw.muted, size = 12, font = "mono" })
 _c

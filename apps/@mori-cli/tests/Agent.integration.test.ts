@@ -1260,7 +1260,7 @@ describe("mori mcp drives every host type", () => {
               layout: {
                 row: [
                   { cell: "travel", width: 620 },
-                  { column: ["journeys", "verdict"] },
+                  { column: ["journeys", "by_mode"] },
                 ],
               },
             },

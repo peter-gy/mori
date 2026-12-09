@@ -11,9 +11,9 @@
  * orders, asks for a till's cost with `input()`, and animates the busiest hour in Lua.
  * `coffee.mori` models a café's day in Malloy over a DuckDB menu and JavaScript
  * orders, draws it in Lua, and links the regulars a Malloy notebook queries.
- * `conference.mori` weighs an in-person conference against an online one with every
- * engine, and links a SQLite database, a JavaScript, a Lua, and a Malloy notebook,
- * `coffee.mori`, and the stock marimo notebook `carbon_budget.py`.
+ * `conference.mori` weighs an in-person conference against an online one across
+ * DuckDB, JavaScript, Malloy, Python, and Lua, linking the SQLite research graph and
+ * the stock marimo notebook `carbon_budget.py`.
  * `marimo.mori` fetches marimo's releases and the commits to its host protocol from
  * GitHub under a live release count, places each commit in a release with DuckDB,
  * models the changes in Malloy, forecasts the next protocol change in Python, charts
