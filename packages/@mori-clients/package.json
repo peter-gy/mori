@@ -3,7 +3,6 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
     "./AsciiGraph": "./src/AsciiGraph.ts",
     "./AuditorAgent": "./src/AuditorAgent.ts",
     "./Edit": "./src/Edit.ts",

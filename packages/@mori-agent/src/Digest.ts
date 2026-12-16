@@ -23,7 +23,7 @@ import type * as Syntax from "@mori/protocol/Syntax";
 import type { ExecutionOutput, MediaOutput, RunOutput } from "@mori/protocol/Schemas";
 
 /** How many characters of text one output carries. */
-export const textLimit = 3000;
+const textLimit = 3000;
 
 /** How many characters of a table's display an output carries. relation_query pages the rest. */
 const tableLimit = 600;
@@ -52,7 +52,7 @@ const entities = new Map([
 ]);
 
 /** HTML as the text a reader sees, with table rows and cells kept apart. */
-export const htmlText = (html: string) =>
+const htmlText = (html: string) =>
   html
     .replaceAll(/<(script|style)[\s\S]*?<\/\1>/gi, "")
     .replaceAll(/<\/(tr|p|div|li|h[1-6]|br)\s*>|<br\s*\/?>/gi, "\n")
@@ -148,7 +148,7 @@ const failure = (execution: ExecutionOutput | undefined) => {
  * What one execution produced: its output, a table's identity, console, and inputs,
  * and `http`, the `mori.http` exchange its output describes, or null.
  */
-export function results(state: State, execution: ExecutionOutput) {
+function results(state: State, execution: ExecutionOutput) {
   const produced = Session.results(state, execution.id);
   const output = produced.output;
   const shown = output === null ? undefined : Session.shown(output);
@@ -351,7 +351,7 @@ export interface Options {
  * How many characters of cells one read returns in full. The cells after the budget
  * runs out are named for the next read, and the first cell always comes whole.
  */
-export const budget = 12_000;
+const budget = 12_000;
 
 /** The first line of a text, clipped to a line an overview can show. */
 const line = (text: string, limit = 120) => {
@@ -420,7 +420,7 @@ function picture(value: MediaOutput): string | null {
  * revenue)`, `line chart: Monthly recurring revenue`, `text: Subscription pricing`, the
  * error, the input it waits for, or its console's last line.
  */
-export function summary(state: State, execution: ExecutionOutput): string | null {
+function summary(state: State, execution: ExecutionOutput): string | null {
   const error = failure(execution);
   if (error !== null) {
     return line(
@@ -800,7 +800,7 @@ export function downstream(state: State, name: string): ReadonlyArray<string> {
 }
 
 /** The canvas the notebook keeps in its app config, or the default arrangement. */
-export function canvas(state: State): Canvas.Canvas {
+function canvas(state: State): Canvas.Canvas {
   return Canvas.read(state.document?.app_config ?? {});
 }
 

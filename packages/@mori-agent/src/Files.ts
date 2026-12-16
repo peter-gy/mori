@@ -13,7 +13,7 @@ import type { Effect } from "effect";
 import type * as Failure from "./Failure.ts";
 
 /** A file a tool read: its bytes and the name it goes by. */
-export interface Read {
+interface Read {
   readonly bytes: Uint8Array;
   readonly name: string;
 }

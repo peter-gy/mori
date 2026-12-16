@@ -17,7 +17,7 @@ import type * as Failure from "./Failure.ts";
 import type * as Hosts from "./Hosts.ts";
 
 /** A canvas written to a layout file, and where it is kept. */
-export interface Written {
+interface Written {
   readonly canvas: Canvas.Canvas;
   readonly stored: string;
 }

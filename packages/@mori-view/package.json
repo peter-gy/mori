@@ -3,7 +3,6 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
     "./Composite": "./src/Composite.ts",
     "./Gateway": "./src/Gateway.ts",
     "./Host": "./src/Host.ts",

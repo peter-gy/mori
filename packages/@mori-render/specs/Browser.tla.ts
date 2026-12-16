@@ -9,7 +9,7 @@
  * for it. The idle timer is a fiber of its own: `release` arms it for the browser it
  * held, and it fires later, after any number of other steps.
  *
- * @covers packages/@mori-render/src/Browser.ts f66541d34ee53d20
+ * @covers packages/@mori-render/src/Browser.ts 5931f0539972ed15
  * @bounds two renders, each run twice, one browser exit
  * @module
  */

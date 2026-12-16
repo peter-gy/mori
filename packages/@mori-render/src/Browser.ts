@@ -12,15 +12,7 @@
  *
  * @module
  */
-import {
-  Context,
-  Duration,
-  Effect,
-  Layer,
-  Schema,
-  Semaphore,
-  SynchronizedRef,
-} from "effect";
+import { Duration, Effect, Schema, Semaphore, SynchronizedRef } from "effect";
 import type * as Raster from "./Raster.ts";
 import { RenderProblem } from "./Raster.ts";
 
@@ -49,7 +41,7 @@ export interface Driver {
 }
 
 /** The browser's lifecycle as a render can see it. */
-export interface Status {
+interface Status {
   readonly phase: "closed" | "open";
   /** Renders holding the browser now. */
   readonly users: number;
@@ -57,15 +49,11 @@ export interface Status {
   readonly installs: number;
 }
 
-export interface Interface {
+interface Interface {
   /** Draws a page in the shared browser, launching or installing it first if needed. */
   readonly page: Raster.Interface["page"];
   readonly status: Effect.Effect<Status>;
 }
-
-export class Service extends Context.Service<Service, Interface>()(
-  "@mori/render/Browser",
-) {}
 
 /** How the shared browser behaves. */
 export interface Options {
@@ -220,9 +208,7 @@ export const make = Effect.fnUntraced(function* (
     ...counts,
   }));
 
-  return Service.of({ page, status });
-});
+  const browser: Interface = { page, status };
 
-/** Provides {@link Service} over `driver` for the layer's lifetime. */
-export const layer = (driver: Driver, options: Options = {}): Layer.Layer<Service> =>
-  Layer.effect(Service, make(driver, options));
+  return browser;
+});

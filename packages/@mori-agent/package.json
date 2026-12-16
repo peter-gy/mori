@@ -5,17 +5,13 @@
   "exports": {
     "./Browser": "./src/Browser.ts",
     "./Calls": "./src/Calls.ts",
-    "./Digest": "./src/Digest.ts",
     "./Failure": "./src/Failure.ts",
-    "./Files": "./src/Files.ts",
     "./Handlers": "./src/Handlers.ts",
     "./Hosts": "./src/Hosts.ts",
     "./Instructions": "./src/Instructions.ts",
-    "./Layouts": "./src/Layouts.ts",
     "./Local": "./src/Local.ts",
     "./Mcp": "./src/Mcp.ts",
     "./Reads": "./src/Reads.ts",
-    "./Renders": "./src/Renders.ts",
     "./Shell": "./src/Shell.ts",
     "./Tools": "./src/Tools.ts",
     "./WebMcp": "./src/WebMcp.ts"
