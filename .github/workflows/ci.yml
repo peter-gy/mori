@@ -187,6 +187,8 @@ jobs:
     needs: [check, test]
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      actions: read
     steps:
       - name: Require every job
         env:
@@ -195,25 +197,60 @@ jobs:
           echo "Results: $RESULTS"
           for result in $RESULTS; do [[ "$result" == success ]] || exit 1; done
 
+      # A rerun of failed jobs starts an attempt that runs only those jobs and lists the
+      # others again with their first start time, so each integration shard's report is
+      # the one the attempt that ran its newest successful job uploaded.
       - name: Download the integration reports
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          pattern: tests-integration-*-${{ github.run_attempt }}
+          pattern: tests-integration-*
           path: reports
+
+      - name: List the integration jobs of every attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?filter=all&per_page=100
+        run: |
+          gh api --paginate "$JOBS" --jq '.jobs[] | select(.name | test("^Test \\(integration [0-9]+/[0-9]+\\)$")) | [(.name | capture("(?<shard>[0-9]+)/(?<shards>[0-9]+)") | .shard, .shards), .run_attempt, .conclusion, .started_at] | @tsv' > jobs.tsv
+          cat jobs.tsv
 
       # A shard that skips the Python suite for want of a marimo checkout still passes,
       # so check across every shard that its cases ran.
       - name: Require the live Python tests
+        env:
+          ATTEMPT: ${{ github.run_attempt }}
         run: |
           python3 - <<'PYTHON'
-          import pathlib, xml.etree.ElementTree as ET
+          import os, pathlib, xml.etree.ElementTree as ET
+          attempt = int(os.environ["ATTEMPT"])
+          jobs = [line.split("\t") for line in pathlib.Path("jobs.tsv").read_text().splitlines()]
+          counts = {int(shards) for _, shards, _, _, _ in jobs}
+          assert len(counts) == 1, f"The integration jobs disagree on the shard count: {sorted(counts)}"
+          # The attempt that ran a job is the first one to list it with its start time.
+          ran = {}
+          for shard, _, listed, conclusion, started in jobs:
+              if int(listed) <= attempt:
+                  key = (int(shard), started)
+                  ran[key] = (min(ran.get(key, (int(listed),))[0], int(listed)), conclusion)
+          newest = {}
+          for (shard, started), (run, conclusion) in sorted(ran.items(), key=lambda item: item[1][0]):
+              if conclusion == "success":
+                  newest[shard] = run
+          missing = [shard for shard in range(1, counts.pop() + 1) if shard not in newest]
+          assert not missing, f"No successful integration job for shards {missing}"
+          reports = {
+              shard: pathlib.Path("reports", f"tests-integration-{shard}-{run}", "tests.xml")
+              for shard, run in sorted(newest.items())
+          }
+          absent = [str(report) for report in reports.values() if not report.is_file()]
+          assert not absent, f"Successful integration jobs uploaded no report: {absent}"
           cases = [
               case
-              for report in pathlib.Path("reports").glob("*/tests.xml")
+              for report in reports.values()
               for suite in ET.parse(report).iter("testsuite")
               if suite.attrib["name"].endswith("Python.integration.test.ts")
               for case in suite.iter("testcase")
           ]
           assert cases and all(case.find("skipped") is None for case in cases), "Python integration suite did not run"
-          print(f"{len(cases)} Python integration cases ran")
+          print(f"{len(cases)} Python integration cases ran, from attempts {newest}")
           PYTHON
