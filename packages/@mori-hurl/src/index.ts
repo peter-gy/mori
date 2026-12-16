@@ -29,6 +29,10 @@
  * @module
  */
 import type * as Engine from "@mori/core/Engine";
+import type * as Host from "./host.ts";
+
+/** The module that runs the engine on a server, which browser bundles leave out. */
+const host = "@mori/hurl/host";
 import type { Duration, Redacted, Schema } from "effect";
 
 /** What a Hurl host's cells may reach and read. */
@@ -84,7 +88,10 @@ A JSON array of objects shows as a table you query with relation_query. Each res
     },
     cells: `\`%%hurl\` cells send HTTP requests written in Hurl. \`{{name}}\` reads a value any engine bound, a list or an object as its JSON text, and a capture such as \`rows: jsonpath "$"\` binds a value other engines read, so a JSON array of objects arrives in \`%%sql\` and \`%%malloy\` as a table. A GET or GraphQL query reruns when what it reads changes. A POST, PUT, PATCH, DELETE, or GraphQL mutation is manual: it runs only when runtime_run names it, never from notebook_edit with \`run: true\`. A cell that reads it while it is not current shows \`waits_for\` and keeps its result, and naming that cell skips it with reason \`manual\` until the manual cell ran. The host provides names such as \`{{github}}\` and secrets such as \`{{js_token}}\` whose values never show.`,
   },
-  load: () => import("@mori/hurl/host").then((host) => host.make(settings)),
+  load: () =>
+    import(/* @vite-ignore */ host).then((module: typeof Host) =>
+      module.make(settings),
+    ),
 });
 
 /** The Hurl engine with its default settings. */

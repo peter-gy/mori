@@ -46,6 +46,7 @@
       "name": "@mori/web",
       "dependencies": {
         "@mori/agent": "workspace:*",
+        "@mori/compose": "workspace:*",
         "@mori/design": "workspace:*",
         "@mori/protocol": "workspace:*",
         "@mori/render": "workspace:*",

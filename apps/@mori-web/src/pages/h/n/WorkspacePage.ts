@@ -15,16 +15,8 @@
 import { Command, Component, Head, Router, UiSchema } from "effect/ui";
 import { Dialog, Menu, Select, ToastProvider } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
-import {
-  Button,
-  Dot,
-  EngineMark,
-  Icon,
-  Logo,
-  Wordmark,
-  notebookFileLogo,
-  engineOf,
-} from "@mori/design";
+import { Button, Dot, EngineMark, Icon, Logo, Wordmark, engineOf } from "@mori/design";
+import { notebookFileLogo } from "../../../engines.ts";
 import * as Gateway from "@mori/view/Gateway";
 import * as Host from "@mori/view/Host";
 import * as Notebook from "@mori/view/Notebook";

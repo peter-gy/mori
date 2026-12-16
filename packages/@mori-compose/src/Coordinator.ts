@@ -42,6 +42,7 @@ import { marked } from "marked";
 import * as Bundle from "@mori/protocol/Bundle";
 import * as Analysis from "./Analysis.ts";
 import * as Child from "./Child.ts";
+import * as Registry from "./Engines.ts";
 import type * as Engines from "./internal/engines.ts";
 import * as Grammar from "./Grammar.ts";
 import * as Links from "./Links.ts";
@@ -216,14 +217,10 @@ export const make =
             .values()
             .map((cell) => Grammar.parse(cell.code).kind)
             .filter(
-              (kind) =>
-                kind === "python" ||
-                kind === "js" ||
-                kind === "lua" ||
-                kind === "malloy" ||
-                kind === "hurl" ||
-                kind === "r" ||
-                kind === "sql",
+              (kind): kind is string =>
+                kind !== null &&
+                (options.engines.some(({ engine }) => engine.kind === kind) ||
+                  Registry.engines.some((engine) => engine.kind === kind)),
             ),
         );
         const composite: Protocol.Composite = {

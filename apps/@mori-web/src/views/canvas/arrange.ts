@@ -10,7 +10,7 @@
  *
  * @module
  */
-import { cellEngineLabel } from "@mori/design";
+import { cellEngineLabel } from "../../engines.ts";
 import type * as Snapshot from "@mori/view/Snapshot";
 import { kindOf, widths } from "@mori/render/Cards";
 import type { Kind } from "@mori/render/Cards";

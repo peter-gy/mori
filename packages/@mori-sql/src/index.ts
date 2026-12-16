@@ -8,6 +8,10 @@
  * @module
  */
 import type * as Engine from "@mori/core/Engine";
+import type * as Host from "./host.ts";
+
+/** The module that runs the engine on a server, which browser bundles leave out. */
+const host = "@mori/sql/host";
 
 /** How a SQL host opens its databases and writes its cells. */
 export interface Settings {
@@ -50,7 +54,10 @@ The database opens read-only. notebook_save writes your cells to \`<database>.mo
     },
     cells: `\`%%sql\` cells run on an in-memory DuckDB. A cell whose body is a query binds its result to the cell's name, and \`name = mo.sql(f"""...""")\` binds it to \`name\`. \`{venue}\` interpolates a value any engine bound, and a linked table is a relation under its local name. \`since_year = 2021\` declares a source parameter.`,
   },
-  load: () => import("@mori/sql/host").then((host) => host.make(settings)),
+  load: () =>
+    import(/* @vite-ignore */ host).then((module: typeof Host) =>
+      module.make(settings),
+    ),
 });
 
 /** The SQL engine with its default settings. */

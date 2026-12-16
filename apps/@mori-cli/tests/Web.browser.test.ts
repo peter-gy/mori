@@ -17,7 +17,7 @@ import * as Host from "@mori/core/Host";
 import { Schemas } from "@mori/protocol/Schemas";
 import * as Fixture from "../../../packages/@mori-core/tests/fixtures.ts";
 import * as MockBackend from "../../../packages/@mori-core/tests/MockBackend.ts";
-import { ComposeHost, Engines, Marimo, writeExamples } from "@mori/compose";
+import { ComposeHost, Engines, examples, Marimo } from "@mori/compose";
 import { implementation as Js } from "@mori/js/host";
 import * as FileHost from "@mori/core/FileHost";
 import { implementation as Lua } from "@mori/lua/host";
@@ -248,7 +248,7 @@ const imageHost = Layer.effect(
 
 /** Writes the composite notebooks: the examples and the cases' own three. */
 const writeComposite = async (composite: string) => {
-  await writeExamples(composite);
+  await FileHost.examples(composite, examples);
   const write = (name: string, cells: ReadonlyArray<{ name: string; code: string }>) =>
     NodeFs.writeFile(
       NodePath.join(composite, name),

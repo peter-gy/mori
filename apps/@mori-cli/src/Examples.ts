@@ -1,12 +1,11 @@
 /**
  * Writes the example workspaces that `mori demo` serves.
  *
- * One directory per engine: DuckDB and SQLite databases for the SQL host, JavaScript
- * notebooks for the JavaScript host, marimo notebooks for marimo's Python host, and
- * composite notebooks whose cells run in DuckDB, Python, JavaScript, and Lua for the
- * composite host.
- * A directory that already has files is left as it is, so edits made in the browser
- * survive the next `mori demo`.
+ * One directory per registered engine with a host of its own, named for its kind, such
+ * as `sql` for the DuckDB and SQLite databases or `lua` for the Lua documents, then
+ * marimo notebooks for marimo's Python host and composite documents for the composite
+ * host. A directory that already has files is left as it is, so edits made in the
+ * browser survive the next `mori demo`.
  *
  * @module
  */
@@ -14,52 +13,54 @@ import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeUrl from "node:url";
 import * as Compose from "@mori/compose";
+import type * as Engine from "@mori/core/Engine";
 import * as FileHost from "@mori/core/FileHost";
-import { implementation as Js } from "@mori/js/host";
-import { implementation as Sql } from "@mori/sql/host";
 
 /** The marimo notebooks in the repository's `examples/python`. */
 const pythonExamples = NodeUrl.fileURLToPath(
   new URL("../../../examples/python", import.meta.url),
 );
 
+/** An engine with its implementation loaded and the directory of its examples. */
+interface Served {
+  readonly engine: Engine.Engine;
+  readonly implementation: Engine.Implementation;
+  readonly directory: string;
+}
+
 /** Where each engine's examples live under one root. */
 export interface Layout {
-  readonly sql: string;
-  readonly js: string;
+  /** Every registered engine with a host of its own, in registration order. */
+  readonly engines: ReadonlyArray<Served>;
   readonly python: string;
   readonly compose: string;
 }
 
-const layout = (root: string): Layout => ({
-  sql: NodePath.join(root, "sql"),
-  js: NodePath.join(root, "js"),
-  python: NodePath.join(root, "python"),
-  compose: NodePath.join(root, "compose"),
-});
-
-const isEmpty = async (directory: string) => {
-  await NodeFs.mkdir(directory, { recursive: true });
-
-  return (await NodeFs.readdir(directory)).length === 0;
-};
-
-/** Writes the examples under `root` and returns where each engine's files are. */
+/** Writes the examples under `root` and answers where each engine's files are. */
 export async function write(root: string): Promise<Layout> {
   await NodeFs.mkdir(root, { recursive: true });
-  const paths = layout(await NodeFs.realpath(root));
+  const real = await NodeFs.realpath(root);
+  const engines: Array<Served> = [];
 
-  await FileHost.examples(paths.sql, Sql.examples);
+  for (const engine of Compose.Engines.engines) {
+    if (engine.load === undefined) {
+      continue;
+    }
 
-  await FileHost.examples(paths.js, Js.examples);
+    const implementation = await engine.load();
+    const directory = await FileHost.examples(
+      NodePath.join(real, engine.kind),
+      implementation.examples,
+    );
 
-  if (await isEmpty(paths.python)) {
-    await NodeFs.cp(pythonExamples, paths.python, { recursive: true });
+    engines.push({ engine, implementation, directory });
   }
 
-  if (await isEmpty(paths.compose)) {
-    await Compose.writeExamples(paths.compose);
-  }
-
-  return paths;
+  return {
+    engines,
+    python: await FileHost.examples(NodePath.join(real, "python"), (directory) =>
+      NodeFs.cp(pythonExamples, directory, { recursive: true }),
+    ),
+    compose: await FileHost.examples(NodePath.join(real, "compose"), Compose.examples),
+  };
 }

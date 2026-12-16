@@ -32,7 +32,7 @@ import type { LogoName } from "./Logo.ts";
 
 export { Icon, isIconName } from "./Icon.ts";
 export type { IconName } from "./Icon.ts";
-export { Logo, cellEngineLabel, cellLogo, notebookFileLogo } from "./Logo.ts";
+export { Logo, isLogo, logoLabel } from "./Logo.ts";
 export type { LogoName } from "./Logo.ts";
 export { TipButton, TipButtonEvents } from "./TipButton.ts";
 

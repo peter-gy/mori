@@ -8,6 +8,10 @@
  * @module
  */
 import type * as Engine from "@mori/core/Engine";
+import type * as Host from "./host.ts";
+
+/** The module that runs the engine on a server, which browser bundles leave out. */
+const host = "@mori/r/host";
 
 /** The R engine. */
 export const engine: Engine.Engine = {
@@ -30,5 +34,8 @@ A cell's last visible value is its output: a data.frame shows as a table, a ggpl
     },
     cells: `\`%%r\` cells share one R process per runtime. A top-level \`<-\` binds a value other engines read, and a name that starts with \`.\` stays private. A table from another engine arrives as a data.frame, an object as a named list, and a data.frame leaves as a table. A call such as \`c()\` or \`n()\` keeps R's function even when another engine binds that name. Attach packages with \`library()\` in a setup cell, and style charts with \`theme_mori()\`, \`scale_colour_mori()\`, \`scale_fill_mori()\`, and colors from \`mori$theme\`, so they follow the reader's theme. \`mori$live\` declares a runtime binding.`,
   },
-  load: () => import("@mori/r/host").then((host) => host.implementation),
+  load: () =>
+    import(/* @vite-ignore */ host).then(
+      (module: typeof Host) => module.implementation,
+    ),
 };

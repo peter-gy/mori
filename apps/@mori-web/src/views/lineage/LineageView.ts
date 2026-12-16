@@ -10,7 +10,8 @@
 import { LinkedSource } from "../../components/LinkedSource.ts";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { Icon, Logo, Tag, cellEngineLabel, cellLogo } from "@mori/design";
+import { Icon, Logo, Tag } from "@mori/design";
+import { cellEngineLabel, cellLogo } from "../../engines.ts";
 import * as Composite from "@mori/view/Composite";
 import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";

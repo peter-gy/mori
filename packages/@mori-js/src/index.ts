@@ -8,6 +8,10 @@
  * @module
  */
 import type * as Engine from "@mori/core/Engine";
+import type * as Host from "./host.ts";
+
+/** The module that runs the engine on a server, which browser bundles leave out. */
+const host = "@mori/js/host";
 
 /** The JavaScript engine. */
 export const engine: Engine.Engine = {
@@ -28,5 +32,8 @@ runtime_execute runs scratch JavaScript against the current values, and value_re
     },
     cells: `\`%%js\` cells are reactive JavaScript: a top-level \`const\` is a variable, tables from other engines arrive as arrays of row objects, and \`mori.live(value, { min, max, step })\` declares a runtime binding you change with binding_commit. \`md\` and \`html\` templates render the output.`,
   },
-  load: () => import("@mori/js/host").then((host) => host.implementation),
+  load: () =>
+    import(/* @vite-ignore */ host).then(
+      (module: typeof Host) => module.implementation,
+    ),
 };

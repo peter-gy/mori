@@ -7,6 +7,10 @@
  * @module
  */
 import type * as Engine from "@mori/core/Engine";
+import type * as Host from "./host.ts";
+
+/** The module that runs the engine on a server, which browser bundles leave out. */
+const host = "@mori/malloy/host";
 
 /** The Malloy engine. */
 export const engine: Engine.Engine = {
@@ -27,5 +31,8 @@ Queries run on DuckDB and return tables. A result's \`table\` counts its rows an
     },
     cells: `\`%%malloy\` cells define sources and queries over linked models, and read values from other engines as givens such as \`$attending\`. Givens declared in the notebook under \`##! experimental.givens\` are source parameters you change with notebook_edit set_parameter.`,
   },
-  load: () => import("@mori/malloy/host").then((host) => host.implementation),
+  load: () =>
+    import(/* @vite-ignore */ host).then(
+      (module: typeof Host) => module.implementation,
+    ),
 };

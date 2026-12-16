@@ -28,7 +28,8 @@
  */
 import { Command, Component, Mount, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { Dot, Icon, Logo, cellEngineLabel, cellLogo } from "@mori/design";
+import { Dot, Icon, Logo } from "@mori/design";
+import { cellEngineLabel, cellLogo } from "../../engines.ts";
 import type { IconName } from "@mori/design";
 import * as Composite from "@mori/view/Composite";
 import * as Notebook from "@mori/view/Notebook";

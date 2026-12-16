@@ -7,7 +7,7 @@ import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
 import * as NodeUrl from "node:url";
 import * as Session from "@mori/clients/Session";
-import { Format, writeExamples } from "@mori/compose";
+import { examples as composeExamples, Format } from "@mori/compose";
 import * as GitHub from "@mori/hurl/testing/GitHub";
 import * as FileHost from "@mori/core/FileHost";
 import { implementation as Lua } from "@mori/lua/host";
@@ -709,7 +709,7 @@ describe("mori query", () => {
 
   it("writes bare SQL under the SQL marker in a composite notebook", async () => {
     const examples = await temporary("mori-compose-");
-    await writeExamples(examples);
+    await FileHost.examples(examples, composeExamples);
     const token = "compose-test-token";
     const tokenFile = await credential("compose-token", token);
     const host = await launch(

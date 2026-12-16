@@ -2,7 +2,8 @@ import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
-import { writeExamples } from "../src/index.ts";
+import * as FileHost from "@mori/core/FileHost";
+import { examples } from "../src/index.ts";
 import { document, follow, open, until } from "./host.ts";
 
 /** A change to the filesystem made once, right before or after the host opens a path. */
@@ -208,15 +209,16 @@ describe("discovering composite notebooks", () => {
     const root = NodePath.join(parent, "notebooks");
 
     try {
-      expect(await writeExamples(root)).toEqual([
-        NodePath.join(root, "checkout.mori"),
-        NodePath.join(root, "coffee.mori"),
-        NodePath.join(root, "conference.mori"),
-        NodePath.join(root, "fireflies.mori"),
-        NodePath.join(root, "marimo.mori"),
-        NodePath.join(root, "members.mori"),
-        NodePath.join(root, "rides.mori"),
-        NodePath.join(root, "trials.mori"),
+      await FileHost.examples(root, examples);
+      expect((await NodeFs.readdir(root)).toSorted()).toEqual([
+        "checkout.mori",
+        "coffee.mori",
+        "conference.mori",
+        "fireflies.mori",
+        "marimo.mori",
+        "members.mori",
+        "rides.mori",
+        "trials.mori",
       ]);
 
       const s = await open({}, { root, state: NodePath.join(parent, "state") });

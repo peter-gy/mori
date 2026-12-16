@@ -158,7 +158,7 @@ export const make = (settings: Settings = {}): Engine.Implementation => {
     forms,
     examples: FileHost.copy(new URL("../examples/", import.meta.url)),
     requires: {
-      program: "hurl",
+      program: "Hurl",
       find: () => Hurl.find(settings.binaries)?.hurl,
       hint: Hurl.installHint,
     },

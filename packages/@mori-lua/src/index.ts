@@ -8,6 +8,10 @@
  * @module
  */
 import type * as Engine from "@mori/core/Engine";
+import type * as Host from "./host.ts";
+
+/** The module that runs the engine on a server, which browser bundles leave out. */
+const host = "@mori/lua/host";
 
 /** The Lua engine. */
 export const engine: Engine.Engine = {
@@ -28,5 +32,8 @@ export const engine: Engine.Engine = {
     },
     cells: `\`%%lua\` cells share one Lua state per run. A top-level \`local\` is a variable, tables from other engines arrive as arrays of row tables, \`mori.live\` declares a runtime binding, and \`draw.canvas\` draws SVG whose labels notebook_read shows as text and whose picture notebook_render shows.`,
   },
-  load: () => import("@mori/lua/host").then((host) => host.implementation),
+  load: () =>
+    import(/* @vite-ignore */ host).then(
+      (module: typeof Host) => module.implementation,
+    ),
 };

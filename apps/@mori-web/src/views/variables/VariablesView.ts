@@ -13,14 +13,8 @@
  */
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import {
-  Dot,
-  Icon,
-  Logo,
-  cellEngineLabel,
-  cellLogo,
-  notebookFileLogo,
-} from "@mori/design";
+import { Dot, Icon, Logo } from "@mori/design";
+import { cellEngineLabel, cellLogo, notebookFileLogo } from "../../engines.ts";
 import type { LogoName } from "@mori/design";
 import * as Notebook from "@mori/view/Notebook";
 import type * as Snapshot from "@mori/view/Snapshot";

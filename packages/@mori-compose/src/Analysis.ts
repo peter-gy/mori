@@ -21,6 +21,7 @@
 import type * as Document from "@mori/core/Document";
 import * as Protocol from "@mori/core/Protocol";
 import { Deferred, Effect, Schema, Scope, Semaphore } from "effect";
+import * as Engines from "./Engines.ts";
 import * as Grammar from "./Grammar.ts";
 import type * as Projection from "./Projection.ts";
 
@@ -118,12 +119,14 @@ function classify(
   const projection = projections.get(parsed.kind);
 
   if (projection === undefined) {
-    return blocked(
-      "engine-unavailable",
-      parsed.marker === null
-        ? "A cell without a marker is Python, and this host has no Python engine"
-        : `This host has no ${parsed.kind} engine`,
-    );
+    return !Engines.engines.some((engine) => engine.kind === parsed.kind)
+      ? blocked("unknown-engine", `%%${parsed.marker ?? ""} names no engine`)
+      : blocked(
+          "engine-unavailable",
+          parsed.marker === null
+            ? "A cell without a marker is Python, and this host has no Python engine"
+            : `This host has no ${parsed.kind} engine`,
+        );
   }
 
   if (projection.engine.forms.isForm(parsed.body)) {

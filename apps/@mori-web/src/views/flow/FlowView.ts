@@ -7,7 +7,8 @@
  *
  * @module
  */
-import { Logo, cellLogo } from "@mori/design";
+import { Logo } from "@mori/design";
+import { cellLogo } from "../../engines.ts";
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import * as Notebook from "@mori/view/Notebook";

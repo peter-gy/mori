@@ -14,15 +14,8 @@
 import type { Component } from "effect/ui";
 import { Menu } from "effect/ui/kit";
 import type { ContextMenuParts } from "effect/ui/kit";
-import {
-  Button,
-  Icon,
-  Kbd,
-  Logo,
-  TipButton,
-  cellEngineLabel,
-  cellLogo,
-} from "@mori/design";
+import { Button, Icon, Kbd, Logo, TipButton } from "@mori/design";
+import { cellEngineLabel, cellLogo } from "../../engines.ts";
 import { CodeTokens, editorSize } from "@mori/design/Code";
 import type { Language } from "@mori/design/Code";
 import type * as Sql from "@mori/protocol/Sql";

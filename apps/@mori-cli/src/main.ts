@@ -20,16 +20,12 @@ import * as AgentShell from "@mori/agent/Shell";
 import { ComposeHost, Engines, Marimo } from "@mori/compose";
 import type * as Host from "@mori/core/Host";
 import type * as Gateway from "@mori/gateway/Gateway";
+import type * as Engine from "@mori/core/Engine";
 import * as HurlEngine from "@mori/hurl";
-import { implementation as Hurl, make as hurlImplementation } from "@mori/hurl/host";
-import { implementation as Js } from "@mori/js/host";
-import * as FileHost from "@mori/core/FileHost";
-import { implementation as Lua } from "@mori/lua/host";
-import { implementation as Malloy } from "@mori/malloy/host";
+import { make as hurlImplementation } from "@mori/hurl/host";
 import { stateDir } from "@mori/protocol/Discovery";
-import { implementation as R } from "@mori/r/host";
-import { checkSqliteNode, Workspace } from "@mori/sql/host";
-import type { CellFormat } from "@mori/sql/host";
+import * as SqlEngine from "@mori/sql";
+import { checkSqliteNode } from "@mori/sql/host";
 import { Cause, Console, Effect, Exit, Fiber, Layer, Option, Redacted } from "effect";
 import type { Scope } from "effect";
 import { Argument, CliError, CliOutput, Command, Flag } from "effect/cli";
@@ -44,116 +40,6 @@ import { paint, terminalText } from "./Terminal.ts";
 import * as Web from "./Web.ts";
 
 const cliVersion = "0.0.0";
-
-/** Options parsed from `mori serve` flags that an engine may read. */
-export interface BuildOptions {
-  readonly grants?: ReadonlyArray<ComposeHost.Grant> | undefined;
-  readonly readWrite?: boolean | undefined;
-  readonly allowImport?: boolean | undefined;
-  readonly scratchEngine?: "duckdb" | "sqlite" | undefined;
-  readonly dataEngine?: "duckdb" | "sqlite" | undefined;
-  readonly cellFormat?: CellFormat | undefined;
-  readonly onCellChange?: "autorun" | "lazy" | undefined;
-  /** A marimo checkout whose `marimo edit` runs a composite host's Python cells. */
-  readonly python?: string | undefined;
-  /** What HTTP cells may reach and read, for the Hurl host and `%%hurl` cells. */
-  readonly http?: HurlEngine.Settings | undefined;
-}
-
-/** An engine `mori serve <engine> <path>` can run. */
-export interface Engine {
-  readonly description: string;
-  /** Builds the host for a path, such as a database file or a notebook directory. */
-  readonly build: (
-    path: string,
-    options: BuildOptions,
-  ) => Layer.Layer<Host.Service, unknown>;
-}
-
-const sqlTarget = (path: string) =>
-  NodeFs.existsSync(path) && NodeFs.statSync(path).isDirectory()
-    ? { directory: path }
-    : { files: [path] };
-
-/** A composite host's engines, whose `%%hurl` cells reach and read what `http` allows. */
-const composeEngines = (http: HurlEngine.Settings = {}) =>
-  Engines.engines.map((engine) =>
-    engine.kind === "hurl" ? HurlEngine.make(http) : engine,
-  );
-
-/** How a composite host runs `%%python` cells, from a marimo checkout if one is given. */
-const composePython = (checkout: string | undefined) =>
-  checkout === undefined ? undefined : { checkout: NodePath.resolve(checkout) };
-
-/** The engines `mori serve` offers. */
-export const engines = new Map<string, Engine>([
-  [
-    "sql",
-    {
-      description: "SQL databases and tabular data as reactive computation graphs",
-      build: (path, options) =>
-        Workspace.layer({
-          ...sqlTarget(NodePath.resolve(path)),
-          readWrite: options.readWrite,
-          allowImport: options.allowImport,
-          scratchEngine: options.scratchEngine,
-          dataEngine: options.dataEngine,
-          cellFormat: options.cellFormat,
-        }),
-    },
-  ],
-  [
-    "js",
-    {
-      description: "JavaScript documents evaluated in a worker",
-      build: (path) => Js.host({ root: NodePath.resolve(path) }),
-    },
-  ],
-  [
-    "lua",
-    {
-      description: "Lua documents with live inputs and drawings, evaluated in a worker",
-      build: (path) => Lua.host({ root: NodePath.resolve(path) }),
-    },
-  ],
-  [
-    "malloy",
-    {
-      description: "Malloy documents and models whose queries run on DuckDB",
-      build: (path) => Malloy.host({ root: NodePath.resolve(path) }),
-    },
-  ],
-  [
-    "hurl",
-    {
-      description: "HTTP requests written in Hurl, whose captures feed later requests",
-      build: (path, options) =>
-        hurlImplementation(options.http).host({ root: NodePath.resolve(path) }),
-    },
-  ],
-  [
-    "r",
-    {
-      description: "R documents with live inputs, tables, and ggplot2 charts",
-      build: (path) => R.host({ root: NodePath.resolve(path) }),
-    },
-  ],
-  [
-    "compose",
-    {
-      description:
-        "Composite documents whose cells run in DuckDB, Malloy, Python, JavaScript, Lua, Hurl, and R as one graph",
-      build: (path, options) =>
-        ComposeHost.layer({
-          root: NodePath.resolve(path),
-          engines: composeEngines(options.http),
-          python: composePython(options.python),
-          onCellChange: options.onCellChange,
-          grants: options.grants,
-        }),
-    },
-  ],
-]);
 
 const runAsync = <A>(fn: () => Promise<A>): Effect.Effect<A, Error> =>
   Effect.tryPromise({
@@ -203,24 +89,50 @@ async function readCredential(
   }
 }
 
-/** Where the Lua examples live, beside the other engines' examples. */
-const luaExamples = (paths: Examples.Layout) =>
-  FileHost.examples(NodePath.join(NodePath.dirname(paths.js), "lua"), Lua.examples);
-
-/** Where the Hurl examples live, beside the other engines' examples. */
-const hurlExamples = (paths: Examples.Layout) =>
-  FileHost.examples(NodePath.join(NodePath.dirname(paths.js), "hurl"), Hurl.examples);
-
-/** Where the Malloy project lives, beside the other engines' examples. */
-const malloyExamples = (paths: Examples.Layout) =>
-  FileHost.examples(
-    NodePath.join(NodePath.dirname(paths.js), "malloy"),
-    Malloy.examples,
+/** A composite host's engines, whose `%%hurl` cells reach and read what `http` allows. */
+const composeEngines = (http: HurlEngine.Settings = {}) =>
+  Engines.engines.map((engine) =>
+    engine.kind === "hurl" ? HurlEngine.make(http) : engine,
   );
 
-/** Where the R examples live, beside the other engines' examples. */
-const rExamples = (paths: Examples.Layout) =>
-  FileHost.examples(NodePath.join(NodePath.dirname(paths.js), "r"), R.examples);
+/** How a composite host runs `%%python` cells, from a marimo checkout if one is given. */
+const composePython = (checkout: string | undefined) =>
+  checkout === undefined ? undefined : { checkout: NodePath.resolve(checkout) };
+
+/** The program an engine needs and this machine lacks, if any. */
+const lacking = (implementation: Engine.Implementation) => {
+  const requires = implementation.requires;
+
+  return requires !== undefined && requires.find() === undefined ? requires : undefined;
+};
+
+/** Loads the implementation of `engine`, failing when its program is not installed. */
+const implementationOf = (engine: Engine.Engine) =>
+  Effect.gen(function* () {
+    const load = engine.load;
+
+    if (load === undefined) {
+      return yield* Effect.fail(new UsageError(`mori serves no ${engine.kind} host.`));
+    }
+    const implementation = yield* runAsync(load);
+    const absent = lacking(implementation);
+
+    if (absent !== undefined) {
+      return yield* Effect.fail(
+        new UsageError(
+          `mori serve ${engine.kind} needs ${absent.program}. ${absent.hint}`,
+        ),
+      );
+    }
+
+    return implementation;
+  });
+
+/** `names` as one phrase, such as `a, b, and c`. */
+const phrase = (names: ReadonlyArray<string>) =>
+  names.length < 3
+    ? names.join(" and ")
+    : `${names.slice(0, -1).join(", ")}, and ${names.at(-1) ?? ""}`;
 
 /** The built web app the flags name, or a usage error telling how to build it. */
 function resolveWebBuild(webDir: string | undefined) {
@@ -530,16 +442,14 @@ interface ServeCommonValues {
   readonly path: string;
 }
 
+/** Serves the host `build` makes as the `kind` host until a signal stops it. */
 const runServe = (
-  engineName: string,
+  kind: string,
   common: ServeCommonValues,
-  buildOptions: BuildOptions,
+  build: Effect.Effect<Layer.Layer<Host.Service, unknown>, Error>,
 ) =>
   Effect.gen(function* () {
-    const engine = engines.get(engineName);
-    if (engine === undefined) {
-      return yield* Effect.fail(new UsageError(`Unknown engine ${engineName}.`));
-    }
+    const host = yield* build;
     const token = yield* runAsync(() =>
       readCredential(Option.getOrUndefined(common.tokenFile), "token-file"),
     );
@@ -547,16 +457,16 @@ const runServe = (
       "serve",
       Effect.gen(function* () {
         const served = yield* serveHost({
-          host: engine.build(common.path, buildOptions),
+          host,
           port: common.port,
           token,
           origins: common.corsOrigins.length > 0 ? common.corsOrigins : undefined,
           discovery: !common.noDiscovery,
-          name: `mori-${engineName}`,
+          name: `mori-${kind}`,
         });
         process.stdout.write(
           [
-            `${paint("bold", "mori")} serving the ${engineName} host`,
+            `${paint("bold", "mori")} serving the ${kind} host`,
             "",
             `  api    ${served.api}`,
             ...(common.printToken ? [`  token  ${served.token}`] : []),
@@ -573,6 +483,12 @@ const runServe = (
       }),
     );
   });
+
+/** The host `engine` serves for `path`. */
+const hostOf = (engine: Engine.Engine, path: string) =>
+  Effect.map(implementationOf(engine), (implementation) =>
+    implementation.host({ root: NodePath.resolve(path) }),
+  );
 
 // --- Commands ---
 
@@ -610,36 +526,25 @@ const serveSqlCommand = Command.make(
   },
   (config) =>
     Effect.gen(function* () {
-      if (config.allowImport && sqlTarget(config.path).directory === undefined) {
+      if (
+        config.allowImport &&
+        !NodeFs.statSync(config.path, { throwIfNoEntry: false })?.isDirectory()
+      ) {
         return yield* Effect.fail(
           new UsageError("--allow-import requires a SQL project directory."),
         );
       }
-      yield* runServe("sql", config, {
+      const engine = SqlEngine.make({
         readWrite: config.readWrite || undefined,
         allowImport: config.allowImport || undefined,
         scratchEngine: Option.getOrUndefined(config.scratchEngine),
         dataEngine: Option.getOrUndefined(config.dataEngine),
         cellFormat: Option.getOrUndefined(config.cellFormat),
       });
-    }),
-).pipe(Command.withDescription(engines.get("sql")?.description ?? "Serve SQL host"));
 
-const makeSimpleServeCommand = (engineName: "js" | "lua" | "malloy") =>
-  Command.make(
-    engineName,
-    {
-      ...serveCommonFlags,
-      path: Argument.String("path").pipe(
-        Argument.withDescription("Directory of documents to serve"),
-      ),
-    },
-    (config) => runServe(engineName, config, {}),
-  ).pipe(
-    Command.withDescription(
-      engines.get(engineName)?.description ?? `Serve ${engineName} host`,
-    ),
-  );
+      yield* runServe("sql", config, hostOf(engine, config.path));
+    }),
+).pipe(Command.withDescription(SqlEngine.engine.description));
 
 const serveHurlCommand = Command.make(
   "hurl",
@@ -652,34 +557,24 @@ const serveHurlCommand = Command.make(
   },
   (config) =>
     Effect.gen(function* () {
-      if (Hurl.requires?.find() === undefined) {
-        return yield* Effect.fail(
-          new UsageError(`mori serve hurl needs Hurl. ${Hurl.requires?.hint}`),
-        );
-      }
       const http = yield* runAsync(() => Promise.resolve(httpSettings(config)));
-      yield* runServe("hurl", config, { http });
-    }),
-).pipe(Command.withDescription(engines.get("hurl")?.description ?? "Serve Hurl host"));
 
-const serveRCommand = Command.make(
-  "r",
-  {
-    ...serveCommonFlags,
-    path: Argument.String("path").pipe(
-      Argument.withDescription("Directory of R documents to serve"),
-    ),
-  },
-  (config) =>
-    Effect.gen(function* () {
-      if (R.requires?.find() === undefined) {
-        return yield* Effect.fail(
-          new UsageError(`mori serve r needs Rscript. ${R.requires?.hint}`),
-        );
-      }
-      yield* runServe("r", config, {});
+      yield* runServe("hurl", config, hostOf(HurlEngine.make(http), config.path));
     }),
-).pipe(Command.withDescription(engines.get("r")?.description ?? "Serve R host"));
+).pipe(Command.withDescription(HurlEngine.engine.description));
+
+/** `mori serve <kind> <path>` for an engine whose host takes no flags of its own. */
+const serveEngineCommand = (engine: Engine.Engine) =>
+  Command.make(
+    engine.kind,
+    {
+      ...serveCommonFlags,
+      path: Argument.String("path").pipe(
+        Argument.withDescription("Directory of documents to serve"),
+      ),
+    },
+    (config) => runServe(engine.kind, config, hostOf(engine, config.path)),
+  ).pipe(Command.withDescription(engine.description));
 
 const serveComposeCommand = Command.make(
   "compose",
@@ -708,44 +603,54 @@ const serveComposeCommand = Command.make(
     Effect.gen(function* () {
       const grants = yield* runAsync(() => Sources.granted(config.grants));
       const http = yield* runAsync(() => Promise.resolve(httpSettings(config)));
-      if (Hurl.requires?.find() === undefined) {
-        process.stderr.write(
-          paint(
-            "dim",
-            `%%hurl cells are off because Hurl is not installed. ${Hurl.requires?.hint}\n`,
-          ),
-        );
+
+      for (const engine of Engines.engines) {
+        const load = engine.load;
+        const absent = load === undefined ? undefined : lacking(yield* runAsync(load));
+
+        if (absent !== undefined) {
+          process.stderr.write(
+            paint(
+              "dim",
+              `%%${engine.kind} cells are off because ${absent.program} is not installed. ${absent.hint}\n`,
+            ),
+          );
+        }
       }
-      if (R.requires?.find() === undefined) {
-        process.stderr.write(
-          paint(
-            "dim",
-            `%%r cells are off because Rscript is not installed. ${R.requires?.hint}\n`,
-          ),
-        );
-      }
-      yield* runServe("compose", config, {
-        onCellChange: Option.getOrUndefined(config.onCellChange),
-        python: Option.getOrUndefined(config.python),
-        grants,
-        http,
-      });
+      yield* runServe(
+        "compose",
+        config,
+        Effect.succeed(
+          ComposeHost.layer({
+            root: NodePath.resolve(config.path),
+            engines: composeEngines(http),
+            python: composePython(Option.getOrUndefined(config.python)),
+            onCellChange: Option.getOrUndefined(config.onCellChange),
+            grants,
+          }),
+        ),
+      );
     }),
 ).pipe(
   Command.withDescription(
-    engines.get("compose")?.description ?? "Serve composite host",
+    `Composite documents whose cells run in ${phrase(Engines.engines.map((engine) => engine.name))} as one graph`,
   ),
 );
+
+/** The serve commands of engines whose hosts take flags of their own. */
+const configured = new Map<string, typeof serveSqlCommand | typeof serveHurlCommand>([
+  ["sql", serveSqlCommand],
+  ["hurl", serveHurlCommand],
+]);
 
 const serveCommand = Command.make("serve").pipe(
   Command.withDescription("Serve a host's API and publish its discovery record"),
   Command.withSubcommands([
-    serveSqlCommand,
-    makeSimpleServeCommand("js"),
-    makeSimpleServeCommand("lua"),
-    makeSimpleServeCommand("malloy"),
-    serveHurlCommand,
-    serveRCommand,
+    ...Engines.engines.flatMap((engine) =>
+      engine.load === undefined
+        ? []
+        : [configured.get(engine.kind) ?? serveEngineCommand(engine)],
+    ),
     serveComposeCommand,
   ]),
 );
@@ -879,13 +784,10 @@ const demoCommand = Command.make(
       });
 
       const target = Option.getOrUndefined(config.dir);
-      const paths = yield* runAsync(() => Examples.write(target ?? "mori-examples"));
-      const lua = yield* runAsync(() => luaExamples(paths));
-      const malloy = yield* runAsync(() => malloyExamples(paths));
-      const hurl = yield* runAsync(() => hurlExamples(paths));
-      const r = yield* runAsync(() => rExamples(paths));
-      const hurlInstalled = Hurl.requires?.find() !== undefined;
-      const rInstalled = R.requires?.find() !== undefined;
+      const layout = yield* runAsync(() => Examples.write(target ?? "mori-examples"));
+      const available = layout.engines.filter(
+        ({ implementation }) => lacking(implementation) === undefined,
+      );
       const fromEnv = process.env.MARIMO_CHECKOUT;
       const checkout =
         Option.getOrUndefined(config.marimo) ?? (fromEnv === "" ? undefined : fromEnv);
@@ -899,104 +801,106 @@ const demoCommand = Command.make(
               ? undefined
               : yield* Marimo.serve({
                   checkout: NodePath.resolve(checkout),
-                  notebooks: paths.python,
+                  notebooks: layout.python,
                 }).pipe(Effect.forkScoped);
-          const sql = yield* serveHost({
-            host: Workspace.layer({ directory: paths.sql }),
-            port: 0,
-            name: "mori-sql",
-          });
-          const js = yield* serveHost({
-            host: Js.host({ root: paths.js }),
-            port: 0,
-            name: "mori-js",
-          });
-          const luaHost = yield* serveHost({
-            host: Lua.host({ root: lua }),
-            port: 0,
-            name: "mori-lua",
-          });
-          const malloyHost = yield* serveHost({
-            host: Malloy.host({ root: malloy }),
-            port: 0,
-            name: "mori-malloy",
-          });
-          const rHost = rInstalled
-            ? yield* serveHost({
-                host: R.host({ root: r }),
-                port: 0,
-                name: "mori-r",
-              })
-            : undefined;
+          const served = new Map<
+            string,
+            { readonly api: string; readonly token: string }
+          >();
+
+          // The Hurl examples call the other hosts, so Hurl starts once they serve.
+          for (const { engine, implementation, directory } of available) {
+            if (engine.kind !== "hurl") {
+              served.set(
+                engine.kind,
+                yield* serveHost({
+                  host: implementation.host({ root: directory }),
+                  port: 0,
+                  name: `mori-${engine.kind}`,
+                }),
+              );
+            }
+          }
           const marimo = python === undefined ? undefined : yield* Fiber.join(python);
           const http = demoHttp(
             [
-              ["sql", sql],
-              ["js", js],
-              ["lua", luaHost],
-              ["malloy", malloyHost],
-              ...(rHost === undefined ? [] : [["r", rHost] as const]),
+              ...served,
               ...(marimo === undefined
                 ? []
                 : [["marimo", { api: marimo.url, token: marimo.token }] as const]),
             ],
             baseHttp,
           );
-          const hurlHost = hurlInstalled
-            ? yield* serveHost({
-                host: hurlImplementation(http).host({ root: hurl }),
+          const hurl = available.find(({ engine }) => engine.kind === "hurl");
+
+          if (hurl !== undefined) {
+            served.set(
+              "hurl",
+              yield* serveHost({
+                host: hurlImplementation(http).host({ root: hurl.directory }),
                 port: 0,
                 name: "mori-hurl",
-              })
-            : undefined;
+              }),
+            );
+          }
           const sources: Array<{
             grant: ComposeHost.Grant;
             file: string;
             cells: ReadonlyArray<string> | "all";
           }> = [];
           const missing: Array<string> = [];
+          /** Grants the composite host `file` of the `kind` host, which `neededBy` links. */
           const source = (
-            engine: ComposeHost.Grant["engine"],
-            connection: Pick<ComposeHost.Grant, "name" | "url" | "token">,
-            root: string,
+            kind: string,
             file: string,
             cells: ReadonlyArray<string> | "all",
             neededBy: string,
           ) => {
+            const host =
+              kind === "python"
+                ? marimo && { name: "marimo", url: marimo.url, token: marimo.token }
+                : served.has(kind)
+                  ? {
+                      name: `mori-${kind}`,
+                      url: served.get(kind)?.api ?? "",
+                      token: served.get(kind)?.token ?? "",
+                    }
+                  : undefined;
+            const root =
+              kind === "python"
+                ? layout.python
+                : available.find(({ engine }) => engine.kind === kind)?.directory;
+
+            if (host === undefined || root === undefined) {
+              return;
+            }
             const path = NodePath.join(root, file);
             if (!NodeFs.lstatSync(path, { throwIfNoEntry: false })?.isFile()) {
               missing.push(`  Missing ${path}. Required by ${neededBy}.`);
               return;
             }
             const grant: ComposeHost.Grant = {
-              ...connection,
-              engine,
-              operations: [engine === "python" ? "runtime.execute" : "mori.value.read"],
+              ...host,
+              engine: kind,
+              operations: [kind === "python" ? "runtime.execute" : "mori.value.read"],
               paths: [path],
             };
             sources.push({ grant, file, cells });
           };
-          const store = { name: "mori-sql", url: sql.api, token: sql.token };
           source(
             "sql",
-            store,
-            paths.sql,
             "city_bikes.duckdb",
             ["rel-main.trips", "rel-main.stations", "rel-main.daily_demand"],
             "rides.mori",
           );
           source(
             "sql",
-            store,
-            paths.sql,
             "ecommerce_analytics.duckdb",
             ["rel-analytics.customer_ltv_segments", "rel-shop.orders"],
             "members.mori and checkout.mori",
           );
           source(
             "sql",
-            store,
-            paths.sql,
             "research_graph.sqlite",
             ["papers", "venues", "authorships", "authors", "institutions"].map(
               (table) => "rel-main." + table,
@@ -1005,70 +909,31 @@ const demoCommand = Command.make(
           );
           source(
             "js",
-            { name: "mori-js", url: js.api, token: js.token },
-            paths.js,
             "pricing.js",
             ["growth", "churn", "months", "economics"],
             "members.mori, its consumer checkout.mori, conference.mori, and marimo.mori",
           );
-          const shop = {
-            name: "mori-malloy",
-            url: malloyHost.api,
-            token: malloyHost.token,
-          };
           source(
             "malloy",
-            shop,
-            malloy,
             "shop.malloynb",
             ["regulars"],
             "coffee.mori, conference.mori, and marimo.mori",
           );
+          source("malloy", "models/catalog.malloy", ["products"], "conference.mori");
+          source("lua", "automata.lua", ["rule"], "conference.mori and marimo.mori");
           source(
-            "malloy",
-            shop,
-            malloy,
-            "models/catalog.malloy",
-            ["products"],
-            "conference.mori",
+            "hurl",
+            "protocol.hurl",
+            ["create", "write", "start", "run", "value", "stop", "delete"],
+            "marimo.mori",
           );
+          source("python", "queueing.py", "all", "checkout.mori");
           source(
-            "lua",
-            { name: "mori-lua", url: luaHost.api, token: luaHost.token },
-            lua,
-            "automata.lua",
-            ["rule"],
+            "python",
+            "carbon_budget.py",
+            "all",
             "conference.mori and marimo.mori",
           );
-          if (hurlHost !== undefined) {
-            source(
-              "hurl",
-              { name: "mori-hurl", url: hurlHost.api, token: hurlHost.token },
-              hurl,
-              "protocol.hurl",
-              ["create", "write", "start", "run", "value", "stop", "delete"],
-              "marimo.mori",
-            );
-          }
-          if (marimo !== undefined) {
-            const reference = { name: "marimo", url: marimo.url, token: marimo.token };
-            source(
-              "python",
-              reference,
-              paths.python,
-              "queueing.py",
-              "all",
-              "checkout.mori",
-            );
-            source(
-              "python",
-              reference,
-              paths.python,
-              "carbon_budget.py",
-              "all",
-              "conference.mori and marimo.mori",
-            );
-          }
           yield* Effect.promise(() =>
             Promise.all(
               sources.map(({ grant, file, cells }) => Sources.seed(grant, file, cells)),
@@ -1076,7 +941,7 @@ const demoCommand = Command.make(
           );
           const compose = yield* serveHost({
             host: ComposeHost.layer({
-              root: paths.compose,
+              root: layout.compose,
               grants: sources.map(({ grant }) => grant),
               engines: composeEngines(http),
               python: composePython(checkout),
@@ -1089,78 +954,35 @@ const demoCommand = Command.make(
               "hourly",
             ]),
           );
+          const composed = Engines.engines.filter((engine) =>
+            engine.kind === "python"
+              ? checkout !== undefined
+              : available.some((entry) => entry.engine === engine),
+          );
           const hosts: Array<Gateway.ManagedHost> = [
-            {
-              id: "sql",
-              name: "DuckDB + SQLite",
-              url: sql.api,
-              token: sql.token,
-              engine: "sql",
-              description: "Databases whose tables, views, and queries form the graph",
-            },
-            {
-              id: "js",
-              name: "JavaScript",
-              url: js.api,
-              token: js.token,
-              engine: "js",
-              description: "Documents evaluated reactively in a worker thread",
-            },
-            {
-              id: "lua",
-              name: "Lua",
-              url: luaHost.api,
-              token: luaHost.token,
-              engine: "lua",
-              description: "Documents with live inputs and animated drawings in Lua",
-            },
-            {
-              id: "malloy",
-              name: "Malloy",
-              url: malloyHost.api,
-              token: malloyHost.token,
-              engine: "malloy",
-              description: "Semantic models whose imports compose, queried on DuckDB",
-            },
-            ...(hurlHost === undefined
-              ? []
-              : [
-                  {
-                    id: "hurl",
-                    name: "Hurl",
-                    url: hurlHost.api,
-                    token: hurlHost.token,
-                    engine: "hurl",
-                    description: "HTTP requests to the demo's hosts and to GitHub",
-                  },
-                ]),
-            ...(rHost === undefined
-              ? []
-              : [
-                  {
-                    id: "r",
-                    name: "R",
-                    url: rHost.api,
-                    token: rHost.token,
-                    engine: "r",
-                    description: "Statistical models and ggplot2 charts in R",
-                  },
-                ]),
+            ...available.flatMap(({ engine }) => {
+              const host = served.get(engine.kind);
+
+              return host === undefined
+                ? []
+                : [
+                    {
+                      id: engine.kind,
+                      name: engine.name,
+                      url: host.api,
+                      token: host.token,
+                      engine: engine.kind,
+                      description: engine.description,
+                    },
+                  ];
+            }),
             {
               id: "compose",
               name: "Composite",
               url: compose.api,
               token: compose.token,
               engine: "compose",
-              description: `Documents whose ${[
-                "DuckDB",
-                "Malloy",
-                ...(checkout === undefined ? [] : ["Python"]),
-                "JavaScript",
-                "Lua",
-                ...(hurlInstalled ? ["HTTP"] : []),
-                ...(rInstalled ? ["R"] : []),
-              ].join(", ")} cells form one graph`,
+              description: `Documents whose ${phrase(composed.map((engine) => engine.name))} cells form one graph`,
             },
           ];
 
@@ -1175,7 +997,7 @@ const demoCommand = Command.make(
             });
           }
 
-          const served = yield* Web.serve({
+          const web_ = yield* Web.serve({
             port: config.port,
             web,
             launchKey,
@@ -1198,27 +1020,32 @@ const demoCommand = Command.make(
                     "  python skipped, in its own host and in composite documents: pass --marimo <checkout> or set MARIMO_CHECKOUT",
                   )
                 : "",
-              hurlInstalled
-                ? paint(
-                    "dim",
-                    `  github  ${String(http.variables?.github)}, ${
-                      process.env.GITHUB_TOKEN
-                        ? "with GITHUB_TOKEN"
-                        : "anonymous at 60 requests an hour"
-                    }`,
-                  )
-                : paint(
-                    "dim",
-                    `  hurl skipped, in its own host and in composite documents: ${Hurl.requires?.hint}`,
-                  ),
-              rInstalled
-                ? ""
-                : paint(
-                    "dim",
-                    `  r skipped, in its own host and in composite documents: ${R.requires?.hint}`,
-                  ),
+              ...(hurl === undefined
+                ? []
+                : [
+                    paint(
+                      "dim",
+                      `  github  ${String(http.variables?.github)}, ${
+                        process.env.GITHUB_TOKEN
+                          ? "with GITHUB_TOKEN"
+                          : "anonymous at 60 requests an hour"
+                      }`,
+                    ),
+                  ]),
+              ...layout.engines.flatMap(({ engine, implementation }) => {
+                const absent = lacking(implementation);
+
+                return absent === undefined
+                  ? []
+                  : [
+                      paint(
+                        "dim",
+                        `  ${engine.kind} skipped, in its own host and in composite documents: ${absent.hint}`,
+                      ),
+                    ];
+              }),
               "",
-              Web.describe(served, config.printLaunchLink),
+              Web.describe(web_, config.printLaunchLink),
               "",
               paint("dim", "Ctrl-C to stop"),
               "",
@@ -1248,22 +1075,17 @@ const examplesCommand = Command.make(
   },
   ({ dir }) =>
     runAsync(async () => {
-      const paths = await Examples.write(Option.getOrUndefined(dir) ?? "mori-examples");
-      const lua = await luaExamples(paths);
-      const malloy = await malloyExamples(paths);
-      const hurl = await hurlExamples(paths);
-      const r = await rExamples(paths);
+      const layout = await Examples.write(
+        Option.getOrUndefined(dir) ?? "mori-examples",
+      );
       process.stdout.write(
         [
           `${paint("bold", "mori")} examples`,
-          `  sql     ${paths.sql}`,
-          `  js      ${paths.js}`,
-          `  lua     ${lua}`,
-          `  malloy  ${malloy}`,
-          `  hurl    ${hurl}`,
-          `  r       ${r}`,
-          `  python  ${paths.python}`,
-          `  compose ${paths.compose}`,
+          ...layout.engines.map(
+            ({ engine, directory }) => `  ${engine.kind.padEnd(8)}${directory}`,
+          ),
+          `  python  ${layout.python}`,
+          `  compose ${layout.compose}`,
           "",
         ].join("\n"),
       );

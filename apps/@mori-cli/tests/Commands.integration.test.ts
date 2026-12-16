@@ -1,7 +1,8 @@
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
-import { ComposeHost, Engines, writeExamples } from "@mori/compose";
+import * as FileHost from "@mori/core/FileHost";
+import { ComposeHost, Engines, examples } from "@mori/compose";
 import * as Host from "@mori/core/Host";
 import * as Protocol from "@mori/core/Protocol";
 import * as MockBackend from "@mori/core/testing/MockBackend";
@@ -94,7 +95,7 @@ async function firstNotebook(served: { readonly api: string; readonly token: str
 
 /** Serves the composite example notebooks written under `root`. */
 async function serveCompose(root: string) {
-  await writeExamples(NodePath.join(root, "notebooks"));
+  await FileHost.examples(NodePath.join(root, "notebooks"), examples);
 
   const scope = await Effect.runPromise(Scope.make());
   scopes.push(scope);

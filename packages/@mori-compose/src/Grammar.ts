@@ -4,10 +4,12 @@
  * ```text
  * code    = [marker LF] body
  * marker  = "%%" kind [SP argument]
- * kind    = engine | "link" | "md"
+ * kind    = name
+ * name    = lower *(lower / DIGIT)
  * ```
  *
- * An engine is the kind of an engine in `Engines.engines`, such as `sql` or `lua`.
+ * A kind names an engine, such as `sql` or `lua`, a link to another document as
+ * `link`, or Markdown as `md`. Which engines a host knows is up to the host.
  *
  * A cell whose first line does not start with `%%` is Python, whatever host serves it,
  * so the same code computes the same thing everywhere. The marker is the whole first
@@ -16,14 +18,10 @@
  * @module
  */
 import type * as Protocol from "@mori/core/Protocol";
-import * as Engines from "./Engines.ts";
-
-/** What a marker can name: an engine's kind, `link` for another document, or `md`. */
-const kinds = new Set([...Engines.engines.map((engine) => engine.kind), "link", "md"]);
 
 /** A composite cell's code, split by the grammar. */
 export interface Parsed {
-  /** The kind the cell names, or null for a marker whose kind the grammar lacks. */
+  /** The kind the cell names, or null for a marker that is not a name. */
   readonly kind: string | null;
   /** The marker's kind as written, or null for a cell without a marker. */
   readonly marker: string | null;
@@ -47,7 +45,7 @@ export function parse(code: string): Parsed {
   const argument = space === -1 ? null : line.slice(space + 1).trim() || null;
 
   return {
-    kind: kinds.has(marker) ? marker : null,
+    kind: /^[a-z][a-z0-9]*$/.test(marker) ? marker : null,
     marker,
     argument,
     body,

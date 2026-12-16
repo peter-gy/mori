@@ -77,71 +77,8 @@ export const Logo = <Msg>(
     "data-logo": name,
   });
 
-/**
- * The logo of the engine a composite cell's marker names: DuckDB for `sql`, JavaScript
- * for `js`, Lua for `lua`, Malloy for `malloy`, Hurl for `hurl`, R for `r`, and Python
- * for `python`. Markers that name no engine, such as `md`, have none.
- */
-export function cellLogo(marker: string): LogoName | undefined {
-  switch (marker) {
-    case "sql":
-      return "duckdb";
-    case "js":
-      return "javascript";
-    case "lua":
-      return "lua";
-    case "malloy":
-      return "malloy";
-    case "hurl":
-      return "hurl";
-    case "python":
-      return "python";
-    case "r":
-      return "r";
-    default:
-      return undefined;
-  }
-}
+/** Whether `name` is a logo mori can draw, such as an engine declares by name. */
+export const isLogo = (name: string): name is LogoName => Object.hasOwn(sources, name);
 
-/** The display name of a composite cell's marker kind. */
-export function cellEngineLabel(engine: string): string {
-  const logo = cellLogo(engine);
-
-  return logo !== undefined
-    ? labels[logo]
-    : engine === "md"
-      ? "Markdown"
-      : engine === "link"
-        ? "Link"
-        : `%%${engine}`;
-}
-
-/** The file format or language identified by a notebook's path. */
-export function notebookFileLogo(path: string): LogoName | undefined {
-  const extension = /\.([^./\\]+)$/.exec(path)?.[1]?.toLowerCase();
-  switch (extension) {
-    case "duckdb":
-      return "duckdb";
-    case "sqlite":
-    case "sqlite3":
-    case "db":
-      return "sqlite";
-    case "js":
-    case "mjs":
-    case "cjs":
-      return "javascript";
-    case "lua":
-      return "lua";
-    case "malloy":
-    case "malloynb":
-      return "malloy";
-    case "hurl":
-      return "hurl";
-    case "py":
-      return "python";
-    case "r":
-      return "r";
-    default:
-      return undefined;
-  }
-}
+/** The name a logo stands for, such as `DuckDB` for `duckdb`. */
+export const logoLabel = (name: LogoName): string => labels[name];

@@ -2,14 +2,8 @@
 import { Command, Router, UiSchema } from "effect/ui";
 import { Dialog, Menu } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
-import {
-  Button,
-  Icon,
-  Logo,
-  cellEngineLabel,
-  cellLogo,
-  isIconName,
-} from "@mori/design";
+import { Button, Icon, Logo, isIconName } from "@mori/design";
+import { cellEngineLabel, cellLogo } from "../engines.ts";
 import type { IconName } from "@mori/design";
 import * as Host from "@mori/view/Host";
 import * as View from "@mori/view/View";
