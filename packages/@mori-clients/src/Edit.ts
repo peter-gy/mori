@@ -56,12 +56,13 @@ const etag = Schema.optionalKey(
 );
 
 /** A cell a change creates. A missing id gets a fresh one. */
-const NewCell = Schema.Struct({
+export const NewCell = Schema.Struct({
   id: Schema.optionalKey(Schema.String),
   code: Schema.String,
   name: Schema.optionalKey(Schema.String),
   config: Schema.optionalKey(Schemas.CellConfigInput),
 });
+export type NewCell = typeof NewCell.Type;
 
 /**
  * One intended change to a document.

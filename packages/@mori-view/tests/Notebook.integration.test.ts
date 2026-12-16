@@ -2,12 +2,11 @@
  * Inserting a cell through a host served over HTTP, while another editor appends to the
  * same notebook.
  */
+import * as EditPlan from "@mori/clients/Edit";
 import { NotebookSession } from "@mori/clients/Session";
 import { assert, describe, it } from "@effect/vitest";
-import { Schema } from "effect";
-import { Schemas } from "@mori/protocol/Schemas";
+import { Result } from "effect";
 import { notebookId, serve } from "../../@mori-clients/tests/fixtures.ts";
-import * as Notebook from "../src/Notebook.ts";
 import * as Snapshot from "../src/Snapshot.ts";
 
 describe("Notebook.Edit", () => {
@@ -16,29 +15,37 @@ describe("Notebook.Edit", () => {
     const notebook = host.client.notebook(notebookId);
     const session = new NotebookSession(notebook);
     try {
-      const initial = Snapshot.fromState(await session.ready);
-      const anchored = Notebook.create(initial, "use a", "anchor");
-      const append = Notebook.create(initial, "use a", null);
+      const initial = await session.ready;
+      const read = Snapshot.read(Snapshot.fromState(initial));
+      const plan = (change: EditPlan.Change) => {
+        const planned = EditPlan.plan(initial, read, [change]);
+        assert.isTrue(Result.isSuccess(planned));
+        return Result.isSuccess(planned) ? planned.success.changes : [];
+      };
+      const anchored = plan({
+        kind: "create_cell",
+        cell: { id: "anchored", code: "use a" },
+        after: "anchor",
+      });
+      const append = plan({
+        kind: "create_cell",
+        cell: { id: "append", code: "use a" },
+      });
       const peer = await notebook.edit([
         { kind: "create_cell", cell: { id: "peer", code: "" } },
       ]);
       assert.isTrue(peer.ok);
 
-      const submit = (created: Notebook.Created) =>
-        notebook.edit(
-          Schema.decodeUnknownSync(Schemas.EditRequest)({ changes: created.changes })
-            .changes,
-        );
-      const rejected = await submit(anchored);
+      const rejected = await notebook.edit(anchored);
       assert.isFalse(rejected.ok);
       if (!rejected.ok) {
         assert.strictEqual(rejected.problem.status, 412);
       }
-      assert.isTrue((await submit(append)).ok);
+      assert.isTrue((await notebook.edit(append)).ok);
       const updated = await session.waitFor(
-        (s) => s.document?.order.includes(append.id) === true,
+        (s) => s.document?.order.includes("append") === true,
       );
-      assert.deepStrictEqual(updated.document?.order, ["anchor", "peer", append.id]);
+      assert.deepStrictEqual(updated.document?.order, ["anchor", "peer", "append"]);
     } finally {
       session.close();
       await host.close();

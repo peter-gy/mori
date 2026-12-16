@@ -299,17 +299,50 @@ describe("Notebook.ScratchRun", () => {
   );
 });
 
+/** One server-sent event with its id. */
+const frame = (event: string, data: unknown, id: number) =>
+  `event: ${event}\nid: ${id}\ndata: ${JSON.stringify(data)}\n\n`;
+
+/**
+ * A host response that opens a notebook's stream with `cells` in one document and
+ * stays open, as the session an edit plans against reads it.
+ */
+const opened = (cells: ReadonlyArray<Protocol.CellOutput>) => () => {
+  const body = [
+    ...cells.map((entry, index) => frame("cell", { cell: entry }, index + 1)),
+    frame(
+      "document",
+      {
+        document: {
+          ...document("doc-1", "doc-1"),
+          order: cells.map((entry) => entry.id),
+        },
+      },
+      cells.length + 1,
+    ),
+    frame("ready", {}, cells.length + 2),
+  ].join("");
+  return new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(body));
+      },
+    }),
+    { headers: { "content-type": "text/event-stream" } },
+  );
+};
+
 describe("Notebook.Edit", () => {
   it.effect(
     "keeps a cell's settings and returns the etags the host gave the edit",
     () => {
-      const hidden = Snapshot.fromState(
-        state({
-          cells: [cell("growth", "growth = 0.08", "_", { disabled: true, column: 2 })],
-          graph: {},
-        }),
-      ).cells[0];
+      const growth = cell("growth", "growth = 0.08", "_", {
+        disabled: true,
+        column: 2,
+      });
+      const shown = Snapshot.fromState(state({ cells: [growth], graph: {} }));
       const host = scripted([
+        opened([growth]),
         () =>
           json(200, {
             document: document("doc-2", "doc-1"),
@@ -318,17 +351,19 @@ describe("Notebook.Edit", () => {
       ]);
 
       return Effect.gen(function* () {
-        assert.isDefined(hidden);
         const accepted = yield* Notebook.Edit.make({
           target,
-          changes: [Notebook.replace(hidden, "growth = 0.09")],
+          read: Snapshot.read(shown),
+          changes: [
+            { kind: "replace_cell", cell: { id: "growth", code: "growth = 0.09" } },
+          ],
         }).effect;
 
         assert.deepStrictEqual(accepted, {
           document: "doc-2",
           cells: [{ id: "growth", etag: "etag-2" }],
         });
-        assert.deepStrictEqual(JSON.parse(host.requests[0]?.body ?? "{}"), {
+        assert.deepStrictEqual(JSON.parse(host.requests[1]?.body ?? "{}"), {
           changes: [
             {
               kind: "replace_cell",
@@ -352,10 +387,10 @@ describe("Notebook.Edit", () => {
   );
 
   it.effect("replaces a cell's code against the etag the view read", () => {
-    const growth = Snapshot.fromState(
-      state({ cells: [cell("growth", "growth = 0.08")], graph: {} }),
-    ).cells[0];
+    const growth = cell("growth", "growth = 0.08");
+    const shown = Snapshot.fromState(state({ cells: [growth], graph: {} }));
     const host = scripted([
+      opened([growth]),
       () =>
         problem(412, "urn:marimo:problem:precondition-failed", "Precondition failed", {
           index: 0,
@@ -365,21 +400,56 @@ describe("Notebook.Edit", () => {
     ]);
 
     return Effect.gen(function* () {
-      assert.isDefined(growth);
       const error = yield* Notebook.Edit.make({
         target,
-        changes: [Notebook.replace(growth, "growth = 0.09", "etag-draft-base")],
+        read: Snapshot.read(shown),
+        changes: [
+          {
+            kind: "replace_cell",
+            cell: { id: "growth", code: "growth = 0.09" },
+            base_etag: "etag-draft-base",
+          },
+        ],
       }).effect.pipe(Effect.flip);
 
       assert.strictEqual(error.status, 412);
       assert.strictEqual(error.cell, "growth");
       assert.strictEqual(error.current, "etag-growth = 0.1");
       assert.strictEqual(
-        JSON.parse(host.requests[0]?.body ?? "{}").changes[0].base_etag,
+        JSON.parse(host.requests[1]?.body ?? "{}").changes[0].base_etag,
         "etag-draft-base",
       );
     }).pipe(Effect.provide(host.layer));
   });
+
+  it.effect(
+    "refuses a change the planner cannot make before it reaches the host",
+    () => {
+      const hidden = { ...cell("growth", "growth = 0.08"), code: null };
+      const shown = Snapshot.fromState(state({ cells: [hidden], graph: {} }));
+      const host = scripted([opened([hidden])]);
+
+      return Effect.gen(function* () {
+        const error = yield* Notebook.Edit.make({
+          target,
+          read: Snapshot.read(shown),
+          changes: [
+            {
+              kind: "replace_cell",
+              cell: { id: "growth", config: { hide_code: true } },
+            },
+          ],
+        }).effect.pipe(Effect.flip);
+
+        assert.strictEqual(error.status, 400);
+        assert.strictEqual(error.cell, "growth");
+        assert.deepStrictEqual(
+          host.requests.map((request) => `${request.method} ${request.path}`),
+          ["GET /notebooks/n1/events"],
+        );
+      }).pipe(Effect.provide(host.layer));
+    },
+  );
 });
 
 describe("Notebook.Save", () => {

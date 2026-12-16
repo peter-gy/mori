@@ -338,27 +338,27 @@ describe("marimo's freshness table", () => {
   });
 });
 
-describe("stale", () => {
-  const cell = (
-    id: string,
-    fields: Partial<Freshness.Dependent> = {},
-  ): Freshness.Dependent => ({
-    id,
-    parents: [],
-    manual: false,
-    needsRun: false,
-    failed: false,
-    ...fields,
-  });
+const dependent = (
+  id: string,
+  fields: Partial<Freshness.Dependent> = {},
+): Freshness.Dependent => ({
+  id,
+  parents: [],
+  manual: false,
+  needsRun: false,
+  failed: false,
+  ...fields,
+});
 
+describe("stale", () => {
   it("runs the cells that need a run and leaves current failures to be named", () => {
     expect(
       Freshness.stale([
-        cell("outdated", { needsRun: true }),
-        cell("broken", { failed: true }),
-        cell("reader", { parents: ["broken"], needsRun: true }),
-        cell("post", { manual: true, needsRun: true }),
-        cell("after", { parents: ["post"], needsRun: true }),
+        dependent("outdated", { needsRun: true }),
+        dependent("broken", { failed: true }),
+        dependent("reader", { parents: ["broken"], needsRun: true }),
+        dependent("post", { manual: true, needsRun: true }),
+        dependent("after", { parents: ["post"], needsRun: true }),
       ]),
     ).toEqual(["outdated", "reader"]);
   });

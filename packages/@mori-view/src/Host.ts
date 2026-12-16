@@ -22,12 +22,13 @@
  */
 import { Command, Query, UiSchema } from "effect/ui";
 import { StreamRefused } from "@mori/clients/Client";
-import type { Client, NotebookClient, Result } from "@mori/clients/Client";
+import type { Client, NotebookClient, Result as Reply } from "@mori/clients/Client";
+import * as EditPlan from "@mori/clients/Edit";
 import * as Session from "@mori/clients/Session";
 import * as Files from "@mori/protocol/Files";
 import { Schemas } from "@mori/protocol/Schemas";
 import * as Sql from "@mori/protocol/Sql";
-import { DateTime, Deferred, Effect, Option, Schema, Semaphore } from "effect";
+import { DateTime, Deferred, Effect, Option, Result, Schema, Semaphore } from "effect";
 import * as Gateway from "./Gateway.ts";
 import { Attachment, Runtime } from "./Presence.ts";
 import * as Transient from "./Transient.ts";
@@ -402,21 +403,21 @@ export class NotebookActionFailed extends Schema.TaggedError<NotebookActionFaile
 const refused = (message: string, status = 409, draft: string | null = null) =>
   new NotebookActionFailed({ message, status, draft });
 
-const settle = <A>(result: Result<A>) =>
+const settle = <A>(result: Reply<A>) =>
   result.ok
     ? Effect.succeed(result.data)
     : Effect.fail(
         refused(result.problem.detail ?? result.problem.title, result.status),
       );
 
-const send = <A>(request: (signal: AbortSignal) => Promise<Result<A>>) =>
+const send = <A>(request: (signal: AbortSignal) => Promise<Reply<A>>) =>
   Effect.tryPromise({
     try: request,
     catch: () => refused("The host could not be reached.", 0),
   }).pipe(Effect.flatMap(settle));
 
 /** Sends a read that changes nothing on the host, again after a transient failure. */
-const read = <A>(request: (signal: AbortSignal) => Promise<Result<A>>) =>
+const read = <A>(request: (signal: AbortSignal) => Promise<Reply<A>>) =>
   Transient.retry(request).pipe(
     Effect.mapError(() => refused("The host could not be reached.", 0)),
     Effect.flatMap(settle),
@@ -583,28 +584,28 @@ const duplicate = Effect.fnUntraced(function* (
     }
 
     const incoming = new Set(cells.map((cell) => cell.id));
-    const present = new Map(initial.cells.map((cell) => [cell.id, cell.etag]));
-    const changes: Array<typeof Schemas.Change.Encoded> = [];
-
-    for (const cell of initial.cells) {
-      if (!incoming.has(cell.id)) {
-        changes.push({ kind: "delete_cell", id: cell.id, base_etag: cell.etag });
-      }
+    const present = new Set(initial.cells.map((cell) => cell.id));
+    const observed = {
+      cells: new Map(initial.cells.map((cell) => [cell.id, cell])),
+      document: initial.document,
+      syntax: null,
+      analysis: null,
+    };
+    const planned = EditPlan.plan(observed, EditPlan.read(observed), [
+      ...initial.cells.flatMap((cell): Array<EditPlan.Change> =>
+        incoming.has(cell.id) ? [] : [{ kind: "delete_cell", id: cell.id }],
+      ),
+      ...cells.map((cell): EditPlan.Change =>
+        present.has(cell.id)
+          ? { kind: "replace_cell", cell }
+          : { kind: "create_cell", cell },
+      ),
+      { kind: "set_order", order: source.document.order },
+    ]);
+    if (Result.isFailure(planned)) {
+      return yield* refused(planned.failure.message);
     }
-    for (const cell of cells) {
-      const etag = present.get(cell.id);
-
-      changes.push(
-        etag === undefined
-          ? { kind: "create_cell", cell }
-          : { kind: "replace_cell", cell, base_etag: etag },
-      );
-    }
-    changes.push({
-      kind: "set_order",
-      order: source.document.order,
-      base_etag: initial.document.order_etag,
-    });
+    const changes = planned.success.changes;
 
     const edited = yield* send((signal) => target.edit(changes, { signal }));
     const canSave = created.operations.includes("notebook.save");

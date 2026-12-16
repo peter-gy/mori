@@ -6,7 +6,9 @@ import { Button, Icon, Logo, Tag, TipButton } from "@mori/design";
 import type { LogoName } from "@mori/design";
 import { CodeTokens } from "@mori/design/Code";
 import type * as Sql from "@mori/protocol/Sql";
+import * as EditPlan from "@mori/clients/Edit";
 import * as Notebook from "@mori/view/Notebook";
+import * as Snapshot from "@mori/view/Snapshot";
 import * as View from "@mori/view/View";
 import { Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
@@ -193,12 +195,21 @@ export const DatabaseView = Def.make({
         if (!found || !snapshot?.operations.includes("notebook.edit")) {
           return $.model;
         }
-        const cell = Notebook.create(snapshot, query(found), $.props.selected);
+        const id = EditPlan.cellId();
         return $.run(
-          Notebook.Edit.make({ target, changes: cell.changes }).pipe(
+          Notebook.Edit.make({
+            target,
+            read: Snapshot.read(snapshot),
+            changes: [
+              {
+                kind: "create_cell",
+                cell: { id, code: query(found) },
+                ...Snapshot.placement(snapshot, $.props.selected),
+              },
+            ],
+          }).pipe(
             Command.match({
-              onSuccess: (accepted) =>
-                Message.AcceptedInsert({ cell: cell.id, accepted }),
+              onSuccess: (accepted) => Message.AcceptedInsert({ cell: id, accepted }),
               onFailure: failed,
             }),
           ),

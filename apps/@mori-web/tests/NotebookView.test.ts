@@ -2,11 +2,12 @@ import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 import { ToastProvider } from "effect/ui/kit";
 import { TipButton, TipButtonEvents } from "@mori/design";
+import * as EditPlan from "@mori/clients/Edit";
 import * as Notebook from "@mori/view/Notebook";
 import type * as Snapshot from "@mori/view/Snapshot";
 import * as View from "@mori/view/View";
 import { assert, describe, it } from "@effect/vitest";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { TrackNear } from "@mori/render/Approach";
 import { RenderFrame } from "@mori/render/Frame";
 import { failure, notice } from "../src/components/Notice.ts";
@@ -23,12 +24,11 @@ const sorting = SortCells({ preview: null });
 const target = { host: "py", notebook: "n1" };
 const code = (label: string) =>
   HtmlLocator.role("textbox", { name: `Code of ${label}` });
-const settings = {
-  column: null,
-  disabled: false,
-  hide_code: false,
-  expand_output: false,
-};
+/** The changes of an edit the view sent. */
+const sent = (args: unknown) =>
+  Schema.decodeUnknownSync(
+    Schema.Struct({ target: Notebook.Target, changes: Schema.Array(EditPlan.Change) }),
+  )(args);
 
 /** What a host answers an edit of `growth` with. */
 const accepted = (etag: string): Notebook.Accepted => ({
@@ -41,9 +41,9 @@ const edit = (base: string) => ({
   target,
   changes: [
     {
-      kind: "replace_cell",
+      kind: "replace_cell" as const,
+      cell: { id: "growth", code: "growth = 0.125" },
       base_etag: base,
-      cell: { id: "growth", code: "growth = 0.125", name: "_", config: settings },
     },
   ],
 });
@@ -158,13 +158,13 @@ describe("NotebookView", () => {
         .type(code("growth"), "growth = 0.12")
         .keydown(code("growth"), "Enter", { shift: true })
         .expectExact(Notebook.Edit);
-      assert.deepStrictEqual(s.pending[0]?.command.args, {
+      assert.deepStrictEqual(sent(s.pending[0]?.command.args), {
         target,
         changes: [
           {
             kind: "replace_cell",
+            cell: { id: "growth", code: "growth = 0.12" },
             base_etag: "etag-growth = 0.08",
-            cell: { id: "growth", code: "growth = 0.12", name: "_", config: settings },
           },
         ],
       });
@@ -233,7 +233,10 @@ describe("NotebookView", () => {
           .type(code("growth"), "growth = 0.125")
           .keydown(code("growth"), "Enter", { shift: true })
           .expectExact(Notebook.Edit);
-        assert.deepStrictEqual(s.pending[0]?.command.args, edit("etag-growth = 0.08"));
+        assert.deepStrictEqual(
+          sent(s.pending[0]?.command.args),
+          edit("etag-growth = 0.08"),
+        );
 
         s.fail(Notebook.Edit, error)
           .sent(ToastProvider, notice(failure(error)))
@@ -243,7 +246,10 @@ describe("NotebookView", () => {
           .toExist()
           .childEmit(TipButton, "run-growth", TipButtonEvents.Pressed())
           .expectExact(Notebook.Edit);
-        assert.deepStrictEqual(s.pending[0]?.command.args, edit("etag-growth = 0.1"));
+        assert.deepStrictEqual(
+          sent(s.pending[0]?.command.args),
+          edit("etag-growth = 0.1"),
+        );
         s.resolve(Notebook.Edit, accepted("etag-3"))
           .expectExact(Notebook.Run)
           .resolve(Notebook.Run, "r2")

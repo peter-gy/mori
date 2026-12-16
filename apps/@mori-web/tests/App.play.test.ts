@@ -123,14 +123,14 @@ const host = (
     Notebook.Edit.toLayer(({ changes }) =>
       Effect.sync(() => {
         sent.push(
-          `edit ${changes.map((change) => (change.kind === "replace_cell" ? change.cell.code : change.kind)).join()}`,
+          `edit ${changes.map((change) => (change.kind === "set_parameter" ? `${change.name} = ${change.value}` : change.kind)).join()}`,
         );
 
         return {
           document: "doc-2",
           cells: changes.flatMap((change) =>
-            change.kind === "replace_cell"
-              ? [{ id: change.cell.id, etag: "etag-2" }]
+            change.kind === "set_parameter" && change.cell !== undefined
+              ? [{ id: change.cell, etag: "etag-2" }]
               : [],
           ),
         };

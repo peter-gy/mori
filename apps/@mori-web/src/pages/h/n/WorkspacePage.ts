@@ -910,20 +910,17 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
         ) {
           return $.model;
         }
-        const code = Snapshot.withParameter(
-          found.code,
-          parameter,
-          Snapshot.step(parameter.literal, direction),
-        );
+        const value = Snapshot.step(parameter.literal, direction);
 
-        if (code === undefined) {
+        if (Snapshot.withParameter(found.code, parameter, value) === undefined) {
           return $.model;
         }
 
         return $.evolve({ nudge: { cell, base: found.etag, sent: false } }).run(
           Notebook.Edit.make({
             target: $.props.target,
-            changes: [Notebook.replace(found, code)],
+            read: Snapshot.read(live),
+            changes: [{ kind: "set_parameter", cell, name: parameter.name, value }],
           }).pipe(
             Command.match({
               onSuccess: (accepted) =>

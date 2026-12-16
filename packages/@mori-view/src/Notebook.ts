@@ -16,10 +16,12 @@
  * ```ts
  * import { Command } from "effect/ui";
  * import * as Notebook from "@mori/view/Notebook";
+ * import * as Snapshot from "@mori/view/Snapshot";
  *
  * const nudge = Notebook.Edit.make({
  *   target,
- *   changes: [Notebook.replace(cell, "growth = 0.09")],
+ *   read: Snapshot.read(snapshot),
+ *   changes: [{ kind: "replace_cell", cell: { id: cell.id, code: "growth = 0.09" } }],
  * }).pipe(
  *   Command.match({
  *     onSuccess: () => Message.SucceededEdit({ cell: cell.id }),
@@ -30,13 +32,14 @@
  *
  * @module
  */
-import type { Problem, Result } from "@mori/clients/Client";
+import type { Problem, Result as Answer } from "@mori/clients/Client";
 import type { StaleBindingProblem } from "@mori/protocol/Bindings";
 import { Commit } from "@mori/protocol/Bindings";
 import * as Canvas from "@mori/protocol/Canvas";
 import * as Protocol from "@mori/protocol/Schemas";
 import * as Sql from "@mori/protocol/Sql";
 import { Command, Query } from "effect/ui";
+import * as EditPlan from "@mori/clients/Edit";
 import * as Session from "@mori/clients/Session";
 import {
   Cause,
@@ -47,6 +50,7 @@ import {
   Queue,
   RcMap,
   Redacted,
+  Result,
   Schema,
   Stream,
 } from "effect";
@@ -99,210 +103,6 @@ export class OperationFailed extends Schema.TaggedError<OperationFailed>()(
     decisions: Schema.Array(Decision),
   },
 ) {}
-
-/** A cell's settings, as an edit sends them. */
-export const CellConfigInput = Schema.Struct({
-  column: Schema.NullOr(Schema.Number),
-  disabled: Schema.Boolean,
-  hide_code: Schema.Boolean,
-  expand_output: Schema.Boolean,
-});
-
-/**
- * A cell's source, name and settings, as an edit sends them.
- *
- * A host gives a cell sent without `config` the default settings, so a change that
- * keeps them sends them.
- */
-export const CellInput = Schema.Struct({
-  id: Schema.String,
-  code: Schema.String,
-  name: Schema.optional(Schema.String),
-  config: Schema.optional(CellConfigInput),
-});
-
-/** One change to the document. Etags are the ones the client last read. */
-export const Change = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("create_cell"), cell: CellInput }),
-  Schema.Struct({
-    kind: Schema.Literal("replace_cell"),
-    base_etag: Schema.String,
-    cell: CellInput,
-  }),
-  Schema.Struct({
-    kind: Schema.Literal("delete_cell"),
-    id: Schema.String,
-    base_etag: Schema.String,
-  }),
-  Schema.Struct({
-    kind: Schema.Literal("set_order"),
-    base_etag: Schema.String,
-    order: Schema.Array(Schema.String),
-  }),
-]);
-export type Change = typeof Change.Type;
-
-const cellOf = (cell: typeof CellInput.Type): Protocol.CellInput =>
-  Schema.decodeUnknownSync(Protocol.Schemas.CellInput)(cell);
-
-const toProtocol = (change: Change): Protocol.Change => {
-  switch (change.kind) {
-    case "create_cell":
-      return { kind: change.kind, cell: cellOf(change.cell) };
-    case "replace_cell":
-      return {
-        kind: change.kind,
-        base_etag: change.base_etag,
-        cell: cellOf(change.cell),
-      };
-    case "delete_cell":
-      return { kind: change.kind, id: change.id, base_etag: change.base_etag };
-    case "set_order":
-      return {
-        kind: change.kind,
-        base_etag: change.base_etag,
-        order: [...change.order],
-      };
-  }
-};
-
-/**
- * Replaces a cell's source and keeps its name and settings.
- *
- * The edit fails if the cell changed since `base` was read, which defaults to the
- * etag `cell` carries. A draft passes the etag it started from, so an edit another
- * client made while it was typed fails with `412` instead of being overwritten.
- */
-export const replace = (
-  cell: Snapshot.Cell,
-  code: string,
-  base: string = cell.etag,
-): Change => ({
-  kind: "replace_cell",
-  base_etag: base,
-  cell: {
-    id: cell.id,
-    code,
-    name: cell.name,
-    config: {
-      column: cell.config.column,
-      disabled: cell.config.disabled,
-      hide_code: cell.config.hideCode,
-      expand_output: cell.config.expandOutput,
-    },
-  },
-});
-
-/** A cell's name and the settings a client toggles. Fields left out keep their value. */
-export interface Settings {
-  readonly name?: string;
-  readonly hideCode?: boolean;
-  readonly disabled?: boolean;
-}
-
-/**
- * Renames a cell or changes its settings, and keeps its source. Fails, as
- * {@link replace} does, if the cell changed since it was read.
- */
-export const configure = (cell: Snapshot.Cell, settings: Settings): Change => ({
-  kind: "replace_cell",
-  base_etag: cell.etag,
-  cell: {
-    id: cell.id,
-    code: cell.code ?? "",
-    name: settings.name ?? cell.name,
-    config: {
-      column: cell.config.column,
-      disabled: settings.disabled ?? cell.config.disabled,
-      hide_code: settings.hideCode ?? cell.config.hideCode,
-      expand_output: cell.config.expandOutput,
-    },
-  },
-});
-
-/**
- * Creates `cell` at `index` of the document order read with `snapshot`, as an undo of
- * a deletion or a cell added between two others does. The order names the etag it was
- * read at, so a concurrent reorder fails the edit.
- */
-export function insert(
-  snapshot: Snapshot.Snapshot,
-  cell: typeof CellInput.Type,
-  index: number,
-): ReadonlyArray<Change> {
-  const created: Change = { kind: "create_cell", cell };
-  if (snapshot.document === null) {
-    return [created];
-  }
-  const { order, orderEtag } = snapshot.document;
-  const at = Math.max(0, Math.min(index, order.length));
-
-  return [
-    created,
-    {
-      kind: "set_order",
-      base_etag: orderEtag,
-      order: [...order.slice(0, at), cell.id, ...order.slice(at)],
-    },
-  ];
-}
-
-/** Deletes a cell, failing if it changed since it was read. */
-export const remove = (cell: Snapshot.Cell): Change => ({
-  kind: "delete_cell",
-  id: cell.id,
-  base_etag: cell.etag,
-});
-
-/** A fresh id for a cell this client creates. */
-export const cellId = () =>
-  `cell-${Array.from(globalThis.crypto.getRandomValues(new Uint8Array(6)), (byte) =>
-    byte.toString(36).padStart(2, "0"),
-  ).join("")}`;
-
-/** A new cell's id and the changes that create it. */
-export interface Created {
-  readonly id: string;
-  readonly changes: ReadonlyArray<Change>;
-}
-
-/**
- * Creates a cell with `code` and places it after `after`, or last.
- *
- * An anchored insertion uses the observed order etag, including at the end. A
- * concurrent reorder therefore fails the edit. Passing null appends to the host’s
- * latest order. The returned id lets the caller select the accepted cell.
- */
-export function create(
-  snapshot: Snapshot.Snapshot,
-  code: string,
-  after: string | null,
-): Created {
-  const id = cellId();
-
-  const order = snapshot.document?.order ?? [];
-  const at = after === null ? -1 : order.indexOf(after);
-  const placed =
-    at === -1
-      ? [...order, id]
-      : [...order.slice(0, at + 1), id, ...order.slice(at + 1)];
-  const created: Change = { kind: "create_cell", cell: { id, code } };
-
-  return {
-    id,
-    changes:
-      at === -1 || snapshot.document === null
-        ? [created]
-        : [
-            created,
-            {
-              kind: "set_order",
-              base_etag: snapshot.document.orderEtag,
-              order: placed,
-            },
-          ],
-  };
-}
 
 /** Views and runtime commands share one attachment for each open notebook. */
 class Sessions extends Context.Service<
@@ -509,7 +309,7 @@ const unreachable = (operation: string) =>
 
 const attempt = <T>(
   operation: string,
-  request: (signal: AbortSignal) => Promise<Result<T, NotebookProblem>>,
+  request: (signal: AbortSignal) => Promise<Answer<T, NotebookProblem>>,
 ) =>
   Effect.tryPromise({
     try: (signal) => request(signal),
@@ -518,20 +318,20 @@ const attempt = <T>(
 
 const settle =
   (operation: string) =>
-  <T>(result: Result<T, NotebookProblem>) =>
+  <T>(result: Answer<T, NotebookProblem>) =>
     result.ok
       ? Effect.succeed(result.data)
       : Effect.fail(failure(operation, result.problem, result.status));
 
 const send = <T>(
   operation: string,
-  request: (signal: AbortSignal) => Promise<Result<T, NotebookProblem>>,
+  request: (signal: AbortSignal) => Promise<Answer<T, NotebookProblem>>,
 ) => attempt(operation, request).pipe(Effect.flatMap(settle(operation)));
 
 /** Sends a read that changes nothing on the host, again after a transient failure. */
 const read = <T>(
   operation: string,
-  request: (signal: AbortSignal) => Promise<Result<T, NotebookProblem>>,
+  request: (signal: AbortSignal) => Promise<Answer<T, NotebookProblem>>,
 ) =>
   Transient.retry(request).pipe(
     Effect.mapError(() => unreachable(operation)),
@@ -635,36 +435,65 @@ export const acceptedEtag = (accepted: Accepted, cell: string): string | undefin
 /**
  * Applies a group of changes to the document as one unit.
  *
+ * The command plans `changes` with `EditPlan.plan` against the notebook's session, with
+ * the preconditions `read` names, which is usually {@link Snapshot.read} of the
+ * snapshot on screen. A change another client made after that snapshot therefore fails
+ * with a `412` {@link OperationFailed} that names the cell and its current etag, and
+ * a change the planner refuses fails with status `400` before it reaches the host.
+ *
  * Succeeds with the etags the host gave the edit, so a view can run exactly the
  * revision it wrote, with {@link Run}, and save exactly that document, with
  * {@link Save}, before the stream reports the edit.
  */
 export class Edit extends Command.Service<Edit>()("@mori/view/Notebook/Edit", {
-  args: { target: Target, changes: Schema.Array(Change) },
+  args: {
+    target: Target,
+    read: EditPlan.Read,
+    changes: Schema.Array(EditPlan.Change),
+  },
   success: Accepted,
   error: OperationFailed,
 }) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const gateway = yield* Gateway.Service;
+      const sessions = yield* Sessions;
 
-      return ({ target, changes }) =>
-        send("notebook.edit", (signal) =>
-          gateway
-            .client(target.host)
-            .notebook(target.notebook)
-            .edit(changes.map(toProtocol), { signal }),
-        ).pipe(
-          Effect.map((receipt): Accepted => ({
+      return ({ target, read, changes }) =>
+        Effect.gen(function* () {
+          const session = yield* RcMap.get(sessions, target);
+          const state = yield* Effect.tryPromise({
+            try: () => session.waitFor((current) => current.phase === "live"),
+            catch: () => unreachable("notebook.edit"),
+          });
+          const planned = EditPlan.plan(state, read, changes);
+          if (Result.isFailure(planned)) {
+            return yield* new OperationFailed({
+              operation: "notebook.edit",
+              status: 400,
+              title: planned.failure.message,
+              detail: null,
+              cell: planned.failure.subject,
+              current: null,
+              decisions: [],
+            });
+          }
+          const receipt = yield* send("notebook.edit", (signal) =>
+            gateway
+              .client(target.host)
+              .notebook(target.notebook)
+              .edit(planned.success.changes, { signal }),
+          );
+          return {
             document: receipt.document.etag,
             cells: Object.entries(receipt.cells).map(([id, cell]) => ({
               id,
               etag: cell?.etag ?? null,
             })),
-          })),
-        );
+          };
+        }).pipe(Effect.scoped);
     }),
-  );
+  ).pipe(Layer.provide(Sessions.layer));
 }
 
 /**
@@ -799,7 +628,7 @@ const runWithRuntime = Effect.fnUntraced(function* (
     session: Session.NotebookSession | undefined,
   ) => (
     signal: AbortSignal,
-  ) => Promise<Result<{ readonly id: string }, NotebookProblem>>,
+  ) => Promise<Answer<{ readonly id: string }, NotebookProblem>>,
 ) {
   const open = yield* RcMap.getOption(sessions, target);
   const session = Option.getOrUndefined(open);

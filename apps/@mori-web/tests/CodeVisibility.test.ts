@@ -1,7 +1,7 @@
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { TipButton, TipButtonEvents } from "@mori/design";
 import * as Notebook from "@mori/view/Notebook";
-import type * as Snapshot from "@mori/view/Snapshot";
+import * as Snapshot from "@mori/view/Snapshot";
 import { assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { RenderFrame } from "@mori/render/Frame";
@@ -154,22 +154,9 @@ describe("showing and hiding code in the notebook", () => {
         .toBeAbsent();
       assert.deepStrictEqual(s.pending[0]?.command.args, {
         target,
+        read: Snapshot.read(ran()),
         changes: [
-          {
-            kind: "replace_cell",
-            base_etag: "etag-growth = 0.08",
-            cell: {
-              id: "growth",
-              code: "growth = 0.08",
-              name: "_",
-              config: {
-                column: null,
-                disabled: false,
-                hide_code: true,
-                expand_output: false,
-              },
-            },
-          },
+          { kind: "replace_cell", cell: { id: "growth", config: { hide_code: true } } },
         ],
       });
       s.resolve(Notebook.Edit, { document: "doc-2", cells: [] })
@@ -186,21 +173,11 @@ describe("showing and hiding code in the notebook", () => {
         .toHaveValue("growth = 0.08");
       assert.deepStrictEqual(s.pending[0]?.command.args, {
         target,
+        read: Snapshot.read(ran((id) => id === "growth")),
         changes: [
           {
             kind: "replace_cell",
-            base_etag: "etag-growth = 0.08",
-            cell: {
-              id: "growth",
-              code: "growth = 0.08",
-              name: "_",
-              config: {
-                column: null,
-                disabled: false,
-                hide_code: false,
-                expand_output: false,
-              },
-            },
+            cell: { id: "growth", config: { hide_code: false } },
           },
         ],
       });

@@ -2,6 +2,7 @@ import { HtmlCommand } from "effect/ui/html";
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 import { Menu, MenuEvents, ToastProvider } from "effect/ui/kit";
+import * as EditPlan from "@mori/clients/Edit";
 import * as Notebook from "@mori/view/Notebook";
 import type * as Snapshot from "@mori/view/Snapshot";
 import * as View from "@mori/view/View";
@@ -19,16 +20,23 @@ import { SortCells } from "../src/views/notebook/SortCells.ts";
 import { forecast } from "./notebooks.ts";
 
 const props = { host: "py", notebook: "n1", selected: null };
-const target = { host: "py", notebook: "n1" };
 const sorting = SortCells({ preview: null });
 const live = forecast(["current", "current", "current"]);
 const handle = (label: string) => HtmlLocator.role("button", { name: `Move ${label}` });
 const article = (position: number, label: string) =>
   HtmlLocator.role("article", { name: `Cell ${position}: ${label}` });
-const setOrder = (order: ReadonlyArray<string>, base: string) => ({
-  target,
-  changes: [{ kind: "set_order", order, base_etag: base }],
-});
+const setOrder = (
+  order: ReadonlyArray<string>,
+  base: string,
+): ReadonlyArray<EditPlan.Change> => [{ kind: "set_order", order, base_etag: base }];
+/** The target, read, and changes of an edit the view sent. */
+const sent = Schema.decodeUnknownSync(
+  Schema.Struct({
+    target: Notebook.Target,
+    read: EditPlan.Read,
+    changes: Schema.Array(EditPlan.Change),
+  }),
+);
 const moved = { document: "doc-moved", cells: [] };
 
 /** The notebook as the host has it after a reorder to `order`, read at `etag`. */
@@ -64,7 +72,7 @@ describe("dragging a cell", () => {
         .expect(article(3, "growth"))
         .toExist();
       assert.deepStrictEqual(
-        s.pending[0]?.command.args,
+        sent(s.pending[0]?.command.args).changes,
         setOrder(["forecast", "summary", "growth"], "order-1"),
       );
       s.resolve(Notebook.Edit, moved)
@@ -90,7 +98,7 @@ describe("dragging a cell", () => {
         .expectExact(Notebook.Edit);
       // The edit names the etag the drag started from, so the host refuses it.
       assert.deepStrictEqual(
-        s.pending[0]?.command.args,
+        sent(s.pending[0]?.command.args).changes,
         setOrder(["forecast", "growth", "summary"], "order-1"),
       );
       s.fail(Notebook.Edit, conflict)
@@ -125,7 +133,7 @@ describe("dragging a cell", () => {
         .click(HtmlLocator.role("button", { name: "Try again" }))
         .expectExact(WaitBeforeNoticeExpires, Notebook.Edit);
       assert.deepStrictEqual(
-        s.pending[1]?.command.args,
+        sent(s.pending[1]?.command.args).changes,
         setOrder(["summary", "forecast", "growth"], "order-2"),
       );
       s.expect(article(1, "summary"))
@@ -177,7 +185,7 @@ describe("moving a cell from the keyboard", () => {
         .expect(Locator.text("Moved growth to position 3 of 3."))
         .toExist();
       assert.deepStrictEqual(
-        s.pending[0]?.command.args,
+        sent(s.pending[0]?.command.args).changes,
         setOrder(["forecast", "summary", "growth"], "order-1"),
       );
       s.resolve(HtmlCommand.Focus, { found: true })
@@ -234,7 +242,7 @@ describe("moving a cell from the keyboard", () => {
         .toExist()
         .expectExact(Notebook.Edit);
       assert.deepStrictEqual(
-        s.pending[0]?.command.args,
+        sent(s.pending[0]?.command.args).changes,
         setOrder(["forecast", "growth", "summary"], "order-1"),
       );
       s.resolve(Notebook.Edit, moved)
@@ -243,7 +251,7 @@ describe("moving a cell from the keyboard", () => {
         .loaded("notebook", reordered(["forecast", "growth", "summary"], "order-2"))
         .expectExact(Notebook.Edit);
       assert.deepStrictEqual(
-        s.pending[0]?.command.args,
+        sent(s.pending[0]?.command.args).changes,
         setOrder(["forecast", "summary", "growth"], "order-2"),
       );
       s.resolve(Notebook.Edit, moved).resolve(Notebook.Save, "doc-moved");
@@ -260,12 +268,9 @@ describe("cell actions", () => {
         .expectMount(sorting)
         .childEmit(Menu, "menu-growth", MenuEvents.Picked({ value: "delete" }))
         .expectExact(Notebook.Edit);
-      assert.deepStrictEqual(s.pending[0]?.command.args, {
-        target,
-        changes: [
-          { kind: "delete_cell", id: "growth", base_etag: "etag-growth = 0.08" },
-        ],
-      });
+      const deleted = sent(s.pending[0]?.command.args);
+      assert.deepStrictEqual(deleted.changes, [{ kind: "delete_cell", id: "growth" }]);
+      assert.strictEqual(deleted.read.cells.growth, "etag-growth = 0.08");
       s.resolve(Notebook.Edit, { document: "doc-2", cells: [] })
         .keepPending(WaitBeforeNoticeExpires)
         .resolve(Notebook.Save, "doc-2")
@@ -274,30 +279,25 @@ describe("cell actions", () => {
         .toExist()
         .click(HtmlLocator.role("button", { name: "Undo" }))
         .expectExact(WaitBeforeNoticeExpires, Notebook.Edit);
-      assert.deepStrictEqual(s.pending[1]?.command.args, {
-        target,
-        changes: [
-          {
-            kind: "create_cell",
-            cell: {
-              id: "growth",
-              code: "growth = 0.08",
-              name: "_",
-              config: {
-                column: null,
-                disabled: false,
-                hide_code: false,
-                expand_output: false,
-              },
+      const restored = sent(s.pending[1]?.command.args);
+      assert.deepStrictEqual(restored.changes, [
+        {
+          kind: "create_cell",
+          cell: {
+            id: "growth",
+            code: "growth = 0.08",
+            name: "_",
+            config: {
+              column: null,
+              disabled: false,
+              hide_code: false,
+              expand_output: false,
             },
           },
-          {
-            kind: "set_order",
-            base_etag: "order-2",
-            order: ["growth", "forecast", "summary"],
-          },
-        ],
-      });
+          before: "forecast",
+        },
+      ]);
+      assert.strictEqual(restored.read.order, "order-2");
       s.expect(Locator.text("Deleted growth."))
         .toBeAbsent()
         .resolve(Notebook.Edit, { document: "doc-3", cells: [] })
@@ -310,32 +310,18 @@ describe("cell actions", () => {
   it.effect("hides a cell's code and renames it, keeping its source", () =>
     Effect.gen(function* () {
       const s = yield* HtmlScene.make(NotebookView, props);
-      const config = {
-        column: null,
-        disabled: false,
-        hide_code: true,
-        expand_output: false,
-      };
-
       s.loaded("notebook", live)
         .expectMount(sorting)
         .childEmit(TipButton, "code-forecast", TipButtonEvents.Pressed())
         .expectExact(Notebook.Edit);
-      assert.deepStrictEqual(s.pending[0]?.command.args, {
-        target,
-        changes: [
-          {
-            kind: "replace_cell",
-            base_etag: "etag-forecast = [growth * month for month in range(12)]",
-            cell: {
-              id: "forecast",
-              code: "forecast = [growth * month for month in range(12)]",
-              name: "_",
-              config,
-            },
-          },
-        ],
-      });
+      const hidden = sent(s.pending[0]?.command.args);
+      assert.deepStrictEqual(hidden.changes, [
+        { kind: "replace_cell", cell: { id: "forecast", config: { hide_code: true } } },
+      ]);
+      assert.strictEqual(
+        hidden.read.cells.forecast,
+        "etag-forecast = [growth * month for month in range(12)]",
+      );
       s.resolve(Notebook.Edit, { document: "doc-2", cells: [] })
         .resolve(Notebook.Save, "doc-2")
         .childEmit(Menu, "menu-summary", MenuEvents.Picked({ value: "rename" }))
@@ -343,21 +329,9 @@ describe("cell actions", () => {
         .type(HtmlLocator.role("textbox", { name: "Name of summary" }), "peak")
         .keydown(HtmlLocator.role("textbox", { name: "Name of summary" }), "Enter")
         .expectExact(HtmlCommand.Focus, Notebook.Edit);
-      assert.deepStrictEqual(s.pending[1]?.command.args, {
-        target,
-        changes: [
-          {
-            kind: "replace_cell",
-            base_etag: "etag-summary = max(forecast)",
-            cell: {
-              id: "summary",
-              code: "summary = max(forecast)",
-              name: "peak",
-              config: { ...config, hide_code: false },
-            },
-          },
-        ],
-      });
+      assert.deepStrictEqual(sent(s.pending[1]?.command.args).changes, [
+        { kind: "replace_cell", cell: { id: "summary", name: "peak" } },
+      ]);
       s.resolve(HtmlCommand.Focus, { found: true })
         .resolve(Notebook.Edit, { document: "doc-3", cells: [] })
         .resolve(Notebook.Save, "doc-3");
@@ -380,18 +354,15 @@ describe("cell actions", () => {
         )
         .childEmit(Menu, "cell-context", MenuEvents.Picked({ value: "add-above" }))
         .expectExact(Notebook.Edit);
-      const { changes } = Schema.decodeUnknownSync(
-        Schema.Struct({ changes: Schema.Array(Notebook.Change) }),
-      )(s.pending[0]?.command.args);
-      const created = changes[0];
-      const order = changes[1];
-      assert.strictEqual(created?.kind, "create_cell");
-      assert.deepStrictEqual(order?.kind === "set_order" ? order.order : [], [
-        created?.kind === "create_cell" ? created.cell.id : "",
-        "growth",
-        "forecast",
-        "summary",
-      ]);
+      const [created, ...rest] = sent(s.pending[0]?.command.args).changes;
+      assert.deepStrictEqual(rest, []);
+      assert.deepStrictEqual(
+        created?.kind === "create_cell" && {
+          code: created.cell.code,
+          before: created.before,
+        },
+        { code: "", before: "growth" },
+      );
       s.fail(Notebook.Edit, conflict).sent(ToastProvider, notice(failure(conflict)));
     }),
   );

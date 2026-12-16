@@ -39,6 +39,7 @@ import { HtmlCommand } from "effect/ui/html";
 import type { Renderer } from "effect/ui";
 import { Button, Icon } from "@mori/design";
 import { languageOf } from "@mori/design/Code";
+import * as EditPlan from "@mori/clients/Edit";
 import * as Composite from "@mori/view/Composite";
 import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
@@ -135,18 +136,31 @@ const settled = (drafts: Drafts, snapshot: Snapshot.Snapshot): Drafts => {
   );
 };
 
-/** A cell's settings as an edit sends them, so a restored cell keeps them. */
-const inputOf = (cell: Snapshot.Cell): typeof Notebook.CellInput.Type => ({
-  id: cell.id,
-  code: cell.code ?? "",
-  name: cell.name,
-  config: {
-    column: cell.config.column,
-    disabled: cell.config.disabled,
-    hide_code: cell.config.hideCode,
-    expand_output: cell.config.expandOutput,
-  },
-});
+/**
+ * A deleted cell as an undo creates it again, with its settings, or null when the host
+ * withholds its code, which an undo cannot restore.
+ */
+const restoreOf = (cell: Snapshot.Cell): EditPlan.NewCell | null =>
+  cell.code === null
+    ? null
+    : {
+        id: cell.id,
+        code: cell.code,
+        name: cell.name,
+        config: {
+          column: cell.config.column,
+          disabled: cell.config.disabled,
+          hide_code: cell.config.hideCode,
+          expand_output: cell.config.expandOutput,
+        },
+      };
+
+/** Where a cell created at `index` of `order` goes, as a create's anchor. */
+const placedAt = (order: ReadonlyArray<string>, index: number) => {
+  const after = order[index - 1];
+  const before = order[0];
+  return after !== undefined ? { after } : before !== undefined ? { before } : {};
+};
 
 const failed = (error: Notebook.OperationFailed) =>
   NotebookViewMessage.FailedOperation({ error });
@@ -216,8 +230,12 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
   const saving = (accepted: Notebook.Accepted) =>
     permits("notebook.save") ? [save(accepted)] : [];
 
-  const edit = (changes: ReadonlyArray<Notebook.Change>) =>
-    Notebook.Edit.make({ target, changes }).pipe(
+  /** Plans `changes` against the etags on screen. */
+  const change = (changes: ReadonlyArray<EditPlan.Change>) =>
+    Notebook.Edit.make({ target, read: Snapshot.read(snapshot), changes });
+
+  const edit = (changes: ReadonlyArray<EditPlan.Change>) =>
+    change(changes).pipe(
       Command.match({
         onSuccess: (accepted) => NotebookViewMessage.AcceptedStructure({ accepted }),
         onFailure: failed,
@@ -249,10 +267,13 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
         drafts: (drafts) => withDraft(drafts, id, { ...draft, sending: true }),
       })
       .run(
-        Notebook.Edit.make({
-          target,
-          changes: [Notebook.replace(cell, draft.code, draft.base)],
-        }).pipe(
+        change([
+          {
+            kind: "replace_cell",
+            cell: { id, code: draft.code },
+            base_etag: draft.base,
+          },
+        ]).pipe(
           Command.match({
             onSuccess: (accepted) =>
               NotebookViewMessage.SucceededEdit({ cell: id, accepted }),
@@ -273,8 +294,8 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
 
   // Moves
 
-  const sendOrder = (cell: string, change: Notebook.Change) =>
-    Notebook.Edit.make({ target, changes: [change] }).pipe(
+  const sendOrder = (cell: string, order: EditPlan.Change) =>
+    change([order]).pipe(
       Command.match({
         onSuccess: (accepted) => NotebookViewMessage.AcceptedMove({ cell, accepted }),
         onFailure: (error) => NotebookViewMessage.FailedMove({ cell, error }),
@@ -358,11 +379,12 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
     return found === undefined || !permits("notebook.edit")
       ? $.model
       : $.evolve({ menu: null, context: null }).run(
-          Notebook.Edit.make({ target, changes: [Notebook.remove(found)] }).pipe(
+          change([{ kind: "delete_cell", id }]).pipe(
             Command.match({
               onSuccess: (accepted) =>
                 NotebookViewMessage.AcceptedDelete({
-                  cell: inputOf(found),
+                  cell: id,
+                  restore: restoreOf(found),
                   label: labelOf(found),
                   index: Math.max(index, found.index),
                   accepted,
@@ -375,18 +397,17 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
 
   /** Adds an empty cell at `index` of the order on screen, and selects it once added. */
   const addAt = (index: number) => {
-    const order = shown();
-    const after = order[index - 1];
-    const hostOrder = snapshot.document?.order ?? [];
-    const id = Notebook.cellId();
-    const changes =
-      after === undefined
-        ? Notebook.insert(snapshot, { id, code: "" }, 0)
-        : Notebook.insert(snapshot, { id, code: "" }, hostOrder.indexOf(after) + 1);
+    const id = EditPlan.cellId();
 
     return permits("notebook.edit")
       ? $.run(
-          Notebook.Edit.make({ target, changes }).pipe(
+          change([
+            {
+              kind: "create_cell",
+              cell: { id, code: "" },
+              ...placedAt(shown(), index),
+            },
+          ]).pipe(
             Command.match({
               onSuccess: (accepted) =>
                 NotebookViewMessage.SucceededCreate({ cell: id, accepted }),
@@ -425,15 +446,22 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
 
     return change.hideCode === undefined
       ? step
-      : step.run(edit([Notebook.configure(found, { hideCode: change.hideCode })]));
+      : step.run(
+          edit([
+            {
+              kind: "replace_cell",
+              cell: { id, config: { hide_code: change.hideCode } },
+            },
+          ]),
+        );
   };
 
-  const configure = (id: string, settings: Notebook.Settings) => {
+  const disable = (id: string, disabled: boolean) => {
     const found = Snapshot.cell(snapshot, id);
 
     return found === undefined || found.code === null || !permits("notebook.edit")
       ? $.model
-      : $.run(edit([Notebook.configure(found, settings)]));
+      : $.run(edit([{ kind: "replace_cell", cell: { id, config: { disabled } } }]));
   };
 
   const act = (id: string, action: CellActionValue) => {
@@ -478,7 +506,7 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
         return showCode(id, !CodeVisibility.codeShown(found, viewing(found)));
       case "disable":
       case "enable":
-        return configure(id, { disabled: action === "disable" });
+        return disable(id, action === "disable");
       case "up":
       case "down":
         return moveBy(id, action === "down" ? 1 : -1);
@@ -754,14 +782,17 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
             announcement: `Moved ${notice.label}.`,
           }).run(sendOrder(notice.cell, change));
     },
-    AcceptedDelete: ({ cell, label, index, accepted }) =>
-      noticed(
-        { _tag: "Deleted", cell, label, index },
-        `Deleted ${label}. Undo restores it.`,
+    AcceptedDelete: ({ cell, restore, label, index, accepted }) =>
+      (restore === null
+        ? $.evolve({ announcement: `Deleted ${label}.` })
+        : noticed(
+            { _tag: "Deleted", cell: restore, label, index },
+            `Deleted ${label}. Undo restores it.`,
+          )
       )
         .evolve({
-          drafts: (drafts) => withoutDraft(drafts, cell.id),
-          folded: (folded) => (folded.has(cell.id) ? toggled(folded, cell.id) : folded),
+          drafts: (drafts) => withoutDraft(drafts, cell),
+          folded: (folded) => (folded.has(cell) ? toggled(folded, cell) : folded),
         })
         .run(...saving(accepted)),
     ClickedUndoDelete: () => {
@@ -769,14 +800,17 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
       return notice?._tag !== "Deleted" || !permits("notebook.edit")
         ? $.model
         : $.evolve({ notice: null, announcement: `Restored ${notice.label}.` }).run(
-            Notebook.Edit.make({
-              target,
-              changes: Notebook.insert(snapshot, notice.cell, notice.index),
-            }).pipe(
+            change([
+              {
+                kind: "create_cell",
+                cell: notice.cell,
+                ...placedAt(snapshot.document?.order ?? [], notice.index),
+              },
+            ]).pipe(
               Command.match({
                 onSuccess: (accepted) =>
                   NotebookViewMessage.SucceededCreate({
-                    cell: notice.cell.id,
+                    cell: notice.cell.id ?? "",
                     accepted,
                   }),
                 onFailure: failed,
@@ -791,13 +825,19 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
       if (index !== null) {
         return addAt(index);
       }
-      const created = Notebook.create(snapshot, "", $.props.selected);
+      const id = EditPlan.cellId();
 
       return $.run(
-        Notebook.Edit.make({ target, changes: created.changes }).pipe(
+        change([
+          {
+            kind: "create_cell",
+            cell: { id, code: "" },
+            ...Snapshot.placement(snapshot, $.props.selected),
+          },
+        ]).pipe(
           Command.match({
             onSuccess: (accepted) =>
-              NotebookViewMessage.SucceededCreate({ cell: created.id, accepted }),
+              NotebookViewMessage.SucceededCreate({ cell: id, accepted }),
             onFailure: failed,
           }),
         ),
@@ -821,7 +861,7 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
         name === found.name ||
         !permits("notebook.edit")
         ? step
-        : step.run(edit([Notebook.configure(found, { name })]));
+        : step.run(edit([{ kind: "replace_cell", cell: { id: found.id, name } }]));
     },
     CancelledCellRename: () =>
       $.model.renaming === null

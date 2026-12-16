@@ -27,6 +27,7 @@ import { OutputPreview } from "@mori/protocol/Output";
 import type { CellOutput, InputOutput, OutputOutput } from "@mori/protocol/Schemas";
 import { Schemas } from "@mori/protocol/Schemas";
 import * as Syntax from "@mori/protocol/Syntax";
+import type * as EditPlan from "@mori/clients/Edit";
 import * as Freshness from "@mori/clients/Freshness";
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
 import * as Canvas from "@mori/protocol/Canvas";
@@ -1224,6 +1225,30 @@ export function projector() {
 export function fromState(state: State): Snapshot {
   return projector()(state);
 }
+
+/**
+ * The etags this snapshot shows, which is what a person editing it has seen. An edit
+ * planned against it fails with `412` when another client changed what it names.
+ */
+export function read(snapshot: Snapshot): EditPlan.Read {
+  return {
+    cells: Object.fromEntries(snapshot.cells.map((cell) => [cell.id, cell.etag])),
+    order: snapshot.document?.orderEtag ?? null,
+    appConfig: snapshot.appConfigEtag,
+  };
+}
+
+/**
+ * Where a cell created after `cell` goes, as a create change's anchor: after it while
+ * the document order lists it, and last otherwise.
+ */
+export const placement = (
+  snapshot: Snapshot,
+  cell: string | null,
+): { readonly after?: string } =>
+  cell !== null && snapshot.document?.order.includes(cell) === true
+    ? { after: cell }
+    : {};
 
 /** The cells Run stale runs, as `Freshness.stale` decides for every client. */
 export function stale(snapshot: Snapshot): ReadonlyArray<Cell> {

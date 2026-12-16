@@ -16,7 +16,9 @@ import { Button, Icon } from "@mori/design";
 import { CodeTokens } from "@mori/design/Code";
 import * as Relations from "@mori/protocol/Relations";
 import type * as Sql from "@mori/protocol/Sql";
+import * as EditPlan from "@mori/clients/Edit";
 import * as Notebook from "@mori/view/Notebook";
+import * as Snapshot from "@mori/view/Snapshot";
 import * as Table from "@mori/view/Table";
 import { Cause, Effect, Option, Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
@@ -553,13 +555,19 @@ const update = RelationTableDef.update(($, message) => {
       ) {
         return model;
       }
-      const { id, changes } = Notebook.create(
-        snapshot,
-        query.code,
-        props.sqlSelection.after,
-      );
+      const id = EditPlan.cellId();
       return $.run(
-        Notebook.Edit.make({ target: props.target, changes }).pipe(
+        Notebook.Edit.make({
+          target: props.target,
+          read: Snapshot.read(snapshot),
+          changes: [
+            {
+              kind: "create_cell",
+              cell: { id, code: query.code },
+              ...Snapshot.placement(snapshot, props.sqlSelection.after),
+            },
+          ],
+        }).pipe(
           Command.match({
             onSuccess: (accepted) =>
               RelationTableMessage.AddedQueryCell({ cell: id, accepted }),

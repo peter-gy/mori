@@ -75,7 +75,10 @@ export const SourceParameter = Html.component({
       return $.evolve({ sending: true, error: null }).run(
         Notebook.Edit.make({
           target,
-          changes: [Notebook.replace(cell, code, version)],
+          read: { cells: { [cell.id]: version }, order: null, appConfig: null },
+          changes: [
+            { kind: "set_parameter", cell: cell.id, name: parameter.name, value },
+          ],
         }).pipe(
           Command.match({
             onSuccess: (accepted) => Message.SucceededEdit({ version, accepted }),

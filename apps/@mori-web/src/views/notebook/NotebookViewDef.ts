@@ -7,6 +7,7 @@
  */
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
+import * as EditPlan from "@mori/clients/Edit";
 import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
 import * as View from "@mori/view/View";
@@ -52,7 +53,7 @@ export type LivePreview = typeof LivePreview.Type;
  */
 export const Notice = Schema.Union([
   Schema.TaggedStruct("Deleted", {
-    cell: Notebook.CellInput,
+    cell: EditPlan.NewCell,
     label: Schema.String,
     /** The cell's index in the host's order when it was deleted. */
     index: Schema.Number,
@@ -106,7 +107,9 @@ export const NotebookViewMessage = UiSchema.TaggedEnum({
   FailedMove: { cell: Schema.String, error: Notebook.OperationFailed },
   ClickedRetryMove: {},
   AcceptedDelete: {
-    cell: Notebook.CellInput,
+    cell: Schema.String,
+    /** The cell as an undo restores it, or null when the host withholds its code. */
+    restore: Schema.NullOr(EditPlan.NewCell),
     label: Schema.String,
     index: Schema.Number,
     accepted: Notebook.Accepted,

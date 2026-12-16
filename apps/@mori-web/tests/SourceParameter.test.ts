@@ -25,7 +25,10 @@ describe("SourceParameter", () => {
       s.click(increase).expectExact(Notebook.Edit).expect(increase).toBeDisabled();
       assert.deepStrictEqual(s.pending[0]?.command.args, {
         target,
-        changes: [Notebook.replace(input.cell, "%%sql\ngrowth = 0.088")],
+        read: { cells: { growth: input.cell.etag }, order: null, appConfig: null },
+        changes: [
+          { kind: "set_parameter", cell: "growth", name: "growth", value: 0.088 },
+        ],
       });
       s.resolve(Notebook.Edit, {
         cells: [{ id: "growth", etag: "etag-2" }],
@@ -49,10 +52,12 @@ describe("SourceParameter", () => {
       const peer = props('%%sql\nregion = "EU"');
 
       s.type(field, "O'Brien").props(peer).submit(field).expectExact(Notebook.Edit);
+      // The draft started from the input's etag, so the peer's edit is a conflict.
       assert.deepStrictEqual(s.pending[0]?.command.args, {
         target,
+        read: { cells: { growth: input.cell.etag }, order: null, appConfig: null },
         changes: [
-          Notebook.replace(peer.cell, '%%sql\nregion = "O\'Brien"', input.cell.etag),
+          { kind: "set_parameter", cell: "growth", name: "region", value: "O'Brien" },
         ],
       });
       s.fail(
@@ -89,7 +94,10 @@ describe("SourceParameter", () => {
         );
         assert.deepStrictEqual(s.pending[0]?.command.args, {
           target,
-          changes: [Notebook.replace(input.cell, "%%sql\nenabled = False")],
+          read: { cells: { growth: input.cell.etag }, order: null, appConfig: null },
+          changes: [
+            { kind: "set_parameter", cell: "growth", name: "enabled", value: false },
+          ],
         });
         s.resolve(Notebook.Edit, {
           cells: [{ id: "growth", etag: "etag-2" }],

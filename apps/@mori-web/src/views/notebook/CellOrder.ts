@@ -13,11 +13,13 @@
  *
  * @module
  */
-import type * as Notebook from "@mori/view/Notebook";
+import type * as EditPlan from "@mori/clients/Edit";
 import type * as Snapshot from "@mori/view/Snapshot";
 import { Schema } from "effect";
 
-type SetOrder = Extract<Notebook.Change, { kind: "set_order" }>;
+type SetOrder = Extract<EditPlan.Change, { kind: "set_order" }> & {
+  readonly base_etag: string;
+};
 
 /** A cell picked up by a pointer or the keyboard, and the slot it would land in. */
 export const Lift = Schema.Struct({
