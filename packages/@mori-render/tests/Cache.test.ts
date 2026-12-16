@@ -55,6 +55,18 @@ const settle = Effect.promise(
     }),
 );
 
+/** Waits until `check` holds, checking each millisecond for up to five seconds. */
+const until = (check: Effect.Effect<boolean>) =>
+  Effect.gen(function* () {
+    for (let attempt = 0; attempt < 5000; attempt++) {
+      if (yield* check) {
+        return;
+      }
+      yield* Effect.sleep("1 millis");
+    }
+    return yield* Effect.die(new Error("The cache never reached the awaited state"));
+  });
+
 const temporary = Effect.acquireRelease(
   Effect.promise(() => NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-cache-"))),
   (directory) =>
@@ -229,9 +241,19 @@ describe("the render cache against its model", () => {
             }
             asks.set(step.request, (asks.get(step.request) ?? 0) + 1);
             const key = digest(model.keyOf(step.target, width));
+            const joins = (yield* cache.status).flight.includes(key);
             const fiber = yield* Effect.forkChild(cache.lookup(key, draw(key)));
             fibers.set(step.request, { target: step.target, asked: width, fiber });
-            yield* settle;
+            // A lookup that joins a computation only waits on it. Any other reads the
+            // disk first, then answers from it or starts computing.
+            yield* joins
+              ? settle
+              : until(
+                  Effect.map(
+                    Fiber.await(fiber).pipe(Effect.timeoutOption("1 millis")),
+                    (ended) => ended._tag === "Some" || pending.has(key),
+                  ),
+                );
             model.lookup(step.request, step.target);
           } else {
             const key = digest(model.keyOf(step.target, step.at));
@@ -242,7 +264,12 @@ describe("the render cache against its model", () => {
                 ? Deferred.succeed(done, undefined)
                 : Deferred.fail(done, "no picture");
             }
-            yield* settle;
+            // The lookups of the key end once the cache kept the picture on disk.
+            for (const entry of fibers.values()) {
+              if (digest(model.keyOf(entry.target, entry.asked)) === key) {
+                yield* Fiber.await(entry.fiber);
+              }
+            }
             if (step.ok) {
               model.computed(step.target, step.at);
             } else {
