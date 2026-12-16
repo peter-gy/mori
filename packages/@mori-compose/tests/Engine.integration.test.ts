@@ -5,18 +5,16 @@
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
-import { Client } from "@marimo-team/client";
 import { expect, it } from "@effect/vitest";
 import * as Session from "@mori/clients/Session";
 import * as Cells from "@mori/core/Cells";
 import type * as Engine from "@mori/core/Engine";
 import * as Host from "@mori/core/Host";
-import * as Http from "@mori/core/Http";
-import * as Protocol from "@mori/core/Protocol";
 import * as Value from "@mori/core/Value";
-import { Effect, Exit, Layer, Schema, Scope } from "effect";
-import { Engines } from "../src/index.ts";
-import { data, document, follow, latest, open, until } from "./host.ts";
+import { data, open as serve, result } from "@mori/core/testing/Served";
+import { Effect, Layer } from "effect";
+import { ComposeHost, Engines } from "../src/index.ts";
+import { document, follow, latest, open, until } from "./host.ts";
 
 /** A cell binds a name to a sum of numbers and names, such as `total = price + 3`. */
 function parse(code: string): Cells.Cell {
@@ -144,118 +142,77 @@ const implementation = Cells.implement(sums, {
   },
 });
 
-/** The text of the latest output of `cellId` in a snapshot of `notebook`'s records. */
-async function shown(notebook: ReturnType<Client["notebook"]>, cellId: string) {
-  const stream = follow(notebook);
-
-  try {
-    await until(() => stream.state.ready);
-
-    return latest(stream.state, cellId).output?.data;
-  } finally {
-    stream.close();
-  }
-}
-
-it("serves a document of sums through the stock client and writes it back", async () => {
-  const root = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-sums-"));
+it("serves a document of sums through the stock client, writes it back, and reopens it", async () => {
   const file = "# @cell price\nprice = 4\n\n# @cell total\ntotal = price + 3\n";
-  const scope = Scope.makeUnsafe();
+  const saved = file.replace("price = 4", "price = 10");
+  const s = await serve(implementation, { "prices.sums": file });
 
   try {
-    await NodeFs.writeFile(NodePath.join(root, "prices.sums"), file);
-    const host = await Effect.runPromise(
-      Host.build(implementation.host({ root })).pipe(Scope.provide(scope)),
-    );
-    const app = Http.toWebHandler(Layer.succeed(Host.Service, host), { token: "sums" });
-    const client = new Client("http://127.0.0.1" + Protocol.basePath, {
-      token: "sums",
-      // The host answers only requests addressed to it, as a listener on loopback would.
-      fetch: (input, init) => {
-        const request = new Request(input, init);
-        const headers = new Headers(request.headers);
+    const notebook = await s.notebook("prices.sums");
 
-        headers.set("host", "127.0.0.1");
-
-        return app.handler(new Request(request, { headers }), {
-          remoteAddress: "127.0.0.1",
-          localPort: 80,
-        });
-      },
-    });
-    const records: Array<Protocol.NotebookRecord> = [];
-
-    for await (const event of client.events()) {
-      if (event.event === "notebook") {
-        records.push(
-          Schema.decodeUnknownSync(Protocol.Schemas.Notebook)(event.data.notebook),
-        );
-      }
-      if (event.event === "ready") {
-        break;
-      }
-    }
-    const record = records.find((item) => item.path === "prices.sums");
-
-    if (record === undefined) {
-      throw new Error("The host found no prices.sums");
-    }
-
-    const notebook = client.notebook(record.id);
-    const handle = await Effect.runPromise(host.notebook(record.id));
-    const finish = async (runId: string) =>
-      (await Effect.runPromise(handle.awaitRun(runId)))?.state;
-
-    await Effect.runPromise(handle.awaitRuntime(data(await notebook.start()).id));
-    expect(
-      await finish(data(await notebook.run({ cells: [{ id: "total" }] })).id),
-    ).toMatchObject({
+    await notebook.start();
+    expect((await notebook.run("total")).state).toMatchObject({
       outcome: { kind: "succeeded" },
     });
-    expect(await shown(notebook, "total")).toBe("7");
+    expect(result(await notebook.state(), "total").output?.data).toBe("7");
 
-    data(
-      await notebook.edit([
-        {
-          kind: "replace_cell",
-          base_etag: "*",
-          cell: { id: "price", name: "price", code: "price = 10" },
-        },
-      ]),
-    );
-    await finish(data(await notebook.run({ cells: [{ id: "price" }] })).id);
-    expect(await shown(notebook, "total")).toBe("13");
+    await notebook.replace("price", "price = 10");
+    await notebook.run("price");
+    expect(result(await notebook.state(), "total").output?.data).toBe("13");
 
-    data(await notebook.save());
-    expect(await NodeFs.readFile(NodePath.join(root, "prices.sums"), "utf8")).toBe(
-      file.replace("price = 4", "price = 10"),
+    data(await notebook.client.save());
+    expect(await NodeFs.readFile(NodePath.join(s.root, "prices.sums"), "utf8")).toBe(
+      saved,
     );
-    await app.dispose();
   } finally {
-    await Effect.runPromise(Scope.close(scope, Exit.void));
-    await NodeFs.rm(root, { recursive: true, force: true });
+    await s.close();
+  }
+
+  const reopened = await serve(implementation, { "prices.sums": saved });
+
+  try {
+    const notebook = await reopened.notebook("prices.sums");
+
+    await notebook.start();
+    await notebook.run("total");
+    expect(result(await notebook.state(), "total").output?.data).toBe("13");
+  } finally {
+    await reopened.close();
   }
 });
 
-it("runs sums cells in a composite document whose JavaScript reads them", async () => {
+it("runs sums cells in a composite document, hands values both ways, and rebuilds them after a restart", async () => {
+  const state = await NodeFs.mkdtemp(
+    NodePath.join(NodeOs.tmpdir(), "mori-sums-state-"),
+  );
   const s = await open(
     {
       "prices.mori": document({
         price: "%%sums\nprice = 4",
         total: "%%sums\ntotal = price + 3",
         doubled: "%%js\nconst doubled = total * 2;",
+        again: "%%sums\nagain = doubled + 0",
       }),
     },
-    { engines: [sums, Engines.js] },
+    { engines: [sums, Engines.js], state },
   );
+  /** The engine folders of the host's instance directory, by engine kind. */
+  const folders = async () =>
+    (
+      await Promise.all(
+        (await NodeFs.readdir(state)).map((instance) =>
+          NodeFs.readdir(NodePath.join(state, instance, "engines")).catch(() => []),
+        ),
+      )
+    ).flat();
 
   try {
     const catalog = new Session.HostSession(
       Session.connect({ url: s.client.url, token: "compose" }),
     );
     try {
-      const state = await catalog.waitFor((current) => current.phase === "live");
-      const guide = state.guides.get("mori.compose");
+      const live = await catalog.waitFor((current) => current.phase === "live");
+      const guide = live.guides.get("mori.compose");
       expect(guide?.body).toContain("`%%sums`");
       expect(guide?.body).not.toContain("`%%sql`");
     } finally {
@@ -264,18 +221,37 @@ it("runs sums cells in a composite document whose JavaScript reads them", async 
     const notebook = await s.notebook("prices.mori");
     const stream = follow(notebook.client);
 
-    await until(() => stream.state.ready);
-    await notebook.start();
-    expect((await notebook.run("doubled")).state).toMatchObject({
-      outcome: { kind: "succeeded" },
-    });
-    await until(() => latest(stream.state, "doubled").outcome !== undefined);
-    expect(latest(stream.state, "total").output?.data).toBe("7");
-    expect(latest(stream.state, "doubled").variables[0]?.preview).toBe("14");
-    expect(stream.state.analysis?.cells["doubled"]?.parents).toEqual(["total"]);
-    stream.close();
+    try {
+      await until(() => stream.state.ready);
+      await notebook.start();
+      expect((await notebook.run("again")).state).toMatchObject({
+        outcome: { kind: "succeeded" },
+      });
+      await until(() => latest(stream.state, "again").outcome !== undefined);
+      expect(latest(stream.state, "total").output?.data).toBe("7");
+      expect(latest(stream.state, "doubled").variables[0]?.preview).toBe("14");
+      expect(latest(stream.state, "again").output?.data).toBe("14");
+      expect(stream.state.analysis?.cells["doubled"]?.parents).toEqual(["total"]);
+      expect(stream.state.analysis?.cells["again"]?.parents).toEqual(["doubled"]);
+      expect(await folders()).toEqual(expect.arrayContaining(["js", "sums"]));
+
+      const before = latest(stream.state, "again").execution?.id;
+      await notebook.restart();
+      await notebook.run("again");
+      await until(() => latest(stream.state, "again").execution?.id !== before);
+      await until(() => latest(stream.state, "again").outcome !== undefined);
+      expect(latest(stream.state, "again").output?.data).toBe("14");
+    } finally {
+      stream.close();
+    }
   } finally {
     await s.close();
+  }
+
+  try {
+    expect(await folders()).toEqual([]);
+  } finally {
+    await NodeFs.rm(state, { recursive: true, force: true });
   }
 });
 
@@ -321,3 +297,53 @@ it("distinguishes a missing engine program from an unregistered marker", async (
     await s.close();
   }
 });
+
+it.each([
+  {
+    step: "load",
+    declaration: {
+      ...sums,
+      load: () => Promise.reject(new Error("Cannot find module '@mori/sums/host'")),
+    },
+    detail: "The Sums engine failed to load: Cannot find module '@mori/sums/host'",
+  },
+  {
+    step: "start",
+    declaration: {
+      ...sums,
+      load: async () => ({
+        ...implementation,
+        host: () =>
+          Layer.effect(
+            Host.Service,
+            Effect.sync(() => {
+              throw new Error("The sums service is down");
+            }),
+          ),
+      }),
+    },
+    detail: "The Sums engine failed to start: The sums service is down",
+  },
+])(
+  "fails the composite host with the engine's name when the engine cannot $step, and releases what it started",
+  async ({ declaration, detail }) => {
+    const root = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-sums-"));
+    const state = NodePath.join(root, ".state");
+
+    try {
+      const exit = await Effect.runPromiseExit(
+        ComposeHost.make({ root, state, engines: [Engines.js, declaration] }).pipe(
+          Effect.scoped,
+        ),
+      );
+
+      expect(exit).toMatchObject({
+        _tag: "Failure",
+        cause: { reasons: [{ error: { detail } }] },
+      });
+      expect(await NodeFs.readdir(state)).toEqual([]);
+    } finally {
+      await NodeFs.rm(root, { recursive: true, force: true });
+    }
+  },
+);

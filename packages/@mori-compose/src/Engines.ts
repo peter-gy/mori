@@ -3,8 +3,9 @@
  *
  * The composite cell grammar's markers, the `mori serve` commands, and the logos and
  * names clients show for cells and files all come from {@link engines}. Adding an
- * engine to mori is one line in it. Declarations load nothing that runs an engine, so
- * browsers may import this module.
+ * engine to mori takes its declaration in {@link engines} and its package in this
+ * package's dependencies. Declarations load nothing that runs an engine, so browsers
+ * may import this module.
  *
  * @example
  * ```ts

@@ -20,7 +20,7 @@ import type * as Transfer from "@mori/core/Transfer";
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
 import type * as Guide from "@mori/protocol/Guide";
 import type * as Syntax from "@mori/protocol/Syntax";
-import { Effect } from "effect";
+import { Effect, Predicate } from "effect";
 import type { Scope } from "effect";
 import type * as Child from "../Child.ts";
 import * as Marimo from "../Marimo.ts";
@@ -67,8 +67,13 @@ export interface Launch {
 export interface Engine {
   /** The marker kind of the cells it evaluates, such as `sql`. */
   readonly kind: string;
-  /** Starts the engine's private host for the lifetime of the scope. */
-  readonly launch: (context: Launch) => Effect.Effect<Connection, never, Scope.Scope>;
+  /**
+   * Starts the engine's private host for the lifetime of the scope. Fails with a problem
+   * that names the engine when its host cannot start.
+   */
+  readonly launch: (
+    context: Launch,
+  ) => Effect.Effect<Connection, Protocol.Problems.InternalProblem, Scope.Scope>;
   readonly forms: Forms;
   /** Describes one cell's body for clients, as the engine's own host does. */
   readonly describe: (code: string) => Syntax.Description;
@@ -76,15 +81,22 @@ export interface Engine {
   readonly guide: Guide.Guide;
 }
 
+/** A problem that names the engine whose code failed to `step`, with the cause. */
+const failed = (declaration: Declared.Engine, step: string, cause: unknown) =>
+  new Protocol.Problems.InternalProblem({
+    detail: `The ${declaration.name} engine failed to ${step}: ${Predicate.isError(cause) ? cause.message : Predicate.hasProperty(cause, "detail") ? String(cause.detail) : String(cause)}`,
+  });
+
 /**
  * The engine `declaration` declares, through a private host of its own whose
  * projections are files in its folder. Imports and relative data paths resolve against
  * the composite project root. Answers undefined for an engine that has no host of its
- * own, or whose program is not installed.
+ * own, or whose program is not installed, and fails with a problem that names the
+ * engine when its implementation cannot load.
  */
 export const embed = (
   declaration: Declared.Engine,
-): Effect.Effect<Engine | undefined> =>
+): Effect.Effect<Engine | undefined, Protocol.Problems.InternalProblem> =>
   Effect.gen(function* () {
     const load = declaration.load;
 
@@ -92,7 +104,10 @@ export const embed = (
       return undefined;
     }
 
-    const implementation = yield* Effect.promise(load);
+    const implementation = yield* Effect.tryPromise({
+      try: load,
+      catch: (cause) => failed(declaration, "load", cause),
+    });
 
     if (
       implementation.requires !== undefined &&
@@ -115,17 +130,25 @@ export const embed = (
       describe: implementation.describe,
       launch: ({ root, directory, spool }) =>
         Effect.gen(function* () {
-          yield* Effect.promise(() =>
-            NodeFs.mkdir(directory, { recursive: true, mode: 0o700 }),
+          yield* Effect.tryPromise({
+            try: () => NodeFs.mkdir(directory, { recursive: true, mode: 0o700 }),
+            catch: (cause) => failed(declaration, "start", cause),
+          });
+          // An engine's host is code mori does not own, so a host that throws while it
+          // starts fails the composite host as one that reports a problem does.
+          const host = yield* Effect.suspend(() =>
+            Host.build(
+              implementation.host({
+                root: directory,
+                workspace: root,
+                onCellChange: "lazy",
+                spool,
+              }),
+            ),
+          ).pipe(
+            Effect.catchDefect(Effect.fail),
+            Effect.mapError((cause) => failed(declaration, "start", cause)),
           );
-          const host = yield* Host.build(
-            implementation.host({
-              root: directory,
-              workspace: root,
-              onCellChange: "lazy",
-              spool,
-            }),
-          ).pipe(Effect.orDie);
 
           return { host, create, forms: implementation.forms };
         }),

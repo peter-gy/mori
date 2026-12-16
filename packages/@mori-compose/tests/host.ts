@@ -310,6 +310,8 @@ interface Driver {
   readonly id: string;
   readonly client: NotebookClient;
   readonly start: () => Promise<Protocol.Runtime>;
+  /** Restarts the runtime and waits until the replacement is ready. */
+  readonly restart: () => Promise<Protocol.Runtime>;
   /** Waits for a run the client submitted, returning it completed. */
   readonly finish: (runId: string) => Promise<Protocol.Run>;
   /** Runs cells by id with their current etags, and waits for the run. */
@@ -429,16 +431,19 @@ export async function open(
         return run;
       };
 
+      const ready = async <E>(reply: Result<{ readonly id: string }, E>) => {
+        const runtime = data(reply);
+
+        await Effect.runPromise(handle.awaitRuntime(runtime.id));
+
+        return Schema.decodeUnknownSync(Protocol.Schemas.Runtime)(runtime);
+      };
+
       return {
         id: record.id,
         client: stock,
-        start: async () => {
-          const runtime = data(await stock.start());
-
-          await Effect.runPromise(handle.awaitRuntime(runtime.id));
-
-          return Schema.decodeUnknownSync(Protocol.Schemas.Runtime)(runtime);
-        },
+        start: async () => ready(await stock.start()),
+        restart: async () => ready(await stock.restart()),
         finish,
         run: async (...ids) => {
           const current = await Effect.runPromise(handle.document);

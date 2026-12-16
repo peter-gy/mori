@@ -157,7 +157,7 @@ total = price + 3
 
 ## Serve it
 
-The implementation's `host` serves a directory of documents as one project, with discovery, file saves, moves, and deletes from `@mori/core/FileHost`:
+The implementation's `host` serves a directory of documents as one project, with discovery, file saves, moves, and deletes from `@mori/core/FileHost`. Discovery reads at most 16 directory levels and 10,000 files, and a project it stopped short in has the status `partial`:
 
 ```ts
 import * as Http from "@mori/core/Http";
@@ -189,7 +189,7 @@ export const engine: Engine.Engine = {
 };
 ```
 
-Registering the engine is one line in [Engines.ts](../../packages/@mori-compose/src/Engines.ts):
+Register the engine by adding its declaration to `engines` in [Engines.ts](../../packages/@mori-compose/src/Engines.ts) and its package to the `dependencies` of [@mori/compose](../../packages/@mori-compose/package.json), then run `pixi run setup` to link it:
 
 ```ts
 export const engines: ReadonlyArray<Engine.Engine> = [
@@ -204,7 +204,7 @@ export const engines: ReadonlyArray<Engine.Engine> = [
 ];
 ```
 
-From then on `mori serve sums <dir>` serves its documents, `mori examples` writes the files its implementation's `examples` copies, `%%sums` cells run in composite documents, and the web app names its cells. The composite host writes the import and export forms between engines itself, so a `%%js` cell reads a sum by name:
+From then on `mori serve sums <dir>` serves its documents, `mori examples` writes the files its implementation's `examples` copies, `%%sums` cells run in composite documents, and the web app names its cells. The web app imports every declaration through `@mori/compose/Engines`, so `src/index.ts` may import types only and reach `src/host.ts` through `load`. A composite host runs the engines passed in its `engines` option, so an embedder can also give `ComposeHost.layer` a declaration that `Engines.ts` leaves out. The composite host writes the import and export forms between engines itself, so a `%%js` cell reads a sum by name:
 
 ```text
 %%sums
