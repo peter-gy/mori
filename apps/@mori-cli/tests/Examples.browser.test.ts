@@ -95,7 +95,7 @@ beforeAll(async () => {
     }, 100);
     child.once("exit", () => {
       clearInterval(timer);
-      reject(new Error("mori demo exited:\n" + output));
+      reject(new Error("mori demo exited before publishing its launch link"));
     });
   });
   browser = await Playwright.chromium.launch();
@@ -171,21 +171,53 @@ const unsettled = (page: Playwright.Page) =>
 async function run(page: Playwright.Page, href: string) {
   await page.goto(new URL(href, launch).toString());
   const button = page.getByRole("button", { name: /^Run (document|stale)/ });
-  const stale = async () => (await button.getAttribute("data-stale")) !== null;
-  const current = () =>
-    page
-      .locator("article.nb-cell")
-      .evaluateAll(
-        (cells) =>
-          cells.length > 0 &&
-          cells.every((cell) => cell.getAttribute("data-status") === "current"),
-      );
-  await expect
-    .poll(async () => (await stale()) || (await current()), {
-      timeout: 30_000,
-      message: `${href} shows what to run`,
-    })
-    .toBe(true);
+  // A locator that waits for a missing button can consume the entire poll deadline.
+  const stale = () =>
+    button.evaluateAll((buttons) =>
+      buttons.length === 1 ? buttons[0].hasAttribute("data-stale") : null,
+    );
+  try {
+    await expect
+      .poll(
+        async () => {
+          const pending = await stale();
+          if (pending !== false) {
+            return pending;
+          }
+          return page
+            .locator("article.nb-cell")
+            .evaluateAll(
+              (cells) =>
+                cells.length > 0 &&
+                cells.every((cell) => cell.getAttribute("data-status") === "current"),
+            );
+        },
+        { timeout: 30_000, message: `${href} shows what to run` },
+      )
+      .toBe(true);
+  } catch (error) {
+    const state = await page.evaluate(() => ({
+      gate: Boolean(document.querySelector(".gate")),
+      failed: Boolean(document.querySelector(".page-failure")),
+      status: document.querySelector(".ws-status-text")?.textContent,
+      buttons: document.querySelectorAll("button.run-stale").length,
+      cells: Array.from(document.querySelectorAll("article.nb-cell"), (cell) =>
+        cell.getAttribute("data-status"),
+      ),
+    }));
+    const streams = (await page.requests()).flatMap((request) => {
+      const path = new URL(request.url()).pathname;
+      const status =
+        request.existingResponse()?.status() ??
+        (request.failure() ? "failed" : "pending");
+      return path.endsWith("/events") ? [`${path} ${status}`] : [];
+    });
+    const errors = (await page.pageErrors()).map((failure) => failure.name);
+    throw new Error(
+      `${href} did not become ready: ${JSON.stringify({ state, streams, errors })}`,
+      { cause: error },
+    );
+  }
   if (await stale()) {
     await button.click();
   }

@@ -224,6 +224,7 @@ jobs:
           import os, pathlib, xml.etree.ElementTree as ET
           attempt = int(os.environ["ATTEMPT"])
           jobs = [line.split("\t") for line in pathlib.Path("jobs.tsv").read_text().splitlines()]
+          assert jobs, "No integration jobs were reported"
           counts = {int(shards) for _, shards, _, _, _ in jobs}
           assert len(counts) == 1, f"The integration jobs disagree on the shard count: {sorted(counts)}"
           # The attempt that ran a job is the first one to list it with its start time.
