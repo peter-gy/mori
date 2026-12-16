@@ -1,27 +1,22 @@
-import { Schemas } from "@mori/protocol/Schemas";
+import { describe, expect, it } from "@effect/vitest";
 import type { CellOutput, DocumentOutput } from "@mori/protocol/Schemas";
-import { Effect, Schema } from "effect";
-import { describe, expect, it } from "vite-plus/test";
+import { Arbitrary, Result, Schema } from "effect";
 import * as Edit from "../src/Edit.ts";
 
-const makeCell = (id: string, overrides: Partial<CellOutput> = {}): CellOutput => ({
+const config = { column: null, disabled: false, hide_code: true, expand_output: false };
+
+const cell = (id: string, code: string | null, name = id): CellOutput => ({
   id,
   notebook_id: "n1",
-  code: `${id} = 1`,
-  name: id,
-  config: {
-    column: null,
-    disabled: false,
-    hide_code: false,
-    expand_output: false,
-  },
+  code,
+  name,
+  config,
   etag: `etag-${id}`,
   code_fingerprint: `fp-${id}`,
   version: 1,
-  ...overrides,
 });
 
-const makeDocument = (order: ReadonlyArray<string>): DocumentOutput => ({
+const document = (order: ReadonlyArray<string>): DocumentOutput => ({
   notebook_id: "n1",
   order,
   app_config: {},
@@ -32,157 +27,188 @@ const makeDocument = (order: ReadonlyArray<string>): DocumentOutput => ({
   version: 1,
 });
 
-describe("Edit.build", () => {
-  it("compiles updates, inserts with placement, and removals into one atomic edit", () => {
-    const a = makeCell("a");
-    const b = makeCell("b");
-    const doc = makeDocument(["a", "b"]);
+const state = (cells: ReadonlyArray<CellOutput>): Edit.Observed => ({
+  cells: new Map(cells.map((entry) => [entry.id, entry])),
+  document: document(cells.map((entry) => entry.id)),
+  syntax: null,
+  analysis: null,
+});
 
-    const request = Edit.build(
-      "n1",
-      new Set(["a", "b"]),
-      (tx) => {
-        tx.update(a, { code: "a = 2", config: { hide_code: true } });
-        const inserted = tx.insert(
-          { code: "mid = a + 1", name: "mid" },
-          { after: "a" },
-        );
-        tx.update(inserted, { code: "mid = a + 2" });
-        tx.remove(b);
-      },
-      doc,
-    );
+const notebook = state([
+  cell("a", "a = 1"),
+  cell("b", "growth = 0.08", "growth"),
+  cell("c", "c = a + growth"),
+]);
+const everything = Edit.read(notebook);
 
-    expect(request.changes).toHaveLength(4);
-    expect(request.changes[0]).toMatchObject({
-      kind: "replace_cell",
-      base_etag: "etag-a",
-      cell: {
-        id: "a",
-        code: "a = 2",
-        name: "a",
-        config: { hide_code: true, disabled: false },
+const planned = (
+  changes: ReadonlyArray<Edit.Change>,
+  observed: Edit.Read = everything,
+  on: Edit.Observed = notebook,
+) => {
+  const result = Edit.plan(on, observed, changes);
+  if (Result.isFailure(result)) {
+    throw new Error(`${result.failure.reason}: ${result.failure.message}`);
+  }
+  return result.success.changes;
+};
+
+const refusal = (
+  changes: ReadonlyArray<Edit.Change>,
+  observed: Edit.Read = everything,
+  on: Edit.Observed = notebook,
+) => {
+  const result = Edit.plan(on, observed, changes);
+  return Result.isFailure(result) ? result.failure.reason : null;
+};
+
+describe("Edit.plan", () => {
+  it("keeps the code, name, and settings a replacement leaves out", () => {
+    expect(
+      planned([
+        { kind: "replace_cell", cell: { id: "growth", config: { disabled: true } } },
+      ]),
+    ).toEqual([
+      {
+        kind: "replace_cell",
+        base_etag: "etag-b",
+        cell: {
+          id: "b",
+          code: "growth = 0.08",
+          name: "growth",
+          config: { ...config, disabled: true },
+        },
       },
-    });
-    expect(request.changes[1]).toMatchObject({
-      kind: "create_cell",
-      cell: { code: "mid = a + 2", name: "mid" },
-    });
-    const createdId =
-      request.changes[1]?.kind === "create_cell" ? request.changes[1].cell.id : "";
-    expect(createdId).toHaveLength(4);
-    expect(request.changes[2]).toEqual({
-      kind: "delete_cell",
-      id: Schemas.CellId.make("b"),
-      base_etag: Schemas.Etag.make("etag-b"),
-    });
-    expect(request.changes[3]).toEqual({
-      kind: "set_order",
-      base_etag: Schemas.Etag.make("order-1"),
-      order: [Schemas.CellId.make("a"), Schemas.CellId.make(createdId)],
-    });
+    ]);
   });
 
-  it("cancels a newly inserted cell cleanly when removed in the same transaction", () => {
-    const doc = makeDocument(["a"]);
-    const request = Edit.build(
-      "n1",
-      new Set(["a"]),
-      (tx) => {
-        const temp = tx.insert({ code: "temp = 1" }, { before: "a" });
-        tx.remove(temp);
-      },
-      doc,
-    );
-
-    expect(request.changes).toEqual([]);
+  it("places an anchored cell with one set_order against the read order", () => {
+    expect(
+      planned([{ kind: "create_cell", cell: { id: "k1", code: "k = 1" }, after: "a" }]),
+    ).toEqual([
+      { kind: "create_cell", cell: { id: "k1", code: "k = 1", name: "_", config: {} } },
+      { kind: "set_order", base_etag: "order-1", order: ["a", "k1", "b", "c"] },
+    ]);
+    expect(
+      planned([{ kind: "create_cell", cell: { id: "k1", code: "k = 1" } }]),
+    ).toEqual([
+      { kind: "create_cell", cell: { id: "k1", code: "k = 1", name: "_", config: {} } },
+    ]);
   });
 
-  it("rejects invalid transactions with InvalidEditError", () => {
-    const a = makeCell("a");
-    const otherNotebook = makeCell("x", { notebook_id: "n2" });
-    const withheld = makeCell("w", { code: null });
-    const doc = makeDocument(["a"]);
+  it("rewrites a source parameter in place", () => {
+    expect(planned([{ kind: "set_parameter", name: "growth", value: 0.09 }])).toEqual([
+      {
+        kind: "replace_cell",
+        base_etag: "etag-b",
+        cell: { id: "b", code: "growth = 0.09", name: "growth", config },
+      },
+    ]);
+    expect(refusal([{ kind: "set_parameter", name: "growth", value: "fast" }])).toBe(
+      "parameter-mismatch",
+    );
+    expect(refusal([{ kind: "set_parameter", name: "rate", value: 1 }])).toBe(
+      "unknown-parameter",
+    );
+  });
 
-    const run = (fn: Edit.EditCallback, document: DocumentOutput | null = doc) =>
-      Effect.runSync(
-        Edit.buildEffect("n1", new Set(["a"]), fn, document).pipe(Effect.flip),
+  it("refuses what the caller did not read, or cannot name", () => {
+    const blind: Edit.Read = { cells: {}, order: null, appConfig: null };
+    expect(refusal([{ kind: "delete_cell", id: "a" }], blind)).toBe("unread");
+    expect(
+      refusal([{ kind: "create_cell", cell: { code: "x" }, before: "a" }], blind),
+    ).toBe("unread");
+    expect(
+      refusal([{ kind: "delete_cell", id: "a", base_etag: "*" }], blind),
+    ).toBeNull();
+    expect(refusal([{ kind: "delete_cell", id: "z" }])).toBe("unknown-cell");
+    const twins = state([cell("p", "x = 1", "same"), cell("q", "y = 1", "same")]);
+    expect(
+      refusal([{ kind: "delete_cell", id: "same" }], Edit.read(twins), twins),
+    ).toBe("ambiguous-cell");
+  });
+
+  it("never substitutes code for withheld source", () => {
+    const withheld = state([cell("h", null)]);
+    expect(
+      refusal(
+        [{ kind: "replace_cell", cell: { id: "h", config: { hide_code: false } } }],
+        Edit.read(withheld),
+        withheld,
+      ),
+    ).toBe("withheld-code");
+    expect(
+      planned([{ kind: "delete_cell", id: "h" }], Edit.read(withheld), withheld),
+    ).toEqual([{ kind: "delete_cell", id: "h", base_etag: "etag-h" }]);
+  });
+
+  it("refuses an order that names a cell the edit deletes", () => {
+    expect(
+      refusal([
+        { kind: "delete_cell", id: "a" },
+        { kind: "set_order", order: ["a", "b", "c"] },
+      ]),
+    ).toBe("conflicting-changes");
+  });
+
+  const candidates: ReadonlyArray<Edit.Change> = [
+    { kind: "replace_cell", cell: { id: "a", code: "a = 2" } },
+    { kind: "replace_cell", cell: { id: "growth", name: "rate" }, base_etag: "draft" },
+    { kind: "set_parameter", name: "growth", value: 0.1 },
+    { kind: "delete_cell", id: "c" },
+    { kind: "delete_cell", id: "a", base_etag: "*" },
+    { kind: "create_cell", cell: { id: "k1", code: "k = 1" } },
+    { kind: "create_cell", cell: { id: "k2", code: "k = 2" }, after: "a" },
+    { kind: "create_cell", cell: { id: "k3", code: "k = 3" }, before: "c" },
+    { kind: "set_order", order: ["c", "b", "a"] },
+  ];
+  const change = Arbitrary.map(
+    Arbitrary.schema(
+      Schema.Int.check(
+        Schema.isBetween({ minimum: 0, maximum: candidates.length - 1 }),
+      ),
+    ),
+    (index) => candidates[index] ?? { kind: "delete_cell", id: "a" },
+  );
+
+  it.prop(
+    "names an observed or given etag on every change, and orders only what it places",
+    { changes: Arbitrary.array(change, { minLength: 1, maxLength: 4 }) },
+    ({ changes }) => {
+      const result = Edit.plan(notebook, everything, changes);
+      if (Result.isFailure(result)) {
+        expect(Schema.is(Edit.InvalidEditError)(result.failure)).toBe(true);
+        return;
+      }
+      const request = result.success.changes;
+      // Planning again gives the same request, so a retry may resend either.
+      expect(Edit.plan(notebook, everything, changes)).toEqual(result);
+
+      for (const entry of request) {
+        if (entry.kind === "replace_cell" || entry.kind === "delete_cell") {
+          const id = entry.kind === "delete_cell" ? entry.id : entry.cell.id;
+          const given = changes.flatMap((intent) =>
+            intent.kind !== "create_cell" && intent.base_etag !== undefined
+              ? [intent.base_etag]
+              : [],
+          );
+          expect([everything.cells[id], ...given]).toContain(entry.base_etag);
+        }
+      }
+      const orders = request.filter((entry) => entry.kind === "set_order");
+      const explicit = changes.some((intent) => intent.kind === "set_order");
+      const anchored = changes.some(
+        (intent) =>
+          intent.kind === "create_cell" &&
+          (intent.after !== undefined || intent.before !== undefined),
       );
-
-    expect(run((tx) => tx.update(otherNotebook, { code: "1" }))).toMatchObject({
-      _tag: "InvalidEditError",
-      message: "The cell belongs to another notebook.",
-    });
-
-    expect(run((tx) => tx.update(withheld, { name: "renamed" }))).toMatchObject({
-      _tag: "InvalidEditError",
-      message: "Supply code when the host withholds source.",
-    });
-
-    expect(
-      run((tx) => {
-        tx.remove(a);
-        tx.update(a, { code: "2" });
-      }),
-    ).toMatchObject({
-      _tag: "InvalidEditError",
-      message: "The cell was deleted in this transaction.",
-    });
-
-    expect(
-      run((tx) => {
-        tx.insert({ code: "x = 1" }, { before: "a", after: "a" });
-      }),
-    ).toMatchObject({
-      _tag: "InvalidEditError",
-      message: "Specify either before or after.",
-    });
-
-    expect(
-      run((tx) => {
-        tx.reorder(doc, ["a", "a"]);
-      }),
-    ).toMatchObject({
-      _tag: "InvalidEditError",
-      message: "The order contains duplicate cell IDs.",
-    });
-
-    expect(
-      run((tx) => {
-        tx.insert({ code: "x = 1" }, { after: "missing" });
-      }),
-    ).toMatchObject({
-      _tag: "InvalidEditError",
-      message: "The placement anchor is unavailable.",
-    });
-
-    expect(
-      run((tx) => {
-        tx.insert({ code: "x = 1" }, { after: "a" });
-      }, null),
-    ).toMatchObject({
-      _tag: "InvalidEditError",
-      message: "Placing a cell requires an observed document order.",
-    });
-
-    const asyncCallback = (async () => {}) as Edit.EditCallback;
-    const asyncResult = Effect.runSync(
-      Edit.buildEffect("n1", new Set(["a"]), asyncCallback, doc).pipe(Effect.flip),
-    );
-    expect(Schema.is(Edit.InvalidEditError)(asyncResult)).toBe(true);
-    expect(asyncResult.message).toBe("The edit callback must be synchronous.");
-  });
-
-  it("prevents using a transaction handle after the callback returns", () => {
-    let leaked: Edit.Transaction | undefined;
-    Edit.build(
-      "n1",
-      new Set(),
-      (tx) => {
-        leaked = tx;
-      },
-      null,
-    );
-    expect(() => leaked?.insert({ code: "1" })).toThrowError(Edit.InvalidEditError);
-  });
+      expect(orders.length).toBe(explicit || anchored ? 1 : 0);
+      if (!explicit && anchored) {
+        expect(request.at(-1)).toMatchObject({
+          kind: "set_order",
+          base_etag: "order-1",
+        });
+      }
+    },
+  );
 });

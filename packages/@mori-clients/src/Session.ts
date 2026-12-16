@@ -40,13 +40,13 @@ import type {
   NotebookStreamEvent,
   Problem,
 } from "./Client.ts";
-import * as Edit from "./Edit.ts";
+import * as MarimoSyntax from "./MarimoSyntax.ts";
 import { Effect, Schema } from "effect";
 import { Schemas } from "@mori/protocol/Schemas";
 import type { Binding } from "@mori/protocol/Bindings";
 import type { Composite, Links, Segment } from "@mori/protocol/Composite";
 import type { Guide } from "@mori/protocol/Guide";
-import type { Syntax } from "@mori/protocol/Syntax";
+import * as Syntax from "@mori/protocol/Syntax";
 import type {
   AnalysisOutput,
   AttachmentOutput,
@@ -492,7 +492,7 @@ export interface NotebookState {
    * How to read and edit each cell, or null while the host has described none. The
    * session exposes a revision's record together with that revision's cells.
    */
-  readonly syntax: Syntax | null;
+  readonly syntax: Syntax.Syntax | null;
   /** The notebook's debugger breakpoints when served by a marimo host. */
   readonly breakpoints: BreakpointsRecord | null;
   /** The notebook's resolved configuration when served by a marimo host. */
@@ -803,24 +803,6 @@ export class NotebookSession {
     return this.client.isOwnRequest(requestIdOf(event));
   }
 
-  /**
-   * Runs `callback` synchronously against this session's observed document and cells and
-   * submits the resulting atomic edit request through the notebook client.
-   */
-  edit(callback: Edit.EditCallback, options?: Parameters<NotebookClient["edit"]>[1]) {
-    const reserved = new Set<string>([
-      ...this.#state.cells.keys(),
-      ...(this.#state.document?.order ?? []),
-    ]);
-    const request = Edit.build(
-      this.client.id,
-      reserved,
-      callback,
-      this.#state.document,
-    );
-    return this.client.edit(request.changes, options);
-  }
-
   /** Closes the stream, which detaches this client from the notebook. */
   close(): void {
     this.#closed = true;
@@ -969,6 +951,73 @@ export function cells(
   const rest = [...state.cells.values()].filter((cell) => !ordered.has(cell.id));
 
   return [...listed, ...rest];
+}
+
+/**
+ * The ids of the cells a reference names: the cell with that id, else the cells with
+ * that name, else the cells whose code defines a variable of that name.
+ */
+export function named(
+  state: Pick<NotebookState, "document" | "cells" | "analysis">,
+  reference: string,
+): ReadonlyArray<string> {
+  if (state.cells.has(reference)) {
+    return [reference];
+  }
+  const ordered = cells(state);
+  const byName = ordered.filter((cell) => cell.name === reference);
+  if (byName.length > 0) {
+    return byName.map((cell) => cell.id);
+  }
+  return ordered.flatMap((cell) =>
+    state.analysis?.cells[cell.id]?.defs.includes(reference) === true ? [cell.id] : [],
+  );
+}
+
+/**
+ * How each cell reads, as the host's `mori.syntax` describes it, or by the marimo
+ * convention for a host that describes none.
+ *
+ * The session exposes a document revision's record together with its cells, so a cell
+ * takes the record's description at its current etag. A cell the record does not
+ * describe at that etag, such as one the host has not described yet, reads as code in
+ * the notebook's language, and as SQL throughout in a SQL notebook. A cell whose source
+ * the host withholds has no parameters or SQL.
+ */
+export function describe(
+  state: Pick<NotebookState, "cells" | "syntax">,
+): ReadonlyMap<string, Syntax.Description> {
+  const { syntax } = state;
+  const described = new Map<string, Syntax.Description>();
+
+  for (const cell of state.cells.values()) {
+    const held = syntax?.cells[cell.id];
+
+    if (cell.code === null) {
+      described.set(cell.id, {
+        language: syntax?.language ?? MarimoSyntax.language,
+        parameters: [],
+        sql: null,
+        manual: false,
+      });
+    } else if (syntax === null) {
+      described.set(cell.id, MarimoSyntax.describe(cell.code));
+    } else if (held?.etag === cell.etag) {
+      described.set(cell.id, held);
+    } else {
+      described.set(cell.id, {
+        language: syntax.language,
+        parameters: [],
+        sql:
+          syntax.language === "sql"
+            ? { range: Syntax.range(cell.code, 0, cell.code.length), quoted: null }
+            : null,
+        manual: false,
+      });
+    }
+  }
+
+  return described;
 }
 
 /** The output, console, and inputs one execution produced. */
