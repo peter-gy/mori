@@ -9,7 +9,7 @@ requires-pixi = ">=0.85"
 
 [dependencies]
 bun = "==1.4.2"
-nodejs = "==24.22.3"
+nodejs = "==26.13.1"
 uv = "==0.13.9"
 hurl = "==8.1.0"
 

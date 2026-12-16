@@ -101,7 +101,7 @@ jobs:
         run: |
           bun setup --checks
           echo "MARIMO_CHECKOUT=$(bun -p 'require("node:path").resolve(".cache/marimo", require("./package.json").marimo.revision)')" >> "$GITHUB_ENV"
-          echo "CPUs: $(nproc), Node availableParallelism: $(node -p 'require("node:os").availableParallelism()')"
+          echo "CPUs: $(nproc), Node $(node -p 'process.version + " at " + process.execPath + ", availableParallelism " + require("node:os").availableParallelism()')"
 
       - name: Prepare the Python engine
         if: matrix.suite != 'pure'
