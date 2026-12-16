@@ -105,6 +105,35 @@ open for changes. `idleTimeout: 0` keeps Bun from closing streams between the
 host's pings. The host builds when it receives its first request. Under Node, pass
 `Http.nodeListener(app)` to `http.createServer`.
 
+## Write an engine
+
+An engine teaches mori a language, and its package declares it once as an `Engine`
+from `@mori/core/Engine`: its kind, name, language, file extensions, logos, guides,
+and a `load` that imports the code that runs it on a server. A browser reads the
+declaration without loading that code.
+
+An engine whose documents are files of marked cells and whose cells share one
+namespace per runtime builds its host with `Cells.implement`, which takes how one cell
+reads, how a runtime evaluates it, and how a composite host writes its import and
+export cells. Core supplies the rest: `CellFile` reads and writes the files,
+`FileHost` serves a directory of them as a project, `Graph` joins the cells into the
+dependency graph, and the run loop plans and evaluates runs. `Worker` runs a session
+in a worker thread that a busy cell cannot keep from stopping.
+
+```ts
+import * as Cells from "@mori/core/Cells";
+import * as Http from "@mori/core/Http";
+
+const implementation = Cells.implement(engine, { comment: "#", parse, launch, forms });
+const app = Http.toWebHandler(implementation.host({ root: "documents" }), {
+  token: "secret",
+});
+```
+
+[Write an engine](../../docs/engines/guide.md) builds a complete engine. An engine of
+another shape implements `Engine.Implementation` with a backend of its own, as the
+next sections describe.
+
 ## What the engine provides
 
 The notebook owns the protocol state, so a backend only runs work. A runtime starts

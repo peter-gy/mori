@@ -3,18 +3,19 @@
 Serve a directory of R documents to any marimo host client, with reactive execution in one `Rscript` process per runtime, live inputs, tables, and `ggplot2` charts in mori's light and dark chart theme. [Host protocol](../../vendor/host-protocol/README.md) · [Serving a document](../@mori-core/README.md)
 
 ```ts
+import * as FileHost from "@mori/core/FileHost";
 import * as Http from "@mori/core/Http";
-import { RHost, writeExamples } from "@mori/r";
+import { implementation } from "@mori/r/host";
 
-await writeExamples("documents");
-const app = Http.toWebHandler(RHost.layer({ root: "documents" }), {
+await FileHost.examples("documents", implementation.examples);
+const app = Http.toWebHandler(implementation.host({ root: "documents" }), {
   token: "secret",
 });
 ```
 
-Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes, or run `pixi run mori serve r documents`. The catalog has one project for the root, with a document for each file the host finds there. `writeExamples` writes `fuel_economy.R`, a linear model of the `mtcars` road tests, and `ab_experiment.R`, a Bayesian A/B test of a checkout page, into an empty directory.
+Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes, or run `pixi run mori serve r documents`. The catalog has one project for the root, with a document for each file the host finds there. `@mori/r` declares the engine, which [`@mori/compose/Engines`](../@mori-compose/README.md#engines) registers, and `@mori/r/host` runs it. `FileHost.examples` writes `fuel_economy.R`, a linear model of the `mtcars` road tests, and `ab_experiment.R`, a Bayesian A/B test of a checkout page, into an empty directory.
 
-The host runs the `Rscript` on `PATH`, or the one `binary` names. `pixi run` puts the R and packages that the repository's [pixi.lock](../../pixi.lock) pins on `PATH`: `jsonlite` and `svglite`, which the host needs, and `ggplot2`, `dplyr`, `tidyr`, `tibble`, `broom`, and `scales`, which the examples use.
+The host runs the `Rscript` on `PATH`. `pixi run` puts the R and packages that the repository's [pixi.lock](../../pixi.lock) pins on `PATH`: `jsonlite` and `svglite`, which the host needs, and `ggplot2`, `dplyr`, `tidyr`, `tibble`, `broom`, and `scales`, which the examples use.
 
 ## Document files
 

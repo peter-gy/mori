@@ -3,16 +3,17 @@
 Serve a directory of [Malloy](https://www.malloydata.dev/) documents and models to any marimo host client, with reactive execution over DuckDB. Malloy is a semantic modeling and query language that compiles to SQL, so a document reads named sources, measures, and views instead of repeating joins and aggregates. [Host protocol](../../vendor/host-protocol/README.md) · [Serving a document](../@mori-core/README.md) · [Malloy documentation](https://docs.malloydata.dev/documentation/)
 
 ```ts
+import * as FileHost from "@mori/core/FileHost";
 import * as Http from "@mori/core/Http";
-import { MalloyHost, writeExamples } from "@mori/malloy";
+import { implementation } from "@mori/malloy/host";
 
-await writeExamples("shop");
-const app = Http.toWebHandler(MalloyHost.layer({ root: "shop" }), {
+await FileHost.examples("shop", implementation.examples);
+const app = Http.toWebHandler(implementation.host({ root: "shop" }), {
   token: "secret",
 });
 ```
 
-Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes, or run `mori serve malloy shop`. The catalog has one project for the root, with a document for each `.malloynb` and `.malloy` file the host finds there. `writeExamples` writes a coffee shop's year of orders as Parquet files in `data/`, two models in `models/`, and `shop.malloynb`, which queries them.
+Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes, or run `mori serve malloy shop`. The catalog has one project for the root, with a document for each `.malloynb` and `.malloy` file the host finds there. `@mori/malloy` declares the engine, which [`@mori/compose/Engines`](../@mori-compose/README.md#engines) registers, and `@mori/malloy/host` runs it. `FileHost.examples` writes a coffee shop's year of orders as Parquet files in `data/`, two models in `models/`, and `shop.malloynb`, which queries them.
 
 ## Documents and models
 

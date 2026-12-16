@@ -3,14 +3,17 @@
 Serve a directory of JavaScript documents to any marimo host client, with reactive execution in a worker thread per document. [Host protocol](../../vendor/host-protocol/README.md) · [Serving a document](../@mori-core/README.md)
 
 ```ts
+import * as FileHost from "@mori/core/FileHost";
 import * as Http from "@mori/core/Http";
-import { JsHost, writeExamples } from "@mori/js";
+import { implementation } from "@mori/js/host";
 
-await writeExamples("notebooks");
-const app = Http.toWebHandler(JsHost.layer({ root: "notebooks" }), { token: "secret" });
+await FileHost.examples("notebooks", implementation.examples);
+const app = Http.toWebHandler(implementation.host({ root: "notebooks" }), {
+  token: "secret",
+});
 ```
 
-Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes. The catalog has one project for the root, with a document for each file the host finds there. `writeExamples` creates the directory if needed and writes `pricing.js`, `orbits.js`, and `automata.js`, which forecast a subscription business under live assumptions, integrate a planet's orbit with three numerical methods, and survey the 256 elementary cellular automata.
+Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes, or run `mori serve js notebooks`. The catalog has one project for the root, with a document for each file the host finds there. `@mori/js` declares the engine, which [`@mori/compose/Engines`](../@mori-compose/README.md#engines) registers, and `@mori/js/host` runs it. `FileHost.examples` creates the directory and, while it holds no files, writes `pricing.js`, `orbits.js`, and `automata.js`, which forecast a subscription business under live assumptions, integrate a planet's orbit with three numerical methods, and survey the 256 elementary cellular automata.
 
 ## Notebook files
 
@@ -30,7 +33,7 @@ chart.line(
 );
 ```
 
-The host lists every file under the root whose first line is a cell or app marker, whatever its extension, and skips hidden and `node_modules` directories. A cell's id is its name, so reopening an unchanged file gives the same ids. `notebook.create` writes a new file at the requested path and refuses one that exists. Renaming a document changes its name, and moving it renames the file without replacing another. Saving writes the document back in the same form, so a file the host wrote reads back to the same cells. A code line that looks like a marker, such as one inside a template literal, is saved with a backslash before its `@` and reads back without it, and a document without cells is saved as its `// @app` line. When the file changed or was deleted since the host read or wrote it, a save asks the client to reload it or overwrite it. The `Format` module reads and writes these files on its own.
+The host lists every file under the root whose first line is a cell or app marker, whatever its extension, and skips hidden and `node_modules` directories, down to 16 levels and 10,000 files. A cell's id is its name, so reopening an unchanged file gives the same ids. `notebook.create` writes a new file at the requested path and refuses one that exists. Renaming a document changes its name, and moving it renames the file without replacing another. Saving writes the document back in the same form, so a file the host wrote reads back to the same cells. A code line that looks like a marker, such as one inside a template literal, is saved with a backslash before its `@` and reads back without it, and a document without cells is saved as its `// @app` line. When the file changed or was deleted since the host read or wrote it, a save asks the client to reload it or overwrite it. `CellFile.make("//")` from `@mori/core/CellFile` reads and writes these files on its own.
 
 Serve roots whose parent directories and contents you and trusted local processes control. The host changes notebook files one request at a time. Each save, move, and delete resolves the file's path again, refuses a path whose directory now leads outside the root, and refuses to write or move through a symbolic link.
 

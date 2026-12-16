@@ -36,8 +36,10 @@
  *   logos: [],
  *   extensions: ["sums"],
  *   guides: { host: { title: "Sums", body: "Each cell binds a name to a sum." }, cells: "..." },
- *   load: async () => Cells.implement(engine, { comment: "#", parse, launch, forms }),
+ *   load: async () => implementation,
  * };
+ *
+ * const implementation = Cells.implement(engine, { comment: "#", parse, launch, forms });
  * ```
  *
  * @module

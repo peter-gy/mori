@@ -213,8 +213,8 @@ directly. It reaches the private marimo with `@marimo-team/client` over loopback
 
 | Engine   | Host                                                                                                                                            | Projections                                               | Reached through                                           |
 | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------- | --------------------------------------------------------- |
-| `sql`    | `createSqlHost` in the composite's process with `scratchEngine: "duckdb"`, `onCellChange: "lazy"`, and the spool                                | scratch notebooks created by name in its rootless project | its host service, called directly                         |
-| `js`     | `JsHost.layer` in the composite's process, rooted in the instance directory, with `onCellChange: "lazy"` and the spool                          | files in that root                                        | its host service, called directly                         |
+| `sql`    | the SQL engine's host in the composite's process, rooted in the instance directory, with `onCellChange: "lazy"` and the spool                   | scratch notebooks created by name in its rootless project | its host service, called directly                         |
+| `js`     | the JavaScript engine's host in the composite's process, rooted in the instance directory, with `onCellChange: "lazy"` and the spool            | files in that root                                        | its host service, called directly                         |
 | `python` | `marimo edit <instance>/engines/python --headless`, spawned and stopped with the composite host's scope, with `XDG_STATE_HOME=<instance>/state` | files in that root                                        | loopback HTTP with the token from its private host record |
 
 The Python root holds a `pyproject.toml` that marimo reads as its nearest project
@@ -1664,7 +1664,7 @@ import { ComposeHost, Engines } from "@mori/compose";
 
 const host = ComposeHost.layer({
   root: "mori-examples/compose",
-  engines: [Engines.sql(), Engines.js()],
+  engines: [Engines.sql, Engines.js],
   onCellChange: "autorun",
 });
 

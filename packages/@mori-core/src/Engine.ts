@@ -10,11 +10,15 @@
  *
  * An engine whose cells share one namespace per runtime and whose documents are files
  * of marked cells builds its implementation with `Cells.implement` from
- * `@mori/core/Cells`.
+ * `@mori/core/Cells`. `@mori/compose/Engines` registers every engine mori serves.
  *
  * @example
  * ```ts
  * import type * as Engine from "@mori/core/Engine";
+ * import type * as Host from "./host.ts";
+ *
+ * // A specifier browser bundles leave out, so they never load the server code.
+ * const host = "@mori/lua/host";
  *
  * export const engine: Engine.Engine = {
  *   kind: "lua",
@@ -23,7 +27,8 @@
  *   language: "lua",
  *   logos: ["lua"],
  *   extensions: ["lua"],
- *   load: () => import("@mori/lua/host").then((host) => host.implementation),
+ *   guides: { cells: "`%%lua` cells share one Lua state per run." },
+ *   load: () => import(host).then((module: typeof Host) => module.implementation),
  * };
  * ```
  *
@@ -53,8 +58,9 @@ export interface Engine {
   readonly language: string;
   /**
    * The logos that stand for the engine, as `@mori/design` names them, such as `lua`,
-   * or `duckdb` and `sqlite`. The first one marks the engine's composite cells. Empty
-   * for an engine the design draws as a server.
+   * or `duckdb` and `sqlite`. The first one marks the engine's composite cells, and a
+   * file shows the one whose name begins its extension or that its extension begins,
+   * or else the last. Empty for an engine the design draws as a server.
    */
   readonly logos: ReadonlyArray<string>;
   /**
@@ -85,8 +91,9 @@ export interface Options {
   readonly root: string;
   /**
    * The directory that project files, such as imported models and request bodies,
-   * resolve against. Defaults to the root. A composite host keeps an engine's documents
-   * in a private directory and passes its own project root here.
+   * resolve against. Defaults to where the engine resolves them on its own, such as the
+   * root. A composite host keeps an engine's documents in a private directory and
+   * passes its own project root here.
    */
   readonly workspace?: string | undefined;
   /**

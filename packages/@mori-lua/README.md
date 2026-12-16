@@ -3,16 +3,17 @@
 Serve a directory of Lua documents to any marimo host client, with reactive execution in one Lua 5.4 state per runtime and a small drawing API for interactive visuals. [Host protocol](../../vendor/host-protocol/README.md) · [Serving a document](../@mori-core/README.md)
 
 ```ts
+import * as FileHost from "@mori/core/FileHost";
 import * as Http from "@mori/core/Http";
-import { LuaHost, writeExamples } from "@mori/lua";
+import { implementation } from "@mori/lua/host";
 
-await writeExamples("notebooks");
-const app = Http.toWebHandler(LuaHost.layer({ root: "notebooks" }), {
+await FileHost.examples("notebooks", implementation.examples);
+const app = Http.toWebHandler(implementation.host({ root: "notebooks" }), {
   token: "secret",
 });
 ```
 
-Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes, or run `mori serve lua notebooks`. The catalog has one project for the root, with a document for each file the host finds there. `writeExamples` writes `physics.lua`, which bounces balls under a live gravity and radius, and `automata.lua`, which grows cellular automata from a live rule, into an empty directory.
+Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes, or run `mori serve lua notebooks`. The catalog has one project for the root, with a document for each file the host finds there. `@mori/lua` declares the engine, which [`@mori/compose/Engines`](../@mori-compose/README.md#engines) registers, and `@mori/lua/host` runs it. `FileHost.examples` writes `physics.lua`, which bounces balls under a live gravity and radius, and `automata.lua`, which grows cellular automata from a live rule, into an empty directory.
 
 ## Notebook files
 
@@ -30,7 +31,7 @@ for year = 1, 3 do forecast[year] = 100 * (1 + growth) ^ year end
 forecast[3]
 ```
 
-The host lists every file under the root whose first line is a cell or app marker, whatever its extension, and skips hidden and `node_modules` directories. A cell's id is its name, so reopening an unchanged file gives the same ids. Creating, renaming, moving, saving, and deleting documents behave as in [@mori/js](../@mori-js/README.md#notebook-files), with `--` in place of `//`.
+The host lists every file under the root whose first line is a cell or app marker, whatever its extension, and skips hidden and `node_modules` directories, down to 16 levels and 10,000 files. A cell's id is its name, so reopening an unchanged file gives the same ids. Creating, renaming, moving, saving, and deleting documents behave as in [@mori/js](../@mori-js/README.md#notebook-files), with `--` in place of `//`.
 
 ## Cells and the graph
 

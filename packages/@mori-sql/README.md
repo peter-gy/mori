@@ -4,14 +4,14 @@ Open a DuckDB or SQLite database as a reactive document in any marimo host clien
 
 ```ts
 import * as Http from "@mori/core/Http";
-import { SqlHost } from "@mori/sql";
+import { make } from "@mori/sql/host";
 
 export function serveDatabase(path: string, token: string) {
-  return Http.toWebHandler(SqlHost.layer({ files: [path] }), { token });
+  return Http.toWebHandler(make().host({ root: path }), { token });
 }
 ```
 
-`SqlHost` serves the `mori.sql` and `mori.files` extensions through `Features.sql` and `Features.files`. Another host can serve them too by passing them to `Host.make` and giving its backends a `Features.SqlEngine` in `services`, as the composite host does to forward Selection SQL from its SQL cells.
+`@mori/sql` declares the engine and `@mori/sql/host` runs it. `make(settings)` takes the read-write, import, engine, and cell format settings, and its host serves the file or directory `root` names. `Workspace.layer` builds the same host from a list of files and a polling interval. The host serves the `mori.sql` and `mori.files` extensions through `Features.sql` and `Features.files`. Another host can serve them too by passing them to `Host.make` and giving its backends a `Features.SqlEngine` in `services`, as the composite host does to forward Selection SQL from its SQL cells.
 
 Mount the returned handler with `Http.nodeListener` and call `dispose()` when the server closes. The catalog includes the database filename. Opening its document shows the schema, and running a table cell displays its columns, constraints, row count, and up to 100 sample rows. [Serving a document](../@mori-core/README.md)
 
@@ -19,13 +19,13 @@ A SQL cell can bind a result for another cell to read. For example, running `tot
 
 Set `onCellChange: "lazy"` to run only the requested cells and the stale cells they read from, leaving the readers' results outdated. A composite host passes a `spool`, through which two cell forms exchange scalars and relations. `rate = mori.load("<handle>")` binds a staged JSON scalar as a parameter or an Arrow table as a relation. `mori.export(threshold)` captures the binding with its native encoding. Without a spool, those forms fail with `spool-unavailable`. [Composite documents](../@mori-compose/README.md)
 
-Files open read-only by default. Saving writes document edits to `<database>.mori.json`. Set `readWrite: true` to let SQL change the database itself. For an isolated writable copy of a database, use `forkDatabase(notebookId)` on the workspace returned by `SqlHost.make`.
+Files open read-only by default. Saving writes document edits to `<database>.mori.json`. Set `readWrite: true` to let SQL change the database itself. For an isolated writable copy of a database, use `forkDatabase(notebookId)` on the workspace returned by `Workspace.make`.
 
 Choose **New document** to write queries in a scratch document with its own in-memory database. Set `scratchEngine: "sqlite"` to use SQLite for scratch documents. The default is DuckDB, regardless of which databases the workspace serves. In a project directory the scratch document’s path stores its cells and settings. Restart the host with the same scratch engine to reopen those documents. Each scratch database starts empty after a host restart. A workspace serving a single database accepts named scratch documents in memory for the lifetime of the host.
 
 Open a listed database document to query that database and save the document to its sidecar. Rename and delete apply to scratch documents. Database and imported data files keep their paths.
 
-`writeExamples(directory)` writes the databases that `mori demo` serves: `ecommerce_analytics.duckdb`, `city_bikes.duckdb`, and `research_graph.sqlite`. Each comes with a sidecar whose Markdown, parameter, and query cells explore it, so opening one shows a document ready to run.
+`FileHost.examples(directory, implementation.examples)` writes the databases that `mori demo` serves: `ecommerce_analytics.duckdb`, `city_bikes.duckdb`, and `research_graph.sqlite`. Each comes with a sidecar whose Markdown, parameter, and query cells explore it, so opening one shows a document ready to run.
 
 ## Temporary relations
 

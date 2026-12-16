@@ -75,9 +75,14 @@ should be able to use a module without learning its internal structure or
 coordinating its implementation details. If the proposed interface exposes most
 of that complexity, rethink the design before extracting it.
 
-A custom host belongs in its own package that depends on
-[@mori/core](packages/@mori-core/README.md) and implements a backend. Keep protocol
-state, ordering, and HTTP behavior in the core so every host shares them. A host API
+An engine belongs in its own package that depends on
+[@mori/core](packages/@mori-core/README.md). Its `src/index.ts` declares it as an
+`Engine` that browsers may import, and its `src/host.ts` runs it, usually through
+`Cells.implement`. Register it with one line in
+[Engines.ts](packages/@mori-compose/src/Engines.ts), from which the composite host,
+the CLI, and the web app derive what they know about it. [Write an
+engine](docs/engines/guide.md) walks through one. Keep protocol state, ordering, and
+HTTP behavior in the core so every host shares them. A host API
 extension that only some hosts serve, such as `mori.sql`, belongs to the host package
 that offers it, which passes its handlers to the core as a
 [feature](packages/@mori-core/README.md#serve-a-feature-beside-the-core-routes).
@@ -99,7 +104,7 @@ Keep every result short enough for a terminal to show whole, because a harness c
 
 `notebook_render` shows an agent what the web shows of a cell, a frame, or the canvas, through [@mori/render](packages/@mori-render/README.md) and the gateway's render endpoint. Keep outputs drawable on a server: a host that can show an output more simply than as HTML, such as a chart as SVG or a Markdown cell as its source, sends that form beside the HTML in a marimo mimebundle made with `@mori/protocol/Bundle`, and a new kind of output is an entry in `Media.Kinds` rather than code in a host. Cover renders that need a browser through the endpoint in [Render.browser.test.ts](apps/@mori-cli/tests/Render.browser.test.ts), with checks on an image's size and colors rather than on pixels.
 
-A host declares what agents need to know about its notebooks as a `Guide` from [@mori/protocol/Guide](packages/@mori-protocol/src/features/guide.ts), passed to `Host.make({ guides })` from its package's `Guide.ts`. A composite engine carries the guide for its cells. Agents read guides through `guide_read`, and `notebook_read` leads with the sections an agent has not read yet. Write guides from what you see when you drive the host through `mori agent`, and keep each one short enough to read in one pass.
+A host declares what agents need to know about its notebooks as a `Guide` from [@mori/protocol/Guide](packages/@mori-protocol/src/features/guide.ts), declared by the engine's `guides.host` and passed to `Host.make({ guides })` by its host. The declaration's `guides.cells` is the guide a composite host publishes for the engine's cells. Agents read guides through `guide_read`, and `notebook_read` leads with the sections an agent has not read yet. Write guides from what you see when you drive the host through `mori agent`, and keep each one short enough to read in one pass.
 
 ## Lint
 

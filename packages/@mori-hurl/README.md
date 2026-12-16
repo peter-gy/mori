@@ -4,25 +4,24 @@ Serve a directory of [Hurl](https://hurl.dev) files as reactive HTTP documents t
 
 ```ts
 import { Redacted } from "effect";
+import * as FileHost from "@mori/core/FileHost";
 import * as Http from "@mori/core/Http";
-import { HurlHost, writeExamples } from "@mori/hurl";
+import { make } from "@mori/hurl/host";
 
-await writeExamples("requests");
 const token = process.env.GITHUB_TOKEN;
-const app = Http.toWebHandler(
-  HurlHost.layer({
-    root: "requests",
-    variables: {
-      github: "https://api.github.com",
-      ...(token ? {} : { github_auth: "" }),
-    },
-    secrets: token ? { github_auth: Redacted.make(`Bearer ${token}`) } : {},
-  }),
-  { token: "secret" },
-);
+const hurl = make({
+  variables: {
+    github: "https://api.github.com",
+    ...(token ? {} : { github_auth: "" }),
+  },
+  secrets: token ? { github_auth: Redacted.make(`Bearer ${token}`) } : {},
+});
+
+await FileHost.examples("requests", hurl.examples);
+const app = Http.toWebHandler(hurl.host({ root: "requests" }), { token: "secret" });
 ```
 
-Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes, or run `mori serve hurl requests`. The host runs the `hurl` and `hurlfmt` binaries on `PATH`, or in the directory `binaries` names, and `pixi run` puts the Hurl that the repository's [pixi.lock](../../pixi.lock) pins on `PATH`. `writeExamples` writes three documents. `protocol.hurl` takes a document on a JavaScript host through its whole life over the [marimo host protocol](https://github.com/marimo-team/marimo/blob/main/protocols/host/spec.md), from the API in `{{js_api}}` with the token in the secret `{{js_token}}`. `github.hurl` reads marimo's repository, releases, and contributors from GitHub's REST API in `{{github}}`, sending `{{github_auth}}` as its `Authorization` header, and `failures.hurl` shows how requests fail against both. `mori demo` binds all four names to its own hosts and to GitHub.
+Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes, or run `mori serve hurl requests`. The host runs the `hurl` and `hurlfmt` binaries on `PATH`, or in the directory `binaries` names, and `pixi run` puts the Hurl that the repository's [pixi.lock](../../pixi.lock) pins on `PATH`. `@mori/hurl` declares the engine, and `Hurl.make(settings)` declares it with the names, secrets, and allow list its cells read, which `@mori/hurl/host` runs as `make(settings)`. `FileHost.examples` writes three documents. `protocol.hurl` takes a document on a JavaScript host through its whole life over the [marimo host protocol](https://github.com/marimo-team/marimo/blob/main/protocols/host/spec.md), from the API in `{{js_api}}` with the token in the secret `{{js_token}}`. `github.hurl` reads marimo's repository, releases, and contributors from GitHub's REST API in `{{github}}`, sending `{{github_auth}}` as its `Authorization` header, and `failures.hurl` shows how requests fail against both. `mori demo` binds all four names to its own hosts and to GitHub.
 
 ## Notebook files
 

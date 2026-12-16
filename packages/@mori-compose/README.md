@@ -3,28 +3,28 @@
 Serve composite documents, whose cells run in different engines and form one reactive graph, to any marimo host client. [Host protocol](../../vendor/host-protocol/README.md) · [Serving a document](../@mori-core/README.md) · [Design](../../docs/compose/DESIGN.md)
 
 ```ts
+import * as FileHost from "@mori/core/FileHost";
 import * as Http from "@mori/core/Http";
-import { ComposeHost, Engines, writeExamples } from "@mori/compose";
+import { ComposeHost, Engines, examples } from "@mori/compose";
 
-await writeExamples("notebooks");
+await FileHost.examples("notebooks", examples);
 const app = Http.toWebHandler(
   ComposeHost.layer({
     root: "notebooks",
-    engines: [
-      Engines.sql(),
-      Engines.python({ checkout: "../marimo" }),
-      Engines.js(),
-      Engines.lua(),
-      Engines.malloy(),
-    ],
+    engines: Engines.engines,
+    python: { checkout: "../marimo" },
   }),
   { token: "secret" },
 );
 ```
 
-Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes. `writeExamples` creates the directory when it is missing and writes seven documents. `fireflies.mori` integrates coupled oscillators in JavaScript, measures the runs in DuckDB, and draws them in Lua. `coffee.mori` models a café's day in Malloy over a DuckDB menu and the cups JavaScript simulates, draws it in Lua, and links the regulars a Malloy document queries. `rides.mori`, `members.mori`, and `checkout.mori` link documents on other hosts. `conference.mori` weighs an in-person conference against an online one across DuckDB, JavaScript, Malloy, Python, and Lua, linking `research_graph.sqlite` and `carbon_budget.py`. `marimo.mori` fetches marimo's releases and the commits to its host protocol with `%%hurl` under a live release count, forecasts the next protocol change, links a document on every other host (as [Linked documents](#linked-documents) shows), and holds two requests that publish the forecast to the JavaScript host. `Engines.python` runs `marimo edit` from a [marimo](https://github.com/marimo-team/marimo) checkout with [uv](https://docs.astral.sh/uv/), so leave it out on a machine without one.
+Mount the handler with `Http.nodeListener` or `Bun.serve` and call `dispose()` when the server closes. `FileHost.examples` creates the directory and, while it holds no files, writes eight documents. `fireflies.mori` integrates coupled oscillators in JavaScript, measures the runs in DuckDB, and draws them in Lua. `coffee.mori` models a café's day in Malloy over a DuckDB menu and the cups JavaScript simulates, draws it in Lua, and links the regulars a Malloy document queries. `rides.mori`, `members.mori`, and `checkout.mori` link documents on other hosts. `conference.mori` weighs an in-person conference against an online one across DuckDB, JavaScript, Malloy, Python, and Lua, linking `research_graph.sqlite` and `carbon_budget.py`. `marimo.mori` fetches marimo's releases and the commits to its host protocol with `%%hurl` under a live release count, forecasts the next protocol change, links a document on every other host (as [Linked documents](#linked-documents) shows), and holds two requests that publish the forecast to the JavaScript host. `python` names a [marimo](https://github.com/marimo-team/marimo) checkout whose `marimo edit` runs `%%python` cells with [uv](https://docs.astral.sh/uv/), so leave it out on a machine without one.
 
 Serve roots whose parent directories and contents you and trusted local processes control.
+
+## Engines
+
+`Engines.engines` lists every engine mori serves, each declared by its own package as an `Engine` from [`@mori/core/Engine`](../@mori-core/README.md#write-an-engine). The composite host runs the cells of each engine it is given in a private host of that engine, and leaves out an engine whose program, such as `Rscript`, is not installed. The cell markers it accepts, the guide it publishes for each kind of cell, and how it describes cells to clients all come from the declarations, and so do the `mori serve` commands and the names and logos the web app shows. `@mori/compose/Engines` loads only declarations, so a browser may import it. Adding an engine to mori is one line in [Engines.ts](src/Engines.ts). [Write an engine](../../docs/engines/guide.md)
 
 ## Cells and engines
 
@@ -94,7 +94,7 @@ const grants = [
 ];
 const host = ComposeHost.layer({
   root,
-  engines: [Engines.sql(), Engines.js()],
+  engines: [Engines.sql, Engines.js],
   grants,
 });
 ```

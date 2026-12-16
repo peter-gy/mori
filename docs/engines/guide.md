@@ -1,0 +1,236 @@
+# Write an engine
+
+An engine teaches mori a language: how a cell of it reads, how a runtime evaluates it, and how a composite host moves values in and out of it. Its package declares it once, and both a standalone host and the composite host serve it from that declaration.
+
+This page builds Sums, an engine whose cells bind a name to a sum, such as `total = price + 3`. The same engine runs in [Engine.integration.test.ts](../../packages/@mori-compose/tests/Engine.integration.test.ts), which serves a document of it to the stock marimo client and runs its cells beside JavaScript in a composite document.
+
+## The engine
+
+```ts
+import * as Cells from "@mori/core/Cells";
+import type * as Engine from "@mori/core/Engine";
+import * as Value from "@mori/core/Value";
+import { Effect } from "effect";
+
+/** A cell binds a name to a sum of numbers and names, such as `total = price + 3`. */
+function parse(code: string): Cells.Cell {
+  const load = /^(\w+) = mori\.load\((?:null|"([^"]*)")\)$/.exec(code);
+  const exported = /^mori\.export\((\w+)\)$/.exec(code);
+  const [name = "", sum = ""] = code.split(" = ");
+  const terms = sum.split("+").map((term) => term.trim());
+
+  if (load?.[1] !== undefined) {
+    const handle = load[2] ?? null;
+
+    return {
+      defs: [load[1]],
+      reads: [],
+      error: null,
+      form: { kind: "load", name: load[1], handle },
+    };
+  }
+  if (exported?.[1] !== undefined) {
+    return {
+      defs: [],
+      reads: [exported[1]],
+      error: null,
+      form: { kind: "export", name: exported[1] },
+    };
+  }
+  if (!/^[a-z]\w*$/.test(name) || terms.some((term) => !/^(\w+|\d+)$/.test(term))) {
+    const message = "Write a cell as name = term + term";
+
+    return {
+      defs: [],
+      reads: [],
+      error: {
+        source: "sums",
+        kind: "syntax-error",
+        severity: "error",
+        message,
+        range: null,
+        related: [],
+      },
+      form: null,
+    };
+  }
+
+  return {
+    defs: [name],
+    reads: terms.filter((term) => /^\D/.test(term)),
+    error: null,
+    form: null,
+  };
+}
+
+/** A runtime's namespace of numbers, which each execution reads and binds. */
+const launch = () =>
+  Effect.sync((): Cells.Session<Cells.Cell> => {
+    const values = new Map<string, number>();
+    const bind = (name: string, value: number): Cells.Done => {
+      values.set(name, value);
+      const preview = String(value);
+
+      return {
+        result: {
+          status: "succeeded",
+          output: { mimetype: "text/plain", data: preview },
+          variables: [{ name, type: "number", preview }],
+        },
+        updated: [],
+      };
+    };
+    const sum = (code: string) =>
+      (code.split(" = ")[1] ?? "")
+        .split("+")
+        .reduce((total, term) => total + (values.get(term.trim()) ?? Number(term)), 0);
+
+    return {
+      run: ({ code, cell }) => Effect.sync(() => bind(cell.defs[0] ?? "", sum(code))),
+      load: ({ name, text }) => Effect.sync(() => bind(name, Number(text))),
+      export: ({ name }) =>
+        Effect.succeed({
+          result: {
+            status: "succeeded",
+            output: null,
+            variables: [],
+            json: String(values.get(name)),
+          },
+          updated: [],
+        }),
+      assign: (name, text) => Effect.sync(() => void values.set(name, Number(text))),
+      forget: (names) =>
+        Effect.sync(() => names.forEach((name) => values.delete(name))),
+      read: (name) =>
+        Effect.sync(() => {
+          const value = values.get(name);
+
+          return value === undefined ? null : Value.json(value);
+        }),
+    };
+  });
+
+const sums: Engine.Engine = {
+  kind: "sums",
+  name: "Sums",
+  description: "Documents of named sums",
+  language: "plaintext",
+  logos: [],
+  extensions: ["sums"],
+  guides: {
+    host: {
+      title: "Sums",
+      body: "Each cell binds a name to a sum, such as `total = price + 3`.",
+    },
+    cells: "`%%sums` cells bind a name to a sum, such as `total = price + 3`.",
+  },
+  load: async () => implementation,
+};
+
+const implementation = Cells.implement(sums, {
+  comment: "#",
+  parse,
+  launch,
+  forms: {
+    accepts: (name) => /^[a-z]\w*$/.test(name),
+    load: (name, handle) => `${name} = mori.load(${JSON.stringify(handle)})`,
+    export: (name) => `mori.export(${name})`,
+  },
+});
+```
+
+`Cells.implement` builds a host from what is particular to the language. `parse` reads one cell on its own into the names it defines, the names it reads, the error that keeps it from running, and the import or export form it is. Core joins those readings into the dependency graph, with `multiple-definitions` and `cycle-dependencies` diagnostics and the order a run follows.
+
+`launch` starts the session of one runtime, which holds its namespace. Core plans each run, retires the previous executions of the cells it runs, skips the cells below a failure, and asks the session to evaluate one execution at a time. Closing the scope `launch` runs in stops the session.
+
+`forms` writes the import and export cells a composite host puts into the engine's private documents, which `parse` reads back as the cell's `form`.
+
+The declaration carries what clients show without loading the engine: its name, the LSP language of its cells, the logos `@mori/design` draws for it, the extensions of its files, and the guides agents read through `guide_read`. `comment` gives the line comment of its files, so a Sums document is a plain file whose cells start at `# @cell` lines:
+
+```text
+# @cell price
+price = 4
+
+# @cell total
+total = price + 3
+```
+
+## Serve it
+
+The implementation's `host` serves a directory of documents as one project, with discovery, file saves, moves, and deletes from `@mori/core/FileHost`:
+
+```ts
+import * as Http from "@mori/core/Http";
+
+const app = Http.toWebHandler(implementation.host({ root: "prices" }), {
+  token: "secret",
+});
+```
+
+Any marimo host client now lists `prices.sums`, starts a runtime, runs `total`, and reads `7`. Saving writes the file back in the form it was read.
+
+## Register it
+
+An engine package splits the declaration from the code that runs it, so a browser can read every engine's name and logos. `src/index.ts` exports the declaration, whose `load` imports `src/host.ts` through a specifier browser bundles leave out, and `src/host.ts` exports the implementation:
+
+```ts
+import type * as Engine from "@mori/core/Engine";
+import type * as Host from "./host.ts";
+
+const host = "@mori/sums/host";
+
+export const engine: Engine.Engine = {
+  kind: "sums",
+  // name, description, language, logos, extensions, and guides as before
+  load: () =>
+    import(/* @vite-ignore */ host).then(
+      (module: typeof Host) => module.implementation,
+    ),
+};
+```
+
+Registering the engine is one line in [Engines.ts](../../packages/@mori-compose/src/Engines.ts):
+
+```ts
+export const engines: ReadonlyArray<Engine.Engine> = [
+  sql,
+  python,
+  js,
+  lua,
+  malloy,
+  hurl,
+  r,
+  sums,
+];
+```
+
+From then on `mori serve sums <dir>` serves its documents, `mori examples` writes the files its implementation's `examples` copies, `%%sums` cells run in composite documents, and the web app names its cells. The composite host writes the import and export forms between engines itself, so a `%%js` cell reads a sum by name:
+
+```text
+%%sums
+price = 4
+```
+
+```text
+%%sums
+total = price + 3
+```
+
+```text
+%%js
+const doubled = total * 2;
+```
+
+## When the shared pieces do not fit
+
+`Cells.implement` serves engines whose documents are files of marked cells and whose cells share one namespace per runtime, as JavaScript, Lua, and R do. An engine that evaluates in a worker thread starts its session with `Worker.session` from `@mori/core/Worker`, which owns the thread and stops a busy cell, as JavaScript and Lua do. An engine of another shape implements `Engine.Implementation` itself and takes the pieces it can use:
+
+| Piece                           | Module                | Used by                          |
+| ------------------------------- | --------------------- | -------------------------------- |
+| Cell file format                | `@mori/core/CellFile` | JavaScript, Lua, R, Hurl         |
+| Documents as files in a project | `@mori/core/FileHost` | JavaScript, Lua, R, Hurl, Malloy |
+| Dependency graph                | `@mori/core/Graph`    | JavaScript, Lua, R, Hurl, Malloy |
+| Run loop over a session         | `@mori/core/Cells`    | JavaScript, Lua, R               |
+| Worker thread supervisor        | `@mori/core/Worker`   | JavaScript, Lua                  |
+
+Hurl runs each cell as one `hurl` process and holds back requests that change a server, so it keeps its own run loop. Malloy compiles its models whole on DuckDB and keeps its notebook format. SQL serves database files with sidecars and scratch databases, so it keeps its own host. Python cells run in a stock `marimo edit` that the composite host starts.
