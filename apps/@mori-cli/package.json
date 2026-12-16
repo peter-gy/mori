@@ -27,6 +27,7 @@
     "effect": "4.2.1"
   },
   "devDependencies": {
+    "@mori/view": "workspace:*",
     "@types/pngjs": "6.0.5",
     "@w3c/webmcp-polyfill": "0.1.1",
     "playwright": "1.64.0",
