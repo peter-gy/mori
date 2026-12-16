@@ -7,7 +7,7 @@ import * as NodeSqlite from "node:sqlite";
 import * as NodeUtil from "node:util";
 import * as NodeUrl from "node:url";
 import * as Session from "@mori/clients/Session";
-import { examples as composeExamples, Format } from "@mori/compose";
+import { examples as composeExamples, Format, Marimo } from "@mori/compose";
 import * as GitHub from "@mori/hurl/testing/GitHub";
 import * as FileHost from "@mori/core/FileHost";
 import { implementation as Lua } from "@mori/lua/host";
@@ -15,10 +15,11 @@ import { implementation as Malloy } from "@mori/malloy/host";
 import { implementation as R } from "@mori/r/host";
 import { Schemas } from "@mori/protocol/Schemas";
 import { discoverHosts } from "@marimo-team/client/node";
-import { Effect, Schema } from "effect";
+import { Effect, Exit, Schema, Scope } from "effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 const main = NodeUrl.fileURLToPath(new URL("../src/main.ts", import.meta.url));
+const checkout = process.env.MARIMO_CHECKOUT;
 const running = new Set<NodeChild.ChildProcess>();
 const directories = new Set<string>();
 const decodeSession = Schema.decodeUnknownSync(Schema.Struct({ token: Schema.String }));
@@ -666,6 +667,33 @@ describe("mori usage", () => {
   });
 });
 
+/** The id of the first notebook a host lists. */
+async function firstNotebook(url: string, token: string) {
+  const catalog = new Session.HostSession(Session.connect({ url, token }));
+  try {
+    const notebook = [...(await catalog.ready).notebooks.keys()][0];
+    if (notebook === undefined) {
+      throw new Error("Expected a notebook in the catalog");
+    }
+    return notebook;
+  } finally {
+    catalog.close();
+  }
+}
+
+/** A notebook's cell ids and document version, which an edit changes. */
+async function documentOf(url: string, token: string, notebook: string) {
+  const session = new Session.NotebookSession(
+    Session.connect({ url, token }).notebook(notebook),
+  );
+  try {
+    const state = await session.ready;
+    return { cells: [...state.cells.keys()], version: state.document?.version };
+  } finally {
+    session.close();
+  }
+}
+
 describe("mori query", () => {
   it("exits with an error when the query cell fails", async () => {
     const { url, tokenFile, notebook } = await jsHost();
@@ -801,6 +829,88 @@ describe("mori query", () => {
       session.close();
     }
   }, 60_000);
+
+  it("runs SQL on the SQL host as a scratch execution that leaves the document", async () => {
+    const sources = await temporary("mori-sql-");
+    await NodeFs.writeFile(NodePath.join(sources, "items.csv"), "id,item\n7,paper\n");
+    const token = "sql-test-token";
+    const tokenFile = await credential("sql-token", token);
+    const host = await launch(
+      [
+        "serve",
+        "sql",
+        sources,
+        "--port",
+        "0",
+        "--token-file",
+        tokenFile,
+        "--no-discovery",
+      ],
+      /api +(http:\S+)/,
+    );
+    const url = host.match[1] ?? "";
+    const notebook = await firstNotebook(url, token);
+    const before = await documentOf(url, token, notebook);
+
+    const query = await spawn([
+      "query",
+      notebook,
+      "SELECT 40 + 2 AS answer",
+      "--url",
+      url,
+      "--token-file",
+      tokenFile,
+    ]);
+    expect(await query.exited, query.output()).toBe(0);
+    expect(query.output()).toMatch(/\b42\b/);
+    expect(await documentOf(url, token, notebook)).toEqual(before);
+  }, 60_000);
+
+  it.skipIf(!checkout)(
+    "runs Python on stock marimo as a scratch execution that leaves the notebook",
+    async () => {
+      const notebooks = await temporary("mori-stock-");
+      await NodeFs.writeFile(
+        NodePath.join(notebooks, "budget.py"),
+        [
+          "import marimo",
+          "",
+          "app = marimo.App()",
+          "",
+          "",
+          "@app.cell",
+          "def total():",
+          "    total = 40",
+          "    return (total,)",
+          "",
+          "",
+          'if __name__ == "__main__":',
+          "    app.run()",
+          "",
+        ].join("\n"),
+      );
+      const scope = await Effect.runPromise(Scope.make());
+      try {
+        const server = await Effect.runPromise(
+          Marimo.serve({ checkout: checkout ?? "", notebooks, state: notebooks }).pipe(
+            Scope.provide(scope),
+          ),
+        );
+        const tokenFile = await credential("marimo-token", server.token);
+        const notebook = await firstNotebook(server.url, server.token);
+        const args = ["--url", server.url, "--token-file", tokenFile];
+        const before = await documentOf(server.url, server.token, notebook);
+
+        const query = await spawn(["query", notebook, "sum([40, 2])", ...args]);
+        expect(await query.exited, query.output()).toBe(0);
+        expect(query.output()).toMatch(/\b42\b/);
+        expect(await documentOf(server.url, server.token, notebook)).toEqual(before);
+      } finally {
+        await Effect.runPromise(Scope.close(scope, Exit.void));
+      }
+    },
+    180_000,
+  );
 
   it("preserves output lines while removing terminal control characters", async () => {
     const { url, tokenFile, notebook } = await jsHost();
