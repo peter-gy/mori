@@ -5,7 +5,7 @@
  * there, and the link keeps asking for what it still lacks.
  */
 import { expect, it } from "vite-plus/test";
-import { until } from "../../@mori-js/tests/host.ts";
+import { until } from "@mori/core/testing/Served";
 import { linked } from "./linked.ts";
 
 const settle = () =>

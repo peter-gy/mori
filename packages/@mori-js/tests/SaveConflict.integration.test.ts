@@ -8,7 +8,10 @@ import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import type * as Names from "../../@mori-core/src/internal/names.ts";
-import { notebookFile, open } from "./host.ts";
+import { cellFile, open } from "@mori/core/testing/Served";
+import { implementation } from "../src/host.ts";
+
+const notebookFile = cellFile("//");
 
 const writer = vi.hoisted(() => ({ path: "", armed: false }));
 
@@ -35,7 +38,9 @@ vi.mock("../../@mori-core/src/internal/names.ts", async (importOriginal) => {
 });
 
 it("names the conflict copy it kept in the decision it asks for", async () => {
-  const s = await open({ "model.js": notebookFile({ a: "const a = 1;" }) });
+  const s = await open(implementation, {
+    "model.js": notebookFile({ a: "const a = 1;" }),
+  });
   const root = await NodeFs.realpath(s.root);
 
   try {

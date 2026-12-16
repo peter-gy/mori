@@ -2,8 +2,11 @@ import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import type * as Protocol from "@mori/core/Protocol";
 import * as Bundle from "@mori/protocol/Bundle";
 import * as Chart from "@mori/design/Chart";
-import { notebookFile, open, result, until } from "./host.ts";
-import type { Notebook, Opened, State } from "./host.ts";
+import { cellFile, open, result, until } from "@mori/core/testing/Served";
+import type { Notebook, Opened, State } from "@mori/core/testing/Served";
+import { implementation } from "../src/host.ts";
+
+const notebookFile = cellFile("//");
 
 /** The output of the execution a scratch run made. */
 const shown = (state: State, run: Protocol.Run) =>
@@ -18,7 +21,9 @@ describe("evaluation", () => {
   let notebook: Notebook;
 
   beforeEach(async () => {
-    s = await open({ "cells.js": notebookFile({ base: "const base = 10;" }) });
+    s = await open(implementation, {
+      "cells.js": notebookFile({ base: "const base = 10;" }),
+    });
     notebook = await s.notebook("cells.js");
     await notebook.start();
   });

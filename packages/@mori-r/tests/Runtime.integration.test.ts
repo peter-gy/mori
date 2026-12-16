@@ -8,14 +8,16 @@ import { read, table } from "@mori/core/testing/ValueContract";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import * as Cells from "@mori/core/Cells";
-import { spec } from "../src/host.ts";
+import { implementation, spec } from "../src/host.ts";
 import { engine } from "../src/index.ts";
-import { data, notebookFile, open, result, until } from "./host.ts";
-import type { State } from "./host.ts";
+import { data, cellFile, open, result, until } from "@mori/core/testing/Served";
+import type { State } from "@mori/core/testing/Served";
+
+const notebookFile = cellFile("#");
 
 describe("R reactive runs and value reads", () => {
   it("runs dependent cells on edit and skips unaffected cells", async () => {
-    const s = await open({
+    const s = await open(implementation, {
       "chain.R": notebookFile({
         rate: "rate <- 2",
         doubled: "doubled <- rate * 2",
@@ -46,7 +48,7 @@ describe("R reactive runs and value reads", () => {
   });
 
   it("serves JSON values and Arrow tables at published revisions", async () => {
-    const s = await open({
+    const s = await open(implementation, {
       "values.R": notebookFile({
         price: "price <- 17",
         rows: 'rows <- data.frame(x = c(7, 9), label = c("a", "b"))',
@@ -70,12 +72,12 @@ describe("R reactive runs and value reads", () => {
         return found;
       };
 
-      const price = await read(s.url, "r", notebook.id, named("price"));
+      const price = await read(s.url, s.token, notebook.id, named("price"));
 
       expect(price.status).toBe(200);
       expect(await price.json()).toBe(17);
 
-      const rows = await read(s.url, "r", notebook.id, named("rows"));
+      const rows = await read(s.url, s.token, notebook.id, named("rows"));
 
       expect(rows.headers.get("content-type")).toContain(
         "application/vnd.apache.arrow.stream",
@@ -84,12 +86,14 @@ describe("R reactive runs and value reads", () => {
         new Float64Array([7, 9]),
       );
 
-      const unreadable = await read(s.url, "r", notebook.id, named("fn"));
+      const unreadable = await read(s.url, s.token, notebook.id, named("fn"));
 
       expect(unreadable.status).toBe(406);
 
       await notebook.run("price");
-      expect((await read(s.url, "r", notebook.id, named("price"))).status).toBe(412);
+      expect((await read(s.url, s.token, notebook.id, named("price"))).status).toBe(
+        412,
+      );
     } finally {
       await s.close();
     }
@@ -114,7 +118,7 @@ describe("R worker lifecycle", () => {
       await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-r-stuck-")),
       "entered",
     );
-    const s = await open({
+    const s = await open(implementation, {
       "stuck.R": notebookFile({
         base: "base <- 2",
         double: "double <- base * 2",
@@ -156,7 +160,9 @@ describe("R worker lifecycle", () => {
   });
 
   it("ends the worker process when the runtime restarts and when the host closes", async () => {
-    const s = await open({ "pid.R": notebookFile({ pid: "pid <- Sys.getpid()" }) });
+    const s = await open(implementation, {
+      "pid.R": notebookFile({ pid: "pid <- Sys.getpid()" }),
+    });
     let pids: Array<number> = [];
 
     try {
@@ -178,7 +184,7 @@ describe("R worker lifecycle", () => {
   });
 
   it("attaches the packages a document's library() calls name when the worker starts", async () => {
-    const s = await open({
+    const s = await open(implementation, {
       "attach.R": notebookFile({
         setup: "library(dplyr, warn.conflicts = FALSE)",
         count: "count <- tibble(x = 1:3) |> summarise(n = n()) |> pull(n)",
@@ -199,7 +205,7 @@ describe("R worker lifecycle", () => {
   });
 
   it("gives cell code an empty stdin, apart from the commands the worker reads", async () => {
-    const s = await open({
+    const s = await open(implementation, {
       "stdin.R": notebookFile({
         read: 'length(readLines(file("stdin")))',
         after: "after <- 1 + 1",
@@ -221,7 +227,7 @@ describe("R worker lifecycle", () => {
   });
 
   it("ends the runtime with the reason when the worker dies", async () => {
-    const s = await open({
+    const s = await open(implementation, {
       "crash.R": notebookFile({ crash: "tools::pskill(Sys.getpid(), tools::SIGKILL)" }),
     });
 

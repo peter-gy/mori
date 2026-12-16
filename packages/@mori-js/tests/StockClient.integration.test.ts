@@ -2,12 +2,18 @@ import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
 import { expect, it } from "@effect/vitest";
 import * as Bundle from "@mori/protocol/Bundle";
-import { data, examples, format, open, result } from "./host.ts";
+import * as CellFile from "@mori/core/CellFile";
+import * as FileHost from "@mori/core/FileHost";
+import { data, open, result } from "@mori/core/testing/Served";
+import { implementation } from "../src/host.ts";
+
+const format = CellFile.make("//");
+const examples = (root: string) => FileHost.examples(root, implementation.examples);
 
 const byText = (a: string, b: string) => a.localeCompare(b);
 
 it("runs every example notebook through the stock client", async () => {
-  const s = await open(examples);
+  const s = await open(implementation, examples);
 
   try {
     expect(s.notebooks.map((record) => record.path ?? "").toSorted(byText)).toEqual([
@@ -45,7 +51,7 @@ it("runs every example notebook through the stock client", async () => {
 });
 
 it("reruns a forecast when a parameter changes and saves the change", async () => {
-  const s = await open(examples);
+  const s = await open(implementation, examples);
 
   try {
     const notebook = await s.notebook("pricing.js");

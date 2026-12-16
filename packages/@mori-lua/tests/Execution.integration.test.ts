@@ -3,11 +3,14 @@ import * as Protocol from "@mori/core/Protocol";
 import * as Chart from "@mori/design/Chart";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { notebookFile, open, result } from "./host.ts";
+import { cellFile, open, result } from "@mori/core/testing/Served";
+import { implementation } from "../src/host.ts";
+
+const notebookFile = cellFile("--");
 
 /** Opens one notebook of `cells`, starts it, runs every cell, and returns the state. */
 async function ran(cells: Readonly<Record<string, string>>) {
-  const s = await open({ "cells.lua": notebookFile(cells) });
+  const s = await open(implementation, { "cells.lua": notebookFile(cells) });
 
   try {
     const notebook = await s.notebook("cells.lua");
@@ -106,7 +109,7 @@ describe("outputs", () => {
   });
 
   it("shows a list of records as a relation the table viewer pages", async () => {
-    const s = await open({
+    const s = await open(implementation, {
       "rows.lua": notebookFile({
         rows: [
           "local rows = {}",

@@ -1,10 +1,13 @@
 import * as Chart from "@mori/design/Chart";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { data, notebookFile, open, result, until } from "./host.ts";
+import { data, cellFile, open, result, until } from "@mori/core/testing/Served";
+import { implementation } from "../src/host.ts";
+
+const notebookFile = cellFile("#");
 
 async function ran(cells: Readonly<Record<string, string>>) {
-  const s = await open({ "cells.R": notebookFile(cells) });
+  const s = await open(implementation, { "cells.R": notebookFile(cells) });
 
   try {
     const notebook = await s.notebook("cells.R");
@@ -29,11 +32,11 @@ describe("R execution", () => {
 
     expect(result(state, "params").console).toContain("threshold ready");
     expect(result(state, "params").variables.map((v) => v.name)).toEqual(["threshold"]);
-    expect(result(state, "filtered").output?.mimetype).toBe(
-      "application/vnd.marimo+mimebundle",
-    );
-    expect(result(state, "filtered").output?.data).toContain("text/html");
-    expect(result(state, "filtered").output?.data).toContain("mori.relation");
+    expect(result(state, "filtered").output?.mimetype).toBe("text/html");
+    expect(result(state, "filtered").relation).toMatchObject({
+      rows: 3,
+      columns: [{ name: "mpg" }, { name: "cyl" }, { name: "wt" }],
+    });
     expect(result(state, "md").output).toEqual({
       mimetype: "text/markdown",
       data: "## Summary",
@@ -76,7 +79,7 @@ describe("R execution", () => {
   });
 
   it("supports mori$live runtime bindings and reactive recomputation", async () => {
-    const s = await open({
+    const s = await open(implementation, {
       "live.R": notebookFile({
         k: "k <- mori$live(3, min = 1, max = 10, step = 1)",
         out: "k * 10",
@@ -113,7 +116,7 @@ describe("R execution", () => {
   });
 
   it("interrupts a running R cell via SIGINT without losing the runtime", async () => {
-    const s = await open({
+    const s = await open(implementation, {
       "slow.R": notebookFile({
         seed: "x <- 41",
         spin: "repeat { Sys.sleep(0.05) }",
@@ -166,7 +169,7 @@ describe("R execution", () => {
   });
 
   it("reports runtime errors and runs scratch code via execute", async () => {
-    const s = await open({
+    const s = await open(implementation, {
       "err.R": notebookFile({
         base: "a <- 10",
         boom: "stop('broken calculation')",

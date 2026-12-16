@@ -7,12 +7,15 @@ import * as NodeHttp from "node:http";
 import * as Path from "node:path";
 import * as Session from "@mori/clients/Session";
 import { expect, it } from "vite-plus/test";
-import { open as openJs, notebookFile } from "../../@mori-js/tests/host.ts";
+import { implementation as js } from "@mori/js/host";
+import { cellFile, open as serve } from "@mori/core/testing/Served";
 import { Sources } from "../src/Sources.ts";
 import { document, open } from "./host.ts";
 
+const notebookFile = cellFile("//");
+
 it("reconnects to a source catalog after its stream gave up on refusals", async () => {
-  const source = await openJs({
+  const source = await serve(js, {
     "rates.js": notebookFile({ growth: "const growth = 2;" }),
   });
   let requests = 0;
@@ -21,7 +24,7 @@ it("reconnects to a source catalog after its stream gave up on refusals", async 
   const sources = new Sources(root, [], {
     name: "source",
     url: source.url,
-    token: "js",
+    token: source.token,
     root,
     waits: [],
     fetch: async (url, init) => {
@@ -57,7 +60,7 @@ it("reconnects to a source catalog after its stream gave up on refusals", async 
 });
 
 it("follows a source notebook with a new session once the shared one gave up, and keeps sharing it", async () => {
-  const source = await openJs({
+  const source = await serve(js, {
     "rates.js": notebookFile({ growth: "const growth = 2;" }),
   });
   let refusing = false;
@@ -67,7 +70,7 @@ it("follows a source notebook with a new session once the shared one gave up, an
   const sources = new Sources(root, [], {
     name: "source",
     url: source.url,
-    token: "js",
+    token: source.token,
     root,
     waits: [],
     fetch: async (url, init) => {

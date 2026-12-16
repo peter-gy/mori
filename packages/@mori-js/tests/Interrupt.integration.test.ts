@@ -6,8 +6,10 @@ import { expect, it } from "@effect/vitest";
 import { Effect, Schema } from "effect";
 import * as Cells from "@mori/core/Cells";
 import { engine } from "../src/index.ts";
-import { spec } from "../src/host.ts";
-import { data, notebookFile, open, result, until } from "./host.ts";
+import { implementation, spec } from "../src/host.ts";
+import { data, cellFile, open, result, until } from "@mori/core/testing/Served";
+
+const notebookFile = cellFile("//");
 
 /** How many worker threads this process runs. */
 const workers = () =>
@@ -16,7 +18,7 @@ const workers = () =>
   ).workers.length;
 
 it("interrupts a synchronous infinite loop and keeps the namespace", async () => {
-  const s = await open({
+  const s = await open(implementation, {
     "loop.js": notebookFile({ kept: "const kept = 41;", spin: "while (true) {}" }),
   });
 
@@ -54,7 +56,7 @@ it("interrupts a synchronous infinite loop and keeps the namespace", async () =>
 });
 
 it("replaces the runtime when a worker ignores the interrupt", async () => {
-  const s = await open({
+  const s = await open(implementation, {
     "stuck.js": notebookFile({
       base: "const base = 2;",
       double: "const double = base * 2;",
@@ -103,7 +105,7 @@ it("replaces the runtime when a worker ignores the interrupt", async () => {
 });
 
 it("abandons an awaiting execution and keeps the namespace", async () => {
-  const s = await open({
+  const s = await open(implementation, {
     "wait.js": notebookFile({
       kept: "const kept = 1;",
       wait: "await new Promise(() => {});",
@@ -135,7 +137,9 @@ it("abandons an awaiting execution and keeps the namespace", async () => {
 });
 
 it("cancels one run and leaves the run queued after it", async () => {
-  const s = await open({ "queue.js": notebookFile({ spin: "for (;;) {}" }) });
+  const s = await open(implementation, {
+    "queue.js": notebookFile({ spin: "for (;;) {}" }),
+  });
 
   try {
     const notebook = await s.notebook("queue.js");
@@ -162,7 +166,9 @@ it("cancels one run and leaves the run queued after it", async () => {
 });
 
 it("ignores an interrupt while idle", async () => {
-  const s = await open({ "idle.js": notebookFile({ value: "const value = 3;" }) });
+  const s = await open(implementation, {
+    "idle.js": notebookFile({ value: "const value = 3;" }),
+  });
 
   try {
     const notebook = await s.notebook("idle.js");
@@ -178,7 +184,7 @@ it("ignores an interrupt while idle", async () => {
 });
 
 it("restarts with an empty namespace and reruns ancestors on demand", async () => {
-  const s = await open({
+  const s = await open(implementation, {
     "restart.js": notebookFile({
       seed: "const seed = Math.random();",
       copy: "const copy = seed;",
@@ -210,7 +216,9 @@ it("restarts with an empty namespace and reruns ancestors on demand", async () =
 });
 
 it("ends the runtime as failed when cell code exits the worker", async () => {
-  const s = await open({ "exit.js": notebookFile({ quit: "process.exit(3);" }) });
+  const s = await open(implementation, {
+    "exit.js": notebookFile({ quit: "process.exit(3);" }),
+  });
 
   try {
     const notebook = await s.notebook("exit.js");
@@ -230,7 +238,7 @@ it("ends the runtime as failed when cell code exits the worker", async () => {
 });
 
 it("interrupts background work an execution left running and spares later runs", async () => {
-  const s = await open({
+  const s = await open(implementation, {
     "background.js": notebookFile({
       loop: [
         "(async () => {",
@@ -271,7 +279,9 @@ it("interrupts background work an execution left running and spares later runs",
 });
 
 it("ends the worker of a runtime stopped while it starts", async () => {
-  const s = await open({ "start.js": notebookFile({ a: "const a = 1;" }) });
+  const s = await open(implementation, {
+    "start.js": notebookFile({ a: "const a = 1;" }),
+  });
   const before = workers();
 
   try {
@@ -293,7 +303,7 @@ it("ends the worker of a runtime stopped while it starts", async () => {
 });
 
 it("ends the runtime when the worker sends a message outside the protocol", async () => {
-  const s = await open({
+  const s = await open(implementation, {
     "rogue.js": notebookFile({
       rogue:
         'process.getBuiltinModule("node:worker_threads").parentPort.postMessage({ kind: "bogus" });\nawait new Promise(() => {});',

@@ -3,11 +3,14 @@ import * as Os from "node:os";
 import * as Path from "node:path";
 import * as Session from "@mori/clients/Session";
 import { expect, it } from "vite-plus/test";
-import { open as openJs, notebookFile } from "../../@mori-js/tests/host.ts";
+import { implementation as js } from "@mori/js/host";
+import { cellFile, open as serve } from "@mori/core/testing/Served";
 import { document, open } from "./host.ts";
 
+const notebookFile = cellFile("//");
+
 it("samples a custom source and queues its reader when the source changes", async () => {
-  const source = await openJs({
+  const source = await serve(js, {
     "rates.js": notebookFile({ growth: "const growth = 2;" }),
   });
   try {
@@ -31,7 +34,7 @@ it("samples a custom source and queues its reader when the source changes", asyn
             paths: [path],
             operations: ["mori.value.read"],
             url: source.url,
-            token: "js",
+            token: source.token,
           },
         ],
       },
@@ -123,7 +126,7 @@ it("samples a custom source and queues its reader when the source changes", asyn
 });
 
 it("runs a link again once its source binds the name it reads", async () => {
-  const source = await openJs({
+  const source = await serve(js, {
     "rates.js": notebookFile({ growth: "const growth = 2;" }),
   });
   try {
@@ -143,7 +146,7 @@ it("runs a link again once its source binds the name it reads", async () => {
             paths: [path],
             operations: ["mori.value.read"],
             url: source.url,
-            token: "js",
+            token: source.token,
           },
         ],
       },
@@ -312,7 +315,7 @@ it("fails a link whose path has no grant", async () => {
 
 it("requires an edited link to accept a different source document after reopening the composite", async () => {
   const root = await Fs.mkdtemp(Path.join(Os.tmpdir(), "mori-link-site-"));
-  const source = await openJs({
+  const source = await serve(js, {
     "source.js": notebookFile({ rate: "const rate = 5;" }),
   });
   try {
@@ -328,7 +331,7 @@ it("requires an edited link to accept a different source document after reopenin
           name: "source",
           engine: "js" as const,
           url: source.url,
-          token: "js",
+          token: source.token,
           paths: [path],
           operations: ["mori.value.read" as const],
         },

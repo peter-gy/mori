@@ -1,9 +1,12 @@
 import { expect, it } from "@effect/vitest";
 import * as Analysis from "../src/Analysis.ts";
-import { notebookFile, open } from "./host.ts";
+import { cellFile, open } from "@mori/core/testing/Served";
+import { implementation } from "../src/host.ts";
+
+const notebookFile = cellFile("//");
 
 const analyzed = async (cells: Readonly<Record<string, string>>) => {
-  const s = await open({ "graph.js": notebookFile(cells) });
+  const s = await open(implementation, { "graph.js": notebookFile(cells) });
 
   try {
     const notebook = await s.notebook("graph.js");
@@ -118,7 +121,7 @@ it("reports cycles on every cell in them and syntax errors where they occur", as
 });
 
 it("fails a cell with an analysis error instead of running it", async () => {
-  const s = await open({
+  const s = await open(implementation, {
     "conflict.js": notebookFile({ a: "const x = 1;", b: "const x = 2;" }),
   });
 

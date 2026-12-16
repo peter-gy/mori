@@ -12,8 +12,5 @@
     "@mori/protocol": "workspace:*",
     "@mori/relations": "workspace:*",
     "effect": "4.2.1"
-  },
-  "devDependencies": {
-    "@marimo-team/client": "file:../../vendor/client"
   }
 }

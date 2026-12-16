@@ -167,7 +167,7 @@ const app = Http.toWebHandler(implementation.host({ root: "prices" }), {
 });
 ```
 
-Any marimo host client now lists `prices.sums`, starts a runtime, runs `total`, and reads `7`. Saving writes the file back in the form it was read.
+Any marimo host client now lists `prices.sums`, starts a runtime, runs `total`, and reads `7`. Saving writes the file back in the form it was read. Tests reach the host the same way through `open` from `@mori/core/testing/Served`, which writes the files into a fresh directory, serves them on loopback, and drives each notebook with the stock client.
 
 ## Register it
 

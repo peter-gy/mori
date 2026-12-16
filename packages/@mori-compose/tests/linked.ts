@@ -11,10 +11,13 @@ import * as Ids from "@mori/core/Ids";
 import { Protocol } from "@mori/core";
 import { Deferred, Effect, Exit, Scope } from "effect";
 import { onTestFinished } from "vite-plus/test";
-import { open as openJs, notebookFile } from "../../@mori-js/tests/host.ts";
+import { implementation as js } from "@mori/js/host";
+import { cellFile, open as serve } from "@mori/core/testing/Served";
 import * as Links from "../src/Links.ts";
 import { Sources } from "../src/Sources.ts";
 import * as Spool from "../src/Spool.ts";
+
+const notebookFile = cellFile("//");
 
 /** A request the link made, and the run the notebook admitted for it, if any. */
 interface Request {
@@ -39,7 +42,7 @@ export async function linked(
       await close();
     }
   });
-  const source = await openJs({
+  const source = await serve(js, {
     "rates.js": notebookFile({ growth: "const growth = 2;" }),
   });
   closing.push(() => source.close());
@@ -97,7 +100,7 @@ export async function linked(
             name: "source",
             engine: "js",
             url: source.url,
-            token: "js",
+            token: source.token,
             paths: [path],
             operations: ["mori.value.read"],
           },

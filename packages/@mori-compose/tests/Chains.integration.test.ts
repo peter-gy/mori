@@ -2,8 +2,11 @@ import * as NodeFs from "node:fs/promises";
 import * as Path from "node:path";
 import * as Session from "@mori/clients/Session";
 import { expect, it } from "vite-plus/test";
-import { open as openJs, notebookFile } from "../../@mori-js/tests/host.ts";
+import { implementation as js } from "@mori/js/host";
+import { cellFile, open as serve } from "@mori/core/testing/Served";
 import { document, open } from "./host.ts";
+
+const notebookFile = cellFile("//");
 
 const watch = (url: string | URL, notebookId: string) =>
   new Session.NotebookSession(
@@ -53,7 +56,7 @@ const preview = (state: Session.NotebookState, name: string) =>
   [...state.variables.values()].find((variable) => variable.name === name)?.preview;
 
 it("carries a source's staleness through a chain of two composites and back", async () => {
-  const source = await openJs({
+  const source = await serve(js, {
     "rates.js": notebookFile({ rate: "const rate = 2;" }),
   });
   try {
@@ -80,7 +83,7 @@ it("carries a source's staleness through a chain of two composites and back", as
             paths: [path],
             operations: ["mori.value.read"],
             url: source.url,
-            token: "js",
+            token: source.token,
           },
         ],
       },

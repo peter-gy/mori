@@ -2,8 +2,11 @@ import * as Session from "@mori/clients/Session";
 import type * as Relations from "@mori/protocol/Relations";
 import { Effect } from "effect";
 import { expect, it } from "vite-plus/test";
-import { notebookFile, open as openJs } from "../../@mori-js/tests/host.ts";
+import { implementation as js } from "@mori/js/host";
+import { cellFile, open as serve } from "@mori/core/testing/Served";
 import { document, open } from "./host.ts";
+
+const notebookFile = cellFile("//");
 
 const connect = (url: string | URL, notebook: string, token: string) =>
   new Session.NotebookSession(Session.connect({ url, token }).notebook(notebook));
@@ -26,13 +29,13 @@ const read = (
   );
 
 it("captures the displayed JavaScript records before any later namespace mutation", async () => {
-  const source = await openJs({
+  const source = await serve(js, {
     "table.js": notebookFile({
       data: 'const dataset = [{ n: 9007199254740993n, label: "" }, { n: 2n, label: null }, { n: 10n, late: true }]; dataset',
     }),
   });
   const notebook = await source.notebook("table.js");
-  const session = connect(source.url, notebook.id, "js");
+  const session = connect(source.url, notebook.id, source.token);
 
   try {
     await session.ready;
@@ -104,7 +107,7 @@ it("captures the displayed JavaScript records before any later namespace mutatio
 });
 
 it("retains the native precision of Arrow decimals and nanosecond timestamps", async () => {
-  const source = await openJs({
+  const source = await serve(js, {
     "arrow.js": notebookFile({
       data: `
 const amount = Arrow.makeVector(Arrow.makeData({
@@ -121,7 +124,7 @@ new Arrow.Table({amount, at});`,
     }),
   });
   const notebook = await source.notebook("arrow.js");
-  const session = connect(source.url, notebook.id, "js");
+  const session = connect(source.url, notebook.id, source.token);
 
   try {
     await session.ready;

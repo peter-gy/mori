@@ -1,6 +1,9 @@
 import { expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { notebookFile, open, result, until } from "./host.ts";
+import { cellFile, open, result, until } from "@mori/core/testing/Served";
+import { implementation } from "../src/host.ts";
+
+const notebookFile = cellFile("//");
 
 const scene = notebookFile({
   gravity: "const gravity = mori.live(9.8, { min: 0, max: 20, step: 0.1 });",
@@ -9,7 +12,7 @@ const scene = notebookFile({
 });
 
 it("declares live values when the runtime starts and runs their readers on commit", async () => {
-  const s = await open({ "scene.js": scene });
+  const s = await open(implementation, { "scene.js": scene });
 
   try {
     const notebook = await s.notebook("scene.js");
@@ -46,7 +49,7 @@ it("declares live values when the runtime starts and runs their readers on commi
 });
 
 it("binds the committed value when the live cell runs again and resets on restart", async () => {
-  const s = await open({ "scene.js": scene });
+  const s = await open(implementation, { "scene.js": scene });
 
   try {
     const notebook = await s.notebook("scene.js");
@@ -73,7 +76,7 @@ it("binds the committed value when the live cell runs again and resets on restar
 });
 
 it("refuses a live value outside its control", async () => {
-  const s = await open({
+  const s = await open(implementation, {
     "bad.js": notebookFile({
       speed: "const speed = mori.live(3);",
       reader: "speed",

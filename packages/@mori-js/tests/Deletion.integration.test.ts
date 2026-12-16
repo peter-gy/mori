@@ -4,7 +4,10 @@ import { ManagedRuntime } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import * as Protocol from "@mori/core/Protocol";
-import { notebookFile, open } from "./host.ts";
+import { cellFile, open } from "@mori/core/testing/Served";
+import { implementation } from "../src/host.ts";
+
+const notebookFile = cellFile("//");
 
 /**
  * Whether the disk refuses to delete notebook files, as one that holds them busy does,
@@ -52,7 +55,9 @@ beforeEach(() => {
 afterEach(() => clock.dispose());
 
 it("deletes only the file a removed notebook held, though a new notebook took its path", async () => {
-  const s = await open({ "model.js": notebookFile({ a: "const a = 1;" }) });
+  const s = await open(implementation, {
+    "model.js": notebookFile({ a: "const a = 1;" }),
+  });
   const file = NodePath.join(s.root, "model.js");
 
   try {
@@ -86,7 +91,9 @@ it("deletes only the file a removed notebook held, though a new notebook took it
 });
 
 it("deletes a removed notebook's file though its first attempt could not read the file", async () => {
-  const s = await open({ "model.js": notebookFile({ a: "const a = 1;" }) });
+  const s = await open(implementation, {
+    "model.js": notebookFile({ a: "const a = 1;" }),
+  });
   const file = NodePath.join(s.root, "model.js");
 
   try {
@@ -113,7 +120,9 @@ it("deletes a removed notebook's file though its first attempt could not read th
 });
 
 it("keeps a new notebook's file at the path though the first attempt could not read the old file", async () => {
-  const s = await open({ "model.js": notebookFile({ a: "const a = 1;" }) });
+  const s = await open(implementation, {
+    "model.js": notebookFile({ a: "const a = 1;" }),
+  });
   const file = NodePath.join(s.root, "model.js");
 
   try {
@@ -146,7 +155,9 @@ it("keeps a new notebook's file at the path though the first attempt could not r
 });
 
 it("keeps a file another program wrote at the path after the disk refused the removal", async () => {
-  const s = await open({ "model.js": notebookFile({ a: "const a = 1;" }) });
+  const s = await open(implementation, {
+    "model.js": notebookFile({ a: "const a = 1;" }),
+  });
   const file = NodePath.join(s.root, "model.js");
 
   try {
@@ -167,7 +178,9 @@ it("keeps a file another program wrote at the path after the disk refused the re
 });
 
 it("keeps a file another program wrote at the path after the first attempt could not read the old file", async () => {
-  const s = await open({ "model.js": notebookFile({ a: "const a = 1;" }) });
+  const s = await open(implementation, {
+    "model.js": notebookFile({ a: "const a = 1;" }),
+  });
   const file = NodePath.join(s.root, "model.js");
 
   try {

@@ -16,7 +16,6 @@
     "marked": "18.3.0"
   },
   "devDependencies": {
-    "@marimo-team/client": "file:../../vendor/client",
     "@mori/js": "workspace:*"
   }
 }

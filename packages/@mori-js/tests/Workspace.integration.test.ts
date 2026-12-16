@@ -5,7 +5,15 @@ import { afterEach, beforeEach, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import { Effect, Schema, Stream } from "effect";
 import * as Protocol from "@mori/core/Protocol";
-import { attach, data, examples, format, make, notebookFile, open } from "./host.ts";
+import * as CellFile from "@mori/core/CellFile";
+import * as FileHost from "@mori/core/FileHost";
+import * as Host from "@mori/core/Host";
+import { attach, cellFile, data, open } from "@mori/core/testing/Served";
+import { implementation } from "../src/host.ts";
+
+const format = CellFile.make("//");
+const notebookFile = cellFile("//");
+const examples = (root: string) => FileHost.examples(root, implementation.examples);
 
 const disk = vi.hoisted(() => ({ skippedDirectoryUnreadable: false }));
 
@@ -43,7 +51,7 @@ const reopen = (root: string) =>
   Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const host = yield* make({ root });
+        const host = yield* Host.build(implementation.host({ root }));
         const events = yield* host.events({ kinds: "notebook" });
         const records = yield* events.pipe(
           Stream.takeWhile((event) => event.event !== "ready"),
@@ -71,7 +79,9 @@ const reopen = (root: string) =>
   );
 
 it("creates notebook files exclusively at paths inside the root", async () => {
-  const s = await open({ "existing.js": notebookFile({ a: "const a = 1;" }) });
+  const s = await open(implementation, {
+    "existing.js": notebookFile({ a: "const a = 1;" }),
+  });
 
   try {
     const projectId = Protocol.Schemas.ProjectId.make(s.project?.id ?? "");
@@ -107,7 +117,7 @@ it("creates notebook files exclusively at paths inside the root", async () => {
 });
 
 it("moves and renames a notebook without replacing another file", async () => {
-  const s = await open({
+  const s = await open(implementation, {
     "first.js": notebookFile({ a: "const a = 1;" }),
     "second.js": notebookFile({ b: "const b = 2;" }),
   });
@@ -137,7 +147,9 @@ it("moves and renames a notebook without replacing another file", async () => {
 });
 
 it("saves edits to the file, reopens them, and deletes the file", async () => {
-  const s = await open({ "existing.js": notebookFile({ a: "const a = 1;" }) });
+  const s = await open(implementation, {
+    "existing.js": notebookFile({ a: "const a = 1;" }),
+  });
 
   try {
     const projectId = Protocol.Schemas.ProjectId.make(s.project?.id ?? "");
@@ -167,7 +179,9 @@ it("saves edits to the file, reopens them, and deletes the file", async () => {
 });
 
 it("asks before saving over a file that changed on disk", async () => {
-  const s = await open({ "model.js": notebookFile({ a: "const a = 1;" }) });
+  const s = await open(implementation, {
+    "model.js": notebookFile({ a: "const a = 1;" }),
+  });
   const path = NodePath.join(s.root, "model.js");
 
   try {
@@ -192,7 +206,9 @@ it("asks before saving over a file that changed on disk", async () => {
 });
 
 it("replaces the notebook file in one step, so a failed save keeps the original", async () => {
-  const s = await open({ "locked/model.js": notebookFile({ a: "const a = 1;" }) });
+  const s = await open(implementation, {
+    "locked/model.js": notebookFile({ a: "const a = 1;" }),
+  });
   const locked = NodePath.join(s.root, "locked");
   const path = NodePath.join(locked, "model.js");
   const held = NodePath.join(s.root, "held.js");
@@ -224,7 +240,7 @@ it("replaces the notebook file in one step, so a failed save keeps the original"
 });
 
 it("finds notebooks by their first line and reports files it cannot read", async () => {
-  const s = await open({
+  const s = await open(implementation, {
     "plain.js": "export const x = 1;\n",
     "nested/model.mjs": notebookFile({ a: "const a = 1;" }),
     ".hidden/skip.js": notebookFile({ a: "1" }),
@@ -246,7 +262,7 @@ it("finds notebooks by their first line and reports files it cannot read", async
 });
 
 it("saves cells with marker-like lines and notebooks without cells so both reopen", async () => {
-  const s = await open({
+  const s = await open(implementation, {
     "doc.js": notebookFile({ doc: "1" }),
     "empty.js": notebookFile({ only: "1" }),
   });
@@ -269,7 +285,7 @@ it("saves cells with marker-like lines and notebooks without cells so both reope
 });
 
 it("asks before saving over a created notebook's file that changed or was deleted", async () => {
-  const s = await open({});
+  const s = await open(implementation, {});
   const path = NodePath.join(s.root, "draft.js");
 
   try {
@@ -301,7 +317,9 @@ it("asks before saving over a created notebook's file that changed or was delete
 });
 
 it("refuses to change files through a directory replaced by a link outside the root", async () => {
-  const s = await open({ "nested/model.js": notebookFile({ a: "const a = 1;" }) });
+  const s = await open(implementation, {
+    "nested/model.js": notebookFile({ a: "const a = 1;" }),
+  });
   const outside = await NodeFs.mkdtemp(
     NodePath.join(NodeOs.tmpdir(), "mori-js-outside-"),
   );
@@ -331,7 +349,9 @@ it("refuses to change files through a directory replaced by a link outside the r
 });
 
 it("refuses to write or move a notebook file replaced by a symbolic link", async () => {
-  const s = await open({ "model.js": notebookFile({ a: "const a = 1;" }) });
+  const s = await open(implementation, {
+    "model.js": notebookFile({ a: "const a = 1;" }),
+  });
   const outside = await NodeFs.mkdtemp(
     NodePath.join(NodeOs.tmpdir(), "mori-js-outside-"),
   );
@@ -361,7 +381,9 @@ it("refuses to write or move a notebook file replaced by a symbolic link", async
 });
 
 it("moves a notebook one request at a time, so racing moves leave one file", async () => {
-  const s = await open({ "model.js": notebookFile({ a: "const a = 1;" }) });
+  const s = await open(implementation, {
+    "model.js": notebookFile({ a: "const a = 1;" }),
+  });
 
   try {
     const notebook = await s.notebook("model.js");
@@ -384,7 +406,9 @@ it("moves a notebook one request at a time, so racing moves leave one file", asy
 });
 
 it("keeps a notebook at its path when a move cannot remove the old name", async () => {
-  const s = await open({ "locked/model.js": notebookFile({ a: "const a = 1;" }) });
+  const s = await open(implementation, {
+    "locked/model.js": notebookFile({ a: "const a = 1;" }),
+  });
   const locked = NodePath.join(s.root, "locked");
 
   try {

@@ -5,13 +5,15 @@ import { read, table } from "@mori/core/testing/ValueContract";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import * as Cells from "@mori/core/Cells";
-import { spec } from "../src/host.ts";
+import { implementation, spec } from "../src/host.ts";
 import { engine } from "../src/index.ts";
-import { data, notebookFile, open, result, until } from "./host.ts";
+import { data, cellFile, open, result, until } from "@mori/core/testing/Served";
+
+const notebookFile = cellFile("--");
 
 describe("reactive runs", () => {
   it("runs the cells that read a cell, and only what an edit made stale", async () => {
-    const s = await open({
+    const s = await open(implementation, {
       "chain.lua": notebookFile({
         rate: "local rate = 2",
         doubled: "local doubled = rate * 2",
@@ -42,6 +44,7 @@ describe("reactive runs", () => {
 
   it("runs only the requested cells and their stale ancestors when lazy", async () => {
     const s = await open(
+      implementation,
       {
         "lazy.lua": notebookFile({
           rate: "local rate = 2",
@@ -68,7 +71,7 @@ describe("reactive runs", () => {
   });
 
   it("skips the readers of a cell that failed", async () => {
-    const s = await open({
+    const s = await open(implementation, {
       "broken.lua": notebookFile({
         base: "local base = nil + 1",
         reader: "local reader = base",
@@ -99,7 +102,7 @@ describe("interrupts", () => {
     ],
     ["a loop inside a coroutine", "coroutine.wrap(function() while true do end end)()"],
   ])("stops %s and keeps the namespace", async (_, spin) => {
-    const s = await open({
+    const s = await open(implementation, {
       "loop.lua": notebookFile({ kept: "local kept = 41", spin }),
     });
 
@@ -140,7 +143,7 @@ describe("interrupts", () => {
   });
 
   it("replaces the runtime when a worker is stuck where the hook cannot reach", async () => {
-    const s = await open({
+    const s = await open(implementation, {
       "stuck.lua": notebookFile({
         base: "local base = 2",
         double: "local double = base * 2",
@@ -192,7 +195,7 @@ describe("live values", () => {
   });
 
   it("declares live values when the runtime starts and runs their readers on commit", async () => {
-    const s = await open({ "scene.lua": scene });
+    const s = await open(implementation, { "scene.lua": scene });
 
     try {
       const notebook = await s.notebook("scene.lua");
@@ -233,7 +236,7 @@ describe("live values", () => {
   });
 
   it("binds the committed value when the live cell runs again and resets on restart", async () => {
-    const s = await open({ "scene.lua": scene });
+    const s = await open(implementation, { "scene.lua": scene });
 
     try {
       const notebook = await s.notebook("scene.lua");
@@ -260,7 +263,7 @@ describe("live values", () => {
   });
 
   it("fails a live value whose control the runtime cannot declare", async () => {
-    const s = await open({
+    const s = await open(implementation, {
       "bad.lua": notebookFile({ speed: "local speed = mori.live(3)" }),
     });
 
@@ -281,7 +284,7 @@ describe("live values", () => {
 
 describe("values and scratch code", () => {
   it("serves a JSON value or records as an Arrow table at the published revision", async () => {
-    const s = await open({
+    const s = await open(implementation, {
       "values.lua": notebookFile({
         price: "local price = 17",
         rows: "local rows = { { x = 7 }, { x = 9 } }",
@@ -305,11 +308,11 @@ describe("values and scratch code", () => {
 
         return found;
       };
-      const price = await read(s.url, "lua", notebook.id, named("price"));
+      const price = await read(s.url, s.token, notebook.id, named("price"));
 
       expect(price.status).toBe(200);
       expect(await price.json()).toBe(17);
-      const rows = await read(s.url, "lua", notebook.id, named("rows"));
+      const rows = await read(s.url, s.token, notebook.id, named("rows"));
 
       expect(rows.headers.get("content-type")).toContain(
         "application/vnd.apache.arrow.stream",
@@ -317,24 +320,26 @@ describe("values and scratch code", () => {
       expect((await table(rows)).getChild("x")?.toArray()).toEqual(
         new Float64Array([7, 9]),
       );
-      const unreadable = await read(s.url, "lua", notebook.id, named("fn"));
+      const unreadable = await read(s.url, s.token, notebook.id, named("fn"));
 
       expect(unreadable.status).toBe(406);
       expect(await unreadable.json()).toMatchObject({
         detail: expect.stringContaining("is a function"),
       });
       expect(
-        await (await read(s.url, "lua", notebook.id, named("big"))).json(),
+        await (await read(s.url, s.token, notebook.id, named("big"))).json(),
       ).toMatchObject({ detail: expect.stringContaining("convert it to a string") });
       await notebook.run("price");
-      expect((await read(s.url, "lua", notebook.id, named("price"))).status).toBe(412);
+      expect((await read(s.url, s.token, notebook.id, named("price"))).status).toBe(
+        412,
+      );
     } finally {
       await s.close();
     }
   });
 
   it("runs scratch code against the namespace and advances what it changes", async () => {
-    const s = await open({
+    const s = await open(implementation, {
       "scratch.lua": notebookFile({
         list: "local list = { 1, 2 }",
         size: "local size = #list",

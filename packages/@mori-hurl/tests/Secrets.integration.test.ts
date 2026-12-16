@@ -2,7 +2,10 @@ import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
 import { read } from "@mori/core/testing/ValueContract";
 import { describe, expect, it } from "@effect/vitest";
-import { jsToken, notebookFile, open, result } from "./host.ts";
+import { cellFile, result } from "@mori/core/testing/Served";
+import { open } from "./host.ts";
+
+const notebookFile = cellFile("#");
 
 /** Creates a document on the JavaScript host whose path holds `name`, which the host echoes. */
 const create = (name: string, status = 201) =>
@@ -29,7 +32,7 @@ describe("secrets", () => {
       await notebook.execute(`${create("again-{{js_token}}", 200)}`);
       const state = await notebook.state();
       const path = state.variables.find((variable) => variable.name === "path");
-      const value = await read(s.url, "hurl", notebook.id, path!);
+      const value = await read(s.url, s.token, notebook.id, path!);
 
       expect(result(state, "created").outcome?.kind).toBe("succeeded");
       expect(path?.preview).toBe('"***.js"');
@@ -47,10 +50,10 @@ describe("secrets", () => {
         error: { message: expect.stringContaining("actual value is <401>") },
       });
       expect(state.analysis?.cells.created?.refs).toEqual([]);
-      expect(JSON.stringify(state)).not.toContain(jsToken);
+      expect(JSON.stringify(state)).not.toContain(s.js!.token);
       expect(
         await NodeFs.readFile(NodePath.join(s.root, "secret.hurl"), "utf8"),
-      ).not.toContain(jsToken);
+      ).not.toContain(s.js!.token);
     } finally {
       await s.close();
     }

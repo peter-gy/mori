@@ -1,13 +1,26 @@
 import * as NodePath from "node:path";
 import * as Session from "@mori/clients/Session";
 import { expect, it } from "vite-plus/test";
-import {
-  notebookFile,
-  open as openMalloy,
-  ordersCsv,
-} from "../../@mori-malloy/tests/host.ts";
+import * as Malloy from "@mori/malloy/host";
+import { open as serve } from "@mori/core/testing/Served";
 import { Engines } from "../src/index.ts";
 import { document, follow, latest, open, until } from "./host.ts";
+
+/** A `.malloynb` notebook of Malloy cells, named by their ids. */
+const notebookFile = (cells: Readonly<Record<string, string>>): string =>
+  Object.entries(cells)
+    .map(([name, code]) => ">>>malloy // @cell " + name + "\n" + code + "\n")
+    .join("");
+
+/** A CSV of orders that tests read through `duckdb.table('orders.csv')`. */
+const ordersCsv = [
+  "id,customer,region,total",
+  "1,ada,West,120.5",
+  "2,bob,East,30",
+  "3,ada,West,75",
+  "4,cy,East,210",
+  "5,dee,West,15",
+].join("\n");
 
 const engines = [Engines.sql, Engines.js, Engines.lua, Engines.malloy];
 
@@ -104,7 +117,7 @@ it("reads the project's models and data from %%malloy cells", async () => {
 }, 60_000);
 
 it("links a query result from a Malloy notebook", async () => {
-  const malloy = await openMalloy({
+  const malloy = await serve(Malloy.implementation, {
     "data/orders.csv": ordersCsv,
     "shop.malloynb": notebookFile({
       top: [
@@ -140,7 +153,7 @@ it("links a query result from a Malloy notebook", async () => {
             paths: [path],
             operations: ["mori.value.read"],
             url: malloy.url,
-            token: "malloy",
+            token: malloy.token,
           },
         ],
       },

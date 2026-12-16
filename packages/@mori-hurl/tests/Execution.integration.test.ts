@@ -1,6 +1,5 @@
 import * as Http from "@mori/protocol/Http";
 import * as Output from "@mori/protocol/Output";
-import * as Relations from "@mori/protocol/Relations";
 import * as Protocol from "@mori/core/Protocol";
 import * as NodeFs from "node:fs/promises";
 import * as NodeHttp from "node:http";
@@ -8,8 +7,11 @@ import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Redacted } from "effect";
-import { data, notebookFile, open, result, until } from "./host.ts";
-import type { State } from "./host.ts";
+import { cellFile, data, result, until } from "@mori/core/testing/Served";
+import type { State } from "@mori/core/testing/Served";
+import { open } from "./host.ts";
+
+const notebookFile = cellFile("#");
 
 /** How a run ended, or undefined while it has not. */
 const outcome = (run: Protocol.Run) =>
@@ -80,8 +82,8 @@ describe("requests", () => {
       await notebook.run("contributors");
       const state = await notebook.state();
       const shown = result(state, "contributors");
-      const { media, descriptor: relation } = Relations.detach(shown.output);
-      const { exchange } = Http.detach(media);
+      const { relation } = shown;
+      const { exchange } = Http.detach(shown.output);
 
       expect(relation?.rows).toBe(5);
       expect(relation?.columns.map((column) => column.name)).toEqual([

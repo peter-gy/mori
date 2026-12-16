@@ -19,7 +19,6 @@
     "marked": "18.3.0"
   },
   "devDependencies": {
-    "@marimo-team/client": "file:../../vendor/client",
     "@types/estree": "1.0.11"
   }
 }

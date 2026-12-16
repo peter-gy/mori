@@ -158,7 +158,6 @@
         "marked": "18.3.0",
       },
       "devDependencies": {
-        "@marimo-team/client": "file:../../vendor/client",
         "@mori/js": "workspace:*",
       },
     },
@@ -177,7 +176,6 @@
         "marked": "18.3.0",
       },
       "devDependencies": {
-        "@marimo-team/client": "file:../../vendor/client",
         "@types/estree": "1.0.11",
       },
     },
@@ -193,7 +191,6 @@
         "wasmoon": "1.16.0",
       },
       "devDependencies": {
-        "@marimo-team/client": "file:../../vendor/client",
         "@types/luaparse": "0.2.13",
       },
     },
@@ -207,9 +204,6 @@
         "@mori/protocol": "workspace:*",
         "@mori/sql": "workspace:*",
         "effect": "4.2.1",
-      },
-      "devDependencies": {
-        "@marimo-team/client": "file:../../vendor/client",
       },
     },
     "packages/@mori-protocol": {
@@ -227,9 +221,6 @@
         "@mori/protocol": "workspace:*",
         "@mori/relations": "workspace:*",
         "effect": "4.2.1",
-      },
-      "devDependencies": {
-        "@marimo-team/client": "file:../../vendor/client",
       },
     },
     "packages/@mori-relations": {
@@ -1349,17 +1340,7 @@
 
     "@mori/example-hosts/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
 
-    "@mori/hurl/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
-
-    "@mori/js/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
-
-    "@mori/lua/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
-
-    "@mori/malloy/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
-
     "@mori/protocol/@marimo-team/host-protocol": ["@marimo-team/host-protocol@file:vendor/host-protocol", { "dependencies": { "effect": "4.1.0" } }],
-
-    "@mori/r/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
 
     "@mori/sql/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
 

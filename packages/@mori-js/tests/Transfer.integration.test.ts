@@ -2,7 +2,10 @@ import * as Transfer from "@mori/core/Transfer";
 import { expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import * as Analysis from "../src/Analysis.ts";
-import { notebookFile, open, result } from "./host.ts";
+import { cellFile, open, result } from "@mori/core/testing/Served";
+import { implementation } from "../src/host.ts";
+
+const notebookFile = cellFile("//");
 
 /** A spool that records captures and holds one staged value. */
 function spool() {
@@ -53,6 +56,7 @@ it("parses import and export forms as syntax a binding named mori cannot interce
 it("captures the value a name holds and binds a staged value afresh", async () => {
   const { captured, stand } = spool();
   const s = await open(
+    implementation,
     {
       "a.js": notebookFile({
         mori: "const mori = { export: () => 0 };",
@@ -88,6 +92,7 @@ it("captures the value a name holds and binds a staged value afresh", async () =
 it("fails an export of a value the JSON contract refuses", async () => {
   const { captured, stand } = spool();
   const s = await open(
+    implementation,
     {
       "a.js": notebookFile({
         rows: "const rows = new Map();",
@@ -116,7 +121,9 @@ it("fails an export of a value the JSON contract refuses", async () => {
 }, 60_000);
 
 it("refuses forms on a host without a spool", async () => {
-  const s = await open({ "a.js": notebookFile({ exported: "mori.export(plan);" }) });
+  const s = await open(implementation, {
+    "a.js": notebookFile({ exported: "mori.export(plan);" }),
+  });
 
   try {
     const notebook = await s.notebook("a.js");

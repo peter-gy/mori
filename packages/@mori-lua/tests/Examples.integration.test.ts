@@ -1,11 +1,15 @@
 import { expect, it } from "@effect/vitest";
-import { examples, open, result } from "./host.ts";
+import * as FileHost from "@mori/core/FileHost";
+import { open, result } from "@mori/core/testing/Served";
+import { implementation } from "../src/host.ts";
+
+const examples = (root: string) => FileHost.examples(root, implementation.examples);
 
 it.each([
   ["physics.lua", "scene", "Bouncing balls at gravity 240"],
   ["automata.lua", "pattern", "Rule 30"],
 ])("runs every cell of %s and draws %s", async (file, cell, title) => {
-  const s = await open(examples);
+  const s = await open(implementation, examples);
 
   try {
     const notebook = await s.notebook(file);

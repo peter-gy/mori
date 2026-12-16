@@ -30,6 +30,7 @@
     "./WorkerMessages": "./src/WorkerMessages.ts",
     "./testing/EngineContract": "./tests/EngineContract.ts",
     "./testing/MockBackend": "./tests/MockBackend.ts",
+    "./testing/Served": "./tests/Served.ts",
     "./testing/ValueContract": "./tests/ValueContract.ts"
   },
   "dependencies": {

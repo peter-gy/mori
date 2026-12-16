@@ -1,3 +1,33 @@
+/**
+ * Serves an engine's documents from a fresh directory over HTTP and drives them through
+ * the stock `@marimo-team/client`, as every client of a host does.
+ *
+ * {@link open} writes the files, builds the engine's host, listens on a free loopback
+ * port, and reads the project's notebooks. Each {@link Notebook} starts, runs, and
+ * edits one of them through the client and waits on the host's run and runtime
+ * waiters, so a test asserts on what a client reads afterwards.
+ *
+ * ```ts
+ * import * as Served from "@mori/core/testing/Served";
+ * import { implementation } from "../src/host.ts";
+ *
+ * const file = Served.cellFile("--");
+ * const s = await Served.open(implementation, { "a.lua": file({ n: "n = 1" }) });
+ * try {
+ *   const notebook = await s.notebook("a.lua");
+ *   await notebook.start();
+ *   await notebook.run("n");
+ *   expect(Served.result(await notebook.state(), "n").outcome?.kind).toBe("succeeded");
+ * } finally {
+ *   await s.close();
+ * }
+ * ```
+ *
+ * Tests of other workspace packages import it as `@mori/core/testing/Served`.
+ *
+ * @module
+ */
+import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodeOs from "node:os";
@@ -5,18 +35,14 @@ import * as NodePath from "node:path";
 import * as NodeTimers from "node:timers/promises";
 import { Client } from "@marimo-team/client";
 import type { NotebookClient, Result } from "@marimo-team/client";
-import * as Host from "@mori/core/Host";
-import * as Http from "@mori/core/Http";
-import * as Protocol from "@mori/core/Protocol";
-import type * as Engine from "@mori/core/Engine";
-import * as FileHost from "@mori/core/FileHost";
+import * as Relations from "@mori/protocol/Relations";
 import { Effect, Exit, Layer, Schema, Scope } from "effect";
-import { implementation } from "../src/host.ts";
+import type * as Engine from "../src/Engine.ts";
+import * as Host from "../src/Host.ts";
+import * as Http from "../src/Http.ts";
+import * as Protocol from "../src/Protocol.ts";
 
-/** Writes the engine's examples into `root`, as `mori examples` does. */
-export const examples = (root: string): Promise<string> =>
-  FileHost.examples(root, implementation.examples);
-
+/** The data of a successful reply, or a thrown error carrying its problem. */
 export function data<A, E>(reply: Result<A, E>): A {
   if (!reply.ok) {
     throw new Error(JSON.stringify(reply.problem));
@@ -25,9 +51,12 @@ export function data<A, E>(reply: Result<A, E>): A {
   return reply.data;
 }
 
-/** Waits until `check` holds, polling for up to five seconds. */
-export const until = async (check: () => Promise<boolean>): Promise<void> => {
-  for (let attempt = 0; attempt < 200; attempt++) {
+/** Waits until `check` holds, polling every 25 ms for up to `within` milliseconds. */
+export const until = async (
+  check: () => boolean | Promise<boolean>,
+  within = 10_000,
+): Promise<void> => {
+  for (let attempt = 0; attempt < within / 25; attempt++) {
     if (await check()) {
       return;
     }
@@ -37,6 +66,17 @@ export const until = async (check: () => Promise<boolean>): Promise<void> => {
 
   throw new Error("Timed out");
 };
+
+/**
+ * A document file of the given cells, each under a `<comment> @cell <id>` line and
+ * named by its id, as `CellFile` engines store them.
+ */
+export const cellFile =
+  (comment: string) =>
+  (cells: Readonly<Record<string, string>>): string =>
+    Object.entries(cells)
+      .map(([name, code]) => comment + " @cell " + name + "\n" + code + "\n")
+      .join("\n");
 
 /** The records a notebook stream's snapshot holds. */
 export interface State {
@@ -112,22 +152,34 @@ async function snapshot(notebook: NotebookClient): Promise<State> {
 export function result(state: State, cellId: string) {
   const execution = state.executions.find((item) => item.cell_id === cellId);
   const id = execution?.id;
+  const shown = Relations.detach(
+    state.outputs.find((item) => item.execution_id === id)?.media ?? null,
+  );
 
   return {
     execution,
     outcome:
       execution?.state.status === "completed" ? execution.state.outcome : undefined,
-    output: state.outputs.find((item) => item.execution_id === id)?.media ?? null,
+    /** What the output shows, without the table its media describes. */
+    output: shown.media,
+    /** The table the output describes, if it describes one. */
+    relation: shown.descriptor,
+    /** The console's text, with the data of any media it printed. */
     console: state.consoles
       .filter((item) => item.execution_id === id)
-      .map((item) => (item.content.kind === "text" ? item.content.text : ""))
+      .map((item) =>
+        item.content.kind === "text" ? item.content.text : item.content.media.data,
+      )
       .join(""),
     variables: state.variables.filter((item) => item.execution_id === id),
   };
 }
 
+/** A host served on loopback, with the notebooks its project held when it opened. */
 export interface Opened {
   readonly url: string;
+  /** The bearer token the host accepts, which no other text in a test holds. */
+  readonly token: string;
   readonly root: string;
   readonly client: Client;
   readonly host: Host.Interface;
@@ -135,10 +187,12 @@ export interface Opened {
   readonly notebooks: ReadonlyArray<Protocol.NotebookRecord>;
   /** The notebook stored at `path` when the host opened. */
   readonly notebook: (path: string) => Promise<Notebook>;
+  /** Stops the listener, closes the host's scope, and removes the root. */
   readonly close: () => Promise<void>;
 }
 
-interface Notebook {
+/** One notebook, driven through the stock client. */
+export interface Notebook {
   readonly id: string;
   readonly client: NotebookClient;
   readonly start: () => Promise<void>;
@@ -157,18 +211,48 @@ interface Notebook {
   readonly state: () => Promise<State>;
 }
 
-/** Serves `files` from a fresh root through the HTTP API, for the stock client. */
+/** Serves `host` on a free loopback port to `token`, answering its API's URL and a stop. */
+export async function listen(host: Host.Interface, token: string) {
+  const app = Http.toWebHandler(Layer.succeed(Host.Service, host), { token });
+  const server = NodeHttp.createServer(Http.nodeListener(app));
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  const stop = async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => {
+      server.close(resolve);
+    });
+    await app.dispose();
+  };
+
+  if (address === null || typeof address === "string") {
+    await stop();
+    throw new Error("The server has no port");
+  }
+  return { url: `http://127.0.0.1:${address.port}${Protocol.basePath}`, stop };
+}
+
+/**
+ * Serves `files` from a fresh root with `engine`'s host, for the stock client.
+ *
+ * `files` maps paths under the root to their text, or writes the root itself.
+ */
 export async function open(
-  files: Readonly<Record<string, string>> | ((root: string) => Promise<string>),
+  engine: Pick<Engine.Implementation, "host">,
+  files: Readonly<Record<string, string>> | ((root: string) => Promise<string | void>),
   options: Omit<Engine.Options, "root"> = {},
 ): Promise<Opened> {
-  const root = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-lua-test-"));
+  const root = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-test-"));
+  const token = "token-" + NodeCrypto.randomUUID();
   const scope = Scope.makeUnsafe();
-  let stopServer: (() => Promise<void>) | null = null;
+  let stop: (() => Promise<void>) | undefined;
 
   const close = async () => {
     try {
-      await stopServer?.();
+      await stop?.();
     } finally {
       await Effect.runPromise(Scope.close(scope, Exit.void));
       await NodeFs.rm(root, { recursive: true, force: true });
@@ -188,31 +272,12 @@ export async function open(
     }
 
     const host = await Effect.runPromise(
-      Host.build(implementation.host({ root, ...options })).pipe(Scope.provide(scope)),
+      Host.build(engine.host({ root, ...options })).pipe(Scope.provide(scope)),
     );
-    const app = Http.toWebHandler(Layer.succeed(Host.Service, host), { token: "lua" });
-    const server = NodeHttp.createServer(Http.nodeListener(app));
+    const served = await listen(host, token);
 
-    await new Promise<void>((resolve) => {
-      server.listen(0, "127.0.0.1", resolve);
-    });
-    stopServer = async () => {
-      server.closeAllConnections();
-      await new Promise((resolve) => {
-        server.close(resolve);
-      });
-      await app.dispose();
-    };
-    const address = server.address();
-
-    if (address === null || typeof address === "string") {
-      throw new Error("The server has no port");
-    }
-
-    const { port } = address;
-    const client = new Client(`http://127.0.0.1:${port}${Protocol.basePath}`, {
-      token: "lua",
-    });
+    stop = served.stop;
+    const client = new Client(served.url, { token });
     const records: Array<Protocol.NotebookRecord> = [];
     let project: Protocol.Project | undefined;
 
@@ -246,7 +311,8 @@ export async function open(
 
     return {
       root,
-      url: `http://127.0.0.1:${port}${Protocol.basePath}`,
+      url: served.url,
+      token,
       client,
       host,
       project,
@@ -261,7 +327,7 @@ export async function open(
 }
 
 /** Drives one notebook through the stock client and its handle's run waiters. */
-async function attach(
+export async function attach(
   client: Client,
   host: Host.Interface,
   id: string,
@@ -314,9 +380,3 @@ async function attach(
     state: () => snapshot(notebook),
   };
 }
-
-/** A notebook file of anonymous-free cells, named by their ids. */
-export const notebookFile = (cells: Readonly<Record<string, string>>): string =>
-  Object.entries(cells)
-    .map(([name, code]) => "-- @cell " + name + "\n" + code + "\n")
-    .join("\n");

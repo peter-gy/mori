@@ -4,7 +4,10 @@ import * as NodePath from "node:path";
 import { describe, expect, it } from "@effect/vitest";
 import { Redacted } from "effect";
 import * as Hurl from "../src/Hurl.ts";
-import { notebookFile, open, result } from "./host.ts";
+import { cellFile, result } from "@mori/core/testing/Served";
+import { open } from "./host.ts";
+
+const notebookFile = cellFile("#");
 
 const repository = "GET {{github}}/repos/marimo-team/marimo";
 const secret = "binaries-secret-5d1e";

@@ -1,5 +1,8 @@
 import { expect, it } from "@effect/vitest";
-import { data, notebookFile, open, result, until } from "./host.ts";
+import { data, cellFile, open, result, until } from "@mori/core/testing/Served";
+import { implementation } from "../src/host.ts";
+
+const notebookFile = cellFile("//");
 
 const byText = (a: string, b: string) => a.localeCompare(b);
 
@@ -12,7 +15,7 @@ const chain = notebookFile({
 });
 
 it("reruns every cell that reads from a cell that runs", async () => {
-  const s = await open({ "chain.js": chain });
+  const s = await open(implementation, { "chain.js": chain });
 
   try {
     const notebook = await s.notebook("chain.js");
@@ -45,7 +48,7 @@ it("reruns every cell that reads from a cell that runs", async () => {
 });
 
 it("runs ancestors whose results are not current before a requested cell", async () => {
-  const s = await open({ "chain.js": chain });
+  const s = await open(implementation, { "chain.js": chain });
 
   try {
     const notebook = await s.notebook("chain.js");
@@ -70,7 +73,7 @@ it("runs ancestors whose results are not current before a requested cell", async
 });
 
 it("leaves readers outdated when the notebook runs lazily", async () => {
-  const s = await open({ "chain.js": chain }, { onCellChange: "lazy" });
+  const s = await open(implementation, { "chain.js": chain }, { onCellChange: "lazy" });
 
   try {
     const notebook = await s.notebook("chain.js");
@@ -94,7 +97,7 @@ it("leaves readers outdated when the notebook runs lazily", async () => {
 });
 
 it("forgets the names of a deleted cell", async () => {
-  const s = await open({ "chain.js": chain });
+  const s = await open(implementation, { "chain.js": chain });
 
   try {
     const notebook = await s.notebook("chain.js");
@@ -115,7 +118,7 @@ it("forgets the names of a deleted cell", async () => {
 });
 
 it("forgets a deleted cell's names before the next scratch execution", async () => {
-  const s = await open({ "chain.js": chain });
+  const s = await open(implementation, { "chain.js": chain });
 
   try {
     const notebook = await s.notebook("chain.js");
@@ -132,7 +135,7 @@ it("forgets a deleted cell's names before the next scratch execution", async () 
 });
 
 it("reruns a planned cell whose run was cancelled before it started", async () => {
-  const s = await open({
+  const s = await open(implementation, {
     "cancel.js": notebookFile({
       wait: "await new Promise(() => {});",
       seed: "const seed = 1;",
@@ -178,6 +181,7 @@ it("reruns a planned cell whose run was cancelled before it started", async () =
 
 it("outdates the readers of a value scratch code changed in place", async () => {
   const s = await open(
+    implementation,
     {
       "mutate.js": notebookFile({
         list: "const list = [1];",
@@ -215,6 +219,7 @@ it("outdates the readers of a value scratch code changed in place", async () => 
 
 it("reruns a result that read a name while no cell defined it", async () => {
   const s = await open(
+    implementation,
     {
       "guard.js": notebookFile({
         guard: 'const guard = typeof later === "undefined" ? "missing" : later;',
@@ -244,6 +249,7 @@ it("reruns a result that read a name while no cell defined it", async () => {
 
 it("runs the cells between two requested cells when the notebook runs lazily", async () => {
   const s = await open(
+    implementation,
     {
       "between.js": notebookFile({
         source: "globalThis.runs = (globalThis.runs ?? 0) + 1;\nconst source = runs;",
@@ -271,7 +277,7 @@ it("runs the cells between two requested cells when the notebook runs lazily", a
 });
 
 it("fails every member of a cycle with its own diagnostic", async () => {
-  const s = await open({
+  const s = await open(implementation, {
     "cycle.js": notebookFile({
       first: "const first = second + 1;",
       second: "const second = first + 1;",

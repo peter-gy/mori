@@ -2,7 +2,24 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Protocol from "@mori/core/Protocol";
 import * as Bundle from "@mori/protocol/Bundle";
 import { Effect } from "effect";
-import { notebookFile, open, ordersCsv, result } from "./host.ts";
+import { open, result } from "@mori/core/testing/Served";
+import { implementation } from "../src/host.ts";
+
+/** A `.malloynb` notebook of Malloy cells, named by their ids. */
+const notebookFile = (cells: Readonly<Record<string, string>>): string =>
+  Object.entries(cells)
+    .map(([name, code]) => ">>>malloy // @cell " + name + "\n" + code + "\n")
+    .join("");
+
+/** A CSV of orders that tests read through `duckdb.table('orders.csv')`. */
+const ordersCsv = [
+  "id,customer,region,total",
+  "1,ada,West,120.5",
+  "2,bob,East,30",
+  "3,ada,West,75",
+  "4,cy,East,210",
+  "5,dee,West,15",
+].join("\n");
 
 const models = {
   "data/orders.csv": ordersCsv,
@@ -24,7 +41,7 @@ const models = {
 
 describe("models", () => {
   it("composes model files through imports and runs a query on the result", async () => {
-    const s = await open({
+    const s = await open(implementation, {
       ...models,
       "report.malloynb": notebookFile({
         model: 'import "models/west.malloy"',
@@ -68,7 +85,7 @@ describe("models", () => {
   });
 
   it("opens a model file as a notebook whose source cells show their schema", async () => {
-    const s = await open(models);
+    const s = await open(implementation, models);
 
     try {
       expect(s.notebooks.map((record) => record.path)).toEqual([
@@ -95,7 +112,7 @@ describe("models", () => {
 
 describe("runs", () => {
   it("reruns the cells that read a given when its default changes", async () => {
-    const s = await open({
+    const s = await open(implementation, {
       "data/orders.csv": ordersCsv,
       "orders.malloynb": notebookFile({
         params: "##! experimental.givens\ngiven: threshold :: number is 50",
@@ -141,7 +158,7 @@ describe("runs", () => {
   });
 
   it("fails a cell where Malloy finds the problem and skips the cells that read it", async () => {
-    const s = await open({
+    const s = await open(implementation, {
       "data/orders.csv": ordersCsv,
       "broken.malloynb": notebookFile({
         orders:
@@ -175,7 +192,7 @@ describe("runs", () => {
   });
 
   it("renders Markdown cells and runs scratch Malloy on the notebook's model", async () => {
-    const s = await open({
+    const s = await open(implementation, {
       "data/orders.csv": ordersCsv,
       "notes.malloynb": [
         ">>>markdown // @cell intro",
