@@ -7,14 +7,14 @@
  * @module
  */
 import type { NotebookStreamEvent } from "@mori/clients/Client";
-import type { Change } from "@mori/protocol/Schemas";
 import * as AsciiGraph from "@mori/clients/AsciiGraph";
 import * as AuditorAgent from "@mori/clients/AuditorAgent";
+import * as Edit from "@mori/clients/Edit";
 import * as Freshness from "@mori/clients/Freshness";
 import * as Graph from "@mori/clients/Graph";
+import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
 import * as Session from "@mori/clients/Session";
-import * as SqlDisplay from "@mori/clients/SqlDisplay";
-import { Effect } from "effect";
+import { Effect, Result } from "effect";
 import * as Connect from "./Connect.ts";
 import * as Signals from "./Signals.ts";
 import { clip, color, media, paint, table, terminalLabel } from "./Terminal.ts";
@@ -372,7 +372,11 @@ export async function watch(flags: Connect.Flags, workspace?: string): Promise<v
 
 /** Options of `mori query`. */
 export interface QueryFlags extends Connect.Flags {
-  /** The id of the query cell. Defaults to `mori_query`. */
+  /**
+   * The id of a cell to keep the query in. Without it, a host that offers scratch
+   * execution runs the query without adding a cell, and any other host keeps it in
+   * `mori_query`.
+   */
   readonly cell?: string | undefined;
   /** Whether to start a runtime when the workspace has none. */
   readonly start?: boolean | undefined;
@@ -402,20 +406,83 @@ function refuseStart(state: Session.NotebookState, flags: QueryFlags) {
   }
 }
 
-/** SQL gets a language wrapper on hosts that recognize it. Other engines receive the original text. */
-function queryCode(target: Connect.Target, state: Session.NotebookState, text: string) {
-  if (Graph.engine(text.trimStart()) !== null || !SqlDisplay.looksLikeSql(text)) {
+/**
+ * The code that runs `text`: SQL under a `%%sql` marker in a composite notebook, or in a
+ * `mo.sql` cell in a notebook whose host describes its cells as Python. A host that
+ * describes no syntax receives the text as typed, as does every other language.
+ */
+function queryCode(state: Session.NotebookState, text: string) {
+  if (Graph.engine(text.trimStart()) !== null || !MarimoSyntax.looksLikeSql(text)) {
     return text;
   }
-  if (target.name === "mori-compose" || state.composite !== null) {
+  if (state.composite !== null) {
     return `%%sql\n${text}`;
   }
-  return target.name === "marimo" || target.name === "mori-sql"
-    ? SqlDisplay.sql(text)
+  return state.syntax?.language === MarimoSyntax.language
+    ? MarimoSyntax.sql(text)
     : text;
 }
 
-/** Writes code into a query cell, runs it, and prints its result and lineage. */
+/**
+ * Writes `code` into the cell `cellId` against the revision `state` holds, and returns
+ * the version the host gave the cell.
+ *
+ * A cell another client changed after that revision is left as it is: the edit fails
+ * with the host's current record, which the error shows, and running the query again
+ * replaces that record on purpose.
+ */
+async function retain(
+  session: Session.NotebookSession,
+  state: Session.NotebookState,
+  cellId: string,
+  code: string,
+) {
+  const planned = Edit.plan(state, Edit.read(state), [
+    state.cells.has(cellId)
+      ? { kind: "replace_cell", cell: { id: cellId, code } }
+      : { kind: "create_cell", cell: { id: cellId, code } },
+  ]);
+  if (Result.isFailure(planned)) {
+    throw new Connect.UsageError(planned.failure.message);
+  }
+  const edited = await session.client.edit(planned.success.changes);
+
+  if (!edited.ok) {
+    const { problem } = edited;
+    if (problem._tag === "PreconditionFailedProblem") {
+      const current = problem.cell;
+      throw new Connect.UsageError(
+        current === null
+          ? `${cellId} changed while mori wrote it, and the document is now at v${problem.document.version}. Run the query again to write it there.`
+          : [
+              `${cellId} changed while mori wrote it, so mori left it as the host has it at version ${current.version}:`,
+              current.code ?? "(the host withholds its code)",
+              "Run the query again to replace it.",
+            ].join("\n"),
+      );
+    }
+    throw new Connect.UsageError(`The host refused the edit: ${problem.title}`);
+  }
+  // The host may normalize or withhold the code it stores, so the cell version the
+  // edit returned says when the stream has caught up.
+  const written = edited.data.cells[cellId];
+
+  if (!written) {
+    throw new Connect.UsageError(`The host did not report ${cellId} after the edit`);
+  }
+  await session.waitFor(
+    (current) => (current.cells.get(cellId)?.version ?? 0) >= written.version,
+  );
+  return written;
+}
+
+/**
+ * Runs code and prints its result and lineage.
+ *
+ * Without `--cell`, a host that offers `runtime.execute` runs it as a scratch
+ * execution, which leaves the document unchanged. Otherwise the code goes into a cell
+ * that the run names.
+ */
 export async function query(
   flags: QueryFlags,
   workspace: string,
@@ -423,59 +490,17 @@ export async function query(
 ): Promise<void> {
   const { target } = await Connect.resolve(flags, workspace);
   const session = Connect.attach(target, workspace, "mori query");
-  const cellId = flags.cell ?? "mori_query";
 
   try {
     let state = await session.ready;
 
     refuseStart(state, flags);
-    const code = queryCode(target, state, text);
-
-    const changes = (current: Session.NotebookState): Array<Change> => {
-      const existing = current.cells.get(cellId);
-
-      return existing === undefined
-        ? [{ kind: "create_cell", cell: { id: cellId, code } }]
-        : [
-            {
-              kind: "replace_cell",
-              base_etag: existing.etag,
-              cell: { id: cellId, code, name: existing.name, config: existing.config },
-            },
-          ];
-    };
-
-    let edited = await session.client.edit(changes(state));
-
-    if (!edited.ok && edited.problem._tag === "PreconditionFailedProblem") {
-      const { document } = edited.problem;
-      print(
-        paint(
-          "yellow",
-          `${cellId} changed while mori wrote it, rebasing on v${document.version}`,
-        ),
-      );
-      state = await session.waitFor(
-        (current) => (current.document?.version ?? 0) >= document.version,
-      );
-      edited = await session.client.edit(changes(state));
-    }
-
-    if (!edited.ok) {
-      throw new Connect.UsageError(
-        `The host refused the edit: ${edited.problem.title}`,
-      );
-    }
-    // The host may normalize or withhold the code it stores, so the cell version the
-    // edit returned says when the stream has caught up.
-    const written = edited.data.cells[cellId];
-
-    if (!written) {
-      throw new Connect.UsageError(`The host did not report ${cellId} after the edit`);
-    }
-    state = await session.waitFor(
-      (current) => (current.cells.get(cellId)?.version ?? 0) >= written.version,
-    );
+    const code = queryCode(state, text);
+    const cellId =
+      flags.cell === undefined && Session.permits(state, "runtime.execute")
+        ? null
+        : (flags.cell ?? "mori_query");
+    const written = cellId === null ? null : await retain(session, state, cellId, code);
 
     const readiness = await Effect.runPromise(
       Session.readyRuntime(session, {
@@ -492,9 +517,10 @@ export async function query(
       throw new Connect.UsageError("The workspace has no running runtime.");
     }
 
-    const run = await session.client.run({
-      cells: [{ id: cellId, etag: written.etag }],
-    });
+    const run =
+      cellId === null || written === null
+        ? await session.client.execute({ code })
+        : await session.client.run({ cells: [{ id: cellId, etag: written.etag }] });
 
     if (!run.ok) {
       throw new Connect.UsageError(`The host refused the run: ${run.problem.title}`);
@@ -551,7 +577,7 @@ export async function query(
 
     if (execution === undefined) {
       throw new Connect.UsageError(
-        `The run ${settled.state.status} without running ${cellId}.`,
+        `The run ${settled.state.status} without running ${cellId ?? "the query"}.`,
       );
     }
 

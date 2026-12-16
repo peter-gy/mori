@@ -167,15 +167,83 @@ describe("query", () => {
     expect([...state.cells.keys()]).toEqual(["a"]);
   });
 
-  it("sends SQL-looking source verbatim to a custom host", async () => {
+  it("sends SQL-looking source verbatim to a host that describes no syntax", async () => {
     vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     const served = await serve([]);
     await Commands.query(
-      { url: served.api, token: served.token, start: true },
+      { url: served.api, token: served.token, cell: "mori_query", start: true },
       "n1",
       "SELECT 1",
     );
     expect((await read(served, "n1")).cells.get("mori_query")?.code).toBe("SELECT 1");
+  });
+
+  it("runs a query as a scratch execution that leaves the document unchanged", async () => {
+    const printed: Array<string> = [];
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      printed.push(String(chunk));
+      return true;
+    });
+    const served = await serve([
+      { id: Protocol.Schemas.CellId.make("a"), code: "let x = 1" },
+    ]);
+    const before = await read(served, "n1");
+
+    await Commands.query(
+      { url: served.api, token: served.token, start: true },
+      "n1",
+      "show scratch-result",
+    );
+
+    const after = await read(served, "n1");
+    expect(printed.join("")).toContain("scratch-result");
+    expect([...after.cells.keys()]).toEqual(["a"]);
+    expect(after.document?.version).toBe(before.document?.version);
+  });
+
+  it("leaves a query cell another client changed while it wrote and shows that cell", async () => {
+    vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const served = await serve([
+      { id: Protocol.Schemas.CellId.make("q"), code: "show old" },
+    ]);
+    const peer = Session.connect({ url: served.api, token: served.token }).notebook(
+      "n1",
+    );
+    const forward = globalThis.fetch;
+    let raced = false;
+    // The peer's edit lands after mori query read the cell and before its edit arrives.
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const request = new Request(input, init);
+      if (
+        !raced &&
+        request.method === "POST" &&
+        request.url.endsWith("/notebooks/n1/edits")
+      ) {
+        raced = true;
+        const current = await read(served, "n1");
+        const edited = await peer.edit([
+          {
+            kind: "replace_cell",
+            base_etag: current.cells.get("q")?.etag ?? "",
+            cell: { id: "q", code: "show theirs" },
+          },
+        ]);
+        expect(edited.ok).toBe(true);
+      }
+      return forward(request);
+    });
+
+    await expect(
+      Commands.query(
+        { url: served.api, token: served.token, cell: "q", start: true },
+        "n1",
+        "show mine",
+      ),
+    ).rejects.toThrow(
+      "q changed while mori wrote it, so mori left it as the host has it at version 2:\nshow theirs",
+    );
+    expect(raced).toBe(true);
+    expect((await read(served, "n1")).cells.get("q")?.code).toBe("show theirs");
   });
 
   it("writes SQL for a composite notebook under a %%sql marker", async () => {

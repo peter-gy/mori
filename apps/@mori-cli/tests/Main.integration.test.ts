@@ -765,9 +765,9 @@ describe("mori query", () => {
     }
   }, 60_000);
 
-  it("prints the whole query result and retires its preview after a rerun", async () => {
+  it("prints the whole query result and retires its cell's preview after a rerun", async () => {
     const { url, tokenFile, token, notebook } = await jsHost();
-    const args = ["--url", url, "--token-file", tokenFile];
+    const args = ["--cell", "mori_query", "--url", url, "--token-file", tokenFile];
     const data = "🌱".repeat(6000) + "end of output";
     const query = await spawn([
       "query",

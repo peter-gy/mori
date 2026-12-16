@@ -25,7 +25,7 @@ Start with the [local demo](../../README.md#getting-started), then follow the [d
 | `mori hosts`                   | Lists running hosts and their documents                                                                                                                                                                                                                    |
 | `mori inspect [document]`      | Prints the computation graph, freshness, and variables                                                                                                                                                                                                     |
 | `mori watch [document]`        | Streams attachments, edits, runs, and custom events                                                                                                                                                                                                        |
-| `mori query <document> <code>` | Writes a query cell, runs it, and prints the result                                                                                                                                                                                                        |
+| `mori query <document> <code>` | Runs code in a document and prints the result                                                                                                                                                                                                              |
 | `mori audit [document]`        | Runs the auditor agent and prints its report                                                                                                                                                                                                               |
 
 Every command accepts `--help` (`-h`), `--version` (`-v`), `--log-level`, and `--completions <bash|zsh|fish|powershell|sh|pwsh>` from Effect's CLI runtime.
@@ -73,18 +73,20 @@ Set `--data-engine sqlite` for SQLite tabular snapshots and use `"source_1"."dat
 
 ### Run a query
 
-With the demo running, use `mori hosts` to find the workspace ID on the `research_graph.sqlite` row for the demo SQL host. Set `document_id` to that ID. The query adds a cell to the SQLite document and prints 24 rows.
+With the demo running, use `mori hosts` to find the workspace ID on the `research_graph.sqlite` row for the demo SQL host. Set `document_id` to that ID. The query runs as a scratch execution, which leaves the document unchanged, and prints 24 rows.
 
 ```sh
 pixi run mori query "$document_id" \
   'SELECT name, papers, mean_citations FROM venue_impact ORDER BY name'
 ```
 
-`mori query` writes SQL through `mo.sql` on hosts discovered as `mori-sql` or `marimo`, sends source as typed to custom hosts, and exits with status 1 when the query cell does not succeed. With `--no-start`, it stops before writing the cell when the document has no running runtime.
+`mori query` runs the text as a scratch execution on a host that offers `runtime.execute`. Pass `--cell <id>` to keep the query in that cell instead, which is also where it goes, in `mori_query`, on a host without scratch execution. SQL goes into a `mo.sql` call when the host describes its cells as Python, and every other host receives the text as typed. The command exits with status 1 when the query does not succeed. With `--no-start`, it stops before it writes or runs anything when the document has no running runtime.
+
+When another client changes the query cell while `mori query` writes it, the host refuses the edit. The command prints the cell as the host now has it and exits with status 1. Run the query again to replace that version.
 
 `mori inspect` lists each live runtime input with its control type, accepted value and revision. `mori watch` prints committed input changes and reports when the runtime releases an input.
 
-On a composite document, identified by its composite catalog record or discovered as `mori-compose`, `mori query` writes SQL under a `%%sql` marker and any other text as Python. Start the text with a marker line to pick the engine yourself:
+On a composite document, identified by its composite catalog record, `mori query` keeps the query in `mori_query`, with SQL under a `%%sql` marker and any other text as Python. Start the text with a marker line to pick the engine yourself:
 
 ```sh
 mori query <document> $'%%js\nfee * 12'

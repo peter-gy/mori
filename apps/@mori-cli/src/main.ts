@@ -1142,7 +1142,7 @@ const queryCommand = Command.make(
     cell: Flag.String("cell").pipe(
       Flag.optional,
       Flag.withMetavar("ID"),
-      Flag.withDescription("Cell id to write the query into (default mori_query)"),
+      Flag.withDescription("Cell id to keep the query in, such as mori_query"),
     ),
     noStart: Flag.Boolean("no-start").pipe(
       Flag.withDefault(false),
@@ -1172,7 +1172,7 @@ const queryCommand = Command.make(
         ),
       );
     }),
-).pipe(Command.withDescription("Write a query cell, run it, and print the result"));
+).pipe(Command.withDescription("Run code in a document and print the result"));
 
 const auditCommand = Command.make(
   "audit",
