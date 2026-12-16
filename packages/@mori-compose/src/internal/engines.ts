@@ -105,14 +105,17 @@ export const embed = (
     }
 
     const implementation = yield* Effect.tryPromise({
-      try: load,
+      try: async () => {
+        const engine = await load();
+
+        return engine.requires !== undefined && engine.requires.find() === undefined
+          ? undefined
+          : engine;
+      },
       catch: (cause) => failed(declaration, "load", cause),
     });
 
-    if (
-      implementation.requires !== undefined &&
-      implementation.requires.find() === undefined
-    ) {
+    if (implementation === undefined) {
       return undefined;
     }
 

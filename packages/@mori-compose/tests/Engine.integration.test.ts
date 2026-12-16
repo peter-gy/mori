@@ -308,6 +308,23 @@ it.each([
     detail: "The Sums engine failed to load: Cannot find module '@mori/sums/host'",
   },
   {
+    step: "find its program",
+    declaration: {
+      ...sums,
+      load: async () => ({
+        ...implementation,
+        requires: {
+          program: "sums",
+          hint: "Install sums.",
+          find: () => {
+            throw new Error("Cannot search PATH");
+          },
+        },
+      }),
+    },
+    detail: "The Sums engine failed to load: Cannot search PATH",
+  },
+  {
     step: "start",
     declaration: {
       ...sums,
