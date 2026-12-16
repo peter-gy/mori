@@ -14,7 +14,7 @@ import * as Arrow from "apache-arrow";
 import * as Util from "node:util";
 import { Predicate, Schema } from "effect";
 import * as ArrowRows from "./arrow.ts";
-import type * as Messages from "@mori/core/Worker";
+import type * as Messages from "@mori/core/WorkerMessages";
 
 type Media = typeof Messages.Media.Type;
 

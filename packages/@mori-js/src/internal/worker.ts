@@ -43,7 +43,7 @@ import { Predicate, Result, Schema } from "effect";
 import { marked } from "marked";
 import * as Chart from "@mori/design/Chart";
 import * as Charts from "./charts.ts";
-import * as Messages from "@mori/core/Worker";
+import * as Messages from "@mori/core/WorkerMessages";
 import * as Render from "./render.ts";
 
 const port = NodeWorker.parentPort;

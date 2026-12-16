@@ -1,0 +1,187 @@
+/**
+ * The requests and replies exchanged with a cell worker. Both ends decode their
+ * incoming messages because structured cloning carries no type information.
+ *
+ * @module
+ */
+import * as Rows from "@mori/relations";
+import { Schema } from "effect";
+
+/** Protocol media, as the worker renders it. */
+export const Media = Schema.Struct({ mimetype: Schema.String, data: Schema.String });
+
+/** Evaluates one compiled cell or scratch execution. */
+export const Run = Schema.Struct({
+  kind: Schema.Literal("run"),
+  executionId: Schema.String,
+  /** The run the execution belongs to, which a cancellation names. */
+  run: Schema.Number,
+  /** The interrupt count when the execution was sent, which later interrupts exceed. */
+  epoch: Schema.Number,
+  source: Schema.String,
+  /** The cell's name, or its id for an anonymous cell, or `scratch`, which errors name. */
+  label: Schema.String,
+  /** Names the worker supplies itself, which the source receives before its inputs. */
+  provide: Schema.Array(Schema.String),
+  /** Namespace names the execution reads, whose values the source receives in order. */
+  inputs: Schema.Array(Schema.String),
+  /** Names to bind to the values the execution leaves when it succeeds. */
+  outputs: Schema.Array(Schema.String),
+  /** Namespace names whose values to compare before and after, to report changes. */
+  track: Schema.Array(Schema.String),
+});
+
+/**
+ * Binds `name` to a fresh value decoded from JSON text, as an import cell or a live
+ * value does.
+ *
+ * The runtime resolved the text from its spool or its live bindings, so the worker
+ * never reads a value it was not handed.
+ */
+export const Load = Schema.Struct({
+  kind: Schema.Literal("load"),
+  executionId: Schema.String,
+  run: Schema.Number,
+  epoch: Schema.Number,
+  name: Schema.String,
+  text: Schema.String,
+  /** Whether a whole number binds as a floating-point number. */
+  float: Schema.Boolean,
+});
+
+/**
+ * Serializes the value bound to `name` under the transfer contract, as an export cell
+ * does.
+ *
+ * The text arrives as the result's `json`, a table as Arrow IPC in `arrow`, or the
+ * execution fails with the refusal. The writer stops once the text passes `limit`
+ * bytes.
+ */
+export const Export = Schema.Struct({
+  kind: Schema.Literal("export"),
+  executionId: Schema.String,
+  run: Schema.Number,
+  epoch: Schema.Number,
+  name: Schema.String,
+  limit: Schema.Number,
+});
+
+/**
+ * Replaces the value of a live binding the namespace holds and advances its update, so
+ * the cells that read it run with the value a client committed.
+ */
+const Assign = Schema.Struct({
+  kind: Schema.Literal("assign"),
+  name: Schema.String,
+  text: Schema.String,
+  float: Schema.Boolean,
+});
+
+/** Removes names from the namespace. */
+const Forget = Schema.Struct({
+  kind: Schema.Literal("forget"),
+  names: Schema.Array(Schema.String),
+});
+
+/** Stops every execution started so far, including work they left running. */
+const Interrupt = Schema.Struct({ kind: Schema.Literal("interrupt") });
+
+/** Stops the executions of one run, including work they left running. */
+const Cancel = Schema.Struct({ kind: Schema.Literal("cancel"), run: Schema.Number });
+
+/** Samples the value of `name` while it holds the requested revision. */
+const Read = Schema.Struct({
+  kind: Schema.Literal("read"),
+  accept: Schema.optional(Schema.String),
+  id: Schema.Number,
+  name: Schema.String,
+  executionId: Schema.String,
+  update: Schema.Int,
+});
+
+/** A message the worker receives. */
+export const Request = Schema.Union([
+  Run,
+  Load,
+  Export,
+  Assign,
+  Forget,
+  Interrupt,
+  Cancel,
+  Read,
+]);
+
+export type Request = typeof Request.Type;
+
+/** A namespace value as the runtime publishes it. */
+export const Variable = Schema.Struct({
+  name: Schema.String,
+  type: Schema.String,
+  preview: Schema.String,
+});
+
+/** An execution's result. */
+export const Result = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("succeeded"),
+    output: Schema.NullOr(Media),
+    rows: Schema.optionalKey(Rows.Snapshot),
+    variables: Schema.Array(Variable),
+    /** The JSON an export serialized. */
+    json: Schema.optionalKey(Schema.String),
+    /** The Arrow IPC stream an export serialized a table to. */
+    arrow: Schema.optionalKey(Schema.Array(Schema.Uint8Array)),
+  }),
+  Schema.Struct({
+    status: Schema.Literal("failed"),
+    name: Schema.NullOr(Schema.String),
+    message: Schema.String,
+    traceback: Schema.String,
+    /** The cell's one-based line the error came from, when the worker knows. */
+    line: Schema.NullOr(Schema.Number),
+  }),
+  Schema.Struct({ status: Schema.Literal("cancelled") }),
+]);
+
+export type Result = typeof Result.Type;
+
+/** A value sample the worker sends for a read. */
+export const Sample = Schema.Struct({
+  kind: Schema.Literal("sample"),
+  id: Schema.Number,
+  result: Schema.Union([
+    Schema.Struct({
+      encoding: Schema.Literals(["arrow", "json"]),
+      chunks: Schema.Array(Schema.Uint8Array),
+      capturedAt: Schema.String,
+    }),
+    Schema.Struct({ encoding: Schema.Literals(["arrow", "json"]) }),
+    Schema.Struct({ error: Schema.String }),
+    Schema.Null,
+  ]),
+});
+
+/** A message the worker sends. */
+export const Reply = Schema.Union([
+  Sample,
+  /** The worker is ready to evaluate, and runs `version` of its language, if it says. */
+  Schema.Struct({
+    kind: Schema.Literal("ready"),
+    version: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("console"),
+    executionId: Schema.String,
+    stream: Schema.Literals(["stdout", "stderr"]),
+    text: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("done"),
+    executionId: Schema.String,
+    result: Result,
+    /** Tracked values whose contents the execution changed. */
+    updated: Schema.Array(Variable),
+  }),
+]);
+
+export type Reply = typeof Reply.Type;

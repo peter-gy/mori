@@ -23,7 +23,7 @@ import { Result, Schema } from "effect";
 import { LuaFactory } from "wasmoon";
 import * as Chart from "@mori/design/Chart";
 import * as Media from "./media.ts";
-import * as Messages from "@mori/core/Worker";
+import * as Messages from "@mori/core/WorkerMessages";
 
 const port = NodeWorker.parentPort;
 
