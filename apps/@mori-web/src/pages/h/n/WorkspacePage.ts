@@ -15,8 +15,8 @@
 import { Command, Component, Head, Router, UiSchema } from "effect/ui";
 import { Dialog, Menu, Select, ToastProvider } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
-import { Button, Dot, EngineMark, Icon, Logo, Wordmark, engineOf } from "@mori/design";
-import { notebookFileLogo } from "../../../engines.ts";
+import { Button, Dot, EngineMark, Icon, Logo, Wordmark } from "@mori/design";
+import { engineOf, notebookFileLogo } from "../../../engines.ts";
 import * as Gateway from "@mori/view/Gateway";
 import * as Host from "@mori/view/Host";
 import * as Notebook from "@mori/view/Notebook";
@@ -313,7 +313,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
               )
               .attr("title", engineOf(current?.engine ?? "other").label)
               .children(
-                EngineMark(h, current?.engine ?? "other", "sm"),
+                EngineMark(h, engineOf(current?.engine ?? "other"), "sm"),
                 select.value(h.span.class("crumb-value")),
                 Icon(h, "chevron-down", 13),
               ),
@@ -328,7 +328,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                         select
                           .item({ element: h.div.class("md-option"), value: host.id })
                           .children(
-                            EngineMark(h, host.engine, "sm"),
+                            EngineMark(h, engineOf(host.engine), "sm"),
                             h.span
                               .class("md-option-text")
                               .children(
@@ -431,7 +431,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                             h.div
                               .class("md-group-label md-label")
                               .children(
-                                EngineMark(h, summary.engine, "sm"),
+                                EngineMark(h, engineOf(summary.engine), "sm"),
                                 summary.name,
                               ),
                             mine.map((row) =>

@@ -905,7 +905,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
 export class Service extends Context.Service<
   Service,
   Effect.Success<ReturnType<typeof make>>
->()("@mori/sql/SqlHost") {}
+>()("@mori/sql/Workspace") {}
 
 /** Provides a core host suitable for Http.toWebHandler. */
 export const layer = (options: Options = {}) =>

@@ -18,7 +18,7 @@ export const engine: Engine.Engine = {
   name: "Malloy",
   description: "Malloy documents and models whose queries run on DuckDB",
   language: "malloy",
-  logos: ["malloy"],
+  logos: ["malloy", "duckdb"],
   extensions: ["malloynb", "malloy"],
   guides: {
     host: {

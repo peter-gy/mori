@@ -34,7 +34,7 @@ export const python: Engine.Engine = {
   name: "Python",
   description: "Python documents served by marimo",
   language: "python",
-  logos: ["python"],
+  logos: ["python", "marimo"],
   extensions: ["py"],
   guides: {
     cells: `\`%%python\` cells run in a private marimo kernel. A top-level assignment binds a variable, tables from other engines arrive as lists of dicts, and \`input()\` asks a question that pauses the run until input_reply answers it.`,

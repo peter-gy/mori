@@ -6,8 +6,8 @@
 import { Head, Router, UiSchema } from "effect/ui";
 import { Dialog, ToastProvider } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
-import { Button, Dot, Icon, Logo, Tag, Wordmark, engineOf } from "@mori/design";
-import { cellEngineLabel, cellLogo, notebookFileLogo } from "../engines.ts";
+import { Button, Dot, Icon, Logo, Tag, Wordmark } from "@mori/design";
+import { cellEngineLabel, cellLogo, engineOf, notebookFileLogo } from "../engines.ts";
 import type { LogoName } from "@mori/design";
 import * as Gateway from "@mori/view/Gateway";
 import * as Host from "@mori/view/Host";

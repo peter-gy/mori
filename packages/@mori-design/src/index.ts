@@ -88,68 +88,25 @@ export const Kbd = <Msg>(h: Pick<Html.H<Msg>, "kbd">) => h.kbd.class("md-kbd");
 /** A small uppercase label for a group or a column. */
 export const Label = <Msg>(h: Pick<Html.H<Msg>, "span">) => h.span.class("md-label");
 
-/** How the design names and draws an engine. */
+/** How the design names and draws an engine, such as the one a host serves. */
 export interface Engine {
-  readonly id:
-    | "sql"
-    | "js"
-    | "python"
-    | "lua"
-    | "malloy"
-    | "hurl"
-    | "r"
-    | "compose"
-    | "other";
+  /** The engine's kind, such as `sql`, which styles may select. */
+  readonly id: string;
   readonly label: string;
   /**
    * The logos of what runs the engine's cells, such as its databases or its host.
-   * Empty for an engine the design doesn't know, which {@link EngineMark} draws as a
-   * server.
+   * Empty for an engine without logos, which {@link EngineMark} draws as a server.
    */
   readonly logos: ReadonlyArray<LogoName>;
-}
-
-/**
- * The design's name and logos for an engine id such as `sql`, `js`, or `python`.
- *
- * Python runs in marimo, marimo's reference host, so its logos are Python's and
- * marimo's. Composite notebooks list their engines in their catalog record.
- */
-export function engineOf(engine: string): Engine {
-  switch (engine) {
-    case "sql":
-      return { id: "sql", label: "SQL", logos: ["duckdb", "sqlite"] };
-    case "js":
-    case "javascript":
-      return { id: "js", label: "JavaScript", logos: ["javascript"] };
-    case "python":
-      return { id: "python", label: "Python", logos: ["python", "marimo"] };
-    case "lua":
-      return { id: "lua", label: "Lua", logos: ["lua"] };
-    case "malloy":
-      return { id: "malloy", label: "Malloy", logos: ["malloy", "duckdb"] };
-    case "hurl":
-      return { id: "hurl", label: "Hurl", logos: ["hurl"] };
-    case "r":
-      return { id: "r", label: "R", logos: ["r"] };
-    case "compose":
-      return { id: "compose", label: "Composite", logos: [] };
-    default:
-      return {
-        id: "other",
-        label: engine === "unknown" || engine === "other" ? "Custom host" : engine,
-        logos: [],
-      };
-  }
 }
 
 /** A tile with the logos of an engine, such as DuckDB and SQLite for `sql`. */
 export const EngineMark = <Msg>(
   h: Pick<Html.H<Msg>, "span" | "img"> & IconH<Msg>,
-  engine: string,
+  engine: Engine,
   size: "sm" | "md" = "md",
 ) => {
-  const { id, label, logos } = engineOf(engine);
+  const { id, label, logos } = engine;
   const pixels = size === "sm" ? 14 : 18;
 
   return h.span
