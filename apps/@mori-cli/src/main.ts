@@ -20,7 +20,7 @@ import * as AgentShell from "@mori/agent/Shell";
 import { ComposeHost, Engines, Marimo } from "@mori/compose";
 import type * as Host from "@mori/core/Host";
 import type * as Gateway from "@mori/gateway/Gateway";
-import { Hurl, HurlHost, writeExamples as writeHurlExamples } from "@mori/hurl";
+import { implementation as Hurl, make as hurlImplementation } from "@mori/hurl/host";
 import { implementation as Js } from "@mori/js/host";
 import * as FileHost from "@mori/core/FileHost";
 import { implementation as Lua } from "@mori/lua/host";
@@ -86,7 +86,7 @@ const composeEngines = (python: string | undefined, http: Engines.HurlOptions = 
   Engines.js(),
   Engines.lua(),
   Engines.malloy(),
-  ...(Hurl.find() === undefined ? [] : [Engines.hurl(http)]),
+  ...(Hurl.requires?.find() === undefined ? [] : [Engines.hurl(http)]),
   ...(R.requires?.find() === undefined ? [] : [Engines.r()]),
 ];
 
@@ -133,7 +133,7 @@ export const engines = new Map<string, Engine>([
     {
       description: "HTTP requests written in Hurl, whose captures feed later requests",
       build: (path, options) =>
-        HurlHost.layer({ ...options.http, root: NodePath.resolve(path) }),
+        hurlImplementation(options.http).host({ root: NodePath.resolve(path) }),
     },
   ],
   [
@@ -213,7 +213,7 @@ const luaExamples = (paths: Examples.Layout) =>
 
 /** Where the Hurl examples live, beside the other engines' examples. */
 const hurlExamples = (paths: Examples.Layout) =>
-  writeHurlExamples(NodePath.join(NodePath.dirname(paths.js), "hurl"));
+  FileHost.examples(NodePath.join(NodePath.dirname(paths.js), "hurl"), Hurl.examples);
 
 /** Where the Malloy project lives, beside the other engines' examples. */
 const malloyExamples = (paths: Examples.Layout) =>
@@ -653,9 +653,9 @@ const serveHurlCommand = Command.make(
   },
   (config) =>
     Effect.gen(function* () {
-      if (Hurl.find() === undefined) {
+      if (Hurl.requires?.find() === undefined) {
         return yield* Effect.fail(
-          new UsageError(`mori serve hurl needs Hurl. ${Hurl.installHint}`),
+          new UsageError(`mori serve hurl needs Hurl. ${Hurl.requires?.hint}`),
         );
       }
       const http = yield* runAsync(() => Promise.resolve(httpSettings(config)));
@@ -709,11 +709,11 @@ const serveComposeCommand = Command.make(
     Effect.gen(function* () {
       const grants = yield* runAsync(() => Sources.granted(config.grants));
       const http = yield* runAsync(() => Promise.resolve(httpSettings(config)));
-      if (Hurl.find() === undefined) {
+      if (Hurl.requires?.find() === undefined) {
         process.stderr.write(
           paint(
             "dim",
-            `%%hurl cells are off because Hurl is not installed. ${Hurl.installHint}\n`,
+            `%%hurl cells are off because Hurl is not installed. ${Hurl.requires?.hint}\n`,
           ),
         );
       }
@@ -885,7 +885,7 @@ const demoCommand = Command.make(
       const malloy = yield* runAsync(() => malloyExamples(paths));
       const hurl = yield* runAsync(() => hurlExamples(paths));
       const r = yield* runAsync(() => rExamples(paths));
-      const hurlInstalled = Hurl.find() !== undefined;
+      const hurlInstalled = Hurl.requires?.find() !== undefined;
       const rInstalled = R.requires?.find() !== undefined;
       const fromEnv = process.env.MARIMO_CHECKOUT;
       const checkout =
@@ -945,7 +945,7 @@ const demoCommand = Command.make(
           );
           const hurlHost = hurlInstalled
             ? yield* serveHost({
-                host: HurlHost.layer({ ...http, root: hurl }),
+                host: hurlImplementation(http).host({ root: hurl }),
                 port: 0,
                 name: "mori-hurl",
               })
@@ -1209,7 +1209,7 @@ const demoCommand = Command.make(
                   )
                 : paint(
                     "dim",
-                    `  hurl skipped, in its own host and in composite documents: ${Hurl.installHint}`,
+                    `  hurl skipped, in its own host and in composite documents: ${Hurl.requires?.hint}`,
                   ),
               rInstalled
                 ? ""

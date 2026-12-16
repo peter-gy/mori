@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Analysis } from "../src/index.ts";
+import * as Analysis from "../src/Analysis.ts";
 
 describe("manual cells", () => {
   it.each([

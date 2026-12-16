@@ -1,5 +1,5 @@
 /**
- * Finds what each Hurl cell defines and reads, and how the cells connect.
+ * Finds what each Hurl cell defines and reads.
  *
  * A cell holds Hurl entries, each a request with an optional response section. A cell
  * defines the names its `[Captures]` sections capture and its `[Options]` sections set
@@ -13,7 +13,7 @@
  * A cell of comment lines alone is Markdown: its text without each line's `#` renders
  * as the cell's output, and stock `hurl` skips it. A cell whose whole code is
  * `# name = mori.load("handle")` or `# mori.export(name)` is an import or export
- * {@link Form}, which a composite host writes into the notebooks it projects.
+ * form, which a composite host writes into the documents it projects.
  *
  * A request whose method is not GET, HEAD, OPTIONS, or TRACE changes something on the
  * server, unless it is a POST whose GraphQL document holds no mutation. Its cell is
@@ -22,28 +22,21 @@
  * reports them to clients through `mori.syntax`, and {@link parseCell} also reads the
  * entries `hurlfmt` read, so the runtime holds a cell back when either finds a change.
  *
- * {@link analyze} publishes the protocol's `multiple-definitions` and
- * `cycle-dependencies` diagnostics on every cell involved.
- *
  * @module
  */
-import type * as Document from "@mori/core/Document";
-import type * as Protocol from "@mori/core/Protocol";
+import type * as Graph from "@mori/core/Graph";
 import type * as Syntax from "@mori/protocol/Syntax";
 import type * as Hurl from "./Hurl.ts";
 
-/** A finding about a cell, in the protocol's diagnostic form. */
-export type Diagnostic = Protocol.CellAnalysis["diagnostics"][number];
+type Diagnostic = Graph.Diagnostic;
 
-type Range = NonNullable<Diagnostic["range"]>;
+type Range = Graph.Range;
 
 /** An import or export cell form. An import whose handle is null fails if it runs. */
-export type Form =
-  | { readonly kind: "load"; readonly name: string; readonly handle: string | null }
-  | { readonly kind: "export"; readonly name: string };
+export type Form = Exclude<Graph.Form, Graph.Live>;
 
 /** What one cell holds and needs on its own. */
-export interface Cell {
+export interface Cell extends Graph.Cell {
   /** The entries `hurlfmt` read, empty for Markdown, forms, and invalid cells. */
   readonly entries: ReadonlyArray<Hurl.Entry>;
   /** The Markdown a comment-only cell shows, or null. */
@@ -59,16 +52,10 @@ export interface Cell {
   readonly error: Diagnostic | null;
 }
 
-/** A document's analysis together with each cell's own findings. */
-export interface Graph {
-  readonly cells: Readonly<Record<string, Protocol.CellAnalysis>>;
-  readonly sources: ReadonlyMap<string, Cell>;
-}
-
 const source = "hurl";
 
 /** Hurl's template functions, which no variable may be named after. */
-export const functions: ReadonlySet<string> = new Set(["newUuid", "newDate", "getEnv"]);
+const functions: ReadonlySet<string> = new Set(["newUuid", "newDate", "getEnv"]);
 
 /** The methods RFC 9110 calls safe, which only read. */
 const safeMethods = new Set(["GET", "HEAD", "OPTIONS", "TRACE"]);
@@ -417,207 +404,6 @@ export function parseCell(code: string, parsed: Hurl.Parsed): Cell {
             null,
           ),
   };
-}
-
-/** Finds the cycles among cells, each as the set of its members. */
-function cycles(parents: ReadonlyMap<string, ReadonlyArray<string>>) {
-  const index = new Map<string, number>();
-  const low = new Map<string, number>();
-  const stack: Array<string> = [];
-  const onStack = new Set<string>();
-  const found: Array<ReadonlyArray<string>> = [];
-  let counter = 0;
-
-  const visit = (id: string) => {
-    index.set(id, counter);
-    low.set(id, counter);
-    counter++;
-    stack.push(id);
-    onStack.add(id);
-
-    for (const parent of parents.get(id) ?? []) {
-      if (!index.has(parent)) {
-        visit(parent);
-        low.set(id, Math.min(low.get(id) ?? 0, low.get(parent) ?? 0));
-      } else if (onStack.has(parent)) {
-        low.set(id, Math.min(low.get(id) ?? 0, index.get(parent) ?? 0));
-      }
-    }
-
-    if (low.get(id) === index.get(id)) {
-      const members: Array<string> = [];
-
-      for (let member = stack.pop(); member !== undefined; member = stack.pop()) {
-        onStack.delete(member);
-        members.push(member);
-        if (member === id) {
-          break;
-        }
-      }
-      if (members.length > 1 || (parents.get(id) ?? []).includes(id)) {
-        found.push(members);
-      }
-    }
-  };
-
-  for (const id of parents.keys()) {
-    if (!index.has(id)) {
-      visit(id);
-    }
-  }
-
-  return found;
-}
-
-/** What {@link analyze} needs beside the document. */
-export interface Options {
-  /** Each cell's own findings, from {@link parseCell}. */
-  readonly sources: ReadonlyMap<string, Cell>;
-  /** Names the host provides, which a cell reads without a parent. */
-  readonly provided: ReadonlySet<string>;
-  /** Whether a spool backs import and export forms. */
-  readonly spool: boolean;
-}
-
-/** Analyzes every cell of a document from each cell's own findings. */
-export function analyze(document: Document.State, options: Options): Graph {
-  const { sources } = options;
-  const owners = new Map<string, Array<Protocol.CellId>>();
-
-  for (const cell of document.cells.values()) {
-    for (const name of sources.get(cell.id)?.defs ?? []) {
-      owners.set(name, [...(owners.get(name) ?? []), cell.id]);
-    }
-  }
-
-  const refs = new Map<string, Array<string>>();
-  const parents = new Map<string, Array<Protocol.CellId>>();
-  const diagnostics = new Map<string, Array<Diagnostic>>();
-
-  for (const { id } of document.cells.values()) {
-    const parsed = sources.get(id);
-    const names = (parsed?.reads ?? []).filter(
-      (name) => owners.has(name) || !options.provided.has(name),
-    );
-    const from = new Set(names.flatMap((name) => owners.get(name) ?? []));
-
-    from.delete(id);
-    refs.set(id, names);
-    parents.set(id, [...from]);
-    diagnostics.set(id, [
-      ...(parsed?.error ? [parsed.error] : []),
-      ...(parsed?.form && !options.spool
-        ? [
-            error(
-              "spool-unavailable",
-              "This host has no spool, so mori.load and mori.export cannot run here",
-              null,
-            ),
-          ]
-        : []),
-    ]);
-  }
-
-  for (const [name, definers] of owners) {
-    if (definers.length < 2) {
-      continue;
-    }
-    const related = definers.map((cellId) => ({
-      cell_id: cellId,
-      range: null,
-      message: "Defines " + name,
-    }));
-
-    for (const cellId of definers) {
-      diagnostics
-        .get(cellId)
-        ?.push(
-          error("multiple-definitions", "Multiple cells define " + name, null, related),
-        );
-    }
-  }
-
-  const order = [...document.cells.values()].map((cell) => cell.id);
-
-  for (const found of cycles(parents)) {
-    const members = order.filter((id) => found.includes(id));
-    const related = members.flatMap((child) =>
-      members.flatMap((parent) => {
-        if (!(parents.get(child) ?? []).includes(parent)) {
-          return [];
-        }
-        const through = (refs.get(child) ?? []).filter((name) =>
-          (owners.get(name) ?? []).includes(parent),
-        );
-
-        return [
-          {
-            cell_id: child,
-            range: null,
-            message: "Depends on " + parent + " through " + through.join(", "),
-          },
-        ];
-      }),
-    );
-
-    for (const member of members) {
-      diagnostics
-        .get(member)
-        ?.push(
-          error(
-            "cycle-dependencies",
-            "These cells depend on each other",
-            null,
-            related,
-          ),
-        );
-    }
-  }
-
-  const cells: Record<string, Protocol.CellAnalysis> = {};
-
-  for (const id of order) {
-    cells[id] = {
-      defs: sources.get(id)?.defs ?? [],
-      refs: refs.get(id) ?? [],
-      parents: parents.get(id) ?? [],
-      diagnostics: diagnostics.get(id) ?? [],
-    };
-  }
-
-  return { cells, sources };
-}
-
-/** The first error diagnostic on a cell, which keeps it from running. */
-export const blocking = (analysis: Protocol.CellAnalysis | undefined) =>
-  analysis?.diagnostics.find((diagnostic) => diagnostic.severity === "error");
-
-/** Orders cells so each comes after its parents, breaking ties by document order. */
-export function topological(
-  graph: Graph,
-  selected: ReadonlySet<string>,
-  order: ReadonlyArray<string>,
-): Array<string> {
-  const sorted: Array<string> = [];
-  const seen = new Set<string>();
-
-  const visit = (id: string) => {
-    if (seen.has(id) || !selected.has(id)) {
-      return;
-    }
-    seen.add(id);
-
-    for (const parent of graph.cells[id]?.parents ?? []) {
-      visit(parent);
-    }
-    sorted.push(id);
-  };
-
-  for (const id of order) {
-    visit(id);
-  }
-
-  return sorted;
 }
 
 /** An `[Options]` variable line, `variable: name=value`. */

@@ -37,13 +37,14 @@ import { Effect, Fiber, FileSystem, Result, Schema, Scope, Semaphore } from "eff
 import type { Context, Duration, Path } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import { marked } from "marked";
+import * as Graph from "@mori/core/Graph";
 import * as Analysis from "../Analysis.ts";
 import * as Hurl from "../Hurl.ts";
 import * as Policy from "./policy.ts";
 import * as Response from "./response.ts";
 
 /** Whether running a cell runs the cells that read from it, as in marimo. */
-export type OnCellChange = "autorun" | "lazy";
+type OnCellChange = "autorun" | "lazy";
 
 /** The services a run needs on Node. */
 type Platform =
@@ -138,7 +139,7 @@ const failed = (failure: CellFailure, code: string): Protocol.ExecutionOutcome =
   };
 };
 
-const diagnosed = (diagnostic: Analysis.Diagnostic): Protocol.ExecutionOutcome => ({
+const diagnosed = (diagnostic: Graph.Diagnostic): Protocol.ExecutionOutcome => ({
   kind: "failed",
   error: { ...diagnostic, name: null, traceback: null },
 });
@@ -299,10 +300,12 @@ export const make = (options: Options): Backend.Make =>
       for (const cell of document.cells.values()) {
         sources.set(cell.id, yield* options.cell(cell.code));
       }
-      return Analysis.analyze(document, {
-        sources,
-        provided,
+      return Graph.analyze(document, sources, {
+        source: "hurl",
         spool: options.spool !== undefined,
+        transfer: "mori.load and mori.export",
+        provided: (name) => provided.has(name),
+        isPrivate: () => false,
       });
     });
 
@@ -315,7 +318,7 @@ export const make = (options: Options): Backend.Make =>
     };
 
     /** Forgets names whose cell left `document` or no longer defines them. */
-    const prune = (document: Document.State, graph: Analysis.Graph) => {
+    const prune = (document: Document.State, graph: Graph.Graph<Analysis.Cell>) => {
       const gone = [...owners].flatMap(([name, owner]) =>
         document.cells.has(owner) && (graph.cells[owner]?.defs ?? []).includes(name)
           ? []
@@ -338,7 +341,7 @@ export const make = (options: Options): Backend.Make =>
     /** Whether a cell's last result still holds once the run evaluates `rerun`. */
     const currency = (
       document: Document.State,
-      graph: Analysis.Graph,
+      graph: Graph.Graph<Analysis.Cell>,
       rerun: ReadonlySet<string>,
     ) => {
       const memo = new Map<string, boolean>();
@@ -360,7 +363,7 @@ export const make = (options: Options): Backend.Make =>
           last !== undefined &&
           analysis !== undefined &&
           !cell.config.disabled &&
-          Analysis.blocking(analysis) === undefined &&
+          Graph.blocking(analysis) === undefined &&
           last.fingerprint === cell.code_fingerprint &&
           Object.keys(last.inputs).length === refs.length &&
           refs.every((name) => same(revisions.get(name), last.inputs[name] ?? null)) &&
@@ -378,7 +381,7 @@ export const make = (options: Options): Backend.Make =>
      * The cells a run evaluates, in order, and the cells a manual ancestor keeps from
      * running, each with that ancestor.
      */
-    const plan = (run: Backend.CellRun, graph: Analysis.Graph) => {
+    const plan = (run: Backend.CellRun, graph: Graph.Graph<Analysis.Cell>) => {
       const manual = (id: string) => graph.sources.get(id)?.manual === true;
       const requested = new Set<string>(run.cellIds);
       const selected = new Set<string>(requested);
@@ -438,7 +441,7 @@ export const make = (options: Options): Backend.Make =>
       }
 
       return {
-        cells: Analysis.topological(graph, selected, [
+        cells: Graph.topological(graph, selected, [
           ...run.document.cells.keys(),
         ]).flatMap((id) => run.document.cells.get(id) ?? []),
         waiting,
@@ -497,7 +500,7 @@ export const make = (options: Options): Backend.Make =>
     /** The variables a cell's process receives, failing for a name nothing binds. */
     const inputs = Effect.fnUntraced(function* (
       cell: Analysis.Cell,
-      graph: Analysis.Graph,
+      graph: Graph.Graph<Analysis.Cell>,
     ) {
       const variables = new Map(options.variables);
 
@@ -527,7 +530,7 @@ export const make = (options: Options): Backend.Make =>
     const request = Effect.fnUntraced(function* (
       cell: Document.Cell,
       parsed: Analysis.Cell,
-      graph: Analysis.Graph,
+      graph: Graph.Graph<Analysis.Cell>,
       executionId: Protocol.ExecutionId,
       runId: Protocol.RunId,
       directory: string,
@@ -736,7 +739,7 @@ export const make = (options: Options): Backend.Make =>
     const evaluate = (
       cell: Document.Cell,
       parsed: Analysis.Cell,
-      graph: Analysis.Graph,
+      graph: Graph.Graph<Analysis.Cell>,
       executionId: Protocol.ExecutionId,
       runId: Protocol.RunId,
     ): Effect.Effect<
@@ -805,7 +808,7 @@ export const make = (options: Options): Backend.Make =>
         const dependsOn = Object.fromEntries(
           refs.map((name) => [name, revisions.get(name) ?? null]),
         );
-        const blocked = Analysis.blocking(analysis);
+        const blocked = Graph.blocking(analysis);
         const held = waiting.get(cell.id);
         const upstream = (analysis?.parents ?? []).flatMap(
           (parent) => skipped.get(parent) ?? [],

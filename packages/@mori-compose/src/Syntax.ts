@@ -13,7 +13,7 @@
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
 import { implementation as Js } from "@mori/js/host";
 import { implementation as Lua } from "@mori/lua/host";
-import { Analysis as HurlAnalysis } from "@mori/hurl";
+import { implementation as Hurl } from "@mori/hurl/host";
 import { Analysis as MalloyAnalysis } from "@mori/malloy";
 import { implementation as R } from "@mori/r/host";
 import type * as Syntax from "@mori/protocol/Syntax";
@@ -58,7 +58,7 @@ function describe(code: string): Syntax.Description {
     case "malloy":
       return shifted(MalloyAnalysis.describe(parsed.body), parsed);
     case "hurl":
-      return shifted(HurlAnalysis.describe(parsed.body), parsed);
+      return shifted(Hurl.describe(parsed.body), parsed);
     case "r":
       return shifted(R.describe(parsed.body), parsed);
     case "md":

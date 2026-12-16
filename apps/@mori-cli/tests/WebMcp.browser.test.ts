@@ -12,7 +12,7 @@ import * as NodeUrl from "node:url";
 import * as AgentTools from "@mori/agent/Tools";
 import * as WebMcp from "@mori/agent/WebMcp";
 import * as Host from "@mori/core/Host";
-import { HurlHost } from "@mori/hurl";
+import { make as hurlHost } from "@mori/hurl/host";
 import * as GitHub from "@mori/hurl/testing/GitHub";
 import { implementation as Js } from "@mori/js/host";
 import { Effect, Exit, Layer, Schema, Scope } from "effect";
@@ -120,7 +120,7 @@ beforeAll(async () => {
         (served) => Effect.promise(() => served.close()),
       );
       const hurl = yield* serveHost({
-        host: HurlHost.layer({ root: requests, variables: { github: github.url } }),
+        host: hurlHost({ variables: { github: github.url } }).host({ root: requests }),
         port: 0,
         discovery: false,
         name: "mori-hurl",

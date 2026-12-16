@@ -37,7 +37,8 @@ import * as Guides from "./Guide.ts";
 import * as Protocol from "@mori/core/Protocol";
 import type * as Transfer from "@mori/core/Transfer";
 import { implementation as Js } from "@mori/js/host";
-import { Analysis as HurlAnalysis, HurlHost } from "@mori/hurl";
+import type * as Hurl from "@mori/hurl";
+import { make as hurlHost } from "@mori/hurl/host";
 import { implementation as Lua } from "@mori/lua/host";
 import { Analysis as MalloyAnalysis, MalloyHost } from "@mori/malloy";
 import { implementation as R } from "@mori/r/host";
@@ -245,10 +246,7 @@ const malloyForms: Forms = {
 };
 
 /** What `%%hurl` cells may reach and read, as the Hurl host takes it. */
-export type HurlOptions = Pick<
-  HurlHost.Options,
-  "variables" | "secrets" | "allow" | "hostFiles" | "timeout" | "binaries"
->;
+export type HurlOptions = Hurl.Settings;
 
 /**
  * HTTP requests, through a private `@mori/hurl` host whose projections are notebooks in
@@ -263,8 +261,7 @@ export const hurl = (options: HurlOptions = {}): Engine => ({
         NodeFs.mkdir(directory, { recursive: true, mode: 0o700 }),
       );
       const host = yield* build(
-        HurlHost.layer({
-          ...options,
+        hurlHost(options).host({
           root: directory,
           workspace: root,
           onCellChange: "lazy",
@@ -284,13 +281,7 @@ export const hurl = (options: HurlOptions = {}): Engine => ({
   forms: hurlForms,
 });
 
-const hurlForms: Forms = {
-  accepts: HurlAnalysis.isIdentifier,
-  load: (name, handle) => `# ${name} = mori.load(${literal(handle)})`,
-  export: (name) => `# mori.export(${name})`,
-  isForm: (body) => HurlAnalysis.form(body) !== null,
-  declares: () => false,
-};
+const hurlForms: Forms = hurlHost().forms;
 
 /**
  * R, through a private `@mori/r` host whose projections are `.R` files in its folder.

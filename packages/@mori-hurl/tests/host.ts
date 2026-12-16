@@ -10,7 +10,8 @@ import * as Http from "@mori/core/Http";
 import * as Protocol from "@mori/core/Protocol";
 import { Effect, Exit, Layer, Redacted, Schema, Scope } from "effect";
 import { implementation as Js } from "@mori/js/host";
-import { HurlHost } from "../src/index.ts";
+import { make } from "../src/host.ts";
+import type { Settings } from "../src/index.ts";
 import * as GitHub from "./GitHub.ts";
 
 export function data<A, E>(reply: Result<A, E>): A {
@@ -205,9 +206,7 @@ async function listen(host: Host.Interface, token: string) {
  */
 export async function open(
   files: Readonly<Record<string, string>>,
-  options:
-    | Omit<HurlHost.Options, "root">
-    | ((targets: Targets) => Omit<HurlHost.Options, "root">) = {},
+  options: Settings | ((targets: Targets) => Settings) = {},
   { protocol = false }: { readonly protocol?: boolean } = {},
 ): Promise<Opened> {
   const root = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-hurl-test-"));
@@ -271,12 +270,13 @@ export async function open(
       variables.delete(name);
     }
     const host = await Effect.runPromise(
-      HurlHost.make({
-        root,
-        ...chosen,
-        variables: Object.fromEntries(variables),
-        secrets: Object.fromEntries(secrets),
-      }).pipe(Scope.provide(scope)),
+      Host.build(
+        make({
+          ...chosen,
+          variables: Object.fromEntries(variables),
+          secrets: Object.fromEntries(secrets),
+        }).host({ root }),
+      ).pipe(Scope.provide(scope)),
     );
     const served = await listen(host, "hurl");
 

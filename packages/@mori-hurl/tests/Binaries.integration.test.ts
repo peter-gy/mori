@@ -3,7 +3,7 @@ import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "@effect/vitest";
 import { Redacted } from "effect";
-import { Hurl } from "../src/index.ts";
+import * as Hurl from "../src/Hurl.ts";
 import { notebookFile, open, result } from "./host.ts";
 
 const repository = "GET {{github}}/repos/marimo-team/marimo";

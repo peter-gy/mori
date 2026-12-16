@@ -2,7 +2,12 @@ import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { expect, it } from "@effect/vitest";
-import { Analysis, Format, writeExamples } from "../src/index.ts";
+import * as CellFile from "@mori/core/CellFile";
+import * as FileHost from "@mori/core/FileHost";
+import * as Analysis from "../src/Analysis.ts";
+import { implementation } from "../src/host.ts";
+
+const format = CellFile.make("#");
 
 /** Whether a cell is comment lines alone, which renders as Markdown. */
 const prose = (code: string) =>
@@ -14,9 +19,9 @@ it("names a request cell wherever an example's prose names a cell in bold", asyn
   );
 
   try {
-    await writeExamples(directory);
+    await FileHost.examples(directory, implementation.examples);
     for (const file of await NodeFs.readdir(directory)) {
-      const { cells } = Format.parse(
+      const { cells } = format.decode(
         await NodeFs.readFile(NodePath.join(directory, file), "utf8"),
       );
       const requests = new Set(
@@ -45,14 +50,14 @@ it("sends GitHub only reads, and holds every request that changes a host for a n
   );
 
   try {
-    await writeExamples(directory);
+    await FileHost.examples(directory, implementation.examples);
     const shapes = new Map<
       string,
       { manual: Array<string>; parameters: Array<string> }
     >();
 
     for (const file of (await NodeFs.readdir(directory)).toSorted()) {
-      const { cells } = Format.parse(
+      const { cells } = format.decode(
         await NodeFs.readFile(NodePath.join(directory, file), "utf8"),
       );
       const described = cells.flatMap((cell) =>

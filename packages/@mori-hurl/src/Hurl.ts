@@ -33,12 +33,12 @@ import { Duration, Effect, FileSystem, Layer, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 /** Hurl is not installed where mori looks for it. */
-export class HurlMissing extends Schema.TaggedError<HurlMissing>()("HurlMissing", {
+class HurlMissing extends Schema.TaggedError<HurlMissing>()("HurlMissing", {
   message: Schema.String,
 }) {}
 
 /** Hurl could not run, or answered something mori cannot read. */
-export class HurlError extends Schema.TaggedError<HurlError>()("HurlError", {
+class HurlError extends Schema.TaggedError<HurlError>()("HurlError", {
   message: Schema.String,
 }) {}
 
@@ -348,7 +348,7 @@ export const Call = Schema.Struct({
 export type Call = typeof Call.Type;
 
 /** One entry's result. */
-export const EntryResult = Schema.Struct({
+const EntryResult = Schema.Struct({
   index: Schema.Number,
   calls: Schema.Array(Call),
   captures: Schema.Array(Schema.Struct({ name: Schema.String, value: Schema.Json })),
@@ -361,7 +361,7 @@ export const EntryResult = Schema.Struct({
   ),
   curl_cmd: Schema.String,
 });
-export type EntryResult = typeof EntryResult.Type;
+type EntryResult = typeof EntryResult.Type;
 
 const decodeReport = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
@@ -388,7 +388,7 @@ export interface Request {
 }
 
 /** How a run ended, with the bodies of every response it received. */
-export interface Report {
+interface Report {
   /** Hurl's exit code: 0, 3 for a runtime error, 4 for a failed assert. */
   readonly code: number;
   readonly stderr: string;

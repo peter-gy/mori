@@ -152,7 +152,11 @@ async function discover(root: string, formatOf: (path: string) => Format | undef
 
   await visit(root, 0);
 
-  return { found, failures, partial };
+  return {
+    found: found.toSorted((a, b) => a.path.localeCompare(b.path)),
+    failures,
+    partial,
+  };
 }
 
 /** Adds the project to `options.host` and registers every document under its root. */

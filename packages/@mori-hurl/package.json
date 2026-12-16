@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./host": "./src/host.ts",
     "./testing/GitHub": "./tests/GitHub.ts"
   },
   "dependencies": {
