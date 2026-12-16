@@ -137,10 +137,9 @@ type QueuedTask =
  */
 export function spawn(
   handlers: Handlers,
-  binary: string | undefined,
   packages: ReadonlyArray<string>,
 ): Promise<Engine> {
-  const executable = R.find(binary);
+  const executable = R.find();
 
   if (executable === undefined) {
     return Promise.reject(new Error(`Rscript not found. ${R.installHint}`));

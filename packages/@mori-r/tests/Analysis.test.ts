@@ -1,37 +1,52 @@
 import * as Document from "@mori/core/Document";
+import * as Graph from "@mori/core/Graph";
 import * as Protocol from "@mori/core/Protocol";
 import { describe, expect, it } from "@effect/vitest";
-import { Analysis } from "../src/index.ts";
+import * as Analysis from "../src/Analysis.ts";
+import { spec } from "../src/host.ts";
 
-const doc = (cells: Readonly<Record<string, string>>) =>
-  Document.make({
-    notebookId: Protocol.Schemas.NotebookId.make("n1"),
-    cells: Object.entries(cells).map(([id, code]) => ({
-      id: Protocol.Schemas.CellId.make(id),
-      code,
-    })),
-  });
+/** The analysis the R host publishes for `cells`. */
+const graph = (cells: Readonly<Record<string, string>>, spool = false) =>
+  Graph.analyze(
+    Document.make({
+      notebookId: Protocol.Schemas.NotebookId.make("n1"),
+      cells: Object.entries(cells).map(([id, code]) => ({
+        id: Protocol.Schemas.CellId.make(id),
+        code,
+      })),
+    }),
+    spec.parse,
+    {
+      source: "r",
+      spool,
+      transfer: spec.transfer ?? "mori.load and mori.export",
+      provided: spec.provided ?? (() => false),
+      isPrivate: spec.isPrivate ?? ((name) => name.startsWith("_")),
+    },
+  ).cells;
+
+const analyzed = (cells: Readonly<Record<string, string>>, spool = false) => ({
+  cells: graph(cells, spool),
+});
 
 describe("R analysis", () => {
   it("tracks top-level bindings (<-, =, ->), local function scopes, pipes, and formulas", () => {
-    const graph = Analysis.analyze(
-      doc({
-        data: [
-          "scale_factor <- 2.5",
-          "offset = 10",
-          "c(1, 2, 3) -> raw_vals",
-          "transform_vals <- function(xs, bias = offset) {",
-          "  local_tmp <- xs * scale_factor",
-          "  local_tmp + bias",
-          "}",
-        ].join("\n"),
-        summary: [
-          ".hidden <- 2",
-          "result <- raw_vals |> transform_vals()",
-          "fit <- lm(y ~ x, data = df)",
-        ].join("\n"),
-      }),
-    );
+    const graph = analyzed({
+      data: [
+        "scale_factor <- 2.5",
+        "offset = 10",
+        "c(1, 2, 3) -> raw_vals",
+        "transform_vals <- function(xs, bias = offset) {",
+        "  local_tmp <- xs * scale_factor",
+        "  local_tmp + bias",
+        "}",
+      ].join("\n"),
+      summary: [
+        ".hidden <- 2",
+        "result <- raw_vals |> transform_vals()",
+        "fit <- lm(y ~ x, data = df)",
+      ].join("\n"),
+    });
 
     expect(graph.cells.data?.defs).toEqual([
       "scale_factor",
@@ -47,15 +62,15 @@ describe("R analysis", () => {
   });
 
   it("resolves a call only to a cell that may define a function", () => {
-    const graph = Analysis.analyze(
-      doc({
+    const graph = analyzed(
+      {
         helper: "rescale <- function(x) x / max(x)",
         bridged: "c <- mori$load(NULL)",
         size: "n <- mori$live(3, min = 1, max = 5, step = 1)",
         called: "y <- rescale(c(1, 2))\nz <- dplyr::summarise(rows, k = n())",
         read: "w <- c\nv <- n + 1",
-      }),
-      { spool: true },
+      },
+      true,
     );
 
     expect(graph.cells.called?.refs).toEqual(["rows", "rescale"]);
@@ -71,22 +86,6 @@ describe("R analysis", () => {
 
     expect(cell.reads.toSorted()).toEqual(["cars", "k"]);
     expect(cell.calls.toSorted()).toEqual(["bquote", "lm", "quote"]);
-  });
-
-  it("detects multiple definitions and dependency cycles", () => {
-    const dup = Analysis.analyze(doc({ a: "x <- 1", b: "x <- 2" }));
-
-    expect(dup.cells.a?.diagnostics.map((d) => d.kind)).toContain(
-      "multiple-definitions",
-    );
-    expect(dup.cells.b?.diagnostics.map((d) => d.kind)).toContain(
-      "multiple-definitions",
-    );
-
-    const cyc = Analysis.analyze(doc({ a: "x <- y + 1", b: "y <- x + 1" }));
-
-    expect(cyc.cells.a?.diagnostics.map((d) => d.kind)).toContain("cycle-dependencies");
-    expect(cyc.cells.b?.diagnostics.map((d) => d.kind)).toContain("cycle-dependencies");
   });
 
   it("parses mori$live, mori$load, and mori$export forms", () => {

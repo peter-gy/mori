@@ -7,7 +7,8 @@ import * as Os from "node:os";
 import * as Path from "node:path";
 import { ComposeHost, Engines, Format } from "@mori/compose";
 import * as Protocol from "@mori/core/Protocol";
-import { LuaHost, writeExamples } from "@mori/lua";
+import * as FileHost from "@mori/core/FileHost";
+import { implementation as Lua } from "@mori/lua/host";
 import { Effect, Exit, Scope } from "effect";
 import * as Playwright from "playwright";
 import { afterAll, beforeAll, expect, inject, it } from "vite-plus/test";
@@ -45,7 +46,7 @@ const sales = Format.encode({
 beforeAll(async () => {
   directory = await Fs.mkdtemp(Path.join(Os.tmpdir(), "mori-lua-browser-"));
   const web = inject("web");
-  const lua = await writeExamples(Path.join(directory, "lua"));
+  const lua = await FileHost.examples(Path.join(directory, "lua"), Lua.examples);
   // Each viewport opens its own copy, so each starts from a fresh runtime.
   await Fs.copyFile(Path.join(lua, "physics.lua"), Path.join(lua, "phone.lua"));
   const compose = Path.join(directory, "compose");
@@ -56,7 +57,7 @@ beforeAll(async () => {
   const served = await Effect.runPromise(
     Effect.gen(function* () {
       const luaHost = yield* serveHost({
-        host: LuaHost.layer({ root: lua }),
+        host: Lua.host({ root: lua }),
         port: 0,
         discovery: false,
         name: "mori-lua",

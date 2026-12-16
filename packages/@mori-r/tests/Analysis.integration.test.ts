@@ -10,7 +10,9 @@ import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "@effect/vitest";
 import { Schema } from "effect";
-import { Analysis, Format, R } from "../src/index.ts";
+import * as CellFile from "@mori/core/CellFile";
+import * as Analysis from "../src/Analysis.ts";
+import * as R from "../src/R.ts";
 
 /** Free names as codetools reports them for code run as a function body. */
 const Globals = Schema.Struct({
@@ -118,9 +120,11 @@ describe("R analysis against codetools", () => {
     const cells = (
       await Promise.all(
         files.map(async (name) =>
-          Format.parse(
-            await NodeFs.readFile(NodePath.join(examples.pathname, name), "utf8"),
-          ).cells.map((cell) => cell.code),
+          CellFile.make("#")
+            .decode(
+              await NodeFs.readFile(NodePath.join(examples.pathname, name), "utf8"),
+            )
+            .cells.map((cell) => cell.code),
         ),
       )
     )

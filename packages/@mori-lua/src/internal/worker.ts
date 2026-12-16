@@ -23,7 +23,7 @@ import { Result, Schema } from "effect";
 import { LuaFactory } from "wasmoon";
 import * as Chart from "@mori/design/Chart";
 import * as Media from "./media.ts";
-import * as Messages from "./messages.ts";
+import * as Messages from "@mori/core/Worker";
 
 const port = NodeWorker.parentPort;
 
@@ -334,6 +334,9 @@ port?.on("message", (message: unknown) => {
   const request = decodeRequest(message);
 
   switch (request.kind) {
+    case "interrupt":
+      // The prelude's count hook reads the interrupt counter in shared memory.
+      break;
     case "cancel":
       cancelled.add(request.run);
       break;

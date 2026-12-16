@@ -43,7 +43,7 @@ import { Predicate, Result, Schema } from "effect";
 import { marked } from "marked";
 import * as Chart from "@mori/design/Chart";
 import * as Charts from "./charts.ts";
-import * as Messages from "./messages.ts";
+import * as Messages from "@mori/core/Worker";
 import * as Render from "./render.ts";
 
 const port = NodeWorker.parentPort;
@@ -289,7 +289,7 @@ async function evaluate(
 
   try {
     const compiled: unknown = NodeVm.runInThisContext(request.source, {
-      filename: request.filename,
+      filename: filenameOf(request),
     });
 
     if (!isCompiled(compiled)) {
@@ -326,7 +326,7 @@ async function evaluate(
   } catch (error) {
     return stopped(context)
       ? { status: "cancelled" }
-      : failure(error, request.filename);
+      : failure(error, filenameOf(request));
   }
 }
 
@@ -342,7 +342,7 @@ async function run(request: typeof Messages.Run.Type) {
   // The race keeps the rejection handled when the execution ends first.
   abandoned.catch(() => undefined);
   current = { context, abandon: () => reject(new Interrupted()) };
-  latest.set(request.filename, request.executionId);
+  latest.set(filenameOf(request), request.executionId);
 
   try {
     const result = await storage.run(context, () =>
@@ -475,6 +475,10 @@ function exported(request: typeof Messages.Export.Type): Messages.Result {
 
 const decodeRequest = Schema.decodeUnknownSync(Messages.Request);
 
+/** The script name stack traces show for an execution, which identifies its cell. */
+const filenameOf = (request: typeof Messages.Run.Type) =>
+  "cell:" + encodeURIComponent(request.label);
+
 port?.on("message", (message: unknown) => {
   const request = decodeRequest(message);
 
@@ -536,7 +540,7 @@ port?.on("message", (message: unknown) => {
     case "run":
       void run(request)
         .catch((error: unknown) => ({
-          result: failure(error, request.filename),
+          result: failure(error, filenameOf(request)),
           updated: [],
         }))
         .then(({ result, updated }) =>

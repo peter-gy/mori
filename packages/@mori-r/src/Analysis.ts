@@ -1,6 +1,6 @@
 /**
- * Finds what each R cell defines and reads, how cells connect, and which cells
- * declare source parameters, live bindings, or composite transfer forms.
+ * Finds what each R cell defines and reads, and which cells declare source
+ * parameters, live bindings, or composite transfer forms.
  *
  * A cell defines the names its top-level `<-`, `=`, `->`, and `<<-` assignments bind.
  * Names starting with `.` stay private to the cell. Free names split the way
@@ -11,57 +11,27 @@
  * or that base R and the mori prelude do not provide, and to the functions it calls that
  * another cell may define as a function. A value from `mori$load` or `mori$live` is
  * never a function, because R skips non-function bindings when it looks up a call, so a
- * call never reads it. The cells defining a cell's refs are its parents.
+ * call never reads it.
  *
- * {@link analyze} publishes the protocol's `multiple-definitions`, `cycle-dependencies`,
- * and `syntax-error` diagnostics. {@link describe} reports `"r"` as the LSP language
+ * A cell that does not parse gets a `syntax-error`. {@link describe} reports `"r"` as the LSP language
  * identifier and extracts source parameters from cells whose statements assign scalar
  * number, string, or boolean literals.
  *
  * @module
  */
-import type * as Document from "@mori/core/Document";
-import type * as Protocol from "@mori/core/Protocol";
+import type * as Cells from "@mori/core/Cells";
+import type * as Graph from "@mori/core/Graph";
 import * as Bindings from "@mori/protocol/Bindings";
 import * as Syntax from "@mori/protocol/Syntax";
 import type { Schema } from "effect";
 
-type Diagnostic = Protocol.CellAnalysis["diagnostics"][number];
-type Range = NonNullable<Diagnostic["range"]>;
+type Diagnostic = Graph.Diagnostic;
+type Range = Graph.Range;
 
-/** A cell that reads one transferred value from the host's spool. */
-export interface Import {
-  readonly kind: "load";
-  readonly name: string;
-  readonly handle: string | null;
-}
-
-/** A cell that writes one variable's value to the host's spool. */
-export interface Export {
-  readonly kind: "export";
-  readonly name: string;
-}
-
-/** A cell that declares one live value the runtime binds and updates in place. */
-export type Live =
-  | {
-      readonly kind: "live";
-      readonly name: string;
-      readonly value: Schema.Json;
-      readonly control: Bindings.Control;
-      readonly problem: null;
-    }
-  | {
-      readonly kind: "live";
-      readonly name: string;
-      readonly problem: string;
-    };
-
-/** One of the three forms the R runtime recognizes on a single-statement cell. */
-export type Form = Import | Export | Live;
+type Form = Graph.Form;
 
 /** One parsed cell's static bindings, reads, form, and error. */
-export interface Cell {
+export interface Cell extends Cells.Cell {
   readonly text: string | null;
   readonly defs: ReadonlyArray<string>;
   /** Free names the cell reads as values. */
@@ -70,15 +40,11 @@ export interface Cell {
   readonly calls: ReadonlyArray<string>;
   /** Packages the cell's top-level `library()` and `require()` calls attach. */
   readonly attaches: ReadonlyArray<string>;
+  /** Names the cell assigns, which scratch code reads from the namespace first. */
+  readonly assigned?: ReadonlyArray<string> | undefined;
   readonly sites: ReadonlyMap<string, Range>;
   readonly error: Diagnostic | null;
   readonly form: Form | null;
-}
-
-/** The analysis of one document revision, with the parsed cell behind each id. */
-export interface Graph {
-  readonly cells: Readonly<Record<string, Protocol.CellAnalysis>>;
-  readonly sources: ReadonlyMap<string, Cell>;
 }
 
 const isPrivate = (name: string) => name.startsWith(".") || name.startsWith("_");
@@ -1765,7 +1731,7 @@ function moriCall(node: Expr, method: string): ReadonlyArray<CallArg> | undefine
   return node.args;
 }
 
-function liveOf(name: string, args: ReadonlyArray<CallArg>): Live {
+function liveOf(name: string, args: ReadonlyArray<CallArg>): Graph.Live {
   const [first, ...rest] = args;
 
   if (first === undefined || first.name !== null || first.value === null) {
@@ -2267,256 +2233,11 @@ export function parseCell(code: string): Cell {
       (name) => !declared.has(name) && !walked.reads.has(name),
     ),
     attaches: statements.flatMap(attached),
+    assigned: defs,
     sites,
     error: null,
     form: null,
   };
-}
-
-/** Finds strongly connected cell cycles (Tarjan's algorithm). */
-function cycles(parents: ReadonlyMap<string, ReadonlyArray<string>>) {
-  const index = new Map<string, number>();
-  const low = new Map<string, number>();
-  const stack: Array<string> = [];
-  const active = new Set<string>();
-  const found: Array<Array<string>> = [];
-
-  const visit = (id: string) => {
-    const at = index.size;
-
-    index.set(id, at);
-    low.set(id, at);
-    stack.push(id);
-    active.add(id);
-
-    for (const parent of parents.get(id) ?? []) {
-      if (!index.has(parent)) {
-        visit(parent);
-        low.set(id, Math.min(low.get(id) ?? at, low.get(parent) ?? at));
-      } else if (active.has(parent)) {
-        low.set(id, Math.min(low.get(id) ?? at, index.get(parent) ?? at));
-      }
-    }
-
-    if (low.get(id) !== at) {
-      return;
-    }
-    const members: Array<string> = [];
-
-    for (let member = stack.pop(); member !== undefined; member = stack.pop()) {
-      active.delete(member);
-      members.push(member);
-      if (member === id) {
-        break;
-      }
-    }
-    if (members.length > 1 || (parents.get(id) ?? []).includes(id)) {
-      found.push(members);
-    }
-  };
-
-  for (const id of parents.keys()) {
-    if (!index.has(id)) {
-      visit(id);
-    }
-  }
-
-  return found;
-}
-
-/** Analyzes every cell of one document revision. */
-export function analyze(
-  document: Document.State,
-  options: { readonly spool?: boolean | undefined } = {},
-): Graph {
-  const sources = new Map<string, Cell>();
-  const owners = new Map<string, Array<Protocol.CellId>>();
-
-  for (const cell of document.cells.values()) {
-    const parsed = parseCell(cell.code);
-
-    sources.set(cell.id, parsed);
-    for (const name of parsed.defs) {
-      owners.set(name, [...(owners.get(name) ?? []), cell.id]);
-    }
-  }
-
-  const refs = new Map<string, Array<string>>();
-  const parents = new Map<string, Array<Protocol.CellId>>();
-  const diagnostics = new Map<string, Array<Diagnostic>>();
-
-  // A value that crossed from another engine or a live input is data, so a call
-  // never resolves to it.
-  const callable = new Set(
-    [...owners].flatMap(([name, definers]) =>
-      definers.some((cellId) => {
-        const kind = sources.get(cellId)?.form?.kind;
-
-        return kind !== "load" && kind !== "live";
-      })
-        ? [name]
-        : [],
-    ),
-  );
-
-  for (const { id } of document.cells.values()) {
-    const parsed = sources.get(id);
-    const names = [
-      ...(parsed?.reads ?? []).filter(
-        (name) => !isPrivate(name) && (owners.has(name) || !provided.has(name)),
-      ),
-      ...(parsed?.calls ?? []).filter((name) => !isPrivate(name) && callable.has(name)),
-    ];
-    const from = new Set(names.flatMap((name) => owners.get(name) ?? []));
-
-    from.delete(id);
-    refs.set(id, names);
-    parents.set(id, [...from]);
-    diagnostics.set(id, [
-      ...(parsed?.error ? [parsed.error] : []),
-      ...(parsed?.form?.kind === "live" && parsed.form.problem !== null
-        ? [makeError("invalid-live-value", parsed.form.problem, null)]
-        : []),
-      ...(parsed?.form && parsed.form.kind !== "live" && options.spool !== true
-        ? [
-            makeError(
-              "spool-unavailable",
-              "This host has no spool, so mori$load and mori$export cannot run here",
-              null,
-            ),
-          ]
-        : []),
-    ]);
-  }
-
-  for (const [name, definers] of owners) {
-    if (definers.length < 2) {
-      continue;
-    }
-    const related = definers.map((cellId) => ({
-      cell_id: cellId,
-      range: sources.get(cellId)?.sites.get(name) ?? null,
-      message: "Defines " + name,
-    }));
-
-    for (const cellId of definers) {
-      diagnostics
-        .get(cellId)
-        ?.push(
-          makeError(
-            "multiple-definitions",
-            "Multiple cells define " + name,
-            sources.get(cellId)?.sites.get(name) ?? null,
-            related,
-          ),
-        );
-    }
-  }
-
-  const order = [...document.cells.values()].map((cell) => cell.id);
-
-  for (const found of cycles(parents)) {
-    const members = order.filter((id) => found.includes(id));
-    const related = members.flatMap((child) =>
-      members.flatMap((parent) => {
-        if (!(parents.get(child) ?? []).includes(parent)) {
-          return [];
-        }
-        const through = (refs.get(child) ?? []).filter((name) =>
-          (owners.get(name) ?? []).includes(parent),
-        );
-
-        return [
-          {
-            cell_id: child,
-            range: null,
-            message: "Depends on " + parent + " through " + through.join(", "),
-          },
-        ];
-      }),
-    );
-
-    for (const member of members) {
-      diagnostics
-        .get(member)
-        ?.push(
-          makeError(
-            "cycle-dependencies",
-            "These cells depend on each other",
-            null,
-            related,
-          ),
-        );
-    }
-  }
-
-  const cells: Record<string, Protocol.CellAnalysis> = {};
-
-  for (const id of sources.keys()) {
-    cells[id] = {
-      defs: sources.get(id)?.defs ?? [],
-      refs: refs.get(id) ?? [],
-      parents: parents.get(id) ?? [],
-      diagnostics: diagnostics.get(id) ?? [],
-    };
-  }
-
-  return { cells, sources };
-}
-
-/** The first error diagnostic on a cell, which keeps it from running. */
-export const blocking = (analysis: Protocol.CellAnalysis | undefined) =>
-  analysis?.diagnostics.find((diagnostic) => diagnostic.severity === "error");
-
-/** Orders cells so each comes after its parents, breaking ties by document order. */
-export function topological(
-  graph: Graph,
-  selected: ReadonlySet<string>,
-  order: ReadonlyArray<string>,
-): Array<string> {
-  const sorted: Array<string> = [];
-  const seen = new Set<string>();
-
-  const visit = (id: string) => {
-    if (seen.has(id) || !selected.has(id)) {
-      return;
-    }
-    seen.add(id);
-    for (const parent of graph.cells[id]?.parents ?? []) {
-      visit(parent);
-    }
-    sorted.push(id);
-  };
-
-  for (const id of order) {
-    visit(id);
-  }
-
-  return sorted;
-}
-
-/** The cells that read, directly or not, from any of `roots`. */
-export function descendants(graph: Graph, roots: Iterable<string>): Set<string> {
-  const children = new Map<string, Array<string>>();
-
-  for (const [id, cell] of Object.entries(graph.cells)) {
-    for (const parent of cell.parents ?? []) {
-      children.set(parent, [...(children.get(parent) ?? []), id]);
-    }
-  }
-  const found = new Set<string>();
-  const queue = [...roots];
-
-  for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
-    for (const child of children.get(id) ?? []) {
-      if (!found.has(child)) {
-        found.add(child);
-        queue.push(child);
-      }
-    }
-  }
-
-  return found;
 }
 
 function parameterLiteral(code: string, node: Expr): Syntax.Literal | undefined {

@@ -20,9 +20,7 @@ export const format = CellFile.make("//");
 
 /** Writes the engine's examples into `root`, as `mori examples` does. */
 export const examples = (root: string): Promise<string> =>
-  FileHost.examples(root, async (directory) => {
-    await implementation.examples?.(directory);
-  });
+  FileHost.examples(root, implementation.examples);
 
 /** A JavaScript host serving `options.root`, for the lifetime of the scope. */
 export const make = (options: Engine.Options) =>

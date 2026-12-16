@@ -11,7 +11,7 @@
  * every binding, while its results and their variables stay published. A restart ends
  * the runtime and publishes its replacement `starting`. So does a reset, which an engine
  * reports when it terminated a worker that ignored an interrupt and so lost every
- * value the runtime held, as `engine.ts` in @mori/js and @mori/lua do.
+ * value the runtime held, as `Worker.ts` in @mori/core does.
  *
  * Cell `a` binds `x` and cell `b` reads it. Two sets of rules hold the shipped code.
  * Freshness is the protocol's: a result is current exactly when its fingerprint matches
@@ -22,8 +22,7 @@
  * @covers packages/@mori-clients/src/Freshness.ts 119ba6b2b0686ddb
  * @covers packages/@mori-core/src/Notebook.ts a8880e8e0e7cc97c
  * @covers packages/@mori-core/src/internal/executions.ts 133ea05cab3fa4e6
- * @covers packages/@mori-js/src/internal/engine.ts 1152a2e689b7f6a8
- * @covers packages/@mori-lua/src/internal/engine.ts 63bc91b28f470f4a
+ * @covers packages/@mori-core/src/Worker.ts 1d852be40fb11ae3
  * @bounds two cells, two runtimes, three executions, one edit of `a`
  * @module
  */

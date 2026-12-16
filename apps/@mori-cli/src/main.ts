@@ -22,10 +22,11 @@ import type * as Host from "@mori/core/Host";
 import type * as Gateway from "@mori/gateway/Gateway";
 import { Hurl, HurlHost, writeExamples as writeHurlExamples } from "@mori/hurl";
 import { implementation as Js } from "@mori/js/host";
-import { LuaHost, writeExamples as writeLuaExamples } from "@mori/lua";
+import * as FileHost from "@mori/core/FileHost";
+import { implementation as Lua } from "@mori/lua/host";
 import { MalloyHost, writeExamples as writeMalloyExamples } from "@mori/malloy";
 import { stateDir } from "@mori/protocol/Discovery";
-import { R, RHost, writeExamples as writeRExamples } from "@mori/r";
+import { implementation as R } from "@mori/r/host";
 import { checkSqliteNode, SqlHost } from "@mori/sql";
 import type { CellFormat } from "@mori/sql";
 import { Cause, Console, Effect, Exit, Fiber, Layer, Option, Redacted } from "effect";
@@ -86,7 +87,7 @@ const composeEngines = (python: string | undefined, http: Engines.HurlOptions = 
   Engines.lua(),
   Engines.malloy(),
   ...(Hurl.find() === undefined ? [] : [Engines.hurl(http)]),
-  ...(R.find() === undefined ? [] : [Engines.r()]),
+  ...(R.requires?.find() === undefined ? [] : [Engines.r()]),
 ];
 
 /** The engines `mori serve` offers. */
@@ -117,7 +118,7 @@ export const engines = new Map<string, Engine>([
     "lua",
     {
       description: "Lua documents with live inputs and drawings, evaluated in a worker",
-      build: (path) => LuaHost.layer({ root: NodePath.resolve(path) }),
+      build: (path) => Lua.host({ root: NodePath.resolve(path) }),
     },
   ],
   [
@@ -139,7 +140,7 @@ export const engines = new Map<string, Engine>([
     "r",
     {
       description: "R documents with live inputs, tables, and ggplot2 charts",
-      build: (path) => RHost.layer({ root: NodePath.resolve(path) }),
+      build: (path) => R.host({ root: NodePath.resolve(path) }),
     },
   ],
   [
@@ -208,7 +209,7 @@ async function readCredential(
 
 /** Where the Lua examples live, beside the other engines' examples. */
 const luaExamples = (paths: Examples.Layout) =>
-  writeLuaExamples(NodePath.join(NodePath.dirname(paths.js), "lua"));
+  FileHost.examples(NodePath.join(NodePath.dirname(paths.js), "lua"), Lua.examples);
 
 /** Where the Hurl examples live, beside the other engines' examples. */
 const hurlExamples = (paths: Examples.Layout) =>
@@ -220,7 +221,7 @@ const malloyExamples = (paths: Examples.Layout) =>
 
 /** Where the R examples live, beside the other engines' examples. */
 const rExamples = (paths: Examples.Layout) =>
-  writeRExamples(NodePath.join(NodePath.dirname(paths.js), "r"));
+  FileHost.examples(NodePath.join(NodePath.dirname(paths.js), "r"), R.examples);
 
 /** The built web app the flags name, or a usage error telling how to build it. */
 function resolveWebBuild(webDir: string | undefined) {
@@ -672,9 +673,9 @@ const serveRCommand = Command.make(
   },
   (config) =>
     Effect.gen(function* () {
-      if (R.find() === undefined) {
+      if (R.requires?.find() === undefined) {
         return yield* Effect.fail(
-          new UsageError(`mori serve r needs Rscript. ${R.installHint}`),
+          new UsageError(`mori serve r needs Rscript. ${R.requires?.hint}`),
         );
       }
       yield* runServe("r", config, {});
@@ -716,11 +717,11 @@ const serveComposeCommand = Command.make(
           ),
         );
       }
-      if (R.find() === undefined) {
+      if (R.requires?.find() === undefined) {
         process.stderr.write(
           paint(
             "dim",
-            `%%r cells are off because Rscript is not installed. ${R.installHint}\n`,
+            `%%r cells are off because Rscript is not installed. ${R.requires?.hint}\n`,
           ),
         );
       }
@@ -885,7 +886,7 @@ const demoCommand = Command.make(
       const hurl = yield* runAsync(() => hurlExamples(paths));
       const r = yield* runAsync(() => rExamples(paths));
       const hurlInstalled = Hurl.find() !== undefined;
-      const rInstalled = R.find() !== undefined;
+      const rInstalled = R.requires?.find() !== undefined;
       const fromEnv = process.env.MARIMO_CHECKOUT;
       const checkout =
         Option.getOrUndefined(config.marimo) ?? (fromEnv === "" ? undefined : fromEnv);
@@ -912,7 +913,7 @@ const demoCommand = Command.make(
             name: "mori-js",
           });
           const luaHost = yield* serveHost({
-            host: LuaHost.layer({ root: lua }),
+            host: Lua.host({ root: lua }),
             port: 0,
             name: "mori-lua",
           });
@@ -923,7 +924,7 @@ const demoCommand = Command.make(
           });
           const rHost = rInstalled
             ? yield* serveHost({
-                host: RHost.layer({ root: r }),
+                host: R.host({ root: r }),
                 port: 0,
                 name: "mori-r",
               })
@@ -1214,7 +1215,7 @@ const demoCommand = Command.make(
                 ? ""
                 : paint(
                     "dim",
-                    `  r skipped, in its own host and in composite documents: ${R.installHint}`,
+                    `  r skipped, in its own host and in composite documents: ${R.requires?.hint}`,
                   ),
               "",
               Web.describe(served, config.printLaunchLink),

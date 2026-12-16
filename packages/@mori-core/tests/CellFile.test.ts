@@ -2,7 +2,7 @@ import { expect, it } from "@effect/vitest";
 import * as CellFile from "../src/CellFile.ts";
 import * as Protocol from "../src/Protocol.ts";
 
-const Format = CellFile.make("//");
+const format = CellFile.make("//");
 
 const text = [
   '// @app {"width":"medium"}',
@@ -23,7 +23,7 @@ const text = [
 ].join("\n");
 
 it("reads cells, names, settings, and app config", () => {
-  expect(Format.decode(text)).toEqual({
+  expect(format.decode(text)).toEqual({
     appConfig: { width: "medium" },
     cells: [
       { id: "growth", name: "growth", code: "const growth = 0.08;", config: {} },
@@ -40,21 +40,21 @@ it("reads cells, names, settings, and app config", () => {
 });
 
 it("writes a file that reads back to the same text", () => {
-  expect(Format.encode(Format.decode(text))).toBe(text);
+  expect(format.encode(format.decode(text))).toBe(text);
 });
 
 it("reads a file without markers as one cell and numbers repeated names", () => {
-  expect(Format.decode("\nconst a = 1;\n").cells).toEqual([
+  expect(format.decode("\nconst a = 1;\n").cells).toEqual([
     { id: "cell-1", name: "_", code: "\nconst a = 1;", config: {} },
   ]);
   expect(
-    Format.decode("// @cell a\n1\n\n// @cell a\n2\n").cells.map((cell) => cell.id),
+    format.decode("// @cell a\n1\n\n// @cell a\n2\n").cells.map((cell) => cell.id),
   ).toEqual(["a", "cell-2"]);
 });
 
 it("writes names that are not single words as anonymous cells", () => {
   expect(
-    Format.encode({
+    format.encode({
       appConfig: {},
       cells: [
         {
@@ -69,7 +69,7 @@ it("writes names that are not single words as anonymous cells", () => {
 });
 
 it("rejects settings that are not cell settings", () => {
-  expect(() => Format.decode('// @cell a {"disabled":"yes"}\n1\n')).toThrow();
+  expect(() => format.decode('// @cell a {"disabled":"yes"}\n1\n')).toThrow();
 });
 
 it("escapes code lines that look like markers so a cell reads back whole", () => {
@@ -81,17 +81,54 @@ it("escapes code lines that look like markers so a cell reads back whole", () =>
       config: {},
     },
   ];
-  const written = Format.encode({ appConfig: {}, cells });
+  const written = format.encode({ appConfig: {}, cells });
 
   expect(written).toBe(
     "// @cell doc\nconst doc = `\n// \\@cell inner\n// \\\\@cell {}\n// \\\\\\@cell\n`;\n",
   );
-  expect(Format.decode(written).cells).toEqual(cells);
+  expect(format.decode(written).cells).toEqual(cells);
 });
 
 it("writes a notebook without cells as an app marker", () => {
-  const written = Format.encode({ appConfig: {}, cells: [] });
+  const written = format.encode({ appConfig: {}, cells: [] });
 
   expect(written).toBe("// @app {}\n\n");
-  expect(Format.decode(written)).toEqual({ appConfig: {}, cells: [] });
+  expect(format.decode(written)).toEqual({ appConfig: {}, cells: [] });
+});
+
+it("marks cells with the comment syntax of the language", () => {
+  const lua = CellFile.make("--");
+  const cells = [
+    {
+      id: Protocol.Schemas.CellId.make("doc"),
+      name: "doc",
+      code: "local doc = [[\n-- @cell inner\n-- \\@cell {}\n]]",
+      config: {},
+    },
+  ];
+  const written = lua.encode({ appConfig: {}, cells });
+
+  expect(written).toBe(
+    "-- @cell doc\nlocal doc = [[\n-- \\@cell inner\n-- \\\\@cell {}\n]]\n",
+  );
+  expect(lua.decode(written).cells).toEqual(cells);
+  expect(lua.isDocument(written)).toBe(true);
+  expect(format.isDocument(written)).toBe(false);
+  expect(lua.encode({ appConfig: {}, cells: [] })).toBe("-- @app {}\n\n");
+});
+
+it("reads the marker lines of a hash comment syntax", () => {
+  const r = CellFile.make("#");
+  const text =
+    '# @app {"width":"medium"}\n\n# @cell setup\nlibrary(ggplot2)\n\n# @cell\nsummary(fit)\n';
+
+  expect(r.decode(text)).toEqual({
+    appConfig: { width: "medium" },
+    cells: [
+      { id: "setup", name: "setup", code: "library(ggplot2)", config: {} },
+      { id: "cell-2", name: "_", code: "summary(fit)", config: {} },
+    ],
+  });
+  expect(r.encode(r.decode(text))).toBe(text);
+  expect(r.isDocument("# regular comment")).toBe(false);
 });

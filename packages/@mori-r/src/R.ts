@@ -22,15 +22,8 @@ const executable = (path: string): boolean => {
   }
 };
 
-/**
- * The path of `binary` when it is executable, or of the first `Rscript` on `PATH`
- * without one. Answers undefined when there is none.
- */
-export function find(binary?: string): string | undefined {
-  if (binary !== undefined) {
-    return executable(binary) ? binary : undefined;
-  }
-
+/** The path of the first `Rscript` on `PATH`, or undefined when there is none. */
+export function find(): string | undefined {
   return (process.env.PATH ?? "")
     .split(NodePath.delimiter)
     .filter((entry) => entry !== "")

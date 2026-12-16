@@ -282,19 +282,20 @@ export const serve = Effect.fnUntraced(function* (options: Options) {
 });
 
 /**
- * Writes example documents into `directory` with `write`, creating the directory when
- * it is missing, and answers the directory.
+ * Writes example documents into `directory` with `write`, an engine's
+ * `Implementation.examples`, creating the directory when it is missing, and answers the
+ * directory.
  *
  * A directory that already holds files is left as it is, so edits made in the browser
  * survive the next call.
  */
 export async function examples(
   directory: string,
-  write: (directory: string) => Promise<void>,
+  write: ((directory: string) => Promise<void>) | undefined,
 ): Promise<string> {
   await NodeFs.mkdir(directory, { recursive: true });
 
-  if ((await NodeFs.readdir(directory)).length === 0) {
+  if (write !== undefined && (await NodeFs.readdir(directory)).length === 0) {
     await write(directory);
   }
 

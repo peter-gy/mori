@@ -9,9 +9,10 @@ import * as NodeUrl from "node:url";
 import * as Session from "@mori/clients/Session";
 import { Format, writeExamples } from "@mori/compose";
 import * as GitHub from "@mori/hurl/testing/GitHub";
-import { writeExamples as writeLuaExamples } from "@mori/lua";
+import * as FileHost from "@mori/core/FileHost";
+import { implementation as Lua } from "@mori/lua/host";
 import { writeExamples as writeMalloyExamples } from "@mori/malloy";
-import { writeExamples as writeRExamples } from "@mori/r";
+import { implementation as R } from "@mori/r/host";
 import { Schemas } from "@mori/protocol/Schemas";
 import { discoverHosts } from "@mori/protocol/Discovery";
 import { Effect, Schema } from "effect";
@@ -253,7 +254,10 @@ describe("mori serve", () => {
   );
 
   it("serves a directory of Lua notebooks whose live input reruns its readers", async () => {
-    const directory = await writeLuaExamples(await temporary("mori-lua-serve-"));
+    const directory = await FileHost.examples(
+      await temporary("mori-lua-serve-"),
+      Lua.examples,
+    );
     const token = "lua-serve-test";
     const tokenFile = await credential("lua-serve", token);
     const served = await launch(
@@ -306,7 +310,10 @@ describe("mori serve", () => {
   }, 30_000);
 
   it("serves a directory of R notebooks whose live input reruns its ggplot2 charts", async () => {
-    const directory = await writeRExamples(await temporary("mori-r-serve-"));
+    const directory = await FileHost.examples(
+      await temporary("mori-r-serve-"),
+      R.examples,
+    );
     const token = "r-serve-test";
     const tokenFile = await credential("r-serve", token);
     const served = await launch(
@@ -944,7 +951,7 @@ describe("mori demo", () => {
     "lists a mori notebook with a ready runtime in marimo pair list",
     async () => {
       const root = await temporary("mori-pair-");
-      await writeLuaExamples(root);
+      await FileHost.examples(root, Lua.examples);
       const run = await spawn(["serve", "lua", root, "--port", "0"]);
       await expect
         .poll(() => records(run.stateDir), { timeout: 30_000 })

@@ -4,7 +4,9 @@ import * as EngineContract from "@mori/core/testing/EngineContract";
 import { read, table } from "@mori/core/testing/ValueContract";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import * as Runtime from "../src/internal/runtime.ts";
+import * as Cells from "@mori/core/Cells";
+import { spec } from "../src/host.ts";
+import { engine } from "../src/index.ts";
 import { data, notebookFile, open, result, until } from "./host.ts";
 
 describe("reactive runs", () => {
@@ -375,7 +377,7 @@ const cells: ReadonlyArray<Protocol.CellInput> = [
 EngineContract.suite(
   "Lua",
   Effect.succeed({
-    make: Runtime.make({ onCellChange: "autorun" }),
+    make: Cells.backend(engine, spec, { onCellChange: "autorun" }),
     cells,
     touch: (backend, document) =>
       Effect.gen(function* () {

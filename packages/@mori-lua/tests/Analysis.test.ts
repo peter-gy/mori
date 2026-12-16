@@ -1,10 +1,13 @@
 import * as Document from "@mori/core/Document";
+import * as Graph from "@mori/core/Graph";
 import * as Protocol from "@mori/core/Protocol";
 import { describe, expect, it } from "@effect/vitest";
-import { Analysis } from "../src/index.ts";
+import * as Analysis from "../src/Analysis.ts";
+import { spec } from "../src/host.ts";
 
+/** The analysis the Lua host publishes for `cells`. */
 const graph = (cells: Readonly<Record<string, string>>) =>
-  Analysis.analyze(
+  Graph.analyze(
     Document.make({
       notebookId: Protocol.Schemas.NotebookId.make("n1"),
       cells: Object.entries(cells).map(([id, code]) => ({
@@ -12,6 +15,14 @@ const graph = (cells: Readonly<Record<string, string>>) =>
         code,
       })),
     }),
+    spec.parse,
+    {
+      source: "lua",
+      spool: false,
+      transfer: spec.transfer ?? "mori.load and mori.export",
+      provided: spec.provided ?? (() => false),
+      isPrivate: spec.isPrivate ?? ((name) => name.startsWith("_")),
+    },
   ).cells;
 
 describe("cell analysis", () => {
@@ -121,29 +132,6 @@ describe("cell analysis", () => {
     expect(Analysis.parseCell("local speed = mori.live(3)").form).toMatchObject({
       problem: expect.stringContaining("min"),
     });
-  });
-
-  it("refuses imports and exports on a host without a spool", () => {
-    expect(graph({ a: "mori.export(x)" }).a?.diagnostics).toEqual([
-      expect.objectContaining({ kind: "spool-unavailable" }),
-    ]);
-  });
-
-  it("reports names two cells define and cells that read each other", () => {
-    const cells = graph({
-      one: "local x = 1",
-      two: "local x = 2",
-      a: "local a = b",
-      b: "local b = a",
-    });
-
-    expect(cells.one?.diagnostics.map((item) => item.kind)).toEqual([
-      "multiple-definitions",
-    ]);
-    expect(cells.a?.diagnostics.map((item) => item.kind)).toEqual([
-      "cycle-dependencies",
-    ]);
-    expect(cells.b?.parents).toEqual(["a"]);
   });
 });
 

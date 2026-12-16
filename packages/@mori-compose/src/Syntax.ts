@@ -12,10 +12,10 @@
  */
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
 import { implementation as Js } from "@mori/js/host";
-import { Analysis as LuaAnalysis } from "@mori/lua";
+import { implementation as Lua } from "@mori/lua/host";
 import { Analysis as HurlAnalysis } from "@mori/hurl";
 import { Analysis as MalloyAnalysis } from "@mori/malloy";
-import { Analysis as RAnalysis } from "@mori/r";
+import { implementation as R } from "@mori/r/host";
 import type * as Syntax from "@mori/protocol/Syntax";
 import { describeSqlCell } from "@mori/sql";
 import * as Grammar from "./Grammar.ts";
@@ -54,13 +54,13 @@ function describe(code: string): Syntax.Description {
     case "js":
       return shifted(Js.describe(parsed.body), parsed);
     case "lua":
-      return shifted(LuaAnalysis.describe(parsed.body), parsed);
+      return shifted(Lua.describe(parsed.body), parsed);
     case "malloy":
       return shifted(MalloyAnalysis.describe(parsed.body), parsed);
     case "hurl":
       return shifted(HurlAnalysis.describe(parsed.body), parsed);
     case "r":
-      return shifted(RAnalysis.describe(parsed.body), parsed);
+      return shifted(R.describe(parsed.body), parsed);
     case "md":
       return plain("markdown");
     case "link":

@@ -11,9 +11,9 @@ import { ComposeHost, Engines } from "@mori/compose";
 import * as Host from "@mori/core/Host";
 import * as Protocol from "@mori/core/Protocol";
 import { implementation as Js } from "@mori/js/host";
-import { LuaHost } from "@mori/lua";
+import { implementation as Lua } from "@mori/lua/host";
 import { MalloyHost } from "@mori/malloy";
-import { RHost } from "@mori/r";
+import { implementation as R } from "@mori/r/host";
 import { SqlHost } from "@mori/sql";
 import { Effect, Schema, Stream } from "effect";
 import type { Scope } from "effect";
@@ -57,7 +57,7 @@ const cases: ReadonlyArray<Case> = [
     project: "lua",
     file: "book.lua",
     lookalike: "study.0123456789abcdef.tmp",
-    make: () => LuaHost.make({ root }),
+    make: () => Host.build(Lua.host({ root })),
   },
   {
     name: "Malloy",
@@ -70,7 +70,7 @@ const cases: ReadonlyArray<Case> = [
     project: "r",
     file: "book.R",
     lookalike: "study.0123456789abcdef.tmp",
-    make: () => RHost.make({ root }),
+    make: () => Host.build(R.host({ root })),
   },
   {
     name: "SQL",

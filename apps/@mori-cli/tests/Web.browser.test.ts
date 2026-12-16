@@ -19,7 +19,8 @@ import * as Fixture from "../../../packages/@mori-core/tests/fixtures.ts";
 import * as MockBackend from "../../../packages/@mori-core/tests/MockBackend.ts";
 import { ComposeHost, Engines, Marimo, writeExamples } from "@mori/compose";
 import { implementation as Js } from "@mori/js/host";
-import { LuaHost, writeExamples as writeLuaExamples } from "@mori/lua";
+import * as FileHost from "@mori/core/FileHost";
+import { implementation as Lua } from "@mori/lua/host";
 import { SqlHost } from "@mori/sql";
 import * as AgentHandlers from "@mori/agent/Handlers";
 import * as AgentLocal from "@mori/agent/Local";
@@ -329,7 +330,9 @@ const serve = async (hosts: Hosts): Promise<Site> => {
     );
   }
   const lua =
-    hosts.lua === true ? await writeLuaExamples(NodePath.join(directory, "lua")) : "";
+    hosts.lua === true
+      ? await FileHost.examples(NodePath.join(directory, "lua"), Lua.examples)
+      : "";
   const selections =
     hosts.sql === true
       ? await Promise.all(
@@ -360,7 +363,7 @@ const serve = async (hosts: Hosts): Promise<Site> => {
       }
       if (hosts.lua === true) {
         const served = yield* serveHost({
-          host: LuaHost.layer({ root: lua }),
+          host: Lua.host({ root: lua }),
           port: 0,
           discovery: false,
           name: "mori-lua",

@@ -21,9 +21,7 @@ afterEach(async () => {
 
 async function start(options: Partial<Options> = {}): Promise<Served> {
   const root = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-js-"));
-  await FileHost.examples(root, async (directory) => {
-    await Js.examples?.(directory);
-  });
+  await FileHost.examples(root, Js.examples);
   const scope = await Effect.runPromise(Scope.make());
   scopes.push(scope);
 

@@ -1,12 +1,11 @@
 import * as Chart from "@mori/design/Chart";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { writeExamples } from "../src/index.ts";
-import { open, result, until } from "./host.ts";
+import { examples, open, result, until } from "./host.ts";
 
 describe("R examples", () => {
   it("runs fuel_economy.R and redraws its charts when max_weight changes", async () => {
-    const s = await open((root) => writeExamples(root).then(() => []));
+    const s = await open(examples);
 
     try {
       const notebook = await s.notebook("fuel_economy.R");
@@ -62,7 +61,7 @@ describe("R examples", () => {
   }, 60_000);
 
   it("runs ab_experiment.R and renders its verdict and posterior charts", async () => {
-    const s = await open((root) => writeExamples(root).then(() => []));
+    const s = await open(examples);
 
     try {
       const notebook = await s.notebook("ab_experiment.R");

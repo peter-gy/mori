@@ -53,9 +53,7 @@ export async function write(root: string): Promise<Layout> {
     await Sql.writeExamples(paths.sql);
   }
 
-  await FileHost.examples(paths.js, async (directory) => {
-    await Js.examples?.(directory);
-  });
+  await FileHost.examples(paths.js, Js.examples);
 
   if (await isEmpty(paths.python)) {
     await NodeFs.cp(pythonExamples, paths.python, { recursive: true });
