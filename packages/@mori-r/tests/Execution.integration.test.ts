@@ -1,6 +1,5 @@
 import * as Chart from "@mori/design/Chart";
 import { describe, expect, it } from "@effect/vitest";
-import { Effect } from "effect";
 import { data, cellFile, open, result, until } from "@mori/core/testing/Served";
 import { implementation } from "../src/host.ts";
 
@@ -76,43 +75,6 @@ describe("R execution", () => {
     expect(out?.mimetype).toBe("image/svg+xml");
     expect(out?.data).toContain("<svg");
     expect(out?.data).toContain("Squares");
-  });
-
-  it("supports mori$live runtime bindings and reactive recomputation", async () => {
-    const s = await open(implementation, {
-      "live.R": notebookFile({
-        k: "k <- mori$live(3, min = 1, max = 10, step = 1)",
-        out: "k * 10",
-      }),
-    });
-
-    try {
-      const notebook = await s.notebook("live.R");
-
-      await notebook.start();
-      const runtime = await notebook.runtime();
-
-      await notebook.run("k", "out");
-      let state = await notebook.state();
-
-      expect(result(state, "out").output?.data).toContain("30");
-
-      await Effect.runPromise(
-        s.host.commitBinding({
-          key: "set-k-7",
-          notebookId: notebook.id,
-          body: { id: "k", runtime_id: runtime!.id, revision: 0, value: 7 },
-        }),
-      );
-      await until(async () => {
-        state = await notebook.state();
-
-        return result(state, "out").output?.data.includes("70") ?? false;
-      });
-      expect(result(state, "out").output?.data).toContain("70");
-    } finally {
-      await s.close();
-    }
   });
 
   it("interrupts a running R cell via SIGINT without losing the runtime", async () => {

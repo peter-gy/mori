@@ -1,19 +1,10 @@
 import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
-import * as Session from "@mori/clients/Session";
 import { describe, expect, it } from "vite-plus/test";
 import { Engines } from "../src/index.ts";
 import { document, follow, latest, open, until } from "./host.ts";
 
 const engines = [Engines.sql, Engines.js, Engines.r];
-
-const connect = (url: string | URL, notebook: string) =>
-  new Session.NotebookSession(
-    Session.connect({ url, token: "compose" }).notebook(notebook),
-  );
-
-const preview = (state: Session.NotebookState, name: string) =>
-  [...state.variables.values()].find((variable) => variable.name === name)?.preview;
 
 it("hands SQL tables into R for modeling and ggplot2, then returns R tables to SQL and JS", async () => {
   const source = await open(
@@ -75,78 +66,6 @@ it("hands SQL tables into R for modeling and ggplot2, then returns R tables to S
     });
   } finally {
     stream.close();
-    await source.close();
-  }
-}, 60_000);
-
-it("commits an R mori$live binding and recomputes downstream JS and SQL cells", async () => {
-  const source = await open(
-    {
-      "live.mori": document({
-        factor: "%%r\nfactor <- mori$live(2, min = 1, max = 10, step = 1)",
-        scaled: "%%r\nscaled <- factor * 5",
-        label: "%%js\nconst label = `value:${scaled}`;",
-      }),
-    },
-    { engines },
-  );
-  const notebook = await source.notebook("live.mori");
-  const session = connect(source.client.url, notebook.id);
-
-  try {
-    await session.ready;
-    const runtime = await notebook.start();
-
-    await session.waitFor((state) => state.bindings.has("factor"));
-    expect(session.state.bindings.get("factor")).toMatchObject({
-      runtime_id: runtime.id,
-      revision: 0,
-      value: 2,
-      control: { kind: "number", min: 1, max: 10, step: 1 },
-    });
-
-    await notebook.run("factor");
-    await session.waitFor((state) => preview(state, "label") === "'value:10'");
-
-    expect(
-      await session.client.commitBinding("factor", {
-        runtime_id: runtime.id,
-        revision: 0,
-        value: 6,
-      }),
-    ).toMatchObject({ ok: true, data: { value: 6, revision: 1 } });
-
-    await session.waitFor((state) => preview(state, "label") === "'value:30'");
-    expect(preview(session.state, "label")).toBe("'value:30'");
-  } finally {
-    session.close();
-    await source.close();
-  }
-}, 60_000);
-
-it("describes an R cell with the R parser below its marker", async () => {
-  const source = await open(
-    { "inputs.mori": document({ rate: "%%r\nrate <- 3" }) },
-    { engines },
-  );
-  const notebook = await source.notebook("inputs.mori");
-  const session = connect(source.client.url, notebook.id);
-
-  try {
-    await session.ready;
-    await session.waitFor((state) => state.syntax !== null);
-    expect(session.state.syntax?.cells.rate).toMatchObject({
-      language: "r",
-      parameters: [
-        {
-          name: "rate",
-          range: { start: { line: 1, character: 8 }, end: { line: 1, character: 9 } },
-          literal: { kind: "number", value: 3, integer: true },
-        },
-      ],
-    });
-  } finally {
-    session.close();
     await source.close();
   }
 }, 60_000);

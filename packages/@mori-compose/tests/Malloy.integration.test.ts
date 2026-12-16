@@ -1,5 +1,4 @@
 import * as NodePath from "node:path";
-import * as Session from "@mori/clients/Session";
 import { expect, it } from "vite-plus/test";
 import * as Malloy from "@mori/malloy/host";
 import { open as serve } from "@mori/core/testing/Served";
@@ -23,11 +22,6 @@ const ordersCsv = [
 ].join("\n");
 
 const engines = [Engines.sql, Engines.js, Engines.lua, Engines.malloy];
-
-const connect = (url: string | URL, notebook: string) =>
-  new Session.NotebookSession(
-    Session.connect({ url, token: "compose" }).notebook(notebook),
-  );
 
 it("models a SQL table in Malloy and hands its query to JavaScript and Lua", async () => {
   const source = await open(
@@ -179,34 +173,3 @@ it("links a query result from a Malloy notebook", async () => {
     await malloy.close();
   }
 }, 60_000);
-
-it("describes a Malloy cell with the Malloy analyzer below its marker", async () => {
-  const source = await open(
-    {
-      "inputs.mori": document({
-        params: "%%malloy\n##! experimental.givens\ngiven: floor_units :: number is 50",
-      }),
-    },
-    { engines },
-  );
-  const notebook = await source.notebook("inputs.mori");
-  const session = connect(source.client.url, notebook.id);
-
-  try {
-    await session.ready;
-    await session.waitFor((state) => state.syntax !== null);
-    expect(session.state.syntax?.cells.params).toMatchObject({
-      language: "malloy",
-      parameters: [
-        {
-          name: "floor_units",
-          range: { start: { line: 2, character: 32 }, end: { line: 2, character: 34 } },
-          literal: { kind: "number", value: 50, integer: true },
-        },
-      ],
-    });
-  } finally {
-    session.close();
-    await source.close();
-  }
-});

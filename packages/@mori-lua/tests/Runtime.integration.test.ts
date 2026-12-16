@@ -1,7 +1,8 @@
 import * as Document from "@mori/core/Document";
 import * as Protocol from "@mori/core/Protocol";
+import * as CellsContract from "@mori/core/testing/CellsContract";
 import * as EngineContract from "@mori/core/testing/EngineContract";
-import { read, table } from "@mori/core/testing/ValueContract";
+import { read } from "@mori/core/testing/ValueContract";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import * as Cells from "@mori/core/Cells";
@@ -11,65 +12,31 @@ import { data, cellFile, open, result, until } from "@mori/core/testing/Served";
 
 const notebookFile = cellFile("--");
 
+CellsContract.suite("Lua", {
+  implementation,
+  extension: "lua",
+  comment: "--",
+  chain: {
+    rate: "local rate = 2",
+    rerate: "local rate = 5",
+    doubled: "local doubled = rate * 2",
+    tripled: "local tripled = rate * 3",
+    label: "string.format('%d and %d', rate, doubled)",
+    other: "local other = 7",
+  },
+  values: {
+    price: "local price = 17",
+    rows: "local rows = { { x = 7 }, { x = 9 } }",
+    fn: "local fn = function() end",
+  },
+  live: {
+    gravity: "local gravity = mori.live(9.8, { min = 0, max = 20, step = 0.1 })",
+    fall: "local fall = gravity * 2",
+    label: "string.format('Fall: %.1f', fall)",
+  },
+});
+
 describe("reactive runs", () => {
-  it("runs the cells that read a cell, and only what an edit made stale", async () => {
-    const s = await open(implementation, {
-      "chain.lua": notebookFile({
-        rate: "local rate = 2",
-        doubled: "local doubled = rate * 2",
-        label: "string.format('%d and %d', rate, doubled)",
-        other: "local other = 7",
-      }),
-    });
-
-    try {
-      const notebook = await s.notebook("chain.lua");
-
-      await notebook.start();
-      await notebook.run("rate", "other");
-      let state = await notebook.state();
-      const other = result(state, "other").execution?.id;
-
-      expect(result(state, "label").output?.data).toBe("2 and 4");
-
-      await notebook.replace("rate", "local rate = 5");
-      await notebook.run("rate");
-      state = await notebook.state();
-      expect(result(state, "label").output?.data).toBe("5 and 10");
-      expect(result(state, "other").execution?.id).toBe(other);
-    } finally {
-      await s.close();
-    }
-  });
-
-  it("runs only the requested cells and their stale ancestors when lazy", async () => {
-    const s = await open(
-      implementation,
-      {
-        "lazy.lua": notebookFile({
-          rate: "local rate = 2",
-          doubled: "local doubled = rate * 2",
-          tripled: "local tripled = rate * 3",
-        }),
-      },
-      { onCellChange: "lazy" },
-    );
-
-    try {
-      const notebook = await s.notebook("lazy.lua");
-
-      await notebook.start();
-      await notebook.run("doubled");
-      const state = await notebook.state();
-
-      expect(result(state, "rate").outcome).toEqual({ kind: "succeeded" });
-      expect(result(state, "doubled").variables[0]?.preview).toBe("4");
-      expect(result(state, "tripled").execution).toBeUndefined();
-    } finally {
-      await s.close();
-    }
-  });
-
   it("skips the readers of a cell that failed", async () => {
     const s = await open(implementation, {
       "broken.lua": notebookFile({
@@ -188,80 +155,6 @@ describe("interrupts", () => {
 });
 
 describe("live values", () => {
-  const scene = notebookFile({
-    gravity: "local gravity = mori.live(9.8, { min = 0, max = 20, step = 0.1 })",
-    fall: "local fall = gravity * 2",
-    label: "'Fall: ' .. fall",
-  });
-
-  it("declares live values when the runtime starts and runs their readers on commit", async () => {
-    const s = await open(implementation, { "scene.lua": scene });
-
-    try {
-      const notebook = await s.notebook("scene.lua");
-
-      await notebook.start();
-      await notebook.run("gravity");
-      let state = await notebook.state();
-      const bound = result(state, "gravity").execution?.id;
-
-      expect(result(state, "label").output?.data).toBe("Fall: 19.6");
-      const runtime = await notebook.runtime();
-
-      expect(runtime).toMatchObject({ marimo_version: "Lua 5.4" });
-      expect(
-        await Effect.runPromise(
-          s.host.commitBinding({
-            key: "adjust-1",
-            notebookId: notebook.id,
-            body: { id: "gravity", runtime_id: runtime!.id, revision: 0, value: 10 },
-          }),
-        ),
-      ).toMatchObject({ id: "gravity", revision: 1, value: 10 });
-      await until(
-        async () =>
-          result(await notebook.state(), "label").output?.data === "Fall: 20.0",
-      );
-      state = await notebook.state();
-      expect(result(state, "gravity").execution?.id).toBe(bound);
-      expect(state.variables.find((item) => item.name === "gravity")?.revision).toEqual(
-        {
-          execution_id: bound,
-          update: 1,
-        },
-      );
-    } finally {
-      await s.close();
-    }
-  });
-
-  it("binds the committed value when the live cell runs again and resets on restart", async () => {
-    const s = await open(implementation, { "scene.lua": scene });
-
-    try {
-      const notebook = await s.notebook("scene.lua");
-
-      await notebook.start();
-      const runtime = await notebook.runtime();
-
-      await Effect.runPromise(
-        s.host.commitBinding({
-          key: "adjust-before-run",
-          notebookId: notebook.id,
-          body: { id: "gravity", runtime_id: runtime!.id, revision: 0, value: 5 },
-        }),
-      );
-      await notebook.run("gravity");
-      expect(result(await notebook.state(), "label").output?.data).toBe("Fall: 10.0");
-
-      await notebook.restart();
-      await notebook.run("gravity");
-      expect(result(await notebook.state(), "label").output?.data).toBe("Fall: 19.6");
-    } finally {
-      await s.close();
-    }
-  });
-
   it("fails a live value whose control the runtime cannot declare", async () => {
     const s = await open(implementation, {
       "bad.lua": notebookFile({ speed: "local speed = mori.live(3)" }),
@@ -283,11 +176,9 @@ describe("live values", () => {
 });
 
 describe("values and scratch code", () => {
-  it("serves a JSON value or records as an Arrow table at the published revision", async () => {
+  it("explains why a function or an integer beyond doubles has no JSON value", async () => {
     const s = await open(implementation, {
       "values.lua": notebookFile({
-        price: "local price = 17",
-        rows: "local rows = { { x = 7 }, { x = 9 } }",
         fn: "local fn = function() end",
         big: "local big = math.maxinteger",
       }),
@@ -297,7 +188,7 @@ describe("values and scratch code", () => {
       const notebook = await s.notebook("values.lua");
 
       await notebook.start();
-      await notebook.run("price", "rows", "fn", "big");
+      await notebook.run("fn", "big");
       const variables = (await notebook.state()).variables;
       const named = (name: string) => {
         const found = variables.find((item) => item.name === name);
@@ -308,18 +199,6 @@ describe("values and scratch code", () => {
 
         return found;
       };
-      const price = await read(s.url, s.token, notebook.id, named("price"));
-
-      expect(price.status).toBe(200);
-      expect(await price.json()).toBe(17);
-      const rows = await read(s.url, s.token, notebook.id, named("rows"));
-
-      expect(rows.headers.get("content-type")).toContain(
-        "application/vnd.apache.arrow.stream",
-      );
-      expect((await table(rows)).getChild("x")?.toArray()).toEqual(
-        new Float64Array([7, 9]),
-      );
       const unreadable = await read(s.url, s.token, notebook.id, named("fn"));
 
       expect(unreadable.status).toBe(406);
@@ -329,10 +208,6 @@ describe("values and scratch code", () => {
       expect(
         await (await read(s.url, s.token, notebook.id, named("big"))).json(),
       ).toMatchObject({ detail: expect.stringContaining("convert it to a string") });
-      await notebook.run("price");
-      expect((await read(s.url, s.token, notebook.id, named("price"))).status).toBe(
-        412,
-      );
     } finally {
       await s.close();
     }

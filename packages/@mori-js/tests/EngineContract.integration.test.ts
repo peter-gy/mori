@@ -1,10 +1,11 @@
 import * as Document from "@mori/core/Document";
 import * as Protocol from "@mori/core/Protocol";
+import * as CellsContract from "@mori/core/testing/CellsContract";
 import * as EngineContract from "@mori/core/testing/EngineContract";
 import { Effect } from "effect";
 import * as Cells from "@mori/core/Cells";
 import { engine } from "../src/index.ts";
-import { spec } from "../src/host.ts";
+import { implementation, spec } from "../src/host.ts";
 
 const cells: ReadonlyArray<Protocol.CellInput> = [
   { id: Protocol.Schemas.CellId.make("data"), code: "const data = { n: 1 };" },
@@ -31,3 +32,27 @@ EngineContract.suite(
       }),
   }),
 );
+
+CellsContract.suite("JavaScript", {
+  implementation,
+  extension: "js",
+  comment: "//",
+  chain: {
+    rate: "const rate = 2;",
+    rerate: "const rate = 5;",
+    doubled: "const doubled = rate * 2;",
+    tripled: "const tripled = rate * 3;",
+    label: "`${rate} and ${doubled}`",
+    other: "const other = 7;",
+  },
+  values: {
+    price: "const price = 17;",
+    rows: "const rows = [{ x: 7 }, { x: 9 }];",
+    fn: "const fn = (z) => z + 1;",
+  },
+  live: {
+    gravity: "const gravity = mori.live(9.8, { min: 0, max: 20, step: 0.1 });",
+    fall: "const fall = gravity * 2;",
+    label: "`Fall: ${fall.toFixed(1)}`",
+  },
+});

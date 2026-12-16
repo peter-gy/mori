@@ -28,6 +28,7 @@
     "./Value": "./src/Value.ts",
     "./Worker": "./src/Worker.ts",
     "./WorkerMessages": "./src/WorkerMessages.ts",
+    "./testing/CellsContract": "./tests/CellsContract.ts",
     "./testing/EngineContract": "./tests/EngineContract.ts",
     "./testing/MockBackend": "./tests/MockBackend.ts",
     "./testing/Served": "./tests/Served.ts",

@@ -3,8 +3,8 @@ import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import * as Document from "@mori/core/Document";
 import * as Protocol from "@mori/core/Protocol";
+import * as CellsContract from "@mori/core/testing/CellsContract";
 import * as EngineContract from "@mori/core/testing/EngineContract";
-import { read, table } from "@mori/core/testing/ValueContract";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import * as Cells from "@mori/core/Cells";
@@ -15,89 +15,28 @@ import type { State } from "@mori/core/testing/Served";
 
 const notebookFile = cellFile("#");
 
-describe("R reactive runs and value reads", () => {
-  it("runs dependent cells on edit and skips unaffected cells", async () => {
-    const s = await open(implementation, {
-      "chain.R": notebookFile({
-        rate: "rate <- 2",
-        doubled: "doubled <- rate * 2",
-        label: 'sprintf("%d and %d", rate, doubled)',
-        other: "other <- 7",
-      }),
-    });
-
-    try {
-      const notebook = await s.notebook("chain.R");
-
-      await notebook.start();
-      await notebook.run("rate", "other");
-      let state = await notebook.state();
-      const otherExec = result(state, "other").execution?.id;
-
-      expect(result(state, "label").output?.data).toContain("2 and 4");
-
-      await notebook.replace("rate", "rate <- 5");
-      await notebook.run("rate");
-      state = await notebook.state();
-
-      expect(result(state, "label").output?.data).toContain("5 and 10");
-      expect(result(state, "other").execution?.id).toBe(otherExec);
-    } finally {
-      await s.close();
-    }
-  });
-
-  it("serves JSON values and Arrow tables at published revisions", async () => {
-    const s = await open(implementation, {
-      "values.R": notebookFile({
-        price: "price <- 17",
-        rows: 'rows <- data.frame(x = c(7, 9), label = c("a", "b"))',
-        fn: "fn <- function(z) z + 1",
-      }),
-    });
-
-    try {
-      const notebook = await s.notebook("values.R");
-
-      await notebook.start();
-      await notebook.run("price", "rows", "fn");
-      const variables = (await notebook.state()).variables;
-      const named = (name: string) => {
-        const found = variables.find((item) => item.name === name);
-
-        if (found === undefined) {
-          throw new Error("Missing " + name);
-        }
-
-        return found;
-      };
-
-      const price = await read(s.url, s.token, notebook.id, named("price"));
-
-      expect(price.status).toBe(200);
-      expect(await price.json()).toBe(17);
-
-      const rows = await read(s.url, s.token, notebook.id, named("rows"));
-
-      expect(rows.headers.get("content-type")).toContain(
-        "application/vnd.apache.arrow.stream",
-      );
-      expect((await table(rows)).getChild("x")?.toArray()).toEqual(
-        new Float64Array([7, 9]),
-      );
-
-      const unreadable = await read(s.url, s.token, notebook.id, named("fn"));
-
-      expect(unreadable.status).toBe(406);
-
-      await notebook.run("price");
-      expect((await read(s.url, s.token, notebook.id, named("price"))).status).toBe(
-        412,
-      );
-    } finally {
-      await s.close();
-    }
-  });
+CellsContract.suite("R", {
+  implementation,
+  extension: "R",
+  comment: "#",
+  chain: {
+    rate: "rate <- 2",
+    rerate: "rate <- 5",
+    doubled: "doubled <- rate * 2",
+    tripled: "tripled <- rate * 3",
+    label: 'sprintf("%d and %d", rate, doubled)',
+    other: "other <- 7",
+  },
+  values: {
+    price: "price <- 17",
+    rows: 'rows <- data.frame(x = c(7, 9), label = c("a", "b"))',
+    fn: "fn <- function(z) z + 1",
+  },
+  live: {
+    gravity: "gravity <- mori$live(9.8, min = 0, max = 20, step = 0.1)",
+    fall: "fall <- gravity * 2",
+    label: 'sprintf("Fall: %.1f", fall)',
+  },
 });
 
 /** Whether a process with this id still runs. */

@@ -1,17 +1,8 @@
-import * as Session from "@mori/clients/Session";
 import { expect, it } from "vite-plus/test";
 import { Engines } from "../src/index.ts";
 import { document, follow, latest, open, until } from "./host.ts";
 
 const engines = [Engines.sql, Engines.js, Engines.lua];
-
-const connect = (url: string | URL, notebook: string) =>
-  new Session.NotebookSession(
-    Session.connect({ url, token: "compose" }).notebook(notebook),
-  );
-
-const preview = (state: Session.NotebookState, name: string) =>
-  [...state.variables.values()].find((variable) => variable.name === name)?.preview;
 
 it("draws a SQL table in Lua and hands Lua's records to JavaScript and SQL", async () => {
   const source = await open(
@@ -140,80 +131,3 @@ it("keeps Lua's standard library when another engine defines the same name", asy
     await source.close();
   }
 }, 60_000);
-
-it("forwards a Lua live value and reruns its readers across engines on commit", async () => {
-  const source = await open(
-    {
-      "scene.mori": document({
-        gravity:
-          "%%lua\nlocal gravity = mori.live(9.8, { min = 0, max = 20, step = 0.1 })",
-        fall: "%%lua\nlocal fall = gravity * 2",
-        report: "%%js\nconst report = `falls at ${fall}`;",
-      }),
-    },
-    { engines },
-  );
-  const notebook = await source.notebook("scene.mori");
-  const session = connect(source.client.url, notebook.id);
-
-  try {
-    await session.ready;
-    const runtime = await notebook.start();
-
-    await session.waitFor((state) => state.bindings.has("gravity"));
-    expect(session.state.bindings.get("gravity")).toMatchObject({
-      runtime_id: runtime.id,
-      revision: 0,
-      value: 9.8,
-      control: { kind: "number", min: 0, max: 20, step: 0.1 },
-    });
-
-    await notebook.run("gravity");
-    await session.waitFor((state) => preview(state, "report") === "'falls at 19.6'");
-    expect(
-      await session.client.commitBinding("gravity", {
-        runtime_id: runtime.id,
-        revision: 0,
-        value: 12.5,
-      }),
-    ).toMatchObject({ ok: true, data: { revision: 1, value: 12.5 } });
-    await session.waitFor((state) => preview(state, "report") === "'falls at 25'");
-    expect(
-      await session.client.commitBinding("gravity", {
-        runtime_id: runtime.id,
-        revision: 0,
-        value: 3,
-      }),
-    ).toMatchObject({ ok: false, problem: { status: 412, binding: { revision: 1 } } });
-  } finally {
-    session.close();
-    await source.close();
-  }
-}, 60_000);
-
-it("describes a Lua cell with the Lua parser below its marker", async () => {
-  const source = await open(
-    { "inputs.mori": document({ speed: "%%lua\nlocal speed = 3" }) },
-    { engines },
-  );
-  const notebook = await source.notebook("inputs.mori");
-  const session = connect(source.client.url, notebook.id);
-
-  try {
-    await session.ready;
-    await session.waitFor((state) => state.syntax !== null);
-    expect(session.state.syntax?.cells.speed).toMatchObject({
-      language: "lua",
-      parameters: [
-        {
-          name: "speed",
-          range: { start: { line: 1, character: 14 }, end: { line: 1, character: 15 } },
-          literal: { kind: "number", value: 3, integer: true },
-        },
-      ],
-    });
-  } finally {
-    session.close();
-    await source.close();
-  }
-});
