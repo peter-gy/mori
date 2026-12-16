@@ -21,7 +21,7 @@ import { ComposeHost, Engines, Marimo } from "@mori/compose";
 import type * as Host from "@mori/core/Host";
 import type * as Gateway from "@mori/gateway/Gateway";
 import { Hurl, HurlHost, writeExamples as writeHurlExamples } from "@mori/hurl";
-import { JsHost } from "@mori/js";
+import { implementation as Js } from "@mori/js/host";
 import { LuaHost, writeExamples as writeLuaExamples } from "@mori/lua";
 import { MalloyHost, writeExamples as writeMalloyExamples } from "@mori/malloy";
 import { stateDir } from "@mori/protocol/Discovery";
@@ -110,7 +110,7 @@ export const engines = new Map<string, Engine>([
     "js",
     {
       description: "JavaScript documents evaluated in a worker",
-      build: (path) => JsHost.layer({ root: NodePath.resolve(path) }),
+      build: (path) => Js.host({ root: NodePath.resolve(path) }),
     },
   ],
   [
@@ -907,7 +907,7 @@ const demoCommand = Command.make(
             name: "mori-sql",
           });
           const js = yield* serveHost({
-            host: JsHost.layer({ root: paths.js }),
+            host: Js.host({ root: paths.js }),
             port: 0,
             name: "mori-js",
           });

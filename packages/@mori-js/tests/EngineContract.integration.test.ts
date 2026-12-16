@@ -2,7 +2,9 @@ import * as Document from "@mori/core/Document";
 import * as Protocol from "@mori/core/Protocol";
 import * as EngineContract from "@mori/core/testing/EngineContract";
 import { Effect } from "effect";
-import * as Runtime from "../src/internal/runtime.ts";
+import * as Cells from "@mori/core/Cells";
+import { engine } from "../src/index.ts";
+import { spec } from "../src/host.ts";
 
 const cells: ReadonlyArray<Protocol.CellInput> = [
   { id: Protocol.Schemas.CellId.make("data"), code: "const data = { n: 1 };" },
@@ -13,7 +15,7 @@ const cells: ReadonlyArray<Protocol.CellInput> = [
 EngineContract.suite(
   "JavaScript",
   Effect.succeed({
-    make: Runtime.make({ onCellChange: "autorun" }),
+    make: Cells.backend(engine, spec, { onCellChange: "autorun" }),
     cells,
     touch: (backend, document) =>
       Effect.gen(function* () {

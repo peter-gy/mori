@@ -1,0 +1,383 @@
+/**
+ * Engines whose documents are files of marked cells and whose cells share one
+ * namespace per runtime, as JavaScript, Lua, and R do.
+ *
+ * {@link implement} turns what is particular to a language into an engine's
+ * {@link Engine.Implementation}: how one cell reads ({@link Spec.parse}), how a
+ * runtime evaluates it ({@link Spec.launch}), and how a composite host writes its
+ * import and export cells ({@link Spec.forms}). The implementation stores documents
+ * with `@mori/core/CellFile` under the engine's comment syntax, serves them with
+ * `@mori/core/FileHost`, and analyzes them with `@mori/core/Graph`.
+ *
+ * A run evaluates the requested cells, the cells that read from them when the document
+ * runs dependents automatically, and every ancestor whose result is not current or
+ * that reads from a cell the run evaluates, in dependency order. Planning a run retires
+ * the previous executions of its cells, so their names leave the namespace then, and a
+ * cell the run does not reach has no current result. A cell whose own diagnostic
+ * blocks it fails, a cell whose parent failed or was skipped is skipped as
+ * `upstream-failed`, and a disabled cell and the cells below it as `disabled`.
+ *
+ * A result is current while its code is unchanged, every name it refers to holds the
+ * revision it read, including names that were unbound, and it refers to the same
+ * names. Scratch code changes a variable when the {@link Session} reports that the
+ * contents of a value it read by name differ afterwards, which advances the variable's
+ * revision and outdates the results that read it.
+ *
+ * @example
+ * ```ts
+ * import * as Cells from "@mori/core/Cells";
+ * import type * as Engine from "@mori/core/Engine";
+ *
+ * export const engine: Engine.Engine = {
+ *   kind: "sums",
+ *   name: "Sums",
+ *   description: "Documents of named sums",
+ *   language: "plaintext",
+ *   logos: [],
+ *   extensions: ["sums"],
+ *   guides: { host: { title: "Sums", body: "Each cell binds a name to a sum." }, cells: "..." },
+ *   load: async () => Cells.implement(engine, { comment: "#", parse, launch, forms }),
+ * };
+ * ```
+ *
+ * @module
+ */
+import * as NodeCrypto from "node:crypto";
+import * as NodeFs from "node:fs/promises";
+import type * as Rows from "@mori/relations";
+import type * as Syntax from "@mori/protocol/Syntax";
+import { Effect, Layer } from "effect";
+import type { Scope } from "effect";
+import type * as Backend from "./Backend.ts";
+import * as CellFile from "./CellFile.ts";
+import * as Engine from "./Engine.ts";
+import * as FileHost from "./FileHost.ts";
+import type * as Graph from "./Graph.ts";
+import * as Host from "./Host.ts";
+import * as Protocol from "./Protocol.ts";
+import * as Runtime from "./internal/cells.ts";
+import type * as Transfer from "./Transfer.ts";
+import type { ReadResult } from "./Value.ts";
+
+/** What one cell declares and reads on its own, as an engine's parser reads it. */
+export interface Cell extends Graph.Cell {
+  /**
+   * Names the code assigns without declaring them, which scratch code reads from the
+   * namespace before it binds them again.
+   */
+  readonly assigned?: ReadonlyArray<string> | undefined;
+}
+
+/** A namespace value as a runtime reports it. */
+export interface Variable {
+  readonly name: string;
+  readonly type: string;
+  readonly preview: string;
+}
+
+/** How one execution ended. */
+export type Result =
+  | {
+      readonly status: "succeeded";
+      /** The execution's output, or null when it shows nothing. */
+      readonly output: Protocol.Media | null;
+      /** The rows of a table the output shows, which clients query. */
+      readonly rows?: Rows.Snapshot | undefined;
+      /** The names the execution bound, among the ones it was asked to bind. */
+      readonly variables: ReadonlyArray<Variable>;
+      /** The JSON an export serialized. */
+      readonly json?: string | undefined;
+      /** The Arrow IPC stream an export serialized a table to. */
+      readonly arrow?: ReadonlyArray<Uint8Array> | undefined;
+    }
+  | {
+      readonly status: "failed";
+      /** The error's class, such as `TypeError`, or null when it has none. */
+      readonly name: string | null;
+      readonly message: string;
+      readonly traceback: string;
+      /** Where in the cell's code the error came from, when the engine knows. */
+      readonly range: Graph.Range | null;
+    }
+  | { readonly status: "cancelled" };
+
+/** How an execution ended, and the values it read by name whose contents it changed. */
+export interface Done {
+  readonly result: Result;
+  readonly updated: ReadonlyArray<Variable>;
+}
+
+/** One execution of a cell's code, or of scratch code. */
+export interface Execution<C extends Cell> {
+  readonly executionId: Protocol.ExecutionId;
+  /**
+   * The run the execution belongs to, which {@link Session.cancel} names. The engine
+   * stops the execution at the next {@link Session.interrupt} after the call.
+   */
+  readonly token: number;
+  readonly code: string;
+  /** The code as the engine's parser read it. */
+  readonly cell: C;
+  /** The cell's name, or its id for an anonymous cell, or `scratch`. */
+  readonly label: string;
+  /** Namespace names the code reads, whose values the engine passes it. */
+  readonly inputs: ReadonlyArray<string>;
+  /** Names to bind to the values the code leaves, when it succeeds. */
+  readonly outputs: ReadonlyArray<string>;
+  /** Names whose values to compare before and after, to report the ones the code changed. */
+  readonly track: ReadonlyArray<string>;
+}
+
+/**
+ * Binds `name`, which the import or live value `cell` declares, to a fresh value
+ * decoded from the JSON `text`, which the runtime resolved from its spool or its live
+ * bindings.
+ */
+export interface Load<C extends Cell> {
+  readonly executionId: Protocol.ExecutionId;
+  readonly token: number;
+  readonly name: string;
+  readonly cell: C;
+  readonly text: string;
+}
+
+/**
+ * Serializes the value bound to `name` under the transfer contract, as JSON, or as
+ * Arrow for a table. The text arrives as the result's `json` or `arrow`, or the
+ * execution fails with the refusal. The writer stops once the text passes `limit`
+ * bytes.
+ */
+export interface Export {
+  readonly executionId: Protocol.ExecutionId;
+  readonly token: number;
+  readonly name: string;
+  readonly limit: number;
+}
+
+/**
+ * One runtime's evaluator, which holds the runtime's namespace.
+ *
+ * The runtime sends it one execution at a time.
+ */
+export interface Session<C extends Cell> {
+  /** The engine version clients show as `marimo_version`, or undefined. */
+  readonly version?: string | undefined;
+  /** Evaluates an execution. Answers `cancelled` when the engine stopped it. */
+  readonly run: (execution: Execution<C>) => Effect.Effect<Done>;
+  readonly load: (load: Load<C>) => Effect.Effect<Done>;
+  readonly export: (request: Export) => Effect.Effect<Done>;
+  /**
+   * Replaces the value of the live binding `name`, which `cell` declares, with the JSON
+   * `text`, as a client committed it, and advances its update.
+   */
+  readonly assign: (name: string, text: string, cell: C) => Effect.Effect<void>;
+  /** Removes names from the namespace. */
+  readonly forget: (names: ReadonlyArray<string>) => Effect.Effect<void>;
+  /**
+   * Samples the value of `name` while it holds `revision`, or answers null when it
+   * holds another.
+   */
+  readonly read: (
+    name: string,
+    revision: Protocol.Revision,
+    accept: string | undefined,
+  ) => Effect.Effect<ReadResult | null, Backend.BackendError>;
+  /**
+   * Stops every execution started so far. Executions that start later are unaffected.
+   * Undefined for an engine whose executions end on their own at once.
+   */
+  readonly interrupt?: Effect.Effect<void> | undefined;
+  /** Stops the executions of the run `token` names. */
+  readonly cancel?: ((token: number) => Effect.Effect<void>) | undefined;
+}
+
+/**
+ * What a runtime's session receives as it launches. The functions report what happens
+ * outside an execution, from any of the engine's own callbacks.
+ */
+export interface Launch<C extends Cell> {
+  /** The document's cells as the runtime starts, by cell id. */
+  readonly cells: ReadonlyMap<string, C>;
+  /** Appends text an execution printed. */
+  readonly console: (
+    executionId: string,
+    stream: "stdout" | "stderr",
+    text: string,
+  ) => void;
+  /**
+   * The engine lost the namespace while it can go on, as when it ended a worker that
+   * ignored an interrupt. The runtime is replaced by a fresh one.
+   */
+  readonly reset: (reason: string) => void;
+  /** The engine stopped without being asked to. */
+  readonly exit: (reason: string) => void;
+}
+
+/** What a language particular to an engine brings to {@link implement}. */
+export interface Spec<C extends Cell> {
+  /** The line comment that starts the cell markers of a document file, such as `//`. */
+  readonly comment: string;
+  /** Reads one cell's code. It must depend on the code alone. */
+  readonly parse: (code: string) => C;
+  /**
+   * Describes one cell's code for clients. Defaults to the engine's language with no
+   * parameters.
+   */
+  readonly describe?: ((code: string) => Syntax.Description) | undefined;
+  /**
+   * Whether the language provides `name`, so a cell reading it refers to no other cell.
+   * Defaults to none.
+   */
+  readonly provided?: ((name: string) => boolean) | undefined;
+  /** Whether `name` stays private to its cell. Defaults to names that start with `_`. */
+  readonly isPrivate?: ((name: string) => boolean) | undefined;
+  /** Starts the evaluator of one runtime, which closing the scope stops. */
+  readonly launch: (
+    context: Launch<C>,
+  ) => Effect.Effect<Session<C>, Backend.BackendError, Scope.Scope>;
+  /**
+   * How a composite host writes the engine's import and export cells, which
+   * {@link Spec.parse} reads back as the cell's `form`.
+   */
+  readonly forms: Pick<Engine.Forms, "accepts" | "load" | "export">;
+  /**
+   * How diagnostics spell the import and export forms. Defaults to
+   * `mori.load and mori.export`.
+   */
+  readonly transfer?: string | undefined;
+  /** The directory of example documents, which `mori examples` copies. */
+  readonly examples?: URL | undefined;
+  readonly requires?: Engine.Requirement | undefined;
+}
+
+/** The operations an engine built by {@link implement} offers. */
+const operations = [
+  ...Host.operations.filter(
+    (operation) =>
+      operation !== "notebook.open" && operation !== "mori.relation.export",
+  ),
+  "mori.binding.commit",
+  "mori.value.read",
+];
+
+/** The range of a one-based line of `code`, from its first non-blank character. */
+export function lineRange(code: string, line: number | null): Graph.Range | null {
+  const text = line === null ? undefined : code.split("\n")[line - 1];
+
+  if (line === null || text === undefined) {
+    return null;
+  }
+
+  return {
+    start: { line: line - 1, character: text.length - text.trimStart().length },
+    end: { line: line - 1, character: text.length },
+  };
+}
+
+/** How one document's backend runs, as its host decides. */
+export interface Run {
+  /** Whether running a cell runs the cells that read from it. */
+  readonly onCellChange: "autorun" | "lazy";
+  /** Where import and export cells reach values another engine owns. */
+  readonly spool?: Transfer.Spool | undefined;
+  /** Writes a revision to the document's file. */
+  readonly save?: Backend.Backend["save"];
+}
+
+const settle = <C extends Cell>(engine: Engine.Engine, spec: Spec<C>) => ({
+  fingerprint: (code: string) =>
+    engine.kind + "-v1:" + NodeCrypto.createHash("sha256").update(code).digest("hex"),
+  describe:
+    spec.describe ??
+    ((): Syntax.Description => ({
+      language: engine.language,
+      parameters: [],
+      sql: null,
+      manual: false,
+    })),
+});
+
+/** Builds the backend of one document of `engine`, as {@link implement}'s host does. */
+export function backend<C extends Cell>(
+  engine: Engine.Engine,
+  spec: Spec<C>,
+  run: Run,
+): Backend.Make {
+  const { fingerprint, describe } = settle(engine, spec);
+
+  return Runtime.make({
+    kind: engine.kind,
+    syntax: { language: engine.language, describe },
+    parse: spec.parse,
+    graph: {
+      source: engine.kind,
+      transfer: spec.transfer ?? "mori.load and mori.export",
+      provided: spec.provided ?? (() => false),
+      isPrivate: spec.isPrivate ?? ((name: string) => name.startsWith("_")),
+    },
+    launch: spec.launch,
+    fingerprint,
+    onCellChange: run.onCellChange,
+    spool: run.spool,
+    save: run.save,
+  });
+}
+
+/** Builds the implementation of `engine` from what is particular to its language. */
+export function implement<C extends Cell>(
+  engine: Engine.Engine,
+  spec: Spec<C>,
+): Engine.Implementation {
+  const { fingerprint, describe } = settle(engine, spec);
+  const format = CellFile.make(spec.comment);
+  const formOf = (code: string) => {
+    try {
+      return spec.parse(code).form;
+    } catch {
+      return null;
+    }
+  };
+
+  const make = Effect.fnUntraced(function* (options: Engine.Options) {
+    const guide = Engine.hostGuide(engine);
+    const host = yield* Host.make({ operations, guides: guide ? [guide] : [] });
+    const root = yield* Effect.tryPromise({
+      try: () => NodeFs.realpath(options.root),
+      catch: (cause) =>
+        new Protocol.Problems.InternalProblem({ detail: String(cause) }),
+    });
+
+    yield* FileHost.serve({
+      host,
+      project: engine.kind,
+      root,
+      formats: [format],
+      cells: [{ id: Protocol.Schemas.CellId.make("cell-1"), code: "" }],
+      fingerprint,
+      backend: (context, save) =>
+        backend(engine, spec, {
+          onCellChange: options.onCellChange ?? "autorun",
+          spool: options.spool,
+          save,
+        })(context),
+    });
+
+    return host;
+  });
+
+  return {
+    host: (options) => Layer.effect(Host.Service, make(options)),
+    describe,
+    forms: {
+      ...spec.forms,
+      isForm: (code) => {
+        const kind = formOf(code)?.kind;
+
+        return kind === "load" || kind === "export";
+      },
+      declares: (code) => formOf(code)?.kind === "live",
+    },
+    examples: spec.examples && FileHost.copy(spec.examples),
+    requires: spec.requires,
+  };
+}

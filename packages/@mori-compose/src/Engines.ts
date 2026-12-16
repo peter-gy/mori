@@ -36,7 +36,7 @@ import type * as Guide from "@mori/protocol/Guide";
 import * as Guides from "./Guide.ts";
 import * as Protocol from "@mori/core/Protocol";
 import type * as Transfer from "@mori/core/Transfer";
-import { Analysis, JsHost } from "@mori/js";
+import { implementation as Js } from "@mori/js/host";
 import { Analysis as HurlAnalysis, HurlHost } from "@mori/hurl";
 import { Analysis as LuaAnalysis, LuaHost } from "@mori/lua";
 import { Analysis as MalloyAnalysis, MalloyHost } from "@mori/malloy";
@@ -163,7 +163,7 @@ export const js = (): Engine => ({
         NodeFs.mkdir(directory, { recursive: true, mode: 0o700 }),
       );
       const host = yield* build(
-        JsHost.layer({ root: directory, onCellChange: "lazy", spool }),
+        Js.host({ root: directory, onCellChange: "lazy", spool }),
       );
 
       return {
@@ -175,19 +175,7 @@ export const js = (): Engine => ({
   forms: jsForms,
 });
 
-const jsForms: Forms = {
-  accepts: (name) =>
-    !name.startsWith("_") &&
-    Analysis.parseCell(`const ${name} = await mori.load(null);`).form?.name === name,
-  load: (name, handle) => `const ${name} = await mori.load(${literal(handle)});`,
-  export: (name) => `mori.export(${name});`,
-  isForm: (body) => {
-    const kind = Analysis.parseCell(body).form?.kind;
-
-    return kind === "load" || kind === "export";
-  },
-  declares: (body) => Analysis.parseCell(body).form?.kind === "live",
-};
+const jsForms: Forms = Js.forms;
 
 /** Lua, through a private `@mori/lua` host whose projections are files in its folder. */
 export const lua = (): Engine => ({

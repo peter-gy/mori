@@ -1343,3 +1343,12 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
 
 /** Provides a {@link Service} whose notebooks close with the layer. */
 export const layer = (options: Options = {}) => Layer.effect(Service, make(options));
+
+/**
+ * Builds a layer that provides a host, such as an engine's, in the current scope and
+ * answers the host. Closing the scope stops it.
+ */
+export const build = <E>(
+  host: Layer.Layer<Service, E>,
+): Effect.Effect<Interface, E, Scope.Scope> =>
+  Effect.map(Layer.build(host), (context) => Context.get(context, Service));

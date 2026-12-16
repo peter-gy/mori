@@ -4,7 +4,8 @@ import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import * as Session from "@mori/clients/Session";
 import { discoverHosts } from "@mori/protocol/Discovery";
-import { JsHost, writeExamples } from "@mori/js";
+import * as FileHost from "@mori/core/FileHost";
+import { implementation as Js } from "@mori/js/host";
 import { Effect, Exit, Scope } from "effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import { serveHost } from "../src/Serve.ts";
@@ -20,13 +21,15 @@ afterEach(async () => {
 
 async function start(options: Partial<Options> = {}): Promise<Served> {
   const root = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-js-"));
-  await writeExamples(root);
+  await FileHost.examples(root, async (directory) => {
+    await Js.examples?.(directory);
+  });
   const scope = await Effect.runPromise(Scope.make());
   scopes.push(scope);
 
   return Effect.runPromise(
     serveHost({
-      host: JsHost.layer({ root }),
+      host: Js.host({ root }),
       port: 0,
       discovery: false,
       ...options,

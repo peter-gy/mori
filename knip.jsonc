@@ -10,8 +10,12 @@
   ],
   "workspaces": {
     // tla-ts loads every spec by path, and tests load some through a dynamic import.
-    // Tests start each `*.worker.ts` as a process of its own.
-    "packages/*": { "entry": ["specs/*.tla.ts", "tests/*.worker.ts"] },
+    // Tests start each `*.worker.ts` as a process of its own. An engine's examples are
+    // documents its host serves, which `mori examples` copies.
+    "packages/*": {
+      "entry": ["specs/*.tla.ts", "tests/*.worker.ts"],
+      "ignore": ["examples/**"],
+    },
     "scripts": { "entry": ["fixtures/*.tla.ts"] },
   },
 }

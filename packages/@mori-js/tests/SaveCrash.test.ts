@@ -13,8 +13,7 @@ import * as Protocol from "@mori/core/Protocol";
 import { Effect, Schema, Stream } from "effect";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import type * as Names from "../../@mori-core/src/internal/names.ts";
-import { JsHost } from "../src/index.ts";
-import { notebookFile } from "./host.ts";
+import { make, notebookFile } from "./host.ts";
 
 /**
  * Freezes the save at its first change to the directory's names while armed. Each test
@@ -109,7 +108,7 @@ const listed = (directory: string) =>
   Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const host = yield* JsHost.make({ root: directory });
+        const host = yield* make({ root: directory });
         const events = yield* host.events({ kinds: "notebook" });
         const records = yield* events.pipe(
           Stream.takeWhile((event) => event.event !== "ready"),

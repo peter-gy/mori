@@ -14,7 +14,8 @@ import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as NodeUrl from "node:url";
 import * as Compose from "@mori/compose";
-import * as Js from "@mori/js";
+import * as FileHost from "@mori/core/FileHost";
+import { implementation as Js } from "@mori/js/host";
 import * as Sql from "@mori/sql";
 
 /** The marimo notebooks in the repository's `examples/python`. */
@@ -52,9 +53,9 @@ export async function write(root: string): Promise<Layout> {
     await Sql.writeExamples(paths.sql);
   }
 
-  if (await isEmpty(paths.js)) {
-    await Js.writeExamples(paths.js);
-  }
+  await FileHost.examples(paths.js, async (directory) => {
+    await Js.examples?.(directory);
+  });
 
   if (await isEmpty(paths.python)) {
     await NodeFs.cp(pythonExamples, paths.python, { recursive: true });

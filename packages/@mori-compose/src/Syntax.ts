@@ -11,7 +11,7 @@
  * @module
  */
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
-import { Analysis } from "@mori/js";
+import { implementation as Js } from "@mori/js/host";
 import { Analysis as LuaAnalysis } from "@mori/lua";
 import { Analysis as HurlAnalysis } from "@mori/hurl";
 import { Analysis as MalloyAnalysis } from "@mori/malloy";
@@ -52,7 +52,7 @@ function describe(code: string): Syntax.Description {
     case "sql":
       return shifted(describeSqlCell(parsed.body), parsed);
     case "js":
-      return shifted(Analysis.describe(parsed.body), parsed);
+      return shifted(Js.describe(parsed.body), parsed);
     case "lua":
       return shifted(LuaAnalysis.describe(parsed.body), parsed);
     case "malloy":

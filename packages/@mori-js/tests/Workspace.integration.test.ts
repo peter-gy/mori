@@ -5,8 +5,7 @@ import { afterEach, beforeEach, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import { Effect, Schema, Stream } from "effect";
 import * as Protocol from "@mori/core/Protocol";
-import { Format, JsHost, writeExamples } from "../src/index.ts";
-import { attach, data, notebookFile, open } from "./host.ts";
+import { attach, data, examples, format, make, notebookFile, open } from "./host.ts";
 
 const disk = vi.hoisted(() => ({ skippedDirectoryUnreadable: false }));
 
@@ -44,7 +43,7 @@ const reopen = (root: string) =>
   Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const host = yield* JsHost.make({ root });
+        const host = yield* make({ root });
         const events = yield* host.events({ kinds: "notebook" });
         const records = yield* events.pipe(
           Stream.takeWhile((event) => event.event !== "ready"),
@@ -152,7 +151,7 @@ it("saves edits to the file, reopens them, and deletes the file", async () => {
     const text = await NodeFs.readFile(NodePath.join(s.root, "draft.py"), "utf8");
 
     expect(document.saved_etag).toBe(document.etag);
-    expect(Format.parse(text).cells.map((cell) => cell.code)).toEqual([
+    expect(format.decode(text).cells.map((cell) => cell.code)).toEqual([
       "",
       "const growth = 0.1;",
     ]);
@@ -404,22 +403,27 @@ it("keeps a notebook at its path when a move cannot remove the old name", async 
   }
 });
 
-it("writes examples into a new directory and preserves existing notebooks", async () => {
+it("writes examples into a new directory and leaves one that holds files as it is", async () => {
   const root = await NodeFs.mkdtemp(
     NodePath.join(NodeOs.tmpdir(), "mori-js-examples-"),
   );
   const notebooks = NodePath.join(root, "notebooks");
 
   try {
-    const files = await writeExamples(notebooks);
-    expect(files.map((path) => NodePath.basename(path)).toSorted()).toEqual([
+    await examples(notebooks);
+    expect((await NodeFs.readdir(notebooks)).toSorted()).toEqual([
       "automata.js",
       "orbits.js",
       "pricing.js",
     ]);
     const pricing = NodePath.join(notebooks, "pricing.js");
     await NodeFs.writeFile(pricing, "user edits");
-    await expect(writeExamples(notebooks)).rejects.toMatchObject({ code: "EEXIST" });
+    await NodeFs.rm(NodePath.join(notebooks, "orbits.js"));
+    await examples(notebooks);
+    expect((await NodeFs.readdir(notebooks)).toSorted()).toEqual([
+      "automata.js",
+      "pricing.js",
+    ]);
     expect(await NodeFs.readFile(pricing, "utf8")).toBe("user edits");
   } finally {
     await NodeFs.rm(root, { recursive: true, force: true });

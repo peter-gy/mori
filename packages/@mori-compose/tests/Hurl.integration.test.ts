@@ -6,7 +6,7 @@ import * as Host from "@mori/core/Host";
 import * as Http from "@mori/core/Http";
 import * as Protocol from "@mori/core/Protocol";
 import * as GitHub from "@mori/hurl/testing/GitHub";
-import { JsHost } from "@mori/js";
+import { implementation as Js } from "@mori/js/host";
 import { expect, it } from "vite-plus/test";
 import { Effect, Exit, Layer, Redacted, Scope } from "effect";
 import { Engines } from "../src/index.ts";
@@ -23,7 +23,7 @@ async function targets() {
   const github = await GitHub.serve();
   const root = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-js-target-"));
   const host = await Effect.runPromise(
-    JsHost.make({ root }).pipe(Scope.provide(scope)),
+    Host.build(Js.host({ root })).pipe(Scope.provide(scope)),
   );
   const app = Http.toWebHandler(Layer.succeed(Host.Service, host), { token });
   const server = NodeHttp.createServer(Http.nodeListener(app));

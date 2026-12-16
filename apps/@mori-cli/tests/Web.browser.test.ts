@@ -18,7 +18,7 @@ import { Schemas } from "@mori/protocol/Schemas";
 import * as Fixture from "../../../packages/@mori-core/tests/fixtures.ts";
 import * as MockBackend from "../../../packages/@mori-core/tests/MockBackend.ts";
 import { ComposeHost, Engines, Marimo, writeExamples } from "@mori/compose";
-import { JsHost } from "@mori/js";
+import { implementation as Js } from "@mori/js/host";
 import { LuaHost, writeExamples as writeLuaExamples } from "@mori/lua";
 import { SqlHost } from "@mori/sql";
 import * as AgentHandlers from "@mori/agent/Handlers";
@@ -377,7 +377,7 @@ const serve = async (hosts: Hosts): Promise<Site> => {
         hosts.js === undefined
           ? undefined
           : yield* serveHost({
-              host: JsHost.layer({ root: files }),
+              host: Js.host({ root: files }),
               port: 0,
               discovery: false,
               name: "mori-js",
@@ -448,7 +448,7 @@ const serve = async (hosts: Hosts): Promise<Site> => {
       const upstream =
         hosts.manual === true
           ? yield* serveHost({
-              host: JsHost.layer({ root: manual }),
+              host: Js.host({ root: manual }),
               port: 0,
               discovery: false,
               name: "manual-fixture",

@@ -14,7 +14,7 @@ import * as WebMcp from "@mori/agent/WebMcp";
 import * as Host from "@mori/core/Host";
 import { HurlHost } from "@mori/hurl";
 import * as GitHub from "@mori/hurl/testing/GitHub";
-import { JsHost } from "@mori/js";
+import { implementation as Js } from "@mori/js/host";
 import { Effect, Exit, Layer, Schema, Scope } from "effect";
 import * as Playwright from "playwright";
 import { afterAll, beforeAll, expect, inject, it } from "vite-plus/test";
@@ -104,7 +104,7 @@ beforeAll(async () => {
   const served = await Effect.runPromise(
     Effect.gen(function* () {
       const js = yield* serveHost({
-        host: JsHost.layer({ root: notebooks }),
+        host: Js.host({ root: notebooks }),
         port: 0,
         discovery: false,
         name: "mori-js",

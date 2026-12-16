@@ -6,7 +6,7 @@
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
-import { JsHost } from "@mori/js";
+import { implementation as Js } from "@mori/js/host";
 import { Effect, Exit, Scope } from "effect";
 import * as Playwright from "playwright";
 import { afterAll, beforeAll, expect, inject, it } from "vite-plus/test";
@@ -35,7 +35,7 @@ beforeAll(async () => {
   const served = await Effect.runPromise(
     Effect.gen(function* () {
       const js = yield* serveHost({
-        host: JsHost.layer({ root: notebooks }),
+        host: Js.host({ root: notebooks }),
         port: 0,
         discovery: false,
         name: "mori-js",

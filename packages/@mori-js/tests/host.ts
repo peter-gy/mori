@@ -9,8 +9,26 @@ import * as Host from "@mori/core/Host";
 import * as Http from "@mori/core/Http";
 import * as Protocol from "@mori/core/Protocol";
 import * as Relations from "@mori/protocol/Relations";
-import { Effect, Exit, Layer, Schema, Scope } from "effect";
-import { JsHost } from "../src/index.ts";
+import type * as Engine from "@mori/core/Engine";
+import * as CellFile from "@mori/core/CellFile";
+import * as FileHost from "@mori/core/FileHost";
+import { Context, Effect, Exit, Layer, Schema, Scope } from "effect";
+import { implementation } from "../src/host.ts";
+
+/** The format of JavaScript document files. */
+export const format = CellFile.make("//");
+
+/** Writes the engine's examples into `root`, as `mori examples` does. */
+export const examples = (root: string): Promise<string> =>
+  FileHost.examples(root, async (directory) => {
+    await implementation.examples?.(directory);
+  });
+
+/** A JavaScript host serving `options.root`, for the lifetime of the scope. */
+export const make = (options: Engine.Options) =>
+  Effect.map(Layer.build(implementation.host(options)), (context) =>
+    Context.get(context, Host.Service),
+  );
 
 export function data<A, E>(reply: Result<A, E>): A {
   if (!reply.ok) {
@@ -157,10 +175,8 @@ export interface Notebook {
 
 /** Serves `files` from a fresh root through the HTTP API, for the stock client. */
 export async function open(
-  files:
-    | Readonly<Record<string, string>>
-    | ((root: string) => Promise<ReadonlyArray<string>>),
-  options: Omit<JsHost.Options, "root"> = {},
+  files: Readonly<Record<string, string>> | ((root: string) => Promise<string>),
+  options: Omit<Engine.Options, "root"> = {},
 ): Promise<Opened> {
   const root = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-js-test-"));
   const scope = Scope.makeUnsafe();
@@ -188,7 +204,7 @@ export async function open(
     }
 
     const host = await Effect.runPromise(
-      JsHost.make({ root, ...options }).pipe(Scope.provide(scope)),
+      make({ root, ...options }).pipe(Scope.provide(scope)),
     );
     const app = Http.toWebHandler(Layer.succeed(Host.Service, host), { token: "js" });
     const server = NodeHttp.createServer(Http.nodeListener(app));

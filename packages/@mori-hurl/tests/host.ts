@@ -9,7 +9,7 @@ import * as Host from "@mori/core/Host";
 import * as Http from "@mori/core/Http";
 import * as Protocol from "@mori/core/Protocol";
 import { Effect, Exit, Layer, Redacted, Schema, Scope } from "effect";
-import { JsHost } from "@mori/js";
+import { implementation as Js } from "@mori/js/host";
 import { HurlHost } from "../src/index.ts";
 import * as GitHub from "./GitHub.ts";
 
@@ -244,7 +244,7 @@ export async function open(
       await NodeFs.mkdir(directory);
       const served = await listen(
         await Effect.runPromise(
-          JsHost.make({ root: directory }).pipe(Scope.provide(scope)),
+          Host.build(Js.host({ root: directory })).pipe(Scope.provide(scope)),
         ),
         jsToken,
       );

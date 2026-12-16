@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { Analysis } from "../src/index.ts";
+import * as Analysis from "../src/Analysis.ts";
 import { notebookFile, open } from "./host.ts";
 
 const analyzed = async (cells: Readonly<Record<string, string>>) => {

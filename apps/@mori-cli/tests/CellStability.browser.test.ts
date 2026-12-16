@@ -8,7 +8,7 @@ import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTimers from "node:timers/promises";
-import { JsHost } from "@mori/js";
+import { implementation as Js } from "@mori/js/host";
 import { SqlHost, writeExamples } from "@mori/sql";
 import { Effect, Exit, Schema, Scope } from "effect";
 import * as Playwright from "playwright";
@@ -70,7 +70,7 @@ beforeAll(async () => {
   const served = await Effect.runPromise(
     Effect.gen(function* () {
       const js = yield* serveHost({
-        host: JsHost.layer({ root: notebooks }),
+        host: Js.host({ root: notebooks }),
         port: 0,
         discovery: false,
         name: "mori-js",

@@ -1,6 +1,8 @@
 import { expect, it } from "@effect/vitest";
-import * as Protocol from "@mori/core/Protocol";
-import { Format } from "../src/index.ts";
+import * as CellFile from "../src/CellFile.ts";
+import * as Protocol from "../src/Protocol.ts";
+
+const Format = CellFile.make("//");
 
 const text = [
   '// @app {"width":"medium"}',
@@ -21,7 +23,7 @@ const text = [
 ].join("\n");
 
 it("reads cells, names, settings, and app config", () => {
-  expect(Format.parse(text)).toEqual({
+  expect(Format.decode(text)).toEqual({
     appConfig: { width: "medium" },
     cells: [
       { id: "growth", name: "growth", code: "const growth = 0.08;", config: {} },
@@ -38,21 +40,21 @@ it("reads cells, names, settings, and app config", () => {
 });
 
 it("writes a file that reads back to the same text", () => {
-  expect(Format.format(Format.parse(text))).toBe(text);
+  expect(Format.encode(Format.decode(text))).toBe(text);
 });
 
 it("reads a file without markers as one cell and numbers repeated names", () => {
-  expect(Format.parse("\nconst a = 1;\n").cells).toEqual([
+  expect(Format.decode("\nconst a = 1;\n").cells).toEqual([
     { id: "cell-1", name: "_", code: "\nconst a = 1;", config: {} },
   ]);
   expect(
-    Format.parse("// @cell a\n1\n\n// @cell a\n2\n").cells.map((cell) => cell.id),
+    Format.decode("// @cell a\n1\n\n// @cell a\n2\n").cells.map((cell) => cell.id),
   ).toEqual(["a", "cell-2"]);
 });
 
 it("writes names that are not single words as anonymous cells", () => {
   expect(
-    Format.format({
+    Format.encode({
       appConfig: {},
       cells: [
         {
@@ -67,7 +69,7 @@ it("writes names that are not single words as anonymous cells", () => {
 });
 
 it("rejects settings that are not cell settings", () => {
-  expect(() => Format.parse('// @cell a {"disabled":"yes"}\n1\n')).toThrow();
+  expect(() => Format.decode('// @cell a {"disabled":"yes"}\n1\n')).toThrow();
 });
 
 it("escapes code lines that look like markers so a cell reads back whole", () => {
@@ -79,17 +81,17 @@ it("escapes code lines that look like markers so a cell reads back whole", () =>
       config: {},
     },
   ];
-  const written = Format.format({ appConfig: {}, cells });
+  const written = Format.encode({ appConfig: {}, cells });
 
   expect(written).toBe(
     "// @cell doc\nconst doc = `\n// \\@cell inner\n// \\\\@cell {}\n// \\\\\\@cell\n`;\n",
   );
-  expect(Format.parse(written).cells).toEqual(cells);
+  expect(Format.decode(written).cells).toEqual(cells);
 });
 
 it("writes a notebook without cells as an app marker", () => {
-  const written = Format.format({ appConfig: {}, cells: [] });
+  const written = Format.encode({ appConfig: {}, cells: [] });
 
   expect(written).toBe("// @app {}\n\n");
-  expect(Format.parse(written)).toEqual({ appConfig: {}, cells: [] });
+  expect(Format.decode(written)).toEqual({ appConfig: {}, cells: [] });
 });

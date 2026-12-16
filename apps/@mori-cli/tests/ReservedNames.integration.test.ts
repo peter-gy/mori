@@ -8,9 +8,9 @@ import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { ComposeHost, Engines } from "@mori/compose";
-import type * as Host from "@mori/core/Host";
+import * as Host from "@mori/core/Host";
 import * as Protocol from "@mori/core/Protocol";
-import { JsHost } from "@mori/js";
+import { implementation as Js } from "@mori/js/host";
 import { LuaHost } from "@mori/lua";
 import { MalloyHost } from "@mori/malloy";
 import { RHost } from "@mori/r";
@@ -50,7 +50,7 @@ const cases: ReadonlyArray<Case> = [
     project: "js",
     file: "book.js",
     lookalike: "study.0123456789abcdef.tmp",
-    make: () => JsHost.make({ root }),
+    make: () => Host.build(Js.host({ root })),
   },
   {
     name: "Lua",

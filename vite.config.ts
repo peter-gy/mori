@@ -57,11 +57,11 @@ export default Vite.defineConfig({
       reportOnFailure: true,
     },
   },
-  fmt: { printWidth: 88, ignorePatterns: ["pixi.lock"] },
+  fmt: { printWidth: 88, ignorePatterns: ["pixi.lock", "packages/*/examples/**"] },
   lint: {
     extends: [cloudflare],
     env: cloudflare.env,
-    ignorePatterns: cloudflare.ignorePatterns,
+    ignorePatterns: [...cloudflare.ignorePatterns, "packages/*/examples/**"],
     options: { typeAware: true, typeCheck: true },
     rules: {
       // Modules here are written to be read through a namespace, as Effect's are:

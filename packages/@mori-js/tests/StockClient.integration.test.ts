@@ -2,13 +2,12 @@ import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
 import { expect, it } from "@effect/vitest";
 import * as Bundle from "@mori/protocol/Bundle";
-import { Format, writeExamples } from "../src/index.ts";
-import { data, open, result } from "./host.ts";
+import { data, examples, format, open, result } from "./host.ts";
 
 const byText = (a: string, b: string) => a.localeCompare(b);
 
 it("runs every example notebook through the stock client", async () => {
-  const s = await open(writeExamples);
+  const s = await open(examples);
 
   try {
     expect(s.notebooks.map((record) => record.path ?? "").toSorted(byText)).toEqual([
@@ -46,7 +45,7 @@ it("runs every example notebook through the stock client", async () => {
 });
 
 it("reruns a forecast when a parameter changes and saves the change", async () => {
-  const s = await open(writeExamples);
+  const s = await open(examples);
 
   try {
     const notebook = await s.notebook("pricing.js");
@@ -64,19 +63,9 @@ it("reruns a forecast when a parameter changes and saves the change", async () =
     data(await notebook.client.save());
     const text = await NodeFs.readFile(NodePath.join(s.root, "pricing.js"), "utf8");
 
-    expect(Format.parse(text).cells.find((cell) => cell.id === "growth")?.code).toBe(
+    expect(format.decode(text).cells.find((cell) => cell.id === "growth")?.code).toBe(
       "const growth = 0.12;",
     );
-  } finally {
-    await s.close();
-  }
-});
-
-it("writes examples without replacing existing files", async () => {
-  const s = await open(writeExamples);
-
-  try {
-    await expect(writeExamples(s.root)).rejects.toThrow();
   } finally {
     await s.close();
   }

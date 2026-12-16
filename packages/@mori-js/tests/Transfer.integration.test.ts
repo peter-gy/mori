@@ -1,7 +1,7 @@
 import * as Transfer from "@mori/core/Transfer";
 import { expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { Analysis } from "../src/index.ts";
+import * as Analysis from "../src/Analysis.ts";
 import { notebookFile, open, result } from "./host.ts";
 
 /** A spool that records captures and holds one staged value. */

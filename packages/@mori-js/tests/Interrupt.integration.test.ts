@@ -4,7 +4,9 @@ import * as Document from "@mori/core/Document";
 import { Schemas } from "@mori/core/Protocol";
 import { expect, it } from "@effect/vitest";
 import { Effect, Schema } from "effect";
-import * as Runtime from "../src/internal/runtime.ts";
+import * as Cells from "@mori/core/Cells";
+import { engine } from "../src/index.ts";
+import { spec } from "../src/host.ts";
 import { data, notebookFile, open, result, until } from "./host.ts";
 
 /** How many worker threads this process runs. */
@@ -323,7 +325,7 @@ it.live.each(["cells", "code"] as const)(
         notebookId: Schemas.NotebookId.make("n1"),
         cells: [{ id: Schemas.CellId.make("a"), code: "const a = 1;" }],
       });
-      const backend = yield* Runtime.make({ onCellChange: "lazy" })({
+      const backend = yield* Cells.backend(engine, spec, { onCellChange: "lazy" })({
         notebookId: document.notebookId,
         document,
         report: (event) =>
@@ -379,7 +381,7 @@ it.live("skips nothing of a run cancelled as soon as the notebook hands it over"
         { id: Schemas.CellId.make("a"), code: "const a = 1;" },
       ],
     });
-    const backend = yield* Runtime.make({ onCellChange: "lazy" })({
+    const backend = yield* Cells.backend(engine, spec, { onCellChange: "lazy" })({
       notebookId: document.notebookId,
       document,
       report: (event) =>
