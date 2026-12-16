@@ -50,6 +50,7 @@ const markdownBackend = Effect.fnUntraced(function* () {
   const pausing = yield* Deferred.make<void>();
   const paused = yield* Deferred.make<void>();
   const backend = yield* Coordinator.make({
+    languages: new Map(),
     engines: [],
     spool,
     instance: "host-test",

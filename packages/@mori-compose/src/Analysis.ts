@@ -21,7 +21,6 @@
 import type * as Document from "@mori/core/Document";
 import * as Protocol from "@mori/core/Protocol";
 import { Deferred, Effect, Schema, Scope, Semaphore } from "effect";
-import * as Engines from "./Engines.ts";
 import * as Grammar from "./Grammar.ts";
 import type * as Projection from "./Projection.ts";
 
@@ -92,6 +91,7 @@ interface Classified {
 function classify(
   cell: Document.Cell,
   projections: ReadonlyMap<string, Projection.Projection>,
+  languages: ReadonlyMap<string, string>,
 ): Classified {
   const parsed = Grammar.parse(cell.code);
   const blocked = (kind: string, message: string): Classified => ({
@@ -119,7 +119,7 @@ function classify(
   const projection = projections.get(parsed.kind);
 
   if (projection === undefined) {
-    return !Engines.engines.some((engine) => engine.kind === parsed.kind)
+    return parsed.marker !== null && !languages.has(parsed.kind)
       ? blocked("unknown-engine", `%%${parsed.marker ?? ""} names no engine`)
       : blocked(
           "engine-unavailable",
@@ -204,6 +204,7 @@ function cycles(parents: ReadonlyMap<string, ReadonlyArray<string>>) {
 /** Makes an analyzer over the engines' projections. Its work runs in the current scope. */
 export const make = Effect.fnUntraced(function* (
   projections: ReadonlyMap<string, Projection.Projection>,
+  languages: ReadonlyMap<string, string>,
 ) {
   const scope = yield* Scope.Scope;
   const serial = yield* Semaphore.make(1);
@@ -259,7 +260,7 @@ export const make = Effect.fnUntraced(function* (
     const blocked = new Map<string, Diagnostic>();
 
     for (const cell of document.cells.values()) {
-      const classified = classify(cell, projections);
+      const classified = classify(cell, projections, languages);
 
       info.set(cell.id, classified.cell);
 

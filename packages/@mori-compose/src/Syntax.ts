@@ -10,7 +10,6 @@
  */
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
 import type * as Syntax from "@mori/protocol/Syntax";
-import * as Engines from "./Engines.ts";
 import * as Grammar from "./Grammar.ts";
 
 const plain = (language: string): Syntax.Description => ({
@@ -40,6 +39,7 @@ function shifted(description: Syntax.Description, parsed: Grammar.Parsed) {
  * `describers` describing each engine's bodies by kind.
  */
 export const make = (
+  languages: ReadonlyMap<string, string>,
   describers: ReadonlyMap<string, (code: string) => Syntax.Description>,
 ) => ({
   language: MarimoSyntax.language,
@@ -58,7 +58,7 @@ export const make = (
         const describe = describers.get(parsed.kind);
 
         return describe === undefined
-          ? plain(Engines.find(parsed.kind)?.language ?? "plaintext")
+          ? plain(languages.get(parsed.kind) ?? "plaintext")
           : shifted(describe(parsed.body), parsed);
       }
     }

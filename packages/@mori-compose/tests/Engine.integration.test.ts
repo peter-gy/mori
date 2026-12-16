@@ -7,6 +7,7 @@ import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { Client } from "@marimo-team/client";
 import { expect, it } from "@effect/vitest";
+import * as Session from "@mori/clients/Session";
 import * as Cells from "@mori/core/Cells";
 import type * as Engine from "@mori/core/Engine";
 import * as Host from "@mori/core/Host";
@@ -249,6 +250,17 @@ it("runs sums cells in a composite document whose JavaScript reads them", async 
   );
 
   try {
+    const catalog = new Session.HostSession(
+      Session.connect({ url: s.client.url, token: "compose" }),
+    );
+    try {
+      const state = await catalog.waitFor((current) => current.phase === "live");
+      const guide = state.guides.get("mori.compose");
+      expect(guide?.body).toContain("`%%sums`");
+      expect(guide?.body).not.toContain("`%%sql`");
+    } finally {
+      catalog.close();
+    }
     const notebook = await s.notebook("prices.mori");
     const stream = follow(notebook.client);
 
@@ -262,6 +274,49 @@ it("runs sums cells in a composite document whose JavaScript reads them", async 
     expect(latest(stream.state, "doubled").variables[0]?.preview).toBe("14");
     expect(stream.state.analysis?.cells["doubled"]?.parents).toEqual(["total"]);
     stream.close();
+  } finally {
+    await s.close();
+  }
+});
+
+it("distinguishes a missing engine program from an unregistered marker", async () => {
+  const missing = {
+    ...sums,
+    load: async () => ({
+      ...implementation,
+      requires: { program: "sums", find: () => undefined, hint: "Install sums." },
+    }),
+  };
+  const s = await open(
+    {
+      "missing.mori": document({
+        price: "%%sums\nprice = 4",
+        query: "%%sql\nSELECT 1",
+      }),
+    },
+    { engines: [missing] },
+  );
+  try {
+    const notebook = await s.notebook("missing.mori");
+    const session = new Session.NotebookSession(
+      Session.connect({ url: s.client.url, token: "compose" }).notebook(notebook.id),
+    );
+    try {
+      const state = await session.waitFor(
+        (current) =>
+          current.phase === "live" &&
+          current.analysis !== null &&
+          current.composite !== null,
+      );
+      expect(state.analysis?.cells.price?.diagnostics[0]?.kind).toBe(
+        "engine-unavailable",
+      );
+      expect(state.analysis?.cells.query?.diagnostics[0]?.kind).toBe("unknown-engine");
+      expect(Object.keys(state.composite?.engines ?? {})).toEqual(["sums"]);
+      expect(state.composite?.engines.sums?.status).toBe("unavailable");
+    } finally {
+      session.close();
+    }
   } finally {
     await s.close();
   }

@@ -42,7 +42,6 @@ import { marked } from "marked";
 import * as Bundle from "@mori/protocol/Bundle";
 import * as Analysis from "./Analysis.ts";
 import * as Child from "./Child.ts";
-import * as Registry from "./Engines.ts";
 import type * as Engines from "./internal/engines.ts";
 import * as Grammar from "./Grammar.ts";
 import * as Links from "./Links.ts";
@@ -65,6 +64,8 @@ export interface Options {
   readonly instance: string;
   /** The most links a linked value may have crossed. Defaults to 8. */
   readonly linkDepth?: number | undefined;
+  /** Declared markers and languages, including engines missing a local program. */
+  readonly languages: ReadonlyMap<string, string>;
   readonly engines: ReadonlyArray<{
     readonly engine: Engines.Engine;
     readonly connection: Engines.Connection;
@@ -217,10 +218,7 @@ export const make =
             .values()
             .map((cell) => Grammar.parse(cell.code).kind)
             .filter(
-              (kind): kind is string =>
-                kind !== null &&
-                (options.engines.some(({ engine }) => engine.kind === kind) ||
-                  Registry.engines.some((engine) => engine.kind === kind)),
+              (kind): kind is string => kind !== null && options.languages.has(kind),
             ),
         );
         const composite: Protocol.Composite = {
@@ -752,7 +750,7 @@ export const make =
         );
       }
 
-      const analyzer = yield* Analysis.make(projections);
+      const analyzer = yield* Analysis.make(projections, options.languages);
 
       // ---- orchestration -------------------------------------------------
 
@@ -1542,6 +1540,7 @@ export const make =
             yield* ctx.schedule(current.id, document.etag, readers);
           }),
         syntax: Syntax.make(
+          options.languages,
           new Map(options.engines.map(({ engine }) => [engine.kind, engine.describe])),
         ),
         readValue: (name, revision, accept) =>

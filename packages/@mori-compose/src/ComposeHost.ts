@@ -192,6 +192,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     catch: internal,
   });
   const python = options.python;
+  const languages = new Map(
+    options.engines.map(({ kind, language }) => [kind, language]),
+  );
   const running = (yield* Effect.forEach(options.engines, (declaration) =>
     declaration.load === undefined
       ? Effect.succeed(
@@ -215,7 +218,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const host = yield* Host.make({
     operations,
     features: [Features.sql],
-    guides: [Guides.guide, ...running.map((engine) => engine.guide)],
+    guides: [Guides.guide(running), ...running.map((engine) => engine.guide)],
   });
   // Composite notebooks link each other through the host's own API, served in process
   // to a token only the host holds, as any granted source is.
@@ -252,6 +255,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     cells: [],
     backend: (ctx, save) =>
       Coordinator.make({
+        languages,
         // The coordinator publishes engine markers before asking the private Python
         // host to analyze them, so browsing the catalog needs no Python process.
         engines: engines.map(({ engine, connection }) =>
