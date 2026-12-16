@@ -2,7 +2,7 @@ import * as Table from "@mori/core/Table";
 import * as Transfer from "@mori/core/Transfer";
 import { Effect } from "effect";
 import { expect, it } from "vite-plus/test";
-import { parseSqlCell } from "../src/index.ts";
+import { parseSqlCell } from "../src/host.ts";
 import { data, setup, snapshot } from "./host.ts";
 
 /** A spool that records captures and holds one staged value. */

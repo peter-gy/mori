@@ -32,9 +32,10 @@ import * as Protocol from "@mori/core/Protocol";
 import * as Transfer from "@mori/core/Transfer";
 import * as Value from "@mori/core/Value";
 import type * as Relations from "@mori/protocol/Relations";
-import { DuckDbResults, Render } from "@mori/sql";
+import { DuckDbResults, Render } from "@mori/sql/host";
 import { Effect, Option, Result, Schema, Scope, Semaphore } from "effect";
 import malloyPackage from "@malloydata/malloy/package.json" with { type: "json" };
+import * as Graph from "@mori/core/Graph";
 import * as Analysis from "../Analysis.ts";
 import * as Describe from "./describe.ts";
 
@@ -48,7 +49,7 @@ const compiledSql = (sql: string) =>
   "</code></pre></details>";
 
 /** Whether running a cell also runs the cells that read from it, as in marimo. */
-export type OnCellChange = "autorun" | "lazy";
+type OnCellChange = "autorun" | "lazy";
 
 /** Identifies Malloy source exactly, under a scheme of its own. */
 export const fingerprint = (code: string): string =>
@@ -106,7 +107,7 @@ const isFailure = Schema.is(CellFailure);
 const fail = (
   message: string,
   kind: CellFailure["kind"],
-  range: Analysis.Diagnostic["range"] = null,
+  range: Graph.Diagnostic["range"] = null,
   traceback: string | null = null,
 ) => new CellFailure({ message, kind, range, traceback });
 
@@ -205,7 +206,7 @@ const same = (a: Protocol.Revision | null | undefined, b: Protocol.Revision | nu
     : b !== null && a?.execution_id === b.execution_id && a.update === b.update;
 
 /** A failed outcome for a diagnostic that keeps a cell from running. */
-const diagnosed = (diagnostic: Analysis.Diagnostic): Protocol.ExecutionOutcome => ({
+const diagnosed = (diagnostic: Graph.Diagnostic): Protocol.ExecutionOutcome => ({
   kind: "failed",
   error: { ...diagnostic, name: null, traceback: null },
 });
@@ -345,7 +346,7 @@ export const make = (options: Options): Backend.Make =>
     };
 
     /** Forgets names whose cell left `document` or no longer defines them. */
-    const prune = (document: Document.State, graph: Analysis.Graph) => {
+    const prune = (document: Document.State, graph: Graph.Graph<Analysis.Cell>) => {
       const gone = [...owners].flatMap(([name, owner]) =>
         document.cells.has(owner) && (graph.cells[owner]?.defs ?? []).includes(name)
           ? []
@@ -369,7 +370,7 @@ export const make = (options: Options): Backend.Make =>
     /** Whether a cell's last result still holds once the run evaluates `rerun`. */
     const currency = (
       document: Document.State,
-      graph: Analysis.Graph,
+      graph: Graph.Graph<Analysis.Cell>,
       rerun: ReadonlySet<string>,
     ) => {
       const memo = new Map<string, boolean>();
@@ -391,7 +392,7 @@ export const make = (options: Options): Backend.Make =>
           last !== undefined &&
           analysis !== undefined &&
           !cell.config.disabled &&
-          Analysis.blocking(analysis) === undefined &&
+          Graph.blocking(analysis) === undefined &&
           last.fingerprint === cell.code_fingerprint &&
           Object.keys(last.inputs).length === refs.length &&
           refs.every((name) => same(revisions.get(name), last.inputs[name] ?? null)) &&
@@ -406,11 +407,11 @@ export const make = (options: Options): Backend.Make =>
     };
 
     /** The cells a run evaluates, in order. */
-    const plan = (run: Backend.CellRun, graph: Analysis.Graph) => {
+    const plan = (run: Backend.CellRun, graph: Graph.Graph<Analysis.Cell>) => {
       const selected = new Set<string>(run.cellIds);
 
       if (options.onCellChange === "autorun") {
-        for (const id of Analysis.descendants(graph, run.cellIds)) {
+        for (const id of Graph.descendants(graph, run.cellIds)) {
           selected.add(id);
         }
       }
@@ -424,13 +425,17 @@ export const make = (options: Options): Backend.Make =>
         }
       }
 
-      return Analysis.topological(graph, selected, [
-        ...run.document.cells.keys(),
-      ]).flatMap((id) => run.document.cells.get(id) ?? []);
+      return Graph.topological(graph, selected, [...run.document.cells.keys()]).flatMap(
+        (id) => run.document.cells.get(id) ?? [],
+      );
     };
 
     /** The Malloy documents a cell's model layers, in order, ending with the cell. */
-    const chain = (document: Document.State, graph: Analysis.Graph, id: string) => {
+    const chain = (
+      document: Document.State,
+      graph: Graph.Graph<Analysis.Cell>,
+      id: string,
+    ) => {
       const order = [...document.cells.keys()];
       const position = order.indexOf(id);
       const needed = Analysis.ancestors(graph, [id]);
@@ -442,7 +447,7 @@ export const make = (options: Options): Backend.Make =>
       }
       needed.add(id);
 
-      return Analysis.topological(graph, needed, order).flatMap((member) => {
+      return Graph.topological(graph, needed, order).flatMap((member) => {
         const parsed = graph.sources.get(member);
 
         if (parsed === undefined || parsed.kind !== "malloy") {
@@ -647,7 +652,7 @@ export const make = (options: Options): Backend.Make =>
     const evaluate = async (
       cell: Document.Cell,
       parsed: Analysis.Cell,
-      graph: Analysis.Graph,
+      graph: Graph.Graph<Analysis.Cell>,
       document: Document.State,
       executionId: Protocol.ExecutionId,
       runId: Protocol.RunId,
@@ -797,7 +802,7 @@ export const make = (options: Options): Backend.Make =>
         const dependsOn = Object.fromEntries(
           refs.map((name) => [name, revisions.get(name) ?? null]),
         );
-        const blocked = Analysis.blocking(analysis);
+        const blocked = Graph.blocking(analysis);
         const upstream = (analysis?.parents ?? []).flatMap(
           (parent) => skipped.get(parent) ?? [],
         );
@@ -962,7 +967,7 @@ export const make = (options: Options): Backend.Make =>
           const owned = new Set(
             [...committed.cells.keys()].filter((id) => currents.has(id)),
           );
-          const members = Analysis.topological(graph, owned, [
+          const members = Graph.topological(graph, owned, [
             ...committed.cells.keys(),
           ]).flatMap((id) =>
             chain(committed, graph, id).filter((member) => member.id === id),

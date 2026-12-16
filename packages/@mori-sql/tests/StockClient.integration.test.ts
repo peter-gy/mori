@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import * as Bundle from "@mori/protocol/Bundle";
 import { data, setup, snapshot } from "./host.ts";
-import { formatMarkdownCell } from "../src/index.ts";
+import { formatMarkdownCell } from "../src/host.ts";
 
 for (const engine of ["sqlite", "duckdb"] as const) {
   describe(engine + " stock client cells", () => {

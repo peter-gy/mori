@@ -1,7 +1,8 @@
 import * as Fs from "node:fs/promises";
 import * as Os from "node:os";
 import * as Path from "node:path";
-import { SqlHost, writeExamples } from "@mori/sql";
+import * as FileHost from "@mori/core/FileHost";
+import { implementation as Sql, Workspace } from "@mori/sql/host";
 import { Effect, Exit, Scope } from "effect";
 import * as Playwright from "playwright";
 import { afterAll, beforeAll, expect, inject, it } from "vite-plus/test";
@@ -32,11 +33,11 @@ beforeAll(async () => {
   const paths = engines.map((engine) =>
     Path.join(directory, `${databases[engine]}.${engine}`),
   );
-  await writeExamples(directory);
+  await FileHost.examples(directory, Sql.examples);
   const served = await Effect.runPromise(
     Effect.gen(function* () {
       const upstream = yield* serveHost({
-        host: SqlHost.layer({ files: paths, pollIntervalMs: 0 }),
+        host: Workspace.layer({ files: paths, pollIntervalMs: 0 }),
         port: 0,
         discovery: false,
         name: "SQL authoring",

@@ -12,7 +12,6 @@
  *
  * @module
  */
-import * as Fs from "node:fs/promises";
 import * as Path from "node:path";
 import { bikes } from "./internal/examples/bikes.ts";
 import * as Load from "./internal/examples/load.ts";
@@ -26,36 +25,17 @@ const examples = [
   { file: "research_graph.sqlite", example: research, write: Load.sqlite },
 ] as const;
 
-const exists = (path: string) =>
-  Fs.access(path).then(
-    () => true,
-    () => false,
-  );
-
 /**
- * Writes the example databases and their notebook sidecars into `directory`, creating
- * it if needed, and returns the database paths.
- *
- * Fails without writing over a file that already exists.
+ * Writes the example databases and their document sidecars into `directory`: an
+ * online store and a bike share in DuckDB, and a research graph in SQLite.
  */
-export async function writeExamples(directory: string): Promise<ReadonlyArray<string>> {
-  await Fs.mkdir(directory, { recursive: true });
-  const paths = examples.map(({ file }) => Path.join(directory, file));
-
-  for (const path of paths.flatMap((path) => [path, path + ".mori.json"])) {
-    if (await exists(path)) {
-      throw Object.assign(new Error("Refusing to replace " + path), { code: "EEXIST" });
-    }
-  }
-
+export async function write(directory: string): Promise<void> {
   await Promise.all(
-    examples.map(async ({ example, write }, index) => {
-      const path = paths[index];
+    examples.map(async ({ file, example, write: load }) => {
+      const path = Path.join(directory, file);
 
-      await write(path, example.database());
+      await load(path, example.database());
       await Notebook.write(path, example.cells);
     }),
   );
-
-  return paths;
 }

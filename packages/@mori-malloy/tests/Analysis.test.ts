@@ -1,7 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Document from "@mori/core/Document";
 import * as Protocol from "@mori/core/Protocol";
-import { Analysis } from "../src/index.ts";
+import * as Analysis from "../src/Analysis.ts";
 
 const document = (cells: Readonly<Record<string, string>>) =>
   Document.make({

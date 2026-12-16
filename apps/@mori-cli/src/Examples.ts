@@ -16,7 +16,7 @@ import * as NodeUrl from "node:url";
 import * as Compose from "@mori/compose";
 import * as FileHost from "@mori/core/FileHost";
 import { implementation as Js } from "@mori/js/host";
-import * as Sql from "@mori/sql";
+import { implementation as Sql } from "@mori/sql/host";
 
 /** The marimo notebooks in the repository's `examples/python`. */
 const pythonExamples = NodeUrl.fileURLToPath(
@@ -49,9 +49,7 @@ export async function write(root: string): Promise<Layout> {
   await NodeFs.mkdir(root, { recursive: true });
   const paths = layout(await NodeFs.realpath(root));
 
-  if (await isEmpty(paths.sql)) {
-    await Sql.writeExamples(paths.sql);
-  }
+  await FileHost.examples(paths.sql, Sql.examples);
 
   await FileHost.examples(paths.js, Js.examples);
 

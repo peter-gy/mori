@@ -12,9 +12,9 @@ import * as Host from "@mori/core/Host";
 import * as Protocol from "@mori/core/Protocol";
 import { implementation as Js } from "@mori/js/host";
 import { implementation as Lua } from "@mori/lua/host";
-import { MalloyHost } from "@mori/malloy";
+import { implementation as Malloy } from "@mori/malloy/host";
 import { implementation as R } from "@mori/r/host";
-import { SqlHost } from "@mori/sql";
+import { Workspace } from "@mori/sql/host";
 import { Effect, Schema, Stream } from "effect";
 import type { Scope } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
@@ -63,7 +63,7 @@ const cases: ReadonlyArray<Case> = [
     name: "Malloy",
     project: "malloy",
     file: "book.malloynb",
-    make: () => MalloyHost.make({ root }),
+    make: () => Host.build(Malloy.host({ root })),
   },
   {
     name: "R",
@@ -78,7 +78,7 @@ const cases: ReadonlyArray<Case> = [
     file: "book.sql",
     lookalike: "study.0123456789abcdef.tmp",
     make: () =>
-      SqlHost.make({ directory: root }).pipe(
+      Workspace.make({ directory: root }).pipe(
         Effect.map((made) => ("host" in made ? made.host : made)),
       ),
   },

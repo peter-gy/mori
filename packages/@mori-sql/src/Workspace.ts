@@ -8,7 +8,8 @@ import * as DocumentFile from "@mori/core/DocumentFile";
 import * as Files from "@mori/core/Files";
 import * as FileStore from "@mori/core/FileStore";
 import * as Host from "@mori/core/Host";
-import * as Guides from "./Guide.ts";
+import * as Engine from "@mori/core/Engine";
+import { engine } from "./index.ts";
 import * as Protocol from "@mori/core/Protocol";
 import type * as Sql from "@mori/protocol/Sql";
 import { Context, Effect, Exit, Layer, Predicate, Scope, Semaphore } from "effect";
@@ -217,7 +218,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
   ];
   const host = yield* Host.make({
     features: [Features.sql, Features.files],
-    guides: [Guides.guide],
+    guides: [Engine.hostGuide(engine) ?? []].flat(),
     operations: [
       ...operations,
       ...projectOperations.filter((op) => op !== "notebook.create"),

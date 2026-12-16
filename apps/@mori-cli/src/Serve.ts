@@ -10,11 +10,11 @@
  * @example
  * ```ts
  * import { Effect } from "effect";
- * import { SqlHost } from "@mori/sql";
+ * import { Workspace } from "@mori/sql/host";
  * import { serveHost } from "./Serve.ts";
  *
  * const program = Effect.gen(function* () {
- *   const host = SqlHost.layer({ directory: "./mori-examples/sql" });
+ *   const host = Workspace.layer({ directory: "./mori-examples/sql" });
  *   const served = yield* serveHost({ host, port: 0 });
  *   console.log(served.api);
  *   yield* Effect.never;

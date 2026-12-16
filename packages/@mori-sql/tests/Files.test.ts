@@ -2,7 +2,7 @@ import { afterAll, describe, expect, it } from "@effect/vitest";
 import { Host, Http, Protocol } from "@mori/core";
 import * as MockBackend from "@mori/core/testing/MockBackend";
 import { Context, Effect, Layer } from "effect";
-import { Features } from "../src/index.ts";
+import { Features } from "../src/host.ts";
 
 const token = "files";
 

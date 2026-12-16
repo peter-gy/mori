@@ -1,24 +1,57 @@
-/** Reactive SQL notebooks for DuckDB and SQLite databases. @module */
-export * as SqlHost from "./Workspace.ts";
+/**
+ * The SQL engine: DuckDB and SQLite databases, and tabular files, as reactive
+ * documents whose tables, views, and queries form the graph.
+ *
+ * This module declares the engine and loads nothing that runs it, so browsers may
+ * import it. `@mori/sql/host` holds the implementation.
+ *
+ * @module
+ */
+import type * as Engine from "@mori/core/Engine";
 
-export * as Features from "./Features.ts";
+/** How a SQL host opens its databases and writes its cells. */
+export interface Settings {
+  /** Permit persistent changes in file-backed databases. Defaults to false. */
+  readonly readWrite?: boolean | undefined;
+  /** Accepts browser uploads into the project's directory. Defaults to false. */
+  readonly allowImport?: boolean | undefined;
+  /** Engine for new scratch documents, each with its own database. Defaults to DuckDB. */
+  readonly scratchEngine?: "duckdb" | "sqlite" | undefined;
+  /** Engine that serves tabular files. Defaults to the scratch engine. */
+  readonly dataEngine?: "duckdb" | "sqlite" | undefined;
+  /** How generated SQL cells are written. Defaults to `mo-sql`. */
+  readonly cellFormat?: "mo-sql" | "raw" | undefined;
+}
 
-export { checkSqliteNode } from "./SqliteBackend.ts";
+/** The SQL engine with `settings`. */
+export const make = (settings: Settings = {}): Engine.Engine => ({
+  kind: "sql",
+  name: "DuckDB + SQLite",
+  description: "SQL databases and tabular data as reactive computation graphs",
+  language: "sql",
+  logos: ["duckdb", "sqlite"],
+  extensions: ["duckdb", "sqlite", "sqlite3", "db"],
+  guides: {
+    host: {
+      title: "SQL notebooks on DuckDB and SQLite",
+      body: `A SQL notebook belongs to one DuckDB or SQLite database, or to a scratch database. It opens with your query cells, then one cell per table and view, named like \`shop__orders\` for \`shop.orders\`.
 
-export { writeExamples } from "./Examples.ts";
+Read the schema with sql_catalog before you write SQL. It lists every relation with its column names, and with \`relations\`, their column types, view definitions, and the reference and revision sql_catalog_query pages rows with. The dialect follows the file: DuckDB for .duckdb, SQLite for .sqlite. Try the exact code of a cell with sql_preview, which changes nothing and reads a parameter such as \`{since}\` from its cell.
 
-export {
-  cellName,
-  describeSqlCell,
-  fingerprint,
-  formatMarkdownCell,
-  formatSqlCell,
-  parseSqlCell,
-  type CellFormat,
-} from "./SqlCell.ts";
+Write a query cell in marimo's form, so later cells read its result by name, and give the cell the same name:
 
-export * as SqlAnalysis from "./SqlAnalysis.ts";
+    top_customers = mo.sql(f"""SELECT name, count(*) AS orders FROM shop.orders WHERE placed_at >= {since}::DATE GROUP BY 1""")
 
-export * as Render from "./Render.ts";
+\`{since}\` reads a parameter cell such as \`since = '2024-01-01'\`. Change a parameter with notebook_edit set_parameter and \`run: true\`, and every query that reads it reruns in the same run.
 
-export * as DuckDbResults from "./DuckDbResults.ts";
+A result is a table. Its \`table\` names the columns and counts the rows, and the output text shows only the first rows, so page the rest with relation_query. notebook_render draws a result as people see it, with each column's distribution above its first rows.
+
+The database opens read-only. notebook_save writes your cells to \`<database>.mori.json\` beside it and leaves the data as it is.`,
+    },
+    cells: `\`%%sql\` cells run on an in-memory DuckDB. A cell whose body is a query binds its result to the cell's name, and \`name = mo.sql(f"""...""")\` binds it to \`name\`. \`{venue}\` interpolates a value any engine bound, and a linked table is a relation under its local name. \`since_year = 2021\` declares a source parameter.`,
+  },
+  load: () => import("@mori/sql/host").then((host) => host.make(settings)),
+});
+
+/** The SQL engine with its default settings. */
+export const engine: Engine.Engine = make();

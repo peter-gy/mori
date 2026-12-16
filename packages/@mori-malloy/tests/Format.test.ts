@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import * as Protocol from "@mori/core/Protocol";
-import { Format } from "../src/index.ts";
+import * as Format from "../src/Format.ts";
 
 describe("notebook files", () => {
   it("reads Malloy and Markdown cells with names and settings, and writes them back", () => {

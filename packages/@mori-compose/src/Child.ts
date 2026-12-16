@@ -22,7 +22,7 @@ import * as Protocol from "@mori/core/Protocol";
 import type * as Bindings from "@mori/protocol/Bindings";
 import type * as Relations from "@mori/protocol/Relations";
 import type * as Sql from "@mori/protocol/Sql";
-import { Features } from "@mori/sql";
+import { Features } from "@mori/sql/host";
 import { Deferred, Effect, Exit, Queue, Schema } from "effect";
 import type * as Engines from "./Engines.ts";
 

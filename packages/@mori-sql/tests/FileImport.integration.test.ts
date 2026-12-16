@@ -5,7 +5,7 @@ import { Effect, Layer, Schema, Stream } from "effect";
 import { expect, it } from "@effect/vitest";
 import { Host, Http, Protocol } from "@mori/core";
 import { maxUploadBytes } from "@mori/protocol/Files";
-import { SqlHost } from "../src/index.ts";
+import { Workspace } from "../src/host.ts";
 import { createResearchGraphSqlite } from "./fixtures.ts";
 import { data, setup, snapshot } from "./host.ts";
 
@@ -177,7 +177,7 @@ it.each(["duckdb", "sqlite"] as const)(
       await Effect.runPromise(
         Effect.scoped(
           Effect.gen(function* () {
-            const { host } = yield* SqlHost.make({
+            const { host } = yield* Workspace.make({
               directory: root,
               cellFormat: "raw",
               dataEngine: engine,

@@ -5,15 +5,15 @@ import { DuckDBInstance } from "@duckdb/node-api";
 import { expect, it } from "@effect/vitest";
 import { Effect, Schema, Stream } from "effect";
 import { Protocol } from "@mori/core";
-import { SqlHost } from "../src/index.ts";
+import { Workspace } from "../src/host.ts";
 import { createEcommerceDuckDb, createResearchGraphSqlite } from "./fixtures.ts";
 import { data, setup } from "./host.ts";
 
-const catalog = (options: SqlHost.Options) =>
+const catalog = (options: Workspace.Options) =>
   Effect.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
-        const { host } = yield* SqlHost.make(options);
+        const { host } = yield* Workspace.make(options);
         const events = yield* host.events({ kinds: "project,notebook" });
         const notebooks: Array<Protocol.NotebookRecord> = [];
         let project: Protocol.Project | undefined;
@@ -77,7 +77,7 @@ it("creates a rooted notebook exclusively, saves its cells, reopens it, and dele
     await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
-          const other = yield* SqlHost.make({ directory: root });
+          const other = yield* Workspace.make({ directory: root });
           const events = yield* other.host.events({ kinds: "notebook" });
 
           const entry = yield* events.pipe(

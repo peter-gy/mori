@@ -1,5 +1,31 @@
-/** Reactive Malloy notebooks whose models compose through imports and run on DuckDB. @module */
-export * as Analysis from "./Analysis.ts";
-export * as Format from "./Format.ts";
-export * as MalloyHost from "./MalloyHost.ts";
-export { writeExamples } from "./Examples.ts";
+/**
+ * The Malloy engine: Malloy documents and models whose queries run on DuckDB.
+ *
+ * This module declares the engine and loads nothing that runs it, so browsers may
+ * import it. `@mori/malloy/host` holds the implementation.
+ *
+ * @module
+ */
+import type * as Engine from "@mori/core/Engine";
+
+/** The Malloy engine. */
+export const engine: Engine.Engine = {
+  kind: "malloy",
+  name: "Malloy",
+  description: "Malloy documents and models whose queries run on DuckDB",
+  language: "malloy",
+  logos: ["malloy"],
+  extensions: ["malloynb", "malloy"],
+  guides: {
+    host: {
+      title: "Malloy notebooks and models",
+      body: `A .malloynb notebook mixes Markdown cells, which start with \`>>>markdown\`, and Malloy cells. \`import "models/orders.malloy"\` brings in a model, and every .malloy model is a notebook of its own: change a source in its model so every notebook that imports it sees the change.
+
+\`source:\` and \`query:\` cells define names later cells use, and \`run:\` cells show results. Givens are the parameters, declared under \`##! experimental.givens\` as \`given: region :: string is 'West'\` and read as \`$region\`. Change one with notebook_edit set_parameter and \`run: true\`, and the queries that read it rerun. notebook_render draws a query's result as the table people see.
+
+Queries run on DuckDB and return tables. A result's \`table\` counts its rows and the output text shows only the first ones, so page the rest with relation_query.`,
+    },
+    cells: `\`%%malloy\` cells define sources and queries over linked models, and read values from other engines as givens such as \`$attending\`. Givens declared in the notebook under \`##! experimental.givens\` are source parameters you change with notebook_edit set_parameter.`,
+  },
+  load: () => import("@mori/malloy/host").then((host) => host.implementation),
+};

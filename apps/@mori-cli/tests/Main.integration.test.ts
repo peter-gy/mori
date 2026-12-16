@@ -11,7 +11,7 @@ import { Format, writeExamples } from "@mori/compose";
 import * as GitHub from "@mori/hurl/testing/GitHub";
 import * as FileHost from "@mori/core/FileHost";
 import { implementation as Lua } from "@mori/lua/host";
-import { writeExamples as writeMalloyExamples } from "@mori/malloy";
+import { implementation as Malloy } from "@mori/malloy/host";
 import { implementation as R } from "@mori/r/host";
 import { Schemas } from "@mori/protocol/Schemas";
 import { discoverHosts } from "@mori/protocol/Discovery";
@@ -366,7 +366,10 @@ describe("mori serve", () => {
   }, 60_000);
 
   it("serves a Malloy project whose notebook queries its imported models", async () => {
-    const directory = await writeMalloyExamples(await temporary("mori-malloy-serve-"));
+    const directory = await FileHost.examples(
+      await temporary("mori-malloy-serve-"),
+      Malloy.examples,
+    );
     const token = "malloy-serve-test";
     const tokenFile = await credential("malloy-serve", token);
     const served = await launch(

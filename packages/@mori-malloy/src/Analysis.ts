@@ -20,12 +20,13 @@
  */
 import * as Malloy from "@malloydata/malloy";
 import type * as Document from "@mori/core/Document";
-import * as Protocol from "@mori/core/Protocol";
+import * as Graph from "@mori/core/Graph";
+import type * as Protocol from "@mori/core/Protocol";
 import type * as Syntax from "@mori/protocol/Syntax";
 import * as Format from "./Format.ts";
 
 /** A diagnostic as cell analysis publishes it. */
-export type Diagnostic = Protocol.CellAnalysis["diagnostics"][number];
+type Diagnostic = Graph.Diagnostic;
 
 type Range = NonNullable<Diagnostic["range"]>;
 
@@ -40,19 +41,17 @@ const source = "malloy";
  * whose handle is null defines the name and fails if it runs. `mori.export(name)`
  * captures what `name` holds.
  */
-export type Form =
-  | { readonly kind: "load"; readonly name: string; readonly handle: string | null }
-  | { readonly kind: "export"; readonly name: string };
+export type Form = Exclude<Graph.Form, Graph.Live>;
 
 /** A `given:` declaration and its default when the default is one literal. */
-export interface Given {
+interface Given {
   readonly name: string;
   readonly type: string;
   readonly literal: { readonly range: Range; readonly value: Syntax.Literal } | null;
 }
 
 /** An `import` statement and what it brings in. */
-export interface Import {
+interface Import {
   /** The URL as written, relative to the notebook. */
   readonly url: string;
   /** The names the import selects, or null for every name the file defines. */
@@ -61,7 +60,7 @@ export interface Import {
 }
 
 /** One cell as the analyzer reads it. */
-export interface Cell {
+export interface Cell extends Graph.Cell {
   readonly kind: Format.Kind;
   /** The code Malloy reads, after a marker line. */
   readonly body: string;
@@ -81,12 +80,6 @@ export interface Cell {
   readonly query: string | null;
   readonly form: Form | null;
   readonly error: Diagnostic | null;
-}
-
-/** The analysis of every cell of a document, with each cell as the analyzer read it. */
-export interface Graph {
-  readonly cells: Record<string, Protocol.CellAnalysis>;
-  readonly sources: ReadonlyMap<string, Cell>;
 }
 
 /** Answers the names a Malloy file at `url`, relative to the notebook, defines. */
@@ -679,18 +672,22 @@ export function definitions(text: string): ReadonlyArray<string> {
   });
 }
 
-/** Analyzes a document's cells, resolving whole-file imports through `resolve`. */
+/**
+ * Analyzes every cell of one revision, with `resolve` answering the names each
+ * `import` of a whole file brings in. Without `spool`, which is the default, import and
+ * export forms get a `spool-unavailable` error. A file `resolve` cannot read gives its
+ * import an `import-not-found` error.
+ */
 export function analyze(
   document: Document.State,
   options: { readonly spool?: boolean | undefined; readonly resolve?: Resolve } = {},
-): Graph {
+): Graph.Graph<Cell> {
   const sources = new Map<string, Cell>();
-  const owners = new Map<string, Array<Protocol.CellId>>();
-  const diagnostics = new Map<string, Array<Diagnostic>>();
+  const missing = new Map<string, ReadonlyArray<Diagnostic>>();
 
   for (const cell of document.cells.values()) {
     const parsed = parseCell(cell.code);
-    const found: Array<Diagnostic> = parsed.error ? [parsed.error] : [];
+    const found: Array<Diagnostic> = [];
     const imported = parsed.imports.flatMap((entry) => {
       if (entry.names !== null) {
         return [];
@@ -710,227 +707,43 @@ export function analyze(
         sites.set(name, at);
       }
     }
-    const complete: Cell = {
+    sources.set(cell.id, {
       ...parsed,
       defs: [...sites.keys()],
       sites,
       reads: parsed.reads.filter((name) => !sites.has(name)),
-    };
-
-    sources.set(cell.id, complete);
-    diagnostics.set(cell.id, found);
-
-    if (complete.form !== null && options.spool !== true) {
-      found.push(
-        error(
-          "spool-unavailable",
-          "This host has no spool, so mori.load and mori.export cannot run here",
-          null,
-        ),
-      );
-    }
-
-    for (const name of complete.defs) {
-      owners.set(name, [...(owners.get(name) ?? []), cell.id]);
-    }
+    });
+    missing.set(cell.id, found);
   }
 
-  const parents = new Map<string, Array<Protocol.CellId>>();
-
-  for (const [id, parsed] of sources) {
-    const from = new Set(parsed.reads.flatMap((name) => owners.get(name) ?? []));
-
-    from.delete(Protocol.Schemas.CellId.make(id));
-    parents.set(id, [...from]);
-  }
-
-  for (const [name, definers] of owners) {
-    if (definers.length < 2) {
-      continue;
-    }
-    const related = definers.map((cellId) => ({
-      cell_id: cellId,
-      range: sources.get(cellId)?.sites.get(name) ?? null,
-      message: "Defines " + name,
-    }));
-
-    for (const cellId of definers) {
-      diagnostics
-        .get(cellId)
-        ?.push(
-          error(
-            "multiple-definitions",
-            "Multiple cells define " + name,
-            sources.get(cellId)?.sites.get(name) ?? null,
-            related,
-          ),
-        );
-    }
-  }
-
-  const order = [...document.cells.keys()];
-
-  for (const members of cycles(parents, order)) {
-    const related = members.flatMap((child) =>
-      (parents.get(child) ?? [])
-        .filter((parent) => members.includes(parent))
-        .map((parent) => ({
-          cell_id: Protocol.Schemas.CellId.make(child),
-          range: null,
-          message:
-            "Depends on " +
-            parent +
-            " through " +
-            (sources.get(child)?.reads ?? [])
-              .filter((name) => (owners.get(name) ?? []).includes(parent))
-              .join(", "),
-        })),
-    );
-
-    for (const member of members) {
-      diagnostics
-        .get(member)
-        ?.push(
-          error(
-            "cycle-dependencies",
-            "These cells depend on each other",
-            null,
-            related,
-          ),
-        );
-    }
-  }
-
+  const graph = Graph.analyze(document, sources, {
+    source,
+    spool: options.spool === true,
+    transfer: "mori.load and mori.export",
+    provided: () => false,
+    isPrivate: () => false,
+  });
   const cells: Record<string, Protocol.CellAnalysis> = {};
 
-  for (const [id, parsed] of sources) {
+  // An import Malloy cannot read comes right after the cell's own error, so it blocks
+  // the cell before what the graph found.
+  for (const [id, analysis] of Object.entries(graph.cells)) {
+    const at = sources.get(id)?.error ? 1 : 0;
+
     cells[id] = {
-      defs: [...parsed.defs],
-      refs: [...parsed.reads],
-      parents: parents.get(id) ?? [],
-      diagnostics: diagnostics.get(id) ?? [],
+      ...analysis,
+      diagnostics: analysis.diagnostics.toSpliced(at, 0, ...(missing.get(id) ?? [])),
     };
   }
 
   return { cells, sources };
 }
 
-/** The strongly connected groups of more than one cell, or of a cell reading itself. */
-function cycles(
-  parents: ReadonlyMap<string, ReadonlyArray<string>>,
-  order: ReadonlyArray<string>,
-): Array<Array<string>> {
-  const index = new Map<string, number>();
-  const low = new Map<string, number>();
-  const stack: Array<string> = [];
-  const onStack = new Set<string>();
-  const found: Array<Array<string>> = [];
-  let counter = 0;
-
-  const visit = (id: string) => {
-    index.set(id, counter);
-    low.set(id, counter);
-    counter++;
-    stack.push(id);
-    onStack.add(id);
-
-    for (const parent of parents.get(id) ?? []) {
-      if (!index.has(parent)) {
-        visit(parent);
-        low.set(id, Math.min(low.get(id) ?? 0, low.get(parent) ?? 0));
-      } else if (onStack.has(parent)) {
-        low.set(id, Math.min(low.get(id) ?? 0, index.get(parent) ?? 0));
-      }
-    }
-
-    if (low.get(id) === index.get(id)) {
-      const group: Array<string> = [];
-
-      for (let member = stack.pop(); member !== undefined; member = stack.pop()) {
-        onStack.delete(member);
-        group.push(member);
-        if (member === id) {
-          break;
-        }
-      }
-
-      if (group.length > 1) {
-        found.push(order.filter((cell) => group.includes(cell)));
-      }
-    }
-  };
-
-  for (const id of order) {
-    if (!index.has(id)) {
-      visit(id);
-    }
-  }
-
-  return found;
-}
-
-/** The first error diagnostic of a cell, which keeps it from running. */
-export const blocking = (analysis: Protocol.CellAnalysis | undefined) =>
-  analysis?.diagnostics.find((diagnostic) => diagnostic.severity === "error");
-
-/**
- * Orders cells so each comes after its parents, breaking ties by document order.
- *
- * Cells in a cycle keep document order among themselves.
- */
-export function topological(
-  graph: Graph,
-  selected: ReadonlySet<string>,
-  order: ReadonlyArray<string>,
-): Array<string> {
-  const sorted: Array<string> = [];
-  const seen = new Set<string>();
-
-  const visit = (id: string) => {
-    if (seen.has(id) || !selected.has(id)) {
-      return;
-    }
-    seen.add(id);
-
-    for (const parent of graph.cells[id]?.parents ?? []) {
-      visit(parent);
-    }
-    sorted.push(id);
-  };
-
-  for (const id of order) {
-    visit(id);
-  }
-
-  return sorted;
-}
-
-/** The cells that read, directly or not, from any of `roots`. */
-export function descendants(graph: Graph, roots: Iterable<string>): Set<string> {
-  const children = new Map<string, Array<string>>();
-
-  for (const [id, cell] of Object.entries(graph.cells)) {
-    for (const parent of cell.parents ?? []) {
-      children.set(parent, [...(children.get(parent) ?? []), id]);
-    }
-  }
-  const found = new Set<string>();
-  const queue = [...roots];
-
-  for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
-    for (const child of children.get(id) ?? []) {
-      if (!found.has(child)) {
-        found.add(child);
-        queue.push(child);
-      }
-    }
-  }
-
-  return found;
-}
-
 /** The cells that `roots` read from, directly or not. */
-export function ancestors(graph: Graph, roots: Iterable<string>): Set<string> {
+export function ancestors(
+  graph: Pick<Graph.Graph, "cells">,
+  roots: Iterable<string>,
+): Set<string> {
   const found = new Set<string>();
   const queue = [...roots];
 
@@ -1013,5 +826,5 @@ export function accepts(name: string): boolean {
 }
 
 /** Whether `name` is a Malloy identifier a cell can define and read without quotes. */
-export const isIdentifier = (name: string): boolean =>
+const isIdentifier = (name: string): boolean =>
   /^[A-Za-z_]\w*$/.test(name) && !keywords.has(name) && !statements.has(name);

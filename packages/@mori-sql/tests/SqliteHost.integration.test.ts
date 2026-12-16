@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { formatSqlCell } from "../src/index.ts";
+import { formatSqlCell } from "../src/host.ts";
 import { setup, snapshot, data, interrupted } from "./host.ts";
 
 describe("SQLite host", () => {

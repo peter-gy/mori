@@ -36,7 +36,7 @@ import * as Backend from "@mori/core/Backend";
 import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
 import type * as Bindings from "@mori/protocol/Bindings";
-import { Features } from "@mori/sql";
+import { Features } from "@mori/sql/host";
 import { Context, Deferred, Effect, Exit, Result, Scope, Semaphore } from "effect";
 import { marked } from "marked";
 import * as Bundle from "@mori/protocol/Bundle";

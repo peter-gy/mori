@@ -9,7 +9,8 @@ import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTimers from "node:timers/promises";
 import { implementation as Js } from "@mori/js/host";
-import { SqlHost, writeExamples } from "@mori/sql";
+import * as FileHost from "@mori/core/FileHost";
+import { implementation as Sql, Workspace } from "@mori/sql/host";
 import { Effect, Exit, Schema, Scope } from "effect";
 import * as Playwright from "playwright";
 import { afterAll, beforeAll, expect, inject, it } from "vite-plus/test";
@@ -65,7 +66,7 @@ beforeAll(async () => {
     ...["toggle", "inputs", "fields", "frame"].map((name) =>
       NodeFs.writeFile(NodePath.join(notebooks, `${name}.js`), source),
     ),
-    writeExamples(databases),
+    FileHost.examples(databases, Sql.examples),
   ]);
   const served = await Effect.runPromise(
     Effect.gen(function* () {
@@ -76,7 +77,7 @@ beforeAll(async () => {
         name: "mori-js",
       });
       const sql = yield* serveHost({
-        host: SqlHost.layer({
+        host: Workspace.layer({
           files: [NodePath.join(databases, "ecommerce_analytics.duckdb")],
           pollIntervalMs: 0,
         }),

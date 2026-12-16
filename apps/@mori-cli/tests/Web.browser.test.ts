@@ -21,7 +21,7 @@ import { ComposeHost, Engines, Marimo, writeExamples } from "@mori/compose";
 import { implementation as Js } from "@mori/js/host";
 import * as FileHost from "@mori/core/FileHost";
 import { implementation as Lua } from "@mori/lua/host";
-import { SqlHost } from "@mori/sql";
+import { Workspace } from "@mori/sql/host";
 import * as AgentHandlers from "@mori/agent/Handlers";
 import * as AgentLocal from "@mori/agent/Local";
 import * as AgentReads from "@mori/agent/Reads";
@@ -431,7 +431,7 @@ const serve = async (hosts: Hosts): Promise<Site> => {
       }
       for (const { engine, sources } of selections) {
         const served = yield* serveHost({
-          host: SqlHost.layer({
+          host: Workspace.layer({
             directory: sources,
             dataEngine: engine,
             cellFormat: "raw",

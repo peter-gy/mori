@@ -7,7 +7,7 @@ import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
 import { DuckDBInstance } from "@duckdb/node-api";
 
-const examples = new URL("../examples/", import.meta.url);
+const examples = new URL("../../examples/", import.meta.url);
 
 /**
  * The shop's data as SQL. Each value derives from its row number, so every call
@@ -88,22 +88,12 @@ async function copy(from: URL, to: string) {
 }
 
 /**
- * Writes the example project into `directory`, creating it when it is missing, and
- * answers the directory.
- *
- * A directory that already has files is left as it is, so edits made in the browser
- * survive the next call. `models/catalog.malloy` describes customers and products,
- * `models/orders.malloy` imports it and joins both onto every order, and
- * `shop.malloynb` queries the orders under two givens. The orders, customers, and
- * products are Parquet files in `data/`.
+ * Writes the example project into `directory`. `models/catalog.malloy` describes
+ * customers and products, `models/orders.malloy` imports it and joins both onto every
+ * order, and `shop.malloynb` queries the orders under two givens. The orders,
+ * customers, and products are Parquet files in `data/`.
  */
-export async function writeExamples(directory: string): Promise<string> {
-  await NodeFs.mkdir(directory, { recursive: true });
-
-  if ((await NodeFs.readdir(directory)).length === 0) {
-    await copy(examples, directory);
-    await writeData(NodePath.join(directory, "data"));
-  }
-
-  return directory;
+export async function write(directory: string): Promise<void> {
+  await copy(examples, directory);
+  await writeData(NodePath.join(directory, "data"));
 }

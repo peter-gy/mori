@@ -45,7 +45,7 @@ import * as Http from "@mori/core/Http";
 import * as Ids from "@mori/core/Ids";
 import * as Guides from "./Guide.ts";
 import * as Protocol from "@mori/core/Protocol";
-import { Features } from "@mori/sql";
+import { Features } from "@mori/sql/host";
 import { Effect, Layer, Predicate, Schema } from "effect";
 import type { Grant } from "./Sources.ts";
 import type * as Sources from "./Sources.ts";

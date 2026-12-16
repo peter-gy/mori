@@ -40,9 +40,9 @@ import { implementation as Js } from "@mori/js/host";
 import type * as Hurl from "@mori/hurl";
 import { make as hurlHost } from "@mori/hurl/host";
 import { implementation as Lua } from "@mori/lua/host";
-import { Analysis as MalloyAnalysis, MalloyHost } from "@mori/malloy";
+import { implementation as Malloy } from "@mori/malloy/host";
 import { implementation as R } from "@mori/r/host";
-import { parseSqlCell, SqlHost } from "@mori/sql";
+import { parseSqlCell, Workspace } from "@mori/sql/host";
 import { Context, Effect, Layer } from "effect";
 import type { Scope } from "effect";
 import type * as Child from "./Child.ts";
@@ -128,7 +128,7 @@ export const sql = (): Engine => ({
   guide: Guides.engines.sql,
   launch: ({ spool }) =>
     Effect.map(
-      build(SqlHost.layer({ scratchEngine: "duckdb", onCellChange: "lazy", spool })),
+      build(Workspace.layer({ scratchEngine: "duckdb", onCellChange: "lazy", spool })),
       (host): Embedded => ({
         host,
         create: (name) => ({ project_id: project("sql"), name }),
@@ -216,12 +216,7 @@ export const malloy = (): Engine => ({
         NodeFs.mkdir(directory, { recursive: true, mode: 0o700 }),
       );
       const host = yield* build(
-        MalloyHost.layer({
-          root: directory,
-          workspace: root,
-          onCellChange: "lazy",
-          spool,
-        }),
+        Malloy.host({ root: directory, workspace: root, onCellChange: "lazy", spool }),
       );
 
       return {
@@ -236,14 +231,7 @@ export const malloy = (): Engine => ({
   forms: malloyForms,
 });
 
-const malloyForms: Forms = {
-  // Malloy keeps a given from taking a function's name, so `floor` stays in its engine.
-  accepts: MalloyAnalysis.accepts,
-  load: (name, handle) => `${name} = mori.load(${literal(handle)})`,
-  export: (name) => `mori.export(${name})`,
-  isForm: (body) => MalloyAnalysis.parseCell(body).form !== null,
-  declares: () => false,
-};
+const malloyForms: Forms = Malloy.forms;
 
 /** What `%%hurl` cells may reach and read, as the Hurl host takes it. */
 export type HurlOptions = Hurl.Settings;

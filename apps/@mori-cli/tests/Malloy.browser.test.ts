@@ -7,7 +7,8 @@ import * as Fs from "node:fs/promises";
 import * as Os from "node:os";
 import * as Path from "node:path";
 import { ComposeHost, Engines } from "@mori/compose";
-import { MalloyHost, writeExamples } from "@mori/malloy";
+import * as FileHost from "@mori/core/FileHost";
+import { implementation as Malloy } from "@mori/malloy/host";
 import { Effect, Exit, Scope } from "effect";
 import * as Playwright from "playwright";
 import { afterAll, beforeAll, expect, inject, it } from "vite-plus/test";
@@ -27,7 +28,10 @@ beforeAll(async () => {
     await Fs.mkdtemp(Path.join(Os.tmpdir(), "mori-malloy-browser-")),
   );
   const web = inject("web");
-  const malloy = await writeExamples(Path.join(directory, "malloy"));
+  const malloy = await FileHost.examples(
+    Path.join(directory, "malloy"),
+    Malloy.examples,
+  );
   // Each viewport opens its own copy, so each starts from the file's parameters with
   // no runtime, while the composite links the original.
   for (const copy of ["desk.malloynb", "phone.malloynb"]) {
@@ -43,7 +47,7 @@ beforeAll(async () => {
   const served = await Effect.runPromise(
     Effect.gen(function* () {
       const malloyHost = yield* serveHost({
-        host: MalloyHost.layer({ root: malloy }),
+        host: Malloy.host({ root: malloy }),
         port: 0,
         discovery: false,
         name: "mori-malloy",

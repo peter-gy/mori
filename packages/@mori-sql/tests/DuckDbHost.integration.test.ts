@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import { Protocol } from "@mori/core";
 import { Effect, Schema, Stream } from "effect";
 import { overlay } from "../src/internal/sidecar.ts";
-import { SqlHost, formatSqlCell } from "../src/index.ts";
+import { Workspace, formatSqlCell } from "../src/host.ts";
 import { setup, snapshot, data, interrupted } from "./host.ts";
 
 describe("DuckDB host", () => {
@@ -90,7 +90,7 @@ describe("DuckDB host", () => {
     await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
-          const other = yield* SqlHost.make({ files: [s.path], cellFormat: "raw" });
+          const other = yield* Workspace.make({ files: [s.path], cellFormat: "raw" });
           const events = yield* other.host.events({});
 
           const first = yield* Stream.runHead(

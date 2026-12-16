@@ -3,7 +3,8 @@ import * as Os from "node:os";
 import * as Path from "node:path";
 import { Client } from "@mori/clients/Client";
 import * as Host from "@mori/core/Host";
-import { SqlHost, writeExamples } from "@mori/sql";
+import * as FileHost from "@mori/core/FileHost";
+import { implementation as Sql, Workspace } from "@mori/sql/host";
 import { Effect, Exit, Layer, Scope } from "effect";
 import * as Playwright from "playwright";
 import { afterAll, beforeAll, expect, inject, it } from "vite-plus/test";
@@ -38,9 +39,9 @@ beforeAll(async () => {
   const paths = scenarios.map(({ engine, database }) =>
     Path.join(directory, `${database}.${engine}`),
   );
-  await writeExamples(directory);
+  await FileHost.examples(directory, Sql.examples);
   const { host } = await Effect.runPromise(
-    SqlHost.make({ files: paths, readWrite: true, pollIntervalMs: 0 }).pipe(
+    Workspace.make({ files: paths, readWrite: true, pollIntervalMs: 0 }).pipe(
       Scope.provide(scope),
     ),
   );

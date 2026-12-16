@@ -15,7 +15,7 @@ import {
 import type { Dialect, Token } from "@mori/sql-language/Lexer";
 
 /** Classification used for rendering and execution policy. */
-export type StatementKind =
+type StatementKind =
   | "select"
   | "view"
   | "table"

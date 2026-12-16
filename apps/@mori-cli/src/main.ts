@@ -24,11 +24,11 @@ import { implementation as Hurl, make as hurlImplementation } from "@mori/hurl/h
 import { implementation as Js } from "@mori/js/host";
 import * as FileHost from "@mori/core/FileHost";
 import { implementation as Lua } from "@mori/lua/host";
-import { MalloyHost, writeExamples as writeMalloyExamples } from "@mori/malloy";
+import { implementation as Malloy } from "@mori/malloy/host";
 import { stateDir } from "@mori/protocol/Discovery";
 import { implementation as R } from "@mori/r/host";
-import { checkSqliteNode, SqlHost } from "@mori/sql";
-import type { CellFormat } from "@mori/sql";
+import { checkSqliteNode, Workspace } from "@mori/sql/host";
+import type { CellFormat } from "@mori/sql/host";
 import { Cause, Console, Effect, Exit, Fiber, Layer, Option, Redacted } from "effect";
 import type { Scope } from "effect";
 import { Argument, CliError, CliOutput, Command, Flag } from "effect/cli";
@@ -97,7 +97,7 @@ export const engines = new Map<string, Engine>([
     {
       description: "SQL databases and tabular data as reactive computation graphs",
       build: (path, options) =>
-        SqlHost.layer({
+        Workspace.layer({
           ...sqlTarget(NodePath.resolve(path)),
           readWrite: options.readWrite,
           allowImport: options.allowImport,
@@ -125,7 +125,7 @@ export const engines = new Map<string, Engine>([
     "malloy",
     {
       description: "Malloy documents and models whose queries run on DuckDB",
-      build: (path) => MalloyHost.layer({ root: NodePath.resolve(path) }),
+      build: (path) => Malloy.host({ root: NodePath.resolve(path) }),
     },
   ],
   [
@@ -217,7 +217,10 @@ const hurlExamples = (paths: Examples.Layout) =>
 
 /** Where the Malloy project lives, beside the other engines' examples. */
 const malloyExamples = (paths: Examples.Layout) =>
-  writeMalloyExamples(NodePath.join(NodePath.dirname(paths.js), "malloy"));
+  FileHost.examples(
+    NodePath.join(NodePath.dirname(paths.js), "malloy"),
+    Malloy.examples,
+  );
 
 /** Where the R examples live, beside the other engines' examples. */
 const rExamples = (paths: Examples.Layout) =>
@@ -903,7 +906,7 @@ const demoCommand = Command.make(
                   notebooks: paths.python,
                 }).pipe(Effect.forkScoped);
           const sql = yield* serveHost({
-            host: SqlHost.layer({ directory: paths.sql }),
+            host: Workspace.layer({ directory: paths.sql }),
             port: 0,
             name: "mori-sql",
           });
@@ -918,7 +921,7 @@ const demoCommand = Command.make(
             name: "mori-lua",
           });
           const malloyHost = yield* serveHost({
-            host: MalloyHost.layer({ root: malloy }),
+            host: Malloy.host({ root: malloy }),
             port: 0,
             name: "mori-malloy",
           });

@@ -14,10 +14,10 @@ import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
 import { implementation as Js } from "@mori/js/host";
 import { implementation as Lua } from "@mori/lua/host";
 import { implementation as Hurl } from "@mori/hurl/host";
-import { Analysis as MalloyAnalysis } from "@mori/malloy";
+import { implementation as Malloy } from "@mori/malloy/host";
 import { implementation as R } from "@mori/r/host";
 import type * as Syntax from "@mori/protocol/Syntax";
-import { describeSqlCell } from "@mori/sql";
+import { describeSqlCell } from "@mori/sql/host";
 import * as Grammar from "./Grammar.ts";
 
 const plain = (language: string): Syntax.Description => ({
@@ -56,7 +56,7 @@ function describe(code: string): Syntax.Description {
     case "lua":
       return shifted(Lua.describe(parsed.body), parsed);
     case "malloy":
-      return shifted(MalloyAnalysis.describe(parsed.body), parsed);
+      return shifted(Malloy.describe(parsed.body), parsed);
     case "hurl":
       return shifted(Hurl.describe(parsed.body), parsed);
     case "r":

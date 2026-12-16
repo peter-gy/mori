@@ -7,7 +7,7 @@ import type { NotebookClient, Result } from "@marimo-team/client";
 import { Host, Http, Protocol } from "@mori/core";
 import { Effect, Exit, Layer, Scope, Schema } from "effect";
 import { expect } from "vite-plus/test";
-import { SqlHost } from "../src/index.ts";
+import { Workspace } from "../src/host.ts";
 import { createEcommerceDuckDb, createResearchGraphSqlite } from "./fixtures.ts";
 
 export function data<A, E>(reply: Result<A, E>) {
@@ -81,7 +81,7 @@ export async function snapshot(nb: NotebookClient) {
 
 export async function setup(
   engine: "duckdb" | "sqlite",
-  options: SqlHost.Options = {},
+  options: Workspace.Options = {},
 ) {
   const dir = await Fs.mkdtemp(Path.join(Os.tmpdir(), "mori-sql-test-"));
 
@@ -99,7 +99,7 @@ export async function setup(
     );
 
     const sql = await Effect.runPromise(
-      SqlHost.make({ directory: dir, pollIntervalMs: 0, ...options }).pipe(
+      Workspace.make({ directory: dir, pollIntervalMs: 0, ...options }).pipe(
         Scope.provide(scope),
       ),
     );
