@@ -36,10 +36,9 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
-import type * as Backend from "@mori/core/Backend";
 import * as Discovery from "@mori/core/Discovery";
 import * as Files from "@mori/core/Files";
-import * as FileStore from "@mori/core/FileStore";
+import * as FileHost from "@mori/core/FileHost";
 import * as Host from "@mori/core/Host";
 import * as Http from "@mori/core/Http";
 import * as Ids from "@mori/core/Ids";
@@ -101,72 +100,6 @@ const internal = (cause: unknown) =>
   new Protocol.Problems.InternalProblem({
     detail: Predicate.isError(cause) ? cause.message : String(cause),
   });
-
-/**
- * Every composite document under `root` with the text and file it held when found,
- * the files it could not read, and whether the scan stopped early.
- */
-async function discover(root: string) {
-  const found: Array<{
-    readonly path: string;
-    readonly text: string;
-    readonly file: Files.Identity;
-  }> = [];
-  const failures: Array<string> = [];
-  let files = 0;
-  let partial = false;
-
-  const visit = async (directory: string, depth: number): Promise<void> => {
-    if (depth > 16) {
-      partial = true;
-
-      return;
-    }
-
-    const entries = await NodeFs.readdir(directory, { withFileTypes: true });
-
-    for (const entry of entries.toSorted((a, b) => a.name.localeCompare(b.name))) {
-      if (
-        entry.name.startsWith(".") ||
-        entry.name === "node_modules" ||
-        Files.reserved(entry.name)
-      ) {
-        continue;
-      }
-
-      const path = NodePath.join(directory, entry.name);
-
-      if (entry.isDirectory()) {
-        await visit(path, depth + 1);
-      } else if (entry.isFile()) {
-        if (++files > 10_000) {
-          partial = true;
-
-          return;
-        }
-
-        const relative = NodePath.relative(root, path);
-        const document = await Files.read(root, relative, Format.isDocument).catch(
-          (error: unknown) => {
-            failures.push(
-              `${relative}: ${Predicate.isError(error) ? error.message : String(error)}`,
-            );
-
-            return null;
-          },
-        );
-
-        if (document !== null) {
-          found.push({ path: relative, ...document });
-        }
-      }
-    }
-  };
-
-  await visit(root, 0);
-
-  return { found, failures, partial };
-}
 
 const Owner = Schema.Struct({ pid: Schema.Number, started_at: Schema.String });
 
@@ -284,7 +217,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     features: [Features.sql],
     guides: [Guides.guide, ...running.map((engine) => engine.guide)],
   });
-  const projectId = Protocol.Schemas.ProjectId.make("compose");
   // Composite notebooks link each other through the host's own API, served in process
   // to a token only the host holds, as any granted source is.
   const token = Ids.make("own");
@@ -312,120 +244,40 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       });
     },
   };
-  const store = yield* FileStore.make({ host, root, format: Format, cells: [] });
-
-  const backend: Backend.Make = (ctx) =>
-    Coordinator.make({
-      // The coordinator publishes engine markers before asking the private Python
-      // host to analyze them, so browsing the catalog needs no Python process.
-      engines: engines.map(({ engine, connection }) =>
-        engine.kind === "python" && "open" in connection
-          ? {
-              engine,
-              connection: {
-                open: (options) =>
-                  Effect.andThen(ctx.awaitUse ?? Effect.void, connection.open(options)),
-              },
-            }
-          : { engine, connection },
-      ),
-      grants: options.grants,
-      own,
-      instance: instanceId,
-      linkDepth: options.linkDepth,
-      root,
-      spool,
-      onCellChange: options.onCellChange ?? "autorun",
-      save: store.save(ctx.notebookId),
-    })(ctx);
-
-  /** Registers the document discovery read at `relative`, from the text it verified. */
-  const register = Effect.fnUntraced(function* (
-    relative: string,
-    text: string,
-    file: Files.Identity,
-  ) {
-    const contents = yield* Effect.try({
-      try: () => Format.decode(text),
-      catch: (cause) =>
-        internal(
-          relative + ": " + (Predicate.isError(cause) ? cause.message : String(cause)),
-        ),
-    });
-
-    yield* host
-      .registerNotebook({
-        projectId,
-        name: NodePath.basename(relative),
-        path: relative,
-        saved: true,
-        cells: contents.cells,
-        appConfig: contents.appConfig,
-        backend,
-      })
-      .pipe(
-        Effect.mapError((cause) =>
-          internal(
-            relative +
-              ": " +
-              (Predicate.isTagged(cause, "BackendError")
-                ? cause.message
-                : cause.detail),
-          ),
-        ),
-      );
-    store.own(relative, text, file);
-  });
-
-  const project: Protocol.Project = {
-    id: projectId,
-    name: NodePath.basename(root),
+  yield* FileHost.serve({
+    host,
+    project: "compose",
     root,
-    status: "indexed",
-    message: null,
-    operations: ["notebook.create"],
-  };
-
-  const projectOptions: Host.ProjectOptions = {
-    backend,
-    create: store.create,
-    update: store.update,
-    delete: store.delete,
-  };
-
-  yield* host.addProject(project, projectOptions);
-
-  const scanned = yield* Effect.tryPromise({
-    try: () => discover(root),
-    catch: internal,
+    formats: [Format],
+    cells: [],
+    backend: (ctx, save) =>
+      Coordinator.make({
+        // The coordinator publishes engine markers before asking the private Python
+        // host to analyze them, so browsing the catalog needs no Python process.
+        engines: engines.map(({ engine, connection }) =>
+          engine.kind === "python" && "open" in connection
+            ? {
+                engine,
+                connection: {
+                  open: (options) =>
+                    Effect.andThen(
+                      ctx.awaitUse ?? Effect.void,
+                      connection.open(options),
+                    ),
+                },
+              }
+            : { engine, connection },
+        ),
+        grants: options.grants,
+        own,
+        instance: instanceId,
+        linkDepth: options.linkDepth,
+        root,
+        spool,
+        onCellChange: options.onCellChange ?? "autorun",
+        save,
+      })(ctx),
   });
-  const failures = [...scanned.failures];
-
-  for (const document of scanned.found) {
-    const registered = yield* register(
-      document.path,
-      document.text,
-      document.file,
-    ).pipe(Effect.result);
-
-    if (registered._tag === "Failure") {
-      failures.push(registered.failure.detail ?? document.path);
-    }
-  }
-
-  if (failures.length > 0 || scanned.partial) {
-    yield* host.addProject(
-      {
-        ...project,
-        status: "partial",
-        message: [
-          ...failures,
-          ...(scanned.partial ? ["The scan stopped at 16 levels or 10,000 files"] : []),
-        ].join("\n"),
-      },
-      projectOptions,
-    );
-  }
 
   return host;
 });
