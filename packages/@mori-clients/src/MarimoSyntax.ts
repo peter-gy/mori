@@ -6,7 +6,8 @@
  * to a name, such as `growth = 0.08`, is a parameter cell, and each literal is a
  * parameter. Comment lines and blank lines may separate the assignments. A cell that
  * calls `mo.sql` on a string literal, optionally assigning the result and after comment
- * lines, embeds the SQL inside that literal. Every cell is Python.
+ * lines, embeds the SQL inside that literal. Every cell is Python. {@link sql} and
+ * {@link markdown} write new cells in the layout marimo's editor gives them.
  *
  * @example
  * ```ts
@@ -120,4 +121,43 @@ function sqlOf(code: string): Syntax.Embedded | null {
 /** Describes one marimo cell by the marimo convention. */
 export function describe(code: string): Syntax.Description {
   return { language, parameters: parametersOf(code), sql: sqlOf(code), manual: false };
+}
+
+/** The code of a new SQL cell for `query`, as marimo's editor writes it. */
+export function sql(query: string): string {
+  // A run of three double quotes would end the f-string.
+  const body = query
+    .trim()
+    .replaceAll(/"{3,}/g, (quotes) => quotes.replaceAll('"', String.raw`\"`))
+    .split("\n")
+    .map((line) => (line.trim() ? `    ${line}` : line))
+    .join("\n");
+
+  return `_df = mo.sql(\n    f"""\n${body}\n    """\n)`;
+}
+
+/** The code of a new Markdown cell for `text`. */
+export function markdown(text: string): string {
+  const body = text === "" ? " " : text;
+  const quote = body.includes('"""') && !body.includes("'''") ? "'" : '"';
+  const triple = quote.repeat(3);
+
+  return `mo.md(r${triple}\n${body.replaceAll(triple, `\\${triple}`)}\n${triple})`;
+}
+
+// Python statements that open with an SQL keyword: `from x import y`, `with x as y:`.
+const pythonLike = /^(from\s+[\w.]+\s+import\b|with\b.*:\s*(#.*)?$)/;
+
+const sqlStatement =
+  /^(SELECT|WITH|FROM|VALUES|SHOW|DESCRIBE|SUMMARIZE|PIVOT|EXPLAIN|INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|COPY|ATTACH)\b/;
+
+/** Whether text a person typed reads as SQL rather than Python, by its leading keyword. */
+export function looksLikeSql(text: string): boolean {
+  const first = text.trimStart().split("\n", 1)[0] ?? "";
+  const head = text
+    .replaceAll(/--[^\n]*|\/\*[\s\S]*?\*\//g, " ")
+    .trim()
+    .toUpperCase();
+
+  return !pythonLike.test(first) && sqlStatement.test(head);
 }

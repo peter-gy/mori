@@ -38,7 +38,7 @@ import { Effect, Schema } from "effect";
 import * as Freshness from "./Freshness.ts";
 import * as Graph from "./Graph.ts";
 import * as Session from "./Session.ts";
-import * as SqlDisplay from "./SqlDisplay.ts";
+import * as MarimoSyntax from "./MarimoSyntax.ts";
 
 /** The custom event type the auditor publishes its report under. */
 export const eventType = "mori.audit.completed";
@@ -514,7 +514,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
     for (let attempts = 1; attempts <= 5; attempts++) {
       bases.push(base.document?.etag ?? "");
-      const code = SqlDisplay.markdown(summarize(written));
+      const code = MarimoSyntax.markdown(summarize(written));
 
       const result = yield* attempt("Could not edit the summary cell", () =>
         notebook.edit(changes(base, code)),

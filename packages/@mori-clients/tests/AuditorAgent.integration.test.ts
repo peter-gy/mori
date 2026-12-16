@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 import * as AuditorAgent from "../src/AuditorAgent.ts";
 import * as Freshness from "../src/Freshness.ts";
 import * as Session from "../src/Session.ts";
-import * as SqlDisplay from "../src/SqlDisplay.ts";
+import * as MarimoSyntax from "../src/MarimoSyntax.ts";
 import { notebookId, serve, token } from "./fixtures.ts";
 import type { Served } from "./fixtures.ts";
 
@@ -83,9 +83,9 @@ describe("auditAndPatch", () => {
       orders: { execution_id: loaded.id, update: 0 },
     });
     expect(report.summary).toMatchObject({ cell_id: "mori_audit", attempts: 1 });
-    const summary = SqlDisplay.parse(state.cells.get("mori_audit")!.code!);
-    expect(summary).toMatchObject({ kind: "markdown" });
-    expect(summary.text).toContain("| `total` | current |");
+    const summary = state.cells.get("mori_audit")?.code ?? "";
+    expect(summary).toMatch(/^mo\.md\(r/);
+    expect(summary).toContain("| `total` | current |");
 
     const event = (await heard).custom.find(
       (item) => item.type === AuditorAgent.eventType,
@@ -224,7 +224,7 @@ describe("concurrent edits", () => {
     // The summary describes the revision it was written on, with the person's cell.
     expect(result.document_etag).toBe(result.summary?.bases[1]);
     expect(result.cells.map((cell) => cell.id)).toEqual(["a", "h"]);
-    const summary = SqlDisplay.parse(state.cells.get("mori_audit")!.code!).text;
+    const summary = state.cells.get("mori_audit")?.code ?? "";
     expect(summary).toContain(`Audited revision \`${result.summary?.bases[1]}\``);
     expect(summary).toContain("| `h` | unexecuted |");
   });
@@ -246,7 +246,7 @@ describe("concurrent edits", () => {
             {
               kind: "replace_cell",
               base_etag: findings.state.cells.get("mori_audit")!.etag,
-              cell: { id: "mori_audit", code: SqlDisplay.markdown("Ada's notes") },
+              cell: { id: "mori_audit", code: MarimoSyntax.markdown("Ada's notes") },
             },
           ]),
         );

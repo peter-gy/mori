@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
+import * as Syntax from "@mori/protocol/Syntax";
 import * as MarimoSyntax from "../src/MarimoSyntax.ts";
 
 describe("the marimo convention", () => {
@@ -48,5 +49,38 @@ describe("the marimo convention", () => {
       },
     });
     expect(MarimoSyntax.describe('mo.md(r"""# Notes""")').sql).toBeNull();
+  });
+
+  it("writes new SQL and Markdown cells the way marimo's editor does", () => {
+    const code = MarimoSyntax.sql('SELECT """quoted""" AS q');
+    expect(code).toBe(
+      '_df = mo.sql(\n    f"""\n    SELECT \\"\\"\\"quoted\\"\\"\\" AS q\n    """\n)',
+    );
+    // The recognizer reads the writer's cell as SQL, with the quotes unescaped.
+    const sql = MarimoSyntax.describe(code).sql;
+    const at = sql === null ? undefined : Syntax.span(code, sql.range);
+    expect(
+      sql === null || at === undefined
+        ? null
+        : Syntax.decode(code.slice(at.start, at.end), sql.quoted).text.trim(),
+    ).toBe('SELECT """quoted""" AS q');
+    expect(MarimoSyntax.markdown('Use """ to quote')).toBe(
+      "mo.md(r'''\nUse \"\"\" to quote\n''')",
+    );
+  });
+
+  it("tells SQL a person typed from Python that opens with an SQL keyword", () => {
+    expect(MarimoSyntax.looksLikeSql("x = 1")).toBe(false);
+    expect(MarimoSyntax.looksLikeSql("FROM orders SELECT total")).toBe(true);
+    expect(MarimoSyntax.looksLikeSql("-- recent\nCREATE VIEW v AS SELECT 1")).toBe(
+      true,
+    );
+    expect(MarimoSyntax.looksLikeSql("from math import sqrt\nsqrt(2)")).toBe(false);
+    expect(MarimoSyntax.looksLikeSql("with open(path) as f:\n    f.read()")).toBe(
+      false,
+    );
+    expect(MarimoSyntax.looksLikeSql("with t as (select 1) select * from t")).toBe(
+      true,
+    );
   });
 });
