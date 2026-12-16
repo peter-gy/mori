@@ -25,13 +25,26 @@
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFs from "node:fs/promises";
+import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
-import { stateDir } from "@mori/protocol/Discovery";
 import { Effect, Redacted, Schema } from "effect";
-
-export { stateDir };
 import { Schemas } from "./Protocol.ts";
 import type * as Protocol from "./Protocol.ts";
+
+/**
+ * The marimo state directory that hosts publish records in and clients read them from:
+ * `$XDG_STATE_HOME/marimo`, or `~/.local/state/marimo` when it is unset or blank.
+ */
+export const stateDir = (env: NodeJS.ProcessEnv = process.env): string => {
+  const configured = env.XDG_STATE_HOME;
+
+  return NodePath.join(
+    configured?.trim()
+      ? configured
+      : NodePath.join(NodeOs.homedir(), ".local", "state"),
+    "marimo",
+  );
+};
 
 /** The record could not be written. */
 export class DiscoveryError extends Schema.TaggedError<DiscoveryError>()(

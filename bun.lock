@@ -20,6 +20,7 @@
       },
       "dependencies": {
         "@effect/platform-node-shared": "4.2.1",
+        "@marimo-team/client": "file:../../vendor/client",
         "@mori/agent": "workspace:*",
         "@mori/clients": "workspace:*",
         "@mori/compose": "workspace:*",
@@ -70,6 +71,7 @@
     "packages/@mori-agent": {
       "name": "@mori/agent",
       "dependencies": {
+        "@marimo-team/client": "file:../../vendor/client",
         "@marimo-team/host-protocol": "file:../../vendor/host-protocol",
         "@mori/clients": "workspace:*",
         "@mori/gateway": "workspace:*",
@@ -96,6 +98,7 @@
     "packages/@mori-compose": {
       "name": "@mori/compose",
       "dependencies": {
+        "@marimo-team/client": "file:../../vendor/client",
         "@mori/clients": "workspace:*",
         "@mori/core": "workspace:*",
         "@mori/hurl": "workspace:*",
@@ -107,9 +110,6 @@
         "@mori/sql": "workspace:*",
         "effect": "4.2.1",
         "marked": "18.3.0",
-      },
-      "devDependencies": {
-        "@marimo-team/client": "file:../../vendor/client",
       },
     },
     "packages/@mori-core": {
@@ -141,6 +141,7 @@
     "packages/@mori-gateway": {
       "name": "@mori/gateway",
       "dependencies": {
+        "@marimo-team/client": "file:../../vendor/client",
         "@mori/clients": "workspace:*",
         "@mori/core": "workspace:*",
         "@mori/protocol": "workspace:*",
@@ -1330,7 +1331,11 @@
 
     "@malloydata/db-duckdb/apache-arrow": ["apache-arrow@17.0.0", "", { "dependencies": { "@swc/helpers": "^0.5.11", "@types/command-line-args": "^5.2.3", "@types/command-line-usage": "^5.0.4", "@types/node": "^20.13.0", "command-line-args": "^5.2.1", "command-line-usage": "^7.0.1", "flatbuffers": "^24.3.25", "json-bignum": "^0.0.3", "tslib": "^2.6.2" }, "bin": { "arrow2csv": "bin/arrow2csv.cjs" } }, "sha512-X0p7auzdnGuhYMVKYINdQssS4EcKec9TCXyez/qtJt32DrIMGbzqiaMiQ0X6fQlQpw8Fl0Qygcv4dfRAr5Gu9Q=="],
 
+    "@mori/agent/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
+
     "@mori/agent/@marimo-team/host-protocol": ["@marimo-team/host-protocol@file:vendor/host-protocol", { "dependencies": { "effect": "4.1.0" } }],
+
+    "@mori/cli/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
 
     "@mori/compose/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
 
@@ -1339,6 +1344,8 @@
     "@mori/core/@marimo-team/host-protocol": ["@marimo-team/host-protocol@file:vendor/host-protocol", { "dependencies": { "effect": "4.1.0" } }],
 
     "@mori/example-hosts/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
+
+    "@mori/gateway/@marimo-team/client": ["@marimo-team/client@file:vendor/client", { "dependencies": { "zod": "^4.6.7" } }],
 
     "@mori/protocol/@marimo-team/host-protocol": ["@marimo-team/host-protocol@file:vendor/host-protocol", { "dependencies": { "effect": "4.1.0" } }],
 

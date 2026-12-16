@@ -8,7 +8,7 @@
  *
  * @module
  */
-import { discoverHosts } from "@mori/protocol/Discovery";
+import { discoverHosts } from "@marimo-team/client/node";
 import { Schema } from "effect";
 import { CliError } from "effect/cli";
 import { StreamRefused } from "@mori/clients/Client";

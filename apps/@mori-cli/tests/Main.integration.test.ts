@@ -14,7 +14,7 @@ import { implementation as Lua } from "@mori/lua/host";
 import { implementation as Malloy } from "@mori/malloy/host";
 import { implementation as R } from "@mori/r/host";
 import { Schemas } from "@mori/protocol/Schemas";
-import { discoverHosts } from "@mori/protocol/Discovery";
+import { discoverHosts } from "@marimo-team/client/node";
 import { Effect, Schema } from "effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 

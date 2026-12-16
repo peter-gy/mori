@@ -35,7 +35,7 @@ import * as NodePath from "node:path";
 import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
 import { ClientApi } from "@mori/protocol";
-import { discoverHosts } from "@mori/protocol/Discovery";
+import { discoverHosts } from "@marimo-team/client/node";
 import {
   Cause,
   Deferred,

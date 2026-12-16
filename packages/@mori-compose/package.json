@@ -7,6 +7,7 @@
     "./Engines": "./src/Engines.ts"
   },
   "dependencies": {
+    "@marimo-team/client": "file:../../vendor/client",
     "@mori/clients": "workspace:*",
     "@mori/core": "workspace:*",
     "@mori/hurl": "workspace:*",
@@ -18,8 +19,5 @@
     "@mori/sql": "workspace:*",
     "effect": "4.2.1",
     "marked": "18.3.0"
-  },
-  "devDependencies": {
-    "@marimo-team/client": "file:../../vendor/client"
   }
 }

@@ -10,7 +10,6 @@
     "./Composite": "./src/extensions/composite.ts",
     "./Config": "./src/features/config.ts",
     "./Schemas": "./src/Schemas.ts",
-    "./Discovery": "./src/Discovery.ts",
     "./Files": "./src/extensions/files.ts",
     "./Guide": "./src/features/guide.ts",
     "./Bindings": "./src/features/bindings.ts",

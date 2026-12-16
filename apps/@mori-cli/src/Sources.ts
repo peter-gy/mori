@@ -4,7 +4,7 @@
 import * as Path from "node:path";
 import * as Session from "@mori/clients/Session";
 import type { ComposeHost } from "@mori/compose";
-import { discoverHosts } from "@mori/protocol/Discovery";
+import { discoverHosts } from "@marimo-team/client/node";
 import { UsageError } from "./Connect.ts";
 
 /** Grants reads of individual catalog paths served by named local hosts. */

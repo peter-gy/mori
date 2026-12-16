@@ -27,7 +27,7 @@ import * as NodePath from "node:path";
 import * as Session from "@mori/clients/Session";
 import * as Gateway from "@mori/gateway/Gateway";
 import * as Canvas from "@mori/protocol/Canvas";
-import { discoverHosts } from "@mori/protocol/Discovery";
+import { discoverHosts } from "@marimo-team/client/node";
 import * as Cache from "@mori/render/Cache";
 import * as Chromium from "@mori/render/Chromium";
 import * as Endpoint from "@mori/render/Endpoint";

@@ -23,7 +23,7 @@ import type * as Gateway from "@mori/gateway/Gateway";
 import type * as Engine from "@mori/core/Engine";
 import * as HurlEngine from "@mori/hurl";
 import { make as hurlImplementation } from "@mori/hurl/host";
-import { stateDir } from "@mori/protocol/Discovery";
+import { stateDir } from "@mori/core/Discovery";
 import * as SqlEngine from "@mori/sql";
 import { checkSqliteNode } from "@mori/sql/host";
 import { Cause, Console, Effect, Exit, Fiber, Layer, Option, Redacted } from "effect";

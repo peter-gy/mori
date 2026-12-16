@@ -3,7 +3,7 @@ import * as NodeHttp from "node:http";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import * as Session from "@mori/clients/Session";
-import { discoverHosts } from "@mori/protocol/Discovery";
+import { discoverHosts } from "@marimo-team/client/node";
 import * as FileHost from "@mori/core/FileHost";
 import { implementation as Js } from "@mori/js/host";
 import { Effect, Exit, Scope } from "effect";
