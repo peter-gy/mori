@@ -319,7 +319,10 @@ interface Driver {
 
 /** Options for {@link open}. */
 export interface OpenOptions extends Partial<
-  Pick<ComposeHost.Options, "engines" | "onCellChange" | "grants" | "linkDepth">
+  Pick<
+    ComposeHost.Options,
+    "engines" | "python" | "onCellChange" | "grants" | "linkDepth"
+  >
 > {
   readonly state?: string;
   /** Serves this directory, which outlives the host, instead of a fresh one. */
@@ -360,7 +363,8 @@ export async function open(
     const host = await Effect.runPromise(
       ComposeHost.make({
         root,
-        engines: options.engines ?? [Engines.sql(), Engines.js()],
+        engines: options.engines ?? [Engines.sql, Engines.js],
+        python: options.python,
         onCellChange: options.onCellChange,
         state,
         grants: options.grants,

@@ -4,7 +4,7 @@ import * as MockBackend from "@mori/core/testing/MockBackend";
 import { describe, expect, it } from "@effect/vitest";
 import { Deferred, Effect, Option, Semaphore } from "effect";
 import * as Child from "../src/Child.ts";
-import * as Engines from "../src/Engines.ts";
+import { implementation as Sql } from "@mori/sql/host";
 
 const projectId = Protocol.Schemas.ProjectId.make("children");
 
@@ -35,7 +35,7 @@ const opened = Effect.fnUntraced(function* () {
     {
       host,
       create: (name) => ({ project_id: projectId, name }),
-      forms: Engines.sql().forms,
+      forms: Sql.forms,
     },
     {
       name: "child",

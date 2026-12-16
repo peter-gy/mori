@@ -103,7 +103,7 @@ async function serveCompose(root: string) {
     serveHost({
       host: ComposeHost.layer({
         root: NodePath.join(root, "notebooks"),
-        engines: [Engines.sql(), Engines.js(), Engines.lua()],
+        engines: [Engines.sql, Engines.js, Engines.lua],
         state: NodePath.join(root, "state"),
       }),
       port: 0,

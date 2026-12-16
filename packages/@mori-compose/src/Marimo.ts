@@ -53,7 +53,7 @@ import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import type { HttpClientResponse } from "effect/http";
 import { HttpApiClient } from "effect/http-api";
 import * as Child from "./Child.ts";
-import type * as Engines from "./Engines.ts";
+import type * as Engines from "./internal/engines.ts";
 import * as Python from "./Python.ts";
 
 /** marimo did not start. */

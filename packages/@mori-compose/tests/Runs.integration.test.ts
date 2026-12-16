@@ -1,12 +1,13 @@
 import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "@effect/vitest";
+import type * as Engine from "@mori/core/Engine";
 import { Engines } from "../src/index.ts";
 import { clock, controlled } from "./faults.ts";
 import { data, document, follow, freshness, latest, open, until } from "./host.ts";
 
 /** Opens `text` as `doc.mori`, starts its runtime, and follows its stream. */
-async function setup(text: string, engines?: ReadonlyArray<Engines.Engine>) {
+async function setup(text: string, engines?: ReadonlyArray<Engine.Engine>) {
   const s = await open({ "doc.mori": text }, engines === undefined ? {} : { engines });
   const notebook = await s.notebook("doc.mori");
   const stream = follow(notebook.client);
@@ -222,13 +223,13 @@ describe("composite runs", () => {
   }, 60_000);
 
   it("leaves a run that is cancelled before its first execution unstarted", async () => {
-    const js = controlled(Engines.js(), clock());
+    const js = controlled(Engines.js, clock());
     const { s, notebook, stream } = await setup(
       document({
         threshold: "%%sql\nthreshold = 500",
         tier: '%%js\nconst tier = threshold > 400 ? "premium" : "standard";',
       }),
-      [Engines.sql(), js.engine],
+      [Engines.sql, js.engine],
     );
 
     const analysis = Promise.withResolvers<void>();
@@ -301,7 +302,7 @@ describe("composite runs", () => {
     }
   }, 60_000);
   it("fails a reader whose staged value was damaged, and captures the value again on the next run", async () => {
-    const opened = await setup(tier, [Engines.sql(), Engines.js(), Engines.lua()]);
+    const opened = await setup(tier, [Engines.sql, Engines.js, Engines.lua]);
     const { s, notebook, stream } = opened;
 
     try {
@@ -466,7 +467,7 @@ describe("composite runs", () => {
         summary:
           "%%js\nconst summary = `${doubled} is twice ${total} from ${rows.length} rows`;\nsummary",
       }),
-      [Engines.sql(), Engines.js(), Engines.lua()],
+      [Engines.sql, Engines.js, Engines.lua],
     );
     const { s, stream } = opened;
 

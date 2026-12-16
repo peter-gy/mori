@@ -24,7 +24,7 @@ import type * as Relations from "@mori/protocol/Relations";
 import type * as Sql from "@mori/protocol/Sql";
 import { Features } from "@mori/sql/host";
 import { Deferred, Effect, Exit, Queue, Schema } from "effect";
-import type * as Engines from "./Engines.ts";
+import type * as Engines from "./internal/engines.ts";
 
 /** A request the child's host refused, or a child the owner can no longer use. */
 export class ChildError extends Schema.TaggedError<ChildError>()("ChildError", {

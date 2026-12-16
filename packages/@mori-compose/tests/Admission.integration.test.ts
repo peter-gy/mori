@@ -98,8 +98,8 @@ function journal(notebook: NotebookClient) {
 /** Opens a document on SQL and JavaScript engines whose hosts the test controls. */
 async function setup(text: string) {
   const time = clock();
-  const sql = controlled(Engines.sql(), time);
-  const js = controlled(Engines.js(), time);
+  const sql = controlled(Engines.sql, time);
+  const js = controlled(Engines.js, time);
   const s = await open({ "doc.mori": text }, { engines: [sql.engine, js.engine] });
   const notebook = await s.notebook("doc.mori");
   const stream = follow(notebook.client);
@@ -915,8 +915,8 @@ describe("direct child control", () => {
 
   it("answers another notebook while one notebook's engine call stalls", async () => {
     const time = clock();
-    const sql = controlled(Engines.sql(), time);
-    const js = controlled(Engines.js(), time);
+    const sql = controlled(Engines.sql, time);
+    const js = controlled(Engines.js, time);
     const s = await open(
       { "a.mori": held("hold", 7, 300), "b.mori": document({ v: "%%sql\nv = 1" }) },
       { engines: [sql.engine, js.engine] },

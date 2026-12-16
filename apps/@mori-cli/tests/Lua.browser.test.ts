@@ -66,7 +66,7 @@ beforeAll(async () => {
         host: ComposeHost.layer({
           root: compose,
           state: Path.join(directory, "state"),
-          engines: [Engines.sql(), Engines.js(), Engines.lua()],
+          engines: [Engines.sql, Engines.js, Engines.lua],
         }),
         port: 0,
         discovery: false,

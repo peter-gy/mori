@@ -42,7 +42,7 @@ import { marked } from "marked";
 import * as Bundle from "@mori/protocol/Bundle";
 import * as Analysis from "./Analysis.ts";
 import * as Child from "./Child.ts";
-import type * as Engines from "./Engines.ts";
+import type * as Engines from "./internal/engines.ts";
 import * as Grammar from "./Grammar.ts";
 import * as Links from "./Links.ts";
 import * as Mirror from "./Mirror.ts";
@@ -1544,7 +1544,9 @@ export const make =
 
             yield* ctx.schedule(current.id, document.etag, readers);
           }),
-        syntax: Syntax.syntax,
+        syntax: Syntax.make(
+          new Map(options.engines.map(({ engine }) => [engine.kind, engine.describe])),
+        ),
         readValue: (name, revision, accept) =>
           Effect.gen(function* () {
             const captured = captures.get(captureKey(name, revision));

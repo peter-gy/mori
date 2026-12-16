@@ -23,7 +23,6 @@ import * as Protocol from "@mori/core/Protocol";
 import { Deferred, Effect, Schema, Scope, Semaphore } from "effect";
 import * as Grammar from "./Grammar.ts";
 import type * as Projection from "./Projection.ts";
-import * as Syntax from "./Syntax.ts";
 
 /** A composite analysis that could not be computed. */
 export class AnalysisError extends Schema.TaggedError<AnalysisError>()(
@@ -139,7 +138,7 @@ function classify(
       id: cell.id,
       parsed,
       engine: parsed.kind,
-      manual: Syntax.syntax.describe(cell.code).manual,
+      manual: projection.engine.describe(parsed.body).manual,
     },
     blocked: null,
   };

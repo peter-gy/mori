@@ -20,6 +20,7 @@ import * as AgentShell from "@mori/agent/Shell";
 import { ComposeHost, Engines, Marimo } from "@mori/compose";
 import type * as Host from "@mori/core/Host";
 import type * as Gateway from "@mori/gateway/Gateway";
+import * as HurlEngine from "@mori/hurl";
 import { implementation as Hurl, make as hurlImplementation } from "@mori/hurl/host";
 import { implementation as Js } from "@mori/js/host";
 import * as FileHost from "@mori/core/FileHost";
@@ -56,7 +57,7 @@ export interface BuildOptions {
   /** A marimo checkout whose `marimo edit` runs a composite host's Python cells. */
   readonly python?: string | undefined;
   /** What HTTP cells may reach and read, for the Hurl host and `%%hurl` cells. */
-  readonly http?: Engines.HurlOptions | undefined;
+  readonly http?: HurlEngine.Settings | undefined;
 }
 
 /** An engine `mori serve <engine> <path>` can run. */
@@ -74,21 +75,15 @@ const sqlTarget = (path: string) =>
     ? { directory: path }
     : { files: [path] };
 
-/**
- * A composite host's engines, with Python when a marimo checkout is given, HTTP when
- * Hurl is installed, and R when Rscript is installed.
- */
-const composeEngines = (python: string | undefined, http: Engines.HurlOptions = {}) => [
-  Engines.sql(),
-  ...(python === undefined
-    ? []
-    : [Engines.python({ checkout: NodePath.resolve(python) })]),
-  Engines.js(),
-  Engines.lua(),
-  Engines.malloy(),
-  ...(Hurl.requires?.find() === undefined ? [] : [Engines.hurl(http)]),
-  ...(R.requires?.find() === undefined ? [] : [Engines.r()]),
-];
+/** A composite host's engines, whose `%%hurl` cells reach and read what `http` allows. */
+const composeEngines = (http: HurlEngine.Settings = {}) =>
+  Engines.engines.map((engine) =>
+    engine.kind === "hurl" ? HurlEngine.make(http) : engine,
+  );
+
+/** How a composite host runs `%%python` cells, from a marimo checkout if one is given. */
+const composePython = (checkout: string | undefined) =>
+  checkout === undefined ? undefined : { checkout: NodePath.resolve(checkout) };
 
 /** The engines `mori serve` offers. */
 export const engines = new Map<string, Engine>([
@@ -151,7 +146,8 @@ export const engines = new Map<string, Engine>([
       build: (path, options) =>
         ComposeHost.layer({
           root: NodePath.resolve(path),
-          engines: composeEngines(options.python, options.http),
+          engines: composeEngines(options.http),
+          python: composePython(options.python),
           onCellChange: options.onCellChange,
           grants: options.grants,
         }),
@@ -283,7 +279,7 @@ interface HttpFlagValues {
 }
 
 /** Reads the HTTP flags, taking each `--secret` from the environment variable it names. */
-function httpSettings(values: HttpFlagValues): Engines.HurlOptions {
+function httpSettings(values: HttpFlagValues): HurlEngine.Settings {
   const variables = Object.fromEntries(
     values.variables.map((entry) => {
       const at = entry.indexOf("=");
@@ -328,11 +324,11 @@ function demoHttp(
   hosts: ReadonlyArray<
     readonly [string, { readonly api: string; readonly token: string }]
   >,
-  flags: Engines.HurlOptions,
-): Engines.HurlOptions {
+  flags: HurlEngine.Settings,
+): HurlEngine.Settings {
   const token = process.env.GITHUB_TOKEN;
   const bound = {
-    variables: new Map<string, NonNullable<Engines.HurlOptions["variables"]>[string]>(),
+    variables: new Map<string, NonNullable<HurlEngine.Settings["variables"]>[string]>(),
     secrets: new Map<string, Redacted.Redacted<string>>(),
   };
 
@@ -1082,7 +1078,8 @@ const demoCommand = Command.make(
             host: ComposeHost.layer({
               root: paths.compose,
               grants: sources.map(({ grant }) => grant),
-              engines: composeEngines(checkout, http),
+              engines: composeEngines(http),
+              python: composePython(checkout),
             }),
             port: 0,
             name: "mori-compose",

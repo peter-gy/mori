@@ -21,7 +21,7 @@ import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
 import { Effect, Exit, Scope, Semaphore } from "effect";
 import * as Child from "./Child.ts";
-import type * as Engines from "./Engines.ts";
+import type * as Engines from "./internal/engines.ts";
 
 /** What a private cell stands for. */
 export type Owner =

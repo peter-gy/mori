@@ -1,23 +1,16 @@
 /**
- * Describes composite cells for clients by handing each body to the parser of the
+ * Describes composite cells for clients by handing each body to the describer of the
  * engine its marker names.
  *
- * A `%%sql` body reads as the SQL host reads it, a `%%js` body as the JavaScript host
- * does, a `%%lua` body as the Lua host does, a `%%malloy` body as the Malloy host does,
- * a `%%hurl` body as the Hurl host does, and Python, marked or not, by the marimo
- * convention. Ranges the engine's parser reports for a body move down past the marker
+ * A body reads as its engine's own host reads it, and Python, marked or not, by the
+ * marimo convention. Ranges an engine reports for a body move down past the marker
  * line. Markdown and link cells have no parameters and are never manual.
  *
  * @module
  */
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
-import { implementation as Js } from "@mori/js/host";
-import { implementation as Lua } from "@mori/lua/host";
-import { implementation as Hurl } from "@mori/hurl/host";
-import { implementation as Malloy } from "@mori/malloy/host";
-import { implementation as R } from "@mori/r/host";
 import type * as Syntax from "@mori/protocol/Syntax";
-import { describeSqlCell } from "@mori/sql/host";
+import * as Engines from "./Engines.ts";
 import * as Grammar from "./Grammar.ts";
 
 const plain = (language: string): Syntax.Description => ({
@@ -42,32 +35,32 @@ function shifted(description: Syntax.Description, parsed: Grammar.Parsed) {
   };
 }
 
-/** Describes one composite cell. */
-function describe(code: string): Syntax.Description {
-  const parsed = Grammar.parse(code);
+/**
+ * The syntax a composite document declares, whose unmarked cells are Python, with
+ * `describers` describing each engine's bodies by kind.
+ */
+export const make = (
+  describers: ReadonlyMap<string, (code: string) => Syntax.Description>,
+) => ({
+  language: MarimoSyntax.language,
+  describe: (code: string): Syntax.Description => {
+    const parsed = Grammar.parse(code);
 
-  switch (parsed.kind) {
-    case "python":
-      return shifted(MarimoSyntax.describe(parsed.body), parsed);
-    case "sql":
-      return shifted(describeSqlCell(parsed.body), parsed);
-    case "js":
-      return shifted(Js.describe(parsed.body), parsed);
-    case "lua":
-      return shifted(Lua.describe(parsed.body), parsed);
-    case "malloy":
-      return shifted(Malloy.describe(parsed.body), parsed);
-    case "hurl":
-      return shifted(Hurl.describe(parsed.body), parsed);
-    case "r":
-      return shifted(R.describe(parsed.body), parsed);
-    case "md":
-      return plain("markdown");
-    case "link":
-    case null:
-      return plain("plaintext");
-  }
-}
+    switch (parsed.kind) {
+      case "python":
+        return shifted(MarimoSyntax.describe(parsed.body), parsed);
+      case "md":
+        return plain("markdown");
+      case "link":
+      case null:
+        return plain("plaintext");
+      default: {
+        const describe = describers.get(parsed.kind);
 
-/** The syntax a composite notebook declares, whose unmarked cells are Python. */
-export const syntax = { language: MarimoSyntax.language, describe };
+        return describe === undefined
+          ? plain(Engines.find(parsed.kind)?.language ?? "plaintext")
+          : shifted(describe(parsed.body), parsed);
+      }
+    }
+  },
+});

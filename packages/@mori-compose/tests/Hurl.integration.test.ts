@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 import * as Host from "@mori/core/Host";
 import * as Http from "@mori/core/Http";
 import * as Protocol from "@mori/core/Protocol";
+import * as Hurl from "@mori/hurl";
 import * as GitHub from "@mori/hurl/testing/GitHub";
 import { implementation as Js } from "@mori/js/host";
 import { expect, it } from "vite-plus/test";
@@ -35,7 +36,7 @@ async function targets() {
   const port = address === null || typeof address === "string" ? 0 : address.port;
 
   return {
-    engine: Engines.hurl({
+    engine: Hurl.make({
       variables: {
         github: github.url,
         github_auth: "",
@@ -91,7 +92,7 @@ it("feeds a live JavaScript value to a GET, hands its JSON rows to SQL and Lua, 
         shout: "%%js\nconst shout = made.toUpperCase();",
       }),
     },
-    { engines: [Engines.sql(), Engines.js(), Engines.lua(), target.engine] },
+    { engines: [Engines.sql, Engines.js, Engines.lua, target.engine] },
   );
   const notebook = await source.notebook("contributors.mori");
   const stream = follow(notebook.client);
@@ -152,7 +153,7 @@ it("leaves a %%hurl reader a manual cell holds out of a rerun, with its result",
         twice: "%%js\nconst twice = quantity * 2;",
       }),
     },
-    { engines: [Engines.js(), target.engine] },
+    { engines: [Engines.js, target.engine] },
   );
   const notebook = await source.notebook("held.mori");
   const stream = follow(notebook.client);

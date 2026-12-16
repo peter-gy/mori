@@ -26,7 +26,7 @@
  *
  * const host = ComposeHost.layer({
  *   root: "notebooks",
- *   engines: [Engines.sql(), Engines.js(), Engines.lua()],
+ *   engines: Engines.engines,
  * });
  * const app = Http.toWebHandler(host, { token: "secret" });
  * ```
@@ -50,7 +50,8 @@ import { Effect, Layer, Predicate, Schema } from "effect";
 import type { Grant } from "./Sources.ts";
 import type * as Sources from "./Sources.ts";
 import * as Coordinator from "./Coordinator.ts";
-import type * as Engines from "./Engines.ts";
+import type * as Engine from "@mori/core/Engine";
+import * as Engines from "./internal/engines.ts";
 import * as Format from "./Format.ts";
 import * as Spool from "./Spool.ts";
 
@@ -70,8 +71,13 @@ export interface Options {
   readonly linkDepth?: number | undefined;
   /** The directory of composite documents, which must exist. */
   readonly root: string;
-  /** The engines cells can name. */
-  readonly engines: ReadonlyArray<Engines.Engine>;
+  /**
+   * The engines cells can name. An engine whose program is not installed, such as
+   * Rscript for `r`, is left out, and Python runs only with {@link Options.python}.
+   */
+  readonly engines: ReadonlyArray<Engine.Engine>;
+  /** How to run `%%python` cells: the marimo checkout whose `marimo edit` runs them. */
+  readonly python?: Engines.PythonOptions | undefined;
   /**
    * Whether running a cell runs the cells that read from it, across engines. Defaults
    * to `autorun`.
@@ -252,7 +258,17 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     try: () => NodeFs.realpath(options.root),
     catch: internal,
   });
-  const engines = yield* Effect.forEach(options.engines, (engine) =>
+  const python = options.python;
+  const running = (yield* Effect.forEach(options.engines, (declaration) =>
+    declaration.load === undefined
+      ? Effect.succeed(
+          declaration.kind === "python" && python !== undefined
+            ? Engines.python(declaration, python)
+            : undefined,
+        )
+      : Engines.embed(declaration),
+  )).filter((engine) => engine !== undefined);
+  const engines = yield* Effect.forEach(running, (engine) =>
     Effect.map(
       engine.launch({
         root,
@@ -266,7 +282,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const host = yield* Host.make({
     operations,
     features: [Features.sql],
-    guides: [Guides.guide, ...options.engines.map((engine) => engine.guide)],
+    guides: [Guides.guide, ...running.map((engine) => engine.guide)],
   });
   const projectId = Protocol.Schemas.ProjectId.make("compose");
   // Composite notebooks link each other through the host's own API, served in process

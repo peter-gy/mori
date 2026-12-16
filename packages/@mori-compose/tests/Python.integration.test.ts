@@ -1,4 +1,3 @@
-import * as Guides from "../src/Guide.ts";
 import * as NodeChild from "node:child_process";
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
@@ -8,7 +7,8 @@ import { read } from "@mori/core/testing/ValueContract";
 import * as Inline from "../../@mori-relations/src/Inline.ts";
 import { Effect, Option, Schema } from "effect";
 import type { Duration } from "effect";
-import { Engines, Marimo } from "../src/index.ts";
+import { Engines } from "../src/index.ts";
+import type * as Launchers from "../src/internal/engines.ts";
 import * as Python from "../src/Python.ts";
 import * as Spool from "../src/Spool.ts";
 import { data, document, follow, freshness, latest, open, until } from "./host.ts";
@@ -19,11 +19,11 @@ import { data, document, follow, freshness, latest, open, until } from "./host.t
  */
 const checkout = process.env["MARIMO_CHECKOUT"];
 const live = describe.skipIf(checkout === undefined);
-const engines = () => [
-  Engines.sql(),
-  Engines.python({ checkout: checkout ?? "" }),
-  Engines.js(),
-];
+/** The engines of a document that runs Python, with the checkout that runs it. */
+const engines = () => ({
+  engines: [Engines.sql, Engines.python, Engines.js],
+  python: { checkout: checkout ?? "" },
+});
 
 const chain = document({
   threshold: "%%sql\nthreshold = 500",
@@ -52,7 +52,7 @@ class _TypedTable:
 _TypedTable()`,
         }),
       },
-      { engines: engines() },
+      engines(),
     );
     const notebook = await source.notebook("table.mori");
     const stream = follow(notebook.client);
@@ -91,7 +91,7 @@ _TypedTable()`,
   }, 30_000);
 
   it("carries a DuckDB value through Python to JavaScript, outdated after an edit and current after a rerun", async () => {
-    const s = await open({ "chain.mori": chain }, { engines: engines() });
+    const s = await open({ "chain.mori": chain }, engines());
 
     try {
       const notebook = await s.notebook("chain.mori");
@@ -188,7 +188,7 @@ _TypedTable()`,
           y: "%%js\nconst y = x * 2;",
         }),
       },
-      { engines: engines() },
+      engines(),
     );
 
     try {
@@ -236,7 +236,7 @@ _TypedTable()`,
           revenue: "%%js\nconst revenue = plan.customers * plan.price;",
         }),
       },
-      { engines: engines() },
+      engines(),
     );
 
     try {
@@ -278,7 +278,7 @@ _TypedTable()`,
             size: "%%python\nsize = len(rows)",
           }),
         },
-        { engines: engines() },
+        engines(),
       );
       try {
         const nb = await s.notebook("limits.mori");
@@ -308,7 +308,7 @@ _TypedTable()`,
           shown: "%%js\nconst shown = tau.toFixed(2);",
         }),
       },
-      { engines: engines() },
+      engines(),
     );
 
     try {
@@ -359,7 +359,7 @@ _TypedTable()`,
           total: "%%js\nconst total = base * 2;",
         }),
       },
-      { engines: engines() },
+      engines(),
     );
 
     try {
@@ -392,7 +392,7 @@ _TypedTable()`,
           bump: "%%python\ndef _later():\n    import time\n    time.sleep(0.5)\n    set_n(get_n() + 1)\n\nmo.Thread(target=_later).start()",
         }),
       },
-      { engines: engines() },
+      engines(),
     );
 
     try {
@@ -433,7 +433,7 @@ _TypedTable()`,
           greeting: '%%js\nconst greeting = "hello " + name;',
         }),
       },
-      { engines: engines() },
+      engines(),
     );
 
     try {
@@ -639,21 +639,14 @@ function breakable() {
     return new Response(body, { status: response.status, headers: response.headers });
   };
 
-  const engine: Engines.Engine = {
-    kind: "python",
-    forms: Python.forms,
-    guide: Guides.engines.python,
-    launch: (context) =>
-      Marimo.engine({
-        ...context,
-        checkout: checkout ?? "",
-        fetch: fetcher,
-        bound: "3 seconds",
-      }),
+  const python: Launchers.PythonOptions = {
+    checkout: checkout ?? "",
+    fetch: fetcher,
+    bound: "3 seconds",
   };
 
   return {
-    engine,
+    options: python,
     /** Breaks the next run request. */
     arm: (next: "lose" | "hold") => {
       fault = next;
@@ -857,20 +850,13 @@ function controlled(options: {
     return new Response(body, { status: response.status, headers: response.headers });
   };
 
-  const engine: Engines.Engine = {
-    kind: "python",
-    forms: Python.forms,
-    guide: Guides.engines.python,
-    launch: (context) =>
-      Marimo.engine({
-        ...context,
-        checkout: checkout ?? "",
-        fetch: fetcher,
-        bound: options.bound,
-      }),
+  const python: Launchers.PythonOptions = {
+    checkout: checkout ?? "",
+    fetch: fetcher,
+    bound: options.bound,
   };
 
-  return { engine, ports: () => new Set(ports), children: () => children };
+  return { options: python, ports: () => new Set(ports), children: () => children };
 }
 
 /** The notebook record a create answers with. */
@@ -916,16 +902,10 @@ live("a child notebook of the private marimo", () => {
       }
       return response;
     };
-    const python: Engines.Engine = {
-      kind: "python",
-      forms: Python.forms,
-      guide: Guides.engines.python,
-      launch: (context) =>
-        Marimo.engine({ ...context, checkout: checkout ?? "", fetch: recording }),
-    };
+    const python = { checkout: checkout ?? "", fetch: recording };
     const s = await open(
       { "value.mori": document({ value: "%%python\nvalue = 1" }) },
-      { engines: [python] },
+      { engines: [Engines.python], python },
     );
     try {
       const notebook = await s.notebook("value.mori");
@@ -989,7 +969,7 @@ live("the private marimo's process generations", () => {
       const python = breakable();
       const s = await open(
         { "chain.mori": chain },
-        { engines: [Engines.sql(), python.engine, Engines.js()] },
+        { engines: [Engines.sql, Engines.python, Engines.js], python: python.options },
       );
 
       try {
@@ -1053,7 +1033,7 @@ live("a child notebook's stream", () => {
     const python = controlled({ documentFirst: true, bound: "10 seconds" });
     const s = await open(
       { "value.mori": document({ value: "%%python\nvalue = 1" }) },
-      { engines: [python.engine] },
+      { engines: [Engines.python], python: python.options },
     );
 
     try {
@@ -1086,7 +1066,7 @@ live("a child notebook's stream", () => {
     const python = controlled({ endBeforeReady: true, bound: "30 seconds" });
     const s = await open(
       { "value.mori": document({ value: "%%python\nvalue = 1" }) },
-      { engines: [python.engine] },
+      { engines: [Engines.python], python: python.options },
     );
 
     try {
@@ -1113,7 +1093,7 @@ live("a child notebook's stream", () => {
           value: "%%python\nvalue = 1",
         }),
       },
-      { engines: [python.engine] },
+      { engines: [Engines.python], python: python.options },
     );
 
     try {

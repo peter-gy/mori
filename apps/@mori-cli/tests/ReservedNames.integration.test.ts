@@ -90,7 +90,7 @@ const cases: ReadonlyArray<Case> = [
     make: () =>
       ComposeHost.make({
         root,
-        engines: [Engines.js()],
+        engines: [Engines.js],
         state: NodePath.join(base, "state"),
       }),
   },

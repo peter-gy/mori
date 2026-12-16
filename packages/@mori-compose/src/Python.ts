@@ -25,7 +25,7 @@
  *
  * @module
  */
-import type * as Engines from "./Engines.ts";
+import type * as Engines from "./internal/engines.ts";
 
 /** Python's reserved words, which no binding can take. */
 const keywords = new Set([

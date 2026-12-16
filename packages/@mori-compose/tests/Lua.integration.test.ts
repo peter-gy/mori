@@ -3,7 +3,7 @@ import { expect, it } from "vite-plus/test";
 import { Engines } from "../src/index.ts";
 import { document, follow, latest, open, until } from "./host.ts";
 
-const engines = [Engines.sql(), Engines.js(), Engines.lua()];
+const engines = [Engines.sql, Engines.js, Engines.lua];
 
 const connect = (url: string | URL, notebook: string) =>
   new Session.NotebookSession(

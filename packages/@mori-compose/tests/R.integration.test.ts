@@ -5,7 +5,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { Engines } from "../src/index.ts";
 import { document, follow, latest, open, until } from "./host.ts";
 
-const engines = [Engines.sql(), Engines.js(), Engines.r()];
+const engines = [Engines.sql, Engines.js, Engines.r];
 
 const connect = (url: string | URL, notebook: string) =>
   new Session.NotebookSession(
@@ -158,7 +158,7 @@ it("runs trials.mori across DuckDB, R, and Lua", async () => {
   );
   const source = await open(
     { "trials.mori": trials },
-    { engines: [Engines.sql(), Engines.r(), Engines.lua()] },
+    { engines: [Engines.sql, Engines.r, Engines.lua] },
   );
   const notebook = await source.notebook("trials.mori");
   const stream = follow(notebook.client);
@@ -207,7 +207,7 @@ it("reads another engine's value by name and leaves R's calls to R's functions",
         ].join("\n"),
       }),
     },
-    { engines: [Engines.lua(), Engines.r()] },
+    { engines: [Engines.lua, Engines.r] },
   );
   const notebook = await source.notebook("names.mori");
   const stream = follow(notebook.client);
@@ -248,7 +248,7 @@ it("round-trips records and scalars between Lua and R", async () => {
           "%%lua\nlocal podium = ranked[1].name .. ' ranks ' .. ranked[1].rank .. ' of ' .. #ranked .. ' with ' .. best\npodium",
       }),
     },
-    { engines: [Engines.lua(), Engines.r()] },
+    { engines: [Engines.lua, Engines.r] },
   );
   const notebook = await source.notebook("scores.mori");
   const stream = follow(notebook.client);
@@ -284,7 +284,7 @@ describe.skipIf(checkout === undefined)("with Python", () => {
             "%%python\ntotal = round(sum(row['gross'] for row in taxed), 2)\ntotal",
         }),
       },
-      { engines: [Engines.python({ checkout: checkout ?? "" }), Engines.r()] },
+      { engines: [Engines.python, Engines.r], python: { checkout: checkout ?? "" } },
     );
     const notebook = await source.notebook("prices.mori");
     const stream = follow(notebook.client);

@@ -1,8 +1,8 @@
-import type * as Host from "@mori/core/Host";
+import * as Host from "@mori/core/Host";
 import * as Protocol from "@mori/core/Protocol";
 import type * as StreamLog from "@mori/core/StreamLog";
-import { Effect, Exit } from "effect";
-import type { Engines } from "../src/index.ts";
+import { Effect, Exit, Layer } from "effect";
+import type * as Engine from "@mori/core/Engine";
 
 /** The host operations the coordinator calls on an engine host. */
 type Operation =
@@ -49,7 +49,7 @@ type Rewrite = (entry: StreamLog.Entry) => ReadonlyArray<StreamLog.Entry>;
 
 /** An engine whose host calls and log the test controls. */
 export interface Controlled {
-  readonly engine: Engines.Engine;
+  readonly engine: Engine.Engine;
   readonly calls: Array<Call>;
   /** Applies `fault` to the next call that matches it. */
   readonly inject: (fault: Fault) => void;
@@ -107,7 +107,7 @@ export const edited = (
  * Wraps the host an engine launches so a test can break it. Engines that share `time`
  * order their calls on one clock.
  */
-export function controlled(base: Engines.Engine, time: Clock): Controlled {
+export function controlled(base: Engine.Engine, time: Clock): Controlled {
   const calls: Array<Call> = [];
   const faults: Array<Fault> = [];
   let holding: {
@@ -208,17 +208,26 @@ export function controlled(base: Engines.Engine, time: Clock): Controlled {
       }),
   });
 
-  const engine: Engines.Engine = {
+  const load = base.load;
+  const engine: Engine.Engine = {
     ...base,
-    launch: (context) =>
-      Effect.map(base.launch(context), (connection) => {
-        if (!("host" in connection)) {
-          return connection;
-        }
+    load:
+      load &&
+      (async () => {
+        const implementation = await load();
 
-        raw = connection.host;
+        return {
+          ...implementation,
+          host: (options) =>
+            Layer.effect(
+              Host.Service,
+              Effect.map(Host.build(implementation.host(options)), (host) => {
+                raw = host;
 
-        return { ...connection, host: wrap(connection.host) };
+                return wrap(host);
+              }),
+            ),
+        };
       }),
   };
 

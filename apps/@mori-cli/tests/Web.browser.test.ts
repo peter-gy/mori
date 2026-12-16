@@ -410,12 +410,8 @@ const serve = async (hosts: Hosts): Promise<Site> => {
           host: ComposeHost.layer({
             root: composite,
             state: NodePath.join(directory, "state"),
-            engines: [
-              Engines.sql(),
-              Engines.python({ checkout }),
-              Engines.js(),
-              Engines.lua(),
-            ],
+            engines: [Engines.sql, Engines.python, Engines.js, Engines.lua],
+            python: { checkout },
           }),
           port: 0,
           discovery: false,
