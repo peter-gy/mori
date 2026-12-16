@@ -32,9 +32,9 @@
  *
  * @module
  */
-import type { NotebookClient, Result } from "@mori/clients/Client";
-import type { Change } from "@mori/protocol/Schemas";
-import { Effect, Schema } from "effect";
+import type { NotebookClient, Result as Reply } from "@mori/clients/Client";
+import { Effect, Result, Schema } from "effect";
+import * as Edit from "./Edit.ts";
 import * as Freshness from "./Freshness.ts";
 import * as Graph from "./Graph.ts";
 import * as Session from "./Session.ts";
@@ -192,7 +192,7 @@ const accepted = <
   P extends { readonly title: string; readonly detail?: string | undefined },
 >(
   operation: string,
-  result: Result<A, P>,
+  result: Reply<A, P>,
 ) =>
   result.ok
     ? Effect.succeed(result)
@@ -478,29 +478,30 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     return runId === null ? null : { run_id: runId, cells, outcome };
   });
 
-  const changes = (state: Session.NotebookState, code: string): Array<Change> => {
-    const existing = state.cells.get(summaryCell);
-
-    if (existing !== undefined) {
-      return [
-        {
-          kind: "replace_cell",
-          base_etag: existing.etag,
-          cell: { id: summaryCell, code, name: existing.name, config: existing.config },
-        },
-      ];
-    }
-
-    const order = state.document?.order ?? [];
-
-    return [
-      { kind: "create_cell", cell: { id: summaryCell, code, name: "_" } },
-      {
-        kind: "set_order",
-        base_etag: state.document?.order_etag ?? "*",
-        order: [...order, summaryCell],
-      },
-    ];
+  /**
+   * The summary cell's code as an edit against `state`. A new summary cell goes last
+   * with a `set_order` against the order the auditor read, so the edit fails when
+   * another client added or moved a cell the summary does not describe.
+   */
+  const changes = (state: Session.NotebookState, code: string) => {
+    const planned = Edit.plan(
+      state,
+      Edit.read(state),
+      state.cells.has(summaryCell)
+        ? [{ kind: "replace_cell", cell: { id: summaryCell, code } }]
+        : [
+            { kind: "create_cell", cell: { id: summaryCell, code } },
+            {
+              kind: "set_order",
+              order: [...(state.document?.order ?? []), summaryCell],
+            },
+          ],
+    );
+    return Result.isSuccess(planned)
+      ? Effect.succeed(planned.success.changes)
+      : Effect.fail(
+          new AuditError({ message: planned.failure.message, cause: planned.failure }),
+        );
   };
 
   const patch = Effect.fnUntraced(function* (findings: Findings, draft: Report) {
@@ -516,8 +517,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       bases.push(base.document?.etag ?? "");
       const code = MarimoSyntax.markdown(summarize(written));
 
+      const request = yield* changes(base, code);
       const result = yield* attempt("Could not edit the summary cell", () =>
-        notebook.edit(changes(base, code)),
+        notebook.edit(request),
       );
 
       if (result.ok) {
