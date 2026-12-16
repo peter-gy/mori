@@ -554,8 +554,8 @@ export const prepare = (
           id,
           parents: cell.parents ?? [],
           manual: manual(id),
-          pending:
-            Freshness.needsRun(fresh, residency.get(id)) || Freshness.isFailed(fresh),
+          needsRun: Freshness.needsRun(fresh, residency.get(id)),
+          failed: Freshness.isFailed(fresh),
         };
       }),
     );

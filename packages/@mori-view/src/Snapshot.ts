@@ -460,51 +460,6 @@ const bodyOf = (code: string) =>
     : code.slice(code.indexOf("\n") + 1 || code.length);
 
 /**
- * How each cell reads, as the host's `mori.syntax` describes it, or by the marimo
- * convention for a host that describes none.
- *
- * The session exposes a document revision's record together with its cells, so a cell
- * takes the record's description at its current etag. A cell the record does not
- * describe at that etag, such as one the host has not described yet, reads as code in
- * the notebook's language, and as SQL throughout in a SQL notebook.
- */
-function describe(
-  cells: State["cells"],
-  syntax: State["syntax"],
-): ReadonlyMap<string, Syntax.Description> {
-  const described = new Map<string, Syntax.Description>();
-
-  for (const cell of cells.values()) {
-    const held = syntax?.cells[cell.id];
-
-    if (cell.code === null) {
-      described.set(cell.id, {
-        language: syntax?.language ?? MarimoSyntax.language,
-        parameters: [],
-        sql: null,
-        manual: false,
-      });
-    } else if (syntax === null) {
-      described.set(cell.id, MarimoSyntax.describe(cell.code));
-    } else if (held?.etag === cell.etag) {
-      described.set(cell.id, held);
-    } else {
-      described.set(cell.id, {
-        language: syntax.language,
-        parameters: [],
-        sql:
-          syntax.language === "sql"
-            ? { range: Syntax.range(cell.code, 0, cell.code.length), quoted: null }
-            : null,
-        manual: false,
-      });
-    }
-  }
-
-  return described;
-}
-
-/**
  * The code with one parameter's literal replaced by `value`, or undefined when the
  * parameter no longer lies in the code or the value does not fit its kind.
  */
@@ -990,7 +945,9 @@ export function projector() {
     },
   );
   const bindingsOf = memoizeLast(bindings);
-  const syntaxOf = memoizeLast(describe);
+  const syntaxOf = memoizeLast((cells: State["cells"], syntax: State["syntax"]) =>
+    Session.describe({ cells, syntax }),
+  );
   return (state: State): Snapshot => {
     const { ordered, markers, nodes, edges } = graph(
       state.cells,
@@ -1139,7 +1096,8 @@ export function projector() {
         id: cell.id,
         parents: cell.parents,
         manual: cell.manual,
-        pending: cell.needsRun || cell.status === "failed",
+        needsRun: cell.needsRun,
+        failed: cell.status === "failed",
       })),
     );
     const cells = settled.map((cell) => ({
@@ -1267,15 +1225,20 @@ export function fromState(state: State): Snapshot {
   return projector()(state);
 }
 
-/**
- * The cells Run stale runs: ones that never ran, are outdated, or hold values the live
- * runtime does not, other than manual cells, which run only when someone names them,
- * and the cells that wait for one.
- */
+/** The cells Run stale runs, as `Freshness.stale` decides for every client. */
 export function stale(snapshot: Snapshot): ReadonlyArray<Cell> {
-  return snapshot.cells.filter(
-    (cell) => cell.needsRun && !cell.manual && cell.waitsFor === null,
+  const ids = new Set(
+    Freshness.stale(
+      snapshot.cells.map((cell) => ({
+        id: cell.id,
+        parents: cell.parents,
+        manual: cell.manual,
+        needsRun: cell.needsRun,
+        failed: cell.status === "failed",
+      })),
+    ),
   );
+  return snapshot.cells.filter((cell) => ids.has(cell.id));
 }
 
 /**

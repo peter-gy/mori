@@ -455,15 +455,19 @@ export interface Dependent {
   readonly parents: ReadonlyArray<string>;
   /** Whether the cell runs only when a run names it, as `mori.syntax` says. */
   readonly manual: boolean;
-  /** Whether a host runs the cell again before a cell that reads it: it needs a run or failed. */
-  readonly pending: boolean;
+  /** Whether the cell needs a run, as {@link needsRun} decides. */
+  readonly needsRun: boolean;
+  /** Whether the cell's latest execution failed, as {@link isFailed} decides. */
+  readonly failed: boolean;
 }
 
 /**
  * The manual cell each held cell waits for, by cell id.
  *
- * A host runs a manual cell, such as an HTTP POST, only when a run names it. A cell is
- * held while a parent that is pending is manual or held itself, because a run that
+ * A host runs a manual cell, such as an HTTP POST, only when a run names it. A parent
+ * is pending when it needs a run or failed, because a host runs it again before a cell
+ * that reads it. A cell is held while a parent that is pending is manual or held
+ * itself, because a run that
  * leaves the manual cell out can only skip the cell with the reason `manual`. Clients
  * leave held cells out of the stale cells they run, so the cells keep their results
  * until someone runs the manual cell.
@@ -484,7 +488,7 @@ export function held(cells: Iterable<Dependent>): ReadonlyMap<string, string> {
     for (const parentId of byId.get(id)?.parents ?? []) {
       const parent = byId.get(parentId);
 
-      if (parent?.pending === true) {
+      if (parent !== undefined && (parent.needsRun || parent.failed)) {
         found = parent.manual ? parent.id : visit(parent.id);
       }
       if (found !== null) {
@@ -505,6 +509,22 @@ export function held(cells: Iterable<Dependent>): ReadonlyMap<string, string> {
     }
   }
   return result;
+}
+
+/**
+ * The cells a run of the stale cells runs, in the order given: those that need a run,
+ * other than manual cells and the cells {@link held} by one.
+ *
+ * A failed cell whose result is current is left out, because running it again gives
+ * the same failure until something it reads changes. A caller reruns it by naming it.
+ */
+export function stale(cells: Iterable<Dependent>): ReadonlyArray<string> {
+  const all = [...cells];
+  const waiting = held(all);
+
+  return all.flatMap((cell) =>
+    cell.needsRun && !cell.manual && !waiting.has(cell.id) ? [cell.id] : [],
+  );
 }
 
 /** Whether the latest execution completed with a failure. */

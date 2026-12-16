@@ -337,3 +337,29 @@ describe("marimo's freshness table", () => {
     );
   });
 });
+
+describe("stale", () => {
+  const cell = (
+    id: string,
+    fields: Partial<Freshness.Dependent> = {},
+  ): Freshness.Dependent => ({
+    id,
+    parents: [],
+    manual: false,
+    needsRun: false,
+    failed: false,
+    ...fields,
+  });
+
+  it("runs the cells that need a run and leaves current failures to be named", () => {
+    expect(
+      Freshness.stale([
+        cell("outdated", { needsRun: true }),
+        cell("broken", { failed: true }),
+        cell("reader", { parents: ["broken"], needsRun: true }),
+        cell("post", { manual: true, needsRun: true }),
+        cell("after", { parents: ["post"], needsRun: true }),
+      ]),
+    ).toEqual(["outdated", "reader"]);
+  });
+});

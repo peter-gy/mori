@@ -322,7 +322,7 @@ export const RuntimeRun = operation(
     cells: Schema.optionalKey(
       Schema.Array(cell).check(Schema.isMinLength(1)).annotate({
         description:
-          "Defaults to every cell that needs a run: one that never ran, is outdated, failed, or is not live, other than manual cells such as an HTTP POST, which run only when named.",
+          "Defaults to every cell that needs a run: one that never ran, is outdated, or is not live, other than manual cells such as an HTTP POST, which run only when named. Name a failed cell to run it again.",
       }),
     ),
     wait,

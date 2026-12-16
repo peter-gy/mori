@@ -40,6 +40,7 @@ import type {
   NotebookStreamEvent,
   Problem,
 } from "./Client.ts";
+import * as Freshness from "./Freshness.ts";
 import * as MarimoSyntax from "./MarimoSyntax.ts";
 import { Effect, Schema } from "effect";
 import { Schemas } from "@mori/protocol/Schemas";
@@ -1018,6 +1019,30 @@ export function describe(
   }
 
   return described;
+}
+
+/**
+ * Each cell in document order as {@link Freshness.held} and {@link Freshness.stale}
+ * read it: its parents in the current analysis, whether it is manual, needs a run,
+ * or failed.
+ */
+export function dependents(state: NotebookState): ReadonlyArray<Freshness.Dependent> {
+  const freshness = Freshness.compute(state);
+  const residency = Freshness.residency(state);
+  const described = describe(state);
+  const graph = analysis(state);
+
+  return cells(state).map((cell) => {
+    const fresh = freshness.get(cell.id) ?? { status: "unexecuted" as const };
+
+    return {
+      id: cell.id,
+      parents: graph?.cells[cell.id]?.parents ?? [],
+      manual: described.get(cell.id)?.manual === true,
+      needsRun: Freshness.needsRun(fresh, residency.get(cell.id)),
+      failed: Freshness.isFailed(fresh),
+    };
+  });
 }
 
 /** The output, console, and inputs one execution produced. */
