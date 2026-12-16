@@ -9,16 +9,16 @@
  * @module
  */
 import * as Problems from "@marimo-team/host-protocol/Problems";
-import type { NotebookStreamEvent, Result } from "@mori/clients/Client";
+import type { NotebookStreamEvent, Result as Reply } from "@mori/clients/Client";
+import * as Edit from "@mori/clients/Edit";
+import * as Session from "@mori/clients/Session";
 import { StaleBindingProblem } from "@mori/protocol/Bindings";
 import * as Canvas from "@mori/protocol/Canvas";
 import * as Guide from "@mori/protocol/Guide";
 import { StaleRelationProblem } from "@mori/protocol/Relations";
 import * as Values from "@mori/protocol/Values";
-import * as Syntax from "@mori/protocol/Syntax";
-import type { Change as ProtocolChange } from "@mori/protocol/Schemas";
 import type * as Sql from "@mori/protocol/Sql";
-import { Effect, Predicate, Schema } from "effect";
+import { Effect, Predicate, Result, Schema } from "effect";
 import * as Digest from "./Digest.ts";
 import * as Failure from "./Failure.ts";
 import * as Files from "./Files.ts";
@@ -28,7 +28,6 @@ import * as Layouts from "./Layouts.ts";
 import * as Reads from "./Reads.ts";
 import * as Renders from "./Renders.ts";
 import { toolkit } from "./Tools.ts";
-import type { Change } from "./Tools.ts";
 
 /** A tool result, checked to be JSON. */
 const json = Schema.decodeUnknownSync(Schema.Json);
@@ -252,7 +251,7 @@ const failure = (error: unknown): Failure.Failure => {
 };
 
 /** Sends a mutation and fails with the host's problem, or `unknown` when no answer came. */
-const reply = <A, P>(send: (signal: AbortSignal) => Promise<Result<A, P>>) =>
+const reply = <A, P>(send: (signal: AbortSignal) => Promise<Reply<A, P>>) =>
   Effect.tryPromise({ try: send, catch: Failure.unknown }).pipe(
     Effect.flatMap((result) =>
       result.ok ? Effect.succeed(result.data) : Effect.fail(failure(result.problem)),
@@ -278,14 +277,14 @@ const until = (
 /** The one cell a reference names by id, name, or a variable it defines. */
 const cellOf = (opened: Hosts.Opened, reference: string) => {
   const state = opened.session.state;
-  const found = Digest.named(state, reference);
+  const found = Session.named(state, reference);
   return found.length === 1 ? state.cells.get(found[0] ?? "") : undefined;
 };
 
 /** Why a reference names no one cell, with what it could have meant. */
 const unknownCell = (opened: Hosts.Opened, reference: string) => {
   const state = opened.session.state;
-  const found = Digest.named(state, reference);
+  const found = Session.named(state, reference);
   return found.length > 1
     ? Failure.local(
         "Which cell?",
@@ -309,6 +308,46 @@ const unread = (
     next,
   );
 
+/** Why the planner refused the agent's changes, as the agent reads it. */
+const invalid = (opened: Hosts.Opened, error: Edit.InvalidEditError) => {
+  const subject = error.subject ?? "";
+  switch (error.reason) {
+    case "unknown-cell":
+      return unknownCell(opened, subject);
+    case "ambiguous-cell":
+      return Session.named(opened.session.state, subject).length > 1
+        ? unknownCell(opened, subject)
+        : Failure.local("Which cell?", error.message, parameters);
+    case "unread":
+      return error.subject === null
+        ? unread("the cell order", "Call notebook_read, then retry the edit.")
+        : unread(`cell ${opened.session.state.cells.get(subject)?.name ?? subject}`);
+    case "withheld-code":
+      return Failure.local(
+        "The host withholds this cell's code",
+        `Cell ${subject} has no readable code to keep.`,
+        "Pass the cell's full `code`.",
+      );
+    case "unknown-parameter":
+      return Failure.local("Unknown parameter", error.message, parameters);
+    case "parameter-mismatch":
+      return Failure.local(
+        "The value does not fit",
+        error.message,
+        "Pass a value of the parameter's kind.",
+      );
+    case "conflicting-changes":
+      return Failure.local(
+        "The changes conflict",
+        error.message,
+        "Change each cell once, and leave deleted cells out of `set_order`.",
+      );
+  }
+};
+
+const parameters =
+  "Call notebook_read and use a name from a cell's `parameters`, with `cell` when two cells declare it.";
+
 /** A catalog column as one line of SQL: its name, type, and constraints. */
 const column = (entry: typeof Sql.Column.Type) =>
   [
@@ -320,12 +359,6 @@ const column = (entry: typeof Sql.Column.Type) =>
   ]
     .filter((part) => part !== "")
     .join(" ");
-
-/** A fresh id for a cell the agent creates. */
-const cellId = () =>
-  `cell-${Array.from(globalThis.crypto.getRandomValues(new Uint8Array(5)), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("")}`;
 
 /** A run the agent chose not to wait for, and how to follow it. */
 const pending = (opened: Hosts.Opened, runId: string, status: string) => ({
@@ -492,171 +525,6 @@ const projectOf = (host: Hosts.Host, reference: string | undefined) => {
 };
 
 /**
- * Turns the agent's changes into protocol changes, filling etags from what it read
- * and keeping each replaced cell's name and settings unless it passes new ones.
- */
-const plan = (opened: Hosts.Opened, changes: ReadonlyArray<Change>, read: Reads.Read) =>
-  Effect.gen(function* () {
-    const state = opened.session.state;
-    let order = [...(state.document?.order ?? [])];
-    let placed = false;
-    const planned: Array<ProtocolChange> = [];
-    const touched: Array<string> = [];
-    const resolve = (reference: string) => {
-      const found = cellOf(opened, reference);
-      return found === undefined
-        ? planned.some(
-            (change) => change.kind === "create_cell" && change.cell.id === reference,
-          )
-          ? Effect.succeed(reference)
-          : Effect.fail(unknownCell(opened, reference))
-        : Effect.succeed(found.id);
-    };
-    for (const change of changes) {
-      switch (change.kind) {
-        case "create_cell": {
-          const id = change.cell.id ?? cellId();
-          planned.push({
-            kind: "create_cell",
-            cell: {
-              id,
-              code: change.cell.code,
-              name: change.cell.name ?? "_",
-              config: change.cell.config ?? {},
-            },
-          });
-          touched.push(id);
-          const anchor = change.after ?? change.before;
-          if (anchor === undefined) {
-            order.push(id);
-          } else {
-            const at = order.indexOf(yield* resolve(anchor));
-            order.splice(change.after === undefined ? at : at + 1, 0, id);
-            placed = true;
-          }
-          break;
-        }
-        case "replace_cell": {
-          const current = cellOf(opened, change.cell.id);
-          if (current === undefined) {
-            return yield* Effect.fail(unknownCell(opened, change.cell.id));
-          }
-          const base = change.base_etag ?? read.cells[current.id];
-          if (base === undefined) {
-            return yield* Effect.fail(unread(`cell ${change.cell.id}`));
-          }
-          const code = change.cell.code ?? current.code;
-          if (code === null) {
-            return yield* Effect.fail(
-              Failure.local(
-                "The host withholds this cell's code",
-                `Cell ${change.cell.id} has no readable code to keep.`,
-                "Pass the cell's full `code`.",
-              ),
-            );
-          }
-          planned.push({
-            kind: "replace_cell",
-            base_etag: base,
-            cell: {
-              id: current.id,
-              code,
-              name: change.cell.name ?? current.name,
-              config: change.cell.config ?? current.config,
-            },
-          });
-          touched.push(current.id);
-          break;
-        }
-        case "set_parameter": {
-          const described = Digest.syntax(state);
-          const declaring = [...state.cells.values()].filter(
-            (candidate) =>
-              (change.cell === undefined ||
-                Digest.named(state, change.cell).includes(candidate.id)) &&
-              described
-                .get(candidate.id)
-                ?.parameters.some((parameter) => parameter.name === change.name) ===
-                true,
-          );
-          const current = declaring[0];
-          if (current === undefined || declaring.length > 1 || current.code === null) {
-            return yield* Effect.fail(
-              Failure.local(
-                current === undefined ? "Unknown parameter" : "Which cell?",
-                current === undefined
-                  ? `No cell declares the source parameter ${change.name}.`
-                  : `${declaring.length} cells declare ${change.name}.`,
-                "Call notebook_read and use a name from a cell's `parameters`, with `cell` when two cells declare it.",
-              ),
-            );
-          }
-          const parameter = described
-            .get(current.id)
-            ?.parameters.find((entry) => entry.name === change.name);
-          const code =
-            parameter === undefined
-              ? undefined
-              : Syntax.rewrite(current.code, parameter, change.value);
-          if (code === undefined) {
-            return yield* Effect.fail(
-              Failure.local(
-                "The value does not fit",
-                `${change.name} is a ${parameter?.literal.kind ?? "literal"}, and ${JSON.stringify(change.value)} is not.`,
-                "Pass a value of the parameter's kind.",
-              ),
-            );
-          }
-          const base = change.base_etag ?? read.cells[current.id];
-          if (base === undefined) {
-            return yield* Effect.fail(unread(`cell ${current.name}`));
-          }
-          planned.push({
-            kind: "replace_cell",
-            base_etag: base,
-            cell: { id: current.id, code, name: current.name, config: current.config },
-          });
-          touched.push(current.id);
-          break;
-        }
-        case "delete_cell": {
-          const id = yield* resolve(change.id);
-          const base = change.base_etag ?? read.cells[id];
-          if (base === undefined) {
-            return yield* Effect.fail(unread(`cell ${change.id}`));
-          }
-          planned.push({ kind: "delete_cell", id, base_etag: base });
-          order = order.filter((entry) => entry !== id);
-          break;
-        }
-        case "set_order": {
-          const base = change.base_etag ?? read.order;
-          if (base === null) {
-            return yield* Effect.fail(
-              unread("the cell order", "Call notebook_read, then retry the edit."),
-            );
-          }
-          order = [];
-          for (const reference of change.order) {
-            order.push(yield* resolve(reference));
-          }
-          planned.push({ kind: "set_order", base_etag: base, order: [...order] });
-          placed = false;
-          break;
-        }
-      }
-    }
-    if (placed) {
-      planned.push({
-        kind: "set_order",
-        base_etag: state.document?.order_etag ?? "*",
-        order,
-      });
-    }
-    return { planned, touched };
-  });
-
-/**
  * Implements every tool against {@link Hosts.Service} and {@link Reads.Service},
  * rendering through {@link Renders.Service} and keeping files and layout files
  * through {@link Files.Service} and {@link Layouts.Service}.
@@ -776,7 +644,7 @@ export const layer = toolkit.toLayer(
           const state = opened.session.state;
           const ids: Array<string> = [];
           for (const reference of cells ?? []) {
-            const found = Digest.named(state, reference);
+            const found = Session.named(state, reference);
             if (found.length === 0) {
               return yield* Effect.fail(unknownCell(opened, reference));
             }
@@ -873,14 +741,23 @@ export const layer = toolkit.toLayer(
       notebook_edit: ({ host, notebook, changes, run, timeout_ms }) =>
         Effect.gen(function* () {
           const opened = yield* hosts.open({ host, notebook });
-          const { planned, touched } = yield* plan(
-            opened,
-            changes,
+          const planned = Edit.plan(
+            opened.session.state,
             yield* reads.get(readKey(opened)),
+            changes,
+          );
+          if (Result.isFailure(planned)) {
+            return yield* Effect.fail(invalid(opened, planned.failure));
+          }
+          const request = planned.success.changes;
+          const touched = request.flatMap((change) =>
+            change.kind === "create_cell" || change.kind === "replace_cell"
+              ? [change.cell.id]
+              : [],
           );
           const before = new Set(opened.session.state.runs.keys());
           const accepted = yield* reply((signal) =>
-            opened.session.client.edit(planned, {
+            opened.session.client.edit(request, {
               signal,
               idempotencyKey: hosts.key(),
             }),
@@ -912,7 +789,7 @@ export const layer = toolkit.toLayer(
           const save = unsaved ? " Call notebook_save when your change is done." : "";
           // An edit never runs a manual cell, such as an HTTP POST: only a run that
           // names it does, which a person in the page confirms.
-          const described = Digest.syntax(opened.session.state);
+          const described = Session.describe(opened.session.state);
           const manual = cells.filter(
             (entry) => described.get(entry.id)?.manual === true,
           );

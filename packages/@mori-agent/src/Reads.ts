@@ -13,18 +13,12 @@
  *
  * @module
  */
+import * as Edit from "@mori/clients/Edit";
 import { Context, Effect, Hash, Layer, Schema } from "effect";
-
-/** The etags an agent read of one notebook. */
-export interface Read {
-  readonly cells: Readonly<Record<string, string>>;
-  readonly order: string | null;
-  readonly appConfig: string | null;
-}
 
 /** Reads by notebook, keyed by host URL and notebook id. */
 export interface Interface {
-  readonly get: (notebook: string) => Effect.Effect<Read>;
+  readonly get: (notebook: string) => Effect.Effect<Edit.Read>;
   /** Records etags over what was recorded before. A null cell etag forgets the cell. */
   readonly record: (
     notebook: string,
@@ -46,17 +40,10 @@ export class Service extends Context.Service<Service, Interface>()(
   "@mori/agent/Reads",
 ) {}
 
-const empty: Read = { cells: {}, order: null, appConfig: null };
+const empty: Edit.Read = { cells: {}, order: null, appConfig: null };
 
 const Stored = Schema.Struct({
-  notebooks: Schema.Record(
-    Schema.String,
-    Schema.Struct({
-      cells: Schema.Record(Schema.String, Schema.String),
-      order: Schema.NullOr(Schema.String),
-      appConfig: Schema.NullOr(Schema.String),
-    }),
-  ),
+  notebooks: Schema.Record(Schema.String, Edit.Read),
   guides: Schema.Array(Schema.String),
 });
 export type Stored = typeof Stored.Type;
@@ -76,7 +63,7 @@ export const sectionKey = (section: {
 
 /** Builds the service from what was read before, calling `persist` after each change. */
 export const make = (initial: Stored, persist: (all: Stored) => void) => {
-  const reads = new Map<string, Read>(Object.entries(initial.notebooks));
+  const reads = new Map<string, Edit.Read>(Object.entries(initial.notebooks));
   const guides = new Set(initial.guides);
   const save = () =>
     persist({ notebooks: Object.fromEntries(reads), guides: [...guides] });

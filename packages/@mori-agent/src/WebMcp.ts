@@ -41,6 +41,7 @@ import {
   Scope,
   Stream,
 } from "effect";
+import * as Edit from "@mori/clients/Edit";
 import type { JsonSchema } from "effect";
 import { Tool } from "effect/ai";
 import type { Toolkit } from "effect/ai";
@@ -260,7 +261,7 @@ const descriptionOf = (name: string, tool: Tool.Any): string => {
 
 const decodeStrings = Schema.decodeUnknownOption(Schema.Array(Schema.String));
 const decodeString = Schema.decodeUnknownOption(Schema.String);
-const decodeChanges = Schema.decodeUnknownOption(Schema.Array(Tools.Change));
+const decodeChanges = Schema.decodeUnknownOption(Schema.Array(Edit.Change));
 const decodeRun = Schema.decodeUnknownOption(
   Schema.Struct({
     run: Schema.Struct({

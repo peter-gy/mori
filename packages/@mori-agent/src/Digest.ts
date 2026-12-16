@@ -19,7 +19,6 @@ import * as Canvas from "@mori/protocol/Canvas";
 import * as Guide from "@mori/protocol/Guide";
 import * as Svg from "@mori/render/Svg";
 import type * as Http from "@mori/protocol/Http";
-import type * as Syntax from "@mori/protocol/Syntax";
 import type { ExecutionOutput, MediaOutput, RunOutput } from "@mori/protocol/Schemas";
 
 /** How many characters of text one output carries. */
@@ -209,32 +208,6 @@ function results(state: State, execution: ExecutionOutput) {
   };
 }
 
-/**
- * How to read each cell: its language, source parameters, and embedded SQL.
- *
- * A host describes its cells in `mori.syntax`. Without it, cells follow marimo's
- * convention, where a `mo.sql` call embeds SQL in Python, as the web app reads them.
- */
-export function syntax(state: State): ReadonlyMap<string, Syntax.Description> {
-  const described = new Map<string, Syntax.Description>();
-  for (const cell of state.cells.values()) {
-    const held = state.syntax?.cells[cell.id];
-    if (cell.code === null || (state.syntax !== null && held?.etag !== cell.etag)) {
-      described.set(cell.id, {
-        language: state.syntax?.language ?? MarimoSyntax.language,
-        parameters: [],
-        sql: null,
-        manual: false,
-      });
-    } else if (state.syntax === null) {
-      described.set(cell.id, MarimoSyntax.describe(cell.code));
-    } else if (held !== undefined) {
-      described.set(cell.id, held);
-    }
-  }
-  return described;
-}
-
 /** The language each composite engine's cells are in. */
 const engineLanguages = new Map([
   ["js", "javascript"],
@@ -254,7 +227,7 @@ export function languages(state: State): ReadonlyArray<string> {
     );
   }
   const found = new Set<string>();
-  for (const description of syntax(state).values()) {
+  for (const description of Session.describe(state).values()) {
     found.add(description.language);
     if (description.sql !== null) {
       found.add("sql");
@@ -264,24 +237,6 @@ export function languages(state: State): ReadonlyArray<string> {
     found.add(state.syntax?.language ?? MarimoSyntax.language);
   }
   return [...found];
-}
-
-/**
- * The ids of the cells a reference names: the cell with that id, else the cells with
- * that name, else the cells whose code defines a variable of that name.
- */
-export function named(state: State, reference: string): ReadonlyArray<string> {
-  if (state.cells.has(reference)) {
-    return [reference];
-  }
-  const cells = Session.cells(state);
-  const byName = cells.filter((cell) => cell.name === reference);
-  if (byName.length > 0) {
-    return byName.map((cell) => cell.id);
-  }
-  return cells.flatMap((cell) =>
-    state.analysis?.cells[cell.id]?.defs.includes(reference) === true ? [cell.id] : [],
-  );
 }
 
 /** How many single-character edits turn one name into another. */
@@ -490,7 +445,7 @@ function shownLine(state: State, execution: ExecutionOutput): string | null {
 const needs = (state: State) => {
   const freshness = Freshness.compute(state);
   const residency = Freshness.residency(state);
-  const descriptions = syntax(state);
+  const descriptions = Session.describe(state);
   const analysis = Session.analysis(state);
   const pending = (id: string) => {
     const fresh = freshness.get(id) ?? { status: "unexecuted" as const };
@@ -769,7 +724,7 @@ export function boundInRuntime(state: State, name: string): boolean {
  */
 export function downstream(state: State, name: string): ReadonlyArray<string> {
   const graph = Graph.build(state.document?.order ?? [], state.analysis);
-  const described = syntax(state);
+  const described = Session.describe(state);
   const nodes = new Map(graph.nodes.map((node) => [node.id, node]));
   const reached = new Set(
     graph.nodes.flatMap((node) => (node.defs.includes(name) ? [node.id] : [])),

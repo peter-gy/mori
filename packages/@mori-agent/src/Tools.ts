@@ -16,11 +16,11 @@
  *
  * @module
  */
+import * as Edit from "@mori/clients/Edit";
 import { ClientApi } from "@mori/protocol";
 import * as Canvas from "@mori/protocol/Canvas";
 import { ExportSelection, Query } from "@mori/protocol/Relations";
 import * as RenderApi from "@mori/render/Api";
-import { Schemas } from "@mori/protocol/Schemas";
 import { Context, Option, Schema } from "effect";
 import { Tool, Toolkit } from "effect/ai";
 import { HttpApi, OpenApi } from "effect/http-api";
@@ -168,56 +168,6 @@ const etag = Schema.optionalKey(
   }),
 );
 
-/** A cell an edit creates. */
-const NewCell = Schema.Struct({
-  id: Schema.optionalKey(Schema.String),
-  code: Schema.String,
-  name: Schema.optionalKey(Schema.String),
-  config: Schema.optionalKey(Schemas.CellConfigInput),
-});
-
-/** One change in a notebook_edit. */
-export const Change = Schema.Union([
-  Schema.Struct({
-    kind: Schema.Literal("create_cell"),
-    cell: NewCell,
-    after: Schema.optionalKey(
-      cell.annotate({ description: "Defaults to the last cell." }),
-    ),
-    before: Schema.optionalKey(cell),
-  }),
-  Schema.Struct({
-    kind: Schema.Literal("replace_cell"),
-    cell: Schema.Struct({
-      id: cell,
-      code: Schema.optionalKey(Schema.String),
-      name: Schema.optionalKey(Schema.String),
-      config: Schema.optionalKey(Schemas.CellConfigInput),
-    }),
-    base_etag: etag,
-  }),
-  Schema.Struct({
-    kind: Schema.Literal("set_parameter"),
-    name: Schema.String.annotate({ description: "A name from a cell's `parameters`." }),
-    value: Schema.Union([Schema.Finite, Schema.Boolean, Schema.String]),
-    cell: Schema.optionalKey(
-      cell.annotate({ description: "The declaring cell, when two cells declare it." }),
-    ),
-    base_etag: etag,
-  }),
-  Schema.Struct({
-    kind: Schema.Literal("delete_cell"),
-    id: cell,
-    base_etag: etag,
-  }),
-  Schema.Struct({
-    kind: Schema.Literal("set_order"),
-    order: Schema.Array(cell).annotate({ description: "Every cell exactly once." }),
-    base_etag: etag,
-  }),
-]);
-export type Change = typeof Change.Type;
-
 /** Lists every host, its projects and notebooks, and what each notebook permits. */
 export const CatalogRead = tool(
   "catalog_read",
@@ -279,7 +229,7 @@ export const NotebookEdit = operation(
   "notebook.edit",
   "notebook",
   {
-    changes: Schema.Array(Change),
+    changes: Schema.Array(Edit.Change),
     run: Schema.optionalKey(Schema.Boolean),
     timeout_ms: timeout,
   },
