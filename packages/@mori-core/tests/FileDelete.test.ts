@@ -7,14 +7,13 @@ import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { expect, it } from "@effect/vitest";
-import { Effect } from "effect";
-import type { Scope } from "effect";
+import { Deferred, Effect } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, beforeEach, vi } from "vite-plus/test";
 import * as CellFile from "../src/CellFile.ts";
-import * as FileHost from "../src/FileHost.ts";
+import * as FileStore from "../src/FileStore.ts";
 import * as Host from "../src/Host.ts";
-import * as Protocol from "../src/Protocol.ts";
+import { project } from "./fixtures.ts";
 import * as MockBackend from "./MockBackend.ts";
 
 /**
@@ -54,23 +53,15 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   return { ...actual, ...overrides, default: { ...actual, ...overrides } };
 });
 
-const project = Protocol.Schemas.ProjectId.make("calc");
 const format = CellFile.make("#");
 const written = "# written by hand\n";
 
 const create = (host: Host.Interface) =>
-  host.create({ key: null, body: { project_id: project, path: "model.calc" } });
+  host.create({ key: null, body: { project_id: project.id, path: "model.calc" } });
 
-/** A host serving a fresh root and the notebook it created at `model.calc`. */
-const served: Effect.Effect<
-  {
-    readonly host: Host.Interface;
-    readonly file: string;
-    readonly removed: Protocol.NotebookId;
-  },
-  Host.Problem,
-  Scope.Scope
-> = Effect.gen(function* () {
+const faults = ["EBUSY", "EIO"] as const;
+
+const pendingDelete = Effect.fnUntraced(function* (fault: (typeof faults)[number]) {
   const root = yield* Effect.acquireRelease(
     Effect.promise(async () =>
       NodeFs.realpath(
@@ -81,20 +72,40 @@ const served: Effect.Effect<
       Effect.promise(() => NodeFs.rm(directory, { recursive: true, force: true })),
   );
   const host = yield* Host.make({ operations: Host.operations });
-  const mock = MockBackend.make();
+  const store = yield* FileStore.make({ host, root, format, cells: [] });
+  const deleted = yield* Deferred.make<void>();
 
-  yield* FileHost.serve({
-    host,
-    project,
-    root,
-    formats: [format],
-    cells: [],
-    backend: (context) => mock.backend(context),
-  });
+  yield* host.addProject(
+    { ...project, root },
+    {
+      backend: MockBackend.make().backend,
+      create: store.create,
+      delete: (record) =>
+        store
+          .delete(record)
+          .pipe(Effect.tap(() => Deferred.succeed(deleted, undefined))),
+    },
+  );
   const removed = yield* create(host);
+  disk.busy = fault === "EBUSY";
+  disk.unreadable = fault === "EIO" ? 1 : 0;
+  yield* host.removeNotebook(removed.id, { store: true });
+  expect(host.record(removed.id)).toBeUndefined();
+  expect(disk.refused).toBe(disk.busy ? 1 : 0);
+  expect(disk.unreadable).toBe(0);
+  expect(yield* Deferred.isDone(deleted)).toBe(false);
+  disk.busy = false;
 
-  return { host, file: NodePath.join(root, "model.calc"), removed: removed.id };
+  // Advancing the clock starts the retry. The store still has to finish its disk I/O.
+  const retry = Effect.andThen(TestClock.adjust("100 millis"), Deferred.await(deleted));
+
+  return { host, file: NodePath.join(root, "model.calc"), retry };
 });
+
+const absent = (file: string) =>
+  Effect.promise(() =>
+    expect(NodeFs.access(file)).rejects.toMatchObject({ code: "ENOENT" }),
+  );
 
 const text = (file: string) => Effect.promise(() => NodeFs.readFile(file, "utf8"));
 
@@ -105,99 +116,41 @@ const replace = (file: string) =>
     await NodeFs.writeFile(file, written);
   });
 
-it.effect(
-  "deletes only the file a removed notebook held, though a new notebook took its path",
-  () =>
+it.effect.each(faults)("removes the original file after %s", (fault) =>
+  Effect.gen(function* () {
+    const { file, retry } = yield* pendingDelete(fault);
+
+    yield* retry;
+    yield* absent(file);
+  }),
+);
+
+it.effect.each(faults)(
+  "keeps the new notebook in control of its file after %s",
+  (fault) =>
     Effect.gen(function* () {
-      const { host, file, removed } = yield* served;
+      const { host, file, retry } = yield* pendingDelete(fault);
 
-      disk.busy = true;
-      yield* host.removeNotebook(removed, { store: true });
-      expect(host.record(removed)).toBeUndefined();
-      expect(disk.refused).toBe(1);
-
-      // The file goes another way, and a new notebook is created at its path before the
-      // disk lets go.
       yield* Effect.promise(() => NodeFs.rm(file));
       const created = yield* create(host);
       const before = yield* text(file);
 
-      disk.busy = false;
-      yield* TestClock.adjust("100 millis");
+      yield* retry;
       expect(yield* text(file)).toBe(before);
       expect(host.record(created.id)?.path).toBe("model.calc");
+      yield* host.removeNotebook(created.id, { store: true });
+      yield* absent(file);
     }),
 );
 
-it.effect(
-  "deletes a removed notebook's file though its first attempt could not read the file",
-  () =>
+it.effect.each(faults)(
+  "keeps a file another program wrote at the path after %s",
+  (fault) =>
     Effect.gen(function* () {
-      const { host, file, removed } = yield* served;
+      const { file, retry } = yield* pendingDelete(fault);
 
-      disk.unreadable = 1;
-      yield* host.removeNotebook(removed, { store: true });
-      expect(host.record(removed)).toBeUndefined();
-      expect(disk.unreadable).toBe(0);
-
-      yield* TestClock.adjust("100 millis");
-      const exists = () =>
-        NodeFs.access(file).then(
-          () => true,
-          () => false,
-        );
-      yield* Effect.promise(() => expect.poll(exists).toBe(false));
-    }),
-);
-
-it.effect(
-  "keeps a new notebook's file at the path though the first attempt could not read the old file",
-  () =>
-    Effect.gen(function* () {
-      const { host, file, removed } = yield* served;
-
-      // The first attempt cannot read the file, and the path goes to a new notebook
-      // before the store tries again.
-      disk.unreadable = 1;
-      disk.busy = true;
-      yield* host.removeNotebook(removed, { store: true });
-      yield* Effect.promise(() => NodeFs.rm(file));
-      const created = yield* create(host);
-      const before = yield* text(file);
-
-      disk.busy = false;
-      yield* TestClock.adjust("100 millis");
-      expect(yield* text(file)).toBe(before);
-      expect(host.record(created.id)?.path).toBe("model.calc");
-    }),
-);
-
-it.effect(
-  "keeps a file another program wrote at the path after the disk refused the removal",
-  () =>
-    Effect.gen(function* () {
-      const { host, file, removed } = yield* served;
-
-      disk.busy = true;
-      yield* host.removeNotebook(removed, { store: true });
       yield* replace(file);
-      disk.busy = false;
-      yield* TestClock.adjust("100 millis");
-      expect(yield* text(file)).toBe(written);
-    }),
-);
-
-it.effect(
-  "keeps a file another program wrote at the path after the first attempt could not read the old file",
-  () =>
-    Effect.gen(function* () {
-      const { host, file, removed } = yield* served;
-
-      disk.unreadable = 1;
-      yield* host.removeNotebook(removed, { store: true });
-      expect(disk.unreadable).toBe(0);
-      yield* replace(file);
-      yield* TestClock.adjust("100 millis");
+      yield* retry;
       expect(yield* text(file)).toBe(written);
     }),
 );

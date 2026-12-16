@@ -54,7 +54,7 @@ export function data<A, E>(reply: Result<A, E>): A {
 /** Waits until `check` holds, polling every 25 ms for up to `within` milliseconds. */
 export const until = async (
   check: () => boolean | Promise<boolean>,
-  within = 10_000,
+  within = 5000,
 ): Promise<void> => {
   for (let attempt = 0; attempt < within / 25; attempt++) {
     if (await check()) {
@@ -212,7 +212,7 @@ export interface Notebook {
 }
 
 /** Serves `host` on a free loopback port to `token`, answering its API's URL and a stop. */
-export async function listen(host: Host.Interface, token: string) {
+async function listen(host: Host.Interface, token: string) {
   const app = Http.toWebHandler(Layer.succeed(Host.Service, host), { token });
   const server = NodeHttp.createServer(Http.nodeListener(app));
 

@@ -124,6 +124,8 @@ describe("interrupts", () => {
 
       await notebook.start();
       const first = await notebook.runtime();
+
+      expect(first?.marimo_version).toBe("Lua 5.4");
       await notebook.run("base");
       const submitted = data(await notebook.client.run({ cells: [{ id: "stuck" }] }));
 

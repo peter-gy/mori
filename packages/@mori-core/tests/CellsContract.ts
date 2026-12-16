@@ -116,12 +116,12 @@ export const suite = (name: string, subject: Subject) => {
         let state = await notebook.state();
         const other = result(state, "other").execution?.id;
 
-        expect(result(state, "label").output?.data).toContain("2 and 4");
+        expect(result(state, "label").output?.data).toBe("2 and 4");
 
         await notebook.replace("rate", chain.rerate);
         await notebook.run("rate");
         state = await notebook.state();
-        expect(result(state, "label").output?.data).toContain("5 and 10");
+        expect(result(state, "label").output?.data).toBe("5 and 10");
         expect(result(state, "other").execution?.id).toBe(other);
       } finally {
         await s.close();
@@ -149,7 +149,7 @@ export const suite = (name: string, subject: Subject) => {
         const state = await notebook.state();
 
         expect(result(state, "rate").outcome).toEqual({ kind: "succeeded" });
-        expect(result(state, "doubled").variables[0]?.preview).toContain("4");
+        expect(result(state, "doubled").variables[0]?.preview).toBe("4");
         expect(result(state, "tripled").execution).toBeUndefined();
       } finally {
         await s.close();
@@ -173,6 +173,7 @@ export const suite = (name: string, subject: Subject) => {
         );
 
         expect(price.status).toBe(200);
+        expect(price.headers.get("mori-capture")).toBe("sample");
         expect(price.headers.get("cache-control")).toBe("no-store");
         expect(await price.json()).toBe(17);
 
