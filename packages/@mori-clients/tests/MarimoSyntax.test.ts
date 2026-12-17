@@ -51,22 +51,16 @@ describe("the marimo convention", () => {
     expect(MarimoSyntax.describe('mo.md(r"""# Notes""")').sql).toBeNull();
   });
 
-  it("writes new SQL and Markdown cells the way marimo's editor does", () => {
-    const code = MarimoSyntax.sql('SELECT """quoted""" AS q');
-    expect(code).toBe(
-      '_df = mo.sql(\n    f"""\n    SELECT \\"\\"\\"quoted\\"\\"\\" AS q\n    """\n)',
-    );
-    // The recognizer reads the writer's cell as SQL, with the quotes unescaped.
+  it("keeps quotes, backslashes, braces and line breaks in generated SQL", () => {
+    const query = `SELECT """quoted""" AS q, '{literal}\\n' AS text\nFROM sample`;
+    const code = MarimoSyntax.sql(query);
     const sql = MarimoSyntax.describe(code).sql;
     const at = sql === null ? undefined : Syntax.span(code, sql.range);
     expect(
       sql === null || at === undefined
         ? null
-        : Syntax.decode(code.slice(at.start, at.end), sql.quoted).text.trim(),
-    ).toBe('SELECT """quoted""" AS q');
-    expect(MarimoSyntax.markdown('Use """ to quote')).toBe(
-      "mo.md(r'''\nUse \"\"\" to quote\n''')",
-    );
+        : Syntax.decode(code.slice(at.start, at.end), sql.quoted).text,
+    ).toBe(query);
   });
 
   it("tells SQL a person typed from Python that opens with an SQL keyword", () => {

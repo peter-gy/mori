@@ -694,6 +694,62 @@ async function documentOf(url: string, token: string, notebook: string) {
   }
 }
 
+async function sqlHost() {
+  const sources = await temporary("mori-sql-");
+  await NodeFs.writeFile(NodePath.join(sources, "items.csv"), "id,item\n7,paper\n");
+  const token = "sql-test-token";
+  const tokenFile = await credential("sql-token", token);
+  const host = await launch(
+    [
+      "serve",
+      "sql",
+      sources,
+      "--port",
+      "0",
+      "--token-file",
+      tokenFile,
+      "--no-discovery",
+    ],
+    /api +(http:\S+)/,
+  );
+  const url = host.match[1] ?? "";
+  const notebook = await firstNotebook(url, token);
+  return { url, token, tokenFile, notebook };
+}
+
+it("mori audit reports without writing until --patch requests a summary", async () => {
+  const { url, token, tokenFile, notebook } = await sqlHost();
+  const before = await documentOf(url, token, notebook);
+  const args = ["audit", notebook, "--no-run", "--url", url, "--token-file", tokenFile];
+  const report = await spawn(args);
+  expect(await report.exited, report.output()).toBe(0);
+  expect(await documentOf(url, token, notebook)).toEqual(before);
+
+  const patched = await spawn([...args, "--patch"]);
+  expect(await patched.exited, patched.output()).toBe(0);
+  expect(patched.output()).toContain("Wrote mori_audit");
+  const session = new Session.NotebookSession(
+    Session.connect({ url, token }).notebook(notebook),
+  );
+  try {
+    const state = await session.ready;
+    const cell = state.cells.get("mori_audit");
+    expect(cell?.code).toContain("## mori audit");
+    await Effect.runPromise(
+      Session.readyRuntime(session, { start: true, timeout: 30_000 }),
+    );
+    const run = await session.client.run({ cells: [{ id: "mori_audit" }] });
+    if (!run.ok) {
+      throw new Error(run.problem.title);
+    }
+    expect((await session.settled(run.data.id)).state).toMatchObject({
+      outcome: { kind: "succeeded" },
+    });
+  } finally {
+    session.close();
+  }
+}, 60_000);
+
 describe("mori query", () => {
   it("exits with an error when the query cell fails", async () => {
     const { url, tokenFile, notebook } = await jsHost();
@@ -708,6 +764,7 @@ describe("mori query", () => {
     ]);
     expect(await query.exited).toBe(1);
     expect(query.output()).toContain("broken");
+    expect(query.stderr()).toContain("The scratch query did not succeed.");
   }, 60_000);
 
   it("refuses --no-start before editing a notebook without a runtime", async () => {
@@ -831,25 +888,7 @@ describe("mori query", () => {
   }, 60_000);
 
   it("runs SQL on the SQL host as a scratch execution that leaves the document", async () => {
-    const sources = await temporary("mori-sql-");
-    await NodeFs.writeFile(NodePath.join(sources, "items.csv"), "id,item\n7,paper\n");
-    const token = "sql-test-token";
-    const tokenFile = await credential("sql-token", token);
-    const host = await launch(
-      [
-        "serve",
-        "sql",
-        sources,
-        "--port",
-        "0",
-        "--token-file",
-        tokenFile,
-        "--no-discovery",
-      ],
-      /api +(http:\S+)/,
-    );
-    const url = host.match[1] ?? "";
-    const notebook = await firstNotebook(url, token);
+    const { url, token, tokenFile, notebook } = await sqlHost();
     const before = await documentOf(url, token, notebook);
 
     const query = await spawn([
@@ -867,7 +906,7 @@ describe("mori query", () => {
   }, 60_000);
 
   it.skipIf(!checkout)(
-    "runs Python on stock marimo as a scratch execution that leaves the notebook",
+    "runs Python and SQL on stock marimo as scratch and retains SQL on request",
     async () => {
       const notebooks = await temporary("mori-stock-");
       await NodeFs.writeFile(
@@ -899,12 +938,43 @@ describe("mori query", () => {
         const tokenFile = await credential("marimo-token", server.token);
         const notebook = await firstNotebook(server.url, server.token);
         const args = ["--url", server.url, "--token-file", tokenFile];
+        const session = new Session.NotebookSession(
+          Session.connect({ url: server.url, token: server.token }).notebook(notebook),
+        );
+        try {
+          const state = await session.ready;
+          expect(state.syntax).toBeNull();
+          expect(state.configuration).not.toBeNull();
+        } finally {
+          session.close();
+        }
         const before = await documentOf(server.url, server.token, notebook);
 
         const query = await spawn(["query", notebook, "sum([40, 2])", ...args]);
         expect(await query.exited, query.output()).toBe(0);
         expect(query.output()).toMatch(/\b42\b/);
+        const sql = await spawn([
+          "query",
+          notebook,
+          "SELECT 81 + 36 AS answer",
+          ...args,
+        ]);
+        expect(await sql.exited, sql.output()).toBe(0);
+        expect(sql.output()).toMatch(/\b117\b/);
         expect(await documentOf(server.url, server.token, notebook)).toEqual(before);
+        const retained = await spawn([
+          "query",
+          notebook,
+          "SELECT 27 * 15 AS answer",
+          "--cell",
+          "answer",
+          ...args,
+        ]);
+        expect(await retained.exited, retained.output()).toBe(0);
+        expect(retained.output()).toMatch(/\b405\b/);
+        expect((await documentOf(server.url, server.token, notebook)).cells).toContain(
+          "answer",
+        );
       } finally {
         await Effect.runPromise(Scope.close(scope, Exit.void));
       }

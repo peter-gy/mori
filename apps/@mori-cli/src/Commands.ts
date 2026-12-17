@@ -418,7 +418,7 @@ function queryCode(state: Session.NotebookState, text: string) {
   if (state.composite !== null) {
     return `%%sql\n${text}`;
   }
-  return state.syntax?.language === MarimoSyntax.language
+  return Session.language(state) === MarimoSyntax.language
     ? MarimoSyntax.sql(text)
     : text;
 }
@@ -649,7 +649,11 @@ export async function query(
     }
 
     if (failed) {
-      throw new Connect.UsageError(`The query cell ${cellId} did not succeed.`);
+      throw new Connect.UsageError(
+        cellId === null
+          ? "The scratch query did not succeed."
+          : `The query cell ${cellId} did not succeed.`,
+      );
     }
   } finally {
     session.close();
@@ -674,7 +678,7 @@ export async function audit(flags: AuditFlags, workspace?: string): Promise<void
       notebookId: id,
       run: flags.run,
       start: flags.start,
-      patch: flags.patch,
+      patch: flags.patch === true,
     }),
   );
 
@@ -723,6 +727,11 @@ export async function audit(flags: AuditFlags, workspace?: string): Promise<void
       : `Ran ${report.run.cells.map(terminalLabel).join(", ")} in ${terminalLabel(report.run.run_id)}: ${terminalLabel(report.run.outcome)}.`,
   );
 
+  if (flags.patch && report.summary === null) {
+    print(
+      "The summary was not written. Check the document syntax, edit permission and concurrent edits.",
+    );
+  }
   if (report.summary !== null) {
     print(
       `Wrote ${terminalLabel(report.summary.cell_id)} in ${report.summary.attempts} attempt${report.summary.attempts === 1 ? "" : "s"}.`,

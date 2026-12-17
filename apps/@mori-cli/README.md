@@ -80,7 +80,9 @@ pixi run mori query "$document_id" \
   'SELECT name, papers, mean_citations FROM venue_impact ORDER BY name'
 ```
 
-`mori query` runs the text as a scratch execution on a host that offers `runtime.execute`. Pass `--cell <id>` to keep the query in that cell instead, which is also where it goes, in `mori_query`, on a host without scratch execution. SQL goes into a `mo.sql` call when the host describes its cells as Python, and every other host receives the text as typed. The command exits with status 1 when the query does not succeed. With `--no-start`, it stops before it writes or runs anything when the document has no running runtime.
+`mori query` uses scratch execution when the host offers `runtime.execute`. Otherwise it writes a cell named `mori_query`. Pass `--cell <id>` to write to a specific cell. With `--no-start`, the command stops before writing or running anything if the document has no running runtime.
+
+On stock marimo and hosts that declare Python syntax, the CLI wraps SQL in a call to `marimo.sql`. The cell imports marimo under a private name. A host that provides neither syntax nor a marimo configuration record receives the text as typed.
 
 When another client changes the query cell while `mori query` writes it, the host refuses the edit. The command prints the cell as the host now has it and exits with status 1. Run the query again to replace that version.
 
@@ -91,6 +93,10 @@ On a composite document, identified by its composite catalog record, `mori query
 ```sh
 mori query <document> $'%%js\nfee * 12'
 ```
+
+### Audit a document
+
+`mori audit <document>` prints the report and runs stale cells when the runtime is ready. Use `--no-run` to inspect existing results. Add `--patch` to create or replace the `mori_audit` summary in a marimo, Python, SQL or composite document. If someone changes that cell during the audit, their edit stays in place and the report still prints.
 
 ### Connect to a host
 

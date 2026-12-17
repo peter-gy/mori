@@ -1188,10 +1188,12 @@ const auditCommand = Command.make(
       Flag.withoutNegation,
       Flag.withDescription("Start a runtime when the document has none"),
     ),
-    noPatch: Flag.Boolean("no-patch").pipe(
+    patch: Flag.Boolean("patch").pipe(
       Flag.withDefault(false),
       Flag.withoutNegation,
-      Flag.withDescription("Do not write the audit summary cell"),
+      Flag.withDescription(
+        "Write the report to the mori_audit cell in supported documents",
+      ),
     ),
     document: Argument.String("document").pipe(
       Argument.optional,
@@ -1207,7 +1209,7 @@ const auditCommand = Command.make(
             ...flags,
             run: !config.noRun,
             start: config.start,
-            patch: !config.noPatch,
+            patch: config.patch,
           },
           Option.getOrUndefined(config.document),
         ),

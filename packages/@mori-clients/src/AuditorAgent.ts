@@ -11,10 +11,9 @@
  *    complete, and records the `depends_on` revisions the new results were computed
  *    against. Cells the run left outdated, such as readers of a value it rebound, run
  *    in a further pass, up to {@link convergencePasses} runs in all.
- * 2. It writes the report into a Markdown summary cell, guarded by the etags of the
- *    revision it audited. When another client changed that part of the document first,
- *    the host answers `412 precondition-failed` with the document as it now is, and the
- *    auditor audits that revision, rewrites the summary for it, and tries again.
+ * 2. In a document that supports a Markdown summary, it writes the report into a cell.
+ *    If another client changes the summary during the audit, that edit stands. If only
+ *    the order changed before insertion, the auditor updates the report and tries again.
  * 3. When the notebook permits `notebook.emit`, it publishes the report as a
  *    `mori.audit.completed` custom event, so every attached client receives it live.
  *    Consumers decode the payload with {@link Report}.
@@ -168,9 +167,8 @@ export interface Auditor {
   /**
    * Writes the report into the summary cell and returns the report it wrote.
    *
-   * After a failed precondition it audits the revision the host reported and writes
-   * that report instead, so the summary always describes the revision it lands on.
-   * The returned report's `summary` is null when the auditor wrote nothing.
+   * The auditor retries insertion after an order conflict. A change to the summary
+   * cell leaves the other client's work intact and returns a report with `summary: null`.
    */
   readonly patch: (
     findings: Findings,
@@ -515,7 +513,15 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
     for (let attempts = 1; attempts <= 5; attempts++) {
       bases.push(base.document?.etag ?? "");
-      const code = MarimoSyntax.markdown(summarize(written));
+      const language = Session.language(base);
+      const composite = base.composite !== null;
+      if (!composite && language !== MarimoSyntax.language && language !== "sql") {
+        return { ...written, summary: null };
+      }
+      const text = summarize(written);
+      const code = composite
+        ? `%%md\n${text}`
+        : MarimoSyntax.markdown(text, language === "sql" ? "sql" : "python");
 
       const request = yield* changes(base, code);
       const result = yield* attempt("Could not edit the summary cell", () =>
@@ -533,8 +539,11 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         });
       }
 
-      // Rebase onto the revision the host reported, once the stream has delivered it,
-      // so the next edit names the etags another client's change produced.
+      // Only the second change, set_order, can be retried. The first change targets
+      // the summary itself, even when the host returns a null cell after deletion.
+      if (request[result.problem.index]?.kind !== "set_order") {
+        return { ...written, summary: null };
+      }
       const current = result.problem.document;
       base = yield* attempt("The stream did not catch up with the host", () =>
         session.waitFor(
@@ -542,8 +551,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           timeout,
         ),
       );
-      // The other client's change can alter what the report says, so the next
-      // summary describes the revision it is based on.
+      if (base.cells.has(summaryCell)) {
+        return { ...written, summary: null };
+      }
       written = report(inspect(base, summaryCell), {
         auditor: draft.auditor,
         run: draft.run,
@@ -551,7 +561,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     }
 
     return yield* new AuditError({
-      message: "The summary cell kept changing while the auditor wrote it",
+      message:
+        "The document order kept changing while the auditor inserted the summary",
       cause: bases,
     });
   });
@@ -600,7 +611,12 @@ export const auditAndPatch = Effect.fnUntraced(function* (options: Options) {
   const ran = yield* auditor.run(before);
   const after = ran === null ? before : yield* auditor.inspect;
   const done = { auditor: options.name ?? "mori-auditor", run: ran };
-  const final = yield* auditor.patch(after, report(after, done));
+  const draft = report(after, done);
+  const final =
+    before.state.cells.get(auditor.summaryCell)?.etag ===
+    after.state.cells.get(auditor.summaryCell)?.etag
+      ? yield* auditor.patch(after, draft)
+      : draft;
   yield* auditor.emit(final);
 
   return final;

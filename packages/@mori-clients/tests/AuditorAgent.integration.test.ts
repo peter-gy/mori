@@ -20,8 +20,13 @@ afterEach(async () => {
 });
 
 /** A host with a person's browser attached and a runtime started. */
-async function collaborate(cells: ReadonlyArray<readonly [string, string]>) {
-  const served: Served = await serve(cells);
+async function collaborate(
+  cells: ReadonlyArray<readonly [string, string]>,
+  language = "python",
+) {
+  const served: Served = await serve(cells, {
+    mock: { syntax: { language, describe: MarimoSyntax.describe } },
+  });
   cleanup.push(() => served.close());
 
   const human = new Session.NotebookSession(
@@ -84,7 +89,7 @@ describe("auditAndPatch", () => {
     });
     expect(report.summary).toMatchObject({ cell_id: "mori_audit", attempts: 1 });
     const summary = state.cells.get("mori_audit")?.code ?? "";
-    expect(summary).toMatch(/^mo\.md\(r/);
+    expect(summary).toContain("_mo.md(");
     expect(summary).toContain("| `total` | current |");
 
     const event = (await heard).custom.find(
@@ -98,6 +103,19 @@ describe("auditAndPatch", () => {
     // The auditor detaches once it is done.
     const alone = await human.waitFor((current) => current.attachments.size === 1);
     expect([...alone.attachments.values()][0]?.kind).toBe("browser");
+  });
+
+  it("leaves a document without a supported summary syntax unchanged", async () => {
+    const { served, human } = await collaborate([["a", "let x = 1"]], "javascript");
+    const before = human.state.document?.etag;
+    const result = await Effect.runPromise(AuditorAgent.auditAndPatch(options(served)));
+
+    expect(result.summary).toBeNull();
+    expect(result.cells.map((cell) => cell.id)).toEqual(["a"]);
+    await human.waitFor((state) =>
+      state.custom.some((event) => event.type === AuditorAgent.eventType),
+    );
+    expect(human.state.document?.etag).toBe(before);
   });
 
   it("reports outdated cells and diagnostics without running when told not to", async () => {
@@ -229,7 +247,7 @@ describe("concurrent edits", () => {
     expect(summary).toContain("| `h` | unexecuted |");
   });
 
-  it("rebases onto a person's edit of the summary cell and keeps the order", async () => {
+  it("preserves a person's edit of the summary cell", async () => {
     const { served, human } = await collaborate([["a", "let x = 1"]]);
     await Effect.runPromise(
       AuditorAgent.auditAndPatch({ ...options(served), run: false, emit: false }),
@@ -257,12 +275,32 @@ describe("concurrent edits", () => {
       }).pipe(Effect.scoped),
     );
 
-    expect(result.summary?.attempts).toBe(2);
+    expect(result.summary).toBeNull();
+    const state = await human.waitFor(
+      (current) =>
+        current.cells.get("mori_audit")?.code === MarimoSyntax.markdown("Ada's notes"),
+    );
+    expect(state.document?.order).toEqual(["a", "mori_audit"]);
+  });
 
-    const state = await human.waitFor((current) =>
-      (current.cells.get("mori_audit")?.code ?? "").includes("mori audit"),
+  it("leaves a summary id that another client claimed after the audit", async () => {
+    const { served, human } = await collaborate([["a", "let x = 1"]]);
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        const auditor = yield* AuditorAgent.make(options(served));
+        const findings = yield* auditor.inspect;
+        const added = yield* Effect.promise(() =>
+          human.client.edit([
+            { kind: "create_cell", cell: { id: "mori_audit", code: "notes" } },
+          ]),
+        );
+        expect(added.ok).toBe(true);
+        return yield* auditor.patch(findings, AuditorAgent.report(findings));
+      }).pipe(Effect.scoped),
     );
 
-    expect(state.document?.order).toEqual(["a", "mori_audit"]);
+    expect(result.summary).toBeNull();
+    const state = await human.waitFor((current) => current.cells.has("mori_audit"));
+    expect(state.cells.get("mori_audit")?.code).toBe("notes");
   });
 });

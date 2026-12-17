@@ -6,8 +6,8 @@
  * to a name, such as `growth = 0.08`, is a parameter cell, and each literal is a
  * parameter. Comment lines and blank lines may separate the assignments. A cell that
  * calls `mo.sql` on a string literal, optionally assigning the result and after comment
- * lines, embeds the SQL inside that literal. Every cell is Python. {@link sql} and
- * {@link markdown} write new cells in the layout marimo's editor gives them.
+ * lines, embeds the SQL inside that literal. Generated Python cells import marimo
+ * under a private name so they can run independently.
  *
  * @example
  * ```ts
@@ -94,7 +94,7 @@ function parametersOf(code: string): ReadonlyArray<Syntax.Parameter> {
 }
 
 const sqlCall =
-  /^\s*(?:#[^\n]*\n\s*)*(?:[A-Za-z_]\w*\s*=\s*)?mo\.sql\(\s*([rRfF]{0,2})("""|'''|"|')/;
+  /^\s*(?:#[^\n]*\n\s*)*(?:import marimo as _mo\s+)?(?:[A-Za-z_]\w*\s*=\s*)?_?mo\.sql\(\s*([rRfF]{0,2})("""|'''|"|')/;
 
 /** The SQL inside a `mo.sql` call's string literal, or null for any other cell. */
 function sqlOf(code: string): Syntax.Embedded | null {
@@ -123,26 +123,18 @@ export function describe(code: string): Syntax.Description {
   return { language, parameters: parametersOf(code), sql: sqlOf(code), manual: false };
 }
 
-/** The code of a new SQL cell for `query`, as marimo's editor writes it. */
-export function sql(query: string): string {
-  // A run of three double quotes would end the f-string.
-  const body = query
-    .trim()
-    .replaceAll(/"{3,}/g, (quotes) => quotes.replaceAll('"', String.raw`\"`))
-    .split("\n")
-    .map((line) => (line.trim() ? `    ${line}` : line))
-    .join("\n");
+const literal = (text: string) =>
+  '"""' + Syntax.encode(text, { quote: '"', escapes: true, braces: false }) + '"""';
 
-  return `_df = mo.sql(\n    f"""\n${body}\n    """\n)`;
+/** Shows the table in the document and prints its values for the terminal. */
+export function sql(query: string): string {
+  return `import marimo as _mo\n_df = _mo.sql(${literal(query)})\nprint(_df)`;
 }
 
-/** The code of a new Markdown cell for `text`. */
-export function markdown(text: string): string {
-  const body = text === "" ? " " : text;
-  const quote = body.includes('"""') && !body.includes("'''") ? "'" : '"';
-  const triple = quote.repeat(3);
-
-  return `mo.md(r${triple}\n${body.replaceAll(triple, `\\${triple}`)}\n${triple})`;
+/** SQL documents read the Markdown call directly. Python needs its own import. */
+export function markdown(text: string, target: "python" | "sql" = "python"): string {
+  const receiver = target === "sql" ? "mo" : "import marimo as _mo\n_mo";
+  return `${receiver}.md(${literal(text)})`;
 }
 
 // Python statements that open with an SQL keyword: `from x import y`, `with x as y:`.

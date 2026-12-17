@@ -975,6 +975,11 @@ export function named(
   );
 }
 
+/** The declared cell language, or Python on a stock marimo configuration stream. */
+export const language = (state: Pick<NotebookState, "syntax" | "configuration">) =>
+  state.syntax?.language ??
+  (state.configuration === null ? null : MarimoSyntax.language);
+
 /**
  * How each cell reads, as the host's `mori.syntax` describes it, or by the marimo
  * convention for a host that describes none.
