@@ -10,6 +10,7 @@
  */
 import * as Bundle from "@mori/protocol/Bundle";
 import * as Rows from "@mori/relations";
+import { renderTable } from "@mori/relations/Html";
 import * as Arrow from "apache-arrow";
 import * as Util from "node:util";
 import { Predicate, Schema } from "effect";
@@ -206,102 +207,25 @@ function toJson(value: unknown, depth: number, seen: Set<object>): Json {
   return json;
 }
 
-const tableRows = 50;
-const tableColumns = 20;
-const cellStyle =
-  "padding:3px 14px 3px 0;border-bottom:1px solid color-mix(in srgb,currentColor 14%,transparent);";
-
-function cellText(value: unknown): string {
+function formatJsCell(value: unknown) {
   if (Predicate.isNumber(value)) {
-    return formatNumber(value);
+    return { text: formatNumber(value) };
   }
 
   if (Predicate.isString(value)) {
-    return value;
+    return { text: value };
   }
 
   if (value === null || value === undefined) {
-    return "";
+    return { text: "" };
   }
 
-  return isHtml(value) ? markup(value) : preview(value);
+  return isHtml(value) ? { text: markup(value), html: true } : { text: preview(value) };
 }
 
 /** Renders rows of plain objects as an HTML table of the first 50 rows. */
-function table(rows: ReadonlyArray<Row>): string {
-  const columns = [
-    ...new Set(rows.slice(0, tableRows).flatMap((row) => Object.keys(row))),
-  ];
-  const shown = columns.slice(0, tableColumns);
-  const numeric = new Set(
-    shown.filter((column) =>
-      rows
-        .slice(0, tableRows)
-        .every(
-          (row) =>
-            row[column] === undefined ||
-            row[column] === null ||
-            Predicate.isNumber(row[column]),
-        ),
-    ),
-  );
-  const align = (column: string) =>
-    numeric.has(column) ? "text-align:right;" : "text-align:left;";
-  const head = shown
-    .map(
-      (column) =>
-        '<th style="' +
-        align(column) +
-        "padding:4px 14px 4px 0;border-bottom:1px solid currentColor;font-weight:600" +
-        '">' +
-        escape(column) +
-        "</th>",
-    )
-    .join("");
-  const body = rows
-    .slice(0, tableRows)
-    .map(
-      (row) =>
-        "<tr>" +
-        shown
-          .map((column) => {
-            const value = row[column];
-            const raw = cellText(value);
-            const text =
-              raw.length > 1024
-                ? escape(raw.slice(0, 1024)) + "…"
-                : isHtml(value)
-                  ? raw
-                  : escape(raw);
-
-            return '<td style="' + cellStyle + align(column) + '">' + text + "</td>";
-          })
-          .join("") +
-        "</tr>",
-    )
-    .join("");
-  const summary =
-    rows.length.toLocaleString("en-US") +
-    (rows.length === 1 ? " row" : " rows") +
-    " × " +
-    columns.length.toLocaleString("en-US") +
-    (columns.length === 1 ? " column" : " columns") +
-    (rows.length > tableRows ? ", showing the first " + tableRows : "") +
-    (columns.length > tableColumns ? " and " + tableColumns + " columns" : "");
-
-  return (
-    '<div style="font:13px/1.45 system-ui,-apple-system,sans-serif;overflow-x:auto">' +
-    '<table style="border-collapse:collapse;font-variant-numeric:tabular-nums">' +
-    "<thead><tr>" +
-    head +
-    "</tr></thead><tbody>" +
-    body +
-    "</tbody></table>" +
-    '<div style="opacity:0.7;font-size:12px;margin-top:6px">' +
-    summary +
-    "</div></div>"
-  );
-}
+const table = (rows: ReadonlyArray<Row>): string =>
+  renderTable(rows, { formatCell: formatJsCell });
 
 /** Whether `value` is a non-empty array of plain objects, which shows as a table. */
 const isRows = (value: unknown): value is ReadonlyArray<Row> =>

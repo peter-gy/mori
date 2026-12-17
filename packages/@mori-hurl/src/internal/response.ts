@@ -13,7 +13,8 @@ import type * as Protocol from "@mori/core/Protocol";
 import * as Bundle from "@mori/protocol/Bundle";
 import * as Http from "@mori/protocol/Http";
 import * as Rows from "@mori/relations";
-import { Option, Predicate, Schema } from "effect";
+import { renderTable } from "@mori/relations/Html";
+import { Option, Schema } from "effect";
 import type * as Hurl from "../Hurl.ts";
 
 const header = (call: Hurl.Call, name: string) =>
@@ -99,77 +100,14 @@ function exchange(
   };
 }
 
-const escape = (text: string) =>
-  text.replaceAll(
-    /[&<>"']/g,
-    (char) =>
-      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] ??
-      char,
-  );
-
-const shownRows = 50;
-const shownColumns = 20;
-
-/** A record's field as a table cell shows it. */
-const cellText = (value: Schema.Json | undefined) =>
-  value === undefined || value === null
-    ? ""
-    : Predicate.isNumber(value)
-      ? value.toLocaleString("en-US", { maximumFractionDigits: 4 })
-      : Predicate.isString(value)
-        ? value
-        : JSON.stringify(value);
-
 type Row = { readonly [column: string]: Schema.Json };
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Json));
 const isRecords = Schema.is(Schema.Array(Schema.Record(Schema.String, Schema.Json)));
 
 /** An HTML table of the first 50 rows, for clients that draw no relations. */
-function table(records: ReadonlyArray<Row>, columns: ReadonlyArray<string>): string {
-  const shown = columns.slice(0, shownColumns);
-  const rows = records.slice(0, shownRows);
-  const numeric = new Set(
-    shown.filter((column) =>
-      rows.every((row) => row[column] === undefined || Predicate.isNumber(row[column])),
-    ),
-  );
-  const align = (column: string) =>
-    numeric.has(column) ? "text-align:right" : "text-align:left";
-  const head = shown
-    .map(
-      (column) =>
-        `<th style="${align(column)};padding:4px 14px 4px 0;border-bottom:1px solid currentColor;font-weight:600">${escape(column)}</th>`,
-    )
-    .join("");
-  const body = rows
-    .map(
-      (row) =>
-        "<tr>" +
-        shown
-          .map(
-            (column) =>
-              `<td style="${align(column)};padding:3px 14px 3px 0;border-bottom:1px solid color-mix(in srgb,currentColor 14%,transparent)">${escape(cellText(row[column]).slice(0, 1024))}</td>`,
-          )
-          .join("") +
-        "</tr>",
-    )
-    .join("");
-  const summary =
-    records.length.toLocaleString("en-US") +
-    (records.length === 1 ? " row" : " rows") +
-    " × " +
-    columns.length.toLocaleString("en-US") +
-    (columns.length === 1 ? " column" : " columns") +
-    (records.length > shownRows ? ", showing the first " + shownRows : "");
-
-  return (
-    '<div style="font:13px/1.45 system-ui,sans-serif;overflow-x:auto">' +
-    '<table style="border-collapse:collapse;font-variant-numeric:tabular-nums">' +
-    `<thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>` +
-    `<div style="opacity:0.7;font-size:12px;margin-top:6px">${summary}</div></div>`
-  );
-}
+const table = (records: ReadonlyArray<Row>, columns: ReadonlyArray<string>): string =>
+  renderTable(records, { columns });
 
 const reasons = new Map([
   [200, "OK"],

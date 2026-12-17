@@ -7,7 +7,7 @@
  */
 import * as Chart from "@mori/design/Chart";
 import * as Rows from "@mori/relations";
-import { Predicate } from "effect";
+import { renderTable } from "@mori/relations/Html";
 import type { Schema } from "effect";
 
 /** A JSON record, as one row of a data frame holds it. */
@@ -178,73 +178,10 @@ export function themeSvg(raw: string, alt?: string): string {
   return svg;
 }
 
-const shownRows = 50;
-const shownColumns = 20;
-
-const cellText = (value: Schema.Json | undefined) =>
-  value === undefined || value === null
-    ? ""
-    : Predicate.isNumber(value)
-      ? value.toLocaleString("en-US", { maximumFractionDigits: 4 })
-      : Predicate.isString(value)
-        ? value
-        : JSON.stringify(value);
-
-/** Renders records as an HTML table of the first 50 rows, for clients without relations. */
-function table(records: ReadonlyArray<Row>, columns: ReadonlyArray<string>): string {
-  const shown = columns.slice(0, shownColumns);
-  const rows = records.slice(0, shownRows);
-  const numeric = new Set(
-    shown.filter((column) =>
-      rows.every(
-        (row) =>
-          row[column] === undefined ||
-          row[column] === null ||
-          Predicate.isNumber(row[column]),
-      ),
-    ),
-  );
-  const align = (column: string) =>
-    numeric.has(column) ? "text-align:right" : "text-align:left";
-  const head = shown
-    .map(
-      (column) =>
-        `<th style="${align(column)};padding:4px 14px 4px 0;border-bottom:1px solid currentColor;font-weight:600">${escapeXml(column)}</th>`,
-    )
-    .join("");
-  const body = rows
-    .map(
-      (row) =>
-        "<tr>" +
-        shown
-          .map(
-            (column) =>
-              `<td style="${align(column)};padding:3px 14px 3px 0;border-bottom:1px solid color-mix(in srgb,currentColor 14%,transparent)">${escapeXml(cellText(row[column]).slice(0, 1024))}</td>`,
-          )
-          .join("") +
-        "</tr>",
-    )
-    .join("");
-  const summary =
-    records.length.toLocaleString("en-US") +
-    (records.length === 1 ? " row" : " rows") +
-    " × " +
-    columns.length.toLocaleString("en-US") +
-    (columns.length === 1 ? " column" : " columns") +
-    (records.length > shownRows ? ", showing the first " + shownRows : "");
-
-  return (
-    '<div style="font:13px/1.45 system-ui,sans-serif;overflow-x:auto">' +
-    '<table style="border-collapse:collapse;font-variant-numeric:tabular-nums">' +
-    `<thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>` +
-    `<div style="opacity:0.7;font-size:12px;margin-top:6px">${summary}</div></div>`
-  );
-}
-
 /** Builds a `@mori/relations` snapshot and HTML fallback from R data.frame columns and rows. */
 export function relation(columns: ReadonlyArray<string>, records: ReadonlyArray<Row>) {
   return {
-    output: { mimetype: "text/html", data: table(records, columns) },
+    output: { mimetype: "text/html", data: renderTable(records, { columns }) },
     rows: Rows.fromRecords(records),
   };
 }

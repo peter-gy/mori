@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     ".": "./src/Rows.ts",
+    "./Html": "./src/Html.ts",
     "./Query": "./src/Query.ts",
     "./Inline": "./src/Inline.ts"
   },
