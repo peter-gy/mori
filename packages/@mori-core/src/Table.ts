@@ -371,11 +371,16 @@ export function records(rows: ReadonlyArray<unknown>, limit = arrowLimit) {
 /**
  * Captures a sample of `value`, as Arrow when it holds records and as JSON otherwise.
  *
+ * Use `json` for values such as an R list that look like rows after decoding.
  * When `accept` declines that encoding, answers the encoding alone and serializes
  * nothing. Throws when the value exceeds its encoding's byte limit or cannot cross.
  */
-export function sample(value: unknown, accept: string | undefined): ReadResult {
-  const rows = isRecords(value);
+export function sample(
+  value: unknown,
+  accept: string | undefined,
+  format: "auto" | "json" = "auto",
+): ReadResult {
+  const rows = format === "auto" && isRecords(value);
   const encoding = rows ? "arrow" : "json";
   if (!accepts(accept, encoding)) {
     return { encoding, mode: "sample" };
@@ -386,17 +391,18 @@ export function sample(value: unknown, accept: string | undefined): ReadResult {
 /**
  * Serializes the value an export cell names, or explains what keeps it from crossing.
  *
- * Records become an Arrow IPC stream in `arrow`, and any other value becomes the
- * transfer JSON in `json`, whose writer stops once the text passes `limit` bytes.
+ * With `auto`, records become an Arrow IPC stream. Other values and explicit
+ * `json` exports use the JSON writer, which stops once the text passes `limit` bytes.
  */
 export function encode(
   value: unknown,
   limit: number,
+  format: "auto" | "json" = "auto",
 ): Result.Result<
   { readonly arrow: ReadonlyArray<Uint8Array> } | { readonly json: string },
   string
 > {
-  if (!isRecords(value)) {
+  if (format === "json" || !isRecords(value)) {
     return Result.map(Transfer.encode(value, limit), (text) => ({ json: text }));
   }
   try {

@@ -11,6 +11,7 @@ import * as Cells from "@mori/core/Cells";
 import { implementation, spec } from "../src/host.ts";
 import { engine } from "../src/index.ts";
 import { data, cellFile, open, result, until } from "@mori/core/testing/Served";
+import { read } from "@mori/core/testing/ValueContract";
 import type { State } from "@mori/core/testing/Served";
 
 const notebookFile = cellFile("#");
@@ -37,6 +38,30 @@ CellsContract.suite("R", {
     fall: "fall <- gravity * 2",
     label: 'sprintf("Fall: %.1f", fall)',
   },
+});
+
+it("keeps an R list of named lists as JSON even when it looks like rows", async () => {
+  const host = await open(implementation, {
+    "lists.R": notebookFile({ items: "items <- list(list(x = 7), list(x = 9))" }),
+  });
+  try {
+    const notebook = await host.notebook("lists.R");
+    await notebook.start();
+    await notebook.run("items");
+    const [items] = (await notebook.state()).variables;
+    const reply = await read(
+      host.url,
+      host.token,
+      notebook.id,
+      items,
+      "application/json",
+    );
+
+    expect(reply.status).toBe(200);
+    expect(await reply.json()).toEqual([{ x: 7 }, { x: 9 }]);
+  } finally {
+    await host.close();
+  }
 });
 
 /** Whether a process with this id still runs. */

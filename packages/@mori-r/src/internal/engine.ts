@@ -20,8 +20,6 @@ import type * as NodeNet from "node:net";
 import * as NodeUrl from "node:url";
 import * as Chart from "@mori/design/Chart";
 import * as Table from "@mori/core/Table";
-import * as Transfer from "@mori/core/Transfer";
-import * as Value from "@mori/core/Value";
 import type { ReadResult } from "@mori/core/Value";
 import type * as Rows from "@mori/relations";
 import { Predicate, Result, Schema } from "effect";
@@ -337,6 +335,8 @@ export function spawn(
       clearTimer();
       inflight = null;
 
+      // Only data frames are tables. A list of named lists can encode to the same rows.
+      const format = event.isDataFrame ? "auto" : "json";
       if (task.kind === "read") {
         if (
           event.status !== "succeeded" ||
@@ -346,17 +346,7 @@ export function spawn(
           task.reject(new Error(event.message ?? "Failed to read value"));
         } else {
           try {
-            const parsed = decodeJson(event.json);
-            const isTable = event.isDataFrame === true && Table.isRecords(parsed);
-            const encoding = isTable ? "arrow" : "json";
-
-            if (!Value.accepts(task.accept, encoding)) {
-              task.resolve({ encoding, mode: "sample" });
-            } else {
-              const capture = isTable ? Table.records(parsed) : Value.json(parsed);
-
-              task.resolve(capture);
-            }
+            task.resolve(Table.sample(decodeJson(event.json), task.accept, format));
           } catch (error) {
             task.reject(error instanceof Error ? error : new Error(String(error)));
           }
@@ -406,33 +396,14 @@ export function spawn(
           return;
         }
         try {
-          const parsed = decodeJson(rawJson);
+          const encoded = Table.encode(decodeJson(rawJson), task.request.limit, format);
 
-          if (event.isDataFrame === true && Table.isRecords(parsed)) {
-            task.resolve({
-              result: {
-                status: "succeeded",
-                output: null,
-                variables: [],
-                arrow: Table.records(parsed).chunks,
-              },
-              updated,
-            });
-          } else {
-            const encoded = Transfer.encode(parsed, task.request.limit);
-
-            task.resolve({
-              result: Result.isSuccess(encoded)
-                ? {
-                    status: "succeeded",
-                    output: null,
-                    variables: [],
-                    json: encoded.success,
-                  }
-                : refused(encoded.failure),
-              updated,
-            });
-          }
+          task.resolve({
+            result: Result.isSuccess(encoded)
+              ? { status: "succeeded", output: null, variables: [], ...encoded.success }
+              : refused(encoded.failure),
+            updated,
+          });
         } catch (error) {
           task.resolve({
             result: refused(error instanceof Error ? error.message : String(error)),

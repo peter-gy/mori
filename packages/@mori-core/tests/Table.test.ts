@@ -57,6 +57,9 @@ it("samples records as Arrow and other values as JSON, and names a declined enco
 it("encodes an exported value as Arrow records or bounded JSON, and explains a refusal", () => {
   const arrow = Table.encode([{ x: "hello" }], 1);
   expect(Result.isSuccess(arrow) && "arrow" in arrow.success).toBe(true);
+  expect(Table.encode([{ x: 1 }], 64, "json")).toEqual(
+    Result.succeed({ json: '[{"x":1}]' }),
+  );
   expect(Table.encode({ x: 1 }, 64)).toEqual(Result.succeed({ json: '{"x":1}' }));
   expect(Result.isFailure(Table.encode("a".repeat(64), 8))).toBe(true);
   expect(Table.encode([{ x: () => 1 }], 64)).toEqual(
