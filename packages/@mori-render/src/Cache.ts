@@ -14,7 +14,16 @@
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
-import { Context, Deferred, Effect, Exit, Layer, Schema, Semaphore } from "effect";
+import {
+  Clock,
+  Context,
+  Deferred,
+  Effect,
+  Exit,
+  Layer,
+  Schema,
+  Semaphore,
+} from "effect";
 
 /** mori's cache directory: `$XDG_CACHE_HOME/mori`, or `~/.cache/mori`. */
 export const root = () =>
@@ -91,16 +100,18 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
   const diskEntries = options.diskEntries ?? 2000;
   const diskBytes = options.diskBytes ?? 200 * 1024 * 1024;
   const lock = yield* Semaphore.make(1);
+  const clock = yield* Clock.Clock;
   // Pictures by key, least recently used first.
   const memory = new Map<string, Picture>();
   const flight = new Map<string, Deferred.Deferred<Picture, unknown>>();
 
   // Use times on disk, one millisecond apart, so the most recent use is always last.
   let last = 0;
-  const now = () => {
-    last = Math.max(Date.now(), last + 1);
-    return new Date(last);
-  };
+  const now = () =>
+    Effect.map(clock.currentTimeMillis, (millis) => {
+      last = Math.max(millis, last + 1);
+      return new Date(last);
+    });
 
   const remember = (key: string, picture: Picture) => {
     memory.delete(key);
@@ -128,84 +139,113 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
 
   /** The picture kept on disk under `key`, marked as used now, or undefined. */
   const read = (key: string) =>
-    Effect.promise(async (): Promise<Picture | undefined> => {
+    Effect.gen(function* () {
       if (directory === undefined) {
         return undefined;
       }
-      try {
-        const stored = decodeStored(
-          await NodeFs.readFile(NodePath.join(directory, `${key}.json`), "utf8"),
-        );
-        if (stored._tag === "None") {
+      const used = yield* now();
+      return yield* Effect.promise(async (): Promise<Picture | undefined> => {
+        try {
+          const stored = decodeStored(
+            await NodeFs.readFile(NodePath.join(directory, `${key}.json`), "utf8"),
+          );
+          if (stored._tag === "None") {
+            return undefined;
+          }
+          const paths = files(key, stored.value.mimeType);
+          if (paths === undefined) {
+            return undefined;
+          }
+          const data = new Uint8Array(await NodeFs.readFile(paths.data));
+          await NodeFs.utimes(paths.metadata, used, used);
+          return { ...stored.value, data };
+        } catch {
           return undefined;
         }
-        const paths = files(key, stored.value.mimeType);
-        if (paths === undefined) {
-          return undefined;
-        }
-        const data = new Uint8Array(await NodeFs.readFile(paths.data));
-        const used = now();
-        await NodeFs.utimes(paths.metadata, used, used);
-        return { ...stored.value, data };
-      } catch {
-        return undefined;
-      }
+      });
     });
 
   /** Keeps `picture` on disk, then trims the disk to its budget by last use. */
   const write = (key: string, picture: Picture) =>
-    Effect.promise(async () => {
+    Effect.gen(function* () {
       const paths = files(key, picture.mimeType);
       if (directory === undefined || paths === undefined) {
         return;
       }
-      try {
-        await NodeFs.mkdir(directory, { recursive: true });
-        const temporary = `${paths.data}.${process.pid}.tmp`;
-        await NodeFs.writeFile(temporary, picture.data);
-        await NodeFs.rename(temporary, paths.data);
-        await NodeFs.writeFile(
-          paths.metadata,
-          JSON.stringify({ metadata: picture.metadata, mimeType: picture.mimeType }),
-        );
-        const used = now();
-        await NodeFs.utimes(paths.metadata, used, used);
-        await trim(directory);
-      } catch {
-        // A disk that can't keep a picture leaves it in memory.
-      }
+      const used = yield* now();
+      yield* Effect.promise(async () => {
+        try {
+          await NodeFs.mkdir(directory, { recursive: true });
+          const temporary = `${paths.data}.${process.pid}.tmp`;
+          await NodeFs.writeFile(temporary, picture.data);
+          await NodeFs.rename(temporary, paths.data);
+          await NodeFs.writeFile(
+            paths.metadata,
+            JSON.stringify({ metadata: picture.metadata, mimeType: picture.mimeType }),
+          );
+          await NodeFs.utimes(paths.metadata, used, used);
+          await trim(directory);
+        } catch {
+          // A disk that can't keep a picture leaves it in memory.
+        }
+      });
     });
 
   /** Removes the least recently used pictures past the disk's budget. */
   const trim = async (folder: string) => {
     const names = await NodeFs.readdir(folder);
-    const kept = await Promise.all(
-      names
-        .filter((name) => name.endsWith(".json"))
-        .map(async (name) => {
-          const key = name.slice(0, -".json".length);
-          const sizes = await Promise.all(
-            names
-              .filter((other) => other.startsWith(`${key}.`))
-              .map((other) => NodeFs.stat(NodePath.join(folder, other))),
-          );
-          const used = await NodeFs.stat(NodePath.join(folder, name));
-          return {
-            key,
-            used: used.mtimeMs,
-            size: sizes.reduce((total, stat) => total + stat.size, 0),
-          };
+    const byKey = new Map<string, Array<string>>();
+    for (const name of names) {
+      const dot = name.indexOf(".");
+      if (dot <= 0) {
+        continue;
+      }
+      const key = name.slice(0, dot);
+      const list = byKey.get(key);
+      if (list === undefined) {
+        byKey.set(key, [name]);
+      } else {
+        list.push(name);
+      }
+    }
+    const kept = (
+      await Promise.all(
+        [...byKey].flatMap(([key, group]) => {
+          const metaName = `${key}.json`;
+          if (!group.includes(metaName)) {
+            return [];
+          }
+          return [
+            (async () => {
+              try {
+                const stats = await Promise.all(
+                  group.map((other) => NodeFs.stat(NodePath.join(folder, other))),
+                );
+                const metaIndex = group.indexOf(metaName);
+                const used = stats[metaIndex]?.mtimeMs ?? 0;
+                return {
+                  key,
+                  group,
+                  used,
+                  size: stats.reduce((total, stat) => total + stat.size, 0),
+                };
+              } catch {
+                return undefined;
+              }
+            })(),
+          ];
         }),
-    );
+      )
+    ).filter((entry) => entry !== undefined);
     kept.sort((a, b) => b.used - a.used);
     let total = 0;
     for (const [index, entry] of kept.entries()) {
       total += entry.size;
       if (index >= diskEntries || total > diskBytes) {
         await Promise.all(
-          names
-            .filter((name) => name.startsWith(`${entry.key}.`))
-            .map((name) => NodeFs.rm(NodePath.join(folder, name), { force: true })),
+          entry.group.map((name) =>
+            NodeFs.rm(NodePath.join(folder, name), { force: true }),
+          ),
         );
       }
     }
@@ -223,54 +263,62 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
     key: string,
     compute: Effect.Effect<Picture, E, R>,
   ): Effect.Effect<{ readonly picture: Picture; readonly cached: boolean }, E, R> =>
-    Effect.gen(function* () {
-      // lookup(): memory, then the flight, then the disk, then a new computation.
-      const found: Found = yield* lock.withPermits(1)(
-        Effect.gen(function* () {
-          const kept = memory.get(key);
-          if (kept !== undefined) {
-            remember(key, kept);
-            return { _tag: "Kept", picture: kept } as const;
-          }
-          const going = flight.get(key);
-          if (going !== undefined) {
-            return { _tag: "Join", deferred: going } as const;
-          }
-          const stored = yield* read(key);
-          if (stored !== undefined) {
-            remember(key, stored);
-            return { _tag: "Kept", picture: stored } as const;
-          }
-          const deferred = yield* Deferred.make<Picture, unknown>();
-          flight.set(key, deferred);
-          return { _tag: "Compute", deferred } as const;
-        }),
-      );
-      if (found._tag === "Kept") {
-        return { picture: found.picture, cached: true };
-      }
-      if (found._tag === "Join") {
-        // SAFETY: the computation in flight for this key is the one a lookup with the
-        // same key started, whose error type every lookup of the key shares.
-        // @ts-expect-error The flight map erases the computation's error type.
-        const joined: Effect.Effect<Picture, E> = Deferred.await(found.deferred);
-        return { picture: yield* joined, cached: true };
-      }
-      const exit = yield* Effect.exit(compute);
-      // computed() and failed(): store and hand over, or forget, under the lock.
-      yield* lock.withPermits(1)(
-        Effect.gen(function* () {
-          flight.delete(key);
-          if (Exit.isSuccess(exit)) {
-            remember(key, exit.value);
-            yield* write(key, exit.value);
-          }
-          yield* Deferred.done(found.deferred, exit);
-        }),
-      );
-      const picture: Picture = yield* exit;
-      return { picture, cached: false };
-    });
+    Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* () {
+        // lookup(): memory, then the flight, then the disk, then a new computation.
+        const found: Found = yield* restore(
+          lock.withPermits(1)(
+            Effect.gen(function* () {
+              const kept = memory.get(key);
+              if (kept !== undefined) {
+                remember(key, kept);
+                return { _tag: "Kept", picture: kept } as const;
+              }
+              const going = flight.get(key);
+              if (going !== undefined) {
+                return { _tag: "Join", deferred: going } as const;
+              }
+              const stored = yield* read(key);
+              if (stored !== undefined) {
+                remember(key, stored);
+                return { _tag: "Kept", picture: stored } as const;
+              }
+              const deferred = yield* Deferred.make<Picture, unknown>();
+              flight.set(key, deferred);
+              return { _tag: "Compute", deferred } as const;
+            }),
+          ),
+        );
+        if (found._tag === "Kept") {
+          return { picture: found.picture, cached: true };
+        }
+        if (found._tag === "Join") {
+          // SAFETY: the computation in flight for this key is the one a lookup with the
+          // same key started, whose error type every lookup of the key shares.
+          // @ts-expect-error The flight map erases the computation's error type.
+          const joined: Effect.Effect<Picture, E> = Deferred.await(found.deferred);
+          return { picture: yield* restore(joined), cached: true };
+        }
+        const exit = yield* Effect.exit(restore(compute));
+        // computed() and failed(): store and hand over, or forget, uninterruptibly
+        // under the lock so an interrupted caller never leaves `key` stranded in flight.
+        yield* lock.withPermits(1)(
+          Effect.gen(function* () {
+            flight.delete(key);
+            if (Exit.isSuccess(exit)) {
+              remember(key, exit.value);
+            }
+            yield* Deferred.done(found.deferred, exit);
+          }),
+        );
+        if (Exit.isSuccess(exit)) {
+          // Persist outside the lock so disk writes and trims do not block memory hits.
+          yield* write(key, exit.value);
+        }
+        const picture: Picture = yield* exit;
+        return { picture, cached: false };
+      }),
+    );
 
   const status = Effect.sync(() => ({
     memory: [...memory.keys()],

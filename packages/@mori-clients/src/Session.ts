@@ -184,8 +184,13 @@ function until<State, Event>(
   failure: () => StreamFailure | undefined,
   predicate: (state: State) => boolean,
   timeout: number,
+  signal?: AbortSignal,
 ): Promise<State> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+      return;
+    }
     if (predicate(current())) {
       resolve(current());
       return;
@@ -197,8 +202,19 @@ function until<State, Event>(
       return;
     }
 
-    const timer = setTimeout(() => {
+    const cleanup = () => {
+      clearTimeout(timer);
       remove();
+      signal?.removeEventListener("abort", onAbort);
+    };
+
+    const onAbort = () => {
+      cleanup();
+      reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+    };
+
+    const timer = setTimeout(() => {
+      cleanup();
       reject(
         new SessionTimeout({
           timeoutMs: timeout,
@@ -211,18 +227,18 @@ function until<State, Event>(
       const error = failure();
 
       if (event === null && error !== undefined) {
-        clearTimeout(timer);
-        remove();
+        cleanup();
 
         return reject(error.reason);
       }
 
       if (predicate(state)) {
-        clearTimeout(timer);
-        remove();
+        cleanup();
         resolve(state);
       }
     });
+
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
 }
 
@@ -775,13 +791,18 @@ export class NotebookSession {
    *
    * {@link NotebookSession.close} rejects every pending wait with {@link SessionClosed}.
    */
-  waitFor(predicate: (state: NotebookState) => boolean, timeout = 10_000) {
+  waitFor(
+    predicate: (state: NotebookState) => boolean,
+    timeout = 10_000,
+    signal?: AbortSignal,
+  ) {
     return until(
       () => this.#state,
       this.#listeners,
       () => this.#stopped(),
       predicate,
       timeout,
+      signal,
     );
   }
 

@@ -95,7 +95,7 @@ interface Skip {
 }
 
 /** A failure a cell reports. */
-class CellFailure extends Schema.TaggedError<CellFailure>()("CellFailure", {
+class CellFailure extends Schema.TaggedError<CellFailure>()("@mori/hurl/CellFailure", {
   name: Schema.String,
   kind: Schema.String,
   message: Schema.String,
@@ -973,28 +973,29 @@ export const make = (options: Options): Backend.Make =>
         const state: Active = { runId, fiber: undefined };
 
         active = state;
-        return work.pipe(
-          Effect.onInterrupt(() =>
-            Effect.sync(() =>
-              report(Backend.Event.RunDone({ runId, outcome: "cancelled" })),
+        return permit
+          .withPermits(1)(work)
+          .pipe(
+            Effect.onInterrupt(() =>
+              Effect.sync(() =>
+                report(Backend.Event.RunDone({ runId, outcome: "cancelled" })),
+              ),
             ),
-          ),
-          permit.withPermits(1),
-          Effect.ensuring(
-            Effect.sync(() => {
-              if (active === state) {
-                active = null;
-              }
-            }),
-          ),
-          Effect.forkIn(scope),
-          Effect.tap((fiber) =>
-            Effect.sync(() => {
-              state.fiber = fiber;
-            }),
-          ),
-          Effect.asVoid,
-        );
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (active === state) {
+                  active = null;
+                }
+              }),
+            ),
+            Effect.forkIn(scope),
+            Effect.tap((fiber) =>
+              Effect.sync(() => {
+                state.fiber = fiber;
+              }),
+            ),
+            Effect.asVoid,
+          );
       });
 
     /** Interrupts the active run and waits until its process ended. */
@@ -1027,12 +1028,18 @@ export const make = (options: Options): Backend.Make =>
 
     const backend: Backend.Backend = {
       queryRelation: (executionId, revision, query) =>
-        Effect.sync(() => {
-          const entry = relations.get(executionId);
+        Effect.try({
+          try: () => {
+            const entry = relations.get(executionId);
 
-          return entry && revision === executionId
-            ? Query.query(entry.rows, query)
-            : null;
+            return entry && revision === executionId
+              ? Query.query(entry.rows, query)
+              : null;
+          },
+          catch: (error) =>
+            new Backend.BackendError({
+              message: error instanceof Error ? error.message : String(error),
+            }),
         }),
       prepare: () => Effect.void,
       start: (runtimeId) =>
@@ -1091,18 +1098,20 @@ export const make = (options: Options): Backend.Make =>
         }),
       syntax: { language: "hurl", describe: Analysis.describe },
       readValue: (name, revision, accept) =>
-        Effect.sync(() => {
-          const value = values.get(name);
+        Effect.try({
+          try: () => {
+            const value = values.get(name);
 
-          if (value === undefined || !same(revisions.get(name), revision)) {
-            return null;
-          }
-          return Table.sample(value, accept);
-        }).pipe(
-          Effect.catchDefect((error) =>
-            Effect.fail(new Backend.BackendError({ message: String(error) })),
-          ),
-        ),
+            if (value === undefined || !same(revisions.get(name), revision)) {
+              return null;
+            }
+            return Table.sample(value, accept);
+          },
+          catch: (error) =>
+            new Backend.BackendError({
+              message: error instanceof Error ? error.message : String(error),
+            }),
+        }),
       save: options.save,
     };
 

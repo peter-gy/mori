@@ -366,7 +366,12 @@ type RecordKind =
   | "variable"
   | "input";
 
-/** A command's decision, or the start of a published runtime the backend is owed first. */
+/** The lifecycle of a runtime preparation: pending, adopted by one runtime, or discarded. */
+type PreparationState =
+  | { readonly kind: "pending"; readonly fiber: Fiber.Fiber<unknown> | null }
+  | { readonly kind: "adopted"; readonly runtime: Protocol.Runtime }
+  | { readonly kind: "discarded" };
+
 /** A runtime's preparation, from the start that asked for it until a runtime adopts it. */
 interface Preparation {
   readonly decisions: Readonly<Record<string, string>> | undefined;
@@ -379,12 +384,7 @@ interface Preparation {
     Result.Result<Engine.Prepared, Engine.Fault>,
     Problems.DecisionRequiredProblem | Problems.ConflictProblem
   >;
-  /** The fiber that runs the backend's `prepare`. */
-  fiber: Fiber.Fiber<unknown> | null;
-  /** The runtime that adopted it, once one has. */
-  runtime: Protocol.Runtime | null;
-  /** Set once its scope closed, or began to, with no runtime adopting it. */
-  discarded: boolean;
+  state: PreparationState;
 }
 
 type Decided<A> =
@@ -1450,7 +1450,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
    */
   const prepare = (decisions: Readonly<Record<string, string>> | undefined) =>
     Effect.suspend(() => {
-      if (preparing !== null && !preparing.discarded) {
+      if (preparing !== null && preparing.state.kind !== "discarded") {
         return Effect.succeed(preparing);
       }
 
@@ -1460,18 +1460,16 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           decisions,
           scope: own,
           done: Deferred.makeUnsafe(),
-          fiber: null,
-          runtime: null,
-          discarded: false,
+          state: { kind: "pending", fiber: null },
         };
         const released = releasing;
 
         preparing = preparation;
-        preparation.fiber = yield* Effect.andThen(
+        const fiber = yield* Effect.andThen(
           released === null ? Effect.void : Deferred.await(released),
           // A stop may cancel the preparation before its fiber first runs.
           Effect.suspend(() =>
-            preparation.discarded
+            preparation.state.kind !== "pending"
               ? Effect.interrupt
               : engine.prepare(decisions).pipe(Scope.provide(own)),
           ),
@@ -1490,6 +1488,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           Effect.onInterrupt(() => Deferred.interrupt(preparation.done)),
           Effect.forkIn(scope),
         );
+        if (preparation.state.kind === "pending") {
+          preparation.state = { kind: "pending", fiber };
+        }
 
         return preparation;
       });
@@ -1507,13 +1508,14 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const cancelPreparation = Effect.suspend(() => {
     const preparation = preparing;
 
-    if (preparation === null || preparation.runtime !== null || preparation.discarded) {
+    if (preparation === null || preparation.state.kind !== "pending") {
       return Effect.succeed(false);
     }
 
     const released = Deferred.makeUnsafe<void>();
+    const { fiber } = preparation.state;
 
-    preparation.discarded = true;
+    preparation.state = { kind: "discarded" };
     preparing = null;
     releasing = released;
     Deferred.doneUnsafe(
@@ -1526,7 +1528,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     );
 
     return Effect.andThen(
-      preparation.fiber === null ? Effect.void : Fiber.interrupt(preparation.fiber),
+      fiber === null ? Effect.void : Fiber.interrupt(fiber),
       Scope.close(preparation.scope, Exit.void),
     ).pipe(
       Effect.ensuring(
@@ -1546,11 +1548,11 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   /** Closes a preparation no runtime adopted, so no later start adopts it. */
   const discard = (preparation: Preparation) =>
     Effect.suspend(() => {
-      if (preparation.runtime !== null || preparation.discarded) {
+      if (preparation.state.kind !== "pending") {
         return Effect.void;
       }
 
-      preparation.discarded = true;
+      preparation.state = { kind: "discarded" };
 
       if (preparing === preparation) {
         preparing = null;
@@ -2086,15 +2088,15 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
               // A start that shared the preparation answers with the runtime that
               // adopted it, and one that finds another runtime live leaves it unused.
-              if (preparation.runtime !== null) {
-                return { runtime: preparation.runtime, started: false };
+              if (preparation.state.kind === "adopted") {
+                return { runtime: preparation.state.runtime, started: false };
               }
 
               if (runtime !== null && runtime.state.status !== "ended") {
                 return { runtime, started: false };
               }
 
-              if (deleting || preparation.discarded) {
+              if (deleting || preparation.state.kind === "discarded") {
                 return yield* new Problems.ConflictProblem({
                   detail: deleting
                     ? `Document ${notebookId} is being deleted`
@@ -2105,7 +2107,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
               removeRuntime(requestId);
               const next = newRuntime();
               runtimeRequest = requestId;
-              preparation.runtime = next;
+              preparation.state = { kind: "adopted", runtime: next };
 
               if (preparing === preparation) {
                 preparing = null;

@@ -135,6 +135,29 @@ describe("the render cache", () => {
       expect(new TextDecoder().decode(kept.picture.data)).toBe("k1");
     }).pipe(Effect.scoped),
   );
+
+  it.effect("forgets a flight entry when the initiating caller is interrupted", () =>
+    Effect.gen(function* () {
+      const cache = yield* Cache.make();
+      const started = yield* Deferred.make<void>();
+      const first = yield* Effect.forkChild(
+        cache.lookup(
+          "k-int",
+          Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never)),
+        ),
+      );
+      yield* Deferred.await(started);
+      yield* Fiber.interrupt(first);
+      expect((yield* cache.status).flight).toEqual([]);
+      const picture = {
+        metadata: { key: "k-int" },
+        mimeType: "image/png",
+        data: new TextEncoder().encode("recovered"),
+      };
+      const next = yield* cache.lookup("k-int", Effect.succeed(picture));
+      expect(next).toEqual({ picture, cached: false });
+    }),
+  );
 });
 
 /** The digest Render files a picture under, of the key the model gives it. */

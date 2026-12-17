@@ -656,11 +656,20 @@ export function createHandler(options: Options & { readonly origin: () => string
       return;
     }
     const controller = new AbortController();
-    const catalog = await readCatalog(
-      host.summary.url,
-      host.token,
-      controller.signal,
-    ).catch(() => undefined);
+    const abort = () => controller.abort();
+    inflight.add(controller);
+    response.on("close", abort);
+    let catalog: Awaited<ReturnType<typeof readCatalog>> | undefined;
+    try {
+      catalog = await readCatalog(
+        host.summary.url,
+        host.token,
+        controller.signal,
+      ).catch(() => undefined);
+    } finally {
+      response.off("close", abort);
+      inflight.delete(controller);
+    }
     const record = catalog?.notebooks.get(notebookId);
     const root =
       record === undefined

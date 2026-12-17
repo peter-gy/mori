@@ -27,7 +27,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
-import { Effect, Redacted, Schema } from "effect";
+import { Clock, Effect, Redacted, Schema } from "effect";
 import { Schemas } from "./Protocol.ts";
 import type * as Protocol from "./Protocol.ts";
 
@@ -83,14 +83,18 @@ const ps = (pid: number) =>
  * record a crashed one left behind, so the time comes from `ps` when it can. Without
  * `ps`, the time is derived from the process uptime.
  */
-export const startedAt: Effect.Effect<Protocol.Timestamp> = Effect.tryPromise(() =>
-  ps(process.pid),
-).pipe(
-  Effect.map((stdout) => Date.parse(`${stdout.trim()} UTC`)),
-  Effect.filterOrFail((time) => Number.isFinite(time)),
-  Effect.orElseSucceed(() => Date.now() - process.uptime() * 1000),
-  Effect.map((time) => Schemas.Timestamp.make(new Date(time).toISOString())),
-);
+export const startedAt: Effect.Effect<Protocol.Timestamp> = Effect.gen(function* () {
+  const parsed = yield* Effect.tryPromise(() => ps(process.pid)).pipe(
+    Effect.map((stdout) => Date.parse(`${stdout.trim()} UTC`)),
+    Effect.filterOrFail((time) => Number.isFinite(time)),
+    Effect.option,
+  );
+  const time =
+    parsed._tag === "Some"
+      ? parsed.value
+      : (yield* Clock.currentTimeMillis) - process.uptime() * 1000;
+  return Schemas.Timestamp.make(new Date(time).toISOString());
+});
 
 const fail = (message: string) => (cause: unknown) =>
   new DiscoveryError({ message, cause });

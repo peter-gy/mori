@@ -88,14 +88,18 @@ export function cellOf(
     return Effect.succeed(defining[0]);
   }
   return Effect.fail(
-    new RenderProblem({
-      title: defining.length > 1 ? "Which cell?" : "Unknown cell",
-      detail:
-        defining.length > 1
-          ? `${defining.length} cells define \`${reference}\`.`
-          : `No cell has the id or name \`${reference}\` or defines it.`,
-      next: "Call notebook_read for every cell's id, name and the names it defines.",
-    }),
+    defining.length > 1
+      ? new RenderProblem({
+          title: "Which cell?",
+          detail: `${defining.length} cells define \`${reference}\`.`,
+          next: "Call notebook_read for every cell's id, name and the names it defines.",
+        })
+      : new RenderProblem({
+          title: "Unknown cell",
+          detail: `No cell has the id or name \`${reference}\` or defines it.`,
+          next: "Call notebook_read for every cell's id, name and the names it defines.",
+          status: 404,
+        }),
   );
 }
 
@@ -273,6 +277,7 @@ const planOf = Effect.fnUntraced(function* (
             ? "This notebook's canvas has no frames."
             : `The canvas has the frames ${ids.join(", ")}.`,
         next: "Call notebook_read for the canvas and its frames.",
+        status: 404,
       });
     }
     const names = Canvas.cells(frame.layout);
@@ -344,7 +349,7 @@ const tableNotes = (
     return table === null || (table.rows !== null && table.rows <= shownRows)
       ? []
       : [
-          `${cell.label} shows the first rows of ${table.rows === null ? "its" : table.rows.toLocaleString("en")} rows. Read every row with relation_query.`,
+          `${cell.label} shows the first rows of ${table.rows === null ? "its" : table.rows.toLocaleString("en")} rows. Read every row with data_query.`,
         ];
   });
 
@@ -452,7 +457,7 @@ export const make = Effect.gen(function* () {
         scale,
       ).pipe(
         Effect.map((fit) => ({ fit, crash: undefined })),
-        Effect.catchTag("Crashed", (crash) =>
+        Effect.catchTag("@mori/render/Crashed", (crash) =>
           Effect.succeed({ fit: undefined, crash }),
         ),
       );
@@ -539,7 +544,7 @@ export const make = Effect.gen(function* () {
           : new RenderProblem({
               title: "The SVG did not render",
               detail: `${crashed.detail} ${problem.title}: ${problem.detail}`,
-              next: "Read the output's source with output_read.",
+              next: "Read the output's source with notebook_read (`output`).",
             }),
       ),
     );
@@ -580,9 +585,17 @@ export const make = Effect.gen(function* () {
           data: rendered.data,
         })),
       );
-      const metadata = decodeMetadata(found.picture.metadata);
+      const decoded = decodeMetadataOption(found.picture.metadata);
+      if (decoded._tag === "None") {
+        // Treat a schema-drifted or corrupt disk cache entry as a miss instead of crashing.
+        const fresh = yield* draw(input, key);
+        return {
+          metadata: { ...fresh.metadata, cached: false },
+          data: fresh.data,
+        } satisfies Rendered;
+      }
       return {
-        metadata: { ...metadata, cached: found.cached },
+        metadata: { ...decoded.value, cached: found.cached },
         data: found.picture.data,
       } satisfies Rendered;
     });
@@ -591,7 +604,7 @@ export const make = Effect.gen(function* () {
 });
 
 const encodeMetadata = Schema.encodeSync(Api.Metadata);
-const decodeMetadata = Schema.decodeUnknownSync(Api.Metadata);
+const decodeMetadataOption = Schema.decodeUnknownOption(Api.Metadata);
 
 function imageResult(
   base: Pick<Api.Metadata, "target" | "alt" | "notes" | "key" | "cached">,

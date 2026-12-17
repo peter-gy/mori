@@ -20,7 +20,7 @@ import * as EngineGuide from "@mori/core/Engine";
 import * as FileHost from "@mori/core/FileHost";
 import * as Host from "@mori/core/Host";
 import * as Protocol from "@mori/core/Protocol";
-import { Duration, Effect, Layer, Redacted } from "effect";
+import { Cache, Duration, Effect, Exit, Layer, Redacted } from "effect";
 import * as Analysis from "./Analysis.ts";
 import * as Hurl from "./Hurl.ts";
 import { engine } from "./index.ts";
@@ -94,34 +94,29 @@ export const make = (settings: Settings = {}): Engine.Implementation => {
       return yield* internal(allow);
     }
     const variables = new Map(Object.entries(settings.variables ?? {}));
-    const parsed = new Map<string, Analysis.Cell>();
+    const parsedCache = yield* Cache.makeWith(
+      (code: string) =>
+        Hurl.parse(binaries, Analysis.form(code) === null ? code : "").pipe(
+          Effect.provide(platform),
+          Effect.map((result) => Analysis.parseCell(code, result)),
+        ),
+      {
+        capacity: parsedCells,
+        timeToLive: (exit) =>
+          Exit.isSuccess(exit) ? Duration.infinity : Duration.zero,
+      },
+    );
     const cell = (code: string) =>
-      Effect.suspend(() => {
-        const held = parsed.get(code);
-
-        return held !== undefined
-          ? Effect.succeed(held)
-          : Hurl.parse(binaries, Analysis.form(code) === null ? code : "").pipe(
-              Effect.provide(platform),
-              Effect.map((result) => Analysis.parseCell(code, result)),
-              Effect.catch((error) =>
-                Effect.succeed(
-                  Analysis.parseCell(code, {
-                    kind: "invalid",
-                    problem: { message: error.message, line: null, column: null },
-                  }),
-                ),
-              ),
-              Effect.tap((found) =>
-                Effect.sync(() => {
-                  if (parsed.size >= parsedCells) {
-                    parsed.delete(parsed.keys().next().value ?? "");
-                  }
-                  parsed.set(code, found);
-                }),
-              ),
-            );
-      });
+      Cache.get(parsedCache, code).pipe(
+        Effect.catch((error) =>
+          Effect.succeed(
+            Analysis.parseCell(code, {
+              kind: "invalid",
+              problem: { message: error.message, line: null, column: null },
+            }),
+          ),
+        ),
+      );
 
     yield* FileHost.serve({
       host,

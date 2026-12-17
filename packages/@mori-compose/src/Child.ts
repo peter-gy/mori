@@ -23,7 +23,7 @@ import type * as Bindings from "@mori/protocol/Bindings";
 import type * as Relations from "@mori/protocol/Relations";
 import type * as Sql from "@mori/protocol/Sql";
 import { Features } from "@mori/sql/host";
-import { Deferred, Effect, Exit, Queue, Schema } from "effect";
+import { Deferred, Effect, Exit, Queue, Result, Schema } from "effect";
 import type * as Engines from "./internal/engines.ts";
 
 /** A request the child's host refused, or a child the owner can no longer use. */
@@ -176,26 +176,30 @@ export interface Options {
 }
 
 const decoders = {
-  runtime: Schema.decodeUnknownSync(
+  runtime: Schema.decodeUnknownResult(
     Schema.Struct({ runtime: Protocol.Schemas.Runtime }),
   ),
-  run: Schema.decodeUnknownSync(Schema.Struct({ run: Protocol.Schemas.Run })),
-  execution: Schema.decodeUnknownSync(
+  run: Schema.decodeUnknownResult(Schema.Struct({ run: Protocol.Schemas.Run })),
+  execution: Schema.decodeUnknownResult(
     Schema.Struct({ execution: Protocol.Schemas.Execution }),
   ),
-  output: Schema.decodeUnknownSync(Schema.Struct({ output: Protocol.Schemas.Output })),
-  itemRemoved: Schema.decodeUnknownSync(Schema.Struct({ id: Protocol.Schemas.ItemId })),
-  console: Schema.decodeUnknownSync(
+  output: Schema.decodeUnknownResult(
+    Schema.Struct({ output: Protocol.Schemas.Output }),
+  ),
+  itemRemoved: Schema.decodeUnknownResult(
+    Schema.Struct({ id: Protocol.Schemas.ItemId }),
+  ),
+  console: Schema.decodeUnknownResult(
     Schema.Struct({ console: Protocol.Schemas.Console }),
   ),
-  input: Schema.decodeUnknownSync(Schema.Struct({ input: Protocol.Schemas.Input })),
-  variable: Schema.decodeUnknownSync(
+  input: Schema.decodeUnknownResult(Schema.Struct({ input: Protocol.Schemas.Input })),
+  variable: Schema.decodeUnknownResult(
     Schema.Struct({ variable: Protocol.Schemas.Variable }),
   ),
-  analysis: Schema.decodeUnknownSync(
+  analysis: Schema.decodeUnknownResult(
     Schema.Struct({ analysis: Protocol.Schemas.Analysis }),
   ),
-  executionRemoved: Schema.decodeUnknownSync(
+  executionRemoved: Schema.decodeUnknownResult(
     Schema.Struct({ id: Protocol.Schemas.ExecutionId }),
   ),
 };
@@ -210,45 +214,72 @@ type Decoded =
   | Record
   | { readonly _tag: "Analysis"; readonly analysis: Protocol.Analysis };
 
-/** The record an entry carries, or undefined for a kind the owner ignores. */
-function decode(entry: Entry): Decoded | undefined {
-  const data = entry.data;
-
-  switch (entry.event) {
-    case "runtime":
-      return { _tag: "Runtime", runtime: decoders.runtime(data).runtime };
-    case "run":
-      return { _tag: "Run", run: decoders.run(data).run };
-    case "execution":
-      return { _tag: "Execution", execution: decoders.execution(data).execution };
-    case "execution.removed":
-      return { _tag: "ExecutionRemoved", id: decoders.executionRemoved(data).id };
-    case "output":
-      return { _tag: "Output", output: decoders.output(data).output };
-    case "console":
-      return { _tag: "Console", console: decoders.console(data).console };
-    case "input":
-      return { _tag: "Input", input: decoders.input(data).input };
-    case "variable":
-      return { _tag: "Variable", variable: decoders.variable(data).variable };
-    case "variable.removed":
-      return { _tag: "VariableRemoved", id: decoders.itemRemoved(data).id };
-    case "analysis":
-      return { _tag: "Analysis", analysis: decoders.analysis(data).analysis };
-    default:
-      return undefined;
-  }
-}
+const unwrap = <A>(
+  event: string,
+  decoded: Result.Result<A, Schema.SchemaError>,
+  build: (value: A) => Decoded,
+): Decoded =>
+  Result.isSuccess(decoded)
+    ? build(decoded.success)
+    : {
+        _tag: "Invalid",
+        message: `The ${event} record is invalid: ${decoded.failure.message}`,
+      };
 
 /** The record an entry carries, with a record that does not decode as invalid. */
 export function decodeSafely(entry: Entry): Decoded | undefined {
-  try {
-    return decode(entry);
-  } catch (error) {
-    return {
-      _tag: "Invalid",
-      message: `The ${entry.event} record is invalid: ${String(error)}`,
-    };
+  const { event, data } = entry;
+
+  switch (event) {
+    case "runtime":
+      return unwrap(event, decoders.runtime(data), ({ runtime }) => ({
+        _tag: "Runtime",
+        runtime,
+      }));
+    case "run":
+      return unwrap(event, decoders.run(data), ({ run }) => ({ _tag: "Run", run }));
+    case "execution":
+      return unwrap(event, decoders.execution(data), ({ execution }) => ({
+        _tag: "Execution",
+        execution,
+      }));
+    case "execution.removed":
+      return unwrap(event, decoders.executionRemoved(data), ({ id }) => ({
+        _tag: "ExecutionRemoved",
+        id,
+      }));
+    case "output":
+      return unwrap(event, decoders.output(data), ({ output }) => ({
+        _tag: "Output",
+        output,
+      }));
+    case "console":
+      return unwrap(event, decoders.console(data), ({ console }) => ({
+        _tag: "Console",
+        console,
+      }));
+    case "input":
+      return unwrap(event, decoders.input(data), ({ input }) => ({
+        _tag: "Input",
+        input,
+      }));
+    case "variable":
+      return unwrap(event, decoders.variable(data), ({ variable }) => ({
+        _tag: "Variable",
+        variable,
+      }));
+    case "variable.removed":
+      return unwrap(event, decoders.itemRemoved(data), ({ id }) => ({
+        _tag: "VariableRemoved",
+        id,
+      }));
+    case "analysis":
+      return unwrap(event, decoders.analysis(data), ({ analysis }) => ({
+        _tag: "Analysis",
+        analysis,
+      }));
+    default:
+      return undefined;
   }
 }
 

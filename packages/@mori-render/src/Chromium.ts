@@ -175,7 +175,7 @@ export function driver(options: Options): Browser.Driver {
                 : problem(
                     "The browser did not render the page",
                     cause,
-                    "Render it with format html, or read the output with output_read.",
+                    "Render it with format html, or read the output with notebook_read (`output`).",
                   ),
           });
         const first = yield* attempt(options.scale);
@@ -368,7 +368,7 @@ async function shoot(
       throw new RenderProblem({
         title: "The render page failed",
         detail: ready.cause,
-        next: "Render it with format html, or read the output with output_read.",
+        next: "Render it with format html, or read the output with notebook_read (`output`).",
       });
     }
     let zoom: number | undefined;

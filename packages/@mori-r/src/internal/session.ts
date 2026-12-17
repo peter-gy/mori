@@ -5,28 +5,13 @@
  * @module
  */
 import * as Backend from "@mori/core/Backend";
-import type * as Cells from "@mori/core/Cells";
+import * as Cells from "@mori/core/Cells";
 import { Effect } from "effect";
 import type * as Analysis from "../Analysis.ts";
 import * as Engine from "./engine.ts";
 
 const message = (cause: unknown) =>
   cause instanceof Error ? cause.message : String(cause);
-
-/** The range of a one-based line of `code`, the last line for one past the end. */
-function lineRange(code: string, line: number | null) {
-  if (line === null || line < 1) {
-    return null;
-  }
-  const lines = code.split("\n");
-  const index = Math.min(line - 1, Math.max(0, lines.length - 1));
-  const text = lines[index] ?? "";
-
-  return {
-    start: { line: index, character: 0 },
-    end: { line: index, character: text.length },
-  };
-}
 
 /** The session's view of how an execution in the process ended. */
 const done =
@@ -40,7 +25,7 @@ const done =
             name: result.name,
             message: result.message,
             traceback: result.traceback,
-            range: lineRange(code, result.line),
+            range: Cells.lineRange(code, result.line),
           }
         : result,
   });

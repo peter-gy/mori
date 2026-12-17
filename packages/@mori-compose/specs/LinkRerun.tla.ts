@@ -18,7 +18,7 @@
  *
  * @covers packages/@mori-compose/src/Links.ts 684e94df5b2e1514
  * @covers packages/@mori-compose/src/internal/rerun.ts 5c3b97ed17c78954
- * @covers packages/@mori-core/src/Notebook.ts 22676603fbdc1c9a
+ * @covers packages/@mori-core/src/Notebook.ts 88e72703ce29316d
  * @bounds one link, one name, one reader cell, two source revisions, two edits, one cancellation
  * @module
  */

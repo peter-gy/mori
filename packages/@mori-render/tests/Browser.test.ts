@@ -155,6 +155,28 @@ describe("the shared browser", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.effect("resets the idle window when another render reuses the warm browser", () =>
+    Effect.gen(function* () {
+      const { driver, counts, finish } = yield* fake;
+      const browser = yield* Browser.make(driver, { idle: "60 seconds" });
+      const first = yield* Effect.forkChild(browser.page(page, options));
+      yield* settle;
+      yield* finish;
+      yield* Fiber.join(first);
+      yield* TestClock.adjust("50 seconds");
+      const second = yield* Effect.forkChild(browser.page(page, options));
+      yield* settle;
+      yield* finish;
+      yield* Fiber.join(second);
+      yield* TestClock.adjust("20 seconds");
+      expect(yield* browser.status).toMatchObject({ phase: "open", launches: 1 });
+      expect(counts.closes).toBe(0);
+      yield* TestClock.adjust("40 seconds");
+      expect((yield* browser.status).phase).toBe("closed");
+      expect(counts.closes).toBe(1);
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("closes the browser with its scope", () =>
     Effect.gen(function* () {
       const { driver, counts, finish } = yield* fake;

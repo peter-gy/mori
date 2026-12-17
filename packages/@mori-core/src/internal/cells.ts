@@ -10,7 +10,7 @@ import type * as Rows from "@mori/relations";
 import * as RelationQuery from "@mori/relations/Query";
 import * as Bindings from "@mori/protocol/Bindings";
 import type * as Syntax from "@mori/protocol/Syntax";
-import { Effect, Exit, Fiber, Result, Scope, Semaphore } from "effect";
+import { Effect, Exit, Fiber, FiberSet, Result, Scope, Semaphore } from "effect";
 import * as Backend from "../Backend.ts";
 import type * as Cells from "../Cells.ts";
 import type * as Document from "../Document.ts";
@@ -174,6 +174,9 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
     const forget = (names: ReadonlyArray<string>) =>
       names.length > 0 && session !== null ? session.forget(names) : Effect.void;
 
+    const detaching = yield* FiberSet.make<void>();
+    const forkDetach = yield* FiberSet.runtime(detaching)();
+
     /** Detaches the session at once and answers the effect that ends it. */
     const detach = () => {
       const ending = sessionScope;
@@ -197,7 +200,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
           return;
         }
 
-        Effect.runFork(detach());
+        forkDetach(detach());
         forgetAll();
         report(Backend.Event.Reset({ runtimeId, reason }));
       },
@@ -206,7 +209,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
           return;
         }
 
-        Effect.runFork(detach());
+        forkDetach(detach());
         forgetAll();
         report(Backend.Event.Exited({ runtimeId, reason }));
       },
@@ -770,6 +773,7 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
 
       return (launch === null ? Effect.void : Fiber.interrupt(launch)).pipe(
         Effect.andThen(Effect.suspend(detach)),
+        Effect.andThen(FiberSet.awaitEmpty(detaching)),
       );
     });
 

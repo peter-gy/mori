@@ -21,7 +21,7 @@ import * as Session from "@mori/clients/Session";
 import type { NotebookOutput } from "@mori/protocol/Schemas";
 import * as Gateway from "@mori/view/Gateway";
 import * as Snapshot from "@mori/view/Snapshot";
-import { Cause, Duration, Effect, Exit, Option, RcMap, Schema } from "effect";
+import { Cause, Data, Duration, Effect, Exit, Option, RcMap, Schema } from "effect";
 import type { Scope } from "effect";
 import * as Api from "./Api.ts";
 import * as Render from "./Render.ts";
@@ -97,16 +97,27 @@ interface Opened {
   readonly session: Session.NotebookSession;
 }
 
-/** A key for one notebook stream: the host, the notebook, and who attaches. */
+/** Structural key for one notebook stream: the host, the notebook, and who attaches. */
+class StreamKey extends Data.Class<{
+  readonly hostId: string;
+  readonly url: string;
+  readonly token: string;
+  readonly notebook: string;
+  readonly kind: Attachment["kind"];
+  readonly name: Attachment["name"];
+  readonly identity: Attachment["identity"];
+}> {}
+
 const keyOf = (host: Host, notebook: string, attachment: Attachment) =>
-  JSON.stringify([
-    host.url,
-    host.token,
+  new StreamKey({
+    hostId: host.id,
+    url: host.url,
+    token: host.token,
     notebook,
-    attachment.kind,
-    attachment.name,
-    attachment.identity,
-  ]);
+    kind: attachment.kind,
+    name: attachment.name,
+    identity: attachment.identity,
+  });
 
 /**
  * Builds the handler. It renders with the {@link Render.Service} in context, and
@@ -116,41 +127,38 @@ export const make: Effect.Effect<Handler, never, Render.Service | Scope.Scope> =
   Effect.gen(function* () {
     const renderer = yield* Render.Service;
     const context = yield* Effect.context<never>();
-    const requests = new Map<
-      string,
-      { host: Host; notebook: string; attachment: Attachment }
-    >();
 
     const streams = yield* RcMap.make({
-      lookup: (key: string) =>
+      lookup: (key: StreamKey) =>
         Effect.acquireRelease(
           Effect.gen(function* () {
-            const request = requests.get(key);
-            if (request === undefined) {
-              return yield* unreachable("The render request was lost.");
-            }
+            const attachment: Attachment =
+              key.identity === undefined
+                ? { kind: key.kind, name: key.name }
+                : { kind: key.kind, name: key.name, identity: key.identity };
             const client = Session.connect({
-              url: request.host.url,
-              token: request.host.token,
-              attachment: request.attachment,
+              url: key.url,
+              token: key.token,
+              attachment,
             });
-            const catalog = new Session.HostSession(client);
-            const record = yield* Effect.tryPromise({
-              try: async () => {
-                try {
-                  await catalog.waitFor((state) => state.phase === "live");
-                  return resolve(catalog.state.notebooks.values(), request.notebook);
-                } finally {
-                  catalog.close();
-                }
-              },
-              catch: (cause) => unreachable(String(cause)),
-            });
+            const record = yield* Effect.acquireUseRelease(
+              Effect.sync(() => new Session.HostSession(client)),
+              (catalog) =>
+                Effect.tryPromise({
+                  try: async () => {
+                    await catalog.waitFor((state) => state.phase === "live");
+                    return resolve(catalog.state.notebooks.values(), key.notebook);
+                  },
+                  catch: (cause) => unreachable(String(cause)),
+                }).pipe(Effect.onInterrupt(() => Effect.sync(() => catalog.close()))),
+              (catalog) => Effect.sync(() => catalog.close()),
+            );
             if (record === undefined) {
               return yield* new RenderProblem({
                 title: "Unknown notebook",
-                detail: `Host ${request.host.id} has no notebook ${request.notebook}.`,
+                detail: `Host ${key.hostId} has no notebook ${key.notebook}.`,
                 next: "List the host's notebooks and name one by its id, path, or name.",
+                status: 404,
               });
             }
             const session = new Session.NotebookSession(client.notebook(record.id));
@@ -159,17 +167,16 @@ export const make: Effect.Effect<Handler, never, Render.Service | Scope.Scope> =
                 session.waitFor(
                   (state) => state.status === "connected" && state.phase === "live",
                 ),
-              catch: (cause) => {
-                session.close();
-                return unreachable(String(cause));
-              },
-            });
+              catch: (cause) => unreachable(String(cause)),
+            }).pipe(
+              Effect.onError(() => Effect.sync(() => session.close())),
+              Effect.onInterrupt(() => Effect.sync(() => session.close())),
+            );
             return { client, session } satisfies Opened;
           }),
           (opened) =>
             Effect.sync(() => {
               opened.session.close();
-              requests.delete(key);
             }),
         ),
       idleTimeToLive: idle,
@@ -192,7 +199,6 @@ export const make: Effect.Effect<Handler, never, Render.Service | Scope.Scope> =
       );
       const { notebook, ...request } = body;
       const key = keyOf(host, notebook, attachment);
-      requests.set(key, { host, notebook, attachment });
       return yield* Effect.scoped(
         Effect.gen(function* () {
           const opened = yield* RcMap.get(streams, key);
@@ -258,10 +264,10 @@ export const make: Effect.Effect<Handler, never, Render.Service | Scope.Scope> =
                 new RenderProblem({
                   title: "The render failed",
                   detail: Cause.pretty(exit.cause),
-                  next: "Try again, or read the output with output_read.",
+                  next: "Try again, or read the output with notebook_read (`output`).",
                 }),
               )
-            : problem(failure.title.startsWith("Unknown") ? 404 : 422, failure);
+            : problem(failure.status ?? 422, failure);
         },
       );
   });

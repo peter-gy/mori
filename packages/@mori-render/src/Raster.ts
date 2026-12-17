@@ -43,11 +43,12 @@ export const surfaces: Record<Theme, string> = {
 
 /** A render failed, with what an agent or person can do next. */
 export class RenderProblem extends Schema.TaggedError<RenderProblem>()(
-  "RenderProblem",
+  "@mori/render/Problem",
   {
     title: Schema.String,
     detail: Schema.String,
     next: Schema.String,
+    status: Schema.optionalKey(Schema.Literals([404, 422])),
   },
 ) {}
 
@@ -55,7 +56,7 @@ export class RenderProblem extends Schema.TaggedError<RenderProblem>()(
  * resvg's process ended without drawing an SVG, as when the document made its native
  * code panic. A browser may still draw the document.
  */
-export class Crashed extends Schema.TaggedError<Crashed>()("Crashed", {
+export class Crashed extends Schema.TaggedError<Crashed>()("@mori/render/Crashed", {
   detail: Schema.String,
 }) {}
 
@@ -189,7 +190,7 @@ const drawn = (request: Resvg.Request) =>
             new RenderProblem({
               title: "The SVG did not render",
               detail: reply.error,
-              next: "Read the output's source with output_read.",
+              next: "Read the output's source with notebook_read (`output`).",
             }),
           ),
         );
@@ -254,7 +255,7 @@ const svg: Interface["svg"] = (document, options) => {
       new RenderProblem({
         title: "The SVG is too large",
         detail: `It has ${document.length} characters, and the renderer reads at most ${maxSvgBytes}.`,
-        next: "Read the data behind the chart with relation_query or value_read.",
+        next: "Read the data behind the chart with data_query.",
       }),
     );
   }
@@ -277,7 +278,7 @@ const noBrowser = (): Effect.Effect<Image, RenderProblem> =>
       title: "This output needs a browser to render",
       detail:
         "HTML, tables, Markdown, text and layouts render in Chromium, which this renderer doesn't start.",
-      next: "Render it with format html, or read it with output_read.",
+      next: "Render it with format html, or read it with notebook_read (`output`).",
     }),
   );
 

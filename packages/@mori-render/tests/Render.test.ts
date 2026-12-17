@@ -283,7 +283,7 @@ describe("an SVG that crashes resvg", () => {
       const crash = yield* Effect.flip(
         raster.svg(physics, { width: 900, scale: 1.74, theme: "light", offset: 0 }),
       );
-      expect(crash).toMatchObject({ _tag: "Crashed" });
+      expect(crash).toMatchObject({ _tag: "@mori/render/Crashed" });
       expect(crash.detail).toContain("resvg panicked");
       expect((yield* render({ cell: "scene" })).metadata.renderer).toBe("resvg");
     }).pipe(Effect.provide(RenderLive), Effect.provide(Raster.layerSvg)),

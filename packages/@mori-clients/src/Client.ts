@@ -8,7 +8,7 @@ import type { Configure } from "@mori/protocol/Config";
 import * as Contract from "@mori/protocol/Client";
 import { Schemas } from "@mori/protocol/Schemas";
 import type * as Sql from "@mori/protocol/Sql";
-import { Effect, Option, Schema, Stream } from "effect";
+import { Effect, Option, Result as EffectResult, Schema, Stream } from "effect";
 import { Sse } from "effect/encoding";
 import { FetchHttpClient, HttpClientResponse } from "effect/http";
 
@@ -69,16 +69,13 @@ const kinds = (stream: "catalog" | "notebook") =>
         obj.removable ? [obj.kind, obj.kind + ".removed"] : [obj.kind],
       ),
   ]);
-const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json));
+const decodeJsonResult = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Json));
 const catalog = kinds("catalog");
 const notebook = kinds("notebook");
 
 const decodeUnknownData = (raw: string): Schema.Json => {
-  try {
-    return decodeJson(raw);
-  } catch {
-    return raw;
-  }
+  const decoded = decodeJsonResult(raw);
+  return EffectResult.isSuccess(decoded) ? decoded.success : raw;
 };
 
 /**
@@ -108,7 +105,7 @@ function follow<A, E>(
   request: (
     cursor: string | undefined,
   ) => Effect.Effect<HttpClientResponse.HttpClientResponse, E>,
-  decode: (input: unknown) => A,
+  decode: (input: unknown) => EffectResult.Result<A, Schema.SchemaError>,
   known: ReadonlySet<string>,
   options: Follow,
 ) {
@@ -150,15 +147,27 @@ function follow<A, E>(
                   Stream.decodeText(),
                   Stream.pipeThroughChannel(Sse.decode()),
                   Stream.runForEach((frame) =>
-                    Effect.sync(() => {
+                    Effect.gen(function* () {
                       if (known.has(frame.event)) {
-                        const data = decodeJson(frame.data);
+                        const data = decodeJsonResult(frame.data);
+                        if (EffectResult.isFailure(data)) {
+                          return yield* new StreamRefused({
+                            status: 502,
+                            message: `Invalid JSON in ${frame.event} event: ${data.failure.message}`,
+                          });
+                        }
                         const event = decode(
                           frame.id === undefined
-                            ? { event: frame.event, data }
-                            : { event: frame.event, data, id: frame.id },
+                            ? { event: frame.event, data: data.success }
+                            : { event: frame.event, data: data.success, id: frame.id },
                         );
-                        onEvent(event);
+                        if (EffectResult.isFailure(event)) {
+                          return yield* new StreamRefused({
+                            status: 502,
+                            message: `Invalid ${frame.event} event: ${event.failure.message}`,
+                          });
+                        }
+                        onEvent(event.success);
                       } else {
                         const unknown: UnknownEvent =
                           frame.id === undefined
@@ -297,7 +306,7 @@ export class Client {
             responseMode: "response-only",
           }),
         ),
-      Schema.decodeUnknownSync(clientEvents.CatalogStreamEvent),
+      Schema.decodeUnknownResult(clientEvents.CatalogStreamEvent),
       catalog,
       options,
     );
@@ -402,7 +411,7 @@ export class Client {
                 responseMode: "response-only",
               }),
             ),
-          Schema.decodeUnknownSync(clientEvents.NotebookStreamEvent),
+          Schema.decodeUnknownResult(clientEvents.NotebookStreamEvent),
           notebook,
           options,
         ),
@@ -582,8 +591,19 @@ export class Client {
             responseMode: "response-only",
           }),
         ).pipe(
-          Effect.map((response) =>
-            Option.getOrThrow(HttpClientResponse.toWeb(response)),
+          Effect.flatMap((response) =>
+            Option.match(HttpClientResponse.toWeb(response), {
+              onSome: Effect.succeed,
+              onNone: () =>
+                Effect.fail(
+                  new UnknownProblem({
+                    type: "urn:mori:client:response-unavailable",
+                    title: "The response body is unavailable",
+                    status: response.status,
+                    extensions: {},
+                  }),
+                ),
+            }),
           ),
         ),
       readOutput: (id: string, revision: string) =>
@@ -610,8 +630,19 @@ export class Client {
             responseMode: "response-only",
           }),
         ).pipe(
-          Effect.map((response) =>
-            Option.getOrThrow(HttpClientResponse.toWeb(response)),
+          Effect.flatMap((response) =>
+            Option.match(HttpClientResponse.toWeb(response), {
+              onSome: Effect.succeed,
+              onNone: () =>
+                Effect.fail(
+                  new UnknownProblem({
+                    type: "urn:mori:client:response-unavailable",
+                    title: "The response body is unavailable",
+                    status: response.status,
+                    extensions: {},
+                  }),
+                ),
+            }),
           ),
         ),
     };

@@ -20,6 +20,7 @@
  */
 import * as Chart from "@mori/design/Chart";
 import type * as Snapshot from "@mori/view/Snapshot";
+import { Option, Schema } from "effect";
 import type { Spec as VegaSpec } from "vega";
 import type { TopLevelSpec as LiteSpec } from "vega-lite";
 
@@ -32,24 +33,25 @@ const lite = (mimetype: string) => mimetype.startsWith("application/vnd.vegalite
 const escape = (text: string) =>
   text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
+const SpecLabels = Schema.Struct({
+  title: Schema.optionalKey(
+    Schema.Union([Schema.String, Schema.Struct({ text: Schema.String })]),
+  ),
+  description: Schema.optionalKey(Schema.String),
+});
+const decodeLabels = Schema.decodeUnknownOption(SpecLabels);
+
 /** The spec's title and description, which become the SVG's own. */
 function labels(spec: unknown) {
-  if (typeof spec !== "object" || spec === null) {
+  const decoded = decodeLabels(spec);
+  if (Option.isNone(decoded)) {
     return {};
   }
-  const record = spec as { readonly title?: unknown; readonly description?: unknown };
-  const title =
-    typeof record.title === "string"
-      ? record.title
-      : typeof record.title === "object" &&
-          record.title !== null &&
-          "text" in record.title &&
-          typeof record.title.text === "string"
-        ? record.title.text
-        : undefined;
-  const description =
-    typeof record.description === "string" ? record.description : undefined;
-  return { title, description };
+  const { title, description } = decoded.value;
+  return {
+    title: typeof title === "string" ? title : title?.text,
+    description,
+  };
 }
 
 // SAFETY: the host sent this JSON as a Vega or Vega-Lite spec, and both compilers

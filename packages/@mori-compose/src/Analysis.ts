@@ -20,7 +20,7 @@
  */
 import type * as Document from "@mori/core/Document";
 import * as Protocol from "@mori/core/Protocol";
-import { Deferred, Effect, Schema, Scope, Semaphore } from "effect";
+import { Deferred, Effect, Exit, Schema, Scope, Semaphore } from "effect";
 import * as Grammar from "./Grammar.ts";
 import type * as Projection from "./Projection.ts";
 
@@ -533,7 +533,21 @@ export const make = Effect.fnUntraced(function* (
         .withPermits(1)(compute(document))
         .pipe(
           Effect.exit,
-          Effect.flatMap((exit) => Deferred.done(entry.result, exit)),
+          Effect.flatMap((exit) =>
+            Deferred.done(entry.result, exit).pipe(
+              Effect.andThen(
+                Effect.sync(() => {
+                  // Do not pin failed analyses as latest, so later reads or runs retry.
+                  if (Exit.isFailure(exit)) {
+                    entry.latest = false;
+                    if (entries.get(document.etag) === entry && entry.holders === 0) {
+                      entries.delete(document.etag);
+                    }
+                  }
+                }),
+              ),
+            ),
+          ),
           Effect.forkIn(scope),
         );
 

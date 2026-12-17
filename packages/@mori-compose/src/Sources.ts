@@ -672,6 +672,7 @@ async function settledValue(binding: Binding, name: string, signal: AbortSignal)
     await binding.session.waitFor(
       (state) => !running(state) && !same(variable(binding, name)?.revision, tried),
       60_000,
+      signal,
     );
   }
 }

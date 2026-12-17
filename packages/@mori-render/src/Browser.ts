@@ -12,14 +12,24 @@
  *
  * @module
  */
-import { Duration, Effect, Schema, Semaphore, SynchronizedRef } from "effect";
+import {
+  Duration,
+  Effect,
+  FiberHandle,
+  Schema,
+  Semaphore,
+  SynchronizedRef,
+} from "effect";
 import type * as Raster from "./Raster.ts";
 import { RenderProblem } from "./Raster.ts";
 
 /** The driver found no browser to launch, so it has to install one first. */
-export class Missing extends Schema.TaggedError<Missing>()("BrowserMissing", {
-  detail: Schema.String,
-}) {}
+export class Missing extends Schema.TaggedError<Missing>()(
+  "@mori/render/BrowserMissing",
+  {
+    detail: Schema.String,
+  },
+) {}
 
 /** A launched browser. */
 export interface Instance {
@@ -83,6 +93,7 @@ export const make = Effect.fnUntraced(function* (
   const idle = Duration.fromInputUnsafe(options.idle ?? "60 seconds");
   const deadline = Duration.fromInputUnsafe(options.deadline ?? "20 seconds");
   const captures = yield* Semaphore.make(options.pages ?? 2);
+  const idleTimer = yield* FiberHandle.make<void>();
   const state = yield* SynchronizedRef.make<State>({ phase: "closed", generation: 0 });
   const counts = { launches: 0, installs: 0 };
 
@@ -110,12 +121,12 @@ export const make = Effect.fnUntraced(function* (
 
   // launch(): installs once when the driver reports the browser missing.
   const launch = driver.launch.pipe(
-    Effect.catchTag("BrowserMissing", () =>
+    Effect.catchTag("@mori/render/BrowserMissing", () =>
       Effect.gen(function* () {
         counts.installs += 1;
         yield* driver.install;
         return yield* driver.launch.pipe(
-          Effect.catchTag("BrowserMissing", (missing) =>
+          Effect.catchTag("@mori/render/BrowserMissing", (missing) =>
             Effect.fail(
               new RenderProblem({
                 title: "The browser did not install",
@@ -131,13 +142,15 @@ export const make = Effect.fnUntraced(function* (
   );
 
   // acquire(): the first render launches, later ones join, all under the lock.
+  // Any armed idle timer is cancelled so the next idle period starts fresh on release.
   const acquire = SynchronizedRef.modifyEffect(state, (current) =>
     current.phase === "open"
-      ? Effect.succeed([
+      ? Effect.as(FiberHandle.clear(idleTimer), [
           { instance: current.instance, generation: current.generation },
           { ...current, users: current.users + 1 },
         ] as const)
       : Effect.gen(function* () {
+          yield* FiberHandle.clear(idleTimer);
           const instance = yield* launch;
           const generation = current.generation + 1;
           yield* Effect.forkIn(
@@ -151,7 +164,8 @@ export const make = Effect.fnUntraced(function* (
         }),
   );
 
-  // release(): the last render out arms the idle timer for this browser.
+  // release(): the last render out arms one idle timer for this browser, replacing any
+  // earlier timer so warm browsers stay open for the full idle window.
   const release = (generation: number) =>
     SynchronizedRef.updateEffect(state, (current) => {
       if (current.phase !== "open" || current.generation !== generation) {
@@ -160,9 +174,9 @@ export const make = Effect.fnUntraced(function* (
       const users = current.users - 1;
       return Effect.as(
         users === 0
-          ? Effect.forkIn(
+          ? FiberHandle.run(
+              idleTimer,
               Effect.andThen(Effect.sleep(idle), closeIdle(generation)),
-              scope,
             )
           : Effect.void,
         { ...current, users },

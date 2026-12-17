@@ -9,7 +9,7 @@
  * for it. The idle timer is a fiber of its own: `release` arms it for the browser it
  * held, and it fires later, after any number of other steps.
  *
- * @covers packages/@mori-render/src/Browser.ts 5931f0539972ed15
+ * @covers packages/@mori-render/src/Browser.ts cc1d04a887364c89
  * @bounds two renders, each run twice, one browser exit
  * @module
  */
@@ -60,8 +60,10 @@ export const acquire = (render: Render) => {
     return;
   }
   if (phase === "open") {
+    armed.clear();
     users += 1;
   } else {
+    armed.clear();
     // launch(): the driver reports a missing browser once, and it installs it.
     if (!installed) {
       installs += 1;

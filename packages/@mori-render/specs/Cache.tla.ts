@@ -15,7 +15,7 @@
  * as `Render.render` does, so the rules hold that code to answering a frame with a
  * picture drawn at the tile's width when the lookup asked.
  *
- * @covers packages/@mori-render/src/Cache.ts 0ce1bc9a3b5666b3
+ * @covers packages/@mori-render/src/Cache.ts a57bf907b51cdbba
  * @covers packages/@mori-render/src/Key.ts efbba708ed5780b4
  * @bounds two requests, each asks twice, a cell and a frame, one patch, memory and disk hold one picture
  * @module

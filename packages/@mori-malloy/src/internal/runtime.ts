@@ -95,12 +95,15 @@ interface Skip {
 }
 
 /** A failure a cell reports, with the range in its own code when Malloy gave one. */
-class CellFailure extends Schema.TaggedError<CellFailure>()("CellFailure", {
-  message: Schema.String,
-  kind: Schema.Literals(["exception", "transfer", "compile"]),
-  range: Schema.NullOr(Protocol.Schemas.Range),
-  traceback: Schema.NullOr(Schema.String),
-}) {}
+class CellFailure extends Schema.TaggedError<CellFailure>()(
+  "@mori/malloy/CellFailure",
+  {
+    message: Schema.String,
+    kind: Schema.Literals(["exception", "transfer", "compile"]),
+    range: Schema.NullOr(Protocol.Schemas.Range),
+    traceback: Schema.NullOr(Schema.String),
+  },
+) {}
 
 const isFailure = Schema.is(CellFailure);
 
