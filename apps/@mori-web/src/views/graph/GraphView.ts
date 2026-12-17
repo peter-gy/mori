@@ -5,7 +5,7 @@
  * dependents turn outdated, then queued and running as executions arrive, then
  * current again. Selecting a node lights the cells it depends on and the cells that
  * depend on it, and the Variables view shows what it defines and read. On a
- * composite host, an edge between engines is a handoff, and once a run's segment
+ * composite host, an edge between engines marks a transfer, and once a run's segment
  * reports the bytes that crossed it, the edge names their size.
  *
  * @module
@@ -198,7 +198,7 @@ const Canvas = GraphViewDef.fragment(
           placed.routes.map((link) => {
             const from = byId.get(link.from);
             const to = byId.get(link.to);
-            const handoff = Composite.crosses(from?.engine ?? null, to?.engine ?? null);
+            const crosses = Composite.crosses(from?.engine ?? null, to?.engine ?? null);
             const moved = (received.get(link.to) ?? []).filter((input) =>
               link.names.includes(input.name),
             );
@@ -207,13 +207,13 @@ const Canvas = GraphViewDef.fragment(
               .key(JSON.stringify([link.from, link.to]))
               .class("graph-link")
               .attrs({
-                "data-handoff": handoff ? "" : undefined,
+                "data-crosses": crosses ? "" : undefined,
                 "data-transfer": moved.length > 0 ? "" : undefined,
-                role: handoff ? "img" : undefined,
+                role: crosses ? "img" : undefined,
                 "aria-label":
-                  handoff && from && to
+                  crosses && from && to
                     ? [
-                        `Engine handoff, ${from.label} to ${to.label}`,
+                        `Transfer between engines, ${from.label} to ${to.label}`,
                         ...(moved.length > 0
                           ? moved.map((input) => `${input.name} ${transferText(input)}`)
                           : link.names),
@@ -224,7 +224,7 @@ const Canvas = GraphViewDef.fragment(
               })
               .children(
                 h.path.attr("d", link.d),
-                handoff && h.path.class("graph-link-tip").attr("d", link.tip),
+                crosses && h.path.class("graph-link-tip").attr("d", link.tip),
               );
           }),
         ),
@@ -353,7 +353,8 @@ export const GraphView = GraphViewDef.make({
       onFailure: () =>
         h.p.class("view-empty").children("The document's stream stopped."),
       onSuccess: ({ value: snapshot }) => {
-        const hasHandoffs = snapshot.composite && Composite.handoffs(snapshot).size > 0;
+        const crossing =
+          snapshot.composite && Composite.plannedTransfers(snapshot).size > 0;
 
         return h.div
           .class("graph")
@@ -366,10 +367,10 @@ export const GraphView = GraphViewDef.make({
                 legend.map(([status, label]) =>
                   h.li.key(status).children(Dot(h, status), label),
                 ),
-                hasHandoffs &&
+                crossing &&
                   h.li.children(
-                    h.span.class("graph-handoff-key").attr("aria-hidden", "true"),
-                    "Engine handoff",
+                    h.span.class("graph-crosses-key").attr("aria-hidden", "true"),
+                    "Transfer between engines",
                   ),
               ),
             snapshot.cells.length === 0

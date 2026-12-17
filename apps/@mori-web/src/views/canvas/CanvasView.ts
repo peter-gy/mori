@@ -851,7 +851,7 @@ const Board = CanvasViewDef.fragment((h, snapshot: Snapshot.Snapshot, model: Mod
                   links.map((link) => {
                     const from = byId.get(link.from);
                     const to = byId.get(link.to);
-                    const handoff = Composite.crosses(
+                    const crosses = Composite.crosses(
                       from?.engine ?? null,
                       to?.engine ?? null,
                     );
@@ -860,7 +860,7 @@ const Board = CanvasViewDef.fragment((h, snapshot: Snapshot.Snapshot, model: Mod
                       .class("canvas-edge")
                       .attrs({
                         "data-edge": link.key,
-                        "data-handoff": handoff ? "" : undefined,
+                        "data-crosses": crosses ? "" : undefined,
                         "data-relation": linkRelation(link.from, link.to),
                         "data-state": linkState(link.to),
                       })

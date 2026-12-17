@@ -1,6 +1,6 @@
 # The mori protocol
 
-mori serves SQL, JavaScript, Lua, Malloy, HTTP, and composite notebooks over the [marimo host protocol](https://github.com/marimo-team/marimo/blob/f119058f56be2c3050981ccf8a78466be8480cf2/protocols/host/guide.md), the contract between a program that owns reactive notebooks (the host) and the programs that work with them (clients). marimo's [guide](https://github.com/marimo-team/marimo/blob/f119058f56be2c3050981ccf8a78466be8480cf2/protocols/host/guide.md) and [specification](https://github.com/marimo-team/marimo/blob/748136961df0b38703f1306b815d152c49d29582/protocols/host/spec.md) define the core: records, streams, operations, etags, and the notebook model. This guide covers what mori adds on top and how each addition keeps the core's rules.
+mori serves SQL, JavaScript, Lua, Malloy, HTTP, R, and composite notebooks over the [marimo host protocol](https://github.com/marimo-team/marimo/blob/f119058f56be2c3050981ccf8a78466be8480cf2/protocols/host/guide.md), the contract between a program that owns reactive notebooks (the host) and the programs that work with them (clients). marimo's [guide](https://github.com/marimo-team/marimo/blob/f119058f56be2c3050981ccf8a78466be8480cf2/protocols/host/guide.md) and [specification](https://github.com/marimo-team/marimo/blob/748136961df0b38703f1306b815d152c49d29582/protocols/host/spec.md) define the core: records, streams, operations, etags, and the notebook model. This guide covers what mori adds on top and how each addition keeps the core's rules.
 
 A mori addition is either a **protocol feature** or a **host API extension**. A feature is a candidate shared contract that any host may serve and any client, agents included, may rely on. Each one has a spec and conformance tests that run against every host that advertises it. An extension is internal to mori's hosts and mori's own clients: the web app, the CLI, and the agent toolkit. The contract for both lives in [@mori/protocol](../../packages/@mori-protocol/README.md).
 
@@ -200,6 +200,8 @@ The contract is Effect [`HttpApi`](https://effect.website/docs/v4/api/effect/htt
 Start from the notebook objects the addition touches, their lifetimes, and the operations a client requests. Choose a feature when independent hosts and clients, agents included, need the behavior: define it with `defineFeature` in `src/features`, add its spec and conformance tests under `features/<feature>`, and list it in `Contract.ts`. Choose an extension when only mori's hosts and clients need it: define it with `defineHostExtension` in `src/extensions` and its spec under `extensions/<name>`. Either way, data that belongs to a core object travels inside that object's record, such as metadata in an output's mimebundle, and a separate record names its owner and is removed with it.
 
 ## Glossary
+
+[README Terms](../../README.md#terms) defines the words the web app, the CLI, and these docs share, such as document, stale, and transfer. This list covers the protocol's own records.
 
 - A **protocol feature** is a mori addition that any host may serve and any client may rely on, with its own spec and conformance tests.
 - A **host API extension** is a mori addition internal to mori's hosts and clients, mounted under `/extensions/<name>/`.

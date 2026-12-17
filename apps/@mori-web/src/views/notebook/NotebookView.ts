@@ -1068,7 +1068,9 @@ export const NotebookView = NotebookViewDef.make({
         };
         const scratch = snapshot.prompts.filter(({ cell }) => cell === null);
         const canCommit = connected && Snapshot.canCommitBinding(snapshot);
-        const handoffs = snapshot.composite ? Composite.handoffs(snapshot) : undefined;
+        const transfers = snapshot.composite
+          ? Composite.plannedTransfers(snapshot)
+          : undefined;
         const cells = CellOrder.shown(snapshot, model.lifted, model.pending);
         const count = cells.length;
         const reorderable = CellOrder.host(snapshot) !== undefined && count > 1;
@@ -1130,7 +1132,7 @@ export const NotebookView = NotebookViewDef.make({
             link: Object.hasOwn(snapshot.links, cell.id)
               ? snapshot.links[cell.id]
               : undefined,
-            handoffs: handoffs?.get(cell.id) ?? [],
+            transfers: transfers?.get(cell.id) ?? [],
             near: fullscreen || index < eagerCells || model.near.has(cell.id),
             snapshot,
             catalog,
@@ -1186,7 +1188,7 @@ export const NotebookView = NotebookViewDef.make({
           snapshot.bindings.length > 0 &&
             h.section
               .class("input-group")
-              .attr("aria-label", "Live inputs")
+              .attr("aria-label", "Live bindings")
               .children(
                 h.h2.children("Live bindings"),
                 snapshot.bindings.map((binding) =>

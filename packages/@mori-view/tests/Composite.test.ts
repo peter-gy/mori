@@ -46,7 +46,7 @@ const segment = (
   });
 
 describe("Composite notebooks", () => {
-  it("derives handoffs and outdates consumers across different engines", () => {
+  it("derives planned transfers and outdates consumers across different engines", () => {
     const changed = cell("threshold", "%%sql\nthreshold = 350");
     const snapshot = Snapshot.fromState({
       ...initial,
@@ -58,7 +58,9 @@ describe("Composite notebooks", () => {
       ["js", "outdated"],
       ["python", "outdated"],
     ]);
-    expect(Composite.handoffs(snapshot).get("tier")?.[0]?.names).toEqual(["threshold"]);
+    expect(Composite.plannedTransfers(snapshot).get("tier")?.[0]?.names).toEqual([
+      "threshold",
+    ]);
   });
 
   it("uses the revision the consumer read even after the producer's engine changes", () => {

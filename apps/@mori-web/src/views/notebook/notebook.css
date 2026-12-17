@@ -868,7 +868,7 @@
   }
 }
 
-.nb-handoffs {
+.nb-transfers {
   grid-column: 1 / -1;
   display: flex;
   flex-wrap: wrap;
@@ -878,7 +878,7 @@
   list-style: none;
 }
 
-.nb-handoff {
+.nb-transfer {
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
@@ -893,12 +893,12 @@
   cursor: pointer;
 }
 
-.nb-handoff :is(.md-icon, .md-mono) {
+.nb-transfer :is(.md-icon, .md-mono) {
   color: var(--engine-sql);
 }
 
-.nb-handoff:hover,
-.nb-handoff:focus-visible {
+.nb-transfer:hover,
+.nb-transfer:focus-visible {
   background: var(--hover-wash);
   color: var(--ink);
 }

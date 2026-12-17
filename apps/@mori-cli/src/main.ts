@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
  * The `mori` command, which serves hosts and inspects, watches, queries, and audits
- * the workspaces of any host on this machine.
+ * the documents of any host on this machine.
  *
  * @module
  */

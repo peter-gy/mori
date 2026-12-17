@@ -279,7 +279,7 @@ describe("query", () => {
 });
 
 describe("direct connections", () => {
-  it("reports a refused token instead of an unknown workspace", async () => {
+  it("reports a refused token instead of an unknown document", async () => {
     const served = await serve([]);
     const flags = { url: served.api, token: "wrong" };
 
@@ -289,12 +289,12 @@ describe("direct connections", () => {
     await expect(Commands.hosts(flags)).rejects.toThrow("refused the token");
   });
 
-  it("names the host when it serves no such workspace", async () => {
+  it("names the host when it serves no such document", async () => {
     const served = await serve([]);
 
     await expect(
       Commands.inspect({ url: served.api, token: served.token }, "missing"),
-    ).rejects.toThrow(`${served.api} serves no workspace missing.`);
+    ).rejects.toThrow(`${served.api} serves no document missing.`);
   });
 
   it("reports a malformed --url as a usage error", async () => {

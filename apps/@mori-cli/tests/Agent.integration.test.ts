@@ -792,10 +792,10 @@ describe("guides for agents", () => {
       expect(rules.text).toContain("Read before you write");
 
       const lua = await session.call(Guided, "guide_read", { host: "mori-lua" });
-      expect(lua.sections).toEqual(["Lua notebooks with live inputs and drawings"]);
+      expect(lua.sections).toEqual(["Lua notebooks with live bindings and drawings"]);
 
       const r = await session.call(Guided, "guide_read", { host: "mori-r" });
-      expect(r.sections).toEqual(["R notebooks with live inputs and ggplot2 charts"]);
+      expect(r.sections).toEqual(["R notebooks with live bindings and ggplot2 charts"]);
 
       const conference = await session.call(Guided, "guide_read", {
         host: "mori-compose",
@@ -1617,7 +1617,7 @@ describe("mori agent", () => {
       text: null,
       already_read: [
         "Working with mori notebooks",
-        "Lua notebooks with live inputs and drawings",
+        "Lua notebooks with live bindings and drawings",
       ],
     });
   }, 60_000);

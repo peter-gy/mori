@@ -12,16 +12,16 @@ const node = (label: string) =>
 const glows = Locator.attr("class", "graph-node-glow");
 
 describe("GraphView", () => {
-  it.effect("names the bytes a segment moved across an engine handoff", () =>
+  it.effect("names the bytes a segment moved in a transfer between engines", () =>
     Effect.gen(function* () {
       const scene = yield* HtmlScene.make(GraphView, { ...props, selected: "tier" });
       // The completed tier execution's segment reported the bytes it loaded.
       const transferred = HtmlLocator.role("img", {
-        name: "Engine handoff, threshold to tier, threshold 3 B JSON, loaded in 2 ms",
+        name: "Transfer between engines, threshold to tier, threshold 3 B JSON, loaded in 2 ms",
       });
       // A running tier has not recorded what it read yet.
       const planned = HtmlLocator.role("img", {
-        name: "Engine handoff, threshold to tier, threshold",
+        name: "Transfer between engines, threshold to tier, threshold",
       });
 
       scene

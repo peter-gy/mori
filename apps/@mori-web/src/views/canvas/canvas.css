@@ -469,7 +469,7 @@
   }
 }
 
-.canvas-edge[data-handoff]:not(
+.canvas-edge[data-crosses]:not(
     [data-state],
     [data-relation="upstream"],
     [data-relation="downstream"]
@@ -477,7 +477,7 @@
   stroke: var(--engine-sql);
 }
 
-.canvas-edge[data-handoff] .canvas-edge-line {
+.canvas-edge[data-crosses] .canvas-edge-line {
   stroke-dasharray: 5 3;
 }
 

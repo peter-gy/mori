@@ -1,5 +1,5 @@
 /**
- * The R engine: reactive R documents with live inputs, tables, and ggplot2 charts,
+ * The R engine: reactive R documents with live bindings, tables, and ggplot2 charts,
  * each runtime a persistent `Rscript` process that holds its namespace.
  *
  * This module declares the engine and loads nothing that runs it, so browsers may
@@ -17,13 +17,13 @@ const host = "@mori/r/host";
 export const engine: Engine.Engine = {
   kind: "r",
   name: "R",
-  description: "R documents with live inputs, tables, and ggplot2 charts",
+  description: "R documents with live bindings, tables, and ggplot2 charts",
   language: "r",
   logos: ["r"],
   extensions: ["R"],
   guides: {
     host: {
-      title: "R notebooks with live inputs and ggplot2 charts",
+      title: "R notebooks with live bindings and ggplot2 charts",
       body: `Each runtime keeps one R process. A top-level \`<-\`, \`=\`, or \`->\` assignment defines a variable other cells read, and a name that starts with \`.\` stays private to its cell. A cell depends on the cells that define the variables it reads and the functions it calls. Column names inside dplyr verbs and \`aes()\` count as reads, so give a value a name no column uses.
 
 Attach packages in a setup cell with \`library(dplyr, warn.conflicts = FALSE)\`: the runtime attaches every package the document's \`library()\` calls name when it starts. ggplot2, dplyr, tidyr, tibble, broom, and scales are installed.

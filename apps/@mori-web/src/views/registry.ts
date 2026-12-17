@@ -19,7 +19,8 @@ export const notebook = View.define({
 export const graph = View.define({
   id: "graph",
   title: "Graph",
-  description: "Cell dependencies, engine handoffs, and result freshness.",
+  description:
+    "Cell dependencies, transfers between engines, and which results are current.",
   icon: "graph",
   defaultPane: { slot: "companion" },
   component: Component.lazy("GraphView", () =>
@@ -49,11 +50,11 @@ export const variables = View.define({
   ),
 });
 
-/** Source literals, runtime bindings, and execution prompts. */
+/** Source parameters, live bindings, and pending prompts. */
 export const inputs = View.define({
   id: "inputs",
   title: "Inputs",
-  description: "Source literals, runtime bindings, and execution prompts.",
+  description: "Source parameters, live bindings, and pending prompts.",
   icon: "sliders",
   defaultPane: {
     slot: "companion",

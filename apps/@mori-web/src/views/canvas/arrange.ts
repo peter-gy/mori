@@ -5,7 +5,7 @@
  * each node's measured size, so outputs of any size get room. Down and Across draw
  * the dependency layers with {@link Layout.layered}. Engines gives every engine a
  * lane of its own with the same layers across the lanes, so each edge that crosses
- * lanes is a handoff between engines. Document lays the cells out in reading order
+ * lanes is a transfer between engines. Document lays the cells out in reading order
  * as a grid. Free keeps the places the user dropped the nodes at.
  *
  * @module

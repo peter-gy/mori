@@ -60,8 +60,36 @@ The demo now also starts marimo's Python host and enables Python cells and links
 - **Mix engines in one dependency graph.** Serve [DuckDB](https://duckdb.org/) (an in-process analytical SQL database) and SQLite files, JavaScript workers, [Lua](https://www.lua.org/) (an embedded scripting language) states, [Malloy](https://www.malloydata.dev/) (a semantic modeling and query language that compiles to SQL), HTTP requests written for [Hurl](https://hurl.dev) (a command line HTTP client with a plain text format), [R](https://www.r-project.org/) statistical sessions with `ggplot2` charts, and Python documents. In a composite `.mori` document, `%%sql`, `%%js`, `%%lua`, `%%malloy`, `%%hurl`, `%%r`, `%%python`, and `%%link` cells share one graph and pass scalars and Apache Arrow tables across runtimes. Requests that change a server, such as a POST, run only when someone runs them.
 - **Inspect one document in linked views.** The web app shows a document in up to three side-by-side panes (`Notebook`, `Inputs`, `Results`, `Canvas`, `Database`, `Graph`, `Runs`, and `Variables`). Every pane follows the same live event stream and cell selection.
 - **Arrange cells on a canvas and compose frames.** Lay cells out in dependency layers, by engine lane, in document order, or freely by dragging. Group chosen cell outputs into named frames saved with the document.
-- **Query tables and drive live inputs.** Page, filter, sort, profile, and export retained results as CSV, TSV, JSON, or Parquet, turn table filters into SQL cells, or drag source parameters and live bindings while dependent cells rerun.
+- **Query tables and drive live bindings.** Page, filter, sort, profile, and export retained results as CSV, TSV, JSON, or Parquet, turn table filters into SQL cells, or drag source parameters and live bindings while dependent cells rerun.
 - **Work alongside coding agents.** Agents attach to running documents through the host protocol, read host-declared guides, edit and run cells, configure canvas frames, and render any cell, frame, or canvas to PNG.
+
+## Terms
+
+These are the words the docs, the web app, and the CLI use.
+
+| Term        | Meaning                                                                                                                                                        |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| host        | A program that serves documents over the marimo host protocol, such as `mori serve js` or marimo itself.                                                       |
+| engine      | The language a cell runs in. A composite document mixes engines in one dependency graph.                                                                       |
+| document    | One file of cells a host serves. The host protocol and the agent tools call it a notebook.                                                                     |
+| cell        | One unit of code in a document.                                                                                                                                |
+| link        | A cell that imports names from another document.                                                                                                               |
+| runtime     | The live process that runs a document's cells.                                                                                                                 |
+| run         | A request to evaluate cells.                                                                                                                                   |
+| execution   | One cell's evaluation within a run.                                                                                                                            |
+| result      | A cell's latest execution and its output.                                                                                                                      |
+| output      | What an execution displays: text, media, or a table.                                                                                                           |
+| table       | A result's rows, which clients page, filter, and sort through `relation_query`.                                                                                |
+| variable    | A name a cell binds. Its value has a revision.                                                                                                                 |
+| revision    | The execution that bound a value and how often it was updated since.                                                                                           |
+| outdated    | A result whose code or inputs changed since it ran.                                                                                                            |
+| stale       | A cell that needs a run: it never ran, its result is outdated, or the runtime that held its values ended. **Run stale** runs these.                            |
+| manual cell | A cell that changes something outside the document, such as an HTTP POST. It runs only when someone names it, and Run stale leaves out the cells that read it. |
+| transfer    | A value one engine read from another, with its size and encoding.                                                                                              |
+| parameter   | A literal in a cell's code that a client can change.                                                                                                           |
+| binding     | A live value a running engine lets a client set.                                                                                                               |
+| prompt      | A waiting `input()` request.                                                                                                                                   |
+| workspace   | The web page that shows one document in up to three panes. Each pane shows a view.                                                                             |
 
 ## Run your own documents
 
@@ -133,7 +161,7 @@ args = [
 ]
 ```
 
-Every host protocol operation appears as a tool (such as `runtime_run` and `notebook_edit`), beside `catalog_read`, `guide_read`, `notebook_read`, `notebook_follow`, `notebook_configure`, and `notebook_render`. Each host declares a guide for its runtime and syntax, and `notebook_read` delivers unread guide sections automatically. Connected agents show up in the browser as live attachments named by `--name`, and host tokens never leave the server. Pass `--host <id>` (repeatable) to restrict which hosts an agent can access.
+Every host protocol operation appears as a tool (such as `runtime_run` and `notebook_edit`), beside `catalog_read`, `guide_read`, `notebook_read`, `notebook_follow`, `notebook_render`, and `canvas_edit`, which the toolkit defines. Each host declares a guide for its runtime and syntax, and `notebook_read` delivers unread guide sections automatically. Connected agents show up in the browser as live attachments named by `--name`, and host tokens never leave the server. Pass `--host <id>` (repeatable) to restrict which hosts an agent can access.
 
 `mori agent` runs the same tools from a shell with JSON input and JSON output. With the demo running, update a live binding or render a cell output to PNG:
 
@@ -150,7 +178,7 @@ The web app also serves the tools to an agent built into the browser through [We
 
 | Goal                                                               | Read next                                                                                                                                                                                                                              |
 | ------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Explore tables, live inputs, canvas frames, and built-in views     | [Web app guide](apps/@mori-web/README.md)                                                                                                                                                                                              |
+| Explore tables, live bindings, canvas frames, and built-in views   | [Web app guide](apps/@mori-web/README.md)                                                                                                                                                                                              |
 | Serve data, import files, join sources, or run CLI queries         | [CLI guide](apps/@mori-cli/README.md)                                                                                                                                                                                                  |
 | Mix engines and link cells across documents                        | [Composite host guide](packages/@mori-compose/README.md), [design doc](docs/compose/DESIGN.md)                                                                                                                                         |
 | Send HTTP requests from documents, with secrets and an allow list  | [@mori/hurl](packages/@mori-hurl/README.md), [design doc](docs/hurl/DESIGN.md)                                                                                                                                                         |

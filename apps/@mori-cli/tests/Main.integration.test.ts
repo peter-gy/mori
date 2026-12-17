@@ -780,7 +780,7 @@ describe("mori query", () => {
       tokenFile,
     ]);
     expect(await query.exited).toBe(1);
-    expect(query.stderr()).toContain("The workspace has no running runtime");
+    expect(query.stderr()).toContain("The document has no running runtime");
 
     const session = new Session.NotebookSession(
       Session.connect({ url, token }).notebook(notebook),

@@ -35,7 +35,7 @@ HTTP 201
 | What a response says of its age | `mori.http` metadata in the output, a host extension beside the core's freshness.                                            |
 | Secrets                         | Host-provided values in a private file, replaced by `***` in everything mori keeps.                                          |
 | What a cell may reach           | Any `http` or `https` URL by default, or an `allow` list matched by scheme, host, port, and path segments.                   |
-| Installing Hurl                 | Hurl 8.1.0, pinned in the root `package.json`, on `PATH`: Homebrew on a Mac, the release archive by checksum in CI.          |
+| Installing Hurl                 | Hurl pinned in `pixi.toml` with the rest of the toolchain, on `PATH` through `pixi run` locally and in CI.                   |
 
 ## Cells
 

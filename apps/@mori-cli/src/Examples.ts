@@ -1,5 +1,5 @@
 /**
- * Writes the example workspaces that `mori demo` serves.
+ * Writes the example documents that `mori demo` serves.
  *
  * One directory per registered engine with a host of its own, named for its kind, such
  * as `sql` for the DuckDB and SQLite databases or `lua` for the Lua documents, then

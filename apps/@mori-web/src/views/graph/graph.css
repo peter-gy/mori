@@ -262,12 +262,12 @@
   }
 }
 
-.graph-handoff-key {
+.graph-crosses-key {
   width: 16px;
   border-top: 2px dashed var(--engine-sql);
 }
 
-.graph-link[data-handoff]:not(
+.graph-link[data-crosses]:not(
     [data-state],
     [data-relation="upstream"],
     [data-relation="downstream"]
@@ -275,12 +275,12 @@
   stroke: var(--engine-sql);
 }
 
-.graph-link[data-handoff] {
+.graph-link[data-crosses] {
   stroke-width: 1.6;
   stroke-dasharray: 4 3;
 }
 
-.graph-link[data-handoff]:is([data-relation="upstream"], [data-relation="downstream"]) {
+.graph-link[data-crosses]:is([data-relation="upstream"], [data-relation="downstream"]) {
   stroke-width: 2.1;
 }
 

@@ -1,6 +1,6 @@
 # @mori/r
 
-Serve a directory of R documents to any marimo host client, with reactive execution in one `Rscript` process per runtime, live inputs, tables, and `ggplot2` charts in mori's light and dark chart theme. [Host protocol](../../vendor/host-protocol/README.md) · [Serving a document](../@mori-core/README.md)
+Serve a directory of R documents to any marimo host client, with reactive execution in one `Rscript` process per runtime, live bindings, tables, and `ggplot2` charts in mori's light and dark chart theme. [Host protocol](../../vendor/host-protocol/README.md) · [Serving a document](../@mori-core/README.md)
 
 ```ts
 import * as FileHost from "@mori/core/FileHost";

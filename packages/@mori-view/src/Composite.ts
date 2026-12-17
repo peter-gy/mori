@@ -10,31 +10,31 @@ import type * as Snapshot from "./Snapshot.ts";
 export const crosses = (from: string | null, to: string | null): boolean =>
   from !== null && to !== null && from !== to;
 
-/** A dependency on another engine in the current analysis. */
-export interface Handoff {
+/** Names a cell reads from a cell in another engine, by the current analysis. */
+export interface PlannedTransfer {
   readonly producer: Snapshot.Cell;
   readonly names: ReadonlyArray<string>;
 }
 
-/** The cross-engine analysis dependencies of each consuming cell. */
-export function handoffs(
+/** The transfers each consuming cell's reads from other engines will need. */
+export function plannedTransfers(
   snapshot: Snapshot.Snapshot,
-): ReadonlyMap<string, ReadonlyArray<Handoff>> {
+): ReadonlyMap<string, ReadonlyArray<PlannedTransfer>> {
   const byCell = new Map(snapshot.cells.map((cell) => [cell.id, cell]));
-  const incoming = new Map<string, Array<Handoff>>();
+  const incoming = new Map<string, Array<PlannedTransfer>>();
 
   for (const edge of snapshot.edges) {
     const producer = byCell.get(edge.from);
     const consumer = byCell.get(edge.to);
 
     if (producer && consumer && crosses(producer.engine, consumer.engine)) {
-      const handoff = { producer, names: edge.names };
+      const planned = { producer, names: edge.names };
       const group = incoming.get(consumer.id);
 
       if (group) {
-        group.push(handoff);
+        group.push(planned);
       } else {
-        incoming.set(consumer.id, [handoff]);
+        incoming.set(consumer.id, [planned]);
       }
     }
   }

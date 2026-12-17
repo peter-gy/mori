@@ -3,7 +3,7 @@
  *
  * `--url` and `--token-file` name a host directly. A bare origin such as
  * `http://127.0.0.1:2718` means the API at `/api/marimo/v1`. Without them, the command
- * scans the discovery records of running hosts, and a workspace id picks the host
+ * scans the discovery records of running hosts, and a document id picks the host
  * whose catalog holds that notebook.
  *
  * @module
@@ -117,9 +117,9 @@ export async function catalog(
 }
 
 /**
- * The host and workspace a command works with.
+ * The host and document a command works with.
  *
- * Without a workspace id, the first notebook of the first host is chosen, which is
+ * Without a document id, the first notebook of the first host is chosen, which is
  * what a person running one `mori serve` expects. A host `--url` names fails with the
  * reason its catalog could not be read, such as a refused token.
  */
@@ -164,8 +164,8 @@ export async function resolve(
 
   throw new UsageError(
     workspace === undefined
-      ? `${hosts} no workspaces.`
-      : `${hosts} no workspace ${workspace}. Run \`mori hosts\` to list them.`,
+      ? `${hosts} no documents.`
+      : `${hosts} no document ${workspace}. Run \`mori hosts\` to list them.`,
   );
 }
 

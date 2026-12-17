@@ -23,7 +23,7 @@
  * export const engine: Engine.Engine = {
  *   kind: "lua",
  *   name: "Lua",
- *   description: "Lua documents with live inputs and drawings, evaluated in a worker",
+ *   description: "Lua documents with live bindings and drawings, evaluated in a worker",
  *   language: "lua",
  *   logos: ["lua"],
  *   extensions: ["lua"],

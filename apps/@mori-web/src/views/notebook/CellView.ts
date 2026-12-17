@@ -222,7 +222,7 @@ export interface CellProps {
   readonly active: boolean;
   readonly language: Language;
   readonly link: Snapshot.Snapshot["links"][string] | undefined;
-  readonly handoffs: ReadonlyArray<Composite.Handoff>;
+  readonly transfers: ReadonlyArray<Composite.PlannedTransfer>;
   readonly near: boolean;
   readonly snapshot: Snapshot.Snapshot;
   readonly catalog: Sql.Catalog | undefined;
@@ -497,18 +497,18 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
     caption,
     toolbar,
     props.link && LinkedSource(h, props.link),
-    props.handoffs.length > 0 &&
+    props.transfers.length > 0 &&
       h.ul
-        .class("nb-handoffs")
+        .class("nb-transfers")
         .attr("aria-label", "Cross-engine dependencies")
         .children(
-          props.handoffs.map(({ producer, names }) => {
+          props.transfers.map(({ producer, names }) => {
             const engine =
               producer.engine === null ? "" : cellEngineLabel(producer.engine);
 
             return h.li.key(producer.id).children(
               h.button
-                .class("nb-handoff")
+                .class("nb-transfer")
                 .attrs({
                   type: "button",
                   title: `Select ${producer.label}`,

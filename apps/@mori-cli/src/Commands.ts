@@ -25,7 +25,7 @@ const runtimeStatus = (
   runtime: { readonly state: { readonly status: string } } | null | undefined,
 ) => runtime?.state.status ?? "none";
 
-/** Lists the hosts running on this machine and the workspaces each one serves. */
+/** Lists the hosts running on this machine and the documents each one serves. */
 export async function hosts(flags: Connect.Flags): Promise<void> {
   const found = await Connect.targets(flags);
 
@@ -91,7 +91,7 @@ export async function hosts(flags: Connect.Flags): Promise<void> {
 
   print(
     table(
-      ["NAME", "PID", "URL", "PROJECTS", "WORKSPACES", "RUNTIMES", "ATTACHMENTS"],
+      ["NAME", "PID", "URL", "PROJECTS", "DOCUMENTS", "RUNTIMES", "ATTACHMENTS"],
       rows,
     ),
   );
@@ -99,15 +99,12 @@ export async function hosts(flags: Connect.Flags): Promise<void> {
   if (workspaces.length > 0) {
     print();
     print(
-      table(
-        ["WORKSPACE", "NAME", "PROJECT", "RUNTIME", "ATTACHED", "HOST"],
-        workspaces,
-      ),
+      table(["DOCUMENT", "NAME", "PROJECT", "RUNTIME", "ATTACHED", "HOST"], workspaces),
     );
   }
 }
 
-/** Prints a workspace's graph, the freshness of its results, its variables, and diagnostics. */
+/** Prints a document's graph, which results are current, its variables, and diagnostics. */
 export async function inspect(flags: Connect.Flags, workspace?: string): Promise<void> {
   const { target, workspace: id } = await Connect.resolve(flags, workspace);
   const session = Connect.attach(target, id, "mori inspect");
@@ -286,7 +283,7 @@ function line(
   }
 }
 
-/** Streams a workspace's events, or the catalog's without one, until Ctrl-C. */
+/** Streams a document's events, or the catalog's without one, until Ctrl-C. */
 export async function watch(flags: Connect.Flags, workspace?: string): Promise<void> {
   if (workspace === undefined && flags.url === undefined) {
     const found = await Connect.discovered();
@@ -378,12 +375,12 @@ export interface QueryFlags extends Connect.Flags {
    * `mori_query`.
    */
   readonly cell?: string | undefined;
-  /** Whether to start a runtime when the workspace has none. */
+  /** Whether to start a runtime when the document has none. */
   readonly start?: boolean | undefined;
 }
 
 /**
- * Fails before `query` writes anything when the workspace has no runtime and `query`
+ * Fails before `query` writes anything when the document has no runtime and `query`
  * may not start one.
  */
 function refuseStart(state: Session.NotebookState, flags: QueryFlags) {
@@ -395,13 +392,13 @@ function refuseStart(state: Session.NotebookState, flags: QueryFlags) {
 
   if (!(flags.start ?? true)) {
     throw new Connect.UsageError(
-      "The workspace has no running runtime. Start one, or run the query without --no-start.",
+      "The document has no running runtime. Start one, or run the query without --no-start.",
     );
   }
 
   if (!Session.permits(state, "runtime.start")) {
     throw new Connect.UsageError(
-      "The workspace has no running runtime, and its host does not let clients start one.",
+      "The document has no running runtime, and its host does not let clients start one.",
     );
   }
 }
@@ -514,7 +511,7 @@ export async function query(
     }
 
     if (readiness.success === null) {
-      throw new Connect.UsageError("The workspace has no running runtime.");
+      throw new Connect.UsageError("The document has no running runtime.");
     }
 
     const run =
@@ -667,7 +664,7 @@ export interface AuditFlags extends Connect.Flags {
   readonly patch?: boolean | undefined;
 }
 
-/** Runs the auditor agent against a workspace and prints its report. */
+/** Runs the auditor agent against a document and prints its report. */
 export async function audit(flags: AuditFlags, workspace?: string): Promise<void> {
   const { target, workspace: id } = await Connect.resolve(flags, workspace);
 
