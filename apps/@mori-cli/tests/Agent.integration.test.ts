@@ -318,6 +318,12 @@ const Read = Schema.Struct({
   cursor: Schema.NullOr(Schema.String),
 });
 
+/** The id of the cell a read lists as declaring the source parameter `name`. */
+const declaring = (read: typeof Read.Type, name: string) =>
+  read.cells.find((cell) =>
+    cell.parameters.some((parameter) => parameter.name === name),
+  )?.id ?? "";
+
 /** What guide_read returns. */
 const Guided = Schema.Struct({
   sections: Schema.Array(Schema.String),
@@ -511,7 +517,7 @@ describe("mori mcp", () => {
 
       const refused = await session.fail("notebook_edit", {
         ...target,
-        changes: [{ kind: "delete_cell", id: cell.name }],
+        changes: [{ kind: "delete_cell", id: cell.id }],
       });
       expect(refused.next).toContain("notebook_read");
       const resumed = await session.call(
@@ -560,7 +566,10 @@ describe("mori mcp", () => {
       const unread = await session.fail("notebook_edit", {
         ...target,
         changes: [
-          { kind: "replace_cell", cell: { id: "monthly", code: "monthly = 1" } },
+          {
+            kind: "replace_cell",
+            cell: { id: monthly?.id ?? "", code: "monthly = 1" },
+          },
         ],
       });
       expect(unread.problem.title).toBe("Read it first");
@@ -870,7 +879,7 @@ describe("mori mcp drives every host type", () => {
   it("writes a named SQL cell that reads a parameter, runs it, and saves", async () => {
     const session = await mcp();
     try {
-      await session.call(Read, "notebook_read", {
+      const since = await session.call(Read, "notebook_read", {
         host: "mori-sql",
         notebook: "ecommerce_analytics.duckdb",
         cells: ["since"],
@@ -882,7 +891,7 @@ describe("mori mcp drives every host type", () => {
         changes: [
           {
             kind: "create_cell",
-            after: "since",
+            after: since.cells[0]?.id ?? "",
             cell: {
               name: "top_customers",
               code: 'top_customers = mo.sql(f"""SELECT c.name, count(*) AS orders FROM shop.orders o JOIN shop.customers c ON c.id = o.customer_id WHERE o.placed_at >= {since}::DATE GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 5""")',
@@ -930,11 +939,18 @@ describe("mori mcp drives every host type", () => {
     const session = await mcp();
     try {
       const target = { host: "mori-sql", notebook: "research_graph.sqlite" };
-      await session.call(Read, "notebook_read", { ...target });
+      const overview = await session.call(Read, "notebook_read", { ...target });
       const edited = await session.call(Edited, "notebook_edit", {
         ...target,
         run: true,
-        changes: [{ kind: "set_parameter", name: "min_papers", value: 6 }],
+        changes: [
+          {
+            kind: "set_parameter",
+            cell: declaring(overview, "min_papers"),
+            name: "min_papers",
+            value: 6,
+          },
+        ],
       });
       expect(edited.run?.executions.map((execution) => execution.cell)).toEqual(
         expect.arrayContaining(["min_papers", "leaders"]),
@@ -1153,10 +1169,13 @@ describe("mori mcp drives every host type", () => {
         expect(shown.get("base")).toBe("current, ended");
         expect(shown.get("double")).toBe("current, ended");
 
-        await session.call(Read, "notebook_read", { ...target, cells: ["stuck"] });
+        const looping = await session.call(Read, "notebook_read", {
+          ...target,
+          cells: ["stuck"],
+        });
         await session.call(Edited, "notebook_edit", {
           ...target,
-          changes: [{ kind: "delete_cell", id: "stuck" }],
+          changes: [{ kind: "delete_cell", id: looping.cells[0]?.id ?? "" }],
         });
         const rerun = await session.call(Ran, "runtime_run", target);
         expect(ran(rerun.run, "base")?.outcome).toBe("succeeded");
@@ -1225,11 +1244,18 @@ describe("mori mcp drives every host type", () => {
     const session = await mcp();
     try {
       const target = { host: "mori-malloy", notebook: "shop.malloynb" };
-      await session.call(Read, "notebook_read", { ...target });
+      const overview = await session.call(Read, "notebook_read", { ...target });
       const edited = await session.call(Edited, "notebook_edit", {
         ...target,
         run: true,
-        changes: [{ kind: "set_parameter", name: "region", value: "North" }],
+        changes: [
+          {
+            kind: "set_parameter",
+            cell: declaring(overview, "region"),
+            name: "region",
+            value: "North",
+          },
+        ],
       });
       const regulars = edited.run === null ? undefined : ran(edited.run, "regulars");
       expect(regulars?.outcome).toBe("succeeded");
@@ -1619,11 +1645,22 @@ describe("mori agent", () => {
 
   it("checks an edit against a read from an earlier call", async () => {
     const target = { host: "mori-js", notebook: "orbits.js" };
+    // Another agent's read finds the cell, and vouches for nothing this agent edits.
+    const scouted = await agent(
+      "--name",
+      "scout",
+      "notebook_read",
+      JSON.stringify({ ...target }),
+    );
+    const years = declaring(
+      Schema.decodeUnknownSync(Schema.fromJsonString(Read))(scouted.stdout),
+      "years",
+    );
     const refused = await agent(
       "notebook_edit",
       JSON.stringify({
         ...target,
-        changes: [{ kind: "set_parameter", name: "years", value: 2 }],
+        changes: [{ kind: "set_parameter", cell: years, name: "years", value: 2 }],
       }),
     );
     expect(refused.code).toBe(1);
@@ -1632,14 +1669,23 @@ describe("mori agent", () => {
     ).toContain("notebook_read");
     const read = await agent("notebook_read", JSON.stringify({ ...target }));
     expect(read.code).toBe(0);
-    const parameter = Schema.decodeUnknownSync(Schema.fromJsonString(Read))(read.stdout)
-      .cells.flatMap((cell) => cell.parameters)
-      .find((entry) => entry.kind === "number");
+    const overview = Schema.decodeUnknownSync(Schema.fromJsonString(Read))(read.stdout);
+    const declared = overview.cells.find((cell) =>
+      cell.parameters.some((entry) => entry.kind === "number"),
+    );
+    const parameter = declared?.parameters.find((entry) => entry.kind === "number");
     const edited = await agent(
       "notebook_edit",
       JSON.stringify({
         ...target,
-        changes: [{ kind: "set_parameter", name: parameter?.name ?? "", value: 2 }],
+        changes: [
+          {
+            kind: "set_parameter",
+            cell: declared?.id ?? "",
+            name: parameter?.name ?? "",
+            value: 2,
+          },
+        ],
       }),
     );
     expect(edited.code).toBe(0);

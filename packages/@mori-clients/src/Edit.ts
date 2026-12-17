@@ -45,8 +45,8 @@ export const Read = Schema.Struct({
 });
 export type Read = typeof Read.Type;
 
-const reference = Schema.String.annotate({
-  description: "A cell's id or name, or a variable it defines.",
+const id = Schema.String.annotate({
+  description: "A cell's id, exactly as the notebook lists it.",
 });
 
 const etag = Schema.optionalKey(
@@ -65,26 +65,27 @@ export const NewCell = Schema.Struct({
 export type NewCell = typeof NewCell.Type;
 
 /**
- * One intended change to a document.
+ * One intended change to a document, naming every cell by its exact id.
  *
  * A `replace_cell` keeps the code, name, and settings it leaves out, and its `config`
  * merges field by field over the current settings. A `create_cell` with `after` or
  * `before` is placed there by a `set_order` against the read order, and one without
- * either is appended.
+ * either is appended. `set_parameter` rewrites one literal in the cell that declares
+ * it.
  */
 export const Change = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("create_cell"),
     cell: NewCell,
     after: Schema.optionalKey(
-      reference.annotate({ description: "Defaults to the last cell." }),
+      id.annotate({ description: "Defaults to the last cell." }),
     ),
-    before: Schema.optionalKey(reference),
+    before: Schema.optionalKey(id),
   }),
   Schema.Struct({
     kind: Schema.Literal("replace_cell"),
     cell: Schema.Struct({
-      id: reference,
+      id,
       code: Schema.optionalKey(Schema.String),
       name: Schema.optionalKey(Schema.String),
       config: Schema.optionalKey(Schemas.CellConfigInput),
@@ -95,21 +96,17 @@ export const Change = Schema.Union([
     kind: Schema.Literal("set_parameter"),
     name: Schema.String.annotate({ description: "A name from a cell's `parameters`." }),
     value: Schema.Union([Schema.Finite, Schema.Boolean, Schema.String]),
-    cell: Schema.optionalKey(
-      reference.annotate({
-        description: "The declaring cell, when two cells declare it.",
-      }),
-    ),
+    cell: id.annotate({ description: "The id of the cell that declares it." }),
     base_etag: etag,
   }),
   Schema.Struct({
     kind: Schema.Literal("delete_cell"),
-    id: reference,
+    id,
     base_etag: etag,
   }),
   Schema.Struct({
     kind: Schema.Literal("set_order"),
-    order: Schema.Array(reference).annotate({
+    order: Schema.Array(id).annotate({
       description: "Every cell exactly once.",
     }),
     base_etag: etag,
@@ -125,7 +122,6 @@ export interface Request {
 /** Why {@link plan} refused a change before any request reached the host. */
 export const Reason = Schema.Literals([
   "unknown-cell",
-  "ambiguous-cell",
   "unread",
   "withheld-code",
   "unknown-parameter",
@@ -139,17 +135,14 @@ export class InvalidEditError extends Schema.TaggedError<InvalidEditError>()(
   "InvalidEditError",
   {
     reason: Reason,
-    /** The reference, cell id, or parameter name the reason concerns, or null for the order. */
+    /** The cell id or parameter name the reason concerns, or null for the order. */
     subject: Schema.NullOr(Schema.String),
     message: Schema.String,
   },
 ) {}
 
-/** The state a plan reads: cells, the document order, syntax, and analysis. */
-export type Observed = Pick<
-  Session.NotebookState,
-  "cells" | "document" | "syntax" | "analysis"
->;
+/** The state a plan reads: cells, the document order, and syntax. */
+export type Observed = Pick<Session.NotebookState, "cells" | "document" | "syntax">;
 
 /** Every etag `state` holds, as a caller that saw all of it reads it. */
 export function read(state: Pick<Session.NotebookState, "cells" | "document">): Read {
@@ -175,11 +168,14 @@ function refuse(reason: Reason, subject: string | null, message: string): never 
 /**
  * Plans `changes` against `state` with the preconditions `read` names.
  *
- * A change's own `base_etag` wins over `read`, and a cell or order that neither names
- * fails with reason `unread`. A cell with withheld source can be deleted or moved, and
- * replaced only with new code. Without an id, a created cell gets one from
- * {@link cellId}, so a caller that retries a request resends the planned request
- * rather than planning again.
+ * Every change names cells by their exact ids, so a change to a cell `state` no longer
+ * holds fails with reason `unknown-cell` rather than reaching another cell. A
+ * `set_order` passes its ids through as given, so the host answers an order that a
+ * peer changed with `412`. A change's own `base_etag` wins over `read`, and a cell or
+ * order that neither names fails with reason `unread`. A cell with withheld source can
+ * be deleted or moved, and replaced only with new code. Without an id, a created cell
+ * gets one from {@link cellId}, so a caller that retries a request resends the planned
+ * request rather than planning again.
  */
 export function plan(
   state: Observed,
@@ -209,47 +205,36 @@ function compile(
   let placed = false;
   let explicit: ReadonlyArray<string> | null = null;
 
-  const resolve = (ref: string): string => {
-    if (created.has(ref)) {
-      return ref;
-    }
-    const found = Session.named(state, ref);
-    if (found.length === 1 && found[0] !== undefined) {
-      return found[0];
-    }
-    return found.length === 0
-      ? refuse("unknown-cell", ref, `The notebook has no cell ${ref}.`)
-      : refuse(
-          "ambiguous-cell",
-          ref,
-          `${found.length} cells match ${ref}: ${found.join(", ")}.`,
-        );
-  };
-
-  const existing = (ref: string) => {
-    const id = resolve(ref);
-    const cell = state.cells.get(id);
-    if (cell === undefined || created.has(id)) {
-      return refuse("conflicting-changes", ref, `Cell ${ref} is created by this edit.`);
-    }
-    if (touched.has(id)) {
+  const existing = (cell: string) => {
+    const current = state.cells.get(cell);
+    if (created.has(cell)) {
       return refuse(
         "conflicting-changes",
-        ref,
-        `Cell ${ref} changes twice in this edit.`,
+        cell,
+        `Cell ${cell} is created by this edit.`,
       );
     }
-    touched.add(id);
-    return cell;
+    if (current === undefined) {
+      return refuse("unknown-cell", cell, `The notebook has no cell with id ${cell}.`);
+    }
+    if (touched.has(cell)) {
+      return refuse(
+        "conflicting-changes",
+        cell,
+        `Cell ${cell} changes twice in this edit.`,
+      );
+    }
+    touched.add(cell);
+    return current;
   };
 
-  const base = (id: string, given: string | undefined) =>
+  const base = (cell: string, given: string | undefined) =>
     given ??
-    observed.cells[id] ??
+    (Object.hasOwn(observed.cells, cell) ? observed.cells[cell] : undefined) ??
     refuse(
       "unread",
-      id,
-      `Cell ${id} was not read, so the edit could replace a change no one saw.`,
+      cell,
+      `Cell ${cell} was not read, so the edit could replace a change no one saw.`,
     );
 
   const orderBase = (given: string | undefined) =>
@@ -264,33 +249,51 @@ function compile(
   for (const change of changes) {
     switch (change.kind) {
       case "create_cell": {
-        const id = change.cell.id ?? cellId();
-        if (state.cells.has(id) || created.has(id)) {
-          refuse("conflicting-changes", id, `Cell ${id} already exists.`);
-        }
-        if (change.after !== undefined && change.before !== undefined) {
-          refuse(
-            "conflicting-changes",
-            id,
-            "Place a new cell either after or before a cell.",
-          );
+        const cell = change.cell.id ?? cellId();
+        if (state.cells.has(cell) || created.has(cell)) {
+          refuse("conflicting-changes", cell, `Cell ${cell} already exists.`);
         }
         const anchor = change.after ?? change.before;
         let at = order.length;
         if (anchor !== undefined) {
-          const index = order.indexOf(resolve(anchor));
+          if (change.after !== undefined && change.before !== undefined) {
+            refuse(
+              "conflicting-changes",
+              cell,
+              "Place a new cell either after or before a cell.",
+            );
+          }
+          if (explicit !== null) {
+            refuse(
+              "conflicting-changes",
+              cell,
+              `The edit sets the order, so place cell ${cell} in that order.`,
+            );
+          }
+          if (!state.cells.has(anchor) && !created.has(anchor)) {
+            refuse(
+              "unknown-cell",
+              anchor,
+              `The notebook has no cell with id ${anchor}.`,
+            );
+          }
+          const index = order.indexOf(anchor);
           if (index < 0) {
-            refuse("unknown-cell", anchor, `Cell ${anchor} is not in the order.`);
+            refuse(
+              "unknown-cell",
+              anchor,
+              `Cell ${anchor} is not in the document order, so a new cell cannot go beside it.`,
+            );
           }
           at = change.after === undefined ? index : index + 1;
           placed = true;
         }
-        created.add(id);
-        order.splice(at, 0, id);
+        created.add(cell);
+        order.splice(at, 0, cell);
         planned.push({
           kind: "create_cell",
           cell: {
-            id,
+            id: cell,
             code: change.cell.code,
             name: change.cell.name ?? "_",
             config: change.cell.config ?? {},
@@ -321,41 +324,29 @@ function compile(
         break;
       }
       case "set_parameter": {
-        const described = Session.describe(state);
-        const scope = change.cell === undefined ? null : resolve(change.cell);
-        const declaring = [...state.cells.values()].flatMap((cell) => {
-          const parameter = described
-            .get(cell.id)
-            ?.parameters.find((entry) => entry.name === change.name);
-          return parameter === undefined || (scope !== null && scope !== cell.id)
-            ? []
-            : [{ cell, parameter }];
-        });
-        const [found, ...others] = declaring;
-        if (found === undefined) {
+        const current = existing(change.cell);
+        const parameter = Session.describe({
+          cells: new Map([[current.id, current]]),
+          syntax: state.syntax,
+        })
+          .get(current.id)
+          ?.parameters.find((entry) => entry.name === change.name);
+        if (parameter === undefined) {
           return refuse(
             "unknown-parameter",
             change.name,
-            `No cell declares the source parameter ${change.name}.`,
+            `Cell ${current.id} declares no source parameter ${change.name}.`,
           );
         }
-        if (others.length > 0) {
-          refuse(
-            "ambiguous-cell",
-            change.name,
-            `${declaring.length} cells declare ${change.name}: ${declaring.map((entry) => entry.cell.id).join(", ")}.`,
-          );
-        }
-        const current = existing(found.cell.id);
         const code =
           current.code === null
             ? undefined
-            : Syntax.rewrite(current.code, found.parameter, change.value);
+            : Syntax.rewrite(current.code, parameter, change.value);
         if (code === undefined) {
           return refuse(
             "parameter-mismatch",
             change.name,
-            `${change.name} is a ${found.parameter.literal.kind}, and ${JSON.stringify(change.value)} is not.`,
+            `${change.name} is a ${parameter.literal.kind}, and ${JSON.stringify(change.value)} is not.`,
           );
         }
         planned.push({
@@ -368,7 +359,7 @@ function compile(
       case "delete_cell": {
         const current = existing(change.id);
         deleted.add(current.id);
-        order = order.filter((id) => id !== current.id);
+        order = order.filter((entry) => entry !== current.id);
         planned.push({
           kind: "delete_cell",
           id: current.id,
@@ -380,22 +371,28 @@ function compile(
         if (explicit !== null) {
           refuse("conflicting-changes", null, "The edit sets the order twice.");
         }
-        const ids = change.order.map(resolve);
-        if (new Set(ids).size !== ids.length) {
+        if (placed) {
+          refuse(
+            "conflicting-changes",
+            null,
+            "The edit places a new cell, so give its place in this order instead.",
+          );
+        }
+        if (new Set(change.order).size !== change.order.length) {
           refuse("conflicting-changes", null, "The order names a cell twice.");
         }
-        explicit = ids;
-        order = [...ids];
+        explicit = change.order;
+        order = [...change.order];
         planned.push({
           kind: "set_order",
           base_etag: orderBase(change.base_etag),
-          order: [...ids],
+          order: [...change.order],
         });
         break;
       }
     }
   }
-  const gone = explicit?.find((id) => deleted.has(id));
+  const gone = explicit?.find((entry) => deleted.has(entry));
   if (gone !== undefined) {
     refuse(
       "conflicting-changes",
@@ -403,7 +400,7 @@ function compile(
       `The order names cell ${gone}, which the edit deletes.`,
     );
   }
-  if (placed && explicit === null) {
+  if (placed) {
     planned.push({ kind: "set_order", base_etag: orderBase(undefined), order });
   }
   return { changes: planned };

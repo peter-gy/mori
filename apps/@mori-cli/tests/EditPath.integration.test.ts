@@ -44,7 +44,7 @@ const cells: ReadonlyArray<Protocol.CellInput> = [
 ];
 
 /** Serves `notebooks`, each with the same cells, from one mock-backed host. */
-async function serve(notebooks: ReadonlyArray<string>) {
+async function serve(notebooks: ReadonlyArray<string>, seed = cells) {
   const mock = MockBackend.make();
   const projectId = Protocol.Schemas.ProjectId.make("p1");
   const seeded = Layer.effectDiscard(
@@ -66,7 +66,7 @@ async function serve(notebooks: ReadonlyArray<string>) {
           projectId,
           id: Protocol.Schemas.NotebookId.make(id),
           name: id,
-          cells,
+          cells: seed,
           backend: mock.backend,
         });
       }
@@ -359,6 +359,94 @@ describe("a change another client made first", () => {
     ]);
     expect(result).toMatchObject({ _tag: "Failure", failure: { status: 400 } });
     expect(edits).toEqual([]);
+  });
+});
+
+/** Deletes `cell` as another client that read it would. */
+async function peerDelete(served: Served, notebook: string, cell: string) {
+  const state = await observe(served, notebook);
+  const deleted = await Session.connect({ url: served.api, token: served.token })
+    .notebook(notebook)
+    .edit([
+      { kind: "delete_cell", id: cell, base_etag: state.cells.get(cell)?.etag ?? "" },
+    ]);
+  expect(deleted.ok).toBe(true);
+}
+
+describe("edits reach only the cell an id names", () => {
+  // Cell a is named plot, and cell b defines plot.
+  const plotted: ReadonlyArray<Protocol.CellInput> = [
+    { id: Protocol.Schemas.CellId.make("a"), code: "show a", name: "plot" },
+    { id: Protocol.Schemas.CellId.make("b"), code: "let plot = 1" },
+  ];
+
+  it("refuses the agent's change to a cell a peer deleted, leaving the cell that matches its name", async () => {
+    const served = await serve(["n1"], plotted);
+    expect(
+      (await agent(served, "notebook_read", { notebook: "n1", cells: ["a", "b"] })).ok,
+    ).toBe(true);
+    const definer = (await observe(served, "n1")).cells.get("b");
+    await peerDelete(served, "n1", "a");
+    const edits = recordEdits();
+
+    for (const id of ["a", "plot"]) {
+      const refused = await agent(served, "notebook_edit", {
+        notebook: "n1",
+        changes: [{ kind: "delete_cell", id }],
+      });
+      expect(refused.ok).toBe(false);
+      expect(refused.output).toContain("Unknown cell");
+    }
+    expect(edits).toEqual([]);
+    expect((await observe(served, "n1")).cells.get("b")).toEqual(definer);
+  });
+
+  it("refuses the web's change to a cell a peer deleted, leaving the cell that defines its name", async () => {
+    const served = await serve(
+      ["n1"],
+      [
+        { id: Protocol.Schemas.CellId.make("total"), code: "show total" },
+        { id: Protocol.Schemas.CellId.make("sum"), code: "let total = 2" },
+      ],
+    );
+    const shown = Snapshot.fromState(await observe(served, "n1"));
+    const definer = (await observe(served, "n1")).cells.get("sum");
+    await peerDelete(served, "n1", "total");
+    const edits = recordEdits();
+
+    const result = await viewEdit(served, "n1", shown, [
+      { kind: "replace_cell", cell: { id: "total", config: { hide_code: true } } },
+    ]);
+    expect(result).toMatchObject({ _tag: "Failure", failure: { status: 400 } });
+    expect(edits).toEqual([]);
+    expect((await observe(served, "n1")).cells.get("sum")).toEqual(definer);
+  });
+
+  it("sends a move's order as the page read it, so the host refuses it after a peer deletion", async () => {
+    const served = await serve(["n1"]);
+    const shown = Snapshot.fromState(await observe(served, "n1"));
+    await peerDelete(served, "n1", "growth");
+    const edits = recordEdits();
+
+    const result = await viewEdit(served, "n1", shown, [
+      {
+        kind: "set_order",
+        order: ["forecast", "growth"],
+        base_etag: shown.document?.orderEtag ?? "",
+      },
+    ]);
+    expect(result).toMatchObject({ _tag: "Failure", failure: { status: 412 } });
+    expect(edits.map((edit) => edit.body)).toEqual([
+      {
+        changes: [
+          {
+            kind: "set_order",
+            base_etag: shown.document?.orderEtag,
+            order: ["forecast", "growth"],
+          },
+        ],
+      },
+    ]);
   });
 });
 

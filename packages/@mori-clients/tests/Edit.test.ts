@@ -27,11 +27,13 @@ const document = (order: ReadonlyArray<string>): DocumentOutput => ({
   version: 1,
 });
 
-const state = (cells: ReadonlyArray<CellOutput>): Edit.Observed => ({
+const state = (
+  cells: ReadonlyArray<CellOutput>,
+  order = cells.map((entry) => entry.id),
+): Edit.Observed => ({
   cells: new Map(cells.map((entry) => [entry.id, entry])),
-  document: document(cells.map((entry) => entry.id)),
+  document: document(order),
   syntax: null,
-  analysis: null,
 });
 
 const notebook = state([
@@ -66,7 +68,7 @@ describe("Edit.plan", () => {
   it("keeps the code, name, and settings a replacement leaves out", () => {
     expect(
       planned([
-        { kind: "replace_cell", cell: { id: "growth", config: { disabled: true } } },
+        { kind: "replace_cell", cell: { id: "b", config: { disabled: true } } },
       ]),
     ).toEqual([
       {
@@ -97,19 +99,21 @@ describe("Edit.plan", () => {
   });
 
   it("rewrites a source parameter in place", () => {
-    expect(planned([{ kind: "set_parameter", name: "growth", value: 0.09 }])).toEqual([
+    expect(
+      planned([{ kind: "set_parameter", cell: "b", name: "growth", value: 0.09 }]),
+    ).toEqual([
       {
         kind: "replace_cell",
         base_etag: "etag-b",
         cell: { id: "b", code: "growth = 0.09", name: "growth", config },
       },
     ]);
-    expect(refusal([{ kind: "set_parameter", name: "growth", value: "fast" }])).toBe(
-      "parameter-mismatch",
-    );
-    expect(refusal([{ kind: "set_parameter", name: "rate", value: 1 }])).toBe(
-      "unknown-parameter",
-    );
+    expect(
+      refusal([{ kind: "set_parameter", cell: "b", name: "growth", value: "fast" }]),
+    ).toBe("parameter-mismatch");
+    expect(
+      refusal([{ kind: "set_parameter", cell: "a", name: "growth", value: 1 }]),
+    ).toBe("unknown-parameter");
   });
 
   it("refuses what the caller did not read, or cannot name", () => {
@@ -122,10 +126,54 @@ describe("Edit.plan", () => {
       refusal([{ kind: "delete_cell", id: "a", base_etag: "*" }], blind),
     ).toBeNull();
     expect(refusal([{ kind: "delete_cell", id: "z" }])).toBe("unknown-cell");
-    const twins = state([cell("p", "x = 1", "same"), cell("q", "y = 1", "same")]);
+  });
+
+  it("writes only to the cell an id names, never to one a name or variable matches", () => {
+    expect(refusal([{ kind: "delete_cell", id: "growth" }])).toBe("unknown-cell");
     expect(
-      refusal([{ kind: "delete_cell", id: "same" }], Edit.read(twins), twins),
-    ).toBe("ambiguous-cell");
+      refusal([{ kind: "replace_cell", cell: { id: "growth", code: "growth = 1" } }]),
+    ).toBe("unknown-cell");
+    expect(
+      refusal([{ kind: "create_cell", cell: { code: "x" }, after: "growth" }]),
+    ).toBe("unknown-cell");
+  });
+
+  it("reads a cell's etag only from the read's own entries", () => {
+    const odd = state([cell("constructor", "x = 1"), cell("toString", "y = 1")]);
+    const blind: Edit.Read = { cells: {}, order: "order-1", appConfig: null };
+    expect(refusal([{ kind: "delete_cell", id: "constructor" }], blind, odd)).toBe(
+      "unread",
+    );
+    expect(refusal([{ kind: "delete_cell", id: "toString" }], blind, odd)).toBe(
+      "unread",
+    );
+    expect(
+      planned([{ kind: "delete_cell", id: "toString" }], Edit.read(odd), odd),
+    ).toEqual([{ kind: "delete_cell", id: "toString", base_etag: "etag-toString" }]);
+  });
+
+  it("sends an order as given, so the host judges ids a peer removed", () => {
+    expect(planned([{ kind: "set_order", order: ["c", "gone", "a"] }])).toEqual([
+      { kind: "set_order", base_etag: "order-1", order: ["c", "gone", "a"] },
+    ]);
+  });
+
+  it("refuses to place a new cell beside an explicit order or outside the order", () => {
+    const anchored: Edit.Change = {
+      kind: "create_cell",
+      cell: { id: "k", code: "k = 1" },
+      after: "a",
+    };
+    const order: Edit.Change = { kind: "set_order", order: ["c", "b", "a"] };
+    expect(refusal([order, anchored])).toBe("conflicting-changes");
+    expect(refusal([anchored, order])).toBe("conflicting-changes");
+    const loose = state([cell("a", "a = 1"), cell("b", "b = 1")], ["a"]);
+    const result = Edit.plan(loose, Edit.read(loose), [
+      { kind: "create_cell", cell: { code: "k = 1" }, after: "b" },
+    ]);
+    expect(Result.isFailure(result) && result.failure.message).toBe(
+      "Cell b is not in the document order, so a new cell cannot go beside it.",
+    );
   });
 
   it("never substitutes code for withheld source", () => {
@@ -153,8 +201,8 @@ describe("Edit.plan", () => {
 
   const candidates: ReadonlyArray<Edit.Change> = [
     { kind: "replace_cell", cell: { id: "a", code: "a = 2" } },
-    { kind: "replace_cell", cell: { id: "growth", name: "rate" }, base_etag: "draft" },
-    { kind: "set_parameter", name: "growth", value: 0.1 },
+    { kind: "replace_cell", cell: { id: "b", name: "rate" }, base_etag: "draft" },
+    { kind: "set_parameter", cell: "b", name: "growth", value: 0.1 },
     { kind: "delete_cell", id: "c" },
     { kind: "delete_cell", id: "a", base_etag: "*" },
     { kind: "create_cell", cell: { id: "k1", code: "k = 1" } },

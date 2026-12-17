@@ -282,7 +282,7 @@ const touched = (input: Schema.JsonObject, result: Schema.Json) => {
         case "replace_cell":
           return [change.cell.id];
         case "set_parameter":
-          return change.cell === undefined ? [] : [change.cell];
+          return [change.cell];
         case "delete_cell":
           return [change.id];
         default:

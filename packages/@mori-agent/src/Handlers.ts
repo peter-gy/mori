@@ -313,15 +313,15 @@ const invalid = (opened: Hosts.Opened, error: Edit.InvalidEditError) => {
   const subject = error.subject ?? "";
   switch (error.reason) {
     case "unknown-cell":
-      return unknownCell(opened, subject);
-    case "ambiguous-cell":
-      return Session.named(opened.session.state, subject).length > 1
-        ? unknownCell(opened, subject)
-        : Failure.local("Which cell?", error.message, parameters);
+      return Failure.local(
+        "Unknown cell",
+        error.message,
+        "Call notebook_read and name each cell you change by the `id` it lists.",
+      );
     case "unread":
       return error.subject === null
         ? unread("the cell order", "Call notebook_read, then retry the edit.")
-        : unread(`cell ${opened.session.state.cells.get(subject)?.name ?? subject}`);
+        : unread(`cell ${subject}`);
     case "withheld-code":
       return Failure.local(
         "The host withholds this cell's code",
@@ -329,7 +329,11 @@ const invalid = (opened: Hosts.Opened, error: Edit.InvalidEditError) => {
         "Pass the cell's full `code`.",
       );
     case "unknown-parameter":
-      return Failure.local("Unknown parameter", error.message, parameters);
+      return Failure.local(
+        "Unknown parameter",
+        error.message,
+        "Call notebook_read and pass a name from the cell's `parameters` with that cell's `id`.",
+      );
     case "parameter-mismatch":
       return Failure.local(
         "The value does not fit",
@@ -340,13 +344,10 @@ const invalid = (opened: Hosts.Opened, error: Edit.InvalidEditError) => {
       return Failure.local(
         "The changes conflict",
         error.message,
-        "Change each cell once, and leave deleted cells out of `set_order`.",
+        "Change each cell once, leave deleted cells out of `set_order`, and place new cells either with `after` or `before` or in one `set_order`.",
       );
   }
 };
-
-const parameters =
-  "Call notebook_read and use a name from a cell's `parameters`, with `cell` when two cells declare it.";
 
 /** A catalog column as one line of SQL: its name, type, and constraints. */
 const column = (entry: typeof Sql.Column.Type) =>
