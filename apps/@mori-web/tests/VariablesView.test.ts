@@ -19,6 +19,8 @@ it.effect("names the transfer a segment reported for a read across engines", () 
 
     scene
       .loaded("notebook", snapshot)
+      .expect(HtmlLocator.role("list", { name: "Recorded inputs" }))
+      .toExist()
       .expect(
         Locator.inside(selected, Locator.text("Transfer · 3 B JSON, loaded in 2 ms")),
       )

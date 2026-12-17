@@ -39,7 +39,7 @@ import type { Asked, Question } from "./Bridge.ts";
 /** Reads what the person sees of the workspace. */
 const WorkspaceRead = Tool.make("workspace_read", {
   description:
-    "Returns what the person sees: the host and notebook, the selected cell, the open panes by view id, with the Canvas pane open its arrangement and the cells in view, and `tables`, one entry per open pane that shows the selected cell's table. Pass an entry's `execution_id`, `revision` and `query` to relation_query to read the rows the person sees in that pane, and change `offset` and `limit` to page the rest. After the cell runs again, call workspace_read again.",
+    "Returns the host, notebook, selected cell, open panes and Canvas viewport. Each entry in `tables` describes a copy of the selected cell's table. `index` is the zero-based pane position and `node` identifies the Canvas cell or frame. Pass `execution_id`, `revision` and `query` to relation_query for its rows. Read again after a rerun.",
   parameters: Schema.Struct({}),
   success: Schema.Json,
   failure: Failure.Failure,

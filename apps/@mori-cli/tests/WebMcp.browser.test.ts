@@ -48,13 +48,16 @@ const files = [
   "frame",
   "native",
 ];
-/** A table of 680 rows, which no other case opens. */
+/** Two different tables and a scalar in the same document. */
 const records = [
   "// @cell records",
   'Array.from({ length: 680 }, (_, score) => ({ group: score % 2 ? "odd" : "even", score, note: "sample" }));',
   "",
   "// @cell rate",
   "const rate = 2;",
+  "",
+  "// @cell second",
+  "Array.from({ length: 5 }, (_, n) => ({ n }));",
   "",
 ].join("\n");
 // The polyfill's standalone build installs `document.modelContext` as soon as it runs.
@@ -96,6 +99,7 @@ beforeAll(async () => {
     ),
   );
   await NodeFs.writeFile(NodePath.join(notebooks, "records.js"), records);
+  await NodeFs.writeFile(NodePath.join(notebooks, "tiles.js"), records);
   const requests = NodePath.join(directory, "requests");
   await NodeFs.mkdir(requests);
   await NodeFs.writeFile(
@@ -275,6 +279,8 @@ const Shown = Schema.Struct({
 /** A table workspace_read lists: its pane and the parameters of relation_query. */
 const ShownTable = Schema.Struct({
   pane: Schema.String,
+  index: Schema.Number,
+  node: Schema.NullOr(Schema.String),
   execution_id: Schema.String,
   revision: Schema.String,
   query: Relations.Query,
@@ -724,8 +730,17 @@ it("reads the rows a person filtered in one pane through workspace_read and rela
   try {
     await workspace(page, "records");
     await call(page, "runtime_run");
-    const [cell, other] = await ids(page, ["records", "rate"]);
-    await call(page, "workspace_show", { cell, panes: ["notebook", "results"] });
+    const [cell, other, second] = await ids(page, ["records", "rate", "second"]);
+    const opened = await call(page, "workspace_show", {
+      cell,
+      panes: ["notebook", "results"],
+    });
+    expect(opened).toMatchObject({
+      tables: [
+        { pane: "notebook", index: 0, node: null },
+        { pane: "results", index: 1, node: null },
+      ],
+    });
     const results = page.getByRole("region", { name: "Results view" });
     const table = results.getByRole("region", { name: "Table output for records" });
     const grid = table.getByRole("grid", { name: "Rows of records" });
@@ -757,7 +772,7 @@ it("reads the rows a person filtered in one pane through workspace_read and rela
       .poll(() => grid.getByRole("gridcell").nth(1).textContent())
       .toBe("679");
 
-    // The Notebook pane's own table of the cell keeps no filters, and lists second.
+    // Each pane keeps its own query, even when both show the same cell.
     await expect
       .poll(async () => (await tablesRead(page)).map((shown) => shown.pane))
       .toEqual(["notebook", "results"]);
@@ -808,9 +823,68 @@ it("reads the rows a person filtered in one pane through workspace_read and rela
     const again = (await tablesRead(page)).find((shown) => shown.pane === "results");
     expect(again?.query).toEqual(filtered.query);
 
-    await call(page, "workspace_show", { cell: other });
-    await expect.poll(() => tablesRead(page)).toEqual([]);
+    await table.getByRole("button", { name: "Jump to row", exact: true }).click();
+    const jump = table.getByRole("spinbutton", { name: "Jump to row" });
+    await jump.fill("51");
+    await jump.press("Enter");
+    await table.getByText(/^51–\d+ of 339 rows · 680 total$/).waitFor();
+    const [, scrolled] = await tablesRead(page);
+    if (scrolled === undefined) {
+      throw new Error("Expected the scrolled table");
+    }
+    expect(scrolled.query).toMatchObject({ offset: 50 });
+    const next = Schema.decodeUnknownSync(Relations.Page)(
+      await call(page, "relation_query", {
+        execution_id: scrolled.execution_id,
+        revision: scrolled.revision,
+        query: Schema.encodeSync(Relations.Query)(scrolled.query),
+      }),
+    );
+    expect(next.rows[0]?.map(String)).toEqual(["odd", "579"]);
+    await grid
+      .locator('[aria-rowindex="52"]')
+      .getByRole("gridcell", { name: "579", exact: true })
+      .waitFor();
+
+    const changed = await call(page, "workspace_show", {
+      cell: second,
+      panes: ["notebook", "notebook"],
+    });
+    expect(changed).toMatchObject({
+      tables: [
+        { pane: "notebook", index: 0 },
+        { pane: "notebook", index: 1 },
+      ],
+    });
+    const copies = await tablesRead(page);
+    expect(copies[0]?.execution_id).not.toBe(again?.execution_id);
+    expect(copies[0]?.execution_id).toBe(copies[1]?.execution_id);
+    expect(await call(page, "workspace_show", { cell: other })).toMatchObject({
+      tables: [],
+    });
   } finally {
     await page.close();
   }
 }, 90_000);
+
+it("reports each copy of the selected table in a Canvas frame and a cell", async () => {
+  const page = await open();
+  try {
+    await workspace(page, "tiles");
+    await call(page, "runtime_run");
+    const [cell] = await ids(page, ["records"]);
+    const edited = await call(page, "canvas_edit", {
+      canvas: { frames: [{ id: "totals", title: "Totals", layout: "records" }] },
+    });
+    expect(edited).toMatchObject({ canvas: { frames: [{ id: "totals" }] } });
+    await call(page, "workspace_show", { cell, panes: ["canvas"] });
+    await expect
+      .poll(() => tablesRead(page))
+      .toMatchObject([
+        { pane: "canvas", index: 0, node: cell },
+        { pane: "canvas", index: 0, node: "frame:totals" },
+      ]);
+  } finally {
+    await page.close();
+  }
+}, 60_000);

@@ -996,11 +996,11 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
           Bridge.ReportWorkspace.make({
             id,
             workspace: { ...target, cell, panes: shown },
+            route: question._tag === "Show" ? route : null,
             canvas: shown.includes(Registry.canvas.id),
             framed,
             table:
-              live?.cells.find((each) => each.id === cell)?.output?.relation
-                ?.execution_id ?? null,
+              live?.cells.find((each) => each.id === cell)?.output?.relation ?? null,
           }).pipe(Command.asNoop);
 
         switch (question._tag) {
@@ -1069,15 +1069,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
             const framed = (question.cells ?? []).flatMap((reference) =>
               Option.toArray(Option.fromNullishOr(named(reference))),
             );
-            return $.run(
-              Router.patchSearch(
-                AppRoute,
-                route,
-                { cell: cell ?? undefined, panes: shown.join(",") },
-                { history: "push" },
-              ).pipe(Command.asNoop),
-              report(cell, shown, framed),
-            );
+            return $.run(report(cell, shown, framed));
           }
           case "Withdrawn":
             return $.model.consent === id

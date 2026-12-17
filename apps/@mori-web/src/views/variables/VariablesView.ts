@@ -137,66 +137,69 @@ const Reads = VariablesViewDef.fragment(
                 ? "Run this cell to see the values it reads."
                 : "This execution recorded no input reads.",
           )
-      : h.ol.class("vars-reads").children(
-          lineage.reads.map(({ consumer, read, producer, transfer, depth }) => {
-            const source =
-              producer === undefined || producer.cell === null
-                ? undefined
-                : cells.get(producer.cell);
-            const reader =
-              consumer.cell === null ? undefined : cells.get(consumer.cell);
+      : h.ol
+          .class("vars-reads")
+          .attr("aria-label", "Recorded inputs")
+          .children(
+            lineage.reads.map(({ consumer, read, producer, transfer, depth }) => {
+              const source =
+                producer === undefined || producer.cell === null
+                  ? undefined
+                  : cells.get(producer.cell);
+              const reader =
+                consumer.cell === null ? undefined : cells.get(consumer.cell);
 
-            return h.li
-              .key(JSON.stringify([consumer.id, read.name]))
-              .class("vars-read")
-              .attrs({ "data-transfer": transfer === undefined ? undefined : "" })
-              .style({ "--read-depth": String(Math.min(depth, 3)) })
-              .children(
-                h.div
-                  .class("vars-read-path")
-                  .children(
-                    h.code.class("vars-read-name").children(read.name),
-                    Icon(h, "arrow-right", 13),
-                    h.span.children(reader?.label ?? consumer.cell ?? "scratch"),
-                    consumer.engine !== null && Engine(h, consumer.engine),
-                  ),
-                h.div.class("vars-read-source").children(
-                  source === undefined
-                    ? h.span.children(
-                        read.revision === null
-                          ? "Unbound"
-                          : (producer?.cell ?? "Producer record unavailable"),
-                      )
-                    : h.button
-                        .class("vars-cell-label")
-                        .attrs({ type: "button", title: `Select ${source.label}` })
-                        .on(
-                          "click",
-                          VariablesViewMessage.SelectedCell({ cell: source.id }),
-                        )
-                        .children(source.label),
-                  producer !== undefined &&
-                    producer.engine !== null &&
-                    Engine(h, producer.engine),
-                  transfer !== undefined &&
-                    h.span
-                      .class("vars-transfer")
-                      .attr("title", `sha256 ${transfer.digest}`)
-                      .children(`Transfer · ${transferText(transfer)}`),
-                ),
-                source &&
-                  Object.hasOwn(snapshot.links, source.id) &&
-                  LinkedSource(h, snapshot.links[source.id], read),
-                read.revision !== null &&
+              return h.li
+                .key(JSON.stringify([consumer.id, read.name]))
+                .class("vars-read")
+                .attrs({ "data-transfer": transfer === undefined ? undefined : "" })
+                .style({ "--read-depth": String(Math.min(depth, 3)) })
+                .children(
                   h.div
-                    .class("vars-read-revision")
+                    .class("vars-read-path")
                     .children(
-                      h.code.children(read.revision.execution),
-                      h.span.children(`update ${read.revision.update}`),
+                      h.code.class("vars-read-name").children(read.name),
+                      Icon(h, "arrow-right", 13),
+                      h.span.children(reader?.label ?? consumer.cell ?? "scratch"),
+                      consumer.engine !== null && Engine(h, consumer.engine),
                     ),
-              );
-          }),
-        ),
+                  h.div.class("vars-read-source").children(
+                    source === undefined
+                      ? h.span.children(
+                          read.revision === null
+                            ? "Unbound"
+                            : (producer?.cell ?? "Producer record unavailable"),
+                        )
+                      : h.button
+                          .class("vars-cell-label")
+                          .attrs({ type: "button", title: `Select ${source.label}` })
+                          .on(
+                            "click",
+                            VariablesViewMessage.SelectedCell({ cell: source.id }),
+                          )
+                          .children(source.label),
+                    producer !== undefined &&
+                      producer.engine !== null &&
+                      Engine(h, producer.engine),
+                    transfer !== undefined &&
+                      h.span
+                        .class("vars-transfer")
+                        .attr("title", `sha256 ${transfer.digest}`)
+                        .children(`Transfer · ${transferText(transfer)}`),
+                  ),
+                  source &&
+                    Object.hasOwn(snapshot.links, source.id) &&
+                    LinkedSource(h, snapshot.links[source.id], read),
+                  read.revision !== null &&
+                    h.div
+                      .class("vars-read-revision")
+                      .children(
+                        h.code.children(read.revision.execution),
+                        h.span.children(`update ${read.revision.update}`),
+                      ),
+                );
+            }),
+          ),
 );
 
 /** What the selected cell defines and read, or one line asking for a selection. */

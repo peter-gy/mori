@@ -68,7 +68,6 @@ const host = (
   };
 
   const layer = Layer.mergeAll(
-    Router.memory({ routes: AppRoute, url }),
     App.Authenticate.toLayer(() =>
       Effect.succeed(App.AppMessage.SucceededAuthenticate({ canRegisterHosts: true })),
     ),
@@ -184,7 +183,10 @@ const host = (
     NoopHtmlHost,
     // Node has no WebMCP, so the agent registers no tools and reaches no gateway.
     Agent.layer.pipe(Layer.provide(Gateway.layer({ origin: "http://127.0.0.1:9" }))),
-  ).pipe(Layer.provideMerge(TestHost.layer()));
+  ).pipe(
+    Layer.provideMerge(Router.memory({ routes: AppRoute, url })),
+    Layer.provideMerge(TestHost.layer()),
+  );
 
   return { sent, opened, layer };
 };

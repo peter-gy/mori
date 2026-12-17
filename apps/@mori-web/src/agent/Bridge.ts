@@ -16,6 +16,7 @@
  *
  * @module
  */
+import { WorkspaceRoute } from "../routes.ts";
 import * as Failure from "@mori/agent/Failure";
 import type * as Snapshot from "@mori/view/Snapshot";
 import * as Table from "@mori/view/Table";
@@ -30,7 +31,7 @@ import {
   Stream,
   SubscriptionRef,
 } from "effect";
-import { Command, Subscription } from "effect/ui";
+import { Command, Router, Subscription } from "effect/ui";
 
 /** What `workspace_show` changes: the selected cell, the panes, and the framed cells. */
 export const Show = {
@@ -100,10 +101,9 @@ export interface Offer {
 }
 
 /**
- * How long a framing waits for a Canvas pane that never reports, as one whose notebook
- * stream failed, before the call answers with what the page shows.
+ * How long a workspace tool waits for a route or the Canvas camera to settle.
  */
-const unframed = "10 seconds";
+const renderTimeout = "10 seconds";
 
 /** The questions tool calls wait on, their answers, and the framing they ask for. */
 export class Bridge extends Context.Service<
@@ -142,7 +142,7 @@ export class Bridge extends Context.Service<
             const rests = yield* Deferred.make<void>();
             resting.set(shown.key, rests);
             yield* SubscriptionRef.set(framing, shown);
-            yield* Deferred.await(rests).pipe(Effect.timeoutOption(unframed));
+            yield* Deferred.await(rests).pipe(Effect.timeoutOption(renderTimeout));
           }).pipe(
             Effect.ensuring(
               Effect.andThen(
@@ -230,51 +230,83 @@ const canvasShown = () => {
 
 const decodeShown = Schema.decodeUnknownOption(Table.Shown);
 
-/**
- * The tables that read `execution`, one per pane in order, each with its view id and
- * the query `relation_query` takes to read the rows it shows.
- */
-const tablesShown = (execution: string | null) =>
-  execution === null
+const Selected = Schema.Struct({
+  execution_id: Schema.String,
+  revision: Schema.String,
+});
+
+/** A pane may appear twice, and a canvas frame may repeat a cell's table. */
+const tablesShown = (selected: typeof Selected.Type | null) =>
+  selected === null
     ? []
-    : [...document.querySelectorAll<HTMLElement>(".pane[data-view]")].flatMap((pane) =>
-        [...pane.querySelectorAll<HTMLElement>("[data-relation-query]")].flatMap(
-          (table) =>
-            Option.match(decodeShown(table.dataset.relationQuery), {
-              onNone: () => [],
-              onSome: (shown) =>
-                shown.execution_id === execution
-                  ? [{ pane: pane.dataset.view ?? "", ...shown }]
-                  : [],
-            }),
-        ),
+    : [...document.querySelectorAll<HTMLElement>(".pane[data-view]")].flatMap(
+        (pane, index) =>
+          [...pane.querySelectorAll<HTMLElement>("[data-relation-query]")].flatMap(
+            (table) => {
+              const decoded = decodeShown(table.dataset.relationQuery);
+              if (Option.isNone(decoded)) {
+                return [];
+              }
+              const shown = decoded.value;
+              if (
+                shown.execution_id !== selected.execution_id ||
+                shown.revision !== selected.revision
+              ) {
+                return [];
+              }
+              const node = table.closest<HTMLElement>("[data-node]")?.dataset.node;
+              return [
+                { pane: pane.dataset.view ?? "", index, node: node ?? null, ...shown },
+              ];
+            },
+          ),
       );
 
-/**
- * Answers question `id` with what the workspace shows, after the Canvas pane, when it
- * is one of `panes`, has drawn and its camera rests on `framed`. `table` is the
- * execution whose table the selected cell shows, or null without one.
- */
+/** Reports the committed layout and the queries for the selected table revision. */
 export class ReportWorkspace extends Command.Service<ReportWorkspace>()(
   "web/Agent/ReportWorkspace",
   {
     args: {
       id: Schema.Number,
       workspace: Workspace,
+      route: Schema.NullOr(WorkspaceRoute),
       canvas: Schema.Boolean,
       framed: Schema.Array(Schema.String),
-      table: Schema.NullOr(Schema.String),
+      table: Schema.NullOr(Selected),
     },
   },
 ) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const bridge = yield* Bridge;
-      return ({ id, workspace, canvas, framed, table }) =>
+      const router = yield* Router.Router;
+      return ({ id, workspace, canvas, framed, table, route }) =>
         Effect.gen(function* () {
-          // The pane may open with this change, and reports once it has drawn.
+          if (route !== null) {
+            const outcome = yield* router.patchSearch(
+              route,
+              { cell: workspace.cell ?? undefined, panes: workspace.panes.join(",") },
+              { history: "push" },
+            );
+            if (outcome !== "navigated") {
+              return yield* bridge.answer(id, { _tag: "Declined" });
+            }
+          }
+          const seq = router.location().seq;
+          const settled = yield* router.settled.pipe(
+            Stream.filter((event) => event.location.seq >= seq),
+            Stream.runHead,
+            Effect.timeoutOption(renderTimeout),
+            Effect.map(Option.flatten),
+          );
+          if (Option.isNone(settled) || settled.value.location.seq !== seq) {
+            return yield* bridge.answer(id, { _tag: "Declined" });
+          }
           if (canvas) {
             yield* bridge.frame({ key: `agent:${id}`, cells: framed });
+          }
+          if (router.location().seq !== seq) {
+            return yield* bridge.answer(id, { _tag: "Declined" });
           }
           yield* bridge.answer(id, {
             _tag: "Confirmed",

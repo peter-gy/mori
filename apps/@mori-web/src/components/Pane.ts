@@ -4,7 +4,7 @@
  *
  * @module
  */
-import { UiSchema } from "effect/ui";
+import { Router, UiSchema } from "effect/ui";
 import { Select } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
 import { Icon, TipButton, isIconName } from "@mori/design";
@@ -40,6 +40,19 @@ const PaneProps = Schema.Struct({
   capabilities: Schema.Literals(["loading", "ready", "failed"]),
   canSplit: Schema.Boolean,
   canClose: Schema.Boolean,
+});
+
+// Keep the route unsettled until the lazy view has replaced its fallback.
+const Loading = Html.component({
+  name: "LoadingPane",
+  props: Schema.Struct({}),
+  model: Schema.Null,
+  message: Schema.Never,
+}).make({
+  init: () => null,
+  update: ($) => $.model,
+  subscriptions: () => [Router.unsettled],
+  view: (h) => h.text(""),
 });
 
 /** Builds the pane component around the views it can show. */
@@ -192,7 +205,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) =>
                   },
                   fallback: (result) =>
                     result._tag === "Initial"
-                      ? h.text("")
+                      ? Loading(h, {})
                       : h.p
                           .class("pane-missing md-caption")
                           .children(

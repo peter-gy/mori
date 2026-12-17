@@ -170,6 +170,35 @@ it.effect("lists the cells a manual cell holds apart, with no Run button", () =>
   }),
 );
 
+it.effect("shows stale cells without run controls on a read-only document", () =>
+  Effect.gen(function* () {
+    const scene = yield* HtmlScene.make(RunsView, props);
+    scene
+      .loaded("notebook", {
+        ...forecast(["unexecuted", "unexecuted", "unexecuted"]),
+        operations: [],
+      })
+      .expect(Locator.text("Never ran", { exact: false }))
+      .toExist()
+      .expect(HtmlLocator.role("button", { name: /^Run / }))
+      .toBeAbsent();
+  }),
+);
+
+it.effect("clears the selection when the selected lane is pressed again", () =>
+  Effect.gen(function* () {
+    const scene = yield* HtmlScene.make(RunsView, {
+      host: "compose",
+      notebook: "n1",
+      selected: "tier",
+    });
+    scene
+      .loaded("notebook", tier("current", "running"))
+      .click(lane("JavaScript", "tier", "running"))
+      .emitted(View.Events.Selected({ cell: null }));
+  }),
+);
+
 it.effect("offers no Run button until the snapshot's results arrive", () =>
   Effect.gen(function* () {
     const scene = yield* HtmlScene.make(RunsView, props);

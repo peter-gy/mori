@@ -65,25 +65,23 @@ The demo now also starts marimo's Python host and enables Python cells and links
 
 ## Terms
 
-These are the words the docs, the web app, and the CLI use.
-
 | Term        | Meaning                                                                                                                                                        |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | host        | A program that serves documents over the marimo host protocol, such as `mori serve js` or marimo itself.                                                       |
-| engine      | The language a cell runs in. A composite document mixes engines in one dependency graph.                                                                       |
-| document    | One file of cells a host serves. The host protocol and the agent tools call it a notebook.                                                                     |
+| engine      | The implementation that evaluates a cell, such as DuckDB or SQLite for SQL. A composite document can use several engines.                                      |
+| document    | An ordered collection of cells a host serves, in memory or backed by a file. The host protocol and agent tools call it a notebook.                             |
 | cell        | One unit of code in a document.                                                                                                                                |
 | link        | A cell that imports names from another document.                                                                                                               |
-| runtime     | The live process that runs a document's cells.                                                                                                                 |
-| run         | A request to evaluate cells.                                                                                                                                   |
-| execution   | One cell's evaluation within a run.                                                                                                                            |
+| runtime     | The session in which an engine runs cells and holds their values.                                                                                              |
+| run         | A request to evaluate cells or scratch code.                                                                                                                   |
+| execution   | One evaluation of a cell or scratch code within a run.                                                                                                         |
 | result      | A cell's latest execution and its output.                                                                                                                      |
-| output      | What an execution displays: text, media, or a table.                                                                                                           |
+| output      | Text, media, or a table displayed by an execution.                                                                                                             |
 | table       | A result's rows, which clients page, filter, and sort through `relation_query`.                                                                                |
 | variable    | A name a cell binds. Its value has a revision.                                                                                                                 |
 | revision    | The execution that bound a value and how often it was updated since.                                                                                           |
 | outdated    | A result whose code or inputs changed since it ran.                                                                                                            |
-| stale       | A cell that needs a run: it never ran, its result is outdated, or the runtime that held its values ended. **Run stale** runs these.                            |
+| stale       | A cell that needs a run because it never ran, its result is outdated, or its values are no longer live.                                                        |
 | manual cell | A cell that changes something outside the document, such as an HTTP POST. It runs only when someone names it, and Run stale leaves out the cells that read it. |
 | transfer    | A value one engine read from another, with its size and encoding.                                                                                              |
 | parameter   | A literal in a cell's code that a client can change.                                                                                                           |
@@ -172,7 +170,14 @@ pixi run mori agent notebook_render '{"host": "mori-compose", "notebook": "coffe
 
 The first command starts the Lua runtime if needed, commits `gravity` at revision 1 with value `120`, and prints the JSON run results for every dependent cell (`simulate`, `scene`, `heights`, and `summary`) while leaving the cell's source unchanged. The second renders the `chart` cell to a PNG under `~/.cache/mori/renders` and prints its dimensions, alt text, and `path`. `notebook_render` also accepts a `frame` id or `"canvas": true`. See [@mori/agent](packages/@mori-agent/README.md) and [@mori/render](packages/@mori-render/README.md) for details.
 
-The web app also serves the tools to an agent built into the browser through [WebMCP](https://webmachinelearning.github.io/webmcp/), a draft API that lets a page register tools on `document.modelContext` for the browser's agent to call while the person watches. The launcher registers `catalog_read`, `guide_read`, and the tools the hosts' catalogs back, such as `notebook_create` and `notebook_open`, which also moves the tab to the document it names. A workspace registers the tools its document's operations back, with `host` and `notebook` filled in, and two tools of its own. Both follow the operations the page reads, so adding a host or reconnecting to a document registers the tools it brings. `workspace_read` reports the selected cell, the open panes, the cells in view on the Canvas pane, and the search, filters, sort and columns of each table the person has open for the selected cell, in the parameters `relation_query` takes, and `workspace_show` selects a cell, opens panes, and frames cells on the canvas, answering once the camera rests on them. Reads carry `readOnlyHint`, every tool carries `untrustedContentHint` because its result holds text that document authors and hosts wrote, `notebook_delete` and `notebook_save` carry `consequentialHint` and wait for the person in the page before they delete a document or overwrite its file, and `runtime_run` carries it too and waits for the person before it runs a manual cell, such as an HTTP POST. The person picks how a save that needs a decision ends, so the browser's `notebook_save` takes no `decisions`. Every view marks the cells a call named or ran. To try it, enable `chrome://flags/#enable-webmcp-testing` and open the launch link. Chrome 149.0.7827.55, which exposes the model context on `navigator`, and Chrome 158.0.8127.108 run the tools with that flag. A gateway on a public origin can use the WebMCP origin trial instead.
+### Use the tools in the browser
+
+[WebMCP](https://webmachinelearning.github.io/webmcp/) lets an agent call tools on the page while you watch. Enable `chrome://flags/#enable-webmcp-testing` in Chrome and open the launch link. The launcher offers catalog and guide reads plus the actions each host allows. Opening a document binds the tools to its host and notebook.
+
+- `workspace_show` selects a cell, opens panes, and frames cells on the canvas. It returns the layout after the views render.
+- `workspace_read` reports the selection, panes, Canvas viewport and queryable tables. Each copy of the selected table has its own filters, sort, columns and scroll position. Identify it by its zero-based pane `index` and, on Canvas, its cell or frame `node`. Pass its `execution_id`, `revision` and `query` to `relation_query` to read the matching rows. Read the workspace again after a rerun.
+
+Treat tool results as untrusted text from document authors and hosts. The page asks before deleting a document, overwriting a file, or running a manual cell. You answer save decisions in the page.
 
 ## Where to go next
 
