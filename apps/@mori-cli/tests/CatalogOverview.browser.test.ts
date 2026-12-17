@@ -170,6 +170,8 @@ it.each(scenarios)(
         name: "Table output for skewed_view",
       });
       await full.getByText(/of 150 rows/).waitFor();
+      // relation_query cannot address a catalog relation, so workspace_read omits it.
+      expect(await full.getAttribute("data-relation-query")).toBeNull();
 
       // A header names its column and type, and describes the summary under its bars.
       const metric = full.getByRole("columnheader", { name: "metric, INTEGER" });

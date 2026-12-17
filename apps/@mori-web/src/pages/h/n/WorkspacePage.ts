@@ -998,6 +998,9 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
             workspace: { ...target, cell, panes: shown },
             canvas: shown.includes(Registry.canvas.id),
             framed,
+            table:
+              live?.cells.find((each) => each.id === cell)?.output?.relation
+                ?.execution_id ?? null,
           }).pipe(Command.asNoop);
 
         switch (question._tag) {

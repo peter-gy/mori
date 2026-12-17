@@ -12,6 +12,7 @@ import * as NodeUrl from "node:url";
 import * as AgentTools from "@mori/agent/Tools";
 import * as WebMcp from "@mori/agent/WebMcp";
 import * as Host from "@mori/core/Host";
+import * as Relations from "@mori/protocol/Relations";
 import { make as hurlHost } from "@mori/hurl/host";
 import * as GitHub from "@mori/hurl/testing/GitHub";
 import { implementation as Js } from "@mori/js/host";
@@ -47,6 +48,15 @@ const files = [
   "frame",
   "native",
 ];
+/** A table of 680 rows, which no other case opens. */
+const records = [
+  "// @cell records",
+  'Array.from({ length: 680 }, (_, score) => ({ group: score % 2 ? "odd" : "even", score, note: "sample" }));',
+  "",
+  "// @cell rate",
+  "const rate = 2;",
+  "",
+].join("\n");
 // The polyfill's standalone build installs `document.modelContext` as soon as it runs.
 const polyfill = NodePath.join(
   NodePath.dirname(NodeUrl.fileURLToPath(import.meta.resolve("@w3c/webmcp-polyfill"))),
@@ -85,6 +95,7 @@ beforeAll(async () => {
       NodeFs.writeFile(NodePath.join(notebooks, `${name}.js`), source),
     ),
   );
+  await NodeFs.writeFile(NodePath.join(notebooks, "records.js"), records);
   const requests = NodePath.join(directory, "requests");
   await NodeFs.mkdir(requests);
   await NodeFs.writeFile(
@@ -244,6 +255,30 @@ const Shown = Schema.Struct({
     }),
   ),
 });
+
+/** A table workspace_read lists: its pane and the parameters of relation_query. */
+const ShownTable = Schema.Struct({
+  pane: Schema.String,
+  execution_id: Schema.String,
+  revision: Schema.String,
+  query: Relations.Query,
+});
+
+/** The tables workspace_read lists. */
+const tablesRead = async (page: Playwright.Page) =>
+  Schema.decodeUnknownSync(Schema.Struct({ tables: Schema.Array(ShownTable) }))(
+    await call(page, "workspace_read"),
+  ).tables;
+
+/** The text of each row a grid shows, cell by cell. */
+const gridRows = (grid: Playwright.Locator) =>
+  grid
+    .locator('[role="row"]:has([role="gridcell"])')
+    .evaluateAll((rows) =>
+      rows.map((row) =>
+        [...row.querySelectorAll('[role="gridcell"]')].map((cell) => cell.textContent),
+      ),
+    );
 
 /** The ids of the cells `names` names in the workspace's notebook. */
 const ids = async (page: Playwright.Page, names: ReadonlyArray<string>) => {
@@ -643,6 +678,102 @@ it("asks the person before an agent runs a manual cell, an unknown one, or code 
       }),
     )(await call(page, "notebook_read"));
     expect(read.cells.find((cell) => cell.name === "issue")?.status).toBe("unexecuted");
+  } finally {
+    await page.close();
+  }
+}, 90_000);
+
+it("reads the rows a person filtered in one pane through workspace_read and relation_query", async () => {
+  const page = await open();
+  try {
+    await workspace(page, "records");
+    await call(page, "runtime_run");
+    const [cell, other] = await ids(page, ["records", "rate"]);
+    await call(page, "workspace_show", { cell, panes: ["notebook", "results"] });
+    const results = page.getByRole("region", { name: "Results view" });
+    const table = results.getByRole("region", { name: "Table output for records" });
+    const grid = table.getByRole("grid", { name: "Rows of records" });
+    await table.getByText(/^1–\d+ of 680 rows$/).waitFor();
+
+    await table.getByRole("button", { name: "Search rows" }).click();
+    await table.getByRole("searchbox", { name: "Search rows" }).fill("odd");
+    await table.getByText(/^1–\d+ of 340 rows · 680 total$/).waitFor();
+    await table
+      .getByRole("button", { name: "Column score: summary and filters" })
+      .click();
+    const summary = table.getByRole("dialog", { name: "Column score" });
+    await summary
+      .getByRole("combobox", { name: "Filter operator for score" })
+      .selectOption("gte");
+    await summary.getByRole("textbox", { name: "Filter value for score" }).fill("3");
+    await summary.getByRole("button", { name: "Add filter" }).click();
+    await summary.getByRole("button", { name: "Descending" }).click();
+    await page.keyboard.press("Escape");
+    await table
+      .getByRole("button", { name: "Column note: summary and filters" })
+      .click();
+    await table
+      .getByRole("dialog", { name: "Column note" })
+      .getByRole("button", { name: "Hide column" })
+      .click();
+    await table.getByText(/^1–\d+ of 339 rows · 680 total$/).waitFor();
+    await expect
+      .poll(() => grid.getByRole("gridcell").nth(1).textContent())
+      .toBe("679");
+
+    // The Notebook pane's own table of the cell keeps no filters, and lists second.
+    await expect
+      .poll(async () => (await tablesRead(page)).map((shown) => shown.pane))
+      .toEqual(["notebook", "results"]);
+    const [plain, filtered] = await tablesRead(page);
+    expect(plain?.query).toMatchObject({ kind: "page", search: "", filters: [] });
+    expect(filtered?.query).toMatchObject({
+      kind: "page",
+      search: "odd",
+      filters: [{ column: 1, op: "gte", value: "3" }],
+      sort: [{ column: 1, direction: "desc" }],
+      columns: [0, 1],
+    });
+    if (filtered === undefined) {
+      throw new Error("Expected the Results pane's table");
+    }
+    const address = {
+      execution_id: filtered.execution_id,
+      revision: filtered.revision,
+      query: Schema.encodeSync(Relations.Query)(filtered.query),
+    };
+    const read = Schema.decodeUnknownSync(Relations.Page)(
+      await call(page, "relation_query", address),
+    );
+    expect(read.total).toBe(339);
+    const shown = await gridRows(grid);
+    expect(shown.length).toBeGreaterThan(4);
+    expect(shown).toEqual(
+      read.rows.slice(0, shown.length).map((row) => row.map(String)),
+    );
+
+    // A rerun replaces the execution, so the old entry fails and a new read names it.
+    const article = page
+      .getByRole("region", { name: "Notebook view" })
+      .getByRole("article", { name: /records/ });
+    await article.hover();
+    await article.getByRole("button", { name: "Run cell", exact: true }).click();
+    await expect
+      .poll(
+        async () =>
+          (await tablesRead(page)).find((shown) => shown.pane === "results")
+            ?.execution_id,
+      )
+      .not.toBe(filtered.execution_id);
+    const refused = Schema.decodeUnknownSync(
+      Schema.Struct({ problem: Schema.Struct({ status: Schema.Number }) }),
+    )(await call(page, "relation_query", address));
+    expect([404, 412]).toContain(refused.problem.status);
+    const again = (await tablesRead(page)).find((shown) => shown.pane === "results");
+    expect(again?.query).toEqual(filtered.query);
+
+    await call(page, "workspace_show", { cell: other });
+    await expect.poll(() => tablesRead(page)).toEqual([]);
   } finally {
     await page.close();
   }

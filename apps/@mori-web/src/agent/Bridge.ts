@@ -18,6 +18,7 @@
  */
 import * as Failure from "@mori/agent/Failure";
 import type * as Snapshot from "@mori/view/Snapshot";
+import * as Table from "@mori/view/Table";
 import {
   Context,
   Deferred,
@@ -227,9 +228,32 @@ const canvasShown = () => {
   return { arrangement: canvas.dataset.arrangement ?? null, cells };
 };
 
+const decodeShown = Schema.decodeUnknownOption(Table.Shown);
+
+/**
+ * The tables that read `execution`, one per pane in order, each with its view id and
+ * the query `relation_query` takes to read the rows it shows.
+ */
+const tablesShown = (execution: string | null) =>
+  execution === null
+    ? []
+    : [...document.querySelectorAll<HTMLElement>(".pane[data-view]")].flatMap((pane) =>
+        [...pane.querySelectorAll<HTMLElement>("[data-relation-query]")].flatMap(
+          (table) =>
+            Option.match(decodeShown(table.dataset.relationQuery), {
+              onNone: () => [],
+              onSome: (shown) =>
+                shown.execution_id === execution
+                  ? [{ pane: pane.dataset.view ?? "", ...shown }]
+                  : [],
+            }),
+        ),
+      );
+
 /**
  * Answers question `id` with what the workspace shows, after the Canvas pane, when it
- * is one of `panes`, has drawn and its camera rests on `framed`.
+ * is one of `panes`, has drawn and its camera rests on `framed`. `table` is the
+ * execution whose table the selected cell shows, or null without one.
  */
 export class ReportWorkspace extends Command.Service<ReportWorkspace>()(
   "web/Agent/ReportWorkspace",
@@ -239,13 +263,14 @@ export class ReportWorkspace extends Command.Service<ReportWorkspace>()(
       workspace: Workspace,
       canvas: Schema.Boolean,
       framed: Schema.Array(Schema.String),
+      table: Schema.NullOr(Schema.String),
     },
   },
 ) {
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const bridge = yield* Bridge;
-      return ({ id, workspace, canvas, framed }) =>
+      return ({ id, workspace, canvas, framed, table }) =>
         Effect.gen(function* () {
           // The pane may open with this change, and reports once it has drawn.
           if (canvas) {
@@ -253,7 +278,11 @@ export class ReportWorkspace extends Command.Service<ReportWorkspace>()(
           }
           yield* bridge.answer(id, {
             _tag: "Confirmed",
-            result: { ...workspace, canvas: canvasShown() },
+            result: {
+              ...workspace,
+              canvas: canvasShown(),
+              tables: tablesShown(table),
+            },
           });
         });
     }),

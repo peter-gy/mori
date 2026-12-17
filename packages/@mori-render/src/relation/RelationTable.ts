@@ -177,6 +177,8 @@ function pageQuery(model: RelationTableModel, offset = model.offset): Table.Page
   return model.columns.length === 0 ? request : { ...request, columns: model.columns };
 }
 
+const encodeShown = Schema.encodeSync(Table.Shown);
+
 const sqlSelection = (model: RelationTableModel): Relations.ExportSelection => ({
   ...filtersOf(model),
   columns: model.columns,
@@ -1855,6 +1857,14 @@ export const RelationTable = RelationTableDef.make({
           .attrs({
             "aria-label": `Table output for ${props.label}`,
             "data-distributions": view.distributions ? "" : undefined,
+            "data-relation-query":
+              props.data.source.kind === "host"
+                ? encodeShown({
+                    execution_id: props.data.source.execution,
+                    revision: props.data.source.revision,
+                    query: pageQuery(model),
+                  })
+                : undefined,
           })
           .children(
             Caption(h, model, view, menu),
