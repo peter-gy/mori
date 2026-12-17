@@ -2,16 +2,17 @@
 
 This document is the design of `@mori/compose`, the host that serves composite notebooks:
 the cell model, execution and freshness across engines, how values cross between engines,
-the protocol surface, the packages it touches, and the tests that hold it to the contract.
+the protocol surface, and the tests that hold it to the contract.
 It describes the mori workspace of 2026-11-28 and the marimo revision mori vendors,
 `748136961`. The [marimo host protocol](https://github.com/marimo-team/marimo/blob/main/protocols/host/spec.md)
 as marimo ships it, and stock marimo itself, stay fixed, so everything composite is built on
 the protocol's stable records or on features mori defines.
 
-The design is delivered in slices, each a working product ([11](#11-increments)), and
-[12](#12-status-and-open-work) says which have shipped and what remains open. Numbers such as
-#11416 are marimo pull requests, where the protocol's reasoning is recorded. The appendix
-summarizes how the design was reviewed.
+The design shipped in slices, each a working product, and a section names the slice that
+added a behavior where the order matters. Numbers such as #11416 are marimo pull requests,
+where the protocol's reasoning is recorded. [README Terms](../../README.md#terms) defines the
+words mori shares, such as document, stale, and transfer, and [2.1](#21-terms) adds the
+composite's own.
 
 ## Summary
 
@@ -61,8 +62,9 @@ in a JavaScript worker.
 
 Later slices add owned Python, **link cells** that import sampled values from notebooks on
 other hosts under an explicit grant, Arrow tables, and two mori-defined experimental
-features: `values`, which reads a variable's value at a revision, and `composite`, which
-publishes the state of a composite notebook's engines, links, and transfers.
+additions: the `values` feature, which reads a variable's value at a revision, and the
+`composite` extension, which publishes the state of a composite notebook's engines, links,
+and transfers.
 
 ## Decisions
 
@@ -75,8 +77,6 @@ publishes the state of a composite notebook's engines, links, and transfers.
 | Runs and freshness                   | A run plans against its accepted document and the matching analysis, executes as engine segments in a run-owned scope, and stamps `depends_on` with composite revisions                                                        | [3](#3-execution-and-freshness)                           |
 | Data plane                           | Export cells capture values inside the managed evaluation into a spool the composite process owns. Bridges materialize a fresh copy whenever the revision an engine reads changes. Links sample their sources                  | [4](#4-the-data-plane)                                    |
 | Protocol surface                     | The stable protocol unchanged. `values` and `composite` are mori features, needed from slice 3                                                                                                                                 | [5](#5-protocol-surface)                                  |
-| Packages                             | New `@mori/compose`, later `@mori/protocol`. The client stack moves in one atomic change when a mori client first needs a mori-defined operation                                                                               | [6](#6-packages-and-modules), [11](#11-increments)        |
-| First release                        | One DuckDB scalar read by one JavaScript cell, judged by a stock client                                                                                                                                                        | [11](#11-increments)                                      |
 
 ## 1. Principles
 
@@ -114,12 +114,19 @@ here.
 
 ### 2.1 Terms
 
+These terms name the composite's internals. [README Terms](../../README.md#terms) defines the
+words it shares with the rest of mori.
+
 - **Composite notebook**: a notebook that `@mori/compose` serves. Its document belongs to the
   composite and is stored in a composite document file.
-- **Engine**: a kind of host that evaluates cells of one language: `sql` (`@mori/sql` on an
-  in-memory DuckDB), `js` (`@mori/js`), `lua` (`@mori/lua`), and `python` (marimo).
-- **Engine cell**: a cell whose code starts with `%%sql`, `%%js`, `%%lua`, or `%%python`, or that
-  has no marker and is Python.
+- **Engine**: the language a cell runs in, evaluated by that engine's host: `sql` (`@mori/sql`
+  on an in-memory DuckDB), `js`, `lua`, `malloy`, `hurl`, and `r` (each by its `@mori`
+  package), and `python` (marimo). [Engines.ts](../../packages/@mori-compose/src/Engines.ts)
+  registers them.
+- **Engine cell**: a cell whose code starts with an engine's marker, such as `%%sql` or
+  `%%python`, or that has no marker and is Python.
+- **Plan** and **segment**: the order in which a run evaluates its cells, and one step of it in
+  one engine, which the composite reports as a `mori.segment` with the transfers it loaded.
 - **Projection**: a private notebook on an engine's host that holds one composite notebook's
   cells of that engine. Each composite notebook has an **analysis projection** and an
   **execution projection** per engine.
@@ -135,7 +142,7 @@ here.
 
 ### 2.2 A composite notebook
 
-The first slice's notebook has two cells. The demo of section [8](#8-the-demo) grows to this
+The first slice's notebook has two cells. The bundled examples grow to this
 document, where the engines meet through `segments`, `plan`, and `threshold`:
 
 ```text
@@ -1398,12 +1405,12 @@ marimo's two experimental features, `analysis` and `notebook.emit`. Slices 1 and
 nothing else to the protocol: export receipts are ordinary outputs of private executions on
 private notebooks.
 
-Later slices add two features of mori's own.
+Later slices add a feature and an extension of mori's own.
 
-| Feature     | Adds                                                                                        | Offered by                               | From    |
-| ----------- | ------------------------------------------------------------------------------------------- | ---------------------------------------- | ------- |
-| `values`    | the notebook endpoint `mori.value.read`, the problems `stale-revision` and `not-acceptable` | `@mori/sql`, `@mori/js`, `@mori/compose` | slice 3 |
-| `composite` | the objects `mori.composite`, `mori.links`, and `mori.segment`                              | `@mori/compose`                          | slice 5 |
+| Addition              | Adds                                                                                        | Offered by                               | From    |
+| --------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------- | ------- |
+| `values` feature      | the notebook endpoint `mori.value.read`, the problems `stale-revision` and `not-acceptable` | `@mori/sql`, `@mori/js`, `@mori/compose` | slice 3 |
+| `composite` extension | the objects `mori.composite`, `mori.links`, and `mori.segment`                              | `@mori/compose`                          | slice 5 |
 
 mori names its additions inside its own namespace, extending the rule the spec gives for
 custom event types: operations `mori.<object>.<action>`, object kinds `mori.<object>`,
@@ -1521,7 +1528,7 @@ Behavior, in the spec's terms:
 `@mori/core` answers the route with a raw `HttpServerResponse.stream` whose content type is
 the encoding the backend chose, as its `events` route answers with `text/event-stream`.
 
-### 5.3 The `composite` feature
+### 5.3 The `composite` extension
 
 The [feature spec](../../packages/@mori-protocol/extensions/composite/spec.md) defines each
 object's identity, lifetime, and reset behavior, with a stream example its tests decode.
@@ -1638,446 +1645,12 @@ export const Api = HostApi.prefix(basePath);
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `@marimo-team/client` and scripts on it | cells whose first line is a marker, analysis with `parents` across engines, runs, executions, variables, and freshness across engines |
 | moku                                    | the same, with its graph explainer drawing cross-engine edges                                                                         |
-| marimo's conformance suite              | a host that runs Python cells and offers no scratch, as the profile in [9.1](#91-conformance-profiles) records                        |
-| mori web                                | from slice 5, engine lanes, link states, transfers, and previews                                                                      |
+| marimo's conformance suite              | a host that runs Python cells and offers no scratch, as the conformance runs in CI record                                             |
+| mori web                                | engine lanes, link states, transfers, and previews                                                                                    |
 
-## 6. Packages and modules
+## 6. Testing and conformance
 
-### 6.1 Packages
-
-| Package                   | Role                                                                                                                                        | From    |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
-| `@mori/compose` (new)     | the composite host                                                                                                                          | slice 1 |
-| `@mori/core`              | the host engine. Takes over `DocumentFile` from `@mori/sql`, and adds `Transfer`, the spool interface and JSON contract every engine shares | slice 1 |
-| `@mori/sql`, `@mori/js`   | export and import cell forms, a spool option, lazy scheduling                                                                               | slice 1 |
-| `@mori/protocol` (new)    | the composed contract, mori features and problems, routing metadata                                                                         | slice 3 |
-| `@mori/clients`           | sessions, freshness, graph, auditor, and from slice 3 the client every mori client uses                                                     | slice 3 |
-| `@mori/view`, `@mori/web` | engine badges from the cell grammar in slice 1, composite state and previews from slice 5                                                   | slice 1 |
-| `@mori/gateway`           | Arrow passthrough for previews                                                                                                              | slice 5 |
-| `@mori/cli`               | `mori serve compose`, the demo                                                                                                              | slice 1 |
-
-### 6.2 `@mori/compose`
-
-```ts
-import * as Http from "@mori/core/Http";
-import { ComposeHost, Engines } from "@mori/compose";
-
-const host = ComposeHost.layer({
-  root: "mori-examples/compose",
-  engines: [Engines.sql, Engines.js],
-  onCellChange: "autorun",
-});
-
-const app = Http.toWebHandler(host, { token });
-```
-
-| Module           | Owns                                                                                                                                                                                |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ComposeHost.ts` | `layer(options)`: the project for `root`, signature discovery, document files through `FileStore`, notebook registration, the instance directory, engine hosts in the layer's scope |
-| `Coordinator.ts` | the `Backend`: the runtime lifecycle and, from slice 2, `prepare`, run-owned orchestration, the public record, fences, admission and revocation under one lock, shutdown            |
-| `Mirror.ts`      | one composite runtime's translation of its children's executions, revisions, outputs, inputs, and bindings into public ones                                                         |
-| `Run.ts`         | a composite run as the coordinator works on it: public executions, segments, and admitted attempts                                                                                  |
-| `Plan.ts`        | plans for `autorun` and `lazy` over the merged graph, currency, the capture and fresh-bridge rules, segments, skips across engines                                                  |
-| `Projection.ts`  | one engine's analysis and execution projections: private ids, generations with bridge and export cells, atomic writes against the document the child holds                          |
-| `Child.ts`       | one embedded child notebook: direct calls on its host, its records in log order through the host's follower within a byte budget, and waits for its analyses                        |
-| `Analysis.ts`    | the coordinator-owned analyses by document etag, the two-phase merge with per-engine reuse, composite diagnostics, cycles                                                           |
-| `Grammar.ts`     | the cell grammar: markers, kinds, bodies, and ranges                                                                                                                                |
-| `Engines.ts`     | the `Engine` interface, the `Connection` a launch answers with, which holds the engine host's service, and the `sql`, `js`, and from slice 2 `marimo` engines                       |
-| `Marimo.ts`      | spawning the private `marimo edit`, its project configuration, its process generations, the session-aware run and input adapter, the stdin probe (slice 2)                          |
-| `Spool.ts`       | the instance spool, receipts, handles, staging, pins, budgets, eviction, and the engine-facing `Transfer.Spool`                                                                     |
-| `Codec.ts`       | Arrow and `records-v1` (slice 4). The JSON contract lives in `@mori/core/Transfer`                                                                                                  |
-| `Python.ts`      | generated Python for bridge and export cells (slice 2)                                                                                                                              |
-| `Links.ts`       | grants, locators, sampling, link states, commits (slice 3)                                                                                                                          |
-| `Format.ts`      | the composite document signature over `@mori/core`'s `DocumentFile`                                                                                                                 |
-| `Examples.ts`    | `writeExamples(directory)`: the current slice's demo document, written into a directory it creates                                                                                  |
-
-The coordinator calls the embedded engines' host services directly. From slice 2
-`Marimo.ts` reaches the private marimo with `@marimo-team/client` over loopback, and from
-slice 3 with `@mori/clients/Client`.
-
-### 6.3 `@mori/core`
-
-| Change                                                                                                                                                                                                                  | Slice |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
-| `DocumentFile`: the length-prefixed document encoding with a per-format signature, taken over from `@mori/sql`'s scratch documents                                                                                      | 1     |
-| `Transfer`: the `Spool` interface a host hands its import and export cells, and the JSON contract as a bounded writer and a checking reader                                                                             | 1     |
-| `Host.Interface.follow(notebookId, deliver)`: the in-process form of a notebook stream, which hands every later record of the notebook to `deliver` inside the log's append                                             | 1     |
-| a null `key` on every `Host.Interface` mutation, which runs the mutation once without a receipt                                                                                                                         | 1     |
-| `Notebook.Interface.cancel`, `stop`, and `interrupt` answer with the record as the stream last published it once the backend's call returned, and `Backend.Context.report` records a report at once                     | 1     |
-| a lock per notebook for dispatch, start, stop, restart, interrupt, cancel, and input replies, and no backend call, `forget` included, under the host lock                                                               | 1     |
-| a restart's replacement is published once the old runtime ended, and its `start` goes out under the notebook's control ahead of any later command                                                                       | 1     |
-| `Host.Interface.removeNotebook(id, { requestId, store })`, whose `store` deletes what the project's store holds and tries a refused deletion again until it succeeds, and which removes only the catalog entry it found | 1     |
-| `Host.ProjectOptions.delete` called again for a notebook the catalog dropped, removing only what the notebook held while it was listed                                                                                  | 1     |
-| `runtimeId` on `Event.Scheduled`, so a run an ended runtime scheduled is dropped                                                                                                                                        | 1     |
-| a command's decision, its backend call, and an owed start run to their end once the host lock is held, and a reply whose delivery fails ends its input's run                                                            | 1     |
-| `at` on `Event.Started` and `Event.Completed`, the time the engine gave                                                                                                                                                 | 1     |
-| `StreamLog.Log.follow` detaches a follower that throws                                                                                                                                                                  | 1     |
-| `internal/engine.ts`, the one holder of a notebook's backend, which suspends every call, answers every throw, defect, and failure as a `Fault`, counts the calls in flight, and has teardown wait for them              | 1     |
-| `Files`, the file operations every store makes, with `Ledger`, which records the file each handout of a path holds and binds each deletion to it                                                                        | 1     |
-| `FileStore`, a host's notebook files through its format: the text each file last had, moves, the ledger, one change at a time, and save conflicts                                                                       | 1     |
-| store handlers called inside their effects, and each reservation of a registration or a deletion one region with its release                                                                                            | 1     |
-| `StreamLog.open` acquires a stream's attachment outside the lock                                                                                                                                                        | 1     |
-| `testing/EngineContract`, the contract an engine's tests run against its backend                                                                                                                                        | 1     |
-| `Backend.prepare(decisions)`, returning a scoped preparation that `start(runtimeId, prepared)` adopts, called outside the lock before the runtime is published                                                          | 2     |
-| `Backend.replyInput` with an error channel for a delivery the engine refuses                                                                                                                                            | 2     |
-| `Event.VariableBound` with `revision`, for a value carried forward                                                                                                                                                      | 2     |
-| `runtimeId` on `VariableUpdated` and `VariableUnbound`, so a late report for an ended runtime is dropped                                                                                                                | 2     |
-| `runtime.stop` during a preparation cancels it: its starts answer `conflict`, `prepare` is interrupted and its scope closed, and the next preparation waits for that release                                            | 2     |
-| the backend's reports wait in the inbox while an input's answer is delivered, so `answered` precedes what the answer led to                                                                                             | 2     |
-| `Event.Advanced`, which advances a completed execution's entry past an update its own code made, only from the revision just before                                                                                     | 2     |
-| `Context.schedule({ cellIds, origin })` in place of `Event.Scheduled`, queuing runtime-origin runs in the FIFO                                                                                                          | 3     |
-| the contract from `@mori/protocol`, with routing and kind validation derived from object definitions                                                                                                                    | 3     |
-| operation guards for every route that names an operation, whatever its method                                                                                                                                           | 3     |
-| `Backend.value`, `Host.Interface.value`, and the `readValue` route                                                                                                                                                      | 3     |
-| `Event.Composite` for `mori.composite`, `Event.Links` for `mori.links`, and `Event.Segment` for run-scoped `mori.segment` records                                                                                       | 5     |
-
-### 6.4 `@mori/sql` and `@mori/js`
-
-| Change          | `@mori/sql`                                                                                                                                                                        | `@mori/js`                                                                                                                                 |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| Export cells    | the `export` cell form, parameters read with a typed scalar read under the session lock, and from slice 4 relations materialized once and streamed as Arrow by a typed export path | the `mori.export(name);` cell form, serialized in the worker by the bounded writer after an `export` message                               |
-| Bridges         | the `import` cell form, `name = mori.load(handle)`, bound as a typed parameter, and from slice 4 a temporary table                                                                 | the `const name = await mori.load(handle);` cell form, decoded in the worker after a `load` message                                        |
-| Spool           | a `spool` option of type `Transfer.Spool`: `capture`, `load`, and `limit`, supplied by the coordinator. Without one, forms fail `spool-unavailable`                                | the same                                                                                                                                   |
-| Scheduling      | an `onCellChange: "lazy"` option                                                                                                                                                   | `onCellChange: "lazy"`, which exists                                                                                                       |
-| Cancellation    | each cell decided as cancelled, skipped, or started in one synchronous step that reports the skip or the start                                                                     | a run registered when its notebook hands it over, and the same decision                                                                    |
-| Value reads     | `Backend.value` with samples under the session lock (slice 3)                                                                                                                      | `Backend.value` with the revision checked in the worker (slice 3)                                                                          |
-| Engine contract | `EngineContract` against SQLite, whose change samples belong to the runtime generation they were taken in                                                                          | `EngineContract` against the worker runtime, whose stop clears the namespace once the run's permit is free and before it reports `Stopped` |
-
-### 6.5 `@mori/clients` and `@mori/view`
-
-From slice 3, `@mori/clients/Client` is the one client of mori: an Effect `HttpApiClient` over
-an `HttpApi` built from `Host.group` and `Notebook.group` with open unions, plus mori's
-endpoints. Its streams resume from the cursor, deliver `reset` with the fresh snapshot,
-discard interrupted snapshots, and reconnect after silence. `Session`, `Freshness`, `Graph`,
-`AsciiGraph`, `AuditorAgent`, `SqlDisplay`, `@mori/view`, the CLI, and the coordinator move
-onto it in the same change.
-
-`@mori/view`'s `Snapshot.Cell` gains `engine` from the cell grammar in slice 1, and
-`parameters` and `withParameter` work on the body and keep the marker, so a composite
-parameter cell gets the same nudges as any other. From slice 3 it gains `body`, keeps
-diagnostics structured with their `source` and `kind`, and from slice 5 gains `link` and the
-run's segments. `featured` offers a parameter only on a notebook that permits
-`notebook.edit` and a cell whose code is present, and ranks candidates by how many cells
-they reach.
-
-### 6.6 `@mori/gateway`
-
-From slice 5 the gateway passes `application/vnd.apache.arrow.stream` through, with the
-`X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox` headers it sets on
-every proxied answer.
-
-### 6.7 `@mori/web`
-
-In slices 1 and 2, mori web shows a composite notebook as it shows any notebook, with markers
-in the code and cross-engine edges from `parents`. Slice 1 adds one thing a client can
-recover from the code alone: each marked cell in the Notebook view carries its engine's logo,
-and the launcher lists composite hosts under their own engine. Slice 3 adds the same badges
-in the Graph and Flow views, and structured diagnostics. From slice 5:
-
-| View      | Change                                                                                                                        |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| Runs      | one lane per engine from `mori.segment`, transfers with their sizes and durations, the run's origin                           |
-| Graph     | link cells as source nodes labeled by notebook, transfer edges                                                                |
-| Variables | `Variable.preview` at once, and a full value on request through `mori.value.read`, cancellable and separately authorized      |
-| Notebook  | a link cell's state, the failing stage of a failed transfer, whether a previous sample is still held, and the recovery action |
-| Header    | each engine's state from `mori.composite`                                                                                     |
-
-### 6.8 `@mori/cli`
-
-- `mori serve compose <dir>` serves a composite root. `--on-cell-change <autorun|lazy>` sets
-  the setting, `--python <checkout>` enables the Python engine from slice 2, and
-  `--grant <host>` adds a source grant from slice 3.
-- `mori demo` serves the composite host beside the example hosts, with the demo document of
-  the current slice written under `<dir>/compose`. From
-  slice 3 it grants the composite the SQL and JavaScript hosts it starts, and runs
-  `ecommerce_analytics.duckdb` and `pricing.js` once before printing the launch link, so the
-  variables the demo links are bound.
-- `mori inspect` prints each composite cell's engine marker beside its label in the graph.
-- `Marimo.serve` moves into `@mori/compose`'s `Marimo.ts`, which spawns both the demo's Python
-  host and the composite's private engine.
-
-## 7. Breaking changes
-
-Each change replaces its contract directly, and the slice that introduces it updates every
-call site, test, doc, and example it lists in the same pass.
-
-| Contract                                                                                                                    | Replacement                                                                                                                                                                                              | Call sites                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Slice |
-| --------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----- |
-| `@mori/sql`'s scratch encoder `internal/scratch.ts`                                                                         | `@mori/core/DocumentFile` with a signature per format                                                                                                                                                    | `@mori-sql/src/internal/scratch.ts`, `Workspace.ts`, `@mori-sql/tests`                                                                                                                                                                                                                                                                                                                                                                                        | 1     |
-| `@mori/sql` cell kinds `parameter`, `markdown`, `sql`                                                                       | the same plus `export` and `import`                                                                                                                                                                      | `@mori-sql/src/{SqlCell,SqlAnalysis}.ts`, `internal/{runtime,session}.ts`, tests. `@mori-clients/src/SqlDisplay.ts` stays on the user-facing `mo.sql` grammar, since the forms exist only in private projections                                                                                                                                                                                                                                              | 1     |
-| `@mori/js` cells, which are all user code                                                                                   | user code plus the `mori.load` and `mori.export` cell forms, and worker messages `load` and `export`                                                                                                     | `@mori-js/src/internal/{worker,runtime,messages,engine}.ts`, `Analysis.ts`, `README.md`                                                                                                                                                                                                                                                                                                                                                                       | 1     |
-| `createSqlHost` and `JsHost.layer` options                                                                                  | the same plus `spool`, and for SQL `onCellChange`                                                                                                                                                        | `@mori-sql/src/{Workspace,index}.ts`, `@mori-js/src/JsHost.ts`, `@mori-sql/README.md`, `@mori-js/README.md`                                                                                                                                                                                                                                                                                                                                                   | 1     |
-| the `engines` map with `sql` and `js`, `Examples.Layout` with `sql`, `js`, `python`                                         | the same plus `compose`                                                                                                                                                                                  | `@mori-cli/src/{main,Examples}.ts`, `@mori-cli/README.md`, `@mori-cli/tests/Main.integration.test.ts`                                                                                                                                                                                                                                                                                                                                                         | 1     |
-| `Snapshot.Cell` without an engine, `parameters` over the whole code                                                         | `Snapshot.Cell.engine`, marker-aware `parameters` and `withParameter`                                                                                                                                    | `@mori-view/src/Snapshot.ts`, `@mori-web/src/views/notebook/NotebookView.ts`, `@mori-view/tests/Snapshot.test.ts`                                                                                                                                                                                                                                                                                                                                             | 1     |
-| `@mori/view`'s `Snapshot.marker`                                                                                            | `@mori/clients/Graph.engine`, which `Snapshot` and `AsciiGraph` share                                                                                                                                    | `@mori-clients/src/{Graph,AsciiGraph}.ts`, `@mori-view/src/Snapshot.ts`, `@mori-view/tests/Snapshot.test.ts`, `@mori-web/tests/notebooks.ts`                                                                                                                                                                                                                                                                                                                  | 1     |
-| `Backend.Event` with a cause only at planning                                                                               | `Event.Caused`, which sets an unfinished execution's `caused_by_id` once a backend learns it                                                                                                             | `@mori-core/src/{Backend,Notebook}.ts`, `internal/executions.ts`, `@mori-core/tests/Notebook.test.ts`, `@mori-compose/src/Coordinator.ts`                                                                                                                                                                                                                                                                                                                     | 1     |
-| `Host.Interface` mutations that require a key                                                                               | the same with `key: string \| null`, where a null key runs the mutation once without a receipt                                                                                                           | `@mori-core/src/Host.ts`, `@mori-core/tests/Notebook.test.ts`, `@mori-compose/src/Child.ts`                                                                                                                                                                                                                                                                                                                                                                   | 1     |
-| `StreamLog.Log` and `Host.Interface` with streams alone                                                                     | `Log.follow(deliver)` and `Host.Interface.follow(notebookId, deliver)`, which deliver inside the log's append                                                                                            | `@mori-core/src/{StreamLog,Host}.ts`, `@mori-core/tests/Notebook.test.ts`, `@mori-compose/src/Child.ts`                                                                                                                                                                                                                                                                                                                                                       | 1     |
-| `Notebook.Interface.cancel` answering the run as it was, and `Backend.Context.report` through a queue                       | `cancel` answering a run the backend holds with the backend's reports applied, and `report` recording at once                                                                                            | `@mori-core/src/{Backend,Notebook}.ts`, `@mori-core/tests/Notebook.test.ts`                                                                                                                                                                                                                                                                                                                                                                                   | 1     |
-| `stop` answering `stopping`, and `stop`, `interrupt`, and `cancel` answering the record as it stood before the backend call | each answering with the record as the stream last published it once the call returned                                                                                                                    | `@mori-core/src/Notebook.ts`, `@mori-core/tests/{Notebook,Control}.test.ts`                                                                                                                                                                                                                                                                                                                                                                                   | 1     |
-| `Engines.Connection` with a URL, a token, a `fetch`, and the host's ledger                                                  | `Engines.Connection` with the engine host's service and the create body                                                                                                                                  | `@mori-compose/src/{Engines,Child,Projection,Analysis,Coordinator}.ts`, `@mori-compose/tests/{faults,Admission.test,Faults.test,Runs.test}.ts`                                                                                                                                                                                                                                                                                                                | 1     |
-| the JavaScript runtime activating a run when its work begins                                                                | a run active from its handover, and in both engines one synchronous decision per cell that checks for a cancellation and reports the skip or the start                                                   | `@mori-js/src/internal/runtime.ts`, `@mori-sql/src/internal/runtime.ts`, `@mori-js/tests/Interrupt.integration.test.ts`, `@mori-sql/tests/Engine.integration.test.ts`                                                                                                                                                                                                                                                                                         | 1     |
-| `Host.Interface.removeNotebook(id, requestId)`                                                                              | `removeNotebook(id, { requestId, store })`, whose `store` deletes what the project's store holds and tries a refused deletion again, which every store binds to the file it recorded                     | `@mori-core/src/Host.ts`, `@mori-core/tests/Notebook.test.ts`, `@mori-compose/src/Child.ts`, and the stores below                                                                                                                                                                                                                                                                                                                                             | 1     |
-| `@mori-js`'s `internal/files.ts`, and the composite and SQL stores' own file helpers                                        | `@mori/core/Files` and its `Ledger`, which every store uses                                                                                                                                              | `@mori-core/src/Files.ts`, `@mori-js/src/JsHost.ts`, `@mori-sql/src/{Workspace,internal/scratch,internal/sidecar}.ts`, `@mori-compose/src/ComposeHost.ts`, `@mori-core/tests/Files.test.ts`, and `Deletion.integration.test.ts` in `@mori-js`, `@mori-sql`, and `@mori-compose`                                                                                                                                                                               | 1     |
-| a notebook calling its backend's methods directly                                                                           | every call through `internal/engine.ts`, which answers faults and drains at teardown                                                                                                                     | `@mori-core/src/{Notebook,internal/engine}.ts`, `@mori-core/tests/Engine.test.ts`                                                                                                                                                                                                                                                                                                                                                                             | 1     |
-| `Event.Scheduled` with a run id and origin                                                                                  | the same plus `runtimeId`, the runtime that scheduled it                                                                                                                                                 | `@mori-core/src/{Backend,Notebook}.ts`, `@mori-core/tests/{Notebook,Control}.test.ts`                                                                                                                                                                                                                                                                                                                                                                         | 1     |
-| `Event.Started` and `Event.Completed` stamped when the notebook applies them                                                | both with an optional `at`, the time the engine gave                                                                                                                                                     | `@mori-core/src/{Backend,Notebook}.ts`, `@mori-core/tests/Notebook.test.ts`, `@mori-compose/src/Coordinator.ts`                                                                                                                                                                                                                                                                                                                                               | 1     |
-| notebook commands that hold the host lock across their backend call, and `forget` called under it                           | a lock per notebook that dispatch, start, stop, restart, interrupt, cancel, and input replies hold across their backend calls, none under the host lock, and `forget` from a fiber of the notebook's own | `@mori-core/src/{Backend,Notebook}.ts`, `@mori-core/tests/{Notebook,Control}.test.ts`, `@mori-compose/src/Coordinator.ts`, `@mori-compose/tests/Coordinator.test.ts`                                                                                                                                                                                                                                                                                          | 1     |
-| `engineOf` knowing `sql`, `js`, and `python`                                                                                | the same plus `compose`, with its own launcher column                                                                                                                                                    | `@mori-design/src/index.ts`, `@mori-web/src/pages/LauncherPage.ts`                                                                                                                                                                                                                                                                                                                                                                                            | 1     |
-| `Backend.start(runtimeId, decisions)`                                                                                       | `Backend.prepare(decisions)` and `Backend.start(runtimeId, prepared)`                                                                                                                                    | `@mori-core/src/{Backend,Notebook,Host}.ts`, `@mori-core/tests/MockBackend.ts`, `@mori-sql/src/internal/runtime.ts`, `@mori-js/src/internal/runtime.ts`, `@mori-core/README.md`                                                                                                                                                                                                                                                                               | 2     |
-| `Backend.replyInput` without failures                                                                                       | `replyInput` with `ConflictProblem` and `NotFoundProblem`                                                                                                                                                | `@mori-core/src/{Backend,Notebook}.ts`, `MockBackend.ts`, both engine runtimes                                                                                                                                                                                                                                                                                                                                                                                | 2     |
-| `Event.VariableBound` without a revision, name-only reports without a runtime                                               | `VariableBound` with `revision`, `VariableUpdated` and `VariableUnbound` with `runtimeId`                                                                                                                | `@mori-core/src/{Backend,Notebook}.ts`, `internal/executions.ts`, `MockBackend.ts`, `@mori-sql/src/internal/runtime.ts`, `@mori-js/src/internal/runtime.ts`                                                                                                                                                                                                                                                                                                   | 2     |
-| `@mori-cli/src/Marimo.ts`                                                                                                   | `@mori/compose`'s `Marimo.ts`                                                                                                                                                                            | `@mori-cli/src/{main,Marimo}.ts`                                                                                                                                                                                                                                                                                                                                                                                                                              | 2     |
-| `@mori/core/Protocol`                                                                                                       | `@mori/protocol`                                                                                                                                                                                         | `@mori-core/src`: `Backend.ts`, `Discovery.ts`, `Document.ts`, `Host.ts`, `Http.ts`, `Idempotency.ts`, `Ids.ts`, `Notebook.ts`, `StreamLog.ts`, `index.ts`, `internal/executions.ts`. `@mori-sql/src`: `Render.ts`, `SqlAnalysis.ts`, `Workspace.ts`, `internal/{runtime,scratch,session,sidecar}.ts`. `@mori-js/src`: `Analysis.ts`, `Examples.ts`, `Format.ts`, `JsHost.ts`, `internal/runtime.ts`. `@mori-cli/src/Serve.ts`. Tests of every listed package | 3     |
-| `Host.operations`, a fixed list of marimo's 15 operations                                                                   | operations from the contract, with each host listing what it offers                                                                                                                                      | `@mori-core/src/Host.ts`, `@mori-js/src/JsHost.ts`, `@mori-sql/src/{Workspace,index}.ts`, `@mori-core/README.md`                                                                                                                                                                                                                                                                                                                                              | 3     |
-| `StreamLog`'s fixed `catalogKinds` and `hostKinds`, `Host`'s `kindNames`                                                    | routing and validation from object definitions                                                                                                                                                           | `@mori-core/src/{StreamLog,Host}.ts`                                                                                                                                                                                                                                                                                                                                                                                                                          | 3     |
-| the guard that checks operations for methods other than GET                                                                 | a guard for every route that names an operation                                                                                                                                                          | `@mori-core/src/Http.ts`, `@mori-core/tests/Http.integration.test.ts`                                                                                                                                                                                                                                                                                                                                                                                         | 3     |
-| `Event.Scheduled`                                                                                                           | `Context.schedule`                                                                                                                                                                                       | `@mori-core/src/{Backend,Notebook}.ts`, `@mori-core/tests/Notebook.test.ts`                                                                                                                                                                                                                                                                                                                                                                                   | 3     |
-| every mori client on `@marimo-team/client`                                                                                  | `@mori/clients/Client`                                                                                                                                                                                   | `@mori-clients/src`: `AsciiGraph.ts`, `AuditorAgent.ts`, `Freshness.ts`, `Graph.ts`, `Session.ts`, `SqlDisplay.ts`. `@mori-view/src`: `Gateway.ts`, `Notebook.ts`, `Host.ts`, `Snapshot.ts`. `@mori-cli/src`: `Commands.ts`, `Connect.ts`, `Terminal.ts`. `@mori-compose/src/Marimo.ts`. Tests: `@mori-clients/tests/*`, `@mori-view/tests/*`, `@mori-cli/tests/{Main,Serve}.test.ts`                                                                         | 3     |
-| `Snapshot.Cell` without a body, `featured` ranked by literal shape, diagnostics as strings                                  | `body`, structured diagnostics, `featured` gated by edit permission and ranked by reach, engine badges in the Graph and Flow views                                                                       | `@mori-view/src/Snapshot.ts`, `@mori-web/src/views/*`, `@mori-web/src/components/Status.ts`, `@mori-view/tests/Snapshot.test.ts`                                                                                                                                                                                                                                                                                                                              | 3     |
-| `Backend` without feature records, `Snapshot` without composite state, the gateway's passthrough of JSON, problem, and SSE  | `Event.Composite`, `Event.Links`, `Snapshot.Cell.link` and segments, Arrow passthrough                                                                                                                   | `@mori-core/src/{Backend,Notebook}.ts`, `@mori-view/src/Snapshot.ts`, `@mori-web/src/views/{notebook,graph,runs,variables}`, `@mori-web/src/pages/h/n/WorkspacePage.ts`, `@mori-gateway/src/Gateway.ts`, `@mori-gateway/README.md`, tests                                                                                                                                                                                                                     | 5     |
-| docs describing two mori hosts                                                                                              | docs for the composite host and, from slice 3, the mori features                                                                                                                                         | `README.md`, `AGENTS.md` (Host protocol section), the README of every package in this table                                                                                                                                                                                                                                                                                                                                                                   | each  |
-
-`@marimo-team/client` remains a dependency for `discoverHosts` from `@marimo-team/client/node`
-in the gateway and the CLI, and a test dependency of every host, `@mori/compose` included,
-whose stock-client tests prove that marimo's own client reads mori hosts.
-
-## 8. The demo
-
-Each slice ships a demo document that `mori demo` serves.
-
-| Slice | Document                                                               | What it shows                                                                           |
-| ----- | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
-| 1     | `tier.mori`: a Markdown note, `threshold` in SQL, `tier` in JavaScript | a stock client sees `tier` outdated after `threshold` changes and current after the run |
-| 2     | `tier.mori` with a Python cell between them                            | the same chain through three engines, and a Python cell that asks for `input()`         |
-| 4     | `revenue.mori`                                                         | the pipeline of this section, over the example databases and notebooks                  |
-| 6     | `outlook.mori`                                                         | a composite that links another composite and samples a stock marimo notebook            |
-
-`revenue.mori` holds these cells, shown here as code per cell:
-
-```text
-ltv          %%link ../sql/ecommerce_analytics.duckdb
-             ltv = analytics.customer_ltv_segments
-
-assumptions  %%link ../js/pricing.js
-             growth = growth
-             churn = churn
-             months = months
-
-threshold    %%sql
-             threshold = 500
-
-segments     %%sql
-             segments = mo.sql(
-                 f"""
-                 SELECT
-                   lifetime_revenue > {threshold} AS high,
-                   count(*) AS customers,
-                   avg(lifetime_revenue)::DOUBLE AS mean_ltv
-                 FROM ltv
-                 GROUP BY high
-                 ORDER BY high
-                 """
-             )
-
-plan         %%python
-             _high = next(row for row in segments if row["high"])
-             plan = {
-                 "startingCustomers": _high["customers"],
-                 "price": round(_high["mean_ltv"] / 24, 2),
-             }
-             plan
-
-costs        %%js
-             const costPerCustomer = 11;
-             const fixedCosts = 3_000;
-
-customers    %%js
-             const customers = Array.from({ length: months }, (_, month) =>
-               Math.round(plan.startingCustomers * (1 + growth - churn) ** month),
-             );
-
-margin       %%js
-             const margin = customers.map((count, index) => {
-               const mrr = count * plan.price;
-               const spend = fixedCosts + count * costPerCustomer;
-
-               return { month: index + 1, customers: count, mrr, costs: spend, profit: mrr - spend };
-             });
-
-trend        %%js
-             chart.line(margin, {
-               x: "month",
-               y: ["mrr", "costs"],
-               labels: { mrr: "Recurring revenue", costs: "Costs" },
-               title: "High-value customers, monthly",
-             })
-
-summary      %%js
-             const _profitable = margin.find((row) => row.profit > 0);
-
-             md`Customers above **$${threshold}** of lifetime revenue start the forecast at
-             ${plan.startingCustomers} customers paying $${plan.price} a month. ${
-               _profitable
-                 ? "The segment is profitable from month **" + _profitable.month + "**."
-                 : "The segment does not turn a profit within the forecast."
-             }`
-```
-
-`ltv` reads the view `analytics.customer_ltv_segments` that `writeExamples` creates in
-`packages/@mori-sql/src/internal/examples/store.ts`. `assumptions` reads three parameters of `pricing.js` from
-`packages/@mori-js/src/Examples.ts`. `segments` runs in DuckDB, `plan` in marimo, and the
-forecast cells in a JavaScript worker, adapted from `pricing.js`. Every value that crosses an
-engine fits the JSON contract: `segments` casts its average to `DOUBLE`, and `count(*)` stays
-within the safe integer range. The outputs come from the fixture data and are checked when the
-demo is implemented.
-
-**What the user does.**
-
-1. Run `MARIMO_CHECKOUT=~/src/marimo bun apps/@mori-cli/src/main.ts demo`. The output lists the
-   `sql`, `js`, `python`, and `compose` hosts and the launch link.
-2. Open the link and the `revenue` composite with the panes `notebook,graph,runs`. Each cell
-   carries its engine's badge.
-3. Press **+** on `threshold`, the parameter the workspace offers. The cell becomes
-   `threshold = 550`.
-
-**The aha.** For 650 milliseconds, `segments`, `plan`, `customers`, `margin`, `trend`, and
-`summary` turn outdated in every pane, across three engines, because one SQL literal changed.
-Then the run starts, and from slice 5 the Runs view draws it in three lanes from its
-`mori.segment` records: SQL evaluates `threshold` and `segments` and exports both, marimo
-evaluates `plan`, and the worker evaluates the forecast. Before slice 5 the Runs view shows
-the same run as one list of executions. Opening Freshness during the outdated window explains
-`trend` as one chain: it reads `margin`, which reads `customers`, which reads `plan` from
-`plan` (python), which reads `segments` from `segments` (sql), which reads `threshold`, whose
-code changed.
-
-**Second act.** Open `pricing.js` on the JavaScript host. Its attachment chips include
-`composite revenue`. Press **+** on `growth`. `pricing.js` reruns, the `assumptions` link goes
-`pending` and back to `held` with a new sample, and the composite runs `customers`, `margin`,
-`trend`, and `summary` in a run with origin `runtime`.
-
-**Third act**, from slice 6, in `outlook.mori`, which links `revenue.mori` on the same host and
-samples `queueing.py`, which `mori demo` runs on the marimo host and grants with
-`runtime.execute`:
-
-```text
-note         %%md  …
-forecast     %%link ./revenue.mori
-             customers = customers
-             margin = margin
-queue        %%link python:../python/queueing.py
-             checkout = summary
-outlook      %%js
-             const _last = margin.at(-1);
-             md`In month ${_last.month} the forecast serves **${customers.at(-1)}** …
-             the p95 checkout wait is **${checkout["p95 wait"].toFixed(1)} min**.`
-```
-
-After `revenue.mori` runs, running `outlook.mori` reads the forecast two links from its sources
-and reports "In month 24 the forecast serves 713 high-value customers for $24919 of monthly
-revenue. At current staffing, the p95 checkout wait is 34.1 min." Raising `servers` in
-`queueing.py` reruns marimo's simulation, the sampler exports the new `summary` through a
-visible scratch run, and `outlook` runs again. Editing `growth` in `pricing.js` without running
-it marks `assumptions` outdated in `revenue.mori` and `forecast` outdated in `outlook.mori`.
-
-## 9. Testing and conformance
-
-### 9.1 Conformance profiles
-
-Each slice runs marimo's live suite, stable and experimental, from an empty rooted workspace
-that also holds one existing composite document, requires every operation the slice
-advertises, and publishes the pass, fail, and skip counts with their reasons:
-
-```sh
-uv run --locked --project protocols/host/conformance pytest \
-  -c protocols/host/conformance/pyproject.toml \
-  protocols/host/conformance protocols/host/experimental \
-  --record <state>/marimo/hosts-v1/<id>.json --slow \
-  --require-operation runtime.run --require-operation runtime.interrupt \
-  --require-operation runtime.cancel --require-operation input.reply
-```
-
-`--require-operation` checks only that the host lists an operation, so each profile also
-asserts the project's and the disposable notebook's operation sets, and the record gives
-every failure and skip its reason. The table states what each test exercises and what each
-slice provides:
-
-| Test                                                                                                                                                                                        | Requires                                                    | Slice 1                                                                                                                                                                              | Slice 2 on              |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------- |
-| `test_required_operations`, `test_security_*`, `test_unknown_route`, `test_catalog_snapshot`, `test_stream_*`, `test_notebook_document`                                                     | catalog, auth, streams                                      | runs                                                                                                                                                                                 | runs                    |
-| `test_create_duplicate_replay_and_missing_key`, `test_edit_atomicity_and_conflicts`, `test_concurrent_edits`, `test_save`                                                                   | `notebook.create`, edits, saves at the fixture's `.py` path | runs                                                                                                                                                                                 | runs                    |
-| `test_runtime_lifecycle`                                                                                                                                                                    | start, stop, restart on an empty document                   | runs, with no child to start                                                                                                                                                         | runs                    |
-| `test_run_cells`                                                                                                                                                                            | a Python cell `x = 1`                                       | fails at its success assertion: the fixture creates `conformance-<hex>.py`, permits every operation it needs, and reaches the run, whose cell is `engine-unavailable` without Python | runs                    |
-| `test_no_runtime`, `test_run`, `test_interrupt_and_cancel_have_different_queue_scope`, `test_cancel_queued_run_leaves_other_runs_untouched`, `test_idle_interrupt_does_not_arm_future_work` | `runtime.execute`                                           | skipped                                                                                                                                                                              | skipped                 |
-| `test_emit_*`                                                                                                                                                                               | `notebook.emit`                                             | runs                                                                                                                                                                                 | runs                    |
-| `test_analysis_follows_document_and_matches_revision`                                                                                                                                       | fixture frames                                              | validates fixtures only                                                                                                                                                              | validates fixtures only |
-
-Measured on slice 1 on 2026-11-28 with `--slow --host-timeout 25`, each host serving the
-root that `mori examples` writes for it: the composite host passes 112, fails 1, and skips 7.
-The failure is `test_run_cells` at its run outcome, and the skips are the seven
-tests that need `runtime.execute`. The SQL host passes 113 and skips the same 7. The
-JavaScript host passes 116 and fails the 4 tests whose scratch code is Python. Served from an
-empty root, each host skips one more test, `host has no notebooks`.
-
-Measured on slice 2 with its follow-ups on 2026-11-28 with `scripts/conformance.py`, which
-runs the suite with `--slow` against the root `mori examples` writes for each host: the
-composite host passes 113 and skips the same 7, so `test_run_cells` passes with owned Python.
-The SQL host passes 113 and skips 7. CI runs the JavaScript profile with equivalent
-JavaScript scratch programs for the four queue and interrupt cases. All 120 tests pass.
-
-The cross-engine stale-etag check that `test_run_cells` makes after its success assertion
-is covered by mori's own acceptance test, so the known Python failure hides nothing. The
-suite has blind spots for composites, so mori's suite adds live tests for each:
-interrupt and cancel through cell runs, input through the session adapter, the scope of
-private projections, exact `depends_on` across engines, cancellation answers that show every
-start a child made, several attachments, retention, stale value reads racing a rebind, and permission boundaries. An
-independent consumer judges at least one cross-engine verdict: the acceptance test follows
-the composite stream with a stock `@marimo-team/client` and evaluates the spec's freshness
-rules with a checker of its own, sharing no code with `@mori/clients` or the coordinator.
-From slice 2, a Python checker does the same through the conformance package's client.
-
-### 9.2 Slice 1 acceptance
-
-The public example uses the `tier.mori` document of [2.9](#29-the-document-file), followed by
-a stock `@marimo-team/client` that subscribes before the runtime starts. It runs `threshold`
-with its current cell etag, edits it to `threshold = 300` with its old etag, and runs it
-again. The number is chosen so the JavaScript result changes, from `"premium"` to
-`"standard"`, which a stale cached payload could not produce, and the test checks that the
-bridged value is a JSON number, since JavaScript comparisons coerce numeric strings. The
-outdated verdict is observed between the edit and the second run without a timing
-dependency, from the stream's records alone.
-
-- `a stock client sees the JavaScript consumer outdated after the SQL producer is edited`
-- `a stock client sees the consumer current after the producer runs again`
-- `the consumer's depends_on names the producer's public execution`
-- `a fresh client derives the same verdict from a snapshot`
-- `a run with the producer's old cell etag answers 412`
-- `a document survives edit, save, restart, and snapshot unchanged, including empty code, header-like text inside code, and supplementary Unicode`
-- `a queued run behind an edit executes the cells of its accepted document`
-- `a run whose analysis was superseded before phase two still plans against its own`
-- `runs start in acceptance order while orchestration runs outside the notebook lock`
-- `a consumer added after its producer ran reruns the producer to capture its value`
-- `an independent segment still runs after another segment fails`
-- `cancelling during a transfer starts no later segment`
-- `cancelling a run before its first execution leaves it unstarted`
-- `interrupt reaches the busy engine and arms nothing on an idle one`
-- `cancelling between segments or while a child submission is unacknowledged starts no later work`
-- `a receipt whose bytes differ from its claim fails the transfer`
-- `a reader whose staged value was damaged fails, and the next run captures the value again`
-- `a SQL reader of a list fails with the engine's conversion message`
-- `the cells of a name two engines define fail without running, and their readers skip`
-- `an object with a symbol key is refused instead of losing its field`
-- `a producer stays current when only its presentation changes`
-- `a notebook registers from the bytes discovery checked, though its file is replaced after`
-- `a symbolic link in place of an incoming file fails the transfer`
-- `an invalid or unstaged blob handle fails the bridge`
-- `an export aborted mid-write leaves no blob and fails the transfer`
-- `the budget counts unpinned blobs and evicts them first`
-- `two composite host processes keep separate spools`
-- `private ids never enter the public graph or dependency revisions`
-- `composite notebooks answer runtime.execute with 501`
-
-### 9.3 Cross-host semantics
+### 6.1 Cross-host semantics
 
 - `preserves an engine's parents, including the edge from readers to a Python del`
 - `replaces bridge parents with the foreign definer`
@@ -2105,7 +1678,7 @@ dependency, from the stream's records alone.
 - `converts nullable and dictionary columns, uneven batches, and zero rows in records-v1`
 - `fails a conversion whose output exceeds its budget`
 
-### 9.4 Fault injection
+### 6.2 Fault injection
 
 From slice 2, `packages/@mori-compose/tests/engines.ts` serves scripted engine hosts in
 process on `@mori/core`'s `MockBackend`, which already produces runs, inputs, failures, and
@@ -2220,21 +1793,7 @@ engine, a stale or oversized value, an unbound source, and a notebook that withh
 With `MARIMO_CHECKOUT` set, the Python cases run against a real private marimo, including the
 stdin probe and a bearer-only submission that must fail it.
 
-### 9.5 Benchmarks
-
-`packages/@mori-compose/bench` measures, with direct engine runs as the baseline:
-
-| Measure              | Inputs                                                                                                           | Reported                                                                    |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| Transfer per hop     | JSON at 1 KiB, 1 MiB, and 16 MiB, and from slice 4 Arrow at 1 MiB and 100 MiB with a raised limit, cold and warm | p50, p95, bytes per second, peak memory                                     |
-| Materialization      | records conversion of the same tables                                                                            | time, expansion ratio, peak memory                                          |
-| Orchestration        | 30 trivial cells in one, two, and three engines                                                                  | composite run time minus the sum of child run times                         |
-| Stream amplification | the demo's run                                                                                                   | composite events and bytes per child event, `mori.composite` republish size |
-| Spool reuse          | repeated runs of the demo                                                                                        | transfers avoided by revision and by digest                                 |
-
-A value above a limit is reported as a rejection, never as throughput.
-
-## 10. Risks and open questions
+## 7. Risks and open questions
 
 **Risks.**
 
@@ -2248,7 +1807,7 @@ A value above a limit is reported as a rejection, never as throughput.
   they cannot carry exactly, so a pipeline can fail where a looser conversion would run.
 - The coordinator keeps a second account of each child's state. Records arrive in log
   order, an attempt ends only on its own child run's completion or the confirmed end of its
-  runtime, and the invariants of [9.3](#93-cross-host-semantics) bound divergence.
+  runtime, and the invariants of [6.1](#61-cross-host-semantics) bound divergence.
 - The embedded engines share the composite's process. A JavaScript cell that never yields
   ignores its cancellation until a stop terminates its worker, and a shutdown waits for each
   engine's stop to end.
@@ -2285,115 +1844,3 @@ A value above a limit is reported as a rejection, never as throughput.
   in one run.
 - Trevor's note in #11252 sketches a per-run execution policy. A `policy` member on run
   requests would let a client choose `autorun` or `lazy` per composite run.
-
-## 11. Increments
-
-Each slice is a working product, judged through the host entry point by a client that shares
-no code with the coordinator, and lands every breaking change it introduces across all call
-sites.
-
-| Slice                            | Delivers                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | Proves                                                                                                                   |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| 1. One scalar across two engines | `@mori/compose` with the `sql` and `js` engines, export and bridge cell forms for JSON, `Transfer` and the spool, coordinator-owned analyses, analysis and execution projections with preserved parents, FIFO runs in run-owned scopes with the capture and fresh-bridge rules, cancel, interrupt, and stop as direct child calls ordered with admission under one lock, cancellation answers that show every start, `DocumentFile`, signature discovery, `mori serve compose`, the demo, engine badges | a stock client sees the JavaScript consumer go outdated after the SQL producer is edited and current after it runs again |
-| 2. Owned Python                  | the private marimo as process generations that any ambiguity retires, with the session adapter and stdin probe, Python export and bridge cells, `Backend.prepare`, the input mapping, carried-forward revisions, runtime-scoped reports                                                                                                                                                                                                                                                                 | the same chain through three engines, `input()` in a Python cell, `test_run_cells` passing                               |
-| 3. Links                         | grants, locators, link states, sampled reads of mori hosts, `@mori/protocol` with `values`, operation guards for every route, `Context.schedule`, and the client move                                                                                                                                                                                                                                                                                                                                   | a source rerun publishes one update, and an update queues behind client runs                                             |
-| 4. Tables                        | Arrow capture and streaming, `records-v1`, budgets for converted output, `revenue.mori`                                                                                                                                                                                                                                                                                                                                                                                                                 | the demo's first two acts                                                                                                |
-| 5. Composite state in clients    | the `composite` feature with `mori.composite`, `mori.links`, and `mori.segment`, `Event.Composite` and `Event.Links`, engine lanes, link states, previews through the gateway                                                                                                                                                                                                                                                                                                                           | the demo with its Runs lanes after a reconnect                                                                           |
-| 6. Composite and stock sources   | composite-to-composite links with ancestry and a propagation bound, the stock marimo sampler, push-down into source forks                                                                                                                                                                                                                                                                                                                                                                               | the third act, and a non-convergent pair stopped by its bound                                                            |
-
-**One client stack throughout.** Slices 1 and 2 add no mori-defined operation, object, or
-event that a mori client calls or decodes. Export receipts are ordinary `application/json`
-outputs on private notebooks, and composite notebooks publish only stable records and
-marimo's `analysis`. The coordinator calls the embedded engines' host services directly, and
-from slice 2 reaches the private marimo with `@marimo-team/client`, the stack every mori
-client uses today. Slice 3 is the first slice in which a mori client must call a mori
-operation, `mori.value.read` on link sources, and later decode mori objects. The client move
-happens there as one atomic change: `@mori/clients/Client` replaces `@marimo-team/client` in
-every mori client at once, the marimo engine included. Keeping `@marimo-team/client` and
-adding a separate request path for mori operations is rejected, because one host would then
-be reached through two request paths.
-
-The smallest end-to-end version is slice 1. It stands on stable protocol records alone: an
-edit to a SQL literal outdates a JavaScript result through `depends_on`, and one composite run
-makes it current again, as any stock client can verify.
-
-## 12. Status and open work
-
-As of 2026-11-28, slices 1 through 6 have shipped with every breaking change they
-introduce, except the two parts the table names as open.
-
-| Slice                            | State   | What runs                                                                                                                                                                                                                                                                                                                                                                                               |
-| -------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1. One scalar across two engines | shipped | `@mori/compose` with the `sql` and `js` engines, export and bridge cells, the spool, coordinator-owned analyses, both projections, FIFO runs in run-owned scopes, cancel, interrupt, and stop under one lock, `DocumentFile`, signature discovery, `mori serve compose`, and the demo                                                                                                                   |
-| 2. Owned Python                  | shipped | the private marimo as process generations that any ambiguity retires, the session adapter, Python export and bridge cells with their room in the spool, `Backend.prepare`, the input mapping, carried-forward revisions, and runtime-scoped reports. The composite passes `test_run_cells`                                                                                                              |
-| 3. Links                         | shipped | grants for mori SQL and JavaScript hosts, link cells that sample through `mori.value.read`, `@mori/protocol` with `values`, operation guards, `Context.schedule`, and mori's clients on `@mori/protocol`. `@marimo-team/client` stays only in tests, as the stock client that judges the composite                                                                                                      |
-| 4. Tables                        | shipped | Arrow capture and streaming, `records-v1`, bounded conversion, and `revenue.mori` in `examples/compose`                                                                                                                                                                                                                                                                                                 |
-| 5. Composite state in clients    | shipped | `mori.composite` with engine states through `Event.Composite`, `mori.links` with link provenance through `Event.Links`, `mori.segment` through `Event.Segment`, the Runs view's segment lanes with their transfers, transfers on the Graph view's handoffs and in the Lineage view, the linked-source view, and Arrow passthrough in the gateway. A full value on request in the Variables view is open |
-| 6. Composite and stock sources   | shipped | composite-to-composite links, on one host without a grant and across hosts under `compose` grants, with published ancestry, a check at every commit, `linkDepth`, and freshness through the chain, the stock marimo sampler under `runtime.execute` grants, and `outlook.mori`. Push-down into source forks is open                                                                                     |
-
-These boundaries stay open. Each has a stated consequence, and none blocks a shipped slice.
-
-- **A backend call that never returns holds shutdown.** Teardown waits for every call in
-  flight, so one host-owned command that never answers keeps its notebook's removal and the
-  host's graceful shutdown waiting. A drain deadline after which the engine is marked broken
-  and its resources released would bound it.
-- **Deletion is two steps.** A store compares a file's identity and then unlinks it by name,
-  so a program that replaces the file between the two loses its file. Renaming the file to a
-  store-owned name first, then verifying and unlinking it, would close the window.
-- **An editor's atomic save ends the store's ownership.** A file replaced outside the host
-  since the store last read or wrote it is another program's, so deleting its notebook
-  leaves the file, and the next discovery lists it again. A store that reads such a change as
-  the notebook's own, with the user's say, would delete it.
-- **Most commands are typed infallible.** The engine handles a backend command that fails,
-  and `replyInput` carries the refusals its types allow, but the fault matrix covers throws
-  and defects for the other commands and typed failures only for `analyze` and `save`.
-- **The engine contract checks one property.** `EngineContract` checks the order of
-  variable reports. Start and stop ordering, cancellation at handover, and run completion
-  belong in it, and the engine conformance track can grow it there for every engine,
-  Python included.
-- **The soak has no path-churn workload.** The ledger's retention fix rests on its unit
-  contract. A soak that creates and deletes many distinct scratch paths would measure it.
-- **A Python attempt reserves its worst case.** The room for each export is the transfer
-  limit, or what the budget has left, from staging until the attempt settles, so near a full
-  budget a Python export can be refused where an embedded engine's capture of the same value
-  would fit. A room the export asks for once it knows its size would need a channel from the
-  kernel to the spool.
-- **An update and its republished completion are two records.** Between them a client sees
-  the updating cell outdated, as it does on marimo's own stream.
-- **A stop during a restart's relaunch waits for it.** A restart's replacement is public and
-  `starting` while it prepares, so a stop waits for its `prepare` and `start`, then stops the
-  runtime they started.
-- **Two planned fault cases have no test.** A child whose stop fails while a preparation's
-  scope is released, and the first run that starts an engine that cannot start, have no case
-  of their own in the fault suite.
-
-## Appendix: how the design was reviewed
-
-Two adversarial reviews of the design preceded slice 1, and ten reviews of its
-implementation followed, each probing the running hosts. Every finding was resolved at its
-cause with a regression test that fails with its defect reintroduced. From the seventh
-review on, each fix was also reverted on its own as a mutant, to confirm that its test
-catches it. The rounds shaped the design in a few lasting ways.
-
-- The design reviews fixed the model's edges against marimo's sources: scratch code runs on
-  a copy of the kernel's globals, so composites offer no `runtime.execute`, stdin is served
-  only to the session behind a runtime, runs leave the notebook lock before they reach a
-  backend, and every route checks its operation, whatever its method.
-- The third through sixth reviews found that admission inferred a child's state across
-  HTTP, from snapshots, idempotency keys, and ledgers. The seventh replaced that transport
-  for the SQL and JavaScript engines with direct calls on their in-process host services, so
-  every call answers definitely and records arrive in log order. Only the private marimo
-  keeps a transport, and any ambiguity there retires its process generation
-  ([3.6](#36-cancel-interrupt-stop-and-restart)).
-- The eighth through tenth reviews closed the boundaries direct control left open: where a
-  child runtime starts, which commands call their backend under a lock, and the lock per
-  notebook, whose contract `Control.test.ts` states as tests.
-- The eleventh and twelfth reviews made interruption and teardown safe. A command's
-  decision and its backend call run to their end once the host lock is held, every backend
-  call goes through one guarded engine boundary, every reservation is one region with its
-  release, and a store deletion acts only on the file its ledger recorded.
-  `Interruption.test.ts` interrupts every command at each of its steps.
-- The slice 2 follow-ups gave a fault the outcome the spec gives a runtime that exits on its
-  own, reserved a Python capture's room before it writes, let a stop cancel a runtime's
-  preparation, ordered an input's answer ahead of the work it resumes, and replaced update
-  pairing with the protocol's rule for a republished completion.
