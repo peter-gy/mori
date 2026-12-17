@@ -79,7 +79,6 @@
 .stale-stat dt .md-dot {
   width: 6px;
   height: 6px;
-  animation: none;
 }
 
 .stale-clear {
@@ -326,7 +325,6 @@
 
 .lane[data-tone="running"] .lane-bar {
   background: var(--tone-running);
-  animation: md-pulse 1.1s var(--ease) infinite;
 }
 
 .lane[data-tone="queued"] .lane-bar {

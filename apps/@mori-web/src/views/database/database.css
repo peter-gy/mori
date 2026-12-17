@@ -85,6 +85,7 @@
 }
 /* One column that never grows past the pane: a wide definition scrolls in its own box. */
 .db-detail {
+  --relation-grid-height: max(280px, calc(100dvh - 330px));
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   min-width: 0;
@@ -124,9 +125,6 @@
 }
 .db-columns td > * {
   margin-inline-end: 4px;
-}
-.db-detail {
-  --relation-grid-height: max(280px, calc(100dvh - 330px));
 }
 .db-sections {
   display: grid;
@@ -191,23 +189,6 @@
 }
 .db-empty {
   margin: 4px;
-}
-.sql-scratch {
-  display: grid;
-  min-width: 0;
-  gap: 6px;
-}
-.sql-scratch header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.sql-scratch p {
-  margin: 0;
-}
-.sql-scratch-error {
-  color: var(--tone-failed);
 }
 @container (max-width: 480px) {
   .db-body {

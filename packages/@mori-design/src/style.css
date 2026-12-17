@@ -35,71 +35,71 @@
   --color-cobalt-edge: #1e4199;
   --color-ocean-depth: #0c6997;
 
-  /* Roles */
-  --canvas: var(--color-pure-white);
-  --surface: var(--color-pure-white);
-  --surface-sunken: #f7f8fa;
-  --ink: var(--color-indigo-navy);
-  --ink-body: var(--color-slate-ink);
+  /* Roles: light-dark() follows both system appearance and explicit color-scheme overrides. */
+  --canvas: light-dark(#ffffff, #0f1218);
+  --surface: light-dark(#ffffff, #161a22);
+  --surface-sunken: light-dark(#f7f8fa, #11141b);
+  --surface-elevated: light-dark(#12161e, #252b38);
+  --on-elevated: light-dark(#ffffff, #eef0f6);
+  --ink: light-dark(#111a4a, #e4e7f3);
+  --ink-body: light-dark(#3b3e47, #c2c6d2);
   /* Steel deepened to 4.7:1 on white, so muted text stays readable at 12px. */
-  --ink-muted: #6f737d;
+  --ink-muted: light-dark(#6f737d, #8f95a5);
   /* For marks that decorate, never for text that must be read. */
-  --ink-faint: var(--color-fog);
-  --hairline: #e9eaee;
-  --hairline-strong: #d8dae0;
-  --hairline-faint: #f1f2f4;
-  --data: var(--color-seafoam-700);
-  --data-bright: var(--color-seafoam-600);
-  --data-soft: var(--color-seafoam-400);
-  --code-ink: var(--color-deep-sea);
-  --signal: var(--color-signal-orange);
-  --signal-ink: #b8461a;
-  --focus-ring: rgba(17, 26, 74, 0.34);
-  --hover-wash: rgba(17, 26, 74, 0.045);
-  --press-wash: rgba(17, 26, 74, 0.08);
-  --selected-wash: rgba(17, 26, 74, 0.055);
+  --ink-faint: light-dark(#a9acb6, #5d6373);
+  --hairline: light-dark(#e9eaee, #272c37);
+  --hairline-strong: light-dark(#d8dae0, #353b48);
+  --hairline-faint: light-dark(#f1f2f4, #1e222b);
+  --data: light-dark(#167e6c, #62d2a8);
+  --data-bright: light-dark(#44b48b, #4fc597);
+  --code-ink: light-dark(#023247, #9fd6e8);
+  --signal: light-dark(#ec652b, #f0763c);
+  --signal-hover: light-dark(#dd5a22, #f58852);
+  --signal-ink: light-dark(#b8461a, #f29b70);
+  --focus-ring: light-dark(rgba(17, 26, 74, 0.34), rgba(170, 182, 245, 0.45));
+  --hover-wash: light-dark(rgba(17, 26, 74, 0.045), rgba(228, 231, 243, 0.06));
+  --press-wash: light-dark(rgba(17, 26, 74, 0.08), rgba(228, 231, 243, 0.1));
+  --selected-wash: light-dark(rgba(17, 26, 74, 0.055), rgba(228, 231, 243, 0.08));
+  --selection-wash: light-dark(rgba(148, 239, 183, 0.55), rgba(79, 197, 151, 0.3));
+  --backdrop-wash: light-dark(rgba(1, 24, 33, 0.24), rgba(0, 0, 0, 0.56));
   /* The fill of the one primary action on a surface, and its text. */
-  --action: var(--color-indigo-navy);
-  --action-hover: #1b2560;
-  --on-action: var(--color-pure-white);
+  --action: light-dark(#111a4a, #c9d0f2);
+  --action-hover: light-dark(#1b2560, #dde2f8);
+  --on-action: light-dark(#ffffff, #0f1430);
 
   /* Result states, shared by every view: dots, tags, the notebook's gutter, graph
      marks. Running is seafoam deepened to 3:1 on white, so a mark alone reads. */
-  --tone-current: var(--color-indigo-navy);
-  --tone-current-quiet: rgba(17, 26, 74, 0.13);
-  --tone-current-wash: #f1f2f6;
-  --tone-running: #36a37c;
-  --tone-running-wash: #ecf7f2;
-  --tone-queued: var(--color-seafoam-700);
-  --tone-queued-wash: #f3faf6;
-  --tone-outdated: var(--color-signal-orange);
-  --tone-outdated-wash: #fdf3ee;
-  --tone-failed: #c2391f;
-  --tone-failed-wash: #fcefec;
-  --tone-unexecuted: #9ea2ad;
-  --tone-unexecuted-wash: #f5f6f8;
+  --tone-current: light-dark(#111a4a, #c9d0f2);
+  --tone-current-quiet: light-dark(rgba(17, 26, 74, 0.13), rgba(228, 231, 243, 0.16));
+  --tone-current-wash: light-dark(#f1f2f6, #1c2130);
+  --tone-running: light-dark(#36a37c, #4fc597);
+  --tone-running-wash: light-dark(#ecf7f2, #13261f);
+  --tone-queued-wash: light-dark(#f3faf6, #121f1a);
+  --tone-outdated: light-dark(#ec652b, #f0763c);
+  --tone-outdated-wash: light-dark(#fdf3ee, #2a1a12);
+  --tone-failed: light-dark(#c2391f, #e8664b);
+  --tone-failed-wash: light-dark(#fcefec, #2b1612);
+  --tone-unexecuted: light-dark(#9ea2ad, #6c7281);
+  --tone-unexecuted-wash: light-dark(#f5f6f8, #1a1d24);
 
   /* Engines */
-  --engine-sql: var(--color-seafoam-700);
-  --engine-js: var(--color-ocean-depth);
-  --engine-python: var(--color-cobalt-edge);
-  --engine-other: var(--color-steel);
+  --engine-sql: light-dark(#167e6c, #62d2a8);
 
   /* Code, as Shiki's mori theme colors it */
-  --code-surface: #f7f8fa;
-  --code-surface-focus: #f2f4f9;
-  --code-surface-draft: #fdf9f4;
-  --code-plain: #353a46;
-  --code-keyword: var(--color-indigo-navy);
-  --code-function: #26306a;
-  --code-type: #0f4c63;
-  --code-string: var(--color-seafoam-700);
-  --code-number: #0d6e5d;
-  --code-comment: #6b7080;
-  --code-punctuation: #5d6270;
-  --code-marker: var(--color-seafoam-700);
-  --code-heading: var(--color-indigo-navy);
-  --code-selection: rgba(68, 180, 139, 0.24);
+  --code-surface: light-dark(#f7f8fa, #11141b);
+  --code-surface-focus: light-dark(#f2f4f9, #151a24);
+  --code-surface-draft: light-dark(#fdf9f4, #1d1a15);
+  --code-plain: light-dark(#353a46, #c9ced9);
+  --code-keyword: light-dark(#111a4a, #aab5f6);
+  --code-function: light-dark(#26306a, #c4caf7);
+  --code-type: light-dark(#0f4c63, #8cc8dc);
+  --code-string: light-dark(#167e6c, #62d2a8);
+  --code-number: light-dark(#0d6e5d, #6fd4bf);
+  --code-comment: light-dark(#6b7080, #7c8292);
+  --code-punctuation: light-dark(#5d6270, #9ba1ae);
+  --code-marker: light-dark(#167e6c, #62d2a8);
+  --code-heading: light-dark(#111a4a, #e4e7f3);
+  --code-selection: light-dark(rgba(68, 180, 139, 0.24), rgba(79, 197, 151, 0.28));
 
   /* Type */
   --font-sans:
@@ -162,68 +162,10 @@
   --duration-slow: 480ms;
 }
 
-/* Dark: the same ledger on a night desk. Surfaces lighten as they rise, ink turns a
-   pale indigo, and each state keeps its hue at a brightness that reads on the dark
-   surface. It follows the system's appearance. */
+/* Shadows cannot use light-dark() inside multi-shadow lists in all engines, so dark
+   shadows override under prefers-color-scheme. */
 @media (prefers-color-scheme: dark) {
   :root {
-    --canvas: #0f1218;
-    --surface: #161a22;
-    --surface-sunken: #11141b;
-    --ink: #e4e7f3;
-    --ink-body: #c2c6d2;
-    --ink-muted: #8f95a5;
-    --ink-faint: #5d6373;
-    --hairline: #272c37;
-    --hairline-strong: #353b48;
-    --hairline-faint: #1e222b;
-    --data: #62d2a8;
-    --data-bright: #4fc597;
-    --data-soft: #2b6a54;
-    --code-ink: #9fd6e8;
-    --signal-ink: #f29b70;
-    --focus-ring: rgba(170, 182, 245, 0.45);
-    --hover-wash: rgba(228, 231, 243, 0.06);
-    --press-wash: rgba(228, 231, 243, 0.1);
-    --selected-wash: rgba(228, 231, 243, 0.08);
-    --action: #c9d0f2;
-    --action-hover: #dde2f8;
-    --on-action: #0f1430;
-
-    --tone-current: #c9d0f2;
-    --tone-current-quiet: rgba(228, 231, 243, 0.16);
-    --tone-current-wash: #1c2130;
-    --tone-running: #4fc597;
-    --tone-running-wash: #13261f;
-    --tone-queued: #62d2a8;
-    --tone-queued-wash: #121f1a;
-    --tone-outdated: #f0763c;
-    --tone-outdated-wash: #2a1a12;
-    --tone-failed: #e8664b;
-    --tone-failed-wash: #2b1612;
-    --tone-unexecuted: #6c7281;
-    --tone-unexecuted-wash: #1a1d24;
-
-    --engine-sql: #62d2a8;
-    --engine-js: #64b4e0;
-    --engine-python: #91aaf2;
-    --engine-other: #8f95a5;
-
-    --code-surface: #11141b;
-    --code-surface-focus: #151a24;
-    --code-surface-draft: #1d1a15;
-    --code-plain: #c9ced9;
-    --code-keyword: #aab5f6;
-    --code-function: #c4caf7;
-    --code-type: #8cc8dc;
-    --code-string: #62d2a8;
-    --code-number: #6fd4bf;
-    --code-comment: #7c8292;
-    --code-punctuation: #9ba1ae;
-    --code-marker: #62d2a8;
-    --code-heading: #e4e7f3;
-    --code-selection: rgba(79, 197, 151, 0.28);
-
     --shadow-card: 0 0 0 1px rgba(0, 0, 0, 0.5), 0 1px 2px rgba(0, 0, 0, 0.3);
     --shadow-button: rgba(0, 0, 0, 0.4) 0px 1px 2px 0px;
     --shadow-raised:
@@ -280,7 +222,7 @@ samp {
 }
 
 ::selection {
-  background: rgba(148, 239, 183, 0.55);
+  background: var(--selection-wash);
 }
 
 /* Type */
@@ -527,7 +469,7 @@ samp {
 
 .md-code:focus-within {
   background: var(--code-surface-focus);
-  box-shadow: inset 0 0 0 1px rgba(17, 26, 74, 0.16);
+  box-shadow: inset 0 0 0 1px var(--tone-current-quiet);
 }
 
 /* Token kinds from Shiki's mori theme. Weight never changes a glyph's advance in
@@ -642,7 +584,16 @@ samp {
 }
 
 .md-button[data-variant="accent"]:hover:not(:disabled) {
-  background: #dd5a22;
+  background: var(--signal-hover);
+}
+
+.md-button[data-tone="danger"] {
+  background: var(--tone-failed);
+  color: var(--color-pure-white);
+}
+
+.md-button[data-tone="danger"]:hover:not(:disabled) {
+  filter: brightness(0.92);
 }
 
 .md-button:active:not(:disabled) {
@@ -779,7 +730,6 @@ samp {
 
 .md-dot[data-tone="running"] {
   background: var(--tone-running);
-  animation: md-pulse 1.2s var(--ease) infinite;
 }
 
 .md-dot[data-tone="queued"] {
@@ -896,7 +846,7 @@ samp {
   outline: none;
   box-shadow:
     inset 0 0 0 1px var(--ink),
-    0 0 0 3px rgba(17, 26, 74, 0.08);
+    0 0 0 3px var(--press-wash);
 }
 
 .md-field {
@@ -1032,11 +982,12 @@ samp {
   max-width: 280px;
   padding: 5px 8px;
   border-radius: var(--radius-sm);
-  background: var(--color-obsidian);
-  color: var(--color-pure-white);
+  background: var(--surface-elevated);
+  color: var(--on-elevated);
+  border: 1px solid var(--hairline-strong);
   font-size: var(--text-caption);
   line-height: 1.4;
-  box-shadow: 0 6px 16px -6px rgba(1, 24, 33, 0.35);
+  box-shadow: var(--shadow-raised);
   transition: opacity var(--duration-fast) var(--ease);
 }
 
@@ -1118,7 +1069,7 @@ samp {
 .md-dialog-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(1, 24, 33, 0.24);
+  background: var(--backdrop-wash);
   transition: opacity var(--duration) var(--ease);
 }
 
@@ -1155,25 +1106,6 @@ samp {
 }
 
 /* Motion */
-
-@keyframes md-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.35;
-  }
-}
-
-@keyframes md-flash {
-  from {
-    background-color: rgba(148, 239, 183, 0.55);
-  }
-  to {
-    background-color: transparent;
-  }
-}
 
 @keyframes md-enter {
   from {

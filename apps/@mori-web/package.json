@@ -16,6 +16,10 @@
     "@mori/render": "workspace:*",
     "@mori/sql-language": "workspace:*",
     "@mori/view": "workspace:*",
+    "@stylexjs/stylex": "0.19.2",
     "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@stylexjs/unplugin": "0.19.2"
   }
 }

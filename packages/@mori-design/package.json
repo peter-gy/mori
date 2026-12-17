@@ -9,6 +9,10 @@
     ".": "./src/index.ts",
     "./Chart": "./src/Chart.ts",
     "./Code": "./src/Code.ts",
+    "./Kit": "./src/Kit.ts",
+    "./Tokens": "./src/tokens.ts",
+    "./sx": "./src/sx.ts",
+    "./tokens.stylex": "./src/tokens.stylex.ts",
     "./style.css": "./src/style.css"
   },
   "dependencies": {
@@ -16,6 +20,7 @@
     "@fontsource-variable/jetbrains-mono": "5.3.0",
     "@malloydata/syntax-highlight": "0.0.441",
     "@shikijs/langs": "4.6.0",
+    "@stylexjs/stylex": "0.19.2",
     "effect": "4.2.1",
     "lucide": "1.77.0",
     "shiki": "4.6.0"

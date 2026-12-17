@@ -34,6 +34,8 @@
  * @module
  */
 
+import { darkPalette, lightPalette } from "./tokens.ts";
+
 /** The colors of one theme. */
 export interface Tokens {
   /** Titles, strong labels, and a drawing's default mark. */
@@ -65,13 +67,13 @@ export interface Tokens {
 
 /** The theme on a light surface. */
 export const light: Tokens = {
-  ink: "#111a4a",
-  text: "#3b3e47",
-  muted: "#6f737d",
+  ink: lightPalette.ink,
+  text: lightPalette.inkBody,
+  muted: lightPalette.inkMuted,
   axis: "#b9bdc7",
-  grid: "#e9eaee",
+  grid: lightPalette.hairline,
   wash: "#f4f5f8",
-  paper: "#ffffff",
+  paper: lightPalette.surface,
   // Seafoam, indigo, orange, violet, amber, ocean, magenta, and olive.
   series: [
     "#009172",
@@ -87,13 +89,13 @@ export const light: Tokens = {
 
 /** The theme on a dark surface, `--surface` in `style.css`. */
 export const dark: Tokens = {
-  ink: "#e4e7f3",
-  text: "#c2c6d2",
-  muted: "#8f95a5",
+  ink: darkPalette.ink,
+  text: darkPalette.inkBody,
+  muted: darkPalette.inkMuted,
   axis: "#4a5060",
-  grid: "#272c37",
+  grid: darkPalette.hairline,
   wash: "#1d2129",
-  paper: "#161a22",
+  paper: darkPalette.surface,
   series: [
     "#2eb090",
     "#7d92e8",

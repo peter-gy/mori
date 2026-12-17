@@ -29,6 +29,9 @@ import { Command, UiSchema } from "effect/ui";
 import { Dialog, ToastProvider } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
 import { Button } from "@mori/design";
+import { kitStyles } from "@mori/design/Kit";
+import { sx } from "@mori/design/sx";
+import * as stylex from "@stylexjs/stylex";
 import * as Notebook from "@mori/view/Notebook";
 import * as Failure from "@mori/agent/Failure";
 import { Schema } from "effect";
@@ -284,11 +287,13 @@ export const SaveDecisionDialog = Html.component({
       view: (dialog) =>
         h.div.children(
           dialog.portal(h.div)?.children(
-            dialog.backdrop(h.div.class("md-dialog-backdrop")),
-            dialog.popup(h.div.class("md-dialog save-decision")).children(
-              dialog.title(h.h2.class("md-heading")).children("Save this document?"),
+            dialog.backdrop(sx(h.div, stylex.attrs(kitStyles.dialogBackdrop))),
+            dialog.popup(sx(h.div, stylex.attrs(kitStyles.dialogPopup))).children(
               dialog
-                .description(h.p.class("md-caption"))
+                .title(sx(h.h2, stylex.attrs(kitStyles.dialogTitle)))
+                .children("Save this document?"),
+              dialog
+                .description(sx(h.p, stylex.attrs(kitStyles.dialogDescription)))
                 .children(
                   pending?.detail ??
                     "The host needs a choice before it saves this document.",
@@ -298,8 +303,10 @@ export const SaveDecisionDialog = Html.component({
                   .key(decision.id)
                   .class("save-decision-choice")
                   .children(
-                    h.legend.class("md-field-label").children(decision.prompt),
-                    h.div.class("dialog-actions").children(
+                    sx(h.legend, stylex.attrs(kitStyles.fieldLabel)).children(
+                      decision.prompt,
+                    ),
+                    sx(h.div, stylex.attrs(kitStyles.dialogActions)).children(
                       decision.options.map((option, index) =>
                         Button(h, {
                           variant:
@@ -327,13 +334,11 @@ export const SaveDecisionDialog = Html.component({
                     ),
                   ),
               ),
-              h.div
-                .class("dialog-actions")
-                .children(
-                  dialog
-                    .close(Button(h, { variant: "quiet" }))
-                    .children(saving ? "Saving…" : "Keep editing"),
-                ),
+              sx(h.div, stylex.attrs(kitStyles.dialogActions)).children(
+                dialog
+                  .close(Button(h, { variant: "quiet" }))
+                  .children(saving ? "Saving…" : "Keep editing"),
+              ),
             ),
           ),
         ),

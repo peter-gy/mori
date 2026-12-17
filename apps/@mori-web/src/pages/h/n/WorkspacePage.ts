@@ -16,6 +16,7 @@ import { Command, Component, Head, Router, UiSchema } from "effect/ui";
 import { Dialog, Menu, Select, ToastProvider } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
 import { Button, Dot, EngineMark, Icon, Logo, Wordmark } from "@mori/design";
+import { DangerButton } from "@mori/design/Kit";
 import { engineOf, notebookFileLogo } from "../../../engines.ts";
 import * as Gateway from "@mori/view/Gateway";
 import * as Host from "@mori/view/Host";
@@ -695,8 +696,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                         dialog
                           .close(Button(h, { variant: "quiet" }))
                           .children("Keep it"),
-                        Button(h, { variant: "primary" })
-                          .attr("data-tone", "danger")
+                        DangerButton(h)
                           .on("click", WorkspacePageMessage.ClickedConfirmAgentDelete())
                           .children("Delete document"),
                       ),

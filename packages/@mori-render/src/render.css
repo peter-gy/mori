@@ -41,15 +41,11 @@
   position: relative;
 }
 
-/* A canvas fills a fixed board, fitted to its nodes, without the controls a person
-   steers it with. */
+/* A canvas fills a fixed board, fitted to its nodes. CanvasView hides its own
+   interactive chrome when mounted inside `.render-canvas`. */
 .render-canvas {
   box-sizing: border-box;
   width: 100vw;
   height: 100vh;
   padding: 0;
-}
-
-.render-canvas :is(.canvas-toolbar, .canvas-zoom, .canvas-minimap, .canvas-keys) {
-  display: none;
 }

@@ -1,12 +1,49 @@
 /** Browse the current outputs of the cells in a notebook. @module */
 import { UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
+import { sx } from "@mori/design/sx";
+import { colors, radii, space, text, tones } from "@mori/design/tokens.stylex";
 import * as Notebook from "@mori/view/Notebook";
 import * as View from "@mori/view/View";
+import * as stylex from "@stylexjs/stylex";
 import { Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { CellOutputView } from "@mori/render/Media";
 import "./results.css";
+
+const styles = stylex.create({
+  picker: {
+    display: "flex",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: space.s2,
+    color: colors.inkMuted,
+    fontSize: text.caption,
+  },
+  select: {
+    minHeight: "32px",
+    maxWidth: "100%",
+    paddingBlock: space.s1,
+    paddingInline: space.s2,
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: colors.hairlineStrong,
+    borderRadius: radii.sm,
+    color: colors.inkBody,
+    backgroundColor: colors.surface,
+    fontFamily: "inherit",
+    fontSize: "inherit",
+    lineHeight: "inherit",
+  },
+  error: {
+    margin: 0,
+    padding: space.s2,
+    borderRadius: radii.sm,
+    color: tones.failed,
+    backgroundColor: tones.failedWash,
+    whiteSpace: "pre-wrap",
+  },
+});
 
 const ResultsViewMessage = UiSchema.TaggedEnum({
   SelectedResult: { cell: Schema.String },
@@ -48,9 +85,9 @@ export const ResultsView = Html.component({
             .children("Cell outputs appear here as the document runs.");
         }
         return h.div.class("results-view").children(
-          h.label.children(
+          sx(h.label, stylex.attrs(styles.picker)).children(
             h.span.children("Cell output"),
-            h.select
+            sx(h.select, stylex.attrs(styles.select))
               .value(result.id)
               .on("change", ({ value }) =>
                 ResultsViewMessage.SelectedResult({ cell: value }),
@@ -62,8 +99,7 @@ export const ResultsView = Html.component({
               ),
           ),
           result.error !== null &&
-            h.pre
-              .class("results-error")
+            sx(h.pre, stylex.attrs(styles.error))
               .attr("role", "status")
               .children(result.error.message),
           CellOutputView(

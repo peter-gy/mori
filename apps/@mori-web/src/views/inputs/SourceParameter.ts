@@ -189,6 +189,7 @@ export const SourceParameter = Html.component({
                 step: literal.integer
                   ? 1
                   : Number((Math.abs(literal.value) * 0.01 || 0.01).toPrecision(2)),
+                variant: "nudge",
               },
               onEmit: { Committed: Message.Committed },
             }),

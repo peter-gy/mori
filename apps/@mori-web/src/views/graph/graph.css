@@ -34,7 +34,6 @@
 .graph-legend .md-dot {
   width: 6px;
   height: 6px;
-  animation: none;
 }
 
 .graph-scroll {
@@ -66,15 +65,13 @@
 }
 
 .graph-link[data-state="outdated"] {
-  stroke: color-mix(in srgb, var(--tone-outdated) 60%, white);
+  stroke: color-mix(in srgb, var(--tone-outdated) 60%, var(--surface));
   stroke-dasharray: 3 3;
 }
 
 .graph-link[data-state="flowing"] {
   stroke: var(--tone-running);
   stroke-width: 1.25;
-  stroke-dasharray: 4 4;
-  animation: graph-flow 0.7s linear infinite;
 }
 
 .graph-link[data-relation="upstream"] {
@@ -89,12 +86,6 @@
 
 .graph-link[data-relation="dim"] {
   opacity: 0.2;
-}
-
-@keyframes graph-flow {
-  to {
-    stroke-dashoffset: -8;
-  }
 }
 
 .graph-node {
@@ -151,7 +142,7 @@
 .graph-node[data-status="outdated"] .graph-node-box,
 .graph-node[data-status="skipped"] .graph-node-box {
   fill: color-mix(in srgb, var(--tone-outdated) 4%, var(--surface));
-  stroke: color-mix(in srgb, var(--tone-outdated) 70%, white);
+  stroke: color-mix(in srgb, var(--tone-outdated) 70%, var(--surface));
 }
 
 .graph-node[data-status="outdated"] .graph-node-mark,
@@ -171,7 +162,7 @@
 }
 
 .graph-node[data-status="queued"] .graph-node-mark {
-  fill: color-mix(in srgb, var(--tone-running) 45%, white);
+  fill: color-mix(in srgb, var(--tone-running) 45%, var(--surface));
 }
 
 .graph-node[data-status="queued"] .graph-node-meta,
@@ -192,22 +183,13 @@
 .graph-node-halo {
   fill: none;
   stroke: var(--tone-running);
-  stroke-width: 1.5;
-  animation: graph-halo 1.1s var(--ease) infinite;
-}
-
-@keyframes graph-halo {
-  0% {
-    opacity: 0.45;
-  }
-  100% {
-    opacity: 0;
-  }
+  stroke-width: 1.25;
+  opacity: 0.45;
 }
 
 .graph-node[data-status="failed"] .graph-node-box {
   fill: var(--tone-failed-wash);
-  stroke: color-mix(in srgb, var(--tone-failed) 70%, white);
+  stroke: color-mix(in srgb, var(--tone-failed) 70%, var(--surface));
 }
 
 .graph-node[data-status="failed"] .graph-node-mark {

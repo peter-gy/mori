@@ -38,6 +38,7 @@ import { ContextMenu, Dialog, ToastProvider } from "effect/ui/kit";
 import { HtmlCommand } from "effect/ui/html";
 import type { Renderer } from "effect/ui";
 import { Button, Icon } from "@mori/design";
+import { SrOnly } from "@mori/design/Kit";
 import { languageOf } from "@mori/design/Code";
 import * as EditPlan from "@mori/clients/Edit";
 import * as Composite from "@mori/view/Composite";
@@ -86,7 +87,6 @@ import {
 import type { Draft, Drafts, LivePreview, Notice } from "./NotebookViewDef.ts";
 import { SortCells } from "./SortCells.ts";
 import "./notebook.css";
-import "./sql-editor.css";
 
 /**
  * How many leading cells always mount their editor. Later cells show their code as
@@ -1164,10 +1164,7 @@ export const NotebookView = NotebookViewDef.make({
               )
             : notebook
         ).children(
-          h.span
-            .class("nb-announcement")
-            .attr("role", "status")
-            .children(model.announcement),
+          SrOnly(h).attr("role", "status").children(model.announcement),
           withCode.length > 0 &&
             h.div.class("nb-head").children(
               Button(h, { variant: "quiet", size: "sm" })

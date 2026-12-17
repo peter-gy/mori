@@ -204,8 +204,7 @@
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .relation-range:hover,
-  .relation-chip:hover {
+  .relation-range:hover {
     background: var(--hover-wash);
   }
 
@@ -628,15 +627,12 @@ th[data-numeric] .relation-bars-tip {
   font-weight: 400;
   text-align: end;
   cursor: pointer;
+  box-shadow: inset -1px 0 0 var(--hairline-faint);
+  transition: box-shadow var(--duration-fast) var(--ease);
 }
 
 .relation-scroll thead .relation-row-index {
   z-index: 3;
-}
-
-.relation-scroll .relation-row-index {
-  box-shadow: inset -1px 0 0 var(--hairline-faint);
-  transition: box-shadow var(--duration-fast) var(--ease);
 }
 
 /* Once the columns scroll under the row numbers, their edge lifts. */

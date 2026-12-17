@@ -25,6 +25,7 @@
   "devDependencies": {
     "@cloudflare/oxlint-config": "0.2.0",
     "@effect/vitest": "4.2.1",
+    "@stylexjs/unplugin": "0.19.2",
     "@types/node": "^24.13.6",
     "@vitest/coverage-v8": "5.1.1",
     "knip": "^6.39.0",

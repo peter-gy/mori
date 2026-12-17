@@ -3,6 +3,7 @@ import { Command, Router, UiSchema } from "effect/ui";
 import { Dialog, Menu } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
 import { Button, Icon, Logo, isIconName } from "@mori/design";
+import { LinkButton } from "@mori/design/Kit";
 import { cellEngineLabel, cellLogo } from "../engines.ts";
 import type { IconName } from "@mori/design";
 import * as Host from "@mori/view/Host";
@@ -526,14 +527,13 @@ export const NotebookMenu = Html.component({
                         .disabled(model.submitting)
                         .children(draft === null ? "Cancel" : "Dismiss"),
                       draft !== null
-                        ? h.a
-                            .class("md-button")
-                            .attrs({
-                              "data-variant": "secondary",
-                              href: AppRoute.print(
+                        ? LinkButton(h, { variant: "secondary" })
+                            .attr(
+                              "href",
+                              AppRoute.print(
                                 workspace(h.props.host, draft, h.props.panes),
                               ),
-                            })
+                            )
                             .children("Open the created document")
                         : Button(h, { variant: "primary" })
                             .attrs({

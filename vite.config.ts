@@ -1,6 +1,10 @@
+import * as NodePath from "node:path";
 import cloudflare from "@cloudflare/oxlint-config/vite-plus";
+import stylex from "@stylexjs/unplugin/vite";
 import * as Vite from "vite-plus";
 import { Sequencer } from "./scripts/shard.ts";
+
+const workspaceRoot = NodePath.resolve(import.meta.dirname);
 
 const roots = ["apps", "packages", "examples", "scripts"];
 const tests = (suffix: string) => roots.map((root) => `${root}/**/*${suffix}`);
@@ -13,6 +17,14 @@ const browser = tests(".browser.test.ts");
 // must pass on its first attempt, so no project retries. `--shard` splits a project
 // across CI runners by the durations in scripts/durations.json.
 export default Vite.defineConfig({
+  plugins: [
+    stylex({
+      devMode: "css-only",
+      useCSSLayers: false,
+      propertyValidationMode: "throw",
+      unstable_moduleResolution: { type: "commonJS", rootDir: workspaceRoot },
+    }),
+  ],
   test: {
     retry: 0,
     sequence: { sequencer: Sequencer },

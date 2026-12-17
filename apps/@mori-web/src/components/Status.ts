@@ -5,6 +5,7 @@
  */
 import type { IconName } from "@mori/design";
 import { Dot, Icon } from "@mori/design";
+import { SrOnly } from "@mori/design/Kit";
 import type { Html } from "effect/ui/html";
 import type * as Snapshot from "@mori/view/Snapshot";
 
@@ -93,9 +94,7 @@ export const Presence = <M>(
           })
           .children(
             Icon(h, attachmentIcon(attachment.kind), 13),
-            h.span
-              .class("presence-name")
-              .children(mine ? "you" : (attachment.name ?? attachment.kind)),
+            SrOnly(h).children(mine ? "you" : (attachment.name ?? attachment.kind)),
           );
       }),
     );

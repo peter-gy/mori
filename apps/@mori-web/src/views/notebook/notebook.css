@@ -68,7 +68,7 @@
 }
 
 .nb-cell:is(:hover, :has(.media-frame[data-pointer])) .nb-state {
-  background-color: rgba(17, 26, 74, 0.26);
+  background-color: color-mix(in srgb, var(--tone-current) 34%, transparent);
 }
 
 .nb-cell[data-selected] .nb-state {
@@ -99,19 +99,8 @@
   opacity: 0.7;
 }
 
-/* A running cell's bar carries a band of light down its length. */
 .nb-cell[data-status="running"] .nb-state {
-  background:
-    linear-gradient(
-        180deg,
-        transparent 0%,
-        var(--tone-running) 35%,
-        var(--tone-running) 65%,
-        transparent 100%
-      )
-      0 0 / 100% 200% no-repeat,
-    rgba(54, 163, 124, 0.28);
-  animation: nb-flow 1.1s linear infinite;
+  background: var(--tone-running);
 }
 
 .nb-cell[data-status="unexecuted"] .nb-state {
@@ -123,28 +112,18 @@
   opacity: 0.75;
 }
 
-@keyframes nb-flow {
-  from {
-    background-position: 0 -100%;
-  }
-  to {
-    background-position: 0 200%;
-  }
-}
-
-/* A fresh result: the gutter glows seafoam for a moment, a wave read top to bottom. */
+/* A fresh result: a quiet seafoam hairline beside the cell that fades gently. */
 .nb-glow {
   position: absolute;
   top: 0;
   bottom: 0;
-  left: -18px;
-  width: 4px;
+  left: -17px;
+  width: 2px;
   border-radius: 2px;
   background: var(--tone-running);
-  box-shadow: 0 0 0 4px rgba(68, 180, 139, 0.16);
   opacity: 0;
   pointer-events: none;
-  animation: nb-glow 1.3s var(--ease) both;
+  animation: nb-glow 0.9s var(--ease) both;
 }
 
 @keyframes nb-glow {
@@ -536,14 +515,6 @@
   visibility: hidden;
 }
 
-.nb-announcement {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-}
-
 .nb-engine {
   display: inline-flex;
   flex: none;
@@ -901,4 +872,42 @@
 .nb-transfer:focus-visible {
   background: var(--hover-wash);
   color: var(--ink);
+}
+
+.md-dialog.nb-expanded {
+  inset: 1rem;
+  transform: none;
+  width: auto;
+  max-width: none;
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+  margin: 0;
+  padding: 20px 22px 34px 34px;
+  align-content: start;
+}
+
+.md-dialog.nb-expanded:is([data-starting-style], [data-ending-style]) {
+  transform: none;
+}
+
+.nb-expanded-head {
+  position: sticky;
+  top: -20px;
+  z-index: 4;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0;
+  background: var(--surface);
+}
+
+.nb-expanded .nb-toolbar {
+  position: static;
+  justify-self: end;
+  opacity: 1;
+}
+
+.nb-expanded .nb-code {
+  max-height: 55dvh;
 }

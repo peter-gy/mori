@@ -78,7 +78,7 @@ export const Card = <Msg>(h: Pick<Html.H<Msg>, "section">) =>
 export const Tag = <Msg>(h: Pick<Html.H<Msg>, "span">, tone?: Tone) =>
   h.span.class("md-tag").attr("data-tone", tone);
 
-/** A dot in a result state's color. Running dots pulse. */
+/** A dot in a result state's color. */
 export const Dot = <Msg>(h: Pick<Html.H<Msg>, "span">, tone: Tone) =>
   h.span.class("md-dot").attrs({ "data-tone": tone, "aria-hidden": "true" });
 
@@ -134,19 +134,19 @@ export const Wordmark = <Msg>(h: Pick<Html.H<Msg>, "span" | "svg" | "circle">) =
           cx: "6",
           cy: "13",
           r: "4",
-          fill: "var(--color-indigo-navy)",
+          fill: "var(--ink)",
         }),
         h.circle.attrs({
           cx: "14",
           cy: "13",
           r: "4",
-          fill: "var(--color-indigo-navy)",
+          fill: "var(--ink)",
         }),
         h.circle.attrs({
           cx: "10",
           cy: "6.5",
           r: "4",
-          fill: "var(--color-seafoam-600)",
+          fill: "var(--data-bright)",
         }),
       ),
     "mori",

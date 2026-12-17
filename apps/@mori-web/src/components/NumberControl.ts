@@ -1,10 +1,74 @@
 /** A numeric field with local pointer previews and revision-checked commits. @module */
 import { Mount, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
+import { sx } from "@mori/design/sx";
+import { colors, fonts, radii } from "@mori/design/tokens.stylex";
 import * as Decimal from "@mori/protocol/Decimal";
 import * as NumberGrid from "@mori/protocol/NumberGrid";
+import * as stylex from "@stylexjs/stylex";
 import { Effect, Queue, Schema, Stream } from "effect";
-import "./number-control.css";
+
+const styles = stylex.create({
+  input: {
+    appearance: "textfield",
+    boxSizing: "border-box",
+    minWidth: "5ch",
+    maxWidth: "100%",
+    width: {
+      default: "9ch",
+      "@supports (field-sizing: content)": "auto",
+    },
+    paddingBlock: "4px",
+    paddingInline: "6px",
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: colors.hairlineStrong,
+    borderRadius: radii.sm,
+    backgroundColor: {
+      default: colors.surface,
+      "@media (hover: hover) and (pointer: fine)": {
+        default: colors.surface,
+        ":hover": colors.hoverWash,
+      },
+    },
+    color: {
+      default: colors.data,
+      ":disabled": colors.inkMuted,
+    },
+    fontFamily: fonts.mono,
+    fontSize: "inherit",
+    lineHeight: "inherit",
+    fontVariantNumeric: "tabular-nums",
+    textAlign: "center",
+    cursor: {
+      default: "ew-resize",
+      ":disabled": "default",
+    },
+    touchAction: "pan-y pinch-zoom",
+    outline: {
+      default: null,
+      ":focus-visible": `2px solid ${colors.data}`,
+    },
+    outlineOffset: {
+      default: null,
+      ":focus-visible": "-1px",
+    },
+  },
+  nudge: {
+    borderColor: "transparent",
+  },
+  binding: {
+    minWidth: {
+      default: "7ch",
+      "@media (pointer: coarse)": "8ch",
+    },
+    minHeight: {
+      default: null,
+      "@media (pointer: coarse)": "44px",
+    },
+    justifySelf: "start",
+  },
+});
 
 const Options = Schema.Struct({
   label: Schema.String,
@@ -15,6 +79,7 @@ const Options = Schema.Struct({
   version: Schema.String,
   disabled: Schema.Boolean,
   pending: Schema.Boolean,
+  variant: Schema.optional(Schema.Literals(["default", "nudge", "binding"])),
 });
 type Options = typeof Options.Type;
 
@@ -291,8 +356,14 @@ export const NumberControl = Html.component({
     Committed: ($, value) => $.emit(Events.Committed(value)),
   },
   view: (h) =>
-    h.input
-      .class("number-control")
+    sx(
+      h.input.style({ fieldSizing: "content" }),
+      stylex.attrs(
+        styles.input,
+        h.props.variant === "nudge" && styles.nudge,
+        h.props.variant === "binding" && styles.binding,
+      ),
+    )
       .attrs({
         type: "text",
         role: "spinbutton",

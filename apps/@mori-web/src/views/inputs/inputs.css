@@ -1,4 +1,5 @@
 .binding-list {
+  container-type: inline-size;
   padding: 0 18px;
 }
 .binding-row {

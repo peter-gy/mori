@@ -2,11 +2,35 @@
 import { Command, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
 import { Button, Icon } from "@mori/design";
+import { sx } from "@mori/design/sx";
+import { space, tones } from "@mori/design/tokens.stylex";
+import * as stylex from "@stylexjs/stylex";
 import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
 import { Schema } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { CellOutputView } from "@mori/render/Media";
+
+const styles = stylex.create({
+  root: {
+    display: "grid",
+    minWidth: 0,
+    gap: "6px",
+  },
+  header: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: space.s2,
+  },
+  status: {
+    margin: 0,
+  },
+  error: {
+    margin: 0,
+    color: tones.failed,
+  },
+});
 
 /** Tracks a scratch submission until the host accepts or declines it. */
 export const ScratchRequest = Schema.Union([
@@ -146,11 +170,10 @@ export const ScratchResult = Html.component({
       status = "Completed";
     }
 
-    return h.section
-      .class("sql-scratch")
+    return sx(h.section, stylex.attrs(styles.root))
       .attr("aria-label", label)
       .children(
-        h.header.children(
+        sx(h.header, stylex.attrs(styles.header)).children(
           h.strong.children(label),
           active &&
             operations.includes("runtime.cancel") &&
@@ -164,10 +187,10 @@ export const ScratchResult = Html.component({
               .on("click", ScratchResultMessage.PressedDismiss())
               .children(Icon(h, "close", 13), "Dismiss"),
         ),
-        status && h.p.attr("role", "status").children(status),
+        status &&
+          sx(h.p, stylex.attrs(styles.status)).attr("role", "status").children(status),
         scratch?.error &&
-          h.p
-            .class("sql-scratch-error")
+          sx(h.p, stylex.attrs(styles.error))
             .attr("role", "status")
             .children(scratch.error.message),
         scratch?.output &&

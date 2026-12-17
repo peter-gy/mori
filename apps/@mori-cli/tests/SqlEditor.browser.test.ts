@@ -343,7 +343,7 @@ it("previews the latest opted-in DuckDB draft and keeps edits out of the noteboo
     const { pane, editor, wrap } = await openEditor(page, "duckdb");
     const original = await editor.inputValue();
     const toggle = pane
-      .locator(".nb-sql-editor")
+      .getByRole("article")
       .filter({
         has: page.getByRole("textbox", { name: relations.duckdb, exact: true }),
       })

@@ -15,6 +15,7 @@
 import { Component, Mount } from "effect/ui";
 import { Effect, Option, Schema, Stream } from "effect";
 import * as Chart from "@mori/design/Chart";
+import { darkPalette, fonts, lightPalette } from "@mori/design/Tokens";
 import * as Approach from "./Approach.ts";
 
 const blocked =
@@ -29,48 +30,37 @@ const urlAttributes = new Set([
   "poster",
 ]);
 
+const ld = (light: string, dark: string) => `light-dark(${light}, ${dark})`;
+
 // The frame can't see the page's styles, so this mirrors `md-prose` from
-// `@mori/design` for prose, and draws tables as a ledger of hairlines. The chart
-// theme's stylesheet ends it, so an SVG in the theme's colors, such as a Python
-// cell's chart, follows the reader's theme as mori's own charts do.
+// `@mori/design/Tokens` for prose, and draws tables as a ledger of hairlines.
+// `light-dark()` follows both `@media (prefers-color-scheme: dark)` and explicit
+// `color-scheme` overrides, and `Chart.stylesheet` themes inline SVGs.
 const sheet = `
-html { display: flow-root; color: #3b3e47; font: 15px/1.65 "Inter Variable", Inter, system-ui, sans-serif; font-feature-settings: "cv11"; -webkit-font-smoothing: antialiased; }
+html { color-scheme: light dark; display: flow-root; color: ${ld(lightPalette.inkBody, darkPalette.inkBody)}; font: 15px/1.65 ${fonts.sans}; font-feature-settings: "cv11"; -webkit-font-smoothing: antialiased; }
 body { margin: 0; overflow-x: auto; }
 * { max-width: 100%; }
 body > :first-child, body > :first-child > :first-child { margin-top: 0; }
 body > :last-child, body > :last-child > :last-child { margin-bottom: 0; }
-h1, h2, h3, h4 { color: #111a4a; font-weight: 600; letter-spacing: -0.015em; line-height: 1.2; margin: 1.3em 0 0.4em; text-wrap: balance; }
+h1, h2, h3, h4 { color: ${ld(lightPalette.ink, darkPalette.ink)}; font-weight: 600; letter-spacing: -0.015em; line-height: 1.2; margin: 1.3em 0 0.4em; text-wrap: balance; }
 h1 { font-size: 26px; letter-spacing: -0.022em; } h2 { font-size: 20px; } h3 { font-size: 16px; } h4 { font-size: 15px; }
 p, ul, ol { margin: 0.6em 0; max-width: 640px; text-wrap: pretty; }
 ul, ol { padding-left: 1.3em; }
-strong { color: #111a4a; font-weight: 600; }
-code, pre, kbd { font-family: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace; font-feature-settings: normal; }
-code { padding: 0.1em 0.3em; border-radius: 4px; background: #f7f8fa; color: #167e6c; font-size: 0.86em; }
-pre { margin: 0.6em 0; padding: 10px 14px; border-radius: 6px; background: #f7f8fa; font-size: 13px; line-height: 20px; overflow-x: auto; }
-pre code { padding: 0; background: none; color: #353a46; font-size: inherit; }
+strong { color: ${ld(lightPalette.ink, darkPalette.ink)}; font-weight: 600; }
+code, pre, kbd { font-family: ${fonts.mono}; font-feature-settings: normal; }
+code { padding: 0.1em 0.3em; border-radius: 4px; background: ${ld(lightPalette.codeSurface, darkPalette.codeSurface)}; color: ${ld(lightPalette.data, darkPalette.data)}; font-size: 0.86em; }
+pre { margin: 0.6em 0; padding: 10px 14px; border-radius: 6px; background: ${ld(lightPalette.codeSurface, darkPalette.codeSurface)}; font-size: 13px; line-height: 20px; overflow-x: auto; }
+pre code { padding: 0; background: none; color: ${ld(lightPalette.codePlain, darkPalette.codePlain)}; font-size: inherit; }
 table { display: block; width: max-content; overflow-x: auto; border-collapse: collapse; font-variant-numeric: tabular-nums; margin: 2px 0; font-size: 12.5px; line-height: 1.4; }
-th, td { padding: 6px 16px 6px 0; border-bottom: 1px solid #eef0f3; text-align: left; white-space: nowrap; }
+th, td { padding: 6px 16px 6px 0; border-bottom: 1px solid ${ld(lightPalette.hairline, darkPalette.hairline)}; text-align: left; white-space: nowrap; }
 th:last-child, td:last-child { padding-right: 0; }
-thead th { border-bottom-color: #d8dae0; color: #6f737d; font-size: 11.5px; font-weight: 500; white-space: normal; text-wrap: balance; }
-td { color: #023247; font-family: "JetBrains Mono Variable", "JetBrains Mono", ui-monospace, monospace; font-size: 12px; font-feature-settings: normal; }
+thead th { border-bottom-color: ${ld(lightPalette.hairlineStrong, darkPalette.hairlineStrong)}; color: ${ld(lightPalette.inkMuted, darkPalette.inkMuted)}; font-size: 11.5px; font-weight: 500; white-space: normal; text-wrap: balance; }
+td { color: ${ld(lightPalette.codeInk, darkPalette.codeInk)}; font-family: ${fonts.mono}; font-size: 12px; font-feature-settings: normal; }
 tr:last-child td { border-bottom: 0; }
-a { color: #111a4a; text-decoration-color: #d8dae0; text-underline-offset: 3px; }
-summary { width: max-content; color: #6f737d; font-size: 12px; cursor: pointer; }
+a { color: ${ld(lightPalette.ink, darkPalette.ink)}; text-decoration-color: ${ld(lightPalette.hairlineStrong, darkPalette.hairlineStrong)}; text-underline-offset: 3px; }
+summary { width: max-content; color: ${ld(lightPalette.inkMuted, darkPalette.inkMuted)}; font-size: 12px; cursor: pointer; }
 img, svg { height: auto; }
-.mori-placeholder { display: inline-flex; gap: 6px; align-items: center; padding: 6px 10px; border-radius: 6px; background: #f7f8fa; color: #6f737d; font-size: 12px; box-shadow: inset 0 0 0 1px #e9eaee; }
-@media (prefers-color-scheme: dark) {
-  html { color: #c2c6d2; }
-  h1, h2, h3, h4, strong, a { color: #e4e7f3; }
-  a { text-decoration-color: #353b48; }
-  code { background: #1e222b; color: #62d2a8; }
-  pre { background: #11141b; }
-  pre code { color: #c9ced9; }
-  th, td { border-bottom-color: #272c37; }
-  thead th { border-bottom-color: #353b48; color: #8f95a5; }
-  td { color: #9fd6e8; }
-  summary { color: #8f95a5; }
-  .mori-placeholder { background: #1e222b; color: #8f95a5; box-shadow: inset 0 0 0 1px #272c37; }
-}
+.mori-placeholder { display: inline-flex; gap: 6px; align-items: center; padding: 6px 10px; border-radius: 6px; background: ${ld(lightPalette.surfaceSunken, darkPalette.surfaceSunken)}; color: ${ld(lightPalette.inkMuted, darkPalette.inkMuted)}; font-size: 12px; box-shadow: inset 0 0 0 1px ${ld(lightPalette.hairline, darkPalette.hairline)}; }
 ${Chart.stylesheet}
 `;
 

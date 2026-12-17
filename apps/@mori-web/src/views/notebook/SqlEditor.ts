@@ -3,10 +3,76 @@ import { UiSchema } from "effect/ui";
 import { Html, HtmlCommand } from "effect/ui/html";
 import { Button } from "@mori/design";
 import { CodeTokens, editorSize, Language } from "@mori/design/Code";
+import { sx } from "@mori/design/sx";
+import { colors, radii, shadows, space, z } from "@mori/design/tokens.stylex";
 import { Catalog } from "@mori/protocol/Sql";
 import { SqlFrame } from "@mori/view/Snapshot";
+import * as stylex from "@stylexjs/stylex";
 import { Schema } from "effect";
 import { selectedSql, suggestions, toggleComments } from "./sqlEditing.ts";
+
+const styles = stylex.create({
+  root: {
+    position: "relative",
+    minWidth: 0,
+  },
+  completions: {
+    position: "absolute",
+    zIndex: z.toolbar,
+    left: 0,
+    top: "calc(100% + 3px)",
+    width: "min(24rem, 100%)",
+    maxHeight: "13rem",
+    overflow: "auto",
+    margin: 0,
+    padding: space.s1,
+    listStyle: "none",
+    backgroundColor: colors.surface,
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: colors.hairline,
+    borderRadius: radii.xs,
+    boxShadow: shadows.raised,
+  },
+  choice: {
+    display: "flex",
+    width: "100%",
+    alignItems: "baseline",
+    justifyContent: "space-between",
+    gap: space.s2,
+    paddingBlock: space.s1,
+    paddingInline: "7px",
+    textAlign: "left",
+    color: colors.ink,
+    fontFamily: "inherit",
+    fontSize: "inherit",
+    lineHeight: "inherit",
+    backgroundColor: {
+      default: "transparent",
+      ":hover": colors.hoverWash,
+    },
+    borderWidth: "1px",
+    borderStyle: "solid",
+    borderColor: {
+      default: "transparent",
+      ":hover": colors.hairline,
+    },
+    borderRadius: radii.xs,
+    cursor: "pointer",
+  },
+  choiceSelected: {
+    borderColor: colors.hairline,
+    backgroundColor: colors.selectedWash,
+  },
+  detail: {
+    color: colors.inkMuted,
+    overflowWrap: "anywhere",
+  },
+  tools: {
+    display: "flex",
+    justifyContent: "flex-end",
+  },
+});
 
 const Field = Html.ref("SqlEditor.field", "textarea");
 const Events = UiSchema.TaggedEnum({
@@ -148,7 +214,7 @@ export const SqlEditor = Html.component({
           );
     const active = completion !== null && (options?.choices.length ?? 0) > 0;
     const list = `sql-completions-${id}`;
-    return h.div.class("nb-sql-editor").children(
+    return sx(h.div, stylex.attrs(styles.root)).children(
       h.div.class("md-code nb-code").children(
         h.div.class("md-code-stack").children(
           CodeTokens(h, {
@@ -268,9 +334,8 @@ export const SqlEditor = Html.component({
         ),
       ),
       active &&
-        h.ul
+        sx(h.ul, stylex.attrs(styles.completions))
           .id(list)
-          .class("nb-sql-completions")
           .attrs({ role: "listbox", "aria-label": "SQL completions" })
           .children(
             options?.choices.map((item, index) =>
@@ -278,7 +343,13 @@ export const SqlEditor = Html.component({
                 .key(item.text)
                 .attrs({ role: "presentation" })
                 .children(
-                  h.button
+                  sx(
+                    h.button,
+                    stylex.attrs(
+                      styles.choice,
+                      completion.index === index && styles.choiceSelected,
+                    ),
+                  )
                     .id(`${list}-${index}`)
                     .attrs({
                       type: "button",
@@ -290,13 +361,13 @@ export const SqlEditor = Html.component({
                     .on("click", Message.Accepted({ index }))
                     .children(
                       h.code.children(item.label),
-                      h.small.children(item.detail),
+                      sx(h.small, stylex.attrs(styles.detail)).children(item.detail),
                     ),
                 ),
             ),
           ),
       props.livePreview !== undefined &&
-        h.div.class("nb-sql-tools").children(
+        sx(h.div, stylex.attrs(styles.tools)).children(
           Button(h, { variant: "quiet", size: "sm" })
             .attrs({
               "aria-pressed": props.livePreview ? "true" : "false",

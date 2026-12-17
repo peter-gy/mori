@@ -32,6 +32,9 @@ import { Dot, Icon, Logo } from "@mori/design";
 import { cellEngineLabel, cellLogo } from "../../engines.ts";
 import type { IconName } from "@mori/design";
 import * as Composite from "@mori/view/Composite";
+import { kitStyles } from "@mori/design/Kit";
+import { sx } from "@mori/design/sx";
+import * as stylex from "@stylexjs/stylex";
 import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
 import * as Table from "@mori/view/Table";
@@ -948,8 +951,7 @@ const Board = CanvasViewDef.fragment((h, snapshot: Snapshot.Snapshot, model: Mod
         "aria-hidden": "true",
       }),
       model.draft !== null && Editor(h, model.draft, model.problem),
-      h.p
-        .class("canvas-keys")
+      sx(h.p, stylex.attrs(kitStyles.srOnly))
         .attr("id", "canvas-keys")
         .children(
           "Arrow keys move between cells along the graph. Enter opens the cell in the Notebook view. Escape clears the selection. Plus and minus zoom, Shift 1 fits every cell.",

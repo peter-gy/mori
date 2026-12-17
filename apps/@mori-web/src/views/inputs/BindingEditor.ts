@@ -132,6 +132,7 @@ export const BindingEditor = Editor.make({
                 version: String(revision),
                 disabled: model.retired,
                 pending: model.sending,
+                variant: "binding",
               },
               onEmit: {
                 Committed: ({ version, value: next }) =>

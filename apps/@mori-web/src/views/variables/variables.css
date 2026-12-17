@@ -245,7 +245,8 @@
 .vars-flash {
   padding: 1px 4px;
   border-radius: var(--radius-xs);
-  animation: md-flash 1.4s var(--ease);
+  background: var(--tone-running-wash);
+  transition: background-color var(--duration-slow) var(--ease);
 }
 
 .vars-row[data-status="outdated"] .vars-value code {

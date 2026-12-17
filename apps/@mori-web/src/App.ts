@@ -11,6 +11,7 @@ import { Command, Component, Head, Router, Subscription, UiSchema } from "effect
 import { ToastProvider } from "effect/ui/kit";
 import { Html, HtmlHead } from "effect/ui/html";
 import { Button, Icon, Wordmark } from "@mori/design";
+import { LinkButton } from "@mori/design/Kit";
 import * as Gateway from "@mori/view/Gateway";
 import * as Host from "@mori/view/Host";
 import * as Notebook from "@mori/view/Notebook";
@@ -161,27 +162,29 @@ const root = <R, Services>(
     },
     view: (h, model) =>
       model.target === null
-        ? h.main.class("gate").children(
-            h.div.class("gate-card md-card").children(
-              Wordmark(h),
-              model.reason === null
-                ? h.p.class("md-caption").children("Opening document…")
-                : h.div.class("gate-body").children(
-                    h.h1.class("md-heading").children("Document unavailable"),
-                    h.p.class("md-body").children(model.reason),
-                    Button(h, { variant: "secondary" })
-                      .on("click", WorkspaceLinkMessage.ClickedRetry())
-                      .children(Icon(h, "restart"), "Try again"),
-                    h.a
-                      .class("md-button")
-                      .attrs({
-                        href: AppRoute.print(AppRoute.Launcher()),
-                        "data-variant": "secondary",
-                      })
-                      .children("All hosts"),
-                  ),
-            ),
-          )
+        ? h.main
+            .class("gate")
+            .children(
+              h.div
+                .class("gate-card md-card")
+                .children(
+                  Wordmark(h),
+                  model.reason === null
+                    ? h.p.class("md-caption").children("Opening document…")
+                    : h.div
+                        .class("gate-body")
+                        .children(
+                          h.h1.class("md-heading").children("Document unavailable"),
+                          h.p.class("md-body").children(model.reason),
+                          Button(h, { variant: "secondary" })
+                            .on("click", WorkspaceLinkMessage.ClickedRetry())
+                            .children(Icon(h, "restart"), "Try again"),
+                          LinkButton(h, { variant: "secondary" })
+                            .attr("href", AppRoute.print(AppRoute.Launcher()))
+                            .children("All hosts"),
+                        ),
+                ),
+            )
         : Workspace(h, {
             props: { route: h.props.route, target: model.target },
             fallback: (result) =>
@@ -290,18 +293,18 @@ const root = <R, Services>(
               Workspace: showWorkspace,
               SavedWorkspace: showWorkspace,
               NotFound: () =>
-                h.main.class("gate").children(
-                  h.div.class("gate-card md-card").children(
-                    h.h1.class("md-heading").children("Nothing lives here"),
-                    h.a
-                      .class("md-button")
-                      .attrs({
-                        href: AppRoute.print(AppRoute.Launcher()),
-                        "data-variant": "secondary",
-                      })
-                      .children("All hosts"),
+                h.main
+                  .class("gate")
+                  .children(
+                    h.div
+                      .class("gate-card md-card")
+                      .children(
+                        h.h1.class("md-heading").children("Nothing lives here"),
+                        LinkButton(h, { variant: "secondary" })
+                          .attr("href", AppRoute.print(AppRoute.Launcher()))
+                          .children("All hosts"),
+                      ),
                   ),
-                ),
             }),
             toastProvider.viewport(h.div.class("md-toasts")).children(
               toastProvider.toasts.map((toast) =>

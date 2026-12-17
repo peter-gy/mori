@@ -28,7 +28,7 @@ Each function takes the caller's `h` and returns the element's builder, so attri
 | `IconButton(h, { label, icon })`                                     | A square icon button named by `label`.                                                                                                                                                             |
 | `TipButton(h, { key, props: { label, icon }, onEmit: { Pressed } })` | An icon button that shows `label` in an `effect/ui/kit` `Tooltip`, followed by its shortcut when `keys` is set. `pressed` makes it a toggle with `aria-pressed`. A component, so it takes a key.   |
 | `Icon(h, name, size)`                                                | An outlined icon in the current text color, 16 pixels by default. `isIconName` checks a name from data.                                                                                            |
-| `Tag(h, tone)` and `Dot(h, tone)`                                    | A rounded label and a 7 pixel dot in a result state's color. A running dot pulses.                                                                                                                 |
+| `Tag(h, tone)` and `Dot(h, tone)`                                    | A rounded label and a 7 pixel dot in a result state's color.                                                                                                                                       |
 | `EngineMark(h, engine, size)`                                        | The logos of an engine side by side, from its id, label, and logos, such as DuckDB and SQLite for `sql`. An engine without logos draws as a server.                                                |
 | `Logo(h, name, size)`                                                | One logo at `size` pixels in its own colors. `isLogo` tells whether a name, such as one an engine declares, is a logo mori draws, and `logoLabel` names it.                                        |
 | `Card(h)`, `Label(h)`, `Kbd(h)`, `Wordmark(h)`                       | A white surface with a hairline edge, an uppercase group label, a key cap, and mori's wordmark.                                                                                                    |
@@ -117,6 +117,15 @@ h.div.class("md-code").children(
 ## Prose
 
 `md-prose` sets rendered Markdown at a reading measure of 640 pixels, with navy headings, quiet links, and code in seafoam.
+
+## StyleX and kit primitives
+
+`@mori/design` exports compiled [StyleX](https://stylexjs.com/) tokens and `effect/ui/kit` surface primitives for Vite-bundled clients:
+
+- `@mori/design/Tokens` holds the pure TypeScript light and dark palettes shared by `@mori/design/Chart`, `@mori/render/Frame`, and stylesheets.
+- `@mori/design/tokens.stylex` exports typed StyleX variables (`colors`, `tones`, `shadows`) using CSS `light-dark(...)` alongside static constants (`fonts`, `space`, `text`, `radii`, `z`, `motion`).
+- `@mori/design/sx` bridges `stylex.attrs(...)` onto `effect/ui/html` `Element` and `VoidElement` builders without overwriting existing classes or `effect/ui/kit` positioning inline styles.
+- `@mori/design/Kit` provides StyleX-styled `kitStyles`, `SrOnly`, `DangerButton`, and `LinkButton`.
 
 ## Kit parts
 
