@@ -1,7 +1,15 @@
 /**
- * Recent runs as execution timelines, in one lane per engine segment on a composite host.
+ * What needs a run, what is running, and what ran.
  *
- * A run's bars are placed on its own time axis, so the order the runtime chose and
+ * The cells that need a run come first: those whose values no live runtime holds,
+ * grouped by residency, then outdated live results, grouped by reason, each with the
+ * sentence the freshness rules give for the variable or cell that changed, and last
+ * the cells a manual cell holds. Each can run on its own once `Notebook.ready` has a
+ * snapshot, so a run never starts for cells whose results are still arriving. The
+ * workspace header runs them all.
+ *
+ * Recent runs follow as execution timelines, in one lane per engine segment on a
+ * composite host. A run's bars are placed on its own time axis, so the order the runtime chose and
  * how long each cell took read side by side. Bars of running executions grow while
  * the run is active. A composite host reports each step of a run's plan as a segment,
  * so its lanes show which engine evaluated which cells, the values each engine
@@ -14,6 +22,7 @@
  *
  * @module
  */
+import type { View as UiView } from "effect/ui";
 import { Command, Subscription, UiSchema } from "effect/ui";
 import { ToastProvider } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
@@ -26,16 +35,25 @@ import * as View from "@mori/view/View";
 import { Clock, Effect, Schedule, Schema, Stream } from "effect";
 import { AsyncResult } from "effect/reactivity";
 import { failure, notice } from "../../components/Notice.ts";
-import { duration, transferText } from "@mori/render/Result";
+import {
+  duration,
+  explain,
+  reasonText,
+  statusText,
+  transferText,
+} from "@mori/render/Result";
 import "./runs.css";
 
 const RunsViewMessage = UiSchema.TaggedEnum({
   Ticked: { now: Schema.Number },
-  ClickedLane: { cell: Schema.String },
+  ClickedCell: { cell: Schema.String },
+  ClickedRunCell: { cell: Schema.String },
+  SucceededRun: {},
   ClickedCancel: { run: Schema.String },
   SucceededCancel: {},
   FailedOperation: { error: Notebook.OperationFailed },
 });
+type RunsViewMessage = typeof RunsViewMessage.Type;
 
 const RunsViewDef = Html.component({
   name: "RunsView",
@@ -147,7 +165,7 @@ const Lane = RunsViewDef.fragment(
                   : "false"
                 : undefined,
           })
-          .on("click", RunsViewMessage.ClickedLane({ cell: cell ?? "" }))
+          .on("click", RunsViewMessage.ClickedCell({ cell: cell ?? "" }))
           .children(
             h.span.class("lane-label md-mono").children(label),
             h.span.class("lane-track").children(
@@ -345,12 +363,238 @@ const RunCard = RunsViewDef.fragment(
   },
 );
 
+/** Whether the live runtime holds the cell's values, so a reason decides its group. */
+const live = (cell: Snapshot.Cell) =>
+  cell.residency !== "ended" && cell.residency !== "restored";
+
+/**
+ * The groups of cells that need a run: first those whose values no live runtime
+ * holds, by residency, then outdated live results, by reason.
+ */
+const groups: ReadonlyArray<{
+  readonly key: Snapshot.Reason | Exclude<Snapshot.Residency, "live"> | "unexecuted";
+  readonly title: string;
+  readonly matches: (cell: Snapshot.Cell) => boolean;
+}> = [
+  {
+    key: "restored",
+    title: "From an earlier session",
+    matches: (cell) => cell.residency === "restored",
+  },
+  {
+    key: "ended",
+    title: "Runtime ended",
+    matches: (cell) => cell.residency === "ended",
+  },
+  {
+    key: "edited",
+    title: "Code changed",
+    matches: (cell) => live(cell) && cell.reason === "edited",
+  },
+  {
+    key: "replaced",
+    title: "A value was bound again",
+    matches: (cell) => live(cell) && cell.reason === "replaced",
+  },
+  {
+    key: "updated",
+    title: "A value was updated",
+    matches: (cell) => live(cell) && cell.reason === "updated",
+  },
+  {
+    key: "unexecuted",
+    title: "Never ran",
+    matches: (cell) => cell.status === "unexecuted",
+  },
+];
+
+const Cause = RunsViewDef.fragment((h, detail: string) => {
+  const { cause, via } = explain(detail);
+
+  return h.span.class("stale-cause").children(
+    cause,
+    via.length > 0 &&
+      h.span.class("stale-via").children(
+        " via ",
+        via.map((name, index) =>
+          h.code.key(`${index}`).children(index === 0 ? name : ` → ${name}`),
+        ),
+      ),
+  );
+});
+
+/** One cell that needs a run, with why, and a Run button when `runnable`. */
+const StaleRow = RunsViewDef.fragment(
+  (h, cell: Snapshot.Cell, detail: UiView.Input<RunsViewMessage>, runnable: boolean) =>
+    h.li
+      .key(cell.id)
+      .class("stale-row")
+      .attr("data-selected", cell.id === h.props.selected ? "" : undefined)
+      .children(
+        h.button
+          .class("stale-row-main")
+          .attrs({
+            type: "button",
+            "aria-pressed": cell.id === h.props.selected ? "true" : "false",
+          })
+          .on("click", RunsViewMessage.ClickedCell({ cell: cell.id }))
+          .children(
+            Dot(h, cell.status),
+            h.span
+              .class("stale-row-text")
+              .children(
+                h.span.class("stale-row-label md-mono").children(cell.label),
+                h.span.class("stale-row-detail").children(detail),
+              ),
+            Tag(h, cell.status).children(statusText(cell)),
+          ),
+        runnable &&
+          Button(h, { variant: "quiet", size: "sm" })
+            .class("stale-run")
+            .attr("aria-label", `Run ${cell.label}`)
+            .on("click", RunsViewMessage.ClickedRunCell({ cell: cell.id }))
+            .children(Icon(h, "play", 12), "Run"),
+      ),
+);
+
+const StaleGroup = RunsViewDef.fragment(
+  (h, key: string, title: string, rows: ReadonlyArray<UiView.Input<RunsViewMessage>>) =>
+    h.section
+      .key(key)
+      .class("stale-group")
+      .attr("data-reason", key)
+      .children(
+        h.h4
+          .class("stale-group-title md-label")
+          .children(
+            title,
+            h.span.class("stale-group-count").children(String(rows.length)),
+          ),
+        h.ul.class("stale-list").children(...rows),
+      ),
+);
+
+/** The cells that need a run, by group, with counts of every state above them. */
+const NeedsRun = RunsViewDef.fragment(
+  (h, snapshot: Snapshot.Snapshot, runnable: boolean) => {
+    const count = (status: Snapshot.Status) =>
+      snapshot.cells.filter((cell) => cell.status === status).length;
+    const stale = Snapshot.stale(snapshot);
+    const waiting = snapshot.cells.filter(
+      (cell) => cell.waitsFor !== null && cell.needsRun,
+    );
+    const stats: ReadonlyArray<readonly [Snapshot.Status, string, number]> = [
+      ["current", "current", count("current")],
+      ["outdated", "outdated", count("outdated")],
+      ["running", "running", count("running") + count("queued")],
+      ["unexecuted", "not run", count("unexecuted")],
+      ["failed", "failed", count("failed")],
+      ["skipped", "skipped", count("skipped")],
+    ];
+
+    return h.section
+      .class("stale")
+      .attr("aria-label", "Needs a run")
+      .children(
+        h.h3.class("runs-title md-label").children("Needs a run"),
+        h.dl.class("stale-stats").children(
+          stats.map(([status, label, value]) =>
+            h.div
+              .key(status)
+              .class("stale-stat")
+              .attrs({
+                "data-status": status,
+                "data-zero": value === 0 ? "" : undefined,
+              })
+              .children(
+                h.dd.class("stale-number").children(String(value)),
+                h.dt.children(Dot(h, status), label),
+              ),
+          ),
+        ),
+        stale.length === 0 && waiting.length === 0
+          ? h.p
+              .class("stale-clear")
+              .children(
+                Icon(h, "check", 16),
+                "Every result describes the document as it is now.",
+              )
+          : [
+              ...groups.map((group) => {
+                const cells = stale.filter(group.matches);
+
+                return cells.length === 0
+                  ? null
+                  : StaleGroup(
+                      h,
+                      group.key,
+                      group.title,
+                      cells.map((cell) =>
+                        StaleRow(
+                          h,
+                          cell,
+                          cell.status === "unexecuted"
+                            ? "No execution has produced a result for this cell."
+                            : cell.detail === null
+                              ? cell.reason === null
+                                ? ""
+                                : reasonText[cell.reason]
+                              : Cause(h, cell.detail),
+                          runnable,
+                        ),
+                      ),
+                    );
+              }),
+              waiting.length > 0 &&
+                StaleGroup(
+                  h,
+                  "waiting",
+                  "Waits for a cell you run",
+                  waiting.map((cell) =>
+                    StaleRow(
+                      h,
+                      cell,
+                      `Keeps its last result until you run ${
+                        Snapshot.cell(snapshot, cell.waitsFor)?.label ?? cell.waitsFor
+                      }, which changes something outside the document.`,
+                      false,
+                    ),
+                  ),
+                ),
+            ],
+      );
+  },
+);
+
 export const RunsView = RunsViewDef.make({
   init: () => ({ now: 0 }),
   update: {
     Ticked: ($, { now }) => $.evolve({ now }),
-    ClickedLane: ($, { cell }) =>
-      cell === "" ? $.model : $.emit(View.Events.Selected({ cell })),
+    ClickedCell: ($, { cell }) =>
+      cell === ""
+        ? $.model
+        : $.emit(
+            View.Events.Selected({ cell: $.props.selected === cell ? null : cell }),
+          ),
+    ClickedRunCell: ($, { cell }) => {
+      const ready = Notebook.ready($.queries.notebook);
+      const found = ready === undefined ? undefined : Snapshot.cell(ready, cell);
+
+      return found === undefined
+        ? $.model
+        : $.run(
+            Notebook.Run.make({
+              target: View.target($.props),
+              cells: [{ id: found.id, etag: found.etag }],
+            }).pipe(
+              Command.match({
+                onSuccess: () => RunsViewMessage.SucceededRun(),
+                onFailure: (error) => RunsViewMessage.FailedOperation({ error }),
+              }),
+            ),
+          );
+    },
+    SucceededRun: ($) => $.model,
     ClickedCancel: ($, { run }) =>
       $.run(
         Notebook.Cancel.make({ target: View.target($.props), run }).pipe(
@@ -384,27 +628,30 @@ export const RunsView = RunsViewDef.make({
           snapshot.executions.map((execution) => [execution.id, execution]),
         );
         const labels = new Map(snapshot.cells.map((cell) => [cell.id, cell.label]));
+        const runnable =
+          snapshot.operations.includes("runtime.run") &&
+          Notebook.ready(h.queries.notebook) !== undefined;
 
-        return snapshot.runs.length === 0
-          ? h.div
-              .class("view-empty runs-empty")
-              .children(
-                h.p.children("No runs yet."),
-                h.p
-                  .class("md-caption")
-                  .children(
-                    "Run a cell, or nudge a parameter, and each execution appears here on a timeline.",
-                  ),
-              )
-          : h.div
-              .class("runs")
-              .children(
-                snapshot.runs
-                  .slice(0, 12)
-                  .map((run, index) =>
-                    RunCard(h, snapshot, run, now, index === 0, byId, labels),
-                  ),
-              );
+        return h.div.class("runs").children(
+          NeedsRun(h, snapshot, runnable),
+          h.section
+            .class("runs-history")
+            .attr("aria-label", "Recent runs")
+            .children(
+              h.h3.class("runs-title md-label").children("Recent runs"),
+              snapshot.runs.length === 0
+                ? h.p
+                    .class("runs-empty md-caption")
+                    .children(
+                      "Run a cell, or nudge a parameter, and each execution appears here on a timeline.",
+                    )
+                : snapshot.runs
+                    .slice(0, 12)
+                    .map((run, index) =>
+                      RunCard(h, snapshot, run, now, index === 0, byId, labels),
+                    ),
+            ),
+        );
       },
     }),
 });

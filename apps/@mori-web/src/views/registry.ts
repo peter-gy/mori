@@ -50,7 +50,8 @@ export const lineage = View.define({
 export const runs = View.define({
   id: "runs",
   title: "Runs",
-  description: "Recent runs as timelines of their executions.",
+  description:
+    "Cells that need a run, and recent runs as timelines of their executions.",
   icon: "runs",
   component: Component.lazy("RunsView", () =>
     import("./runs/RunsView.ts").then((module) => module.RunsView),
@@ -64,16 +65,6 @@ export const variables = View.define({
   icon: "variables",
   component: Component.lazy("VariablesView", () =>
     import("./variables/VariablesView.ts").then((module) => module.VariablesView),
-  ),
-});
-
-export const freshness = View.define({
-  id: "freshness",
-  title: "Freshness",
-  description: "Stale results and why they need rerunning.",
-  icon: "freshness",
-  component: Component.lazy("FreshnessView", () =>
-    import("./freshness/FreshnessView.ts").then((module) => module.FreshnessView),
   ),
 });
 

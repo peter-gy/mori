@@ -16,7 +16,6 @@ import { AppRoute } from "../src/routes.ts";
 import {
   database,
   flow,
-  freshness,
   graph,
   inputs,
   lineage,
@@ -26,7 +25,7 @@ import {
 } from "../src/views/registry.ts";
 import { forecast, tier } from "./notebooks.ts";
 
-const views = [graph, flow, lineage, runs, freshness] as const;
+const views = [graph, flow, lineage, runs] as const;
 const Web = App.makeNoDeps<View.Requirements<(typeof views)[number]>>(views);
 
 const NoopHtmlHost = Layer.succeed(Html.Host, {
@@ -495,10 +494,10 @@ it.layer(workspace.layer, { buildPerTest: true })("App", (it) => {
       const play = yield* HtmlPlay.make(Web, props);
 
       yield* play.click(HtmlLocator.role("combobox", { name: "View: Flow" }));
-      yield* play.click(HtmlLocator.role("option", { name: /^Freshness/ }));
+      yield* play.click(HtmlLocator.role("option", { name: /^Runs/ }));
 
-      assert.include(yield* currentUrl, "panes=graph%2Cfreshness");
-      yield* play.expect(region("Freshness view")).toExist();
+      assert.include(yield* currentUrl, "panes=graph%2Cruns");
+      yield* play.expect(region("Runs view")).toExist();
       yield* play.expect(region("Graph view")).toExist();
       yield* play.expect(region("Flow view")).toBeAbsent();
     }),
@@ -574,6 +573,38 @@ it.layer(streaming.layer, { buildPerTest: true })(
     );
   },
 );
+
+const holding = (): Snapshot.Snapshot => {
+  const notebook = forecast(["outdated", "outdated", "outdated"], "a", "growth = 0.09");
+  const [growth, held, summary] = notebook.cells;
+  return {
+    ...notebook,
+    cells: [growth, { ...held, manual: true }, { ...summary, waitsFor: "forecast" }],
+  };
+};
+
+const held = host("/h/py/n/n1?panes=graph,runs", holding());
+
+it.layer(held.layer, { buildPerTest: true })("App with a manual cell", (it) => {
+  it.effect(
+    "runs stale cells from the header and leaves the cells a manual cell holds",
+    () =>
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(Web, props);
+
+        yield* play
+          .expect(
+            Locator.inside(
+              region("Runs view"),
+              Locator.text("Waits for a cell you run", { exact: false }),
+            ),
+          )
+          .toExist();
+        yield* play.click(HtmlLocator.role("button", { name: /^Run stale/ }));
+        assert.deepStrictEqual(held.sent, ["run growth@etag-growth = 0.09"]);
+      }),
+  );
+});
 
 const unsavedIdle = (): Snapshot.Snapshot => ({
   ...forecast(["current", "current", "current"]),

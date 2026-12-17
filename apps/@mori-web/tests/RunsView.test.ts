@@ -1,7 +1,8 @@
 import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
+import * as Notebook from "@mori/view/Notebook";
 import * as View from "@mori/view/View";
-import { it } from "@effect/vitest";
+import { assert, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { RunsView } from "../src/views/runs/RunsView.ts";
 import { forecast, tier } from "./notebooks.ts";
@@ -105,6 +106,96 @@ it.effect("says when later runs replaced the results of an earlier run", () =>
       )
       .toExist()
       .expect(Locator.text("Later runs replaced the results of 0", { exact: false }))
+      .toBeAbsent();
+  }),
+);
+
+const props = { host: "py", notebook: "n1", selected: null };
+
+it.effect(
+  "explains each outdated result by the change that started it and the cells between",
+  () =>
+    Effect.gen(function* () {
+      const scene = yield* HtmlScene.make(RunsView, props);
+
+      scene
+        .loaded(
+          "notebook",
+          forecast(["outdated", "outdated", "current"], "a", "growth = 0.09"),
+        )
+        .expect(Locator.text("Cell growth changed since it ran"))
+        .toHaveCount(2)
+        .expect(Locator.inside(Locator.attr("class", "stale-via"), Locator.tag("code")))
+        .toHaveText("growth");
+    }),
+);
+
+it.effect("lists the cells a manual cell holds apart, with no Run button", () =>
+  Effect.gen(function* () {
+    const scene = yield* HtmlScene.make(RunsView, props);
+    const notebook = forecast(
+      ["outdated", "outdated", "outdated"],
+      "a",
+      "growth = 0.09",
+    );
+    const [growth, held, summary] = notebook.cells;
+
+    scene
+      .loaded("notebook", {
+        ...notebook,
+        cells: [
+          growth,
+          { ...held, manual: true },
+          { ...summary, waitsFor: "forecast" },
+        ],
+      })
+      .expect(
+        Locator.inside(
+          HtmlLocator.role("region", { name: "Needs a run" }),
+          Locator.text("Keeps its last result until you run forecast", {
+            exact: false,
+          }),
+        ),
+      )
+      .toExist()
+      .expect(HtmlLocator.role("button", { name: "Run summary" }))
+      .toBeAbsent()
+      .click(HtmlLocator.role("button", { name: "Run growth" }));
+
+    assert.deepStrictEqual(scene.pending[0]?.command.args, {
+      target: { host: "py", notebook: "n1" },
+      cells: [{ id: "growth", etag: "etag-growth = 0.09" }],
+    });
+    scene.resolve(Notebook.Run, "run-2");
+  }),
+);
+
+it.effect("offers no Run button until the snapshot's results arrive", () =>
+  Effect.gen(function* () {
+    const scene = yield* HtmlScene.make(RunsView, props);
+
+    scene
+      .loaded("notebook", {
+        ...forecast(["unexecuted", "unexecuted", "unexecuted"]),
+        phase: "snapshot",
+      })
+      .expect(Locator.text("Never ran", { exact: false }))
+      .toExist()
+      .expect(HtmlLocator.role("button", { name: "Run growth" }))
+      .toBeAbsent()
+      .expectNone();
+  }),
+);
+
+it.effect("says so in one line when every result is current", () =>
+  Effect.gen(function* () {
+    const scene = yield* HtmlScene.make(RunsView, props);
+
+    scene
+      .loaded("notebook", forecast(["current", "current", "current"]))
+      .expect(Locator.text("Every result describes the document as it is now."))
+      .toExist()
+      .expect(Locator.attr("class", "stale-group"))
       .toBeAbsent();
   }),
 );

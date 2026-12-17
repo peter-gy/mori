@@ -24,7 +24,6 @@ import {
   lineage,
   runs,
   variables,
-  freshness,
 } from "./views/registry.ts";
 
 const launchKey = App.takeLaunchKey();
@@ -40,7 +39,6 @@ const views = [
   lineage,
   runs,
   variables,
-  freshness,
 ] as const;
 const Web = App.make<View.Requirements<(typeof views)[number]>>(views);
 
