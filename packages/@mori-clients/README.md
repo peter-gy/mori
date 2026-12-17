@@ -24,11 +24,29 @@ session.close();
 
 A session talks to its host through the Effect client derived from `@mori/protocol`, so the same code works with a mori host, a stock marimo server, or any other host. It folds the notebook stream into one immutable state with the client's reducers and calls subscribers after every event, which is how `mori watch`, the web app, and the auditor agent share one view of the notebook. A live edit publishes its cell records and ends with the document. The session exposes those cells together with the document revision that orders them. On a fresh attachment, wait for `session.ready` before reading the snapshot. `Session.analysis` returns the analysis only while it describes the current document.
 
-`Edit.build` and `session.edit` assemble multi-step document edits transactionally against a snapshot, verifying preconditions, cell positions, and order etags before sending a request and failing with `InvalidEditError` on invalid moves, missing cells, or duplicate ids. Each `Client` tags generated `Idempotency-Key` headers with its `sessionId` prefix so `client.isOwnRequest` and `session.isOwnEvent` attribute echoed stream events in O(1) without tracking a set of pending keys. `isDefinitiveRejection` distinguishes 4xx protocol rejections (including `UnknownProblem`) that retire a request key from 5xx or transport failures that remain safe to retry. Event streams enforce a 45-second heartbeat timeout, preserve unknown event names as `UnknownEvent`, and fold `marimo.breakpoints` and `marimo.configuration` records into `NotebookState`.
+`Edit.plan` turns an edit into one request. A caller passes the state it holds, the etags it observed as an `Edit.Read`, and its intent as `Edit.Change` values that name cells by id, and gets back the changes with a `base_etag` on each, or an `InvalidEditError` whose `reason` says why it refused, such as `unread` for a cell the read does not name. The host applies the group atomically or answers `412 precondition-failed` with the document and the cell as they are now. The caller then plans again from a new read, or keeps its change as a draft beside the host's record.
 
-`Freshness.compute` applies the protocol's rules for result freshness, including outdated upstream results, and gives an outdated result's reason: `replaced`, `updated`, or `edited`. A notebook keeps its results across a runtime restart, so a result stays current after its runtime stops. `Freshness.residency` says whether the live runtime holds each result's values: `live`, `ended` after a stop or a restart, and `restored` while the notebook has no runtime, such as when a host opened it with a session cache's results. `Freshness.needsRun` combines the two, so a run of the stale cells reruns every result that is outdated or not live. `Graph.build` lays the analysis out in layers with labelled edges and cycles. `SqlDisplay` shows `mo.sql` and `mo.md` cells as SQL and Markdown and writes edits back in the layout marimo's editor uses.
+```ts
+import * as Edit from "@mori/clients/Edit";
+import { Result } from "effect";
 
-`AuditorAgent.auditAndPatch` attaches as an agent, runs stale cells, writes a summary cell guarded by the etags it audited, and publishes a `mori.audit.completed` event. When another client edits the same part of the document first, the host answers `412 precondition-failed` and the auditor rebases its edit onto the document the problem carries.
+const state = await session.ready;
+const planned = Edit.plan(state, Edit.read(state), [
+  { kind: "replace_cell", cell: { id: "growth", code: "growth = 0.09" } },
+]);
+if (Result.isSuccess(planned)) {
+  const edited = await session.client.edit(planned.success.changes);
+  if (!edited.ok && edited.problem._tag === "PreconditionFailedProblem") {
+    console.log("changed elsewhere:", edited.problem.cell?.code);
+  }
+}
+```
+
+Each `Client` tags generated `Idempotency-Key` headers with its `sessionId` prefix so `client.isOwnRequest` and `session.isOwnEvent` attribute echoed stream events in O(1) without tracking a set of pending keys. `isDefinitiveRejection` distinguishes 4xx protocol rejections (including `UnknownProblem`) that retire a request key from 5xx or transport failures that remain safe to retry. Event streams enforce a 45-second heartbeat timeout, preserve unknown event names as `UnknownEvent`, and fold `marimo.breakpoints` and `marimo.configuration` records into `NotebookState`.
+
+`Freshness.compute` applies the protocol's rules for result freshness, including outdated upstream results, and gives an outdated result's reason: `replaced`, `updated`, or `edited`. A notebook keeps its results across a runtime restart, so a result stays current after its runtime stops. `Freshness.residency` says whether the live runtime holds each result's values: `live`, `ended` after a stop or a restart, and `restored` while the notebook has no runtime, such as when a host opened it with a session cache's results. `Freshness.needsRun` combines the two. `Freshness.stale` picks the cells a run of the stale cells runs, over `Session.dependents`: those that need a run, other than manual cells and the cells waiting for one. A failed cell whose result is current stays out until someone names it. `Graph.build` lays the analysis out in layers with labelled edges and cycles. `MarimoSyntax` reads marimo's Python cells for hosts that publish no syntax, and writes new `mo.sql` and `mo.md` cells in the layout marimo's editor uses.
+
+`AuditorAgent.auditAndPatch` attaches as an agent, runs stale cells, writes a summary cell guarded by the etags it audited, and publishes a `mori.audit.completed` event. When another client edits the same part of the document first, the host answers `412 precondition-failed`, and the auditor audits the document the problem carries and plans its summary again from that read.
 
 ## Read a published value
 
