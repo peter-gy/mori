@@ -975,7 +975,10 @@ export function named(
   );
 }
 
-/** The declared cell language, or Python on a stock marimo configuration stream. */
+/**
+ * The language for new code. Reading existing literals can use the marimo convention,
+ * but generating a Python cell requires a declaration or a marimo configuration.
+ */
 export const language = (state: Pick<NotebookState, "syntax" | "configuration">) =>
   state.syntax?.language ??
   (state.configuration === null ? null : MarimoSyntax.language);
@@ -1026,28 +1029,25 @@ export function describe(
   return described;
 }
 
-/**
- * Each cell in document order as {@link Freshness.held} and {@link Freshness.stale}
- * read it: its parents in the current analysis, whether it is manual, needs a run,
- * or failed.
- */
-export function dependents(state: NotebookState): ReadonlyArray<Freshness.Dependent> {
+/** Resolves cell syntax, freshness and dependencies once for a notebook revision. */
+export function dependencies(state: NotebookState) {
   const freshness = Freshness.compute(state);
   const residency = Freshness.residency(state);
-  const described = describe(state);
+  const descriptions = describe(state);
   const graph = analysis(state);
 
-  return cells(state).map((cell) => {
+  const dependents = cells(state).map((cell): Freshness.Dependent => {
     const fresh = freshness.get(cell.id) ?? { status: "unexecuted" as const };
 
     return {
       id: cell.id,
       parents: graph?.cells[cell.id]?.parents ?? [],
-      manual: described.get(cell.id)?.manual === true,
+      manual: descriptions.get(cell.id)?.manual === true,
       needsRun: Freshness.needsRun(fresh, residency.get(cell.id)),
       failed: Freshness.isFailed(fresh),
     };
   });
+  return { freshness, residency, descriptions, dependents };
 }
 
 /** The output, console, and inputs one execution produced. */

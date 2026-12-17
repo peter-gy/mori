@@ -669,13 +669,13 @@ export async function audit(flags: AuditFlags, workspace?: string): Promise<void
   const { target, workspace: id } = await Connect.resolve(flags, workspace);
 
   const report = await Effect.runPromise(
-    AuditorAgent.auditAndPatch({
+    AuditorAgent.audit({
       url: target.url,
       token: target.token,
       notebookId: id,
       run: flags.run,
       start: flags.start,
-      patch: flags.patch === true,
+      patch: flags.patch,
     }),
   );
 

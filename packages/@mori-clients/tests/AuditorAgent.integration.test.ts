@@ -52,7 +52,20 @@ const options = (served: Served): AuditorAgent.Options => ({
   timeout: 5000,
 });
 
-describe("auditAndPatch", () => {
+describe("audit", () => {
+  it("publishes the report without editing the document by default", async () => {
+    const { served, human } = await collaborate([["a", "let x = 1"]]);
+    const before = human.state.document?.etag;
+    const report = await Effect.runPromise(AuditorAgent.audit(options(served)));
+    const state = await human.waitFor((current) =>
+      current.custom.some((event) => event.type === AuditorAgent.eventType),
+    );
+
+    expect(report.summary).toBeNull();
+    expect(state.document?.etag).toBe(before);
+    expect(order(state)).toEqual(["a"]);
+  });
+
   it("runs stale cells, records their lineage, writes the summary, and tells everyone", async () => {
     const { served, human } = await collaborate([
       ["load", "let orders = 3"],
@@ -70,7 +83,9 @@ describe("auditAndPatch", () => {
       state.custom.some((event) => event.type === AuditorAgent.eventType),
     );
 
-    const report = await Effect.runPromise(AuditorAgent.auditAndPatch(options(served)));
+    const report = await Effect.runPromise(
+      AuditorAgent.audit({ ...options(served), patch: true }),
+    );
 
     expect(kinds).toEqual(new Set(["browser:Ada's browser", "agent:mori-auditor"]));
     expect(report.run).toMatchObject({
@@ -108,7 +123,9 @@ describe("auditAndPatch", () => {
   it("leaves a document without a supported summary syntax unchanged", async () => {
     const { served, human } = await collaborate([["a", "let x = 1"]], "javascript");
     const before = human.state.document?.etag;
-    const result = await Effect.runPromise(AuditorAgent.auditAndPatch(options(served)));
+    const result = await Effect.runPromise(
+      AuditorAgent.audit({ ...options(served), patch: true }),
+    );
 
     expect(result.summary).toBeNull();
     expect(result.cells.map((cell) => cell.id)).toEqual(["a"]);
@@ -140,7 +157,7 @@ describe("auditAndPatch", () => {
     );
 
     const report = await Effect.runPromise(
-      AuditorAgent.auditAndPatch({ ...options(served), run: false, emit: false }),
+      AuditorAgent.audit({ ...options(served), run: false, emit: false }),
     );
 
     expect(report.run).toBeNull();
@@ -164,7 +181,7 @@ describe("run order", () => {
     ]);
 
     const report = await Effect.runPromise(
-      AuditorAgent.auditAndPatch({ ...options(served), emit: false }),
+      AuditorAgent.audit({ ...options(served), emit: false }),
     );
 
     expect(report.run?.cells).toEqual(["load", "total"]);
@@ -187,7 +204,7 @@ describe("run order", () => {
     await human.settled(first.data.id);
 
     const before = await Effect.runPromise(
-      AuditorAgent.auditAndPatch({
+      AuditorAgent.audit({
         ...options(served),
         run: false,
         patch: false,
@@ -199,7 +216,7 @@ describe("run order", () => {
 
     // Running load binds orders, which outdates total, so a second pass runs it.
     const report = await Effect.runPromise(
-      AuditorAgent.auditAndPatch({ ...options(served), emit: false }),
+      AuditorAgent.audit({ ...options(served), emit: false }),
     );
 
     expect(report.run?.cells).toEqual(["load", "total"]);
@@ -214,7 +231,7 @@ describe("concurrent edits", () => {
 
     const result = await Effect.runPromise(
       Effect.gen(function* () {
-        const auditor = yield* AuditorAgent.make(options(served));
+        const auditor = yield* AuditorAgent.make({ ...options(served), patch: true });
         const findings = yield* auditor.inspect;
 
         // The person adds a cell after the auditor read the document.
@@ -250,13 +267,13 @@ describe("concurrent edits", () => {
   it("preserves a person's edit of the summary cell", async () => {
     const { served, human } = await collaborate([["a", "let x = 1"]]);
     await Effect.runPromise(
-      AuditorAgent.auditAndPatch({ ...options(served), run: false, emit: false }),
+      AuditorAgent.audit({ ...options(served), patch: true, run: false, emit: false }),
     );
     await human.waitFor((state) => order(state).includes("mori_audit"));
 
     const result = await Effect.runPromise(
       Effect.gen(function* () {
-        const auditor = yield* AuditorAgent.make(options(served));
+        const auditor = yield* AuditorAgent.make({ ...options(served), patch: true });
         const findings = yield* auditor.inspect;
 
         const edited = yield* Effect.promise(() =>
@@ -287,7 +304,7 @@ describe("concurrent edits", () => {
     const { served, human } = await collaborate([["a", "let x = 1"]]);
     const result = await Effect.runPromise(
       Effect.gen(function* () {
-        const auditor = yield* AuditorAgent.make(options(served));
+        const auditor = yield* AuditorAgent.make({ ...options(served), patch: true });
         const findings = yield* auditor.inspect;
         const added = yield* Effect.promise(() =>
           human.client.edit([

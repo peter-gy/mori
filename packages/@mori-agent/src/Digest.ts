@@ -438,20 +438,11 @@ function shownLine(state: State, execution: ExecutionOutput): string | null {
   return console === "" ? null : line(`console: ${console.split("\n").at(-1) ?? ""}`);
 }
 
-/**
- * What a digest shows of each cell's freshness: its state, residency, syntax, and the
- * manual cell it waits for, as `Freshness.held` finds it.
- */
-const needs = (state: State) => ({
-  freshness: Freshness.compute(state),
-  residency: Freshness.residency(state),
-  descriptions: Session.describe(state),
-  waiting: Freshness.held(Session.dependents(state)),
-});
-
 /** The cells in document order with what each needs, read once for the whole notebook. */
 const described = (state: State) => {
-  const { freshness, residency, descriptions, waiting } = needs(state);
+  const { freshness, residency, descriptions, dependents } =
+    Session.dependencies(state);
+  const waiting = Freshness.held(dependents);
   const executions = Freshness.cellExecutions(state.executions);
   const label = (id: string) => {
     const cell = state.cells.get(id);
@@ -636,7 +627,7 @@ export function combined(state: State, records: ReadonlyArray<RunOutput>) {
  * `Freshness.stale` decides for every client.
  */
 export function stale(state: State): ReadonlyArray<string> {
-  return Freshness.stale(Session.dependents(state));
+  return Freshness.stale(Session.dependencies(state).dependents);
 }
 
 /** A cell of an Arrow table as JSON: integers as numbers when exact, dates as text. */

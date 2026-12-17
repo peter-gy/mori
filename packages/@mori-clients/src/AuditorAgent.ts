@@ -3,7 +3,7 @@
  *
  * The auditor attaches to a notebook as `kind: "agent"` named `mori-auditor`, reads the
  * graph and the freshness of every result, and reports unexecuted and outdated cells,
- * diagnostics, failures, roots, leaves, and cycles. {@link auditAndPatch} then acts on
+ * diagnostics, failures, roots, leaves, and cycles. {@link audit} then acts on
  * the notebook alongside whoever else is attached:
  *
  * 1. When the runtime is ready and the notebook permits `runtime.run`, it runs the stale
@@ -11,7 +11,7 @@
  *    complete, and records the `depends_on` revisions the new results were computed
  *    against. Cells the run left outdated, such as readers of a value it rebound, run
  *    in a further pass, up to {@link convergencePasses} runs in all.
- * 2. In a document that supports a Markdown summary, it writes the report into a cell.
+ * 2. With `patch: true`, it writes a summary in documents that support Markdown.
  *    If another client changes the summary during the audit, that edit stands. If only
  *    the order changed before insertion, the auditor updates the report and tries again.
  * 3. When the notebook permits `notebook.emit`, it publishes the report as a
@@ -24,9 +24,9 @@
  * import * as AuditorAgent from "@mori/clients/AuditorAgent";
  *
  * const report = await Effect.runPromise(
- *   AuditorAgent.auditAndPatch({ url, token, notebookId: "n1" }),
+ *   AuditorAgent.audit({ url, token, notebookId: "n1" }),
  * );
- * console.log(report.stale, report.summary?.attempts);
+ * console.log(report.stale, report.failed);
  * ```
  *
  * @module
@@ -134,7 +134,7 @@ export interface Options {
   readonly run?: boolean | undefined;
   /** Whether to start a runtime when the notebook has none. Defaults to false. */
   readonly start?: boolean | undefined;
-  /** Whether to write the summary cell. Defaults to true. */
+  /** Whether the auditor may write a summary cell. Defaults to false. */
   readonly patch?: boolean | undefined;
   /** Whether to publish the report as a custom event. Defaults to true. */
   readonly emit?: boolean | undefined;
@@ -165,7 +165,7 @@ export interface Auditor {
   /** Runs the stale cells the findings name, when the runtime and permissions allow it. */
   readonly run: (findings: Findings) => Effect.Effect<Report["run"], AuditError>;
   /**
-   * Writes the report into the summary cell and returns the report it wrote.
+   * With `patch: true`, writes the report into the summary cell.
    *
    * The auditor retries insertion after an order conflict. A change to the summary
    * cell leaves the other client's work intact and returns a report with `summary: null`.
@@ -222,12 +222,8 @@ export function inspect(
     .filter((id) => id !== summaryCell);
 
   const graph = Graph.build(order, Session.analysis(state));
-  const freshness = Freshness.compute(state);
-  const residency = Freshness.residency(state);
-
-  const stale = Freshness.stale(Session.dependents(state)).filter(
-    (id) => id !== summaryCell,
-  );
+  const { freshness, residency, dependents } = Session.dependencies(state);
+  const stale = Freshness.stale(dependents).filter((id) => id !== summaryCell);
 
   return { state, graph, freshness, residency, stale };
 }
@@ -503,7 +499,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   };
 
   const patch = Effect.fnUntraced(function* (findings: Findings, draft: Report) {
-    if (options.patch === false || !Session.permits(findings.state, "notebook.edit")) {
+    if (options.patch !== true || !Session.permits(findings.state, "notebook.edit")) {
       return { ...draft, summary: null };
     }
 
@@ -598,14 +594,11 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 });
 
 /**
- * Audits a notebook, runs its stale cells, writes the summary cell, and publishes the
- * report, then detaches.
- *
- * The returned report describes the notebook after the run, as of the revision the
- * summary cell was written on. Its `summary` records how many edits the summary cell
- * took and which revisions they were based on.
+ * Audits a notebook, runs its stale cells and publishes the report, then detaches.
+ * With `patch: true`, the report's `summary` records the edits that wrote the summary
+ * cell and the revisions they were based on. It is null when the auditor wrote nothing.
  */
-export const auditAndPatch = Effect.fnUntraced(function* (options: Options) {
+export const audit = Effect.fnUntraced(function* (options: Options) {
   const auditor = yield* make(options);
   const before = yield* auditor.inspect;
   const ran = yield* auditor.run(before);

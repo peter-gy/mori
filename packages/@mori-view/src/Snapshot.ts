@@ -885,6 +885,14 @@ function mediaOf(state: State, output: OutputOutput | undefined): Media | null {
   return { ...media, preview, relation, exchange };
 }
 
+const dependent = (cell: Cell): Freshness.Dependent => ({
+  id: cell.id,
+  parents: cell.parents,
+  manual: cell.manual,
+  needsRun: cell.needsRun,
+  failed: cell.status === "failed",
+});
+
 /** Projects successive states of one session, reusing results while their input resources are unchanged. */
 export function projector() {
   const graph = memoizeLast(topology);
@@ -1092,15 +1100,7 @@ export function projector() {
         }),
       };
     });
-    const waiting = Freshness.held(
-      settled.map((cell) => ({
-        id: cell.id,
-        parents: cell.parents,
-        manual: cell.manual,
-        needsRun: cell.needsRun,
-        failed: cell.status === "failed",
-      })),
-    );
+    const waiting = Freshness.held(settled.map(dependent));
     const cells = settled.map((cell) => ({
       ...cell,
       detail:
@@ -1252,17 +1252,7 @@ export const placement = (
 
 /** The cells Run stale runs, as `Freshness.stale` decides for every client. */
 export function stale(snapshot: Snapshot): ReadonlyArray<Cell> {
-  const ids = new Set(
-    Freshness.stale(
-      snapshot.cells.map((cell) => ({
-        id: cell.id,
-        parents: cell.parents,
-        manual: cell.manual,
-        needsRun: cell.needsRun,
-        failed: cell.status === "failed",
-      })),
-    ),
-  );
+  const ids = new Set(Freshness.stale(snapshot.cells.map(dependent)));
   return snapshot.cells.filter((cell) => ids.has(cell.id));
 }
 
