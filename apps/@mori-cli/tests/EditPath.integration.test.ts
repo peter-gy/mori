@@ -470,15 +470,15 @@ describe("stale runs", () => {
         })
       ).ok,
     ).toBe(true);
-    const ran = await agent(served, "runtime_run", {
+    const ran = await agent(served, "notebook_run", {
       notebook: "n1",
       cells: ["growth"],
     });
     expect(ran.ok, ran.output).toBe(true);
 
-    const stale = await agent(served, "runtime_run", { notebook: "n1" });
+    const stale = await agent(served, "notebook_run", { notebook: "n1" });
     expect(stale.output).toContain("Every cell is current");
-    const named = await agent(served, "runtime_run", {
+    const named = await agent(served, "notebook_run", {
       notebook: "n1",
       cells: ["forecast"],
     });

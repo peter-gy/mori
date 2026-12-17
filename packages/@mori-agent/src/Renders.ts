@@ -64,7 +64,7 @@ export const answered = (
         : Failure.local(
             "The render failed",
             JSON.stringify(body),
-            "Try again, or read the output with output_read.",
+            "Try again, or read the output with notebook_read (`output`).",
           ),
   };
 };

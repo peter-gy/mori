@@ -1,14 +1,18 @@
 /**
  * Serves a toolkit to an agent built into the browser, through
- * [WebMCP](https://webmachinelearning.github.io/webmcp/)'s model context.
+ * [WebMCP](https://webmachinelearning.github.io/webmcp/).
  *
  * WebMCP lets a page register tools that the browser's agent calls in the page, with
  * the person watching. {@link register} registers a toolkit's tools for as long as its
  * scope stays open, each with its own `AbortController`, so closing the scope, as
  * leaving a route does, unregisters them and the browser fires `toolchange`. A page
- * without WebMCP registers nothing. The toolkit stays the one `mori mcp` serves: a
- * tool's input schema is the one MCP advertises, its result is the JSON value MCP
- * returns, failures included, and its hints come from the tool's annotations.
+ * without WebMCP registers nothing.
+ *
+ * Supports both the latest W3C `window.toolManager` (`ToolManagerTool` with
+ * `naturalLanguageProperties`, `title`, `inputSchema`, `outputSchema`, `annotations`)
+ * and current Chromium / `@w3c/webmcp-polyfill` `document.modelContext` /
+ * `navigator.modelContext` flat registrations. Everything shaped by the WebMCP
+ * specification stays encapsulated in this module.
  *
  * @example
  * ```ts
@@ -23,11 +27,9 @@
  * });
  * ```
  *
- * Everything shaped by the draft specification, from where the page finds the model
- * context to the annotation names, stays in this module.
- *
  * @module
  */
+import * as Edit from "@mori/clients/Edit";
 import {
   Context,
   Deferred,
@@ -41,7 +43,6 @@ import {
   Scope,
   Stream,
 } from "effect";
-import * as Edit from "@mori/clients/Edit";
 import type { JsonSchema } from "effect";
 import { Tool } from "effect/ai";
 import type { Toolkit } from "effect/ai";
@@ -50,22 +51,6 @@ import * as Failure from "./Failure.ts";
 import * as Instructions from "./Instructions.ts";
 import * as Tools from "./Tools.ts";
 
-/** A tool as WebMCP registers it. */
-export interface Definition {
-  readonly name: string;
-  readonly description: string;
-  readonly inputSchema: JsonSchema.JsonSchema;
-  readonly annotations: Annotations;
-  /**
-   * Runs a call. The browser passes the call's abort signal in `options`, which
-   * Chrome 149 leaves out, so a call there runs until it ends.
-   */
-  readonly execute: (
-    input: Schema.JsonObject,
-    options?: { readonly signal: AbortSignal },
-  ) => Promise<Schema.Json>;
-}
-
 /** WebMCP's hints about what a call does. */
 export interface Annotations {
   readonly readOnlyHint: boolean;
@@ -73,7 +58,44 @@ export interface Annotations {
   readonly consequentialHint: boolean;
 }
 
-/** As much of WebMCP's `ModelContext` as {@link register} uses. */
+/** Natural-language metadata carried by W3C `ToolManagerTool`. */
+export interface NaturalLanguageProperties {
+  readonly title: string;
+  readonly description: string;
+  readonly inputSchema: JsonSchema.JsonSchema;
+  readonly outputSchema: JsonSchema.JsonSchema;
+  readonly annotations: Annotations;
+}
+
+/** A tool callback executed by WebMCP. */
+export type Execute = (
+  input: Schema.JsonObject,
+  options?: { readonly signal: AbortSignal },
+) => Promise<Schema.Json>;
+
+/** A tool registered on `document.modelContext` / `navigator.modelContext`. */
+export interface Definition {
+  readonly name: string;
+  readonly title: string;
+  readonly description: string;
+  readonly inputSchema: JsonSchema.JsonSchema;
+  readonly outputSchema: JsonSchema.JsonSchema;
+  readonly annotations: Annotations;
+  /**
+   * Runs a call. The browser passes the call's abort signal in `options`, which
+   * Chrome 149 leaves out, so a call there runs until it ends.
+   */
+  readonly execute: Execute;
+}
+
+/** A tool registered on W3C `window.toolManager`. */
+export interface ToolManagerTool {
+  readonly name: string;
+  readonly naturalLanguageProperties: NaturalLanguageProperties;
+  readonly execute: Execute;
+}
+
+/** As much of `document.modelContext` / `navigator.modelContext` as {@link register} uses. */
 export interface ModelContext {
   /**
    * Registers `tool` until `signal` aborts. The draft specification returns a promise
@@ -87,28 +109,70 @@ export interface ModelContext {
   readonly waitForToolsUntil?: ((promise: Promise<void>) => void) | undefined;
 }
 
+/** As much of W3C `window.toolManager` as {@link register} uses. */
+export interface ToolManager {
+  readonly registerTool: (
+    tool: ToolManagerTool,
+    options: { readonly signal: AbortSignal },
+  ) => Promise<void> | undefined;
+  readonly waitForToolsUntil?: ((promise: Promise<void>) => void) | undefined;
+}
+
+/** The active browser WebMCP registration target, if any. */
+export type Provider =
+  | { readonly kind: "toolManager"; readonly manager: ToolManager }
+  | { readonly kind: "modelContext"; readonly context: ModelContext };
+
+const isToolManager = (value: unknown): value is ToolManager =>
+  Predicate.hasProperty(value, "registerTool") &&
+  Predicate.isFunction(value.registerTool);
+
 const isModelContext = (value: unknown): value is ModelContext =>
   Predicate.hasProperty(value, "registerTool") &&
   Predicate.isFunction(value.registerTool);
 
-const contextOf = (holder: unknown) =>
+const toolManagerOf = (holder: unknown): ToolManager | undefined =>
+  Predicate.hasProperty(holder, "toolManager") && isToolManager(holder.toolManager)
+    ? holder.toolManager
+    : undefined;
+
+const contextOf = (holder: unknown): ModelContext | undefined =>
   Predicate.hasProperty(holder, "modelContext") && isModelContext(holder.modelContext)
     ? holder.modelContext
     : undefined;
 
+const detectProvider = (): Provider | undefined => {
+  const manager = toolManagerOf(typeof window === "undefined" ? undefined : window);
+  if (manager !== undefined) {
+    return { kind: "toolManager", manager };
+  }
+  const context =
+    contextOf(typeof document === "undefined" ? undefined : document) ??
+    contextOf(typeof navigator === "undefined" ? undefined : navigator);
+  return context === undefined ? undefined : { kind: "modelContext", context };
+};
+
 /**
- * The page's model context: `document.modelContext`, where the draft specification
- * and Chrome 153 and later put it, or `navigator.modelContext`, where Chrome 149's
- * origin trial build puts it. Undefined in a browser without WebMCP.
+ * The page's WebMCP provider: W3C `window.toolManager` when available, otherwise
+ * `document.modelContext` (Chrome 153+ / `@w3c/webmcp-polyfill`) or
+ * `navigator.modelContext` (Chrome 149). Undefined in a browser without WebMCP.
  */
-export const CurrentModelContext = Context.Reference<ModelContext | undefined>(
-  "@mori/agent/WebMcp/CurrentModelContext",
-  {
-    defaultValue: () =>
-      contextOf(typeof document === "undefined" ? undefined : document) ??
-      contextOf(typeof navigator === "undefined" ? undefined : navigator),
-  },
+export const CurrentProvider = Context.Reference<Provider | undefined>(
+  "@mori/agent/WebMcp/CurrentProvider",
+  { defaultValue: detectProvider },
 );
+
+/** Convenience helper for tests injecting a `ModelContext` mock. */
+export const modelContext = (context: ModelContext): Provider => ({
+  kind: "modelContext",
+  context,
+});
+
+/** Convenience helper for tests injecting a W3C `ToolManager` mock. */
+export const toolManager = (manager: ToolManager): Provider => ({
+  kind: "toolManager",
+  manager,
+});
 
 /** A step of a call that waits for the person in the page. */
 export type Question =
@@ -140,8 +204,8 @@ export type Question =
       readonly host: string;
       readonly notebook: string;
       /**
-       * The scratch code `runtime_execute` runs. The page asks the person when such
-       * code may change something outside the notebook, as an HTTP POST does.
+       * The scratch code `notebook_run` (`code`) runs. The page asks the person when
+       * such code may change something outside the notebook, as an HTTP POST does.
        */
       readonly code: string;
     };
@@ -154,7 +218,7 @@ export type Answer =
   | { readonly _tag: "Confirmed"; readonly result: Schema.Json }
   | { readonly _tag: "Declined" };
 
-/** Target fields a page fills in for every tool that takes them. */
+/** Target fields a page fills in for every notebook-scoped tool. */
 export interface Bound {
   readonly host: string;
   readonly notebook?: string | undefined;
@@ -163,8 +227,10 @@ export interface Bound {
 /** Which tools to register and how. */
 export interface Options<R = never> {
   /**
-   * Target fields the page fills in. Each is left out of the input schema of every tool
-   * that takes it, and set on each call.
+   * Target fields the page fills in. Required target fields (`host`, `notebook`) are
+   * omitted from the tool's input schema and filled on each call. Optional discovery
+   * filters (such as `catalog`'s optional `host` and `notebook`) stay in the schema so
+   * discovery tools keep their full contract.
    */
   readonly bound?: Bound | undefined;
   /**
@@ -179,8 +245,8 @@ export interface Options<R = never> {
   readonly only?: ReadonlyArray<string> | undefined;
   /**
    * Asks the person before a consequential step: deleting a notebook, a save whose
-   * host needs decisions, a run that names cells, which the page lets through unless
-   * one of them is manual, or scratch code that may change something outside the
+   * host needs decisions, a run that names cells (which the page lets through unless
+   * one is manual or unknown), or scratch code that may change something outside the
    * notebook. Without it, deletes and such saves are declined, and runs go ahead.
    */
   readonly ask?: ((question: Question) => Effect.Effect<Answer>) | undefined;
@@ -201,10 +267,16 @@ const personal: ReadonlyMap<Tool.Any, ReadonlyArray<string>> = new Map([
   [Tools.NotebookSave, ["decisions"]],
 ]);
 
+/** Default JSON output schema for tools returning JSON objects. */
+const defaultOutputSchema: JsonSchema.JsonSchema = {
+  type: "object",
+  additionalProperties: true,
+};
+
 /**
- * A tool's input schema as `mori mcp` lists it, without the `bound` fields and the
- * fields only the person answers, the values the `bound` fields take on a call, and
- * the fields a call's input loses.
+ * A tool's input schema as `mori mcp` lists it, without required `bound` target fields
+ * and the fields only the person answers, the values those bound fields take on a call,
+ * and the fields stripped from incoming caller inputs.
  */
 export const inputOf = (tool: Tool.Any, bound: Bound | undefined) => {
   const document = Schema.toJsonSchemaDocument(tool.parametersSchema, {
@@ -214,11 +286,15 @@ export const inputOf = (tool: Tool.Any, bound: Bound | undefined) => {
   if (Object.keys(document.definitions).length > 0) {
     schema.$defs = document.definitions;
   }
-  const { properties = {}, required } = decodeShape(schema);
+  const { properties = {}, required = [] } = decodeShape(schema);
+  const requiredSet = new Set(required);
+  // Only bind required target fields so optional discovery filters on `catalog` stay intact.
   const filled: Schema.JsonObject = Object.fromEntries(
     Object.entries(bound ?? {}).filter(
       (entry): entry is [string, string] =>
-        Predicate.isString(entry[1]) && Object.hasOwn(properties, entry[0]),
+        Predicate.isString(entry[1]) &&
+        Object.hasOwn(properties, entry[0]) &&
+        requiredSet.has(entry[0]),
     ),
   );
   const withheld = new Set([
@@ -229,9 +305,7 @@ export const inputOf = (tool: Tool.Any, bound: Bound | undefined) => {
     schema.properties = Object.fromEntries(
       Object.entries(properties).filter(([field]) => !withheld.has(field)),
     );
-    if (required !== undefined) {
-      schema.required = required.filter((field) => !withheld.has(field));
-    }
+    schema.required = required.filter((field) => !withheld.has(field));
   }
   return { schema, filled, withheld };
 };
@@ -251,10 +325,14 @@ export const annotationsOf = (tool: Tool.Any): Annotations => ({
     Context.get(tool.annotations, Tools.Consequential),
 });
 
-/** A tool's description, with what an agent reads at connect on guide_read's. */
+/** Human-facing tool title for native WebMCP UI. */
+const titleOf = (name: string, tool: Tool.Any): string =>
+  Context.getOrUndefined(tool.annotations, Tool.Title) ?? name;
+
+/** A tool's description, with connect guidance attached to `catalog`. */
 const descriptionOf = (name: string, tool: Tool.Any): string => {
   const description: string = Tool.getDescription(tool) ?? name;
-  return name === Tools.GuideRead.name
+  return name === Tools.Catalog.name
     ? `${description}\n\n${Instructions.connect.about}\n\n${Instructions.connect.start}`
     : description;
 };
@@ -324,7 +402,7 @@ const declined = (detail: string): Outcome => ({
 });
 
 /**
- * Registers the tools of `toolkit` on the page's model context while the scope is
+ * Registers the tools of `toolkit` on the page's WebMCP provider while the scope is
  * open, and unregisters each one when it closes.
  *
  * Each call runs its handler as a fiber that the call's abort signal interrupts. It
@@ -337,12 +415,16 @@ export const register = Effect.fnUntraced(function* <
   Tools extends Record<string, Tool.Any>,
   R = never,
 >(toolkit: Toolkit.Toolkit<Tools>, options: Options<R> = {}) {
-  const context = yield* CurrentModelContext;
-  if (context === undefined) {
+  const provider = yield* CurrentProvider;
+  if (provider === undefined) {
     return;
   }
   const ready = yield* Deferred.make<void>();
-  context.waitForToolsUntil?.(Effect.runPromise(Deferred.await(ready)));
+  const waitForToolsUntil =
+    provider.kind === "toolManager"
+      ? provider.manager.waitForToolsUntil?.bind(provider.manager)
+      : provider.context.waitForToolsUntil?.bind(provider.context);
+  waitForToolsUntil?.(Effect.runPromise(Deferred.await(ready)));
   yield* Effect.addFinalizer(() => Deferred.succeed(ready, undefined));
 
   const scope = yield* Effect.scope;
@@ -392,7 +474,7 @@ export const register = Effect.fnUntraced(function* <
     }
     const cells = Option.getOrElse(decodeStrings(params.cells), () => []);
     if (
-      name === Tools.RuntimeRun.name &&
+      name === Tools.NotebookRun.name &&
       cells.length > 0 &&
       options.ask !== undefined
     ) {
@@ -403,7 +485,7 @@ export const register = Effect.fnUntraced(function* <
     }
     const code = Option.getOrUndefined(decodeString(params.code));
     if (
-      name === Tools.RuntimeExecute.name &&
+      name === Tools.NotebookRun.name &&
       code !== undefined &&
       options.ask !== undefined
     ) {
@@ -437,33 +519,45 @@ export const register = Effect.fnUntraced(function* <
       own,
       Effect.sync(() => controller.abort()),
     );
-    const definition: Definition = {
-      name,
-      description: descriptionOf(name, tool),
-      inputSchema: schema,
-      annotations: annotationsOf(tool),
-      execute: (input, call) => {
-        const params: Schema.JsonObject = Object.fromEntries([
-          ...Object.entries(input).filter(([field]) => !withheld.has(field)),
-          ...Object.entries(filled),
-        ]);
-        return run(
-          Effect.gen(function* () {
-            const { result, failed } = yield* confirmed(tool, name, params);
-            if (Option.isSome(published)) {
-              yield* PubSub.publish(published.value, {
-                tool: name,
-                host: Option.getOrNull(decodeString(params.host)),
-                notebook: Option.getOrNull(decodeString(params.notebook)),
-                cells: touched(params, result),
-                failed,
-              });
-            }
-            return result;
-          }),
-          { signal: call?.signal },
-        );
-      },
+    const title = titleOf(name, tool);
+    const description = descriptionOf(name, tool);
+    const annotations = annotationsOf(tool);
+    const execute: Execute = (input, call) => {
+      const entries: Array<[string, Schema.Json]> = [
+        ...Object.entries(input).filter(([field]) => !withheld.has(field)),
+        ...Object.entries(filled),
+      ];
+      // Inside a workspace, `catalog({ guide: true })` without target defaults to the open notebook.
+      if (
+        name === Tools.Catalog.name &&
+        input.guide === true &&
+        input.host === undefined &&
+        input.notebook === undefined &&
+        options.bound !== undefined
+      ) {
+        entries.push(["host", options.bound.host]);
+        if (options.bound.notebook !== undefined) {
+          entries.push(["notebook", options.bound.notebook]);
+        }
+      }
+      const params: Schema.JsonObject = Object.fromEntries(entries);
+      return run(
+        Effect.gen(function* () {
+          const { result, failed } = yield* confirmed(tool, name, params);
+          if (Option.isSome(published)) {
+            yield* PubSub.publish(published.value, {
+              tool: name,
+              host: Option.getOrNull(decodeString(params.host)),
+              notebook: Option.getOrNull(decodeString(params.notebook)),
+              action: Option.getOrNull(decodeString(params.action)),
+              cells: touched(params, result),
+              failed,
+            });
+          }
+          return result;
+        }),
+        { signal: call?.signal },
+      );
     };
     const refused = (error: unknown) => {
       if (!controller.signal.aborted) {
@@ -471,7 +565,35 @@ export const register = Effect.fnUntraced(function* <
       }
     };
     try {
-      context.registerTool(definition, { signal: controller.signal })?.catch(refused);
+      const promise =
+        provider.kind === "toolManager"
+          ? provider.manager.registerTool(
+              {
+                name,
+                naturalLanguageProperties: {
+                  title,
+                  description,
+                  inputSchema: schema,
+                  outputSchema: defaultOutputSchema,
+                  annotations,
+                },
+                execute,
+              },
+              { signal: controller.signal },
+            )
+          : provider.context.registerTool(
+              {
+                name,
+                title,
+                description,
+                inputSchema: schema,
+                outputSchema: defaultOutputSchema,
+                annotations,
+                execute,
+              },
+              { signal: controller.signal },
+            );
+      promise?.catch(refused);
     } catch (error) {
       refused(error);
     }

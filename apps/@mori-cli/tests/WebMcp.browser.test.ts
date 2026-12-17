@@ -276,7 +276,7 @@ const Shown = Schema.Struct({
   ),
 });
 
-/** A table workspace_read lists: its pane and the parameters of relation_query. */
+/** A table workspace_read lists: its pane and the parameters of data_query (`table`). */
 const ShownTable = Schema.Struct({
   pane: Schema.String,
   index: Schema.Number,
@@ -327,7 +327,7 @@ const attached = async (page: Playwright.Page, path: string) =>
         }),
       ),
     }),
-  )(await call(page, "catalog_read", { host: "js" })).hosts.flatMap((host) =>
+  )(await call(page, "catalog", { host: "js" })).hosts.flatMap((host) =>
     host.notebooks.flatMap((notebook) =>
       notebook.path === path ? notebook.attached : [],
     ),
@@ -341,7 +341,7 @@ it("registers the notebook's tools with its host and notebook bound", async () =
     const toolkit = new Map(Object.entries(AgentTools.toolkit.tools));
 
     expect(registered.map((tool) => tool.name)).toEqual(
-      expect.arrayContaining(["notebook_read", "runtime_run", "workspace_show"]),
+      expect.arrayContaining(["notebook_read", "notebook_run", "workspace_show"]),
     );
     expect(registered.map((tool) => tool.name)).not.toContain("notebook_create");
     for (const tool of registered) {
@@ -353,14 +353,16 @@ it("registers the notebook's tools with its host and notebook bound", async () =
           WebMcp.inputOf(declared, { host: "js", notebook: "tools" }).schema,
         );
       }
-      const fields = Schema.decodeUnknownSync(
-        Schema.Struct({
-          properties: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
-        }),
-      )(tool.inputSchema);
-      expect(
-        Object.keys(fields.properties ?? {}).filter((field) => target.has(field)),
-      ).toEqual([]);
+      if (tool.name !== "catalog") {
+        const fields = Schema.decodeUnknownSync(
+          Schema.Struct({
+            properties: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
+          }),
+        )(tool.inputSchema);
+        expect(
+          Object.keys(fields.properties ?? {}).filter((field) => target.has(field)),
+        ).toEqual([]);
+      }
     }
     expect(
       registered.find((tool) => tool.name === "notebook_read")?.annotations,
@@ -389,7 +391,7 @@ it("registers the notebook's tools with its host and notebook bound", async () =
   }
 }, 60_000);
 
-it("runs the notebook through runtime_run and the Notebook view shows its run", async () => {
+it("runs the notebook through notebook_run and the Notebook view shows its run", async () => {
   const page = await open();
   try {
     const pane = await workspace(page, "run");
@@ -399,7 +401,7 @@ it("runs the notebook through runtime_run and the Notebook view shows its run", 
       })
       .not.toBe("current");
 
-    const result = await call(page, "runtime_run");
+    const result = await call(page, "notebook_run");
 
     expect(result).toMatchObject({ run: { status: "completed" } });
     await expect
@@ -413,7 +415,7 @@ it("runs the notebook through runtime_run and the Notebook view shows its run", 
         { timeout: 30_000 },
       )
       .toEqual(["current", "current", "current"]);
-    await call(page, "runtime_stop");
+    await call(page, "runtime_control", { action: "stop" });
   } finally {
     await page.close();
   }
@@ -469,19 +471,20 @@ it("swaps the tools when the tab moves to another notebook", async () => {
       .poll(async () => (await tools(page)).map((tool) => tool.name), {
         timeout: 30_000,
       })
-      .toContain("notebook_open");
+      .toContain("notebook_manage");
     const listed = (await tools(page)).map((tool) => tool.name);
-    expect(listed).toEqual(expect.arrayContaining(["catalog_read", "guide_read"]));
+    expect(listed).toEqual(expect.arrayContaining(["catalog"]));
     expect(
       listed.filter(
-        (name) =>
-          !["catalog_read", "guide_read", "notebook_create", "notebook_open"].includes(
-            name,
-          ),
+        (name) => !["catalog", "notebook_create", "notebook_manage"].includes(name),
       ),
     ).toEqual([]);
 
-    await call(page, "notebook_open", { host: "memory", notebook: "Scratch" });
+    await call(page, "notebook_manage", {
+      host: "memory",
+      notebook: "Scratch",
+      action: "open",
+    });
     await expect
       .poll(async () => (await tools(page)).map((tool) => tool.name), {
         timeout: 30_000,
@@ -531,7 +534,7 @@ it("reads every host's catalog from the launcher, again and again", async () => 
       hosts: Schema.Array(Schema.Struct({ id: Schema.String })),
     });
     const hosts = async () =>
-      Schema.decodeUnknownSync(Catalog)(await call(page, "catalog_read")).hosts.map(
+      Schema.decodeUnknownSync(Catalog)(await call(page, "catalog")).hosts.map(
         (host) => host.id,
       );
 
@@ -550,7 +553,7 @@ it("registers the launcher's tools as the catalog of a host added later offers t
       .poll(async () => (await tools(page)).map((tool) => tool.name), {
         timeout: 30_000,
       })
-      .toEqual(["catalog_read", "guide_read"]);
+      .toEqual(["catalog"]);
 
     await page.getByRole("button", { name: "Add host" }).click();
     const dialog = page.getByRole("dialog", { name: "Add a host" });
@@ -563,7 +566,7 @@ it("registers the launcher's tools as the catalog of a host added later offers t
       .poll(async () => (await tools(page)).map((tool) => tool.name), {
         timeout: 30_000,
       })
-      .toContain("notebook_open");
+      .toContain("notebook_manage");
   } finally {
     await page.close();
   }
@@ -673,23 +676,23 @@ it("asks the person before an agent runs a manual cell, an unknown one, or code 
     };
 
     await decline(
-      "runtime_run",
+      "notebook_run",
       { cells: ["issue"] },
       "An agent asks to run a manual cell",
     );
     await decline(
-      "runtime_run",
+      "notebook_run",
       { cells: ["nowhere"] },
       "An agent asks to run a manual cell",
     );
     await decline(
-      "runtime_execute",
+      "notebook_run",
       {
         code: 'POST {{github}}/repos/marimo-team/marimo/issues\n{"title": "Again"}\nHTTP 201',
       },
       "An agent asks to run code",
     );
-    expect(await call(page, "runtime_run", { cells: ["repo"] })).toMatchObject({
+    expect(await call(page, "notebook_run", { cells: ["repo"] })).toMatchObject({
       run: { outcome: "succeeded" },
     });
     const read = Schema.decodeUnknownSync(
@@ -725,11 +728,11 @@ it("lists the cells a manual cell holds in the Runs view, apart from the cells i
   }
 }, 60_000);
 
-it("reads the rows a person filtered in one pane through workspace_read and relation_query", async () => {
+it("reads the rows a person filtered in one pane through workspace_read and data_query", async () => {
   const page = await open();
   try {
     await workspace(page, "records");
-    await call(page, "runtime_run");
+    await call(page, "notebook_run");
     const [cell, other, second] = await ids(page, ["records", "rate", "second"]);
     const opened = await call(page, "workspace_show", {
       cell,
@@ -789,12 +792,14 @@ it("reads the rows a person filtered in one pane through workspace_read and rela
       throw new Error("Expected the Results pane's table");
     }
     const address = {
-      execution_id: filtered.execution_id,
-      revision: filtered.revision,
-      query: Schema.encodeSync(Relations.Query)(filtered.query),
+      table: {
+        execution_id: filtered.execution_id,
+        revision: filtered.revision,
+        query: Schema.encodeSync(Relations.Query)(filtered.query),
+      },
     };
     const read = Schema.decodeUnknownSync(Relations.Page)(
-      await call(page, "relation_query", address),
+      await call(page, "data_query", address),
     );
     expect(read.total).toBe(339);
     const shown = await gridRows(grid);
@@ -818,7 +823,7 @@ it("reads the rows a person filtered in one pane through workspace_read and rela
       .not.toBe(filtered.execution_id);
     const refused = Schema.decodeUnknownSync(
       Schema.Struct({ problem: Schema.Struct({ status: Schema.Number }) }),
-    )(await call(page, "relation_query", address));
+    )(await call(page, "data_query", address));
     expect([404, 412]).toContain(refused.problem.status);
     const again = (await tablesRead(page)).find((shown) => shown.pane === "results");
     expect(again?.query).toEqual(filtered.query);
@@ -834,10 +839,12 @@ it("reads the rows a person filtered in one pane through workspace_read and rela
     }
     expect(scrolled.query).toMatchObject({ offset: 50 });
     const next = Schema.decodeUnknownSync(Relations.Page)(
-      await call(page, "relation_query", {
-        execution_id: scrolled.execution_id,
-        revision: scrolled.revision,
-        query: Schema.encodeSync(Relations.Query)(scrolled.query),
+      await call(page, "data_query", {
+        table: {
+          execution_id: scrolled.execution_id,
+          revision: scrolled.revision,
+          query: Schema.encodeSync(Relations.Query)(scrolled.query),
+        },
       }),
     );
     expect(next.rows[0]?.map(String)).toEqual(["odd", "579"]);
@@ -871,9 +878,9 @@ it("reports each copy of the selected table in a Canvas frame and a cell", async
   const page = await open();
   try {
     await workspace(page, "tiles");
-    await call(page, "runtime_run");
+    await call(page, "notebook_run");
     const [cell] = await ids(page, ["records"]);
-    const edited = await call(page, "canvas_edit", {
+    const edited = await call(page, "notebook_edit", {
       canvas: { frames: [{ id: "totals", title: "Totals", layout: "records" }] },
     });
     expect(edited).toMatchObject({ canvas: { frames: [{ id: "totals" }] } });

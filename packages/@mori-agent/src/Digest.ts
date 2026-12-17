@@ -3,7 +3,7 @@
  *
  * The digest keeps what an agent needs to decide its next step and leaves out what
  * would flood its context: text is capped, HTML is read as text, images are named by
- * type and size, and tables are summarized with the identity `relation_query` pages.
+ * type and size, and tables are summarized with the identity `data_query` pages.
  * Everything comes from the notebook stream, so it shows what every other client sees.
  *
  * @module
@@ -24,7 +24,7 @@ import type { ExecutionOutput, MediaOutput, RunOutput } from "@mori/protocol/Sch
 /** How many characters of text one output carries. */
 const textLimit = 3000;
 
-/** How many characters of a table's display an output carries. relation_query pages the rest. */
+/** How many characters of a table's display an output carries. data_query pages the rest. */
 const tableLimit = 600;
 
 /** How many characters of console output a cell carries, from the end. */
@@ -595,7 +595,7 @@ export function run(state: State, record: RunOutput) {
 /**
  * The runs one change caused, read as one run: every execution in order, the engines
  * they used, and the worst outcome. Its id is the first run still going, or the last
- * run once all completed, so notebook_follow can wait on it. Null for no runs.
+ * run once all completed, so notebook_read with `cursor` can wait on it. Null for no runs.
  */
 export function combined(state: State, records: ReadonlyArray<RunOutput>) {
   const runs = records.map((record) => run(state, record));

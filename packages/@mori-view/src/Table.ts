@@ -121,7 +121,7 @@ export const PageQuery = Relations.Query.members[0];
 export type PageQuery = typeof PageQuery.Type;
 
 /**
- * A host table's page as JSON, in the parameters `relation_query` takes: the execution
+ * A host table's page as JSON, in the parameters `data_query` (`table`) takes: the execution
  * and revision it reads, and the search, filters, sort and columns it applies.
  *
  * A table writes it to its root as `data-relation-query`, from which the web app

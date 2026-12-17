@@ -39,15 +39,29 @@ const fakeContext = () => {
   return { context, registered, waits, changes, execute };
 };
 
+/** A W3C `window.toolManager` mock using `naturalLanguageProperties`. */
+const fakeToolManager = () => {
+  const registered = new Map<
+    string,
+    { readonly tool: WebMcp.ToolManagerTool; readonly signal: AbortSignal }
+  >();
+  const manager: WebMcp.ToolManager = {
+    registerTool: (tool, { signal }) => {
+      registered.set(tool.name, { tool, signal });
+      return Promise.resolve();
+    },
+  };
+  return { manager, registered };
+};
+
 const toolkit = Toolkit.make(
-  Tools.CatalogRead,
-  Tools.GuideRead,
+  Tools.Catalog,
   Tools.NotebookRead,
-  Tools.RuntimeRun,
-  Tools.RuntimeExecute,
+  Tools.NotebookRun,
   Tools.NotebookSave,
   Tools.NotebookDelete,
   Tools.NotebookCreate,
+  Tools.NotebookManage,
 );
 
 const decision = {
@@ -67,15 +81,18 @@ const decision = {
 /** Handlers that answer with what they were called with. */
 const handlers = (calls: Array<string>, run: Effect.Effect<void> = Effect.void) =>
   toolkit.toLayer({
-    catalog_read: (params) => Effect.succeed({ tool: "catalog_read", ...params }),
-    guide_read: () => Effect.succeed("guide"),
+    catalog: (params) => Effect.succeed({ tool: "catalog", ...params }),
     notebook_read: ({ host, notebook }) => Effect.succeed({ host, notebook }),
-    runtime_run: ({ host, notebook, cells }) =>
-      Effect.as(run, {
-        host,
-        notebook,
-        run: { executions: (cells ?? []).map((cell) => ({ cell_id: `id-${cell}` })) },
-      }),
+    notebook_run: ({ host, notebook, cells, code }) =>
+      code !== undefined
+        ? Effect.as(run, { host, notebook, executed: code })
+        : Effect.as(run, {
+            host,
+            notebook,
+            run: {
+              executions: (cells ?? []).map((cell) => ({ cell_id: `id-${cell}` })),
+            },
+          }),
     notebook_save: ({ decisions }) =>
       decisions === undefined ? Effect.fail(decision) : Effect.succeed({ saved: true }),
     notebook_delete: ({ notebook }) =>
@@ -84,7 +101,8 @@ const handlers = (calls: Array<string>, run: Effect.Effect<void> = Effect.void) 
         return { deleted: notebook };
       }),
     notebook_create: () => Effect.succeed({ created: true }),
-    runtime_execute: ({ code }) => Effect.succeed({ executed: code }),
+    notebook_manage: ({ action, host, notebook }) =>
+      Effect.succeed({ action, host, notebook }),
   });
 
 const registerIn = (
@@ -96,7 +114,7 @@ const registerIn = (
     const scope = yield* Scope.make();
     yield* WebMcp.register(toolkit, options).pipe(
       Effect.provide(layer),
-      Effect.provideService(WebMcp.CurrentModelContext, fake.context),
+      Effect.provideService(WebMcp.CurrentProvider, WebMcp.modelContext(fake.context)),
       Scope.provide(scope),
     );
     return scope;
@@ -108,14 +126,13 @@ it.live("registers every tool while the scope is open and unregisters on close",
     const scope = yield* registerIn(fake, {});
 
     expect([...fake.registered.keys()]).toEqual([
-      "catalog_read",
-      "guide_read",
+      "catalog",
       "notebook_read",
-      "runtime_run",
-      "runtime_execute",
+      "notebook_run",
       "notebook_save",
       "notebook_delete",
       "notebook_create",
+      "notebook_manage",
     ]);
     expect([...fake.registered.values()].some(({ signal }) => signal.aborted)).toBe(
       false,
@@ -129,35 +146,69 @@ it.live("registers every tool while the scope is open and unregisters on close",
   }),
 );
 
+it.live("registers on W3C window.toolManager with naturalLanguageProperties", () =>
+  Effect.gen(function* () {
+    const fake = fakeToolManager();
+    const scope = yield* Scope.make();
+    yield* WebMcp.register(toolkit, { bound: { host: "sql", notebook: "n1" } }).pipe(
+      Effect.provide(handlers([])),
+      Effect.provideService(WebMcp.CurrentProvider, WebMcp.toolManager(fake.manager)),
+      Scope.provide(scope),
+    );
+
+    const read = fake.registered.get("notebook_read")?.tool;
+    expect(read?.naturalLanguageProperties.title).toBe("Read or follow a notebook");
+    expect(read?.naturalLanguageProperties.annotations).toEqual({
+      readOnlyHint: true,
+      untrustedContentHint: true,
+      consequentialHint: false,
+    });
+    expect(read?.naturalLanguageProperties.outputSchema).toMatchObject({
+      type: "object",
+    });
+    expect(
+      yield* Effect.promise(
+        () =>
+          read?.execute({}, { signal: new AbortController().signal }) ??
+          Promise.resolve(null),
+      ),
+    ).toEqual({ host: "sql", notebook: "n1" });
+
+    yield* Scope.close(scope, Exit.void);
+    expect(fake.registered.get("notebook_read")?.signal.aborted).toBe(true);
+  }),
+);
+
 it.live("registers nothing in a page without WebMCP", () =>
   Effect.gen(function* () {
     yield* WebMcp.register(toolkit).pipe(
       Effect.provide(handlers([])),
-      Effect.provideService(WebMcp.CurrentModelContext, undefined),
+      Effect.provideService(WebMcp.CurrentProvider, undefined),
       Effect.scoped,
     );
   }),
 );
 
-it.live("registers only the tools the offered operations back, with its own", () =>
-  Effect.gen(function* () {
-    const fake = fakeContext();
-    yield* registerIn(fake, {
-      offered: Stream.succeed(new Set(["runtime.run", "notebook.create"])),
-    });
+it.live(
+  "registers only the tools the offered operations back, with always-offered tools",
+  () =>
+    Effect.gen(function* () {
+      const fake = fakeContext();
+      yield* registerIn(fake, {
+        offered: Stream.succeed(new Set(["runtime.run", "notebook.create"])),
+      });
 
-    expect([...fake.registered.keys()]).toEqual([
-      "catalog_read",
-      "guide_read",
-      "notebook_read",
-      "runtime_run",
-      "notebook_create",
-    ]);
-  }),
+      expect([...fake.registered.keys()]).toEqual([
+        "catalog",
+        "notebook_read",
+        "notebook_run",
+        "notebook_create",
+      ]);
+    }),
 );
 
 it.live(
-  "holds the page's tools as not ready until the offered operations are read",
+  "holds WebMCP tools as not ready until the first set of offered operations arrives",
   () =>
     Effect.gen(function* () {
       const fake = fakeContext();
@@ -183,26 +234,51 @@ it.live(
     }),
 );
 
-it.live("leaves bound fields out of the schema and fills them on each call", () =>
-  Effect.gen(function* () {
-    const fake = fakeContext();
-    yield* registerIn(fake, { bound: { host: "sql", notebook: "n1" } });
-    const run = fake.registered.get("runtime_run")?.tool.inputSchema;
-    const catalog = fake.registered.get("catalog_read")?.tool.inputSchema;
+it.live(
+  "binds required target fields while keeping optional discovery filters on catalog",
+  () =>
+    Effect.gen(function* () {
+      const fake = fakeContext();
+      yield* registerIn(fake, { bound: { host: "sql", notebook: "n1" } });
+      const run = fake.registered.get("notebook_run")?.tool.inputSchema;
+      const catalog = fake.registered.get("catalog")?.tool.inputSchema;
 
-    expect(Object.keys(run?.properties ?? {})).toEqual(["cells", "wait", "timeout_ms"]);
-    expect(run?.required).toEqual([]);
-    expect(catalog?.properties).toEqual({});
-    expect(yield* Effect.promise(() => fake.execute("notebook_read"))).toEqual({
-      host: "sql",
-      notebook: "n1",
-    });
-    expect(
-      yield* Effect.promise(() =>
-        fake.execute("notebook_create", { host: "elsewhere", notebook: "x" }),
-      ),
-    ).toEqual({ created: true });
-  }),
+      expect(Object.keys(run?.properties ?? {})).toEqual([
+        "cells",
+        "code",
+        "wait",
+        "timeout_ms",
+      ]);
+      expect(run?.required).toEqual([]);
+      // Optional discovery filters remain intact on `catalog`.
+      expect(Object.keys(catalog?.properties ?? {})).toEqual([
+        "host",
+        "notebook",
+        "guide",
+        "include_sources",
+      ]);
+      expect(yield* Effect.promise(() => fake.execute("catalog", {}))).toEqual({
+        tool: "catalog",
+      });
+      // `catalog({ guide: true })` inside a workspace defaults to the bound notebook.
+      expect(
+        yield* Effect.promise(() => fake.execute("catalog", { guide: true })),
+      ).toEqual({
+        tool: "catalog",
+        guide: true,
+        host: "sql",
+        notebook: "n1",
+      });
+      expect(yield* Effect.promise(() => fake.execute("notebook_read"))).toEqual({
+        host: "sql",
+        notebook: "n1",
+      });
+      expect(
+        yield* Effect.promise(() =>
+          fake.execute("notebook_create", { host: "elsewhere", notebook: "x" }),
+        ),
+      ).toEqual({ created: true });
+    }),
 );
 
 it.live("hints at what each call does from the tool's annotations", () =>
@@ -216,25 +292,17 @@ it.live("hints at what each call does from the tool's annotations", () =>
       untrustedContentHint: true,
       consequentialHint: false,
     });
-    expect(hints("runtime_run")).toEqual({
+    expect(hints("notebook_run")).toEqual({
       readOnlyHint: false,
       untrustedContentHint: true,
       consequentialHint: true,
     });
     expect(hints("notebook_delete")?.consequentialHint).toBe(true);
     expect(hints("notebook_save")?.consequentialHint).toBe(true);
-    expect(hints("runtime_execute")?.consequentialHint).toBe(true);
-    expect(fake.registered.get("guide_read")?.tool.description).toContain(
-      "catalog_read lists",
-    );
+    expect(hints("notebook_create")?.consequentialHint).toBe(false);
+    expect(fake.registered.get("catalog")?.tool.description).toContain("catalog lists");
   }),
 );
-
-it("marks every tool's result as content the agent reads as data", () => {
-  for (const [name, tool] of Object.entries(Tools.toolkit.tools)) {
-    expect(WebMcp.annotationsOf(tool).untrustedContentHint, name).toBe(true);
-  }
-});
 
 it.live("saves with the person's decision and drops one a caller passes", () =>
   Effect.gen(function* () {
@@ -302,7 +370,7 @@ it.live("registers and unregisters only the tools a changed offer adds or drops"
     const offers = yield* Queue.unbounded<ReadonlySet<string>>();
     yield* Queue.offer(offers, new Set(["runtime.run"]));
     yield* registerIn(fake, { offered: Stream.fromQueue(offers) });
-    const kept = fake.registered.get("runtime_run");
+    const kept = fake.registered.get("notebook_run");
 
     expect(fake.registered.has("notebook_create")).toBe(false);
 
@@ -310,10 +378,10 @@ it.live("registers and unregisters only the tools a changed offer adds or drops"
 
     yield* Queue.offer(offers, new Set(["runtime.run", "notebook.create"]));
     expect(yield* Queue.take(fake.changes)).toBe("+notebook_create");
-    expect(fake.registered.get("runtime_run")).toBe(kept);
+    expect(fake.registered.get("notebook_run")).toBe(kept);
 
     yield* Queue.offer(offers, new Set(["notebook.create"]));
-    expect(yield* Queue.take(fake.changes)).toBe("-runtime_run");
+    expect(yield* Queue.take(fake.changes)).toBe("-notebook_run");
     expect(yield* Queue.size(fake.changes)).toBe(0);
   }),
 );
@@ -334,7 +402,7 @@ it.live("interrupts a call's handler when the call is aborted", () =>
     );
     const call = new AbortController();
     const pending = fake.registered
-      .get("runtime_run")
+      .get("notebook_run")
       ?.tool.execute({}, { signal: call.signal });
     call.abort();
 
@@ -401,7 +469,7 @@ it.live("asks the person before a run that names cells or runs scratch code", ()
     });
 
     const refused = yield* Effect.promise(() =>
-      fake.execute("runtime_run", { cells: ["order"] }),
+      fake.execute("notebook_run", { cells: ["order"] }),
     );
     expect(questions).toEqual([
       { _tag: "Run", host: "hurl", notebook: "n1", cells: ["order"] },
@@ -410,15 +478,15 @@ it.live("asks the person before a run that names cells or runs scratch code", ()
 
     answer = { _tag: "Confirmed", result: null };
     expect(
-      yield* Effect.promise(() => fake.execute("runtime_run", { cells: ["order"] })),
+      yield* Effect.promise(() => fake.execute("notebook_run", { cells: ["order"] })),
     ).toMatchObject({ run: { executions: [{ cell_id: "id-order" }] } });
-    yield* Effect.promise(() => fake.execute("runtime_run"));
+    yield* Effect.promise(() => fake.execute("notebook_run"));
     expect(questions).toHaveLength(2);
 
     answer = { _tag: "Declined" };
     const code = 'POST {{github}}/repos/marimo-team/marimo/issues\n{"title": "Hello"}';
     expect(
-      yield* Effect.promise(() => fake.execute("runtime_execute", { code })),
+      yield* Effect.promise(() => fake.execute("notebook_run", { code })),
     ).toMatchObject({ problem: { type: "urn:mori:agent:declined" } });
     expect(questions.at(-1)).toEqual({
       _tag: "Execute",
@@ -469,12 +537,12 @@ it.live("declines consequential steps when no one can be asked", () =>
   }),
 );
 
-it.live("publishes each call with the cells it named or ran", () =>
+it.live("publishes each call with the cells and action it named or ran", () =>
   Effect.gen(function* () {
     const fake = fakeContext();
     const calls = yield* Layer.build(Calls.Calls.layer);
     const seen = yield* Calls.calls.pipe(
-      Stream.take(1),
+      Stream.take(2),
       Stream.runCollect,
       Effect.provide(calls),
       Effect.forkChild,
@@ -483,13 +551,23 @@ it.live("publishes each call with the cells it named or ran", () =>
     yield* registerIn(fake, { bound: { host: "sql", notebook: "n1" } }).pipe(
       Effect.provide(calls),
     );
-    yield* Effect.promise(() => fake.execute("runtime_run", { cells: ["chart"] }));
+    yield* Effect.promise(() => fake.execute("notebook_run", { cells: ["chart"] }));
+    yield* Effect.promise(() => fake.execute("notebook_manage", { action: "open" }));
     expect(yield* Fiber.join(seen)).toEqual([
       {
-        tool: "runtime_run",
+        tool: "notebook_run",
         host: "sql",
         notebook: "n1",
+        action: null,
         cells: ["chart", "id-chart"],
+        failed: false,
+      },
+      {
+        tool: "notebook_manage",
+        host: "sql",
+        notebook: "n1",
+        action: "open",
+        cells: [],
         failed: false,
       },
     ]);

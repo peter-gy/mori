@@ -258,7 +258,7 @@ const registered = (gateway: Served, host: Hosts.Host) =>
         Failure.local(
           "The renderer could not reach the host",
           JSON.stringify(answer.body),
-          "Call catalog_read to check the host is still running, then retry.",
+          "Call catalog to check the host is still running, then retry.",
         ),
       );
     }

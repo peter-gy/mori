@@ -27,7 +27,7 @@ export const engine: Engine.Engine = {
 
 \`source:\` and \`query:\` cells define names later cells use, and \`run:\` cells show results. Givens are the parameters, declared under \`##! experimental.givens\` as \`given: region :: string is 'West'\` and read as \`$region\`. Change one with notebook_edit set_parameter and \`run: true\`, and the queries that read it rerun. notebook_render draws a query's result as the table people see.
 
-Queries run on DuckDB and return tables. A result's \`table\` counts its rows and the output text shows only the first ones, so page the rest with relation_query.`,
+Queries run on DuckDB and return tables. A result's \`table\` counts its rows and the output text shows only the first ones, so page the rest with data_query (\`table\`).`,
     },
     cells: `\`%%malloy\` cells define sources and queries over linked models, and read values from other engines as givens such as \`$attending\`. Givens declared in the notebook under \`##! experimental.givens\` are source parameters you change with notebook_edit set_parameter.`,
   },

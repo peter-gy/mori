@@ -1,6 +1,6 @@
 /**
- * The files a tool reads and writes for the agent: a data file `files_import` sends to
- * a host, and the Parquet `relation_export` writes.
+ * The files a tool reads and writes for the agent: a data file `notebook_create` sends to
+ * a host, and the Parquet `notebook_manage` writes.
  *
  * `mori mcp` and `mori agent` work with files on this machine through
  * `Local.files`. A page works with the person's browser through `Browser.files`, where

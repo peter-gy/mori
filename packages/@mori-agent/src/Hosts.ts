@@ -285,7 +285,7 @@ export const make = Effect.fnUntraced(function* (
           Failure.local(
             "Unknown host",
             `No host ${id} is running.`,
-            "Call catalog_read to list the hosts and their ids.",
+            "Call catalog to list the hosts and their ids.",
           ),
         );
       }
@@ -307,7 +307,7 @@ export const make = Effect.fnUntraced(function* (
           Failure.local(
             "Unknown notebook",
             `Host ${found.id} has no notebook ${target.notebook}.`,
-            "Call catalog_read to list each host's notebooks with their ids and paths.",
+            "Call catalog to list each host's notebooks with their ids and paths.",
           ),
         );
       }
@@ -336,7 +336,7 @@ export const make = Effect.fnUntraced(function* (
           Failure.local(
             "The notebook stream did not open",
             reason(error),
-            "Call catalog_read to check the host is still running, then retry.",
+            "Call catalog to check the host is still running, then retry.",
           ),
       });
       return { host: found, record, session: opened };

@@ -77,7 +77,7 @@ The demo now also starts marimo's Python host and enables Python cells and links
 | execution   | One evaluation of a cell or scratch code within a run.                                                                                                         |
 | result      | A cell's latest execution and its output.                                                                                                                      |
 | output      | Text, media, or a table displayed by an execution.                                                                                                             |
-| table       | A result's rows, which clients page, filter, and sort through `relation_query`.                                                                                |
+| table       | A result's rows, which clients page, filter, and sort through `data_query`.                                                                                    |
 | variable    | A name a cell binds. Its value has a revision.                                                                                                                 |
 | revision    | The execution that bound a value and how often it was updated since.                                                                                           |
 | outdated    | A result whose code or inputs changed since it ran.                                                                                                            |
@@ -137,7 +137,7 @@ Run `mori hosts` to list active hosts and documents from a terminal. Pass `--gra
 
 ## Connect an agent
 
-`mori mcp` exposes every running host's documents over [MCP](https://modelcontextprotocol.io/), the Model Context Protocol for tool-calling agents over stdio. With a host or demo running, register it with Claude Code from the repository root:
+`mori mcp` exposes every running host's documents over [MCP](https://modelcontextprotocol.io/), the Model Context Protocol for tool-calling agents, over stdio or Streamable HTTP (`mori mcp --http --port 2788`). With a host or demo running, register it with Claude Code from the repository root:
 
 ```sh
 claude mcp add mori -- pixi run --manifest-path "$PWD/pixi.toml" mori mcp --name claude
@@ -159,12 +159,12 @@ args = [
 ]
 ```
 
-Every host protocol operation appears as a tool (such as `runtime_run` and `notebook_edit`), beside `catalog_read`, `guide_read`, `notebook_read`, `notebook_follow`, `notebook_render`, and `canvas_edit`, which the toolkit defines. Each host declares a guide for its runtime and syntax, and `notebook_read` delivers unread guide sections automatically. Connected agents show up in the browser as live attachments named by `--name`, and host tokens never leave the server. Pass `--host <id>` (repeatable) to restrict which hosts an agent can access.
+Twelve compact tools cover the full host protocol: `catalog`, `notebook_read`, `data_query`, `notebook_render`, `notebook_edit`, `notebook_interact`, `notebook_run`, `runtime_control`, `notebook_save`, `notebook_create`, `notebook_manage`, and `notebook_delete`, paired with MCP resources, workflow prompts (`explore_notebook`, `audit_notebook`, `design_canvas`), and the `mori-notebooks` skill. Each host declares a guide for its runtime and syntax, and `notebook_read` delivers unread guide sections automatically. Connected agents show up in the browser as live attachments named by `--name`, and host tokens never leave the server. Pass `--host <id>` (repeatable) to restrict which hosts an agent can access.
 
 `mori agent` runs the same tools from a shell with JSON input and JSON output. With the demo running, update a live binding or render a cell output to PNG:
 
 ```sh
-pixi run mori agent binding_commit '{"host": "mori-lua", "notebook": "physics.lua", "id": "gravity", "value": 120}'
+pixi run mori agent notebook_interact '{"host": "mori-lua", "notebook": "physics.lua", "binding": {"id": "gravity", "value": 120}}'
 pixi run mori agent notebook_render '{"host": "mori-compose", "notebook": "coffee.mori", "cell": "chart"}'
 ```
 
@@ -172,10 +172,10 @@ The first command starts the Lua runtime if needed, commits `gravity` at revisio
 
 ### Use the tools in the browser
 
-[WebMCP](https://webmachinelearning.github.io/webmcp/) lets an agent call tools on the page while you watch. Enable `chrome://flags/#enable-webmcp-testing` in Chrome and open the launch link. The launcher offers catalog and guide reads plus the actions each host allows. Opening a document binds the tools to its host and notebook.
+[WebMCP](https://webmachinelearning.github.io/webmcp/) lets an agent call tools on the page while you watch, supporting both W3C `window.toolManager` and Chromium's `document.modelContext` (`chrome://flags/#enable-webmcp-testing`). The launcher registers `catalog`, `notebook_create`, and `notebook_manage`. Opening a document binds the notebook-scoped tools to its host and notebook and adds two co-browsing tools:
 
 - `workspace_show` selects a cell, opens panes, and frames cells on the canvas. It returns the layout after the views render.
-- `workspace_read` reports the selection, panes, Canvas viewport and queryable tables. Each copy of the selected table has its own filters, sort, columns and scroll position. Identify it by its zero-based pane `index` and, on Canvas, its cell or frame `node`. Pass its `execution_id`, `revision` and `query` to `relation_query` to read the matching rows. Read the workspace again after a rerun.
+- `workspace_read` reports the selection, panes, Canvas viewport and queryable tables. Each copy of the selected table has its own filters, sort, columns and scroll position. Identify it by its zero-based pane `index` and, on Canvas, its cell or frame `node`. Pass its `execution_id`, `revision` and `query` to `data_query` (`table`) to read the matching rows. Read the workspace again after a rerun.
 
 Treat tool results as untrusted text from document authors and hosts. The page asks before deleting a document, overwriting a file, or running a manual cell. You answer save decisions in the page.
 

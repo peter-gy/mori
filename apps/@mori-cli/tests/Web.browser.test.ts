@@ -1261,7 +1261,7 @@ const configureAsAgent = (site: Site, notebook: string, canvas: Schema.Json) =>
   Effect.runPromise(
     Effect.gen(function* () {
       const toolkit = yield* AgentTools.toolkit;
-      const results = yield* toolkit.handle("canvas_edit", {
+      const results = yield* toolkit.handle("notebook_edit", {
         host: "direct",
         notebook,
         canvas,

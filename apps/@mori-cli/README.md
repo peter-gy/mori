@@ -10,7 +10,7 @@ Start with the [local demo](../../README.md#getting-started), then follow the [d
 
 | Command                        | What it does                                                                                                                                                                                                                                               |
 | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mori mcp`                     | An MCP server on stdio that gives an agent every host's documents as tools. `--host <id>` (repeatable), `--name <name>`, `--url`, `--token-file`                                                                                                           |
+| `mori mcp`                     | An MCP server on stdio or Streamable HTTP (`--http`, `--port`) that exposes every host's documents as twelve compact tools, resources, prompts, and a skill. `--host <id>` (repeatable), `--name <name>`, `--url`, `--token-file`                          |
 | `mori agent [tool] [json]`     | The same tools from a shell, JSON in and JSON out. `mori agent help <tool>` and `mori agent skill <dir>`. Takes the `mcp` flags                                                                                                                            |
 | `mori demo [dir]`              | Example hosts in the web app. Takes the `web` flags, the HTTP flags of `mori serve hurl`, and `--marimo <checkout>`                                                                                                                                        |
 | `mori web`                     | The web app for every host that published a discovery record: `--port` (2780), `--key-file <path>`, `--print-launch-link`, `--public-origin`, `--no-discovery`, `--web <dir>`                                                                              |
@@ -32,10 +32,10 @@ Every command accepts `--help` (`-h`), `--version` (`-v`), `--log-level`, and `-
 
 ## Connect an agent
 
-`mori mcp` serves the agent toolkit over MCP on stdio for a harness to launch, and `mori agent` runs the same tools from a shell. Both find hosts through local discovery, or connect to one host with `--url` and `--token-file`. `--host <id>` limits them to the hosts you name, and `--name` sets the name people see on the agent's attachment, which defaults to `MORI_AGENT_NAME` or `agent`.
+`mori mcp` serves the twelve-tool agent toolkit over MCP on stdio for a harness to launch (or over Streamable HTTP with `--http --port 2788`), and `mori agent` runs the same tools from a shell. Both find hosts through local discovery, or connect to one host with `--url` and `--token-file`. `--host <id>` limits them to the hosts you name, and `--name` sets the name people see on the agent's attachment, which defaults to `MORI_AGENT_NAME` or `agent`.
 
 ```sh
-mori agent catalog_read '{"host": "mori-sql"}'
+mori agent catalog '{"host": "mori-sql"}'
 ```
 
 prints the SQL host's projects and documents, each with its runtime, who is attached, and the operations it permits, and the guides the host declares. `mori agent notebook_render` writes what a person sees of a cell, a frame, or the canvas to a PNG in `~/.cache/mori/renders` and prints its path, drawing in a headless Chromium it installs on first use when the output needs a browser. [Connecting an agent](../../README.md#connect-an-agent) shows how to register `mori mcp` with a harness.

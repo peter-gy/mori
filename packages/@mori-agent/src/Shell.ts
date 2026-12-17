@@ -16,15 +16,15 @@
  */
 import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
-import { Effect, Layer, Schema, Stream } from "effect";
+import * as Cache from "@mori/render/Cache";
+import { Effect, Layer, Result, Schema, Stream } from "effect";
 import { Tool } from "effect/ai";
+import * as Handlers from "./Handlers.ts";
 import * as Hosts from "./Hosts.ts";
 import * as Local from "./Local.ts";
 import * as Mcp from "./Mcp.ts";
-import * as Cache from "@mori/render/Cache";
 import * as Renders from "./Renders.ts";
 import * as Skill from "./Skill.ts";
-import * as Handlers from "./Handlers.ts";
 import * as Tools from "./Tools.ts";
 
 /** What a call printed and whether it succeeded. */
@@ -47,11 +47,7 @@ const isName = (name: string): name is Name => Object.hasOwn(Tools.toolkit.tools
 
 const names = Object.keys(Tools.toolkit.tools).filter(isName);
 
-/** The tool `name` means, accepting the operation id's dots for underscores. */
-const named = (name: string): Name | undefined =>
-  names.find((candidate) => candidate === name.replaceAll(".", "_"));
-
-const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json));
+const decodeJson = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Json));
 
 const firstSentence = (text: string | undefined) =>
   (text ?? "").split(/(?<=\.)\s/)[0] ?? "";
@@ -113,7 +109,7 @@ export const run = (options: Options, args: ReadonlyArray<string>) =>
       const hosts = yield* Hosts.Service;
       const found = yield* hosts.hosts;
       const target = NodePath.resolve(directory, Skill.name);
-      const written = yield* Effect.promise(async () => {
+      const count = yield* Effect.promise(async () => {
         const files = Skill.files(found.hosts);
         for (const [path, text] of Object.entries(files)) {
           const file = NodePath.join(target, path);
@@ -124,38 +120,35 @@ export const run = (options: Options, args: ReadonlyArray<string>) =>
       });
       return {
         ok: true,
-        output: `Wrote the ${Skill.name} skill to ${target}, ${written} files.\n`,
+        output: `Wrote the ${Skill.name} skill to ${target}, ${count} files.\n`,
       } satisfies Outcome;
     }
     if (first === "help") {
-      const name = named(rest[0] ?? "");
-      if (name === undefined) {
+      const requested = rest[0] ?? "";
+      if (!isName(requested)) {
         return { ok: rest.length === 0, output: `${usage(names)}\n` } satisfies Outcome;
       }
-      const tool = Tools.toolkit.tools[name];
+      const tool = Tools.toolkit.tools[requested];
       return {
         ok: true,
-        output: `${name}\n\n${Tool.getDescription(tool) ?? ""}\n\nParameters\n${JSON.stringify(Tool.getJsonSchema(tool), null, 2)}\n`,
+        output: `${requested}\n\n${Tool.getDescription(tool) ?? ""}\n\nParameters\n${JSON.stringify(Tool.getJsonSchema(tool), null, 2)}\n`,
       } satisfies Outcome;
     }
-    const name = named(first);
-    if (name === undefined) {
+    if (!isName(first)) {
       return {
         ok: false,
         output: `No tool named ${first}.\n\n${usage(names)}\n`,
       } satisfies Outcome;
     }
-    let params: Schema.Json;
-    try {
-      params = decodeJson(rest.join(" ") || "{}");
-    } catch (error) {
+    const decoded = decodeJson(rest.join(" ") || "{}");
+    if (Result.isFailure(decoded)) {
       return {
         ok: false,
-        output: `The parameters must be one JSON object: ${String(error)}\n`,
+        output: `The parameters must be one JSON object: ${decoded.failure.message}\n`,
       } satisfies Outcome;
     }
     const toolkit = yield* Tools.toolkit;
-    const outcome = yield* toolkit.handle(name, params).pipe(
+    const outcome = yield* toolkit.handle(first, decoded.success).pipe(
       Effect.flatMap(Stream.runLast),
       Effect.flatMap((last) =>
         last._tag === "None"
@@ -175,7 +168,7 @@ export const run = (options: Options, args: ReadonlyArray<string>) =>
                 title: "The parameters do not match the tool",
                 detail: error.message,
               },
-              next: `Run \`mori agent help ${name}\` for its parameters.`,
+              next: `Run \`mori agent help ${first}\` for its parameters.`,
             },
             null,
             2,

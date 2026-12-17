@@ -7,7 +7,7 @@
  * import { Stream } from "effect";
  * import * as Calls from "@mori/agent/Calls";
  *
- * const ran = Calls.calls.pipe(Stream.filter((call) => call.tool === "runtime_run"));
+ * const ran = Calls.calls.pipe(Stream.filter((call) => call.tool === "notebook_run"));
  * ```
  *
  * @module
@@ -19,6 +19,8 @@ export interface Call {
   readonly tool: string;
   readonly host: string | null;
   readonly notebook: string | null;
+  /** The action parameter for multi-action tools such as `notebook_manage`. */
+  readonly action?: string | null | undefined;
   /** The cells the call named or ran, by id, name, or a variable they define. */
   readonly cells: ReadonlyArray<string>;
   readonly failed: boolean;

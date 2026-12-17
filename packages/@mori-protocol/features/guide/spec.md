@@ -4,7 +4,7 @@ A host tells agents how to work with its notebooks through `mori.guide` records 
 
 ```text
 event: mori.guide
-data: {"mori.guide":{"id":"mori.sql","layer":"engine","project_id":null,"languages":["sql"],"source":"@mori/sql","title":"SQL notebooks","body":"Read sql_catalog before you write SQL."}}
+data: {"mori.guide":{"id":"mori.sql","layer":"engine","project_id":null,"languages":["sql"],"source":"@mori/sql","title":"SQL notebooks","body":"Read the schema with data_query before you write SQL."}}
 ```
 
 | Field        | Meaning                                                                                                         |

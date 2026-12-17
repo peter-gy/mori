@@ -26,20 +26,20 @@ export const Failure = Schema.Struct({
 export type Failure = typeof Failure.Type;
 
 const steps = new Map([
-  ["not-found", "Call catalog_read to list the hosts and their notebooks."],
+  ["not-found", "Call catalog to list the hosts and their notebooks."],
   [
     "forbidden",
-    "This notebook does not permit the operation. Check its `operations` in catalog_read.",
+    "This notebook does not permit the operation. Check its `operations` in catalog.",
   ],
   [
     "unsupported-operation",
-    "This host does not offer the operation. Check the notebook's `operations` in catalog_read.",
+    "This host does not offer the operation. Check the notebook's `operations` in catalog.",
   ],
   [
     "precondition-failed",
     "Someone changed it since you read it. Call notebook_read, apply your change to what is there now, and retry.",
   ],
-  ["no-runtime", "Call runtime_start, then retry."],
+  ["no-runtime", 'Call runtime_control with `action: "start"`, then retry.'],
   ["conflict", "Call notebook_read to see the notebook's current state, then decide."],
   [
     "decision-required",
@@ -96,7 +96,7 @@ export const unreachable = (error: unknown): Failure => ({
     status: 0,
     detail: error instanceof Error ? error.message : String(error),
   },
-  next: "Call catalog_read to check the host is still running, then retry.",
+  next: "Call catalog to check the host is still running, then retry.",
   outcome: "refused",
   current: null,
 });

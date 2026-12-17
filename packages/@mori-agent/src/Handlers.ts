@@ -50,7 +50,7 @@ export const guideOf = (opened: Hosts.Opened) => {
 const hostGuides = (entry: Hosts.Host): ReadonlyArray<Guide.Section> =>
   [...entry.catalog.state.guides.values()].filter((guide) => guide.layer !== "project");
 
-/** What notebook_follow shows of one stream event. */
+/** What notebook_read (`cursor`) shows of one stream event. */
 const summarize = (event: NotebookStreamEvent) => {
   switch (event.event) {
     case "cell":
@@ -365,7 +365,7 @@ const column = (entry: typeof Sql.Column.Type) =>
 const pending = (opened: Hosts.Opened, runId: string, status: string) => ({
   run: { id: runId, status, executions: [] },
   cursor: opened.session.cursor,
-  next: "Call notebook_follow with this cursor and run to wait for its results.",
+  next: "Call notebook_read with this cursor and run to wait for its results.",
 });
 
 /** The run's results once it completes, or how to follow it when it outlasts the wait. */
@@ -393,8 +393,8 @@ const finished = (opened: Hosts.Opened, runId: string, timeout: number) =>
         record.state.status === "completed"
           ? null
           : asking(state, runId)
-            ? "The run waits for input. Answer it with input_reply, using an input id from the executions' pending_inputs."
-            : "The run is still going. Call notebook_follow with this cursor and run to wait for it.",
+            ? "The run waits for input. Answer it with notebook_interact (`input`), using an id from the executions' pending_inputs."
+            : "The run is still going. Call notebook_read with this cursor and run to wait for it.",
     };
   });
 
@@ -402,7 +402,7 @@ const finished = (opened: Hosts.Opened, runId: string, timeout: number) =>
 const followed = (run: { readonly status: string }) =>
   run.status === "completed"
     ? null
-    : "The run is still going. Call notebook_follow with this cursor and run to wait for it.";
+    : "The run is still going. Call notebook_read with this cursor and run to wait for it.";
 
 /** Whether one of the run's executions waits for an answer. */
 const asking = (state: Hosts.Opened["session"]["state"], runId: string) =>
@@ -494,7 +494,7 @@ const ready = (
           outcome?.kind === "failed" && outcome.message !== null
             ? outcome.message
             : `The runtime is ${now?.state.status ?? "gone"}.`,
-          "Call notebook_read to see the runtime, then runtime_start or runtime_restart.",
+          'Call notebook_read to see the runtime, then runtime_control with `action: "start"` or `"restart"`.',
         ),
       );
     }
@@ -519,7 +519,7 @@ const projectOf = (host: Hosts.Host, reference: string | undefined) => {
           reference === undefined
             ? `Host ${host.id} has ${projects.length} projects.`
             : `Host ${host.id} has no project ${reference}.`,
-          "Pass `project` with an id or name from catalog_read.",
+          "Pass `project` with an id or name from catalog.",
         ),
       )
     : Effect.succeed(found);
@@ -598,50 +598,139 @@ export const layer = toolkit.toLayer(
       });
 
     return toolkit.of({
-      catalog_read: ({ host: only }) =>
-        Effect.map(hosts.hosts, (found) =>
-          json({
-            hosts: found.hosts
-              .filter((entry) => only === undefined || entry.id === only)
-              .map(catalog),
+      catalog: ({ host: only, notebook, guide, include_sources }) =>
+        Effect.gen(function* () {
+          if (guide === true) {
+            if (notebook !== undefined) {
+              if (only === undefined) {
+                return yield* Effect.fail(
+                  Failure.local(
+                    "Which host?",
+                    `Notebook ${notebook} needs its host.`,
+                    "Pass `host` with the notebook, as catalog lists them.",
+                  ),
+                );
+              }
+              const opened = yield* hosts.open({ host: only, notebook });
+              return json(yield* give(guideOf(opened).sections));
+            }
+            if (only !== undefined) {
+              return json(yield* give(hostGuides(yield* hosts.host(only))));
+            }
+            const found = yield* hosts.hosts;
+            const given = yield* give([Instructions.instructions]);
+            return json({
+              ...given,
+              hosts: found.hosts.map((entry) => ({
+                host: entry.id,
+                guides: hostGuides(entry).map((item) => item.title),
+              })),
+              next: "Call catalog with `guide: true`, a host, and a notebook before you change that notebook.",
+            });
+          }
+
+          const found = yield* hosts.hosts;
+          const selected = found.hosts.filter(
+            (entry) => only === undefined || entry.id === only,
+          );
+          const listed = yield* Effect.forEach(selected, (entry) =>
+            Effect.gen(function* () {
+              const base = catalog(entry);
+              if (include_sources !== true) {
+                return base;
+              }
+              const projects = yield* Effect.forEach(base.projects, (proj) =>
+                Effect.gen(function* () {
+                  const raw = entry.catalog.state.projects.get(proj.id);
+                  const ops = raw?.operations ?? [];
+                  const sources = ops.includes("mori.sql.sources")
+                    ? yield* reply((signal) =>
+                        entry.client.sqlSources(proj.id, { signal }),
+                      ).pipe(Effect.orElseSucceed(() => null))
+                    : null;
+                  const formats = ops.includes("mori.files.formats")
+                    ? yield* reply((signal) =>
+                        entry.client.fileFormats(proj.id, { signal }),
+                      ).pipe(Effect.orElseSucceed(() => null))
+                    : null;
+                  return {
+                    ...proj,
+                    sql_sources: sources,
+                    import_formats: formats,
+                  };
+                }),
+              );
+              return { ...base, projects };
+            }),
+          );
+          return json({
+            hosts: listed,
             unreachable: found.unreachable,
             next: "Call notebook_read with a host id and a notebook's id or path.",
-          }),
-        ),
-
-      guide_read: ({ host, notebook }) =>
-        Effect.gen(function* () {
-          if (notebook !== undefined) {
-            if (host === undefined) {
-              return yield* Effect.fail(
-                Failure.local(
-                  "Which host?",
-                  `Notebook ${notebook} needs its host.`,
-                  "Pass `host` with the notebook, as catalog_read lists them.",
-                ),
-              );
-            }
-            const opened = yield* hosts.open({ host, notebook });
-            return json(yield* give(guideOf(opened).sections));
-          }
-          if (host !== undefined) {
-            return json(yield* give(hostGuides(yield* hosts.host(host))));
-          }
-          const found = yield* hosts.hosts;
-          const given = yield* give([Instructions.instructions]);
-          return json({
-            ...given,
-            hosts: found.hosts.map((entry) => ({
-              host: entry.id,
-              guides: hostGuides(entry).map((guide) => guide.title),
-            })),
-            next: "Call guide_read with a host and notebook before you change that notebook.",
           });
         }),
 
-      notebook_read: ({ host, notebook, cells, full }) =>
+      notebook_read: ({
+        host,
+        notebook,
+        cells,
+        full,
+        cursor,
+        run,
+        timeout_ms,
+        output,
+      }) =>
         Effect.gen(function* () {
           const opened = yield* hosts.open({ host, notebook });
+
+          if (output !== undefined) {
+            const text = yield* read(
+              opened.session.client.readOutput(output.output_id, output.revision),
+            );
+            return json({ text });
+          }
+
+          if (cursor !== undefined) {
+            const collected = yield* collect(opened, {
+              cursor,
+              run,
+              timeout: timeout_ms ?? 10_000,
+            });
+            if (collected.reset) {
+              yield* reads.forget(readKey(opened));
+              return json({
+                reset: true,
+                events: [],
+                cursor: opened.session.cursor,
+                next: "The host could not resume from the cursor, so your earlier reads no longer hold. Call notebook_read without `cursor` for the current state, then follow from `cursor`.",
+              });
+            }
+            if (run !== undefined) {
+              yield* Effect.promise(() =>
+                opened.session
+                  .waitFor(
+                    (state) => state.runs.get(run)?.state.status === "completed",
+                    2000,
+                  )
+                  .catch(() => undefined),
+              );
+            }
+            const record =
+              run === undefined ? undefined : opened.session.state.runs.get(run);
+            return json({
+              events: collected.events.map((event) => ({
+                event: event.event,
+                id: event.id ?? null,
+                data: summarize(event),
+              })),
+              run:
+                record === undefined ? null : Digest.run(opened.session.state, record),
+              cursor:
+                collected.events.findLast((event) => event.id !== undefined)?.id ??
+                cursor,
+            });
+          }
+
           const state = opened.session.state;
           const ids: Array<string> = [];
           for (const reference of cells ?? []) {
@@ -670,8 +759,6 @@ export const layer = toolkit.toLayer(
           const canvas = opened.record.operations.includes("mori.notebook.configure")
             ? digest.canvas
             : ((yield* layouts.read(opened)) ?? digest.canvas);
-          // Guidance comes first so a reader that cuts a long result short keeps it,
-          // and each section comes once, so later reads show only what changed.
           const seen = yield* reads.seen;
           const sections = guideOf(opened).sections;
           const unseen = sections.filter(
@@ -694,227 +781,608 @@ export const layer = toolkit.toLayer(
           });
         }),
 
-      notebook_follow: ({ host, notebook, cursor, run, timeout_ms }) =>
+      data_query: ({
+        host,
+        notebook,
+        table,
+        variable,
+        catalog: sqlCatalog,
+        preview_sql,
+      }) =>
         Effect.gen(function* () {
-          const opened = yield* hosts.open({ host, notebook });
-          const collected = yield* collect(opened, {
-            cursor,
-            run,
-            timeout: timeout_ms ?? 10_000,
-          });
-          if (collected.reset) {
-            // The host could not resume, so every etag the agent read before may be
-            // stale: forget them, and resume from the agent's own fresh snapshot.
-            yield* reads.forget(readKey(opened));
-            return json({
-              reset: true,
-              events: [],
-              cursor: opened.session.cursor,
-              next: "The host could not resume from the cursor, so your earlier reads no longer hold. Call notebook_read for the current state, then follow from `cursor`.",
-            });
-          }
-          if (run !== undefined) {
-            // The notebook's own stream folds the run's results. Give it a moment to
-            // catch up with the stream this call followed.
-            yield* Effect.promise(() =>
-              opened.session
-                .waitFor(
-                  (state) => state.runs.get(run)?.state.status === "completed",
-                  2000,
-                )
-                .catch(() => undefined),
+          const modes = [table, variable, sqlCatalog, preview_sql].filter(
+            (mode) => mode !== undefined,
+          ).length;
+          if (modes !== 1) {
+            return yield* Effect.fail(
+              Failure.local(
+                "Pick one query target",
+                "Pass exactly one of `table`, `variable`, `catalog`, or `preview_sql`.",
+                "Specify one target and call data_query again.",
+              ),
             );
           }
-          const record =
-            run === undefined ? undefined : opened.session.state.runs.get(run);
-          return json({
-            events: collected.events.map((event) => ({
-              event: event.event,
-              id: event.id ?? null,
-              data: summarize(event),
-            })),
-            run: record === undefined ? null : Digest.run(opened.session.state, record),
-            cursor:
-              collected.events.findLast((event) => event.id !== undefined)?.id ??
-              cursor,
-          });
+          const opened = yield* hosts.open({ host, notebook });
+
+          if (table !== undefined) {
+            if (table.selection_sql !== undefined) {
+              return json(
+                yield* read(
+                  opened.session.client.sqlSelectionQuery(
+                    table.execution_id,
+                    table.revision,
+                    table.selection_sql,
+                  ),
+                ),
+              );
+            }
+            return json(
+              yield* read(
+                opened.session.client.queryRelation(
+                  table.execution_id,
+                  table.revision,
+                  table.query ?? { kind: "page", offset: 0, limit: 50 },
+                ),
+              ),
+            );
+          }
+
+          if (variable !== undefined) {
+            const bound = [...opened.session.state.variables.values()].findLast(
+              (entry) => entry.name === variable.name,
+            );
+            if (bound === undefined) {
+              return yield* Effect.fail(
+                Failure.local(
+                  "Unknown variable",
+                  `No cell has bound ${variable.name}.`,
+                  "Run the cell that defines it, then retry.",
+                ),
+              );
+            }
+            const response = yield* read(
+              opened.session.client.readValue(
+                variable.name,
+                bound.revision,
+                `${Values.mediaTypes.json}, ${Values.mediaTypes.arrow};q=0.9`,
+              ),
+            );
+            if (!response.ok) {
+              const body: unknown = yield* Effect.promise(() => response.json());
+              return yield* Effect.fail(failure(body));
+            }
+            if (
+              response.headers.get("content-type")?.startsWith(Values.mediaTypes.arrow)
+            ) {
+              const bytes = yield* Effect.promise(() => response.arrayBuffer());
+              const sliced = Digest.arrow(
+                new Uint8Array(bytes),
+                variable.offset ?? 0,
+                variable.limit ?? 50,
+              );
+              return json({
+                name: variable.name,
+                revision: bound.revision,
+                value: sliced.rows,
+                table: {
+                  columns: sliced.columns,
+                  rows: sliced.count,
+                  offset: variable.offset ?? 0,
+                },
+              });
+            }
+            const body: unknown = yield* Effect.promise(() => response.json());
+            return json({
+              name: variable.name,
+              revision: bound.revision,
+              value: body,
+              table: null,
+            });
+          }
+
+          if (sqlCatalog !== undefined) {
+            if (sqlCatalog.reference !== undefined) {
+              if (sqlCatalog.revision === undefined) {
+                return yield* Effect.fail(
+                  Failure.local(
+                    "Missing catalog revision",
+                    "Querying a catalog relation by `reference` also requires `revision`.",
+                    "Read the relation's `reference` and `revision` with data_query (`catalog: { relations: [...] }`).",
+                  ),
+                );
+              }
+              return json(
+                yield* read(
+                  opened.session.client.querySqlCatalog({
+                    reference: sqlCatalog.reference,
+                    revision: sqlCatalog.revision,
+                    query: sqlCatalog.query ?? { kind: "page", offset: 0, limit: 50 },
+                  }),
+                ),
+              );
+            }
+
+            const schema = yield* reply((signal) =>
+              opened.session.client.sqlCatalog({ signal }),
+            );
+            const named = schema.relations.map((relation) => ({
+              relation,
+              name:
+                relation.schema === "main"
+                  ? relation.name
+                  : `${relation.schema}.${relation.name}`,
+            }));
+            const wantedList = sqlCatalog.relations;
+            if (wantedList === undefined || wantedList.length === 0) {
+              return json({
+                dialect: schema.dialect,
+                version: schema.version,
+                relations: named.map(({ relation, name }) => ({
+                  name,
+                  kind: relation.kind,
+                  columns: relation.columns.map((entry) => entry.name).join(", "),
+                  cell: relation.cell?.id ?? null,
+                })),
+                next: "Pass `catalog: { relations: [...] }` for column types, view definitions, and the reference and revision to query rows with, or write a cell that selects from one.",
+              });
+            }
+            const chosen: Array<(typeof named)[number]> = [];
+            for (const wanted of wantedList) {
+              const matches = named.filter(
+                ({ relation, name }) =>
+                  name === wanted ||
+                  relation.reference === wanted ||
+                  relation.name === wanted,
+              );
+              const exact = matches.find(({ name }) => name === wanted);
+              const found = exact ?? (matches.length === 1 ? matches[0] : undefined);
+              if (found === undefined) {
+                return yield* Effect.fail(
+                  Failure.local(
+                    matches.length === 0 ? "Unknown relation" : "Which relation?",
+                    matches.length === 0
+                      ? `The catalog has no relation ${wanted}.`
+                      : `${wanted} names ${matches.map(({ name }) => name).join(" and ")}.`,
+                    "Call data_query with `catalog: {}` for every relation's name.",
+                  ),
+                );
+              }
+              if (!chosen.includes(found)) {
+                chosen.push(found);
+              }
+            }
+            const { taken, rest } = Digest.page(
+              chosen.map(({ relation, name }) => ({
+                name,
+                kind: relation.kind,
+                columns: relation.columns.map(column).join(", "),
+                definition: relation.kind === "view" ? relation.definition : null,
+                reference: relation.reference,
+                revision: relation.revision ?? null,
+                cell: relation.cell?.id ?? null,
+              })),
+            );
+            return json({
+              dialect: schema.dialect,
+              version: schema.version,
+              relations: taken,
+              more: rest.map((relation) => relation.name),
+              next:
+                rest.length === 0
+                  ? "Query a relation's rows with data_query (`catalog: { reference, revision }`), or write a cell that selects from it."
+                  : `${rest.length} more did not fit. Call data_query with \`catalog: { relations: <more> }\` for them.`,
+            });
+          }
+
+          const preview = yield* reply((signal) =>
+            opened.session.client.previewSqlDraft(preview_sql ?? "", { signal }),
+          );
+          return json({ output: Digest.media(preview) });
         }),
-      notebook_edit: ({ host, notebook, changes, run, timeout_ms }) =>
+
+      notebook_render: ({ host, notebook, ...request }) =>
         Effect.gen(function* () {
           const opened = yield* hosts.open({ host, notebook });
-          const planned = Edit.plan(
-            opened.session.state,
-            yield* reads.get(readKey(opened)),
-            changes,
+          const rendered = yield* renders.render(
+            opened.host,
+            { notebook: opened.record.id, ...request },
+            { name: hosts.name, identity: hosts.identity },
           );
-          if (Result.isFailure(planned)) {
-            return yield* Effect.fail(invalid(planned.failure));
+          return json({ ...rendered.render, data: rendered.data });
+        }),
+
+      notebook_edit: ({
+        host,
+        notebook,
+        changes,
+        run,
+        timeout_ms,
+        canvas,
+        guide,
+        config,
+        base_etag,
+        breakpoints,
+        host_config,
+      }) =>
+        Effect.gen(function* () {
+          const hasConfig =
+            guide !== undefined ||
+            (config !== undefined && Object.keys(config).length > 0);
+          if (
+            changes === undefined &&
+            canvas === undefined &&
+            !hasConfig &&
+            breakpoints === undefined &&
+            host_config === undefined
+          ) {
+            return yield* Effect.fail(
+              Failure.local(
+                "Nothing to edit",
+                "Pass at least one of `changes`, `canvas`, `guide`, `config`, `breakpoints`, or `host_config`.",
+                "Specify what to change and call notebook_edit again.",
+              ),
+            );
           }
-          const request = planned.success.changes;
-          const touched = request.flatMap((change) =>
-            change.kind === "create_cell" || change.kind === "replace_cell"
-              ? [change.cell.id]
-              : [],
-          );
-          const before = new Set(opened.session.state.runs.keys());
-          const accepted = yield* reply((signal) =>
-            opened.session.client.edit(request, {
-              signal,
-              idempotencyKey: hosts.key(),
-            }),
-          );
-          yield* reads.record(readKey(opened), {
-            cells: Object.fromEntries(
-              Object.entries(accepted.cells).map(([id, version]) => [
-                id,
-                version?.etag ?? null,
-              ]),
-            ),
-            order: accepted.document.order_etag,
-            appConfig: accepted.document.app_config_etag,
-          });
-          yield* until(
-            opened,
-            (state) => (state.document?.version ?? 0) >= accepted.document.version,
-            5000,
-          );
-          const cells = touched.flatMap((id) => {
-            const version = accepted.cells[id];
-            return version === null || version === undefined
-              ? []
-              : [{ id, name: cellOf(opened, id)?.name ?? "_", etag: version.etag }];
-          });
-          const unsaved =
-            opened.record.operations.includes("notebook.save") &&
-            accepted.document.saved_etag !== accepted.document.etag;
-          const save = unsaved ? " Call notebook_save when your change is done." : "";
-          // An edit never runs a manual cell, such as an HTTP POST: only a run that
-          // names it does, which a person in the page confirms.
-          const described = Session.describe(opened.session.state);
-          const manual = cells.filter(
-            (entry) => described.get(entry.id)?.manual === true,
-          );
-          const runnable = cells.filter((entry) => !manual.includes(entry));
-          const held =
-            run === true && manual.length > 0
-              ? ` ${manual.map((entry) => entry.name).join(", ")} ${manual.length === 1 ? "is" : "are"} manual, so the edit did not run ${manual.length === 1 ? "it" : "them"}. Name ${manual.length === 1 ? "it" : "them"} in runtime_run when the person asked for that change.`
-              : "";
-          if (run === true && runnable.length > 0) {
-            yield* ready(opened, hosts.key(), undefined, timeout_ms ?? 60_000);
-            const started = yield* reply((signal) =>
-              opened.session.client.run({
-                cells: runnable.map((entry) => ({ id: entry.id, etag: entry.etag })),
+
+          const opened = yield* hosts.open({ host, notebook });
+          const summary: Record<string, Schema.Json> = {};
+          const notes: Array<string> = [];
+          let saved: boolean | undefined;
+
+          if (changes !== undefined) {
+            const planned = Edit.plan(
+              opened.session.state,
+              yield* reads.get(readKey(opened)),
+              changes,
+            );
+            if (Result.isFailure(planned)) {
+              return yield* Effect.fail(invalid(planned.failure));
+            }
+            const request = planned.success.changes;
+            const touched = request.flatMap((change) =>
+              change.kind === "create_cell" || change.kind === "replace_cell"
+                ? [change.cell.id]
+                : [],
+            );
+            const before = new Set(opened.session.state.runs.keys());
+            const accepted = yield* reply((signal) =>
+              opened.session.client.edit(request, {
                 signal,
                 idempotencyKey: hosts.key(),
               }),
             );
-            const result = yield* finished(opened, started.id, timeout_ms ?? 60_000);
-            return json({
-              cells,
-              saved: !unsaved,
-              run: result.run,
-              cursor: result.cursor,
-              next: `${result.next ?? ""}${held}${save}`.trim() || null,
+            yield* reads.record(readKey(opened), {
+              cells: Object.fromEntries(
+                Object.entries(accepted.cells).map(([id, version]) => [
+                  id,
+                  version?.etag ?? null,
+                ]),
+              ),
+              order: accepted.document.order_etag,
+              appConfig: accepted.document.app_config_etag,
             });
-          }
-          if (held !== "") {
-            return json({
-              cells,
-              saved: !unsaved,
-              run: null,
-              cursor: opened.session.cursor,
-              next: `${held}${save}`.trim(),
-            });
-          }
-          const rerun = yield* followups(opened, before, timeout_ms ?? 60_000);
-          return json({
-            cells,
-            saved: !unsaved,
-            run: rerun,
-            cursor: opened.session.cursor,
-            next:
-              rerun === null
-                ? `Run the changed cells with runtime_run to see their results.${save}`
-                : `${followed(rerun) ?? "The host ran the changed cells on its own."}${save}`,
-          });
-        }),
-
-      canvas_edit: ({ host, notebook, canvas }) =>
-        Effect.gen(function* () {
-          const opened = yield* hosts.open({ host, notebook });
-          if (!opened.record.operations.includes("mori.notebook.configure")) {
-            const written = yield* layouts.edit(opened, (current) =>
-              Canvas.apply(current, canvas),
-            );
-            return json({ canvas: written.canvas, stored: written.stored, next: null });
-          }
-          // A canvas patch applies to whatever canvas is current, so it rebases.
-          for (let attempt = 0; ; attempt++) {
-            const document = opened.session.state.document;
-            const sent = document?.app_config_etag ?? "*";
-            const patched = Canvas.apply(
-              Canvas.read(document?.app_config ?? {}),
-              canvas,
-            );
-            const outcome = yield* Effect.result(
-              configure(opened, sent, { [Canvas.key]: json(patched) }),
-            );
-            if (outcome._tag === "Success") {
-              return json({
-                canvas: Canvas.read(outcome.success.document.app_config),
-                saved: outcome.success.saved,
-                next: outcome.success.saved
-                  ? null
-                  : "Call notebook_save to keep the change in the file.",
-              });
-            }
-            if (attempt >= 4 || outcome.failure.problem.status !== 412) {
-              return yield* Effect.fail(outcome.failure);
-            }
             yield* until(
               opened,
-              (state) => state.document?.app_config_etag !== sent,
-              2000,
+              (state) => (state.document?.version ?? 0) >= accepted.document.version,
+              5000,
             );
-          }
-        }),
+            const cells = touched.flatMap((id) => {
+              const version = accepted.cells[id];
+              return version === null || version === undefined
+                ? []
+                : [{ id, name: cellOf(opened, id)?.name ?? "_", etag: version.etag }];
+            });
+            const unsaved =
+              opened.record.operations.includes("notebook.save") &&
+              accepted.document.saved_etag !== accepted.document.etag;
+            saved = !unsaved;
+            const described = Session.describe(opened.session.state);
+            const manual = cells.filter(
+              (entry) => described.get(entry.id)?.manual === true,
+            );
+            const runnable = cells.filter((entry) => !manual.includes(entry));
+            const held =
+              run === true && manual.length > 0
+                ? `${manual.map((entry) => entry.name).join(", ")} ${manual.length === 1 ? "is" : "are"} manual, so the edit did not run ${manual.length === 1 ? "it" : "them"}. Name ${manual.length === 1 ? "it" : "them"} in notebook_run when the person asked for that change.`
+                : "";
 
-      notebook_configure: ({ host, notebook, guide, set, base_etag }) =>
-        Effect.gen(function* () {
-          const opened = yield* hosts.open({ host, notebook });
-          const keys = new Map<string, Schema.Json | null>(Object.entries(set ?? {}));
-          if (guide !== undefined) {
-            keys.set(Guide.key, guide);
+            summary.cells = json(cells);
+            if (run === true && runnable.length > 0) {
+              yield* ready(opened, hosts.key(), undefined, timeout_ms ?? 60_000);
+              const started = yield* reply((signal) =>
+                opened.session.client.run({
+                  cells: runnable.map((entry) => ({ id: entry.id, etag: entry.etag })),
+                  signal,
+                  idempotencyKey: hosts.key(),
+                }),
+              );
+              const result = yield* finished(opened, started.id, timeout_ms ?? 60_000);
+              summary.run = json(result.run);
+              summary.cursor = result.cursor ?? null;
+              if (result.next !== null) {
+                notes.push(result.next);
+              }
+              if (held !== "") {
+                notes.push(held);
+              }
+            } else if (held !== "") {
+              summary.run = null;
+              summary.cursor = opened.session.cursor ?? null;
+              notes.push(held);
+            } else {
+              const rerun = yield* followups(opened, before, timeout_ms ?? 60_000);
+              summary.run = rerun === null ? null : json(rerun);
+              summary.cursor = opened.session.cursor ?? null;
+              notes.push(
+                rerun === null
+                  ? "Run the changed cells with notebook_run to see their results."
+                  : (followed(rerun) ?? "The host ran the changed cells on its own."),
+              );
+            }
           }
-          if (keys.size === 0) {
-            return yield* Effect.fail(
-              Failure.local(
-                "Nothing to configure",
-                "Pass `guide` or `set`.",
-                "Arrange the canvas with canvas_edit.",
+
+          if (canvas !== undefined) {
+            if (!opened.record.operations.includes("mori.notebook.configure")) {
+              const written = yield* layouts.edit(opened, (current) =>
+                Canvas.apply(current, canvas),
+              );
+              summary.canvas = json(written.canvas);
+              summary.stored = written.stored;
+            } else {
+              for (let attempt = 0; ; attempt++) {
+                const document = opened.session.state.document;
+                const sent = document?.app_config_etag ?? "*";
+                const patched = Canvas.apply(
+                  Canvas.read(document?.app_config ?? {}),
+                  canvas,
+                );
+                const outcome = yield* Effect.result(
+                  configure(opened, sent, { [Canvas.key]: json(patched) }),
+                );
+                if (outcome._tag === "Success") {
+                  summary.canvas = json(
+                    Canvas.read(outcome.success.document.app_config),
+                  );
+                  saved = outcome.success.saved;
+                  break;
+                }
+                if (attempt >= 4 || outcome.failure.problem.status !== 412) {
+                  return yield* Effect.fail(outcome.failure);
+                }
+                yield* until(
+                  opened,
+                  (state) => state.document?.app_config_etag !== sent,
+                  2000,
+                );
+              }
+            }
+          }
+
+          if (hasConfig) {
+            const keys = new Map<string, Schema.Json | null>(
+              Object.entries(config ?? {}),
+            );
+            if (guide !== undefined) {
+              keys.set(Guide.key, guide);
+            }
+            const base = base_etag ?? (yield* reads.get(readKey(opened))).appConfig;
+            if (base === null) {
+              return yield* Effect.fail(
+                unread("the app config", "Call notebook_read, then retry the edit."),
+              );
+            }
+            const accepted = yield* configure(opened, base, Object.fromEntries(keys));
+            summary.guide = json(accepted.document.app_config[Guide.key] ?? null);
+            saved = accepted.saved;
+          }
+
+          if (breakpoints !== undefined) {
+            const resolved: Record<string, ReadonlyArray<number>> = {};
+            for (const [reference, lines] of Object.entries(breakpoints)) {
+              const found = cellOf(opened, reference);
+              if (found === undefined) {
+                return yield* Effect.fail(unknownCell(opened, reference));
+              }
+              resolved[found.id] = lines;
+            }
+            summary.breakpoints = json(
+              yield* reply((signal) =>
+                opened.session.client.replaceBreakpoints(resolved, {
+                  signal,
+                  idempotencyKey: hosts.key(),
+                }),
               ),
             );
           }
-          const base = base_etag ?? (yield* reads.get(readKey(opened))).appConfig;
-          if (base === null) {
-            return yield* Effect.fail(
-              unread("the app config", "Call notebook_read, then retry the edit."),
+
+          if (host_config !== undefined) {
+            summary.configuration = json(
+              yield* reply((signal) =>
+                opened.session.client.setConfiguration(host_config, {
+                  signal,
+                  idempotencyKey: hosts.key(),
+                }),
+              ),
             );
           }
-          const accepted = yield* configure(opened, base, Object.fromEntries(keys));
-          return json({
-            guide: accepted.document.app_config[Guide.key] ?? null,
-            saved: accepted.saved,
-            next: accepted.saved
-              ? null
-              : "Call notebook_save to keep the change in the file.",
-          });
+
+          if (saved !== undefined) {
+            summary.saved = saved;
+            if (!saved) {
+              notes.push("Call notebook_save when your change is done.");
+            }
+          }
+          summary.next = notes.join(" ").trim() || null;
+          return json(summary);
         }),
 
-      runtime_run: ({ host, notebook, cells, wait, timeout_ms }) =>
+      notebook_interact: ({
+        host,
+        notebook,
+        binding,
+        input,
+        message,
+        to,
+        event,
+        timeout_ms,
+      }) =>
         Effect.gen(function* () {
+          const modes = [
+            binding,
+            input,
+            message !== undefined || event !== undefined ? true : undefined,
+          ].filter((mode) => mode !== undefined).length;
+          if (modes !== 1) {
+            return yield* Effect.fail(
+              Failure.local(
+                "Pick one interaction",
+                "Pass one of `binding`, `input`, or `message`/`event`.",
+                "Specify one interaction and call notebook_interact again.",
+              ),
+            );
+          }
           const opened = yield* hosts.open({ host, notebook });
-          const read = yield* reads.get(readKey(opened));
+
+          if (binding !== undefined) {
+            const timeout = timeout_ms ?? 60_000;
+            if (
+              binding.runtime_id === undefined &&
+              !opened.session.state.bindings.has(binding.id) &&
+              opened.session.state.runtime?.state.status !== "ready"
+            ) {
+              yield* ready(opened, hosts.key(), undefined, timeout);
+              yield* until(opened, (state) => state.bindings.has(binding.id), 5000);
+            }
+            const current = opened.session.state.bindings.get(binding.id);
+            const runtime = binding.runtime_id ?? current?.runtime_id;
+            const at = binding.revision ?? current?.revision;
+            if (runtime === undefined || at === undefined) {
+              const published = [...opened.session.state.bindings.keys()];
+              return yield* Effect.fail(
+                Failure.local(
+                  "Unknown binding",
+                  published.length === 0
+                    ? `The notebook's runtime publishes no bindings, so it has no ${binding.id}.`
+                    : `The notebook's runtime publishes ${published.join(", ")}, and no ${binding.id}.`,
+                  "Pass a binding id from `bindings` in notebook_read.",
+                ),
+              );
+            }
+            const before = new Set(opened.session.state.runs.keys());
+            const declared = Digest.boundInRuntime(opened.session.state, binding.id);
+            const committed = yield* reply((signal) =>
+              opened.session.client.commitBinding(
+                binding.id,
+                { runtime_id: runtime, revision: at, value: binding.value },
+                { signal, idempotencyKey: hosts.key() },
+              ),
+            );
+            const downstream = declared
+              ? []
+              : Digest.downstream(opened.session.state, binding.id);
+            if (downstream.length > 0) {
+              const started = yield* reply((signal) =>
+                opened.session.client.run({
+                  cells: downstream.map((id) => ({ id })),
+                  signal,
+                  idempotencyKey: hosts.key(),
+                }),
+              );
+              const result = yield* finished(opened, started.id, timeout);
+              return json({
+                binding: committed,
+                run: result.run,
+                cursor: result.cursor,
+                next: result.next,
+              });
+            }
+            const rerun = yield* followups(opened, before, timeout);
+            return json({
+              binding: committed,
+              run: rerun,
+              cursor: opened.session.cursor,
+              next:
+                rerun === null
+                  ? `No cell reads ${binding.id} in this runtime, so none reran.`
+                  : followed(rerun),
+            });
+          }
+
+          if (input !== undefined) {
+            const asked = opened.session.state.inputs.get(input.id);
+            const answered = yield* reply((signal) =>
+              opened.session.client.input(
+                input.id,
+                { value: input.value },
+                { signal, idempotencyKey: hosts.key() },
+              ),
+            );
+            const runId =
+              asked === undefined
+                ? null
+                : (opened.session.state.executions.get(asked.execution_id)?.run_id ??
+                  null);
+            if (input.wait === false || runId === null) {
+              return json({ input: answered, cursor: opened.session.cursor });
+            }
+            yield* until(
+              opened,
+              (state) => state.inputs.get(input.id)?.status !== "pending",
+              5000,
+            );
+            const result = yield* finished(opened, runId, timeout_ms ?? 60_000);
+            return json({ input: answered, ...result });
+          }
+
+          const payload =
+            event === undefined
+              ? {
+                  type: agentMessage,
+                  data: {
+                    message: message ?? "",
+                    to: to ?? null,
+                    sender: hosts.name,
+                  },
+                }
+              : { type: event.type, data: event.data ?? null };
+          yield* reply((signal) =>
+            opened.session.client.emit(payload, {
+              signal,
+              idempotencyKey: hosts.key(),
+            }),
+          );
+          return json({ sent: payload });
+        }),
+
+      notebook_run: ({ host, notebook, cells, code, wait, timeout_ms }) =>
+        Effect.gen(function* () {
+          if (cells !== undefined && code !== undefined) {
+            return yield* Effect.fail(
+              Failure.local(
+                "Pass cells or code, not both",
+                "notebook_run either runs notebook cells or evaluates scratch code.",
+                "Pass `cells` (or omit both for stale cells) or pass `code`.",
+              ),
+            );
+          }
+          const opened = yield* hosts.open({ host, notebook });
+
+          if (code !== undefined) {
+            yield* ready(opened, hosts.key(), undefined, timeout_ms ?? 60_000);
+            const started = yield* reply((signal) =>
+              opened.session.client.execute({
+                code,
+                signal,
+                idempotencyKey: hosts.key(),
+              }),
+            );
+            if (wait === false) {
+              return json(pending(opened, started.id, started.state.status));
+            }
+            return json(yield* finished(opened, started.id, timeout_ms ?? 60_000));
+          }
+
+          const readState = yield* reads.get(readKey(opened));
           const requested: Array<{ readonly id: string; readonly etag?: string }> = [];
           const named = cells ?? Digest.stale(opened.session.state);
           if (named.length === 0) {
@@ -928,7 +1396,7 @@ export const layer = toolkit.toLayer(
             if (found === undefined) {
               return yield* Effect.fail(unknownCell(opened, reference));
             }
-            const etag = read.cells[found.id];
+            const etag = readState.cells[found.id];
             requested.push(
               etag === undefined ? { id: found.id } : { id: found.id, etag },
             );
@@ -947,129 +1415,92 @@ export const layer = toolkit.toLayer(
           return json(yield* finished(opened, started.id, timeout_ms ?? 60_000));
         }),
 
-      runtime_execute: ({ host, notebook, code, wait, timeout_ms }) =>
+      runtime_control: ({ host, notebook, action, run_id, decisions, timeout_ms }) =>
         Effect.gen(function* () {
           const opened = yield* hosts.open({ host, notebook });
-          yield* ready(opened, hosts.key(), undefined, timeout_ms ?? 60_000);
-          const started = yield* reply((signal) =>
-            opened.session.client.execute({
-              code,
-              signal,
-              idempotencyKey: hosts.key(),
-            }),
-          );
-          if (wait === false) {
-            return json(pending(opened, started.id, started.state.status));
+          switch (action) {
+            case "start": {
+              const runtime = yield* ready(
+                opened,
+                hosts.key(),
+                decisions,
+                timeout_ms ?? 60_000,
+              );
+              return json({
+                runtime: { id: runtime.id, status: runtime.state.status },
+              });
+            }
+            case "stop": {
+              const stopped = yield* reply((signal) =>
+                opened.session.client.stop({ signal, idempotencyKey: hosts.key() }),
+              );
+              yield* until(
+                opened,
+                (state) =>
+                  state.runtime?.id !== stopped.id ||
+                  state.runtime.state.status === "ended",
+                15_000,
+              );
+              return json({
+                runtime: {
+                  id: stopped.id,
+                  status: opened.session.state.runtime?.state.status ?? "ended",
+                },
+              });
+            }
+            case "restart": {
+              const replacement = yield* reply((signal) =>
+                opened.session.client.restart({ signal, idempotencyKey: hosts.key() }),
+              );
+              yield* until(
+                opened,
+                (state) =>
+                  state.runtime !== null &&
+                  state.runtime.id === replacement.id &&
+                  (state.runtime.state.status === "ready" ||
+                    state.runtime.state.status === "ended"),
+                timeout_ms ?? 60_000,
+              );
+              return json({
+                runtime: {
+                  id: replacement.id,
+                  status: opened.session.state.runtime?.state.status ?? "unknown",
+                },
+              });
+            }
+            case "interrupt": {
+              const runtime = yield* reply((signal) =>
+                opened.session.client.interrupt({
+                  signal,
+                  idempotencyKey: hosts.key(),
+                }),
+              );
+              return json({
+                runtime: { id: runtime.id, status: runtime.state.status },
+              });
+            }
+            case "cancel": {
+              if (run_id === undefined) {
+                return yield* Effect.fail(
+                  Failure.local(
+                    "Missing run_id",
+                    'runtime_control with `action: "cancel"` requires `run_id`.',
+                    "Pass the `run_id` of the running execution to cancel.",
+                  ),
+                );
+              }
+              const cancelled = yield* reply((signal) =>
+                opened.session.client.cancel({
+                  runId: run_id,
+                  signal,
+                  idempotencyKey: hosts.key(),
+                }),
+              );
+              return json({
+                run: { id: cancelled.id, status: cancelled.state.status },
+              });
+            }
           }
-          return json(yield* finished(opened, started.id, timeout_ms ?? 60_000));
-        }),
-
-      binding_commit: ({
-        host,
-        notebook,
-        id: binding,
-        value,
-        runtime_id,
-        revision,
-        timeout_ms,
-      }) =>
-        Effect.gen(function* () {
-          const opened = yield* hosts.open({ host, notebook });
-          const timeout = timeout_ms ?? 60_000;
-          if (
-            runtime_id === undefined &&
-            !opened.session.state.bindings.has(binding) &&
-            opened.session.state.runtime?.state.status !== "ready"
-          ) {
-            // An engine publishes the bindings its cells declare when its runtime
-            // starts, so a notebook without one has none to commit to yet.
-            yield* ready(opened, hosts.key(), undefined, timeout);
-            yield* until(opened, (state) => state.bindings.has(binding), 5000);
-          }
-          const current = opened.session.state.bindings.get(binding);
-          const runtime = runtime_id ?? current?.runtime_id;
-          const at = revision ?? current?.revision;
-          if (runtime === undefined || at === undefined) {
-            const published = [...opened.session.state.bindings.keys()];
-            return yield* Effect.fail(
-              Failure.local(
-                "Unknown binding",
-                published.length === 0
-                  ? `The notebook's runtime publishes no bindings, so it has no ${binding}.`
-                  : `The notebook's runtime publishes ${published.join(", ")}, and no ${binding}.`,
-                "Pass a binding id from `bindings` in notebook_read.",
-              ),
-            );
-          }
-          const before = new Set(opened.session.state.runs.keys());
-          const declared = Digest.boundInRuntime(opened.session.state, binding);
-          const committed = yield* reply((signal) =>
-            opened.session.client.commitBinding(
-              binding,
-              { runtime_id: runtime, revision: at, value },
-              { signal, idempotencyKey: hosts.key() },
-            ),
-          );
-          // A host reruns a binding's readers once the cell that declares it has run in
-          // this runtime. Before then the commit only sets the value, so that cell and
-          // every cell downstream of it run with the new value.
-          const downstream = declared
-            ? []
-            : Digest.downstream(opened.session.state, binding);
-          if (downstream.length > 0) {
-            const started = yield* reply((signal) =>
-              opened.session.client.run({
-                cells: downstream.map((id) => ({ id })),
-                signal,
-                idempotencyKey: hosts.key(),
-              }),
-            );
-            const result = yield* finished(opened, started.id, timeout);
-            return json({
-              binding: committed,
-              run: result.run,
-              cursor: result.cursor,
-              next: result.next,
-            });
-          }
-          const rerun = yield* followups(opened, before, timeout);
-          return json({
-            binding: committed,
-            run: rerun,
-            cursor: opened.session.cursor,
-            next:
-              rerun === null
-                ? `No cell reads ${binding} in this runtime, so none reran.`
-                : followed(rerun),
-          });
-        }),
-
-      input_reply: ({ host, notebook, input_id: input, value, wait, timeout_ms }) =>
-        Effect.gen(function* () {
-          const opened = yield* hosts.open({ host, notebook });
-          const asked = opened.session.state.inputs.get(input);
-          const answered = yield* reply((signal) =>
-            opened.session.client.input(
-              input,
-              { value },
-              { signal, idempotencyKey: hosts.key() },
-            ),
-          );
-          const runId =
-            asked === undefined
-              ? null
-              : (opened.session.state.executions.get(asked.execution_id)?.run_id ??
-                null);
-          if (wait === false || runId === null) {
-            return json({ input: answered, cursor: opened.session.cursor });
-          }
-          yield* until(
-            opened,
-            (state) => state.inputs.get(input)?.status !== "pending",
-            5000,
-          );
-          const result = yield* finished(opened, runId, timeout_ms ?? 60_000);
-          return json({ input: answered, ...result });
         }),
 
       notebook_save: ({ host, notebook, decisions }) =>
@@ -1097,111 +1528,34 @@ export const layer = toolkit.toLayer(
           });
         }),
 
-      runtime_start: ({ host, notebook, decisions, timeout_ms }) =>
-        Effect.gen(function* () {
-          const opened = yield* hosts.open({ host, notebook });
-          const runtime = yield* ready(
-            opened,
-            hosts.key(),
-            decisions,
-            timeout_ms ?? 60_000,
-          );
-          return json({ runtime: { id: runtime.id, status: runtime.state.status } });
-        }),
-
-      runtime_stop: ({ host, notebook }) =>
-        Effect.gen(function* () {
-          const opened = yield* hosts.open({ host, notebook });
-          const stopped = yield* reply((signal) =>
-            opened.session.client.stop({ signal, idempotencyKey: hosts.key() }),
-          );
-          yield* until(
-            opened,
-            (state) =>
-              state.runtime?.id !== stopped.id ||
-              state.runtime.state.status === "ended",
-            15_000,
-          );
-          return json({
-            runtime: {
-              id: stopped.id,
-              status: opened.session.state.runtime?.state.status ?? "ended",
-            },
-          });
-        }),
-
-      runtime_restart: ({ host, notebook, timeout_ms }) =>
-        Effect.gen(function* () {
-          const opened = yield* hosts.open({ host, notebook });
-          const replacement = yield* reply((signal) =>
-            opened.session.client.restart({ signal, idempotencyKey: hosts.key() }),
-          );
-          yield* until(
-            opened,
-            (state) =>
-              state.runtime !== null &&
-              state.runtime.id === replacement.id &&
-              (state.runtime.state.status === "ready" ||
-                state.runtime.state.status === "ended"),
-            timeout_ms ?? 60_000,
-          );
-          return json({
-            runtime: {
-              id: replacement.id,
-              status: opened.session.state.runtime?.state.status ?? "unknown",
-            },
-          });
-        }),
-
-      runtime_interrupt: ({ host, notebook }) =>
-        Effect.gen(function* () {
-          const opened = yield* hosts.open({ host, notebook });
-          const runtime = yield* reply((signal) =>
-            opened.session.client.interrupt({ signal, idempotencyKey: hosts.key() }),
-          );
-          return json({ runtime: { id: runtime.id, status: runtime.state.status } });
-        }),
-
-      runtime_cancel: ({ host, notebook, run_id: run }) =>
-        Effect.gen(function* () {
-          const opened = yield* hosts.open({ host, notebook });
-          const cancelled = yield* reply((signal) =>
-            opened.session.client.cancel({
-              runId: run,
-              signal,
-              idempotencyKey: hosts.key(),
-            }),
-          );
-          return json({ run: { id: cancelled.id, status: cancelled.state.status } });
-        }),
-
-      notebook_emit: ({ host, notebook, message, to, type, data }) =>
-        Effect.gen(function* () {
-          const opened = yield* hosts.open({ host, notebook });
-          const payload =
-            type === undefined
-              ? {
-                  type: agentMessage,
-                  data: {
-                    message: message ?? "",
-                    to: to ?? null,
-                    sender: hosts.name,
-                  },
-                }
-              : { type, data: data ?? null };
-          yield* reply((signal) =>
-            opened.session.client.emit(payload, {
-              signal,
-              idempotencyKey: hosts.key(),
-            }),
-          );
-          return json({ sent: payload });
-        }),
-
-      notebook_create: ({ host, project, path, name }) =>
+      notebook_create: ({ host, project, path, name, join, import_file }) =>
         Effect.gen(function* () {
           const found = yield* hosts.host(host);
           const target = yield* projectOf(found, project);
+          if (join !== undefined) {
+            const created = yield* reply((signal) =>
+              found.client.sqlJoin(target.id, join.left, join.right, {
+                signal,
+                idempotencyKey: hosts.key(),
+              }),
+            );
+            return json({ notebook: created });
+          }
+          if (import_file !== undefined) {
+            const file = yield* files.read(import_file.path);
+            const created = yield* reply((signal) =>
+              found.client.importFile(
+                target.id,
+                import_file.filename ?? file.name,
+                file.bytes,
+                {
+                  signal,
+                  idempotencyKey: hosts.key(),
+                },
+              ),
+            );
+            return json({ notebook: created });
+          }
           const request =
             path === undefined
               ? name === undefined
@@ -1216,8 +1570,6 @@ export const layer = toolkit.toLayer(
               idempotencyKey: hosts.key(),
             }),
           );
-          // The reply can arrive before the catalog event, and a followed catalog is
-          // what notebook_read resolves the id against. A closed one rejects at once.
           yield* Effect.ignore(
             Effect.tryPromise(() =>
               found.catalog.waitFor((state) => state.notebooks.has(created.id)),
@@ -1229,22 +1581,53 @@ export const layer = toolkit.toLayer(
           });
         }),
 
-      notebook_update: ({ host, notebook, path, name }) =>
+      notebook_manage: ({ host, notebook, action, path, name, export: exp }) =>
         Effect.gen(function* () {
           const opened = yield* hosts.open({ host, notebook });
-          const request =
-            path === undefined
-              ? { name: name ?? opened.record.name }
-              : name === undefined
-                ? { path }
-                : { path, name };
-          const updated = yield* reply((signal) =>
-            opened.session.client.update(request, {
-              signal,
-              idempotencyKey: hosts.key(),
-            }),
-          );
-          return json({ notebook: updated });
+          switch (action) {
+            case "rename": {
+              const request =
+                path === undefined
+                  ? { name: name ?? opened.record.name }
+                  : name === undefined
+                    ? { path }
+                    : { path, name };
+              const updated = yield* reply((signal) =>
+                opened.session.client.update(request, {
+                  signal,
+                  idempotencyKey: hosts.key(),
+                }),
+              );
+              return json({ notebook: updated });
+            }
+            case "open": {
+              const shown = yield* reply((signal) =>
+                opened.session.client.open({ signal, idempotencyKey: hosts.key() }),
+              );
+              return json(shown);
+            }
+            case "export": {
+              if (exp === undefined) {
+                return yield* Effect.fail(
+                  Failure.local(
+                    "Missing export options",
+                    'notebook_manage with `action: "export"` requires `export` (`execution_id`, `revision`, `path`).',
+                    "Pass `export` with a result's table identity and destination path.",
+                  ),
+                );
+              }
+              const response = yield* read(
+                opened.session.client.exportRelation(
+                  exp.execution_id,
+                  exp.revision,
+                  exp.columns === undefined ? {} : { columns: [...exp.columns] },
+                ),
+              );
+              const bytes = yield* Effect.promise(() => response.arrayBuffer());
+              const written = yield* files.write(exp.path, new Uint8Array(bytes));
+              return json({ path: written, bytes: bytes.byteLength });
+            }
+          }
         }),
 
       notebook_delete: ({ host, notebook }) =>
@@ -1254,305 +1637,6 @@ export const layer = toolkit.toLayer(
             opened.session.client.delete({ signal, idempotencyKey: hosts.key() }),
           );
           return json({ deleted: opened.record.id });
-        }),
-
-      notebook_open: ({ host, notebook }) =>
-        Effect.gen(function* () {
-          const opened = yield* hosts.open({ host, notebook });
-          const shown = yield* reply((signal) =>
-            opened.session.client.open({ signal, idempotencyKey: hosts.key() }),
-          );
-          return json(shown);
-        }),
-
-      output_read: ({ host, notebook, output_id, revision }) =>
-        Effect.gen(function* () {
-          const opened = yield* hosts.open({ host, notebook });
-          const text = yield* read(
-            opened.session.client.readOutput(output_id, revision),
-          );
-          return json({ text });
-        }),
-
-      notebook_render: ({ host, notebook, ...request }) =>
-        Effect.gen(function* () {
-          const opened = yield* hosts.open({ host, notebook });
-          const rendered = yield* renders.render(
-            opened.host,
-            { notebook: opened.record.id, ...request },
-            { name: hosts.name, identity: hosts.identity },
-          );
-          return json({ ...rendered.render, data: rendered.data });
-        }),
-
-      relation_query: ({ host, notebook, execution_id, revision, query }) =>
-        Effect.gen(function* () {
-          const opened = yield* hosts.open({ host, notebook });
-          const page = yield* read(
-            opened.session.client.queryRelation(
-              execution_id,
-              revision,
-              query ?? { kind: "page", offset: 0, limit: 50 },
-            ),
-          );
-          return json(page);
-        }),
-
-      relation_export: ({ host, notebook, execution_id, revision, path, columns }) =>
-        Effect.gen(function* () {
-          const opened = yield* hosts.open({ host, notebook });
-          const response = yield* read(
-            opened.session.client.exportRelation(
-              execution_id,
-              revision,
-              columns === undefined ? {} : { columns: [...columns] },
-            ),
-          );
-          const bytes = yield* Effect.promise(() => response.arrayBuffer());
-          const written = yield* files.write(path, new Uint8Array(bytes));
-          return json({ path: written, bytes: bytes.byteLength });
-        }),
-
-      value_read: ({ host, notebook, name, offset, limit }) =>
-        Effect.gen(function* () {
-          const opened = yield* hosts.open({ host, notebook });
-          const variable = [...opened.session.state.variables.values()].findLast(
-            (entry) => entry.name === name,
-          );
-          if (variable === undefined) {
-            return yield* Effect.fail(
-              Failure.local(
-                "Unknown variable",
-                `No cell has bound ${name}.`,
-                "Run the cell that defines it, then retry.",
-              ),
-            );
-          }
-          // A host encodes a table, such as an array of row objects, as Arrow.
-          const response = yield* read(
-            opened.session.client.readValue(
-              name,
-              variable.revision,
-              `${Values.mediaTypes.json}, ${Values.mediaTypes.arrow};q=0.9`,
-            ),
-          );
-          if (!response.ok) {
-            const body: unknown = yield* Effect.promise(() => response.json());
-            return yield* Effect.fail(failure(body));
-          }
-          if (
-            response.headers.get("content-type")?.startsWith(Values.mediaTypes.arrow)
-          ) {
-            const bytes = yield* Effect.promise(() => response.arrayBuffer());
-            const table = Digest.arrow(new Uint8Array(bytes), offset ?? 0, limit ?? 50);
-            return json({
-              name,
-              revision: variable.revision,
-              value: table.rows,
-              table: {
-                columns: table.columns,
-                rows: table.count,
-                offset: offset ?? 0,
-              },
-            });
-          }
-          const body: unknown = yield* Effect.promise(() => response.json());
-          return json({
-            name,
-            revision: variable.revision,
-            value: body,
-            table: null,
-          });
-        }),
-
-      sql_catalog: ({ host, notebook, relations }) =>
-        Effect.gen(function* () {
-          const opened = yield* hosts.open({ host, notebook });
-          const catalog = yield* reply((signal) =>
-            opened.session.client.sqlCatalog({ signal }),
-          );
-          const named = catalog.relations.map((relation) => ({
-            relation,
-            name:
-              relation.schema === "main"
-                ? relation.name
-                : `${relation.schema}.${relation.name}`,
-          }));
-          if (relations === undefined || relations.length === 0) {
-            return json({
-              dialect: catalog.dialect,
-              version: catalog.version,
-              relations: named.map(({ relation, name }) => ({
-                name,
-                kind: relation.kind,
-                columns: relation.columns.map((entry) => entry.name).join(", "),
-                cell: relation.cell?.id ?? null,
-              })),
-              next: "Pass `relations` for column types, view definitions, and the reference and revision sql_catalog_query takes, or write a cell that selects from one.",
-            });
-          }
-          const chosen: Array<(typeof named)[number]> = [];
-          for (const wanted of relations) {
-            const matches = named.filter(
-              ({ relation, name }) =>
-                name === wanted ||
-                relation.reference === wanted ||
-                relation.name === wanted,
-            );
-            const exact = matches.find(({ name }) => name === wanted);
-            const found = exact ?? (matches.length === 1 ? matches[0] : undefined);
-            if (found === undefined) {
-              return yield* Effect.fail(
-                Failure.local(
-                  matches.length === 0 ? "Unknown relation" : "Which relation?",
-                  matches.length === 0
-                    ? `The catalog has no relation ${wanted}.`
-                    : `${wanted} names ${matches.map(({ name }) => name).join(" and ")}.`,
-                  "Call sql_catalog without `relations` for every relation's name.",
-                ),
-              );
-            }
-            if (!chosen.includes(found)) {
-              chosen.push(found);
-            }
-          }
-          const { taken, rest } = Digest.page(
-            chosen.map(({ relation, name }) => ({
-              name,
-              kind: relation.kind,
-              columns: relation.columns.map(column).join(", "),
-              definition: relation.kind === "view" ? relation.definition : null,
-              reference: relation.reference,
-              revision: relation.revision ?? null,
-              cell: relation.cell?.id ?? null,
-            })),
-          );
-          return json({
-            dialect: catalog.dialect,
-            version: catalog.version,
-            relations: taken,
-            more: rest.map((relation) => relation.name),
-            next:
-              rest.length === 0
-                ? "Query a relation's rows with sql_catalog_query, or write a cell that selects from it."
-                : `${rest.length} more did not fit. Call sql_catalog with \`relations\` set to \`more\` for them.`,
-          });
-        }),
-
-      sql_catalog_query: ({ host, notebook, reference, revision, query }) =>
-        Effect.gen(function* () {
-          const opened = yield* hosts.open({ host, notebook });
-          return json(
-            yield* read(
-              opened.session.client.querySqlCatalog({
-                reference,
-                revision,
-                query: query ?? { kind: "page", offset: 0, limit: 50 },
-              }),
-            ),
-          );
-        }),
-
-      sql_preview: ({ host, notebook, code }) =>
-        Effect.gen(function* () {
-          const opened = yield* hosts.open({ host, notebook });
-          const preview = yield* reply((signal) =>
-            opened.session.client.previewSqlDraft(code, { signal }),
-          );
-          return json({ output: Digest.media(preview) });
-        }),
-
-      sql_selection: ({ host, notebook, execution_id, revision, selection }) =>
-        Effect.gen(function* () {
-          const opened = yield* hosts.open({ host, notebook });
-          return json(
-            yield* read(
-              opened.session.client.sqlSelectionQuery(
-                execution_id,
-                revision,
-                selection,
-              ),
-            ),
-          );
-        }),
-
-      files_formats: ({ host, project }) =>
-        Effect.gen(function* () {
-          const found = yield* hosts.host(host);
-          const target = yield* projectOf(found, project);
-          return json(
-            yield* reply((signal) => found.client.fileFormats(target.id, { signal })),
-          );
-        }),
-
-      files_import: ({ host, project, path, filename }) =>
-        Effect.gen(function* () {
-          const found = yield* hosts.host(host);
-          const target = yield* projectOf(found, project);
-          const file = yield* files.read(path);
-          const created = yield* reply((signal) =>
-            found.client.importFile(target.id, filename ?? file.name, file.bytes, {
-              signal,
-              idempotencyKey: hosts.key(),
-            }),
-          );
-          return json({ notebook: created });
-        }),
-
-      sql_sources: ({ host, project }) =>
-        Effect.gen(function* () {
-          const found = yield* hosts.host(host);
-          const target = yield* projectOf(found, project);
-          return json({
-            sources: yield* reply((signal) =>
-              found.client.sqlSources(target.id, { signal }),
-            ),
-          });
-        }),
-
-      notebook_extensions_breakpoints_replace: ({ host, notebook, cells }) =>
-        Effect.gen(function* () {
-          const opened = yield* hosts.open({ host, notebook });
-          const resolved: Record<string, ReadonlyArray<number>> = {};
-          for (const [reference, lines] of Object.entries(cells)) {
-            const found = cellOf(opened, reference);
-            if (found === undefined) {
-              return yield* Effect.fail(unknownCell(opened, reference));
-            }
-            resolved[found.id] = lines;
-          }
-          const updated = yield* reply((signal) =>
-            opened.session.client.replaceBreakpoints(resolved, {
-              signal,
-              idempotencyKey: hosts.key(),
-            }),
-          );
-          return json({ breakpoints: updated });
-        }),
-
-      notebook_extensions_configuration_set: ({ host, notebook, source_id, changes }) =>
-        Effect.gen(function* () {
-          const opened = yield* hosts.open({ host, notebook });
-          const updated = yield* reply((signal) =>
-            opened.session.client.setConfiguration(
-              { source_id, changes },
-              { signal, idempotencyKey: hosts.key() },
-            ),
-          );
-          return json({ configuration: updated });
-        }),
-
-      sql_join: ({ host, project, left, right }) =>
-        Effect.gen(function* () {
-          const found = yield* hosts.host(host);
-          const target = yield* projectOf(found, project);
-          const created = yield* reply((signal) =>
-            found.client.sqlJoin(target.id, left, right, {
-              signal,
-              idempotencyKey: hosts.key(),
-            }),
-          );
-          return json({ notebook: created });
         }),
     });
   }),

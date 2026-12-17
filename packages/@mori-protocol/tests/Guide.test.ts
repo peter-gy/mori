@@ -31,7 +31,7 @@ describe("Guide.compose", () => {
       guides,
       projectId: "a",
       languages: ["sql", "markdown"],
-      notebook: "Use binding_commit for in_person.",
+      notebook: "Use notebook_interact for in_person.",
     });
     expect(composed.sections.map((section) => section.title)).toEqual([
       "host",
@@ -43,7 +43,7 @@ describe("Guide.compose", () => {
       "_From AGENTS.md_".replace("AGENTS.md", "project-a"),
     );
     expect(composed.text.indexOf("engine-sql body")).toBeLessThan(
-      composed.text.indexOf("Use binding_commit"),
+      composed.text.indexOf("Use notebook_interact"),
     );
   });
 

@@ -7,6 +7,7 @@
  */
 import * as NodeFs from "node:fs";
 import * as NodeFiles from "node:fs/promises";
+import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
 import {
   NodeChildProcessSpawner,
@@ -24,11 +25,13 @@ import type * as Engine from "@mori/core/Engine";
 import * as HurlEngine from "@mori/hurl";
 import { make as hurlImplementation } from "@mori/hurl/host";
 import { stateDir } from "@mori/core/Discovery";
+import * as Http from "@mori/core/Http";
 import * as SqlEngine from "@mori/sql";
 import { checkSqliteNode } from "@mori/sql/host";
 import { Cause, Console, Effect, Exit, Fiber, Layer, Option, Redacted } from "effect";
 import type { Scope } from "effect";
 import { Argument, CliError, CliOutput, Command, Flag } from "effect/cli";
+import { HttpRouter } from "effect/http";
 import * as Commands from "./Commands.ts";
 import type * as Connect from "./Connect.ts";
 import { UsageError } from "./Connect.ts";
@@ -655,23 +658,79 @@ const serveCommand = Command.make("serve").pipe(
   ]),
 );
 
-const mcpCommand = Command.make("mcp", agentFlags, (config) =>
-  Effect.gen(function* () {
-    const flags = yield* resolveConnection(config);
-    yield* untilSignal(
-      "mcp",
-      Layer.launch(AgentMcp.layer(resolveAgentOptions(config, flags))).pipe(
-        // The client ends the session by closing standard input.
-        Effect.raceFirst(
-          Effect.callback<void>((resume) => {
-            process.stdin.once("end", () => resume(Effect.sleep("200 millis")));
-          }),
+const mcpCommand = Command.make(
+  "mcp",
+  {
+    ...agentFlags,
+    http: Flag.Boolean("http").pipe(
+      Flag.withDefault(false),
+      Flag.withoutNegation,
+      Flag.withDescription("Serve Streamable HTTP MCP at /mcp instead of stdio"),
+    ),
+    port: portFlag(2788),
+  },
+  (config) =>
+    Effect.gen(function* () {
+      const flags = yield* resolveConnection(config);
+      const agentOptions = resolveAgentOptions(config, flags);
+      if (config.http) {
+        yield* untilSignal(
+          "mcp",
+          Effect.acquireUseRelease(
+            Effect.tryPromise(async () => {
+              const web = HttpRouter.toWebHandler(AgentMcp.layerHttp(agentOptions));
+              const server = NodeHttp.createServer(
+                Http.nodeListener({
+                  handler: (request) => web.handler(request),
+                  dispose: web.dispose,
+                }),
+              );
+              await new Promise<void>((resolve, reject) => {
+                server.once("error", reject);
+                server.listen(config.port, "127.0.0.1", () => {
+                  resolve();
+                });
+              });
+              const address = server.address();
+              const port =
+                address !== null && typeof address === "object"
+                  ? address.port
+                  : config.port;
+              process.stdout.write(
+                `mori mcp listening on http://127.0.0.1:${port}/mcp\n`,
+              );
+              return { server, dispose: web.dispose };
+            }),
+            () => Effect.never,
+            ({ server, dispose }) =>
+              Effect.promise(async () => {
+                await new Promise<void>((resolve) => {
+                  server.close(() => {
+                    resolve();
+                  });
+                });
+                await dispose();
+              }),
+          ),
+        );
+        return;
+      }
+      yield* untilSignal(
+        "mcp",
+        Layer.launch(AgentMcp.layer(agentOptions)).pipe(
+          // The client ends the session by closing standard input.
+          Effect.raceFirst(
+            Effect.callback<void>((resume) => {
+              process.stdin.once("end", () => resume(Effect.sleep("200 millis")));
+            }),
+          ),
         ),
-      ),
-    );
-  }),
+      );
+    }),
 ).pipe(
-  Command.withDescription("Serve every host's documents to an agent over MCP on stdio"),
+  Command.withDescription(
+    "Serve every host's documents to an agent over MCP (stdio or Streamable HTTP)",
+  ),
 );
 
 const agentCommand = Command.make(

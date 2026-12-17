@@ -39,12 +39,17 @@ import type { Asked, Question } from "./Bridge.ts";
 /** Reads what the person sees of the workspace. */
 const WorkspaceRead = Tool.make("workspace_read", {
   description:
-    "Returns the host, notebook, selected cell, open panes and Canvas viewport. Each entry in `tables` describes a copy of the selected cell's table. `index` is the zero-based pane position and `node` identifies the Canvas cell or frame. Pass `execution_id`, `revision` and `query` to relation_query for its rows. Read again after a rerun.",
+    "Returns the host, notebook, selected cell, open panes and Canvas viewport. Each entry in `tables` describes a copy of the selected cell's table. `index` is the zero-based pane position and `node` identifies the Canvas cell or frame. Pass `execution_id`, `revision` and `query` to data_query (`table`) for its rows. Read again after a rerun.",
   parameters: Schema.Struct({}),
   success: Schema.Json,
   failure: Failure.Failure,
   failureMode: "return",
-}).annotate(Tool.Readonly, true);
+})
+  .annotate(Tool.Title, "Read workspace layout and visible tables")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false);
 
 /** Changes what the person sees, as their own clicks would. */
 const WorkspaceShow = Tool.make("workspace_show", {
@@ -54,7 +59,12 @@ const WorkspaceShow = Tool.make("workspace_show", {
   success: Schema.Json,
   failure: Failure.Failure,
   failureMode: "return",
-});
+})
+  .annotate(Tool.Title, "Focus cells and arrange workspace panes")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false);
 
 /** The agent toolkit with the workspace's own tools. */
 const workspaceToolkit = Toolkit.merge(
@@ -83,12 +93,11 @@ const pageHandlers = Toolkit.make(WorkspaceRead, WorkspaceShow).toLayer(
   }),
 );
 
-/** The tools the launcher registers, which need no notebook. */
+/** The tools the launcher registers, which need no open notebook. */
 const catalogTools = [
-  Tools.CatalogRead.name,
-  Tools.GuideRead.name,
+  Tools.Catalog.name,
   Tools.NotebookCreate.name,
-  Tools.NotebookOpen.name,
+  Tools.NotebookManage.name,
 ];
 
 /** The route the launcher offers its tools under. */
@@ -100,8 +109,8 @@ export const workspaceRoute = (target: Notebook.Target) =>
 
 /**
  * Registers the catalog's tools while the launcher shows, those of operations that
- * some host advertises. A notebook an agent opens with notebook_open becomes `opened`,
- * so the tab shows it.
+ * some host advertises. A notebook an agent opens with `notebook_manage`
+ * (`action: "open"`) becomes `opened`, so the tab shows it.
  */
 export const launcher = <Msg>(opened: (target: Notebook.Target) => Msg) =>
   Subscription.make(
@@ -117,7 +126,9 @@ export const launcher = <Msg>(opened: (target: Notebook.Target) => Msg) =>
         return Calls.calls.pipe(
           // The tab shows the notebook whatever the host answered, since a host
           // without an interface of its own refuses notebook.open.
-          Stream.filter((call) => call.tool === Tools.NotebookOpen.name),
+          Stream.filter(
+            (call) => call.tool === Tools.NotebookManage.name && call.action === "open",
+          ),
           Stream.mapEffect((call) =>
             Effect.option(
               hosts.open({ host: call.host ?? "", notebook: call.notebook ?? "" }),

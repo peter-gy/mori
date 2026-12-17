@@ -1,18 +1,15 @@
 /**
- * The agent toolkit: one tool per host protocol operation, plus a small layer of tools
- * that read and follow notebook streams.
+ * The agent toolkit: twelve compact, orthogonal tools covering the full host protocol,
+ * reactive graph inspection, data querying, live interaction, visual rendering, and
+ * spatial canvas editing.
  *
- * Every operation tool comes from the contract. `HttpApi.reflect` lists the operations
- * of `ClientApi`, the core protocol with mori's features and extensions, and
- * {@link operation} declares an operation's tool from that listing: its name is the
- * operation id without the `mori.` prefix and with dots replaced by underscores, so
- * `runtime.run` is `runtime_run`, its description starts with the contract's summary,
- * and its target parameters follow the operation's route, a host and a notebook or a
- * project. The module fails to load when an operation has no tool, so a contract change
- * reaches agents with the next build. Descriptions stay short so a harness can show
- * every tool at once: the guides that `guide_read` returns carry the workflow. The same
- * {@link toolkit} is served over MCP by `mori mcp` and from the shell by `mori agent`,
- * and `Handlers.layer` implements it.
+ * Every non-stream operation of `ClientApi` reflected via `HttpApi.reflect` is mapped
+ * to its owning tool in {@link coverage}. The module fails to load if any contract
+ * operation lacks a tool, preserving full protocol coverage without exposing a bloated
+ * 1:1 endpoint list. Every tool declares explicit MCP and WebMCP annotations (`Title`,
+ * `Readonly`, `Destructive`, `Idempotent`, `OpenWorld`, and {@link Consequential}).
+ * The same {@link toolkit} serves `mori mcp` (stdio and Streamable HTTP), `mori agent`,
+ * and WebMCP in the browser.
  *
  * @module
  */
@@ -26,7 +23,7 @@ import { Tool, Toolkit } from "effect/ai";
 import { HttpApi, OpenApi } from "effect/http-api";
 import * as Failure from "./Failure.ts";
 
-/** Where an operation's route points: the host, one notebook, or one project. */
+/** Where a contract operation's route points: the host, one notebook, or one project. */
 type Scope = "host" | "notebook" | "project";
 
 /** An operation of the contract, as reflection finds it. */
@@ -65,22 +62,29 @@ export const contract: ReadonlyMap<string, Operation> = (() => {
 
 /**
  * Whether a call can change something a person cannot take back from the notebook,
- * such as a file on disk that a save overwrites, or a server's state that a manual
- * cell's HTTP POST changes.
+ * such as a file on disk that a save overwrites, deleting a notebook, or a manual
+ * cell's HTTP POST.
  */
 export const Consequential = Context.Reference<boolean>(
   "@mori/agent/Tools/Consequential",
   { defaultValue: () => false },
 );
 
-/** The name of an operation's tool, such as `runtime_run` for `runtime.run`. */
-export const toolName = (operation: string) =>
-  operation.replace(/^mori\./, "").replaceAll(".", "_");
+/** Explicit annotation hints declared for every tool. */
+interface Hints {
+  readonly title: string;
+  readonly readonly: boolean;
+  readonly destructive?: boolean;
+  readonly idempotent?: boolean;
+  readonly openWorld?: boolean;
+  readonly consequential?: boolean;
+}
 
-const tool = <const Name extends string, Fields extends Schema.Struct.Fields>(
+const defineTool = <const Name extends string, Fields extends Schema.Struct.Fields>(
   name: Name,
   description: string,
   fields: Fields,
+  hints: Hints,
 ) =>
   Tool.make(name, {
     description,
@@ -88,9 +92,15 @@ const tool = <const Name extends string, Fields extends Schema.Struct.Fields>(
     success: Schema.Json,
     failure: Failure.Failure,
     failureMode: "return",
-  });
+  })
+    .annotate(Tool.Title, hints.title)
+    .annotate(Tool.Readonly, hints.readonly)
+    .annotate(Tool.Destructive, hints.destructive ?? false)
+    .annotate(Tool.Idempotent, hints.idempotent ?? hints.readonly)
+    .annotate(Tool.OpenWorld, hints.openWorld ?? false)
+    .annotate(Consequential, hints.consequential ?? hints.destructive ?? false);
 
-const host = Schema.String.annotate({ description: "A host id from catalog_read." });
+const host = Schema.String.annotate({ description: "A host id from catalog." });
 const notebook = Schema.String.annotate({
   description: "A notebook's id, path, or name.",
 });
@@ -98,51 +108,6 @@ const target = { host, notebook };
 const project = Schema.optionalKey(
   Schema.String.annotate({ description: "Defaults to the host's only project." }),
 );
-
-/** The parameters that name an operation's target, by the scope of its route. */
-const targets = {
-  host: { host },
-  notebook: target,
-  project: { host, project },
-} as const;
-
-/**
- * Declares the tool of a contract operation: its name, the contract's summary with
- * what the tool adds, the target its route names, and `fields`. Fails when the
- * contract has no such operation.
- */
-const operation = <
-  const Id extends string,
-  const S extends Scope,
-  Fields extends Schema.Struct.Fields,
->(
-  id: Id,
-  scope: S,
-  fields: Fields,
-  adds = "",
-) => {
-  const found = contract.get(id);
-  if (found?.scope !== scope) {
-    throw new Error(`The contract has no ${scope} operation ${id}`);
-  }
-  // SAFETY: ToolName spells at the type level what toolName computes at run time, so
-  // the name the tool gets is the literal its type names.
-  // @ts-expect-error toolName returns a string, not the literal ToolName computes.
-  const name: ToolName<Id> = toolName(id);
-  return tool(
-    name,
-    [`${found.summary}.`, adds].filter((part) => part !== "").join(" "),
-    { ...targets[scope], ...fields },
-  );
-};
-
-/** The tool name {@link toolName} gives an operation id, as a type. */
-type ToolName<Id extends string> = Id extends `mori.${infer Rest}`
-  ? Dotless<Rest>
-  : Dotless<Id>;
-type Dotless<S extends string> = S extends `${infer Head}.${infer Tail}`
-  ? `${Head}_${Dotless<Tail>}`
-  : S;
 const cell = Schema.String.annotate({
   description: "A cell's id or name, or a variable it defines.",
 });
@@ -168,37 +133,45 @@ const etag = Schema.optionalKey(
   }),
 );
 
-/** Lists every host, its projects and notebooks, and what each notebook permits. */
-export const CatalogRead = tool(
-  "catalog_read",
-  "Lists the running hosts with their projects, guides, and notebooks, and each notebook's runtime, attached clients, and permitted operations. Start here.",
+/** Lists hosts, projects, notebooks, and data sources, or returns Markdown guides. */
+export const Catalog = defineTool(
+  "catalog",
+  "Lists running hosts, projects, notebooks, permitted operations, attachable SQL sources, and importable file formats. Pass `guide: true` for Markdown guidance covering shared rules, a host, or one notebook. Start here.",
   {
     host: Schema.optionalKey(
-      host.annotate({ description: "Only this host. Defaults to every host." }),
+      host.annotate({ description: "Filter to this host id, or scope `guide: true`." }),
+    ),
+    notebook: Schema.optionalKey(
+      notebook.annotate({
+        description:
+          "With `guide: true` and `host`, compose all guidance for this notebook.",
+      }),
+    ),
+    guide: Schema.optionalKey(
+      Schema.Boolean.annotate({
+        description: "Return Markdown agent guidance instead of the host catalog.",
+      }),
+    ),
+    include_sources: Schema.optionalKey(
+      Schema.Boolean.annotate({
+        description:
+          "Include attachable SQL sources and importable file formats for each project that offers them.",
+      }),
     ),
   },
-).annotate(Tool.Readonly, true);
+  { title: "List hosts, notebooks, and guides", readonly: true },
+);
 
-/** Returns the guides for agents as Markdown. */
-export const GuideRead = tool(
-  "guide_read",
-  "Returns how to work with mori notebooks as Markdown. Without arguments, the rules every host shares and the guides each host declares. With `host`, that host's guides. With `host` and `notebook`, everything that applies to the notebook, from the shared rules to the notebook's own guidance.",
-  {
-    host: Schema.optionalKey(host),
-    notebook: Schema.optionalKey(notebook),
-  },
-).annotate(Tool.Readonly, true);
-
-/** Reads one notebook through its stream. */
-export const NotebookRead = tool(
+/** Reads a notebook snapshot, cell details, full retained output, or follows live changes. */
+export const NotebookRead = defineTool(
   "notebook_read",
-  "Reads a notebook as every client sees it: guidance you have not read yet, an overview of every cell with its language, status, the names it defines and reads, and a line that says what its output is and names it, then the runtime, bindings, links, and canvas. Pass `cells` for their code, etag, and full result. Records the etags notebook_edit checks, and returns the cursor notebook_follow resumes from.",
+  "Reads a notebook's live graph: unread guidance, an overview of every cell (language, status, defs, refs, parameters, output summary), runtime, bindings, links, canvas, and `cursor`. Pass `cells` or `full: true` for code, etags, and full results (recording etags for notebook_edit). Pass `cursor` (with optional `run`) to wait for live changes, or `output` to read full retained output text.",
   {
     ...target,
     cells: Schema.optionalKey(
       Schema.Array(Schema.String).annotate({
         description:
-          "Cells to read in full, by id, name, or a variable they define. A read returns as many as fit and names the rest in `more`.",
+          "Cells to read in full, by id, name, or a variable they define. Returns as many as fit and names the rest in `more`.",
       }),
     ),
     full: Schema.optionalKey(
@@ -206,384 +179,467 @@ export const NotebookRead = tool(
         description: "Read every cell in full, a page at a time.",
       }),
     ),
-  },
-).annotate(Tool.Readonly, true);
-
-/** Follows a notebook's stream from a cursor. */
-export const NotebookFollow = tool(
-  "notebook_follow",
-  "Waits for what changed since a cursor: cells, runs and their results, messages from notebook_emit, and attachments. With `run`, waits until that run completes and returns its results. Returns the next cursor.",
-  {
-    ...target,
-    cursor: Schema.String,
-    run: Schema.optionalKey(Schema.String),
+    cursor: Schema.optionalKey(
+      Schema.String.annotate({
+        description:
+          "Wait for changes since this cursor instead of returning a full snapshot.",
+      }),
+    ),
+    run: Schema.optionalKey(
+      Schema.String.annotate({
+        description:
+          "With `cursor`, wait until this run completes and return its results.",
+      }),
+    ),
     timeout_ms: Schema.optionalKey(
       Schema.Int.check(Schema.isBetween({ minimum: 100, maximum: 600_000 })).annotate({
-        description: "Milliseconds to wait. Defaults to 10000.",
+        description: "Milliseconds to wait when `cursor` is given. Defaults to 10000.",
+      }),
+    ),
+    output: Schema.optionalKey(
+      Schema.Struct({
+        output_id: Schema.String,
+        revision: Schema.String,
+      }).annotate({
+        description:
+          "Read the full text behind a truncated output preview (`full_output`).",
       }),
     ),
   },
-).annotate(Tool.Readonly, true);
+  { title: "Read or follow a notebook", readonly: true },
+);
 
-export const NotebookEdit = operation(
-  "notebook.edit",
-  "notebook",
+/** Queries tables, runtime variables, SQL catalogs, and read-only SQL drafts. */
+export const DataQuery = defineTool(
+  "data_query",
+  "Queries notebook data without mutating state. Pass one of: `table` to page, sort, filter, profile, or generate selection SQL for a cell's retained table; `variable` to read a runtime variable as JSON or paged Arrow rows; `catalog` to inspect SQL schemas or query a live catalog relation; or `preview_sql` to preview a read-only SQL draft.",
   {
-    changes: Schema.Array(Edit.Change),
-    run: Schema.optionalKey(Schema.Boolean),
-    timeout_ms: timeout,
+    ...target,
+    table: Schema.optionalKey(
+      Schema.Struct({
+        execution_id: Schema.String,
+        revision: Schema.String,
+        query: Schema.optionalKey(Query),
+        selection_sql: Schema.optionalKey(ExportSelection).annotate({
+          description:
+            "Generate reproducible notebook SQL for this selection instead of returning rows.",
+        }),
+      }).annotate({
+        description:
+          "Query, profile, or generate SQL for an execution's retained table.",
+      }),
+    ),
+    variable: Schema.optionalKey(
+      Schema.Struct({
+        name: Schema.String,
+        offset: Schema.optionalKey(
+          Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
+            description: "First row of an Arrow table. Defaults to 0.",
+          }),
+        ),
+        limit: Schema.optionalKey(
+          Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000 })).annotate({
+            description: "Row count for an Arrow table. Defaults to 50.",
+          }),
+        ),
+      }).annotate({
+        description: "Read a runtime variable's current value as JSON or paged rows.",
+      }),
+    ),
+    catalog: Schema.optionalKey(
+      Schema.Struct({
+        relations: Schema.optionalKey(
+          Schema.Array(Schema.String).annotate({
+            description:
+              "Relation names to read in full (types, constraints, view definitions, references).",
+          }),
+        ),
+        reference: Schema.optionalKey(
+          Schema.String.annotate({
+            description:
+              "Relation reference from a catalog read, paired with `revision`.",
+          }),
+        ),
+        revision: Schema.optionalKey(Schema.String),
+        query: Schema.optionalKey(Query),
+      }).annotate({
+        description:
+          "Read the SQL database schema (empty object for overview, `relations` for details) or query a catalog relation by `reference` and `revision`.",
+      }),
+    ),
+    preview_sql: Schema.optionalKey(
+      Schema.String.annotate({
+        description:
+          "Preview a single read-only SQL query draft without changing the notebook.",
+      }),
+    ),
   },
-  "Applies the changes as one unit, each checked against your last notebook_read. Each change names cells by the `id` notebook_read lists. A replaced cell keeps its name and settings unless you pass new ones. set_parameter rewrites a source parameter's literal. `after` or `before` places a new cell. With `run`, runs the cells you created or changed, other than manual cells, and returns their results.",
+  { title: "Query tables, variables, and SQL", readonly: true },
 );
 
-/** Patches a notebook's canvas wherever its notebook keeps one. */
-export const CanvasEdit = tool(
-  "canvas_edit",
-  'Patches the canvas as the notebook holds it, so it needs no read first: the arrangement, places by cell name or `frame:<id>`, such as `{"right_of": "cells"}`, and frames to add, replace, or remove. A host that offers notebook_configure keeps the canvas in the notebook, and a marimo notebook file keeps it in layouts/<notebook>.canvas.json beside it.',
-  { ...target, canvas: Canvas.Patch },
+/** Renders a cell output, canvas frame, or full canvas as PNG, SVG, or HTML. */
+export const NotebookRender = defineTool(
+  "notebook_render",
+  "Renders what a person sees of a cell's output, a canvas frame, or the whole canvas as a PNG image (or SVG/HTML). Pass one of `cell`, `frame`, or `canvas: true`. Tall outputs band from `next_offset`.",
+  { ...target, ...RenderApi.Request.fields },
+  { title: "Render a cell, frame, or canvas", readonly: true },
 );
 
-export const NotebookConfigure = operation(
-  "mori.notebook.configure",
-  "notebook",
+/** Applies atomic cell edits, canvas layout patches, and notebook configuration updates. */
+export const NotebookEdit = defineTool(
+  "notebook_edit",
+  "Edits a notebook's cells, canvas layout, or configuration. `changes` applies atomic cell edits checked against your last notebook_read (name cells by `id`; `run: true` runs created/changed non-manual cells). `canvas` patches arrangement, positions, and frames and rebases automatically without a prior read. `guide`, `config`, `breakpoints`, and `host_config` update notebook guidance, app config, debugger breakpoints, or writable host configuration.",
   {
+    ...target,
+    changes: Schema.optionalKey(
+      Schema.Array(Edit.Change).annotate({
+        description: "Atomic cell edits checked against recorded etags.",
+      }),
+    ),
+    run: Schema.optionalKey(
+      Schema.Boolean.annotate({
+        description:
+          "With `changes`, run created or modified non-manual cells and return their results.",
+      }),
+    ),
+    timeout_ms: timeout,
+    canvas: Schema.optionalKey(
+      Canvas.Patch.annotate({
+        description:
+          'Canvas patch: arrangement, positions by cell name or `frame:<id>` (e.g. `{"right_of": "cells"}`), frames, and removals.',
+      }),
+    ),
     guide: Schema.optionalKey(
       Schema.NullOr(Schema.String).annotate({
-        description: "Markdown for agents, or null to remove it.",
+        description:
+          "Markdown guidance for agents stored in the notebook, or null to clear.",
       }),
     ),
-    set: Schema.optionalKey(Schema.Record(Schema.String, Schema.NullOr(Schema.Json))),
+    config: Schema.optionalKey(
+      Schema.Record(Schema.String, Schema.NullOr(Schema.Json)).annotate({
+        description: "Other `app_config` keys to set or null to remove.",
+      }),
+    ),
     base_etag: etag,
+    breakpoints: Schema.optionalKey(
+      Schema.Record(Schema.String, Schema.Array(Schema.Number)).annotate({
+        description:
+          "Replace marimo debugger breakpoints: one-based line numbers by cell id or name.",
+      }),
+    ),
+    host_config: Schema.optionalKey(
+      Schema.Struct({
+        source_id: Schema.String.annotate({
+          description:
+            "Writable configuration source id from the notebook's configuration.",
+        }),
+        changes: Schema.Array(
+          Schema.Struct({
+            path: Schema.Array(Schema.String),
+            value: Schema.optionalKey(Schema.Json),
+            unset: Schema.optionalKey(Schema.Boolean),
+          }),
+        ),
+      }).annotate({
+        description: "Update writable configuration values on a marimo host.",
+      }),
+    ),
   },
-  "`guide` sets the notebook's guidance for agents, and `set` replaces other keys, both checked against your last read. Arrange the canvas with canvas_edit.",
+  { title: "Edit cells, canvas, or config", readonly: false },
 );
 
-export const NotebookSave = operation("notebook.save", "notebook", {
-  decisions,
-}).annotate(Consequential, true);
-
-export const NotebookCreate = operation(
-  "notebook.create",
-  "host",
+/** Commits live bindings, answers pending runtime inputs, or emits collaborator messages/events. */
+export const NotebookInteract = defineTool(
+  "notebook_interact",
+  "Interacts with a live notebook session without editing source code. Pass `binding` to commit a `mori.live` value (auto-starts runtime and returns rerun results), `input` to answer a pending `input()` prompt, or `message`/`event` to notify attached people and agents.",
   {
-    project,
-    path: Schema.optionalKey(Schema.String),
-    name: Schema.optionalKey(Schema.String),
+    ...target,
+    binding: Schema.optionalKey(
+      Schema.Struct({
+        id: Schema.String.annotate({ description: "A binding id from `bindings`." }),
+        value: Schema.Json,
+        runtime_id: Schema.optionalKey(Schema.String),
+        revision: Schema.optionalKey(Schema.Int),
+      }).annotate({
+        description: "Commit a value to a live runtime binding and rerun its readers.",
+      }),
+    ),
+    input: Schema.optionalKey(
+      Schema.Struct({
+        id: Schema.String.annotate({
+          description: "An input id from a result's `pending_inputs`.",
+        }),
+        value: Schema.String,
+        wait,
+      }).annotate({
+        description: "Answer an execution's pending input prompt.",
+      }),
+    ),
+    message: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "Send a message to people and agents following the notebook.",
+      }),
+    ),
+    to: Schema.optionalKey(
+      Schema.String.annotate({ description: "Optional recipient for `message`." }),
+    ),
+    event: Schema.optionalKey(
+      Schema.Struct({
+        type: Schema.String,
+        data: Schema.optionalKey(Schema.Json),
+      }).annotate({
+        description: "Publish a custom namespaced event.",
+      }),
+    ),
+    timeout_ms: timeout,
   },
-  "Pass `path` in a project with a root, and `name` in one without.",
+  { title: "Set bindings, answer input, or message", readonly: false },
 );
 
-export const NotebookUpdate = operation("notebook.update", "notebook", {
-  path: Schema.optionalKey(Schema.String),
-  name: Schema.optionalKey(Schema.String),
-});
-
-export const NotebookDelete = operation(
-  "notebook.delete",
-  "notebook",
-  {},
-  "Stop its runtime first.",
-).annotate(Tool.Destructive, true);
-
-export const NotebookOpen = operation("notebook.open", "notebook", {});
-
-export const NotebookEmit = operation(
-  "notebook.emit",
-  "notebook",
+/** Runs notebook cells or evaluates scratch code in the notebook's language. */
+export const NotebookRun = defineTool(
+  "notebook_run",
+  "Runs notebook cells or scratch code, starting the runtime when needed and returning execution results. Omit both `cells` and `code` to run every stale or unrun non-manual cell. Pass `cells` to run named cells (including manual or failed cells). Pass `code` to evaluate scratch code in the notebook's language against live values (on marimo, start with `import marimo._code_mode as cm; help(cm)`).",
   {
-    message: Schema.optionalKey(Schema.String),
-    to: Schema.optionalKey(Schema.String),
-    type: Schema.optionalKey(Schema.String),
-    data: Schema.optionalKey(Schema.Json),
-  },
-  "Sends `message` to the people and agents following the notebook, or any namespaced `type` with `data`.",
-);
-
-export const RuntimeStart = operation(
-  "runtime.start",
-  "notebook",
-  { decisions, timeout_ms: timeout },
-  "Waits until it is ready.",
-);
-
-export const RuntimeStop = operation("runtime.stop", "notebook", {});
-
-export const RuntimeRestart = operation(
-  "runtime.restart",
-  "notebook",
-  { timeout_ms: timeout },
-  "Waits until it is ready.",
-);
-
-export const RuntimeRun = operation(
-  "runtime.run",
-  "notebook",
-  {
+    ...target,
     cells: Schema.optionalKey(
       Schema.Array(cell).check(Schema.isMinLength(1)).annotate({
         description:
-          "Defaults to every cell that needs a run: one that never ran, is outdated, or is not live, other than manual cells such as an HTTP POST, which run only when named. Name a failed cell to run it again.",
+          "Cells to run, by id, name, or defined variable. Omit to run every cell that needs a run, leaving out manual cells.",
+      }),
+    ),
+    code: Schema.optionalKey(
+      Schema.String.annotate({
+        description:
+          "Scratch code to evaluate in the notebook's language (mutually exclusive with `cells`).",
       }),
     ),
     wait,
     timeout_ms: timeout,
   },
-  "Starts the runtime when there is none, waits for the run, and returns each execution's result.",
-).annotate(Consequential, true);
-
-export const RuntimeExecute = operation(
-  "runtime.execute",
-  "notebook",
-  { code: Schema.String, wait, timeout_ms: timeout },
-  "Runs scratch code in the notebook's language. On marimo, start with `import marimo._code_mode as cm; help(cm)`.",
-).annotate(Consequential, true);
-
-export const RuntimeInterrupt = operation("runtime.interrupt", "notebook", {});
-
-export const RuntimeCancel = operation("runtime.cancel", "notebook", {
-  run_id: Schema.String,
-});
-
-export const InputReply = operation(
-  "input.reply",
-  "notebook",
-  { input_id: Schema.String, value: Schema.String, wait, timeout_ms: timeout },
-  "`input_id` is an id from a result's `pending_inputs`.",
+  {
+    title: "Run cells or scratch code",
+    readonly: false,
+    openWorld: true,
+    consequential: true,
+  },
 );
 
-export const BindingCommit = operation(
-  "mori.binding.commit",
-  "notebook",
+/** Controls the notebook's runtime lifecycle: start, stop, restart, interrupt, or cancel. */
+export const RuntimeControl = defineTool(
+  "runtime_control",
+  "Controls a notebook's runtime lifecycle: `start` (waits until ready), `stop`, `restart` (waits until ready), `interrupt`, or `cancel` one `run_id`.",
   {
-    id: Schema.String.annotate({ description: "An id from `bindings`." }),
-    value: Schema.Json,
-    runtime_id: Schema.optionalKey(Schema.String),
-    revision: Schema.optionalKey(Schema.Int),
+    ...target,
+    action: Schema.Literals([
+      "start",
+      "stop",
+      "restart",
+      "interrupt",
+      "cancel",
+    ]).annotate({
+      description: "Lifecycle action to perform on the runtime.",
+    }),
+    run_id: Schema.optionalKey(
+      Schema.String.annotate({ description: "Required when `action` is `cancel`." }),
+    ),
+    decisions,
     timeout_ms: timeout,
   },
-  "Starts the runtime when none runs, waits for the cells the new value reruns, and returns their results. Leaves the source alone.",
+  { title: "Control notebook runtime", readonly: false },
 );
 
-export const OutputRead = operation(
-  "mori.output.read",
-  "notebook",
-  { output_id: Schema.String, revision: Schema.String },
-  "Takes a result's `full_output`.",
-).annotate(Tool.Readonly, true);
-
-export const RelationQuery = operation(
-  "mori.relation.query",
-  "notebook",
+/** Writes the in-memory document to the host's store. */
+export const NotebookSave = defineTool(
+  "notebook_save",
+  "Writes the notebook document to the host's store. Pass `decisions` to answer a conflict decision-required problem.",
+  { ...target, decisions },
   {
-    execution_id: Schema.String,
-    revision: Schema.String,
-    query: Schema.optionalKey(Query),
+    title: "Save notebook",
+    readonly: false,
+    idempotent: true,
+    consequential: true,
   },
-  "Takes a result's `table`. Defaults to the first 50 rows.",
-).annotate(Tool.Readonly, true);
-
-export const RelationExport = operation(
-  "mori.relation.export",
-  "notebook",
-  {
-    execution_id: Schema.String,
-    revision: Schema.String,
-    path: Schema.String,
-    columns: Schema.optionalKey(Schema.Array(Schema.Int)),
-  },
-  "Writes Parquet to `path` on this machine.",
 );
 
-export const ValueRead = operation(
-  "mori.value.read",
-  "notebook",
+/** Creates a notebook directly, by joining two SQL sources, or by importing a data file. */
+export const NotebookCreate = defineTool(
+  "notebook_create",
+  "Creates a notebook on a host project. Pass `path` or `name` to create a blank notebook, `join` to create a SQL notebook joining two attachable data sources, or `import_file` to import a data file and register its notebook.",
   {
-    name: Schema.String,
-    offset: Schema.optionalKey(
-      Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
-        description: "The first row of a table. Defaults to 0.",
+    host,
+    project,
+    path: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "Notebook path in a project with a root directory.",
       }),
     ),
-    limit: Schema.optionalKey(
-      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000 })).annotate({
-        description: "How many rows of a table. Defaults to 50.",
+    name: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "Notebook display name (or name in a rootless project).",
       }),
     ),
-  },
-  "Returns its current value as JSON. A table, such as an array of row objects, comes back as a page of rows.",
-).annotate(Tool.Readonly, true);
-
-export const NotebookRender = tool(
-  "notebook_render",
-  "Renders what a person sees of a cell's output, a frame, or the whole canvas, as a PNG image. Pass one of `cell`, `frame`, and `canvas: true`. A tall output comes in bands: render again from `next_offset`.",
-  { ...target, ...RenderApi.Request.fields },
-).annotate(Tool.Readonly, true);
-
-export const SqlCatalog = operation(
-  "mori.sql.catalog",
-  "notebook",
-  {
-    relations: Schema.optionalKey(
-      Schema.Array(Schema.String).annotate({
-        description:
-          "Relations to read in full, by name with or without the schema. A read returns as many as fit and names the rest in `more`.",
-      }),
-    ),
-  },
-  "Read it before you write SQL. Lists each relation with its column names. Pass `relations` for their column types, constraints, view definitions, and the reference sql_catalog_query takes.",
-).annotate(Tool.Readonly, true);
-
-export const SqlCatalogQuery = operation(
-  "mori.sql.catalog.query",
-  "notebook",
-  {
-    reference: Schema.String,
-    revision: Schema.String,
-    query: Schema.optionalKey(Query),
-  },
-  "Takes a relation's reference and revision from sql_catalog. Defaults to the first 50 rows.",
-).annotate(Tool.Readonly, true);
-
-export const SqlPreview = operation(
-  "mori.sql.preview",
-  "notebook",
-  { code: Schema.String },
-  "Changes nothing in the notebook.",
-).annotate(Tool.Readonly, true);
-
-export const SqlSelection = operation(
-  "mori.sql.selection",
-  "notebook",
-  { execution_id: Schema.String, revision: Schema.String, selection: ExportSelection },
-  "Takes a result's `table` and a selection of its rows. Changes nothing in the notebook: run the returned `code` in a new cell to keep the query.",
-).annotate(Tool.Readonly, true);
-
-export const SqlSources = operation("mori.sql.sources", "project", {}).annotate(
-  Tool.Readonly,
-  true,
-);
-
-export const SqlJoin = operation("mori.sql.join", "project", {
-  left: Schema.String,
-  right: Schema.String,
-});
-
-export const FilesFormats = operation("mori.files.formats", "project", {}).annotate(
-  Tool.Readonly,
-  true,
-);
-
-export const FilesImport = operation(
-  "mori.files.import",
-  "project",
-  {
-    path: Schema.String.annotate({ description: "A data file on this machine." }),
-    filename: Schema.optionalKey(
-      Schema.String.annotate({ description: "Defaults to the file's name." }),
-    ),
-  },
-  "Registers a notebook for the file, which files_formats says the project imports.",
-);
-
-export const NotebookExtensionsBreakpointsReplace = operation(
-  "notebook.extensions.breakpoints.replace",
-  "notebook",
-  {
-    cells: Schema.Record(Schema.String, Schema.Array(Schema.Number)).annotate({
-      description: "One-based breakpoint line numbers by cell id or name.",
-    }),
-  },
-  "Replaces the notebook's debugger breakpoints on a marimo host.",
-);
-
-export const NotebookExtensionsConfigurationSet = operation(
-  "notebook.extensions.configuration.set",
-  "notebook",
-  {
-    source_id: Schema.String.annotate({
-      description:
-        "Writable configuration source id from the notebook's configuration.",
-    }),
-    changes: Schema.Array(
+    join: Schema.optionalKey(
       Schema.Struct({
-        path: Schema.Array(Schema.String),
-        value: Schema.optionalKey(Schema.Json),
-        unset: Schema.optionalKey(Schema.Boolean),
+        left: Schema.String,
+        right: Schema.String,
+      }).annotate({
+        description: "Create a SQL notebook with two read-only attachments.",
+      }),
+    ),
+    import_file: Schema.optionalKey(
+      Schema.Struct({
+        path: Schema.String.annotate({
+          description: "Data file path on this machine.",
+        }),
+        filename: Schema.optionalKey(
+          Schema.String.annotate({ description: "Defaults to the file's basename." }),
+        ),
+      }).annotate({
+        description:
+          "Import a data file of a format listed by catalog and register its notebook.",
       }),
     ),
   },
-  "Updates writable configuration values on a marimo host.",
+  { title: "Create, join, or import a notebook", readonly: false },
 );
 
-/** Every tool, in the order an agent meets them. */
+/** Renames/moves a notebook, opens it in the host UI, or exports a retained table as Parquet. */
+export const NotebookManage = defineTool(
+  "notebook_manage",
+  "Manages an existing notebook: `rename` moves or renames it, `open` opens it in the host's interface, and `export` writes a retained table's rows to Parquet (on disk locally, or as a download in the browser).",
+  {
+    ...target,
+    action: Schema.Literals(["rename", "open", "export"]).annotate({
+      description: "Action to perform on the notebook.",
+    }),
+    path: Schema.optionalKey(
+      Schema.String.annotate({ description: "New path when `action` is `rename`." }),
+    ),
+    name: Schema.optionalKey(
+      Schema.String.annotate({ description: "New name when `action` is `rename`." }),
+    ),
+    export: Schema.optionalKey(
+      Schema.Struct({
+        execution_id: Schema.String,
+        revision: Schema.String,
+        path: Schema.String,
+        columns: Schema.optionalKey(Schema.Array(Schema.Int)),
+      }).annotate({
+        description: "Retained table export options when `action` is `export`.",
+      }),
+    ),
+  },
+  { title: "Rename, open, or export a notebook", readonly: false },
+);
+
+/** Permanently deletes a notebook after its runtime is stopped. */
+export const NotebookDelete = defineTool(
+  "notebook_delete",
+  "Permanently deletes a notebook. Stop its runtime first.",
+  target,
+  {
+    title: "Delete notebook",
+    readonly: false,
+    destructive: true,
+    consequential: true,
+  },
+);
+
+/** Every tool in the agent toolkit, ordered from discovery to lifecycle management. */
 export const toolkit = Toolkit.make(
-  CatalogRead,
-  GuideRead,
+  Catalog,
   NotebookRead,
-  NotebookFollow,
-  NotebookEdit,
-  CanvasEdit,
-  NotebookConfigure,
-  NotebookExtensionsBreakpointsReplace,
-  NotebookExtensionsConfigurationSet,
-  RuntimeRun,
-  RuntimeExecute,
-  BindingCommit,
-  InputReply,
-  NotebookSave,
-  RuntimeStart,
-  RuntimeStop,
-  RuntimeRestart,
-  RuntimeInterrupt,
-  RuntimeCancel,
-  NotebookEmit,
-  NotebookCreate,
-  NotebookUpdate,
-  NotebookDelete,
-  NotebookOpen,
-  OutputRead,
+  DataQuery,
   NotebookRender,
-  RelationQuery,
-  RelationExport,
-  ValueRead,
-  SqlCatalog,
-  SqlCatalogQuery,
-  SqlPreview,
-  SqlSelection,
-  SqlSources,
-  SqlJoin,
-  FilesFormats,
-  FilesImport,
+  NotebookEdit,
+  NotebookInteract,
+  NotebookRun,
+  RuntimeControl,
+  NotebookSave,
+  NotebookCreate,
+  NotebookManage,
+  NotebookDelete,
 );
 
-/**
- * The client's own tools, which no one operation backs: those that read and follow
- * streams, and canvas_edit, which writes through a host operation or a file.
- */
-export const conveniences: ReadonlySet<string> = new Set([
-  CatalogRead.name,
-  GuideRead.name,
-  NotebookRead.name,
-  NotebookFollow.name,
-  NotebookRender.name,
-  CanvasEdit.name,
-]);
-
-/** The operation each operation tool performs, by tool name. */
-export const operations: ReadonlyMap<string, string> = new Map(
-  [...contract.keys()].map((id) => [toolName(id), id]),
-);
+/** Every tool name in {@link toolkit}. */
+export type ToolName = keyof typeof toolkit.tools;
 
 /**
- * Whether a client offers the tool `name` while its hosts advertise `advertised`: the
- * client's own tools always, and an operation's tool while the operation is advertised.
+ * The protocol operations each tool covers. Tools with an empty list (or listed in
+ * {@link alwaysOffered}) are offered regardless of advertised operations; all others
+ * appear only while at least one of their covered operations is advertised.
  */
-export const offers = (name: string, advertised: ReadonlySet<string>) => {
-  const operation = operations.get(name);
-  return operation === undefined || advertised.has(operation);
+export const coverage: Readonly<Record<ToolName, ReadonlyArray<string>>> = {
+  catalog: ["mori.sql.sources", "mori.files.formats"],
+  notebook_read: ["mori.output.read"],
+  data_query: [
+    "mori.relation.query",
+    "mori.value.read",
+    "mori.sql.catalog",
+    "mori.sql.catalog.query",
+    "mori.sql.preview",
+    "mori.sql.selection",
+  ],
+  notebook_render: [],
+  notebook_edit: [
+    "notebook.edit",
+    "mori.notebook.configure",
+    "notebook.extensions.breakpoints.replace",
+    "notebook.extensions.configuration.set",
+  ],
+  notebook_interact: ["mori.binding.commit", "input.reply", "notebook.emit"],
+  notebook_run: ["runtime.run", "runtime.execute"],
+  runtime_control: [
+    "runtime.start",
+    "runtime.stop",
+    "runtime.restart",
+    "runtime.interrupt",
+    "runtime.cancel",
+  ],
+  notebook_save: ["notebook.save"],
+  notebook_create: ["notebook.create", "mori.sql.join", "mori.files.import"],
+  notebook_manage: ["notebook.update", "notebook.open", "mori.relation.export"],
+  notebook_delete: ["notebook.delete"],
 };
 
-const missing = [...operations.keys()].filter((name) => !(name in toolkit.tools));
+/** Tools that remain available even when no host advertises a matching operation. */
+export const alwaysOffered: ReadonlySet<string> = new Set([
+  Catalog.name,
+  NotebookRead.name,
+  NotebookRender.name,
+]);
+
+const coverageMap: ReadonlyMap<string, ReadonlyArray<string>> = new Map(
+  Object.entries(coverage),
+);
+
+/**
+ * Whether a client offers `name` while its hosts or notebook advertise `advertised`.
+ *
+ * Tools outside {@link coverage} (such as browser-only workspace tools) and tools in
+ * {@link alwaysOffered} are always offered; every other tool is offered once at least
+ * one operation it covers is advertised.
+ */
+export const offers = (name: string, advertised: ReadonlySet<string>): boolean => {
+  if (alwaysOffered.has(name)) {
+    return true;
+  }
+  const ops = coverageMap.get(name);
+  if (ops === undefined || ops.length === 0) {
+    return true;
+  }
+  return ops.some((op) => advertised.has(op));
+};
+
+// Verify at module load that every ClientApi operation maps to a tool and no unknown
+// operation id appears in `coverage`.
+const covered = new Set(Object.values(coverage).flat());
+const missing = [...contract.keys()].filter((id) => !covered.has(id));
 if (missing.length > 0) {
   throw new Error(`The contract's operations ${missing.join(", ")} have no tool`);
+}
+const unknown = [...covered].filter((id) => !contract.has(id));
+if (unknown.length > 0) {
+  throw new Error(`Tools.coverage names unknown operations ${unknown.join(", ")}`);
 }

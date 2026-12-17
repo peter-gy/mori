@@ -212,7 +212,7 @@ function share(image: PNG, color: string, tolerance = 40) {
 
 describe("the render endpoint", () => {
   it("draws a SQL result's table with its rows in Chromium", async () => {
-    await agent("runtime_run", {
+    await agent("notebook_run", {
       host: "mori-sql",
       notebook: "ecommerce_analytics.duckdb",
     });
@@ -223,7 +223,7 @@ describe("the render endpoint", () => {
     });
     // The page's 16 pixel margin frames the 600 pixel output, at twice the size.
     expect(table).toMatchObject({ renderer: "chromium", width: 1264, scale: 2 });
-    expect(table.notes.join(" ")).toContain("relation_query");
+    expect(table.notes.join(" ")).toContain("data_query");
     expect(inked(table.image)).toBeGreaterThan(0.03);
     // The rows' ink and the column profiles' green bars.
     expect(share(table.image, "#383840", 60)).toBeGreaterThan(0.002);
@@ -247,7 +247,7 @@ describe("the render endpoint", () => {
   });
 
   it("draws a Lua scene with resvg", async () => {
-    await agent("runtime_run", { host: "mori-lua", notebook: "automata.lua" });
+    await agent("notebook_run", { host: "mori-lua", notebook: "automata.lua" });
     const scene = await render("lua", { notebook: "automata.lua", cell: "pattern" });
     expect(scene).toMatchObject({ renderer: "resvg", scale: 2 });
     expect(scene.alt).toContain("Rule 30");
@@ -255,7 +255,7 @@ describe("the render endpoint", () => {
   });
 
   it("draws a Lua scene that crashes resvg in Chromium instead", async () => {
-    await agent("runtime_run", { host: "mori-lua", notebook: "physics.lua" });
+    await agent("notebook_run", { host: "mori-lua", notebook: "physics.lua" });
     const scene = await render("lua", { notebook: "physics.lua", cell: "scene" });
     expect(scene).toMatchObject({ renderer: "chromium", format: "png" });
     expect(scene.alt).toContain("Bouncing balls");
@@ -266,7 +266,7 @@ describe("the render endpoint", () => {
   });
 
   it("draws a JavaScript chart with resvg", async () => {
-    await agent("runtime_run", { host: "mori-js", notebook: "pricing.js" });
+    await agent("notebook_run", { host: "mori-js", notebook: "pricing.js" });
     const chart = await render("js", {
       notebook: "pricing.js",
       cell: "trend",
@@ -277,7 +277,7 @@ describe("the render endpoint", () => {
   });
 
   it("draws a JavaScript chart in the dark theme's colors with resvg", async () => {
-    await agent("runtime_run", { host: "mori-js", notebook: "pricing.js" });
+    await agent("notebook_run", { host: "mori-js", notebook: "pricing.js" });
     const chart = await render("js", {
       notebook: "pricing.js",
       cell: "trend",
@@ -294,7 +294,7 @@ describe("the render endpoint", () => {
   });
 
   it("draws a Malloy query's rows in Chromium", async () => {
-    await agent("runtime_run", { host: "mori-malloy", notebook: "shop.malloynb" });
+    await agent("notebook_run", { host: "mori-malloy", notebook: "shop.malloynb" });
     const result = await render("malloy", {
       notebook: "shop.malloynb",
       cell: "regions",
@@ -355,9 +355,9 @@ describe("the render endpoint", () => {
 
   it("draws a frame and the whole canvas", async () => {
     const target = { host: "mori-compose", notebook: "coffee.mori" };
-    await agent("runtime_run", { ...target, timeout_ms: 120_000 });
+    await agent("notebook_run", { ...target, timeout_ms: 120_000 });
     await agent("notebook_read", target);
-    await agent("canvas_edit", {
+    await agent("notebook_edit", {
       ...target,
       canvas: {
         frames: [
@@ -374,7 +374,7 @@ describe("the render endpoint", () => {
     expect(Math.max(frame.image.width, frame.image.height)).toBeLessThanOrEqual(1568);
     expect(inked(frame.image)).toBeGreaterThan(0.03);
     // A patch that widens a tile draws the frame again rather than answering the old one.
-    await agent("canvas_edit", {
+    await agent("notebook_edit", {
       ...target,
       canvas: {
         frames: [
@@ -401,7 +401,7 @@ describe("the render endpoint", () => {
         Schema.Struct({ cells: Schema.Array(Schema.Struct({ name: Schema.String })) }),
       ),
     )(await agent("notebook_read", target));
-    await agent("canvas_edit", {
+    await agent("notebook_edit", {
       ...target,
       canvas: {
         arrangement: "free",
