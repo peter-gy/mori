@@ -20,7 +20,6 @@ import {
   canvas,
   database,
   graph,
-  flow,
   runs,
   variables,
 } from "./views/registry.ts";
@@ -34,7 +33,6 @@ const views = [
   canvas,
   database,
   graph,
-  flow,
   runs,
   variables,
 ] as const;

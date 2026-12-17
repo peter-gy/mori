@@ -46,7 +46,7 @@ export const outline = View.define({
   id: "outline",
   title: "Outline",
   description: "Cell labels in document order.",
-  icon: "flow",
+  icon: "notebook",
   component: Outline,
 });
 ```

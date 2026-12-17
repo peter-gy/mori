@@ -27,16 +27,6 @@ export const graph = View.define({
   ),
 });
 
-export const flow = View.define({
-  id: "flow",
-  title: "Flow",
-  description: "A compact strip of cells with their dependencies as arcs.",
-  icon: "flow",
-  component: Component.lazy("FlowView", () =>
-    import("./flow/FlowView.ts").then((module) => module.FlowView),
-  ),
-});
-
 export const runs = View.define({
   id: "runs",
   title: "Runs",

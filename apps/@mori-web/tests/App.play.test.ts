@@ -15,7 +15,6 @@ import * as App from "../src/App.ts";
 import { AppRoute } from "../src/routes.ts";
 import {
   database,
-  flow,
   graph,
   inputs,
   notebook,
@@ -25,7 +24,7 @@ import {
 } from "../src/views/registry.ts";
 import { forecast, tier } from "./notebooks.ts";
 
-const views = [graph, flow, runs, variables] as const;
+const views = [graph, runs, variables] as const;
 const Web = App.makeNoDeps<View.Requirements<(typeof views)[number]>>(views);
 
 const NoopHtmlHost = Layer.succeed(Html.Host, {
@@ -460,7 +459,10 @@ it.layer(Layer.merge(relationWorkspace.layer, relationGateway), { buildPerTest: 
   },
 );
 
-const workspace = host("/h/py/n/n1?panes=graph,flow");
+const workspace = host(
+  "/h/py/n/n1?panes=graph,runs",
+  forecast(["unexecuted", "unexecuted", "unexecuted"]),
+);
 
 it.layer(workspace.layer, { buildPerTest: true })("App", (it) => {
   it.effect("highlights a cell selected in one pane in every other pane", () =>
@@ -473,7 +475,7 @@ it.layer(workspace.layer, { buildPerTest: true })("App", (it) => {
       yield* play
         .expect(
           Locator.inside(
-            region("Flow view"),
+            region("Runs view"),
             HtmlLocator.role("button", { name: /^forecast/ }),
           ),
         )
@@ -481,7 +483,7 @@ it.layer(workspace.layer, { buildPerTest: true })("App", (it) => {
       yield* play
         .expect(
           Locator.inside(
-            region("Flow view"),
+            region("Runs view"),
             HtmlLocator.role("button", { name: /^growth/ }),
           ),
         )
@@ -493,13 +495,13 @@ it.layer(workspace.layer, { buildPerTest: true })("App", (it) => {
     Effect.gen(function* () {
       const play = yield* HtmlPlay.make(Web, props);
 
-      yield* play.click(HtmlLocator.role("combobox", { name: "View: Flow" }));
-      yield* play.click(HtmlLocator.role("option", { name: /^Runs/ }));
+      yield* play.click(HtmlLocator.role("combobox", { name: "View: Runs" }));
+      yield* play.click(HtmlLocator.role("option", { name: /^Variables/ }));
 
-      assert.include(yield* currentUrl, "panes=graph%2Cruns");
-      yield* play.expect(region("Runs view")).toExist();
+      assert.include(yield* currentUrl, "panes=graph%2Cvariables");
+      yield* play.expect(region("Variables view")).toExist();
       yield* play.expect(region("Graph view")).toExist();
-      yield* play.expect(region("Flow view")).toBeAbsent();
+      yield* play.expect(region("Runs view")).toBeAbsent();
     }),
   );
 });
@@ -538,7 +540,7 @@ it.layer(composite.layer, { buildPerTest: true })("Composite workspace", (it) =>
   );
 });
 
-const nudged = host("/h/py/n/n1?panes=graph,flow");
+const nudged = host("/h/py/n/n1?panes=graph");
 
 it.layer(nudged.layer, { buildPerTest: true })("App nudges", (it) => {
   it.effect("runs the accepted parameter revision from the hint", () =>
