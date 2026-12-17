@@ -309,7 +309,7 @@ const unread = (
   );
 
 /** Why the planner refused the agent's changes, as the agent reads it. */
-const invalid = (opened: Hosts.Opened, error: Edit.InvalidEditError) => {
+const invalid = (error: Edit.InvalidEditError) => {
   const subject = error.subject ?? "";
   switch (error.reason) {
     case "unknown-cell":
@@ -748,7 +748,7 @@ export const layer = toolkit.toLayer(
             changes,
           );
           if (Result.isFailure(planned)) {
-            return yield* Effect.fail(invalid(opened, planned.failure));
+            return yield* Effect.fail(invalid(planned.failure));
           }
           const request = planned.success.changes;
           const touched = request.flatMap((change) =>
