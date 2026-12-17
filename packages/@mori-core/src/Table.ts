@@ -1,11 +1,12 @@
-/** Writes SQL rows and JavaScript records as bounded Arrow IPC streams.
+/** Writes SQL rows and JavaScript records as bounded Arrow IPC streams, and captures
+ * a value as Arrow when it holds records and as JSON otherwise.
  * @module
  */
 import * as Arrow from "apache-arrow";
 import * as Transfer from "./Transfer.ts";
 import { Predicate, Result, Schema } from "effect";
-import { arrowLimit } from "./Value.ts";
-import type { Capture } from "./Value.ts";
+import { accepts, arrowLimit, json } from "./Value.ts";
+import type { Capture, ReadResult } from "./Value.ts";
 
 type ColumnType = keyof typeof types | Arrow.DataType;
 export interface Column {
@@ -365,6 +366,44 @@ export function records(rows: ReadonlyArray<unknown>, limit = arrowLimit) {
     );
   }
   return builder.finish();
+}
+
+/**
+ * Captures a sample of `value`, as Arrow when it holds records and as JSON otherwise.
+ *
+ * When `accept` declines that encoding, answers the encoding alone and serializes
+ * nothing. Throws when the value exceeds its encoding's byte limit or cannot cross.
+ */
+export function sample(value: unknown, accept: string | undefined): ReadResult {
+  const rows = isRecords(value);
+  const encoding = rows ? "arrow" : "json";
+  if (!accepts(accept, encoding)) {
+    return { encoding, mode: "sample" };
+  }
+  return rows ? records(value) : json(value);
+}
+
+/**
+ * Serializes the value an export cell names, or explains what keeps it from crossing.
+ *
+ * Records become an Arrow IPC stream in `arrow`, and any other value becomes the
+ * transfer JSON in `json`, whose writer stops once the text passes `limit` bytes.
+ */
+export function encode(
+  value: unknown,
+  limit: number,
+): Result.Result<
+  { readonly arrow: ReadonlyArray<Uint8Array> } | { readonly json: string },
+  string
+> {
+  if (!isRecords(value)) {
+    return Result.map(Transfer.encode(value, limit), (text) => ({ json: text }));
+  }
+  try {
+    return Result.succeed({ arrow: records(value).chunks });
+  } catch (error) {
+    return Result.fail(error instanceof Error ? error.message : String(error));
+  }
 }
 
 /** The Arrow column representation of a SQL scalar type. */

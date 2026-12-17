@@ -18,7 +18,6 @@ import * as NodeWorker from "node:worker_threads";
 import * as Rows from "@mori/relations";
 import * as Table from "@mori/core/Table";
 import * as Transfer from "@mori/core/Transfer";
-import * as Value from "@mori/core/Value";
 import { Result, Schema } from "effect";
 import { LuaFactory } from "wasmoon";
 import * as Chart from "@mori/design/Chart";
@@ -274,23 +273,11 @@ function exported(request: typeof Messages.Export.Type): Messages.Result {
   if (Result.isFailure(value)) {
     return refused(value.failure);
   }
-  if (Table.isRecords(value.success)) {
-    try {
-      return {
-        status: "succeeded",
-        output: null,
-        variables: [],
-        arrow: Table.records(value.success).chunks,
-      };
-    } catch (error) {
-      return refused(error instanceof Error ? error.message : String(error));
-    }
-  }
-  const json = Transfer.encode(value.success, request.limit);
+  const encoded = Table.encode(value.success, request.limit);
 
-  return Result.isSuccess(json)
-    ? { status: "succeeded", output: null, variables: [], json: json.success }
-    : refused(json.failure);
+  return Result.isSuccess(encoded)
+    ? { status: "succeeded", output: null, variables: [], ...encoded.success }
+    : refused(encoded.failure);
 }
 
 function sample(
@@ -307,22 +294,9 @@ function sample(
   try {
     const value = serialized(request.name);
 
-    if (Result.isFailure(value)) {
-      return { error: value.failure };
-    }
-    const records = Table.isRecords(value.success);
-    const encoding = records ? "arrow" : "json";
-
-    if (!Value.accepts(request.accept, encoding)) {
-      return { encoding };
-    }
-    const capture = records ? Table.records(value.success) : Value.json(value.success);
-
-    return {
-      encoding: capture.encoding,
-      chunks: capture.chunks,
-      capturedAt: capture.capturedAt,
-    };
+    return Result.isFailure(value)
+      ? { error: value.failure }
+      : Table.sample(value.success, request.accept);
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
   }

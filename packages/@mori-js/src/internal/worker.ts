@@ -35,7 +35,6 @@ import * as NodeStream from "node:stream";
 import * as NodeUtil from "node:util";
 import * as NodeVm from "node:vm";
 import * as NodeWorker from "node:worker_threads";
-import * as Value from "@mori/core/Value";
 import * as Table from "@mori/core/Table";
 import * as Transfer from "@mori/core/Transfer";
 import * as Arrow from "apache-arrow";
@@ -453,24 +452,11 @@ function exported(request: typeof Messages.Export.Type): Messages.Result {
     return refused(request.name + " is not bound in js");
   }
 
-  const value: unknown = namespace.get(request.name);
-  if (Table.isRecords(value)) {
-    try {
-      return {
-        status: "succeeded",
-        output: null,
-        variables: [],
-        arrow: Table.records(value).chunks,
-      };
-    } catch (error) {
-      return refused(error instanceof Error ? error.message : String(error));
-    }
-  }
-  const json = Transfer.encode(value, request.limit);
+  const encoded = Table.encode(namespace.get(request.name), request.limit);
 
-  return Result.isSuccess(json)
-    ? { status: "succeeded", output: null, variables: [], json: json.success }
-    : refused(json.failure);
+  return Result.isSuccess(encoded)
+    ? { status: "succeeded", output: null, variables: [], ...encoded.success }
+    : refused(encoded.failure);
 }
 
 const decodeRequest = Schema.decodeUnknownSync(Messages.Request);
@@ -501,19 +487,7 @@ port?.on("message", (message: unknown) => {
         revision.update === request.update
       ) {
         try {
-          const value: unknown = namespace.get(request.name);
-          const records = Table.isRecords(value);
-          const encoding = records ? "arrow" : "json";
-          if (!Value.accepts(request.accept, encoding)) {
-            result = { encoding };
-          } else {
-            const capture = records ? Table.records(value) : Value.json(value);
-            result = {
-              encoding: capture.encoding,
-              chunks: capture.chunks,
-              capturedAt: capture.capturedAt,
-            };
-          }
+          result = Table.sample(namespace.get(request.name), request.accept);
         } catch (error) {
           result = { error: error instanceof Error ? error.message : String(error) };
         }

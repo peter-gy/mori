@@ -1,4 +1,5 @@
 import * as Arrow from "apache-arrow";
+import { Result } from "effect";
 import { expect, it } from "vite-plus/test";
 import * as Table from "../src/Table.ts";
 
@@ -33,5 +34,32 @@ it("bounds Arrow output and the JSON representation of a table independently", (
   expect(() => Table.toRecords(capture.chunks, 8)).toThrow();
   expect(() => Table.validate(capture.chunks.slice(0, -1))).toThrow(
     "Incomplete Arrow IPC stream",
+  );
+});
+it("samples records as Arrow and other values as JSON, and names a declined encoding without its bytes", () => {
+  const rows = [{ x: 1 }];
+  const arrow = Table.sample(rows, undefined);
+  expect(arrow).toMatchObject({ encoding: "arrow", mode: "sample" });
+  expect("chunks" in arrow && Arrow.tableFromIPC(arrow.chunks).numRows).toBe(1);
+  const json = Table.sample({ x: 1 }, "application/json");
+  expect("chunks" in json && new TextDecoder().decode(json.chunks[0])).toBe('{"x":1}');
+  expect(Table.sample(rows, "application/json")).toEqual({
+    encoding: "arrow",
+    mode: "sample",
+  });
+  const refused = { f: () => 1 };
+  expect(Table.sample(refused, "application/vnd.apache.arrow.stream")).toEqual({
+    encoding: "json",
+    mode: "sample",
+  });
+  expect(() => Table.sample(refused, undefined)).toThrow();
+});
+it("encodes an exported value as Arrow records or bounded JSON, and explains a refusal", () => {
+  const arrow = Table.encode([{ x: "hello" }], 1);
+  expect(Result.isSuccess(arrow) && "arrow" in arrow.success).toBe(true);
+  expect(Table.encode({ x: 1 }, 64)).toEqual(Result.succeed({ json: '{"x":1}' }));
+  expect(Result.isFailure(Table.encode("a".repeat(64), 8))).toBe(true);
+  expect(Table.encode([{ x: () => 1 }], 64)).toEqual(
+    Result.fail("Cast the column to a string or a finite numeric type"),
   );
 });

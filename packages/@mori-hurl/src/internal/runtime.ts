@@ -29,7 +29,6 @@ import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
 import * as Table from "@mori/core/Table";
 import * as Transfer from "@mori/core/Transfer";
-import * as Value from "@mori/core/Value";
 import * as Bundle from "@mori/protocol/Bundle";
 import * as Query from "@mori/relations/Query";
 import type * as Rows from "@mori/relations";
@@ -1098,13 +1097,7 @@ export const make = (options: Options): Backend.Make =>
           if (value === undefined || !same(revisions.get(name), revision)) {
             return null;
           }
-          const records = Table.isRecords(value);
-          const encoding: Value.Capture["encoding"] = records ? "arrow" : "json";
-
-          if (!Value.accepts(accept, encoding)) {
-            return { encoding, mode: "sample" as const };
-          }
-          return records ? Table.records(value) : Value.json(value);
+          return Table.sample(value, accept);
         }).pipe(
           Effect.catchDefect((error) =>
             Effect.fail(new Backend.BackendError({ message: String(error) })),
