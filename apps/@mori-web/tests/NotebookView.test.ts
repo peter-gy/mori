@@ -15,7 +15,7 @@ import { Reveal } from "../src/components/Reveal.ts";
 import { SaveDecisionProvider, decide } from "../src/components/SaveDecision.ts";
 import { NotebookView } from "../src/views/notebook/NotebookView.ts";
 import { SortCells } from "../src/views/notebook/SortCells.ts";
-import { LineageView } from "../src/views/lineage/LineageView.ts";
+import { VariablesView } from "../src/views/variables/VariablesView.ts";
 import { forecast, tier } from "./notebooks.ts";
 
 const props = { host: "py", notebook: "n1", selected: null };
@@ -111,11 +111,11 @@ describe("NotebookView", () => {
           .toExist()
           .expect(Locator.text("The source is not connected"))
           .toExist();
-        const lineage = yield* HtmlScene.make(LineageView, {
+        const variables = yield* HtmlScene.make(VariablesView, {
           ...props,
           selected: "tier",
         });
-        lineage
+        variables
           .loaded("notebook", linked)
           .expect(Locator.text("source-a"))
           .toExist()

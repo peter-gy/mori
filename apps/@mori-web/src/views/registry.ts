@@ -37,16 +37,6 @@ export const flow = View.define({
   ),
 });
 
-export const lineage = View.define({
-  id: "lineage",
-  title: "Lineage",
-  description: "The input revisions a cell's execution read.",
-  icon: "lineage",
-  component: Component.lazy("LineageView", () =>
-    import("./lineage/LineageView.ts").then((module) => module.LineageView),
-  ),
-});
-
 export const runs = View.define({
   id: "runs",
   title: "Runs",
@@ -61,7 +51,8 @@ export const runs = View.define({
 export const variables = View.define({
   id: "variables",
   title: "Variables",
-  description: "Bound names with types, previews and revisions.",
+  description:
+    "Bound names with types, previews and revisions, and what the selected cell read.",
   icon: "variables",
   component: Component.lazy("VariablesView", () =>
     import("./variables/VariablesView.ts").then((module) => module.VariablesView),

@@ -241,63 +241,6 @@
   opacity: 0.3;
 }
 
-.graph-detail {
-  position: sticky;
-  bottom: 0;
-  display: grid;
-  gap: 8px;
-  margin: 0 16px 16px;
-  padding: 12px 14px;
-  border-radius: 10px;
-  background: var(--surface);
-  box-shadow: var(--shadow-raised);
-  animation: md-enter var(--duration) var(--ease);
-}
-
-.graph-detail-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.graph-detail-label {
-  overflow: hidden;
-  color: var(--ink);
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.graph-detail-reason {
-  margin: 0;
-  color: var(--signal-ink);
-  font-size: var(--text-caption);
-}
-
-.graph-detail-facts {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
-  margin: 0;
-}
-
-.graph-detail-facts div {
-  min-width: 0;
-}
-
-.graph-detail-facts dt {
-  color: var(--ink-muted);
-  font-size: 11px;
-}
-
-.graph-detail-facts dd {
-  margin: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .graph-node-glow {
   fill: rgba(68, 180, 139, 0.12);
   stroke: var(--tone-running);
@@ -316,12 +259,6 @@
   }
   100% {
     opacity: 0;
-  }
-}
-
-@media (max-width: 600px) {
-  .graph-detail-facts {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 

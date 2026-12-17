@@ -4,14 +4,15 @@
  * Every node carries its cell's state, so a parameter edit shows as a wave: the
  * dependents turn outdated, then queued and running as executions arrive, then
  * current again. Selecting a node lights the cells it depends on and the cells that
- * depend on it. On a composite host, an edge between engines is a handoff, and once a
- * run's segment reports the bytes that crossed it, the edge names their size.
+ * depend on it, and the Variables view shows what it defines and read. On a
+ * composite host, an edge between engines is a handoff, and once a run's segment
+ * reports the bytes that crossed it, the edge names their size.
  *
  * @module
  */
 import { Mount, UiSchema } from "effect/ui";
 import { Html } from "effect/ui/html";
-import { Dot, Logo, Tag } from "@mori/design";
+import { Dot, Logo } from "@mori/design";
 import { cellEngineLabel, cellLogo } from "../../engines.ts";
 import * as Composite from "@mori/view/Composite";
 import * as Notebook from "@mori/view/Notebook";
@@ -31,13 +32,7 @@ import {
   resultsOf,
   touch,
 } from "../../components/Afterglow.ts";
-import {
-  duration,
-  explain,
-  reasonText,
-  statusText,
-  transferText,
-} from "@mori/render/Result";
+import { duration, statusText, transferText } from "@mori/render/Result";
 import { fit, graphLayout, nodeHeight, nodeWidth } from "./layout.ts";
 import "./graph.css";
 
@@ -115,75 +110,6 @@ const GraphViewDef = Html.component({
     },
   },
 });
-
-const Detail = GraphViewDef.fragment(
-  (h, snapshot: Snapshot.Snapshot, cell: Snapshot.Cell) => {
-    const up = Snapshot.upstream(snapshot, cell.id).size;
-    const down = Snapshot.downstream(snapshot, cell.id).size;
-    const received = Composite.received(snapshot).get(cell.id) ?? [];
-
-    return h.aside
-      .class("graph-detail")
-      .attr("aria-label", "Selected cell")
-      .children(
-        h.div
-          .class("graph-detail-head")
-          .children(
-            Dot(h, cell.status),
-            h.span.class("graph-detail-label md-mono").children(cell.label),
-            cell.engine !== null &&
-              h.span.class("md-caption").children(cellEngineLabel(cell.engine)),
-            Tag(h, cell.status).children(graphStatus(cell)),
-          ),
-        cell.status === "outdated" &&
-          h.p
-            .class("graph-detail-reason")
-            .children(
-              cell.detail === null
-                ? cell.reason === null
-                  ? ""
-                  : reasonText[cell.reason]
-                : (({ cause, via }) =>
-                    via.length === 0 ? cause : `${cause}, via ${via.join(" → ")}`)(
-                    explain(cell.detail),
-                  ),
-            ),
-        h.dl
-          .class("graph-detail-facts")
-          .children(
-            h.div.children(
-              h.dt.children("defines"),
-              h.dd.class("md-data").children(cell.defs.join(", ") || "–"),
-            ),
-            h.div.children(
-              h.dt.children("reads"),
-              h.dd
-                .class("md-data")
-                .children(cell.refs.filter((ref) => ref !== "mo").join(", ") || "–"),
-            ),
-            h.div.children(
-              h.dt.children("upstream"),
-              h.dd.class("md-data").children(String(up)),
-            ),
-            h.div.children(
-              h.dt.children("downstream"),
-              h.dd.class("md-data").children(String(down)),
-            ),
-            received.length > 0 &&
-              h.div.children(
-                h.dt.children("received"),
-                h.dd
-                  .class("md-data")
-                  .children(
-                    received
-                      .map((input) => `${input.name} ${transferText(input)}`)
-                      .join(" · "),
-                  ),
-              ),
-          ),
-      );
-  },
-);
 
 const Canvas = GraphViewDef.fragment(
   (
@@ -427,7 +353,6 @@ export const GraphView = GraphViewDef.make({
       onFailure: () =>
         h.p.class("view-empty").children("The document's stream stopped."),
       onSuccess: ({ value: snapshot }) => {
-        const selected = Snapshot.cell(snapshot, h.props.selected);
         const hasHandoffs = snapshot.composite && Composite.handoffs(snapshot).size > 0;
 
         return h.div
@@ -463,7 +388,6 @@ export const GraphView = GraphViewDef.make({
                     ),
                   )
                   .children(Canvas(h, snapshot, model.glowing, model.width)),
-            selected !== undefined && Detail(h, snapshot, selected),
           );
       },
     }),

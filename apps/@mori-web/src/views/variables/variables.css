@@ -1,8 +1,130 @@
 /* Narrow panes drop the revision, then the type, so the value keeps its room. */
 .vars {
-  padding: 4px 0 40px;
+  padding: 0 0 40px;
   overflow-x: auto;
   container-type: inline-size;
+}
+
+.vars-empty {
+  padding: 32px 20px;
+  color: var(--ink-muted);
+  text-align: center;
+}
+
+/* The selected cell's section keeps one line without a selection, so a selection
+   grows it in place and the names below keep their order. */
+.vars-selected {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--hairline);
+  font-size: var(--text-caption);
+}
+
+.vars-selected-head,
+.vars-read-path,
+.vars-read-source,
+.vars-read-revision {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 8px;
+  min-width: 0;
+}
+
+.vars-selected-label {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: var(--text-ui);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vars-selected-execution,
+.vars-selected-note,
+.vars-read-revision {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+.vars-selected-reason {
+  margin: 0;
+  color: var(--signal-ink);
+}
+
+.vars-facts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.vars-facts div {
+  min-width: 0;
+}
+
+.vars-facts dt {
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+.vars-facts dd {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vars-reads {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.vars-read {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  margin-inline-start: calc(var(--read-depth) * 12px);
+  padding: 8px 10px;
+  border: 1px solid var(--hairline-faint);
+  border-inline-start: 2px solid var(--hairline-strong);
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+
+.vars-read[data-transfer] {
+  border-inline-start-color: var(--engine-sql);
+}
+
+.vars-read-path {
+  color: var(--ink);
+}
+
+.vars-read-name {
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.vars-engine,
+.vars-transfer {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+.vars-transfer {
+  color: var(--engine-sql);
 }
 
 .vars-table {
@@ -141,5 +263,9 @@
   .vars-table th:nth-child(3),
   .vars-type {
     display: none;
+  }
+
+  .vars-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

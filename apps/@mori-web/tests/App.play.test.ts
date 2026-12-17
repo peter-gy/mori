@@ -18,14 +18,14 @@ import {
   flow,
   graph,
   inputs,
-  lineage,
   notebook,
   results,
   runs,
+  variables,
 } from "../src/views/registry.ts";
 import { forecast, tier } from "./notebooks.ts";
 
-const views = [graph, flow, lineage, runs] as const;
+const views = [graph, flow, runs, variables] as const;
 const Web = App.makeNoDeps<View.Requirements<(typeof views)[number]>>(views);
 
 const NoopHtmlHost = Layer.succeed(Html.Host, {
@@ -504,20 +504,22 @@ it.layer(workspace.layer, { buildPerTest: true })("App", (it) => {
   );
 });
 
-const composite = host("/h/py/n/n1?panes=graph,lineage,runs", tier());
+const composite = host("/h/py/n/n1?panes=graph,variables,runs", tier());
 
 it.layer(composite.layer, { buildPerTest: true })("Composite workspace", (it) => {
   it.effect(
-    "selects a producer in Lineage and highlights it in the Graph and Runs panes",
+    "selects a producer in Variables and highlights it in the Graph and Runs panes",
     () =>
       Effect.gen(function* () {
         const play = yield* HtmlPlay.make(Web, props);
 
         yield* play.click(HtmlLocator.role("button", { name: /^tier, JavaScript/ }));
-        const lineage = region("Lineage view");
-        yield* play.expect(Locator.inside(lineage, Locator.text("update 3"))).toExist();
+        const selected = region("Selected cell");
+        yield* play
+          .expect(Locator.inside(selected, Locator.text("update 3")))
+          .toExist();
         yield* play.click(
-          Locator.inside(lineage, HtmlLocator.role("button", { name: "threshold" })),
+          Locator.inside(selected, HtmlLocator.role("button", { name: "threshold" })),
         );
 
         assert.include(yield* currentUrl, "cell=threshold");

@@ -33,8 +33,6 @@ describe("GraphView", () => {
         .toHaveAttribute("data-state", "outdated")
         .expect(transferred)
         .toHaveAttribute("data-transfer", "")
-        .expect(Locator.text("threshold 3 B JSON, loaded in 2 ms"))
-        .toExist()
         .loaded("notebook", tier("current", "running"))
         .expect(planned)
         .toHaveAttribute("data-state", "flowing");

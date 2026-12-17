@@ -21,7 +21,6 @@ import {
   database,
   graph,
   flow,
-  lineage,
   runs,
   variables,
 } from "./views/registry.ts";
@@ -36,7 +35,6 @@ const views = [
   database,
   graph,
   flow,
-  lineage,
   runs,
   variables,
 ] as const;
