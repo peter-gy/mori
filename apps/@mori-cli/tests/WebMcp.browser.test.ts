@@ -112,6 +112,22 @@ beforeAll(async () => {
       "",
     ].join("\n"),
   );
+  await NodeFs.writeFile(
+    NodePath.join(requests, "held.hurl"),
+    [
+      "# @cell issue",
+      "POST {{github}}/repos/marimo-team/marimo/issues",
+      '{"title": "Hello"}',
+      "HTTP 201",
+      "[Captures]",
+      'number: jsonpath "$.number"',
+      "",
+      "# @cell follow",
+      "GET {{github}}/repos/marimo-team/marimo/issues/{{number}}",
+      "HTTP 200",
+      "",
+    ].join("\n"),
+  );
   const served = await Effect.runPromise(
     Effect.gen(function* () {
       const js = yield* serveHost({
@@ -682,6 +698,26 @@ it("asks the person before an agent runs a manual cell, an unknown one, or code 
     await page.close();
   }
 }, 90_000);
+
+it("lists the cells a manual cell holds in the Runs view, apart from the cells it can run", async () => {
+  const page = await open();
+  try {
+    await workspace(page, "held");
+    await call(page, "workspace_show", { panes: ["runs"] });
+    const stale = page
+      .getByRole("region", { name: "Runs view" })
+      .getByRole("region", { name: "Needs a run" });
+    const waiting = stale.locator('[data-reason="waiting"]');
+    await waiting
+      .getByRole("listitem")
+      .filter({ hasText: "Keeps its last result until you run issue" })
+      .getByText("follow", { exact: true })
+      .waitFor();
+    expect(await waiting.getByRole("button", { name: /^Run / }).count()).toBe(0);
+  } finally {
+    await page.close();
+  }
+}, 60_000);
 
 it("reads the rows a person filtered in one pane through workspace_read and relation_query", async () => {
   const page = await open();

@@ -120,6 +120,8 @@ const notebooks = {
   "unnamed.js":
     canvasNotebook + '\n// @cell\n"first unnamed"\n\n// @cell\n"second unnamed"\n',
   "variables.js": "// @cell rate\nconst rate = 2;\n",
+  "runs.js":
+    "// @cell rate\nconst rate = 2;\n\n// @cell doubled\nrate * 2\n\n// @cell wait\nawait new Promise((resolve) => setTimeout(resolve, 60_000));\n",
   "large-output.js": '// @cell output\n"abc🌱".repeat(7000) + "end of output";\n',
   "named-source.js":
     '// @cell second {"column":1,"disabled":true,"hide_code":true}\n"original"\n\n// @cell first\n42\n',
@@ -1761,8 +1763,105 @@ it("selects the cell that bound a variable with the keyboard", async () => {
   }
 }, 120_000);
 
+it("offers every view but Database without a catalog, names an unregistered pane, and keeps Graph's legend clear on a phone", async () => {
+  const site = await serve({ js: ["model.js"] });
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+
+  try {
+    await page.goto(site.open);
+    const path = await page
+      .getByRole("link", { name: /^model\.js/ })
+      .getAttribute("href");
+    if (path === null) {
+      throw new Error("Expected a workspace link");
+    }
+    const workspace = new URL(path, site.open);
+    workspace.searchParams.set("panes", "graph,flow");
+    workspace.searchParams.set("cell", "rate");
+    await page.goto(workspace.toString());
+
+    await page.getByText('No view is registered as "flow".').waitFor();
+    const graph = page.getByRole("region", { name: "Graph view" });
+    await expect
+      .poll(() =>
+        graph.getByRole("button", { name: /^rate,/ }).getAttribute("aria-pressed"),
+      )
+      .toBe("true");
+    expect(await graph.getByRole("region", { name: "Selected cell" }).count()).toBe(0);
+    const legend = await graph.getByRole("list", { name: "Legend" }).boundingBox();
+    const drawing = await graph.locator(".graph-scroll").boundingBox();
+    if (legend === null || drawing === null) {
+      throw new Error("Expected the legend and the drawing on screen");
+    }
+    expect(legend.y + legend.height).toBeLessThanOrEqual(drawing.y);
+
+    await graph.getByRole("combobox", { name: "View: Graph" }).click();
+    const offered = (title: string) =>
+      page.getByRole("option", { name: new RegExp(`^${title}\\b`) }).count();
+    for (const title of [
+      "Notebook",
+      "Inputs",
+      "Results",
+      "Canvas",
+      "Graph",
+      "Runs",
+      "Variables",
+    ]) {
+      expect(await offered(title), title).toBe(1);
+    }
+    for (const title of ["Flow", "Lineage", "Freshness"]) {
+      expect(await offered(title), title).toBe(0);
+    }
+  } finally {
+    await page.close();
+  }
+}, 60_000);
+
+it("runs one cell that needs a run from Runs and cancels a run in progress", async () => {
+  const site = await serve({ js: ["runs.js"] });
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+
+  try {
+    await page.goto(site.open);
+    const path = await page
+      .getByRole("link", { name: /^runs\.js/ })
+      .getAttribute("href");
+    if (path === null) {
+      throw new Error("Expected a workspace link");
+    }
+    const workspace = new URL(path, site.open);
+    workspace.searchParams.set("panes", "runs");
+    await page.goto(workspace.toString());
+    const runs = page.getByRole("region", { name: "Runs view" });
+    const stale = runs.getByRole("region", { name: "Needs a run" });
+    const never = stale.locator('[data-reason="unexecuted"]');
+    await expect
+      .poll(() => never.getByRole("button", { name: /^Run / }).count())
+      .toBe(3);
+
+    // The host runs doubled with rate, which it reads.
+    await never.getByRole("button", { name: "Run rate", exact: true }).click();
+    await expect
+      .poll(() => never.getByRole("button", { name: /^Run / }).allTextContents())
+      .toHaveLength(1);
+    expect(await never.getByRole("button", { name: "Run wait" }).count()).toBe(1);
+    const history = runs.getByRole("region", { name: "Recent runs" });
+    await history.getByRole("article").filter({ hasText: "rate" }).first().waitFor();
+    // No row moves when a count changes, since the counts sit in fixed columns.
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+
+    await never.getByRole("button", { name: "Run wait", exact: true }).click();
+    const running = history.getByRole("article").filter({ hasText: "wait" }).first();
+    await running.getByRole("button", { name: "Cancel" }).click();
+    await expect.poll(() => running.getAttribute("data-status")).toBe("completed");
+    await running.locator("header").getByText("cancelled", { exact: true }).waitFor();
+  } finally {
+    await page.close();
+  }
+}, 60_000);
+
 it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
-  "names the engine that bound each variable in a composite notebook",
+  "names the engine that bound each variable and the transfer the selected cell read",
   async () => {
     const site = await serve({ compose: true });
     const page = await browser.newPage();
@@ -1796,6 +1895,15 @@ it.skipIf(process.env.MARIMO_CHECKOUT === undefined)(
       await expect
         .poll(() => origin("area").getAttribute("alt"), { timeout: 30_000 })
         .toBe("JavaScript");
+
+      // Selecting the cell shows the bytes JavaScript received from DuckDB for it.
+      await variables.getByRole("button", { name: "area", exact: true }).click();
+      const selected = variables.getByRole("region", { name: "Selected cell" });
+      await selected.getByText(/^Transfer · \d+ B JSON, loaded in /).waitFor();
+      await selected.getByRole("button", { name: "width", exact: true }).click();
+      await expect
+        .poll(() => new URL(page.url()).searchParams.get("cell"))
+        .toBe("width");
     } finally {
       await page.close();
     }
