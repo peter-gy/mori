@@ -93,6 +93,34 @@ describe("a store's ledger", () => {
     expect(await exists("a.js")).toBe(false);
   });
 
+  it("removes what a notebook that stayed listed holds now, after a refused deletion and a save", async () => {
+    const ledger = Files.ledger();
+
+    ledger.own("a.js", await Files.create(root, "a.js", "a"));
+    await expect(locked(() => ledger.delete(root, "n1", "a.js"))).rejects.toThrow();
+    const saved = await Files.save(root, "a.js", "saved", undefined, undefined);
+    if (saved.kind !== "saved") {
+      throw new Error("The save did not save");
+    }
+    ledger.refresh("a.js", saved.file);
+
+    expect(await ledger.delete(root, "n1", "a.js")).toBe("a.js");
+    expect(await exists("a.js")).toBe(false);
+  });
+
+  it("removes what a notebook that stayed listed holds now, after a refused deletion and a move", async () => {
+    const ledger = Files.ledger();
+
+    const file = await Files.create(root, "a.js", "a");
+    ledger.own("a.js", file);
+    await expect(locked(() => ledger.delete(root, "n1", "a.js"))).rejects.toThrow();
+    await Files.move(root, "a.js", "b.js", file);
+    ledger.move("a.js", "b.js");
+
+    expect(await ledger.delete(root, "n1", "b.js")).toBe("b.js");
+    expect(await exists("b.js")).toBe(false);
+  });
+
   it("leaves a later handout of the path to its own notebook", async () => {
     const ledger = Files.ledger();
 

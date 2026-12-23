@@ -750,11 +750,12 @@ export interface Ledger {
    * deletion released, or null when it released none.
    *
    * `path` is the notebook's path while the catalog lists it, and null once it left.
-   * The first attempt records what the deletion owes: the path, its handout, and its
-   * file. Every attempt acts on that alone. It removes the file while the path still
-   * belongs to that handout and still names that file, and once another notebook took
-   * the path, or the file went or was replaced, it removes nothing. An attempt that
-   * fails leaves the deletion owed.
+   * An attempt with a path records what the deletion owes: the path, its handout, and the
+   * file there now, which a save or a move may have changed since an earlier attempt.
+   * One without a path acts on what the last such attempt recorded. An attempt removes
+   * the file while the path still belongs to that handout and still names that file, and
+   * once another notebook took the path, or the file went or was replaced, it removes
+   * nothing. An attempt that fails leaves the deletion owed.
    */
   readonly delete: (
     root: string,
@@ -801,7 +802,7 @@ export function ledger(): Ledger {
       let obligation = owed.get(notebookId);
       const entry = path === null ? undefined : owned.get(path);
 
-      if (obligation === undefined && path !== null && entry !== undefined) {
+      if (path !== null && entry !== undefined) {
         obligation = { path, token: entry.token, file: entry.file };
         owed.set(notebookId, obligation);
       }

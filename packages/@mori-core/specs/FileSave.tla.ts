@@ -26,7 +26,7 @@
  * with the file, and so is a write into a file that no longer has a name. Both need a
  * descriptor opened before the save let go of the file.
  *
- * @covers packages/@mori-core/src/Files.ts a41a05f5a108d4e6
+ * @covers packages/@mori-core/src/Files.ts 4a5b2cabaaa06ffd
  * @covers packages/@mori-core/src/internal/names.ts 7703b1b6308fb68b
  * @covers packages/@mori-core/src/FileStore.ts 982348875645e7bd
  * @bounds one save, one program that opens the path twice, writes twice, and renames over or removes the path twice, one reader
