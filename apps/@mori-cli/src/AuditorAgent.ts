@@ -138,12 +138,13 @@ export interface Options {
   readonly patch?: boolean | undefined;
   /** Whether to publish the report as a custom event. Defaults to true. */
   readonly emit?: boolean | undefined;
-  /** The id of the summary cell. Defaults to `mori_audit`. */
-  readonly summaryCell?: string | undefined;
   /** How long to wait for the stream, the runtime, and runs, in ms. Defaults to 30 s. */
   readonly timeout?: number | undefined;
   readonly fetch?: typeof globalThis.fetch | undefined;
 }
+
+/** The id of the cell the auditor writes its report into. */
+const summaryCell = "mori_audit";
 
 /** What the auditor found in one state of the notebook. */
 export interface Findings {
@@ -159,7 +160,6 @@ export interface Findings {
 /** A connected auditor whose steps can run one at a time. */
 interface Auditor {
   readonly session: Session.NotebookSession;
-  readonly summaryCell: string;
   /** Audits the notebook as the session last saw it. */
   readonly inspect: Effect.Effect<Findings>;
   /** Runs the stale cells the findings name, when the runtime and permissions allow it. */
@@ -213,7 +213,7 @@ function runOrder(findings: Findings): ReadonlyArray<string> {
  *
  * Ignores the summary cell, whose content is the previous report.
  */
-function inspect(state: Session.NotebookState, summaryCell = "mori_audit"): Findings {
+function inspect(state: Session.NotebookState): Findings {
   const order = Session.cells(state)
     .map((cell) => cell.id)
     .filter((id) => id !== summaryCell);
@@ -224,6 +224,32 @@ function inspect(state: Session.NotebookState, summaryCell = "mori_audit"): Find
 
   return { state, graph, freshness, residency, stale };
 }
+
+/**
+ * The summary cell's code as an edit against `state`. A new summary cell goes last
+ * with a `set_order` against the order the auditor read, so the edit fails when
+ * another client added or moved a cell the summary does not describe.
+ */
+const changes = (state: Session.NotebookState, code: string) => {
+  const planned = Edit.plan(
+    state,
+    Edit.read(state),
+    state.cells.has(summaryCell)
+      ? [{ kind: "replace_cell", cell: { id: summaryCell, code } }]
+      : [
+          { kind: "create_cell", cell: { id: summaryCell, code } },
+          {
+            kind: "set_order",
+            order: [...(state.document?.order ?? []), summaryCell],
+          },
+        ],
+  );
+  return Result.isSuccess(planned)
+    ? Effect.succeed(planned.success.changes)
+    : Effect.fail(
+        new AuditError({ message: planned.failure.message, cause: planned.failure }),
+      );
+};
 
 /** The report for a set of findings and what the auditor did about them. */
 export function report(
@@ -358,7 +384,6 @@ function summarize(report: Report): string {
 /** Connects an auditor for the lifetime of the scope. */
 export const make = Effect.fnUntraced(function* (options: Options) {
   const name = options.name ?? "mori-auditor";
-  const summaryCell = options.summaryCell ?? "mori_audit";
   const timeout = options.timeout ?? 30_000;
 
   const client = Session.connect({
@@ -459,7 +484,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         break;
       }
 
-      current = inspect(session.state, summaryCell);
+      current = inspect(session.state);
 
       if (current.stale.length === 0) {
         break;
@@ -468,32 +493,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
     return runId === null ? null : { run_id: runId, cells, outcome };
   });
-
-  /**
-   * The summary cell's code as an edit against `state`. A new summary cell goes last
-   * with a `set_order` against the order the auditor read, so the edit fails when
-   * another client added or moved a cell the summary does not describe.
-   */
-  const changes = (state: Session.NotebookState, code: string) => {
-    const planned = Edit.plan(
-      state,
-      Edit.read(state),
-      state.cells.has(summaryCell)
-        ? [{ kind: "replace_cell", cell: { id: summaryCell, code } }]
-        : [
-            { kind: "create_cell", cell: { id: summaryCell, code } },
-            {
-              kind: "set_order",
-              order: [...(state.document?.order ?? []), summaryCell],
-            },
-          ],
-    );
-    return Result.isSuccess(planned)
-      ? Effect.succeed(planned.success.changes)
-      : Effect.fail(
-          new AuditError({ message: planned.failure.message, cause: planned.failure }),
-        );
-  };
 
   const patch = Effect.fnUntraced(function* (findings: Findings, draft: Report) {
     if (options.patch !== true || !Session.permits(findings.state, "notebook.edit")) {
@@ -547,7 +546,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       if (base.cells.has(summaryCell)) {
         return { ...written, summary: null };
       }
-      written = report(inspect(base, summaryCell), {
+      written = report(inspect(base), {
         auditor: draft.auditor,
         run: draft.run,
       });
@@ -580,8 +579,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
   const auditor: Auditor = {
     session,
-    summaryCell,
-    inspect: Effect.sync(() => inspect(session.state, summaryCell)),
+    inspect: Effect.sync(() => inspect(session.state)),
     run,
     patch,
     emit,
@@ -603,8 +601,8 @@ export const audit = Effect.fnUntraced(function* (options: Options) {
   const done = { auditor: options.name ?? "mori-auditor", run: ran };
   const draft = report(after, done);
   const final =
-    before.state.cells.get(auditor.summaryCell)?.etag ===
-    after.state.cells.get(auditor.summaryCell)?.etag
+    before.state.cells.get(summaryCell)?.etag ===
+    after.state.cells.get(summaryCell)?.etag
       ? yield* auditor.patch(after, draft)
       : draft;
   yield* auditor.emit(final);
