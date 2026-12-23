@@ -87,9 +87,14 @@ export const open = Effect.fnUntraced(function* (
     if (current !== previous) {
       if (decisions.sidecar === "reload") {
         const content = yield* attempt(async () => decode(current));
-        previous = current;
 
-        return content;
+        return {
+          kind: "reloaded" as const,
+          ...content,
+          adopted: Effect.sync(() => {
+            previous = current;
+          }),
+        };
       }
 
       if (decisions.sidecar !== "overwrite") {

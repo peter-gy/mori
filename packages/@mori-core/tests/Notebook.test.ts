@@ -1154,6 +1154,7 @@ group("documents", () => {
         mock: {
           save: (document) =>
             Effect.succeed({
+              kind: "rewritten",
               cells: [...document.cells.values()].map((current) => ({
                 id: current.id,
                 code: current.code.toUpperCase(),
@@ -2086,7 +2087,10 @@ group("documents saved concurrently", () => {
     Effect.gen(function* () {
       const { host, notebook } = yield* setup({
         mock: {
-          save: (state) => Effect.sleep(150).pipe(Effect.as({ cells: upper(state) })),
+          save: (state) =>
+            Effect.sleep(150).pipe(
+              Effect.as({ kind: "rewritten" as const, cells: upper(state) }),
+            ),
         },
       });
 

@@ -6,7 +6,7 @@
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
+import { afterEach, assert, beforeEach, describe, expect, it } from "@effect/vitest";
 import { vi } from "vite-plus/test";
 import * as Document from "@mori/core/Document";
 import { Protocol } from "@mori/core";
@@ -73,6 +73,32 @@ describe("a sidecar save", () => {
           "theirs",
         );
       }),
+  );
+
+  it.effect("asks again until the document took the reloaded cells", () =>
+    Effect.gen(function* () {
+      const file = NodePath.join(dir, "db.sqlite.mori.json");
+      const sidecar = yield* Sidecar.open(file, [cell("SELECT 1")]);
+      const theirs = yield* Sidecar.open(file, [cell("SELECT 1")]);
+      yield* theirs.save(document("SELECT 2"), {});
+      const reload = Effect.gen(function* () {
+        const saved = yield* sidecar.save(document("SELECT 3"), { sidecar: "reload" });
+        assert(saved?.kind === "reloaded");
+        expect(saved.cells.map(({ code }) => code)).toEqual(["SELECT 2"]);
+        return saved;
+      });
+
+      // The document changed meanwhile and kept its own cells.
+      yield* reload;
+      const problem = yield* Effect.flip(sidecar.save(document("SELECT 4"), {}));
+      expect(problem).toBeInstanceOf(Protocol.Problems.DecisionRequiredProblem);
+
+      yield* (yield* reload).adopted;
+      yield* sidecar.save(document("SELECT 5"), {});
+      expect(yield* Effect.promise(() => NodeFs.readFile(file, "utf8"))).toContain(
+        "SELECT 5",
+      );
+    }),
   );
 
   it.effect("saves over the version it read once the user chose to overwrite", () =>

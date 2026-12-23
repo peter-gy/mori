@@ -20,7 +20,7 @@
  * if the live runtime executed it and holds the values it bound and read.
  *
  * @covers packages/@mori-clients/src/Freshness.ts 116efe58e6b76b64
- * @covers packages/@mori-core/src/Notebook.ts c69a5051810e574b
+ * @covers packages/@mori-core/src/Notebook.ts f14abf8a23519224
  * @covers packages/@mori-core/src/internal/executions.ts 21cc93de7de9355e
  * @covers packages/@mori-core/src/Worker.ts a58f2b1803f6f0e6
  * @bounds two cells, two runtimes, three executions, one edit of `a`

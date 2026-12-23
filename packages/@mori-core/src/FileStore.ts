@@ -5,7 +5,8 @@
  * A store creates, saves, moves, and deletes notebook files through {@link Files}, one
  * change at a time. It writes and reads a file's text through the host's format, and
  * remembers the text each file had when the store last read or wrote it. A save of a
- * file that changed since then asks the client to reload or overwrite. A move takes
+ * file that changed since then asks the client to reload or overwrite, and the store
+ * goes on from the reloaded text only once the notebook adopted it. A move takes
  * effect in the store before the catalog publishes it, so a save that follows writes
  * the moved file. A deletion removes only the file the store gave the notebook.
  *
@@ -206,10 +207,20 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             catch: backendError,
           });
 
-          known.set(path, result);
-          ledger.refresh(path, result.file);
+          return {
+            kind: "reloaded" as const,
+            cells: contents.cells,
+            appConfig: contents.appConfig,
+            // The file keeps its identity when the notebook moved meanwhile.
+            adopted: Effect.sync(() => {
+              const now = location(notebookId);
 
-          return { cells: contents.cells, appConfig: contents.appConfig };
+              if (now !== null) {
+                known.set(now, { text: result.text, file: result.file });
+                ledger.refresh(now, result.file);
+              }
+            }),
+          };
         }
 
         ledger.refresh(path, result.file);

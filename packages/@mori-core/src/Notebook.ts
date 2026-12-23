@@ -1997,32 +1997,39 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             yield* require();
             const current = yield* Ref.get(document);
 
-            const rewritten =
-              saved?.cells !== undefined || saved?.appConfig !== undefined;
-
-            if (rewritten && current.etag === saving.etag) {
-              const applied = Document.replace(current, {
+            if (saved?.kind === "reloaded") {
+              // The client chose the store's content over the revision it knew, so an
+              // edit made meanwhile is never dropped with it. The store keeps its
+              // baseline, and the next save asks again.
+              if (current.etag !== saving.etag) {
+                return yield* stale(
+                  0,
+                  null,
+                  "The document changed while the save reloaded it",
+                );
+              }
+              yield* saved.adopted;
+            }
+            const adopt = (state: Document.State) =>
+              Document.replace(state, {
                 cells:
-                  saved.cells ?? [...current.cells.values()].map(Document.cellInput),
-                appConfig: saved.appConfig,
+                  saved?.cells ?? [...state.cells.values()].map(Document.cellInput),
+                appConfig: saved?.appConfig,
                 saved: true,
               });
+
+            if (saved && current.etag === saving.etag) {
+              const applied = adopt(current);
 
               yield* publishChanged(current, applied, requestId);
 
               return response(applied.cells);
             }
 
-            // The document changed while the store wrote it. The store holds what the
-            // save wrote, so that revision's etag is the saved one, and the newer
-            // edits stay in the document.
-            const stored = rewritten
-              ? Document.replace(saving, {
-                  cells:
-                    saved.cells ?? [...saving.cells.values()].map(Document.cellInput),
-                  appConfig: saved.appConfig,
-                }).state.etag
-              : saving.etag;
+            // The document may have changed while the store wrote it. The store holds
+            // what the save wrote, so that revision's etag is the saved one, and the
+            // newer edits stay in the document.
+            const stored = saved ? adopt(saving).state.etag : saving.etag;
 
             yield* Ref.set(document, Document.markSaved(current, stored));
             refresh(requestId);

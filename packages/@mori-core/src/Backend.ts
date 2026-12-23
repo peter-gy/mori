@@ -301,11 +301,29 @@ export interface CodeRun {
   readonly code: string;
 }
 
-/** Content a save rewrote, such as formatted code, for the notebook to adopt. */
-export interface Saved {
-  readonly cells?: ReadonlyArray<Protocol.CellInput> | undefined;
-  readonly appConfig?: Readonly<Record<string, Protocol.Json>> | undefined;
-}
+/** Content a save hands back for the notebook to adopt. */
+export type Saved =
+  | {
+      /** The store wrote the revision in another form, such as formatted code. */
+      readonly kind: "rewritten";
+      /** Defaults to the cells that were saved. */
+      readonly cells?: ReadonlyArray<Protocol.CellInput> | undefined;
+      /** Defaults to the app config that was saved. */
+      readonly appConfig?: Readonly<Record<string, Protocol.Json>> | undefined;
+    }
+  | {
+      /** The store wrote nothing, and holds this content of another program. */
+      readonly kind: "reloaded";
+      readonly cells: ReadonlyArray<Protocol.CellInput>;
+      /** Defaults to the app config of the revision that was to be saved. */
+      readonly appConfig?: Readonly<Record<string, Protocol.Json>> | undefined;
+      /**
+       * Runs as the notebook adopts the content, which is when the store may take it as
+       * what the next save builds on. The notebook does not adopt it when the document
+       * changed during the save, and that save fails with `PreconditionFailedProblem`.
+       */
+      readonly adopted: Effect.Effect<void>;
+    };
 
 /**
  * The commands a notebook sends to its engine.
@@ -501,7 +519,8 @@ export interface Backend<Prepared = void> {
    * Writes a revision to the store.
    *
    * Fail with `DecisionRequiredProblem` when the store changed since it was last read,
-   * offering to overwrite or reload. Without `save`, saving records the revision as
+   * offering to overwrite or reload. Answers nothing when the store holds the revision as
+   * it is. Without `save`, saving records the revision as
    * saved in memory.
    */
   readonly save?:

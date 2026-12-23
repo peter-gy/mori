@@ -150,6 +150,13 @@ the host to leave one out for every notebook. Add `analyze` to publish each cell
 references, and parents, `syntax` to declare each cell's language, source
 parameters, and SQL span as `mori.syntax`, and `save` to write revisions to a store.
 
+A `save` that wrote the revision in another form answers `rewritten` with the content for
+the notebook to adopt. One that found another program's version and was told to take it
+answers `reloaded` with that content and an `adopted` effect. The notebook runs the
+effect when it adopts the content, and only then may the store build the next save on
+it. When the document changed during the save, the notebook keeps its edits, the save
+fails with `PreconditionFailedProblem`, and the next save asks again.
+
 A backend reports `DocumentChanged` when the store changes outside the host, and
 `VariableUpdated` when a value changes without a run, which outdates the results
 that read it.
