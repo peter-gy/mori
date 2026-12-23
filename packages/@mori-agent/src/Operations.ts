@@ -16,6 +16,7 @@ import type {
   Result as Reply,
   SetConfigurationPayload,
 } from "@mori/clients/Client";
+import { mayHaveRun } from "@mori/clients/Mutations";
 import { StaleBindingProblem } from "@mori/protocol/Bindings";
 import { StaleRelationProblem } from "@mori/protocol/Relations";
 import * as Sql from "@mori/protocol/Sql";
@@ -77,10 +78,6 @@ const refusal = (error: unknown): Failure.Failure | undefined =>
 
 const unread = (error: unknown) => refusal(error) ?? Failure.unreachable(error);
 
-/** A host answers 501 for an operation it does not have, and did nothing then. */
-const uncertain = ({ status }: { readonly status: number }) =>
-  status >= 500 && status !== 501;
-
 type Send<A, P> = (signal: AbortSignal) => Promise<Reply<A, P>>;
 
 /** The client refused to build a request, so none went out. */
@@ -113,7 +110,9 @@ const change = <A, P>(send: Send<A, P>) =>
       }
       const failure = unread(result.problem);
       return Effect.fail(
-        uncertain(failure.problem) ? Failure.uncertain(failure.problem) : failure,
+        mayHaveRun(failure.problem.status)
+          ? Failure.uncertain(failure.problem)
+          : failure,
       );
     }),
   );

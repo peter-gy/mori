@@ -32,6 +32,7 @@ import { Button } from "@mori/design";
 import { kitStyles } from "@mori/design/Kit";
 import { sx } from "@mori/design/sx";
 import * as stylex from "@stylexjs/stylex";
+import { mayHaveRun } from "@mori/clients/Mutations";
 import * as Notebook from "@mori/view/Notebook";
 import * as Failure from "@mori/agent/Failure";
 import { Schema } from "effect";
@@ -107,7 +108,7 @@ const saved: Bridge.Answer = { _tag: "Confirmed", result: { saved: true } };
 const failed = (error: Notebook.OperationFailed): Bridge.Answer => ({
   _tag: "Confirmed",
   result:
-    error.status === 0 || error.status >= 500
+    error.status === 0 || mayHaveRun(error.status)
       ? Failure.unknown(error.detail ?? error.title)
       : Failure.local(
           error.title,

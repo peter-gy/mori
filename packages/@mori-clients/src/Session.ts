@@ -490,6 +490,28 @@ export class HostSession {
   }
 }
 
+/** The notebook a reference names: an id, a project-relative path, or a name. */
+export function notebookNamed(
+  notebooks: Iterable<NotebookOutput>,
+  reference: string,
+): NotebookOutput | undefined {
+  const all = [...notebooks];
+  const exact =
+    all.find((notebook) => notebook.id === reference) ??
+    all.find((notebook) => notebook.path === reference) ??
+    all.find((notebook) => notebook.name === reference);
+  if (exact !== undefined) {
+    return exact;
+  }
+  const ending = all.filter(
+    (notebook) =>
+      notebook.path !== null &&
+      (notebook.path.endsWith(`/${reference}`) ||
+        notebook.path.split("/").at(-1) === reference),
+  );
+  return ending.length === 1 ? ending[0] : undefined;
+}
+
 /** The attachments of each notebook in a catalog, by notebook id. */
 export function attachmentsByNotebook(
   state: CatalogState,

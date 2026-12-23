@@ -91,24 +91,6 @@ const decodeUnknownData = (raw: string): Schema.Json => {
   return EffectResult.isSuccess(decoded) ? decoded.success : raw;
 };
 
-/** The members every RFC 9457 problem has, whoever defined its type. */
-const AnyProblem = Schema.Struct({
-  type: Schema.String,
-  title: Schema.String,
-  status: Schema.Number,
-});
-
-/**
- * Whether an error is a problem that says the host did not accept the request.
- *
- * Any RFC 9457 problem with a 4xx status is, whether the protocol, a feature or a newer
- * host defines its type. After a transport failure or a 5xx the host may have done the
- * work, so the outcome is unknown.
- */
-export function isDefinitiveRejection(error: unknown): error is typeof AnyProblem.Type {
-  return Schema.is(AnyProblem)(error) && error.status >= 400 && error.status < 500;
-}
-
 /** A host refused a stream request or answered it with another media type. */
 export class StreamRefused extends Schema.TaggedError<StreamRefused>()(
   "StreamRefused",

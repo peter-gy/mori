@@ -4,7 +4,7 @@
  * A host does the work of a request once per `Idempotency-Key` and answers a repeat
  * with the original reply. {@link make} wraps an HTTP client so that each request with
  * such a key has a deadline and goes out again with the same key while its outcome is
- * uncertain: no answer arrived, an answer broke off, or it was a 5xx. A request the
+ * uncertain: no answer arrived, an answer broke off, or it was a 5xx other than 501. A request the
  * client gives up on, or the caller aborts, leaves its key behind. The next request
  * with the same method, address, precondition and body takes that key instead of its
  * own, so a person who tries again never repeats work the host already did. Any other
@@ -52,7 +52,14 @@ interface Uncertain {
   readonly since: number;
 }
 
-/** A 5xx answer, kept to settle with when no try gets a better one. */
+/**
+ * Whether a host that answered `status` may have done the work it was asked for.
+ *
+ * A 5xx leaves that open, except 501, which says the host does not offer the operation.
+ */
+export const mayHaveRun = (status: number): boolean => status >= 500 && status !== 501;
+
+/** An answer that leaves the outcome open, kept to settle with when no try gets a better one. */
 class ServerFailed {
   readonly _tag = "ServerFailed";
   readonly response: HttpClientResponse.HttpClientResponse;
@@ -123,16 +130,13 @@ export function make(http: HttpClient.HttpClient): HttpClient.HttpClient {
         Effect.tap((response) => response.arrayBuffer),
         within(Duration.sum(tryFor, upload), request),
         Effect.flatMap((response) =>
-          response.status >= 500
+          mayHaveRun(response.status)
             ? Effect.fail(new ServerFailed(response))
             : Effect.succeed(response),
         ),
         Effect.retry({
           schedule: backoff,
           times: 3,
-          // A 501 says the host does not offer the operation, which no retry changes.
-          while: (error) =>
-            error._tag !== "ServerFailed" || error.response.status !== 501,
         }),
         // Room for one more whole upload after a try that failed late.
         within(Duration.sum(giveUpAfter, Duration.times(upload, 2)), request),

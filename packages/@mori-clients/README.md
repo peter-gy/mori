@@ -44,7 +44,7 @@ if (Result.isSuccess(planned)) {
 
 ## Requests that lose their answer
 
-A `Client` makes the `Idempotency-Key` of every mutation. When no answer arrives within 20 seconds, the answer breaks off, or it is a 5xx, the host may or may not have done the work, so the client sends the request again with the same key, up to three times within a minute. After that the promise rejects, or answers the 5xx, and the outcome is unknown. The client keeps the key for four minutes and gives it to the next identical request, one with the same operation, target and payload, so trying again never does the work twice. Any other answer settles the request and retires its key. Share one `Client` for each host, since another one knows nothing of its keys.
+A `Client` makes the `Idempotency-Key` of every mutation. When no answer arrives within 20 seconds, the answer breaks off, or it is a 5xx other than 501, the host may or may not have done the work, so the client sends the request again with the same key, up to three times within a minute. After that the promise rejects, or answers the 5xx, and the outcome is unknown. The client keeps the key for four minutes and gives it to the next identical request, one with the same operation, target and payload, so trying again never does the work twice. Any other answer settles the request and retires its key. Share one `Client` for each host, since another one knows nothing of its keys.
 
 ```ts
 const run = () => client.notebook("n1").run({ cells: [{ id: "growth" }] });
@@ -54,7 +54,7 @@ const first = await run().catch(() => undefined);
 const reply = first ?? (await run());
 ```
 
-Keys start with the client's `sessionId`, so `client.isOwnRequest` and `session.isOwnEvent` recognize the events a client's own requests caused. `state.requests` maps each run to the key of the request that made it. `isDefinitiveRejection` says whether an error is a 4xx problem of any type, after which the host has done nothing.
+Keys start with the client's `sessionId`, so `client.isOwnRequest` and `session.isOwnEvent` recognize the events a client's own requests caused. `state.requests` maps each run to the key of the request that made it. `mayHaveRun` from `@mori/clients/Mutations` says whether an answer's status leaves open that the host did the work.
 
 ## Streams that end
 

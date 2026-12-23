@@ -32,6 +32,7 @@ import * as NodeFs from "node:fs/promises";
 import * as NodeUrl from "node:url";
 import * as NodeNet from "node:net";
 import * as NodePath from "node:path";
+import { mayHaveRun } from "@mori/clients/Mutations";
 import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
 import { ClientApi } from "@mori/protocol";
@@ -406,7 +407,7 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
             ? Effect.fail(error)
             : !isProblem(error)
               ? lost(generation, `lost the answer to ${operation}: ${String(error)}`)
-              : error.status >= 500
+              : mayHaveRun(error.status)
                 ? lost(
                     generation,
                     `answered ${operation} with ${error.status}: ${error.detail ?? error._tag}`,

@@ -514,7 +514,8 @@ const statusOf = (record: {
 const hostOf = (listed: ReadonlyArray<Hosts.Host>, reference: string) => {
   const found = listed.filter(
     (host) =>
-      Hosts.resolve(host.catalog.state.notebooks.values(), reference) !== undefined,
+      Session.notebookNamed(host.catalog.state.notebooks.values(), reference) !==
+      undefined,
   );
   const [only] = found;
   return only !== undefined && found.length === 1

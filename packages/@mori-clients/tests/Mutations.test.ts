@@ -203,8 +203,10 @@ describe("mutations", () => {
         problem(501, "urn:marimo:problem:unsupported-operation"),
       );
       yield* runs(client, "a");
+      yield* runs(client, "a");
 
-      assert.strictEqual(keys.length, 1);
+      // Each answer settled its request, so the second one is new work.
+      assert.deepStrictEqual(keys, ["me-1", "me-2"]);
     }),
   );
 });

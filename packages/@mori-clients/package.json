@@ -11,6 +11,7 @@
     "./Session": "./src/Session.ts",
     "./Client": "./src/Client.ts",
     "./MarimoSyntax": "./src/MarimoSyntax.ts",
+    "./Mutations": "./src/Mutations.ts",
     "./testing/Served": "./tests/fixtures.ts"
   },
   "dependencies": {

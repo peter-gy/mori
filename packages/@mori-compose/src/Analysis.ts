@@ -19,6 +19,7 @@
  * @module
  */
 import type * as Document from "@mori/core/Document";
+import { cycles } from "@mori/core/Graph";
 import * as Protocol from "@mori/core/Protocol";
 import { Deferred, Effect, Exit, Schema, Scope, Semaphore } from "effect";
 import * as Grammar from "./Grammar.ts";
@@ -145,60 +146,6 @@ function classify(
     },
     blocked: null,
   };
-}
-
-/** Cells that depend on each other, as strongly connected sets of two or more. */
-function cycles(parents: ReadonlyMap<string, ReadonlyArray<string>>) {
-  const index = new Map<string, number>();
-  const low = new Map<string, number>();
-  const stack: Array<string> = [];
-  const active = new Set<string>();
-  const found: Array<Array<string>> = [];
-
-  const visit = (id: string) => {
-    const at = index.size;
-
-    index.set(id, at);
-    low.set(id, at);
-    stack.push(id);
-    active.add(id);
-
-    for (const parent of parents.get(id) ?? []) {
-      if (!index.has(parent)) {
-        visit(parent);
-        low.set(id, Math.min(low.get(id) ?? at, low.get(parent) ?? at));
-      } else if (active.has(parent)) {
-        low.set(id, Math.min(low.get(id) ?? at, index.get(parent) ?? at));
-      }
-    }
-
-    if (low.get(id) !== at) {
-      return;
-    }
-
-    const members: Array<string> = [];
-
-    for (let member = stack.pop(); member !== undefined; member = stack.pop()) {
-      active.delete(member);
-      members.push(member);
-
-      if (member === id) {
-        break;
-      }
-    }
-
-    if (members.length > 1) {
-      found.push(members);
-    }
-  };
-
-  for (const id of parents.keys()) {
-    if (!index.has(id)) {
-      visit(id);
-    }
-  }
-
-  return found;
 }
 
 /** Makes an analyzer over the engines' projections. Its work runs in the current scope. */

@@ -152,28 +152,6 @@ const random = (bytes: number) =>
     byte.toString(16).padStart(2, "0"),
   ).join("");
 
-/** The notebook a reference names: an id, a project-relative path, or a name. */
-export function resolve(
-  notebooks: Iterable<NotebookOutput>,
-  reference: string,
-): NotebookOutput | undefined {
-  const all = [...notebooks];
-  const exact =
-    all.find((notebook) => notebook.id === reference) ??
-    all.find((notebook) => notebook.path === reference) ??
-    all.find((notebook) => notebook.name === reference);
-  if (exact !== undefined) {
-    return exact;
-  }
-  const ending = all.filter(
-    (notebook) =>
-      notebook.path !== null &&
-      (notebook.path.endsWith(`/${reference}`) ||
-        notebook.path.split("/").at(-1) === reference),
-  );
-  return ending.length === 1 ? ending[0] : undefined;
-}
-
 /**
  * Builds the service over the hosts `find` lists each time the agent looks. A `find`
  * that fails says nothing about which hosts run, so the hosts it listed last stay
@@ -336,12 +314,18 @@ export const make = Effect.fnUntraced(function* (
   const open = (target: { readonly host: string; readonly notebook: string }) =>
     Effect.gen(function* () {
       let found = yield* host(target.host);
-      let record = resolve(found.catalog.state.notebooks.values(), target.notebook);
+      let record = Session.notebookNamed(
+        found.catalog.state.notebooks.values(),
+        target.notebook,
+      );
       // A snapshot may predate the notebook, so a miss reads the catalogs again.
       if (record === undefined && !follow) {
         yield* hosts;
         found = yield* host(target.host);
-        record = resolve(found.catalog.state.notebooks.values(), target.notebook);
+        record = Session.notebookNamed(
+          found.catalog.state.notebooks.values(),
+          target.notebook,
+        );
       }
       if (record === undefined) {
         return yield* Effect.fail(
@@ -405,7 +389,10 @@ export const make = Effect.fnUntraced(function* (
         const record =
           found === undefined
             ? undefined
-            : resolve(found.catalog.state.notebooks.values(), target.notebook);
+            : Session.notebookNamed(
+                found.catalog.state.notebooks.values(),
+                target.notebook,
+              );
         if (found === undefined || record === undefined) {
           return;
         }

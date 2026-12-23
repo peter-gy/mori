@@ -20,7 +20,6 @@
  */
 import * as Session from "@mori/clients/Session";
 import type * as Canvas from "@mori/protocol/Canvas";
-import type { NotebookOutput } from "@mori/protocol/Schemas";
 import * as Gateway from "@mori/view/Gateway";
 import * as Snapshot from "@mori/view/Snapshot";
 import { Cause, Data, Duration, Effect, Exit, Option, RcMap, Schema } from "effect";
@@ -69,28 +68,6 @@ export type Handler = (
 ) => Promise<Answer>;
 
 const decodeBody = Schema.decodeUnknownEffect(Schema.fromJsonString(Api.Body));
-
-/** The notebook a reference names: an id, a project-relative path, or a name. */
-function resolve(
-  notebooks: Iterable<NotebookOutput>,
-  reference: string,
-): NotebookOutput | undefined {
-  const all = [...notebooks];
-  const exact =
-    all.find((notebook) => notebook.id === reference) ??
-    all.find((notebook) => notebook.path === reference) ??
-    all.find((notebook) => notebook.name === reference);
-  if (exact !== undefined) {
-    return exact;
-  }
-  const ending = all.filter(
-    (notebook) =>
-      notebook.path !== null &&
-      (notebook.path.endsWith(`/${reference}`) ||
-        notebook.path.split("/").at(-1) === reference),
-  );
-  return ending.length === 1 ? ending[0] : undefined;
-}
 
 const problem = (status: number, failure: RenderProblem): Answer => ({
   status,
@@ -183,7 +160,10 @@ export const make: Effect.Effect<Handler, never, Render.Service | Scope.Scope> =
                 Effect.tryPromise({
                   try: async () => {
                     await catalog.waitFor((state) => state.phase === "live");
-                    return resolve(catalog.state.notebooks.values(), key.notebook);
+                    return Session.notebookNamed(
+                      catalog.state.notebooks.values(),
+                      key.notebook,
+                    );
                   },
                   catch: (cause) => unreachable(String(cause)),
                 }).pipe(Effect.onInterrupt(() => Effect.sync(() => catalog.close()))),

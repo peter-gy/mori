@@ -1,7 +1,7 @@
 import { UnknownProblem } from "@mori/protocol";
 import { Effect, Schema } from "effect";
 import { describe, expect, it } from "vite-plus/test";
-import { Client, isDefinitiveRejection } from "../src/Client.ts";
+import { Client } from "../src/Client.ts";
 import type { NotebookStreamEvent } from "../src/Client.ts";
 import * as Session from "../src/Session.ts";
 
@@ -115,16 +115,7 @@ describe("Client protocol forward compatibility and attribution", () => {
       if (result.problem._tag === "UnknownProblem") {
         expect(result.problem.extensions).toEqual({ retry_after: 12 });
       }
-      expect(isDefinitiveRejection(result.problem)).toBe(true);
     }
-
-    const serverError = new UnknownProblem({
-      type: "urn:marimo:problem:upstream-down",
-      title: "Upstream unavailable",
-      status: 503,
-      extensions: {},
-    });
-    expect(isDefinitiveRejection(serverError)).toBe(false);
   });
 
   it("passes unknown stream events and marimo extensions cleanly through NotebookSession", async () => {

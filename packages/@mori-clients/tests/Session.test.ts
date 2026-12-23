@@ -1,11 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Schema } from "effect";
-import {
-  EventUnreadable,
-  NotebookRemoved,
-  StreamRefused,
-  isDefinitiveRejection,
-} from "../src/Client.ts";
+import { EventUnreadable, NotebookRemoved, StreamRefused } from "../src/Client.ts";
 import * as Session from "../src/Session.ts";
 import {
   clientOf,
@@ -247,18 +242,4 @@ describe("requests", () => {
       assert.isTrue(session.client.isOwnRequest(session.state.requests.get("r1")));
     }),
   );
-});
-
-describe("isDefinitiveRejection", () => {
-  it("covers every 4xx problem, whoever defined its type", () => {
-    const stale = {
-      type: "urn:mori:problem:stale-binding",
-      title: "Stale binding",
-      status: 412,
-      binding: null,
-    };
-    assert.isTrue(isDefinitiveRejection(stale));
-    assert.isFalse(isDefinitiveRejection({ ...stale, status: 503 }));
-    assert.isFalse(isDefinitiveRejection(new TypeError("fetch failed")));
-  });
 });
