@@ -1,6 +1,8 @@
 import { expect, it } from "@effect/vitest";
+import { Arbitrary, Schema } from "effect";
 import * as Document from "../src/Document.ts";
 import * as Graph from "../src/Graph.ts";
+import * as Ids from "../src/Ids.ts";
 import * as Protocol from "../src/Protocol.ts";
 
 const words = (text: string) => text.split(" ").filter((word) => word !== "");
@@ -150,4 +152,258 @@ it("orders selected cells after their parents and finds what reads from a cell",
   ).toEqual(["a", "b", "c"]);
   expect([...Graph.descendants(graph, ["a"])].toSorted()).toEqual(["b", "c"]);
   expect(Graph.blocking(graph.cells.a)).toBeUndefined();
+});
+
+const ids = ["a", "b", "c", "d"] as const;
+
+const Step = Schema.Union([
+  /** Writes a cell that binds and reads some names, or removes it. */
+  Schema.Struct({
+    kind: Schema.Literal("edit"),
+    cell: Schema.Literals(ids),
+    // Some rewrites keep a cell's names, as an edit to a number does.
+    code: Schema.Literals([
+      "x <-",
+      "x  <-",
+      "y <- x",
+      "y  <- x",
+      "z <- x y",
+      "w <- z q",
+      "q <- w",
+      "y <-",
+    ]),
+    disabled: Schema.Boolean,
+  }),
+  Schema.Struct({ kind: Schema.Literal("remove"), cell: Schema.Literals(ids) }),
+  Schema.Struct({
+    kind: Schema.Literal("run"),
+    /** The cell, or every cell in dependency order. */
+    cell: Schema.Literals([...ids, "all"]),
+    succeeds: Schema.Boolean,
+  }),
+  /** Changes a bound value in place, as scratch code or a commit does. */
+  Schema.Struct({
+    kind: Schema.Literal("update"),
+    name: Schema.Literals(["x", "y", "z", "w", "q"]),
+  }),
+]);
+
+it.prop(
+  "calls a result current exactly when the protocol does and its cell could give it again",
+  [Arbitrary.array(Arbitrary.schema(Step), { minLength: 1, maxLength: 20 })],
+  ([steps]) => {
+    const results = new Graph.Results();
+    const cells = new Map([
+      ["a", { code: "x <-", disabled: false }],
+      ["b", { code: "y <- x", disabled: false }],
+      ["c", { code: "z <- x y", disabled: false }],
+      ["d", { code: "w <- z q", disabled: false }],
+    ]);
+    // What a client of the protocol sees: executions by cell and variables by name.
+    const executions = new Map<
+      string,
+      { id: string; fingerprint: string; dependsOn: Graph.Inputs }
+    >();
+    const variables = new Map<string, { cell: string; revision: Protocol.Revision }>();
+    const unbind = (names: ReadonlyArray<string>) => {
+      for (const name of names) {
+        variables.delete(name);
+      }
+    };
+
+    for (const step of [
+      { kind: "run", cell: "all", succeeds: true } as const,
+      ...steps,
+    ]) {
+      if (step.kind === "edit") {
+        cells.set(step.cell, { code: step.code, disabled: step.disabled });
+      } else if (step.kind === "remove") {
+        cells.delete(step.cell);
+        executions.delete(step.cell);
+      }
+
+      const now = Document.make({
+        notebookId: Protocol.Schemas.NotebookId.make("n1"),
+        cells: [...cells].map(([id, { code, disabled }]) => ({
+          id: Protocol.Schemas.CellId.make(id),
+          code,
+          config: { disabled },
+        })),
+      });
+      const graph = Graph.analyze(now, parse, options);
+
+      if (step.kind === "remove") {
+        unbind(results.prune(now));
+      }
+      if (step.kind === "update" && results.update(step.name)) {
+        const variable = variables.get(step.name);
+
+        expect(variable).toBeDefined();
+        if (variable) {
+          const { revision } = variable;
+
+          variables.set(step.name, {
+            ...variable,
+            revision: { ...revision, update: revision.update + 1 },
+          });
+        }
+      }
+
+      const running =
+        step.kind !== "run"
+          ? []
+          : step.cell === "all"
+            ? Graph.topological(graph, new Set(now.cells.keys()), [...now.cells.keys()])
+            : [step.cell];
+
+      for (const cell of running.flatMap((id) => now.cells.get(id) ?? [])) {
+        unbind(results.prune(now, graph));
+        unbind(results.release(new Set([cell.id])));
+        executions.delete(cell.id);
+        const analysis = graph.cells[cell.id];
+
+        if (
+          step.kind === "run" &&
+          step.succeeds &&
+          !cell.config.disabled &&
+          Graph.blocking(analysis) === undefined
+        ) {
+          const id = Ids.execution();
+          const dependsOn = Object.fromEntries(
+            (analysis?.refs ?? []).map((name) => [
+              name,
+              variables.get(name)?.revision ?? null,
+            ]),
+          );
+
+          expect(results.inputs(analysis?.refs ?? [])).toEqual(dependsOn);
+          for (const name of analysis?.defs ?? []) {
+            results.bind(name, cell.id, id);
+            variables.set(name, {
+              cell: cell.id,
+              revision: { execution_id: id, update: 0 },
+            });
+          }
+          results.succeed(cell, dependsOn);
+          executions.set(cell.id, {
+            id,
+            fingerprint: cell.code_fingerprint,
+            dependsOn,
+          });
+        }
+      }
+
+      /** The protocol's definition, read off the records a client holds. */
+      const protocol = (id: string): boolean => {
+        const execution = executions.get(id);
+
+        return (
+          execution !== undefined &&
+          execution.fingerprint === now.cells.get(id)?.code_fingerprint &&
+          Object.entries(execution.dependsOn).every(([name, revision]) => {
+            const variable = variables.get(name);
+
+            return revision === null
+              ? variable === undefined
+              : variable?.revision.execution_id === revision.execution_id &&
+                  variable.revision.update === revision.update &&
+                  executions.get(variable.cell)?.id === revision.execution_id &&
+                  protocol(variable.cell);
+          })
+        );
+      };
+      const repeatable = (id: string): boolean => {
+        const analysis = graph.cells[id];
+
+        return (
+          protocol(id) &&
+          now.cells.get(id)?.config.disabled === false &&
+          Graph.blocking(analysis) === undefined &&
+          (analysis?.defs ?? []).every((name) => variables.get(name)?.cell === id) &&
+          (analysis?.parents ?? []).every(repeatable)
+        );
+      };
+      const isCurrent = results.currency(now, graph);
+
+      for (const id of now.cells.keys()) {
+        expect([id, isCurrent(id)]).toEqual([id, repeatable(id)]);
+      }
+    }
+  },
+  { arbitrary: { runs: 300 } },
+);
+
+it("keeps a result current when its cell both reads and calls a name", () => {
+  const cells = document({ f: "f <-", g: "g <- f" });
+  const graph = Graph.analyze(
+    cells,
+    (code) => (code === "g <- f" ? { ...parse(code), calls: ["f"] } : parse(code)),
+    options,
+  );
+  const results = new Graph.Results();
+
+  for (const cell of cells.cells.values()) {
+    results.succeed(cell, results.inputs(graph.cells[cell.id]?.refs ?? []));
+    results.bind(cell.id, cell.id, Ids.execution());
+  }
+  const [, reader] = [...cells.cells.values()];
+
+  if (reader !== undefined) {
+    results.succeed(reader, results.inputs(graph.cells[reader.id]?.refs ?? []));
+  }
+  expect(results.currency(cells, graph)("g")).toBe(true);
+});
+
+it("plans the requested cells, their readers, and the ancestors without a current result", () => {
+  const cells = document({ c: "c <- b", b: "b <- a", a: "a <-", d: "d <- a" });
+  const graph = Graph.analyze(cells, parse, options);
+  const results = new Graph.Results();
+  const planned = (id: string, onCellChange: "autorun" | "lazy") =>
+    Graph.plan(
+      { document: cells, cellIds: [Protocol.Schemas.CellId.make(id)] },
+      graph,
+      results,
+      onCellChange,
+    ).map((cell) => cell.id);
+
+  expect(planned("b", "autorun")).toEqual(["a", "b", "c"]);
+  expect(planned("b", "lazy")).toEqual(["a", "b"]);
+
+  for (const id of ["a", "b"]) {
+    const cell = cells.cells.get(id);
+
+    if (cell !== undefined) {
+      results.succeed(cell, results.inputs(graph.cells[id]?.refs ?? []));
+      results.bind(id, cell.id, Ids.execution());
+    }
+  }
+  expect(planned("c", "lazy")).toEqual(["c"]);
+});
+
+it("skips a cell for its own setting first, then for the first parent that did not complete", () => {
+  const cells = document({ a: "a <-", b: "b <- a", c: "c <- c2", c2: "c2 <- c" });
+  const graph = Graph.analyze(cells, parse, options);
+  const cause = Protocol.Schemas.CellId.make("a");
+  const ended = new Map<string, Graph.Skip>([
+    ["a", { reason: "upstream-failed", cause }],
+    ["c2", { reason: "upstream-failed", cause }],
+  ]);
+  const skip = (id: string, disabled = false) => {
+    const cell = cells.cells.get(id);
+
+    return (
+      cell &&
+      Graph.skip(
+        { ...cell, config: { ...cell.config, disabled } },
+        graph.cells[id],
+        ended,
+      )
+    );
+  };
+
+  expect(skip("a")).toBeUndefined();
+  expect(skip("b")).toEqual({ reason: "upstream-failed", cause });
+  expect(skip("b", true)).toEqual({ reason: "disabled", cause: "b" });
+  // A member of a cycle fails with its own diagnostic instead.
+  expect(skip("c")).toBeUndefined();
 });

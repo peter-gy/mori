@@ -9,6 +9,9 @@
  * with `@mori/core/CellFile` under the engine's comment syntax, serves them with
  * `@mori/core/FileHost`, and analyzes them with `@mori/core/Graph`.
  *
+ * Every run a backend accepted ends with one `RunDone`, also when it is cancelled before
+ * it begins or its work dies, as `@mori/core/Runner` promises.
+ *
  * A run evaluates the requested cells, the cells that read from them when the document
  * runs dependents automatically, and every ancestor whose result is not current or
  * that reads from a cell the run evaluates, in dependency order. Planning a run retires
@@ -22,6 +25,12 @@
  * names. Scratch code changes a variable when the {@link Session} reports that the
  * contents of a value it read by name differ afterwards, which advances the variable's
  * revision and outdates the results that read it.
+ *
+ * A runtime declares the live values its document holds as it starts, as bindings that
+ * clients change. One leaves once its cell was deleted, or once a run evaluates its name
+ * from code that declares no live value, and a commit to it then finds none. A live
+ * value the document gains later binds its source value and becomes a binding when the
+ * runtime restarts, as an edit to a declaration does.
  *
  * @example
  * ```ts
@@ -52,6 +61,7 @@ import { Effect, Layer } from "effect";
 import type { Scope } from "effect";
 import type * as Backend from "./Backend.ts";
 import * as CellFile from "./CellFile.ts";
+import type * as Console from "./Console.ts";
 import * as Engine from "./Engine.ts";
 import * as FileHost from "./FileHost.ts";
 import type * as Graph from "./Graph.ts";
@@ -200,12 +210,12 @@ export interface Session<C extends Cell> {
 export interface Launch<C extends Cell> {
   /** The document's cells as the runtime starts, by cell id. */
   readonly cells: ReadonlyMap<string, C>;
-  /** Appends text an execution printed. */
-  readonly console: (
-    executionId: string,
-    stream: "stdout" | "stderr",
-    text: string,
-  ) => void;
+  /**
+   * Appends one console entry to an execution. Join the writes of a loop that prints
+   * into entries with `@mori/core/Console`, and send what is pending before the
+   * execution's result.
+   */
+  readonly console: Console.Report;
   /**
    * The engine lost the namespace while it can go on, as when it ended a worker that
    * ignored an interrupt. The runtime is replaced by a fresh one.

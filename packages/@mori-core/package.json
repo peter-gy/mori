@@ -22,6 +22,8 @@
     "./Ids": "./src/Ids.ts",
     "./Notebook": "./src/Notebook.ts",
     "./Protocol": "./src/Protocol.ts",
+    "./Retained": "./src/Retained.ts",
+    "./Runner": "./src/Runner.ts",
     "./SaveReceipts": "./src/SaveReceipts.ts",
     "./StreamLog": "./src/StreamLog.ts",
     "./Table": "./src/Table.ts",

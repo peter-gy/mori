@@ -51,12 +51,12 @@ Two cells defining the same name, cells that read from each other, and code that
 
 Each cell runs in its own environment, which holds the values it reads, and the values it defines are bound for the cells that read them. The cell's last visible value is its output.
 
-- A `data.frame` or tibble opens in the document's table viewer, which pages, sorts, filters, and profiles the snapshot recorded when the cell ran.
+- A `data.frame` or tibble opens in the document's table viewer, which pages, sorts, filters, and profiles the snapshot recorded when the cell ran. One past the [limits](../@mori-js/README.md#values-and-outputs) of a snapshot shows its first rows, with a line below that gives the reason.
 - A `ggplot` object, or what base R graphics draw, renders through `svglite` as SVG. A chart's title, or the `alt` of `labs()`, becomes its accessible title.
 - `mori$md(...)` displays Markdown and `mori$html(...)` displays HTML, joining their arguments with newlines.
 - A single number, string, or logical displays as itself, and any other value as R prints it.
 
-Output that a cell prints and messages it writes go to the execution's console when the cell ends. An error fails the execution with its message and the line of the cell it came from. Each execution binds the names it defines, with their class and a short preview.
+Output that a cell prints and messages it writes go to the execution's console while the cell runs, and an execution keeps the first 1 MiB. An error fails the execution with its message and the line of the cell it came from. Each execution binds the names it defines, with their class and a short preview.
 
 ## Charts
 
@@ -83,7 +83,9 @@ A cell of the form `name <- mori$live(value, ...)` declares a runtime binding th
 conf_level <- mori$live(0.95, min = 0.8, max = 0.99, step = 0.01)
 ```
 
-A number takes literal `min`, `max`, and `step` arguments, and a logical, a string, or another literal takes none. A commit through `mori.binding.commit` replaces the value in the R process and advances the variable's update, and under `autorun` the host runs the cells that read it. Edits to the declaring cell apply when the runtime restarts, which also returns each live value to its source value.
+A number takes literal `min`, `max`, and `step` arguments, and a logical, a string, or another literal takes none. A commit through `mori.binding.commit` replaces the value in the R process and advances the variable's update, and under `autorun` the host runs the cells that read it.
+
+A run that evaluates the name from code without `mori$live`, or deleting the cell, withdraws the binding, and a later commit to it answers `404`. A live value written while the runtime runs binds its source value, and clients can adjust it once the runtime restarts. Edits to a declaration, such as another range, also apply then, and the restart returns each live value to its source value.
 
 The host publishes `mori.syntax` with language `r`. Each literal of a cell whose every statement assigns a number, string, or logical literal, such as `alpha <- 0.05`, is a source parameter that clients rewrite in the source. [Cell syntax](../@mori-protocol/extensions/syntax/spec.md)
 

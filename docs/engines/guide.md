@@ -143,6 +143,12 @@ const implementation = Cells.implement(sums, {
 
 `launch` starts the session of one runtime, which holds its namespace. Core plans each run, retires the previous executions of the cells it runs, skips the cells below a failure, and asks the session to evaluate one execution at a time. Closing the scope `launch` runs in stops the session.
 
+The session's side of the work comes with three promises, which `@mori/core/testing/CellsContract` checks against the engine's own cells:
+
+- Send what an execution prints through `launch`'s `console` while it runs, joined into entries, and everything it printed before its result. `Console.merge` from `@mori/core/Console` joins the output of a process into one entry per 10 milliseconds or 16 KiB, and a `Console.Budget` per execution answers empty once the text passed the 1 MiB a host keeps. An engine on `Worker.session` writes with `Console.writer` instead, so text arrives while the worker is busy.
+- Answer `cancelled` for an execution that `interrupt` or `cancel` stopped, with the namespace as it was. When the engine has to end its worker, call `reset`, and report nothing for that runtime afterwards.
+- Decode what a worker or a process sends with a `Schema`, and end the runtime with `exit` when it does not match.
+
 `forms` writes the import and export cells a composite host puts into the engine's private documents, which `parse` reads back as the cell's `form`.
 
 The declaration carries what clients show without loading the engine: its name, the LSP language of its cells, the logos `@mori/design` draws for it, the extensions of its files, and the guides agents read through `catalog` (`guide: true`). `comment` gives the line comment of its files, so a Sums document is a plain file whose cells start at `# @cell` lines:
@@ -229,8 +235,13 @@ const doubled = total * 2;
 | ------------------------------- | --------------------- | -------------------------------- |
 | Cell file format                | `@mori/core/CellFile` | JavaScript, Lua, R, Hurl         |
 | Documents as files in a project | `@mori/core/FileHost` | JavaScript, Lua, R, Hurl, Malloy |
-| Dependency graph                | `@mori/core/Graph`    | JavaScript, Lua, R, Hurl, Malloy |
+| Dependency graph and currency   | `@mori/core/Graph`    | JavaScript, Lua, R, Hurl, Malloy |
+| One end for every run           | `@mori/core/Runner`   | JavaScript, Lua, R, Hurl, Malloy |
+| Rows of displayed tables        | `@mori/core/Retained` | JavaScript, Lua, R, Hurl         |
+| Console entries                 | `@mori/core/Console`  | JavaScript, Lua, R, Hurl         |
 | Run loop over a session         | `@mori/core/Cells`    | JavaScript, Lua, R               |
 | Worker thread supervisor        | `@mori/core/Worker`   | JavaScript, Lua                  |
+
+A run that never reports `RunDone` blocks every later run of its notebook, so an engine with a run loop of its own hands each run to `Runner.accept`, which reports the end once, however the work ends. `Graph.Results` holds what a runtime's executions bound and read, and `Graph.plan` and `Graph.skip` decide what a run evaluates from it. Register `EngineContract.runs` from `@mori/core/testing/EngineContract` in the engine's tests, which stops runs at different moments and breaks them, and `EngineContract.suite` when its variables also change outside runs.
 
 Hurl runs each cell as one `hurl` process and holds back requests that change a server, so it keeps its own run loop. Malloy compiles its models whole on DuckDB and keeps its notebook format. SQL serves database files with sidecars and scratch databases, so it keeps its own host. Python cells run in a stock `marimo edit` that the composite host starts.

@@ -47,7 +47,7 @@ describe("R media", () => {
     expect(built.output.mimetype).toBe("text/html");
     expect(built.output.data).toContain("Adelie");
     expect(built.output.data).toContain("2 rows × 2 columns");
-    expect(built.rows.columns.map((c) => c.name)).toEqual(["species", "mass_g"]);
-    expect(built.rows.data).toHaveLength(2);
+    expect(built.rows?.columns.map((c) => c.name)).toEqual(["species", "mass_g"]);
+    expect(built.rows?.data).toHaveLength(2);
   });
 });

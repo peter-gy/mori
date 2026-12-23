@@ -10,7 +10,7 @@
  */
 import * as Bundle from "@mori/protocol/Bundle";
 import * as Rows from "@mori/relations";
-import { renderTable } from "@mori/relations/Html";
+import { renderTable, unviewed } from "@mori/relations/Html";
 import * as Arrow from "apache-arrow";
 import * as Util from "node:util";
 import { Predicate, Schema } from "effect";
@@ -280,15 +280,15 @@ export function display(value: unknown): Display {
     : records
       ? { mimetype: "text/html", data: table(value) }
       : media(value);
-  try {
-    const rows =
-      arrow && value.numRows <= Rows.maxRows && value.numCols <= Rows.maxColumns
-        ? ArrowRows.capture(value)
-        : records && value.length <= Rows.maxRows
-          ? Rows.fromRecords(value)
-          : null;
-    return rows && rows.columns.length > 0 ? { output, rows } : { output };
-  } catch {
+  if (!arrow && !records) {
     return { output };
+  }
+
+  try {
+    const rows = arrow ? ArrowRows.capture(value) : Rows.fromRecords(value);
+
+    return rows.columns.length > 0 ? { output, rows } : { output };
+  } catch (error) {
+    return { output: output && unviewed(output, error) };
   }
 }

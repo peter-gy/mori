@@ -205,6 +205,10 @@ by execution and revision, serves it through `Backend.queryRelation`, and releas
 it when core calls `forget` for its run. Set `media` on the same report to provide a
 display for clients that render the base output.
 
+A backend that keeps its rows in memory can use `Retained.make()` from
+`@mori/core/Retained`, which holds up to 256 MiB per notebook and says below an output
+when a table found no room.
+
 The host advertises `mori.relation.query` for notebooks with a table reader when
 the operation is permitted. In-process callers can use
 `host.queryRelation(notebookId, executionId, revision, query)` for the same
@@ -222,7 +226,10 @@ acknowledges the submitted value. Reject an inadmissible change with
 
 Include `"mori.binding.commit"` in the host's operations and permit it in the
 notebook's operations. Core checks the generation, revision and control domain and
-serializes commits with other backend commands. It publishes the accepted value,
+serializes commits with other backend commands. Report
+`Backend.Event.BindingRemoved({ runtimeId, id })` when a value stops being writable
+while its runtime goes on, as when its cell was deleted. Core then withdraws the
+binding, and a commit to it answers `404`. Core publishes the accepted value,
 increments the revision of a same-named variable, and answers retries. A backend
 can use `schedule` to request a dependent evaluation. The
 [wire contract](../@mori-protocol/features/bindings/spec.md) describes the

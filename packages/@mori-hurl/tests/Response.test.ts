@@ -1,0 +1,69 @@
+import { expect, it } from "@effect/vitest";
+import * as Bundle from "@mori/protocol/Bundle";
+import type * as Hurl from "../src/Hurl.ts";
+import * as Response from "../src/internal/response.ts";
+
+const call = (type: string): Hurl.Call => ({
+  request: { method: "GET", url: "http://localhost/", headers: [] },
+  response: {
+    status: 200,
+    http_version: "HTTP/1.1",
+    headers: [{ name: "Content-Type", value: type }],
+  },
+  timings: {
+    begin_call: "2026-01-01T00:00:00Z",
+    end_call: "2026-01-01T00:00:01Z",
+    total: 1,
+    name_lookup: 0,
+    connect: 0,
+    app_connect: 0,
+    pre_transfer: 0,
+    start_transfer: 0,
+  },
+});
+
+const show = (type: string, body: string) => {
+  const { media, rows } = Response.show(
+    call(type),
+    new TextEncoder().encode(body),
+    1,
+    (text) => text,
+  );
+
+  return { text: Bundle.plainText(media), media, rows };
+};
+
+it("cuts text and JSON at the limit and says how much there was", () => {
+  const long = "é".repeat(Response.maxShownBytes);
+
+  for (const { text } of [
+    show("text/plain", long),
+    show("application/json", JSON.stringify({ long })),
+  ]) {
+    expect(Buffer.byteLength(text ?? "")).toBeLessThan(Response.maxShownBytes + 100);
+    expect(text?.endsWith("… The output shows the first 4 MiB of 8 MiB.")).toBe(true);
+    expect(text).not.toContain("\uFFFD");
+  }
+  expect(show("text/plain", "short").text).toBe("short");
+});
+
+it("gives the size of HTML and images too large to show, which no cut survives", () => {
+  const large = "x".repeat(5 * 1024 * 1024);
+
+  expect(show("text/html", large).text).toBe(
+    "5 MiB of text/html, more than the 4 MiB an output shows.",
+  );
+  expect(show("image/png", large).text).toBe(
+    "5 MiB of image/png, more than the 4 MiB an output shows.",
+  );
+});
+
+it("shows a table past the viewer's limits without its rows and says why", () => {
+  const wide = Object.fromEntries(
+    Array.from({ length: 3000 }, (_, column) => [`c${column}`, column]),
+  );
+  const { media, rows } = show("application/json", JSON.stringify([wide]));
+
+  expect(rows).toBeUndefined();
+  expect(JSON.stringify(media)).toContain("so this table has no viewer");
+});

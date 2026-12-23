@@ -12,8 +12,7 @@
  *
  * A run evaluates the requested cells, the cells that read from them when the
  * notebook runs dependents automatically, and every ancestor whose result is not
- * current, in dependency order. A result is current while its code is unchanged and
- * every name it reads holds the revision it read.
+ * current, in dependency order, as `@mori/core/Graph` plans it.
  *
  * @module
  */
@@ -29,11 +28,12 @@ import * as Backend from "@mori/core/Backend";
 import type * as Document from "@mori/core/Document";
 import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
+import * as Runner from "@mori/core/Runner";
 import * as Transfer from "@mori/core/Transfer";
 import * as Value from "@mori/core/Value";
 import type * as Relations from "@mori/protocol/Relations";
 import { DuckDbResults, Render } from "@mori/sql/host";
-import { Effect, Option, Result, Schema, Scope, Semaphore } from "effect";
+import { Effect, Option, Result, Schema, Scope } from "effect";
 import malloyPackage from "@malloydata/malloy/package.json" with { type: "json" };
 import * as Graph from "@mori/core/Graph";
 import * as Analysis from "../Analysis.ts";
@@ -70,29 +70,11 @@ export interface Options {
   readonly spool?: Transfer.Spool | undefined;
 }
 
-/** The inputs a cell's last successful execution read, to tell whether it is current. */
-interface Current {
-  readonly fingerprint: string;
-  readonly inputs: Readonly<Record<string, Protocol.Revision | null>>;
-}
-
 /** What a name holds, to answer value reads and exports. */
 type Held =
   | { readonly kind: "source" | "query"; readonly owner: Protocol.CellId }
   | { readonly kind: "given"; readonly value: Protocol.Json }
   | { readonly kind: "type" };
-
-/** The run an execution belongs to, and whether it was cancelled. */
-interface Active {
-  readonly runId: Protocol.RunId;
-  readonly controller: AbortController;
-  aborted: boolean;
-}
-
-interface Skip {
-  readonly reason: "upstream-failed" | "disabled";
-  readonly cause: Protocol.CellId;
-}
 
 /** A failure a cell reports, with the range in its own code when Malloy gave one. */
 class CellFailure extends Schema.TaggedError<CellFailure>()(
@@ -203,17 +185,6 @@ const spooled = <A>(effect: Effect.Effect<A, Transfer.TransferError>) =>
     effect.pipe(Effect.mapError((error) => fail(error.message, "transfer"))),
   );
 
-const same = (a: Protocol.Revision | null | undefined, b: Protocol.Revision | null) =>
-  (a ?? null) === null
-    ? b === null
-    : b !== null && a?.execution_id === b.execution_id && a.update === b.update;
-
-/** A failed outcome for a diagnostic that keeps a cell from running. */
-const diagnosed = (diagnostic: Graph.Diagnostic): Protocol.ExecutionOutcome => ({
-  kind: "failed",
-  error: { ...diagnostic, name: null, traceback: null },
-});
-
 const failed = (failure: CellFailure): Protocol.ExecutionOutcome => ({
   kind: "failed",
   error: {
@@ -271,16 +242,13 @@ function givenFragment(name: string, value: unknown): GivenValue {
 export const make = (options: Options): Backend.Make =>
   Effect.fnUntraced(function* (ctx) {
     const scope = yield* Scope.Scope;
-    const permit = yield* Semaphore.make(1);
     const results = yield* DuckDbResults.open().pipe(
       Effect.mapError((error) => new Backend.BackendError({ message: error.message })),
     );
     const report = (event: Backend.Event) => Effect.runSync(ctx.report(event));
-    /** Which cell's execution bound each name. */
-    const owners = new Map<string, Protocol.CellId>();
-    const revisions = new Map<string, Protocol.Revision>();
+    const runner = yield* Runner.make({ report: ctx.report });
+    const cellResults = new Graph.Results();
     const held = new Map<string, Held>();
-    const currents = new Map<string, Current>();
     /** The Malloy fragment each load form's last run bound, by cell. */
     const loads = new Map<string, string>();
     const relations = new Map<
@@ -292,7 +260,6 @@ export const make = (options: Options): Backend.Make =>
     let database: { instance: DuckDBInstance; connection: DuckDBConnection } | null =
       null;
     let current: Protocol.RuntimeId | null = null;
-    let active: Active | null = null;
     let committed = ctx.document;
 
     /** The notebook file's URL, which cell fragments and imports resolve against. */
@@ -342,19 +309,13 @@ export const make = (options: Options): Backend.Make =>
 
     const forget = (names: Iterable<string>) => {
       for (const name of names) {
-        owners.delete(name);
-        revisions.delete(name);
         held.delete(name);
       }
     };
 
     /** Forgets names whose cell left `document` or no longer defines them. */
     const prune = (document: Document.State, graph: Graph.Graph<Analysis.Cell>) => {
-      const gone = [...owners].flatMap(([name, owner]) =>
-        document.cells.has(owner) && (graph.cells[owner]?.defs ?? []).includes(name)
-          ? []
-          : [name],
-      );
+      const gone = cellResults.prune(document, graph);
 
       forget(gone);
       for (const name of gone) {
@@ -362,75 +323,11 @@ export const make = (options: Options): Backend.Make =>
           report(Backend.Event.VariableUnbound({ runtimeId: current, name }));
         }
       }
-      for (const id of currents.keys()) {
+      for (const id of loads.keys()) {
         if (!document.cells.has(id)) {
-          currents.delete(id);
           loads.delete(id);
         }
       }
-    };
-
-    /** Whether a cell's last result still holds once the run evaluates `rerun`. */
-    const currency = (
-      document: Document.State,
-      graph: Graph.Graph<Analysis.Cell>,
-      rerun: ReadonlySet<string>,
-    ) => {
-      const memo = new Map<string, boolean>();
-
-      const check = (id: string): boolean => {
-        const known = memo.get(id);
-
-        if (known !== undefined) {
-          return known;
-        }
-        memo.set(id, false);
-        const cell = document.cells.get(id);
-        const last = currents.get(id);
-        const analysis = graph.cells[id];
-        const refs = analysis?.refs ?? [];
-        const valid =
-          !rerun.has(id) &&
-          cell !== undefined &&
-          last !== undefined &&
-          analysis !== undefined &&
-          !cell.config.disabled &&
-          Graph.blocking(analysis) === undefined &&
-          last.fingerprint === cell.code_fingerprint &&
-          Object.keys(last.inputs).length === refs.length &&
-          refs.every((name) => same(revisions.get(name), last.inputs[name] ?? null)) &&
-          analysis.defs.every((name) => owners.get(name) === id) &&
-          (analysis.parents ?? []).every(check);
-
-        memo.set(id, valid);
-        return valid;
-      };
-
-      return check;
-    };
-
-    /** The cells a run evaluates, in order. */
-    const plan = (run: Backend.CellRun, graph: Graph.Graph<Analysis.Cell>) => {
-      const selected = new Set<string>(run.cellIds);
-
-      if (options.onCellChange === "autorun") {
-        for (const id of Graph.descendants(graph, run.cellIds)) {
-          selected.add(id);
-        }
-      }
-      const check = currency(run.document, graph, selected);
-
-      for (const id of selected) {
-        for (const parent of graph.cells[id]?.parents ?? []) {
-          if (!check(parent)) {
-            selected.add(parent);
-          }
-        }
-      }
-
-      return Graph.topological(graph, selected, [...run.document.cells.keys()]).flatMap(
-        (id) => run.document.cells.get(id) ?? [],
-      );
     };
 
     /** The Malloy documents a cell's model layers, in order, ending with the cell. */
@@ -766,28 +663,25 @@ export const make = (options: Options): Backend.Make =>
       );
     };
 
-    const runCells = Effect.fnUntraced(function* (run: Backend.CellRun, state: Active) {
+    const runCells = Effect.fnUntraced(function* (
+      run: Backend.CellRun,
+      signal: AbortSignal,
+    ) {
       yield* Effect.promise(() => resolveImports(run.document));
       const graph = analyze(run.document);
 
       prune(run.document, graph);
-      const cells = plan(run, graph);
+      const cells = Graph.plan(run, graph, cellResults, options.onCellChange);
       const executions = cells.map((cell) => ({
         id: Ids.execution(),
         cellId: cell.id,
         codeFingerprint: cell.code_fingerprint,
       }));
-      const planned = new Set(cells.map((cell) => cell.id));
 
-      forget(
-        [...owners].flatMap(([name, owner]) => (planned.has(owner) ? [name] : [])),
-      );
-      for (const id of planned) {
-        currents.delete(id);
-      }
+      forget(cellResults.release(new Set(cells.map((cell) => cell.id))));
       report(Backend.Event.Planned({ runId: run.runId, executions }));
-      const skipped = new Map<string, Skip>();
-      let outcome: "succeeded" | "failed" | "cancelled" = "succeeded";
+      const skips = new Map<string, Graph.Skip>();
+      let outcome: Runner.Outcome = "succeeded";
 
       for (const [index, cell] of cells.entries()) {
         const executionId = executions[index]?.id;
@@ -795,51 +689,22 @@ export const make = (options: Options): Backend.Make =>
         if (executionId === undefined) {
           continue;
         }
-        if (state.aborted) {
-          outcome = "cancelled";
-          break;
+        if (signal.aborted) {
+          return "cancelled" as const;
         }
         const analysis = graph.cells[cell.id];
         const parsed = graph.sources.get(cell.id);
-        const refs = analysis?.refs ?? [];
-        const dependsOn = Object.fromEntries(
-          refs.map((name) => [name, revisions.get(name) ?? null]),
-        );
+        const dependsOn = cellResults.inputs(analysis?.refs ?? []);
         const blocked = Graph.blocking(analysis);
-        const upstream = (analysis?.parents ?? []).flatMap(
-          (parent) => skipped.get(parent) ?? [],
-        );
+        const skip = Graph.skip(cell, analysis, skips);
 
-        if (cell.config.disabled || (upstream.length > 0 && blocked === undefined)) {
-          const skip: Skip = cell.config.disabled
-            ? { reason: "disabled", cause: cell.id }
-            : (upstream[0] ?? { reason: "upstream-failed", cause: cell.id });
-
-          skipped.set(cell.id, skip);
+        if (skip !== undefined) {
+          skips.set(cell.id, skip);
           report(
             Backend.Event.Completed({
               executionId,
               dependsOn,
-              outcome: {
-                kind: "skipped",
-                reason: skip.reason,
-                message: cell.config.disabled
-                  ? "This cell is disabled."
-                  : skip.reason === "disabled"
-                    ? "A cell this one reads from is disabled."
-                    : "A cell this one reads from did not complete.",
-                related:
-                  skip.cause === cell.id
-                    ? []
-                    : [
-                        {
-                          cell_id: skip.cause,
-                          range: null,
-                          message: "Did not complete",
-                        },
-                        { cell_id: cell.id, range: null, message: "Reads from it" },
-                      ],
-              },
+              outcome: Graph.skipped(skip, cell.id),
             }),
           );
           continue;
@@ -852,7 +717,7 @@ export const make = (options: Options): Backend.Make =>
             Backend.Event.Completed({
               executionId,
               dependsOn,
-              outcome: diagnosed(
+              outcome: Graph.diagnosed(
                 blocked ?? {
                   source: "malloy",
                   kind: "syntax-error",
@@ -865,25 +730,17 @@ export const make = (options: Options): Backend.Make =>
             }),
           );
           outcome = "failed";
-          skipped.set(cell.id, { reason: "upstream-failed", cause: cell.id });
+          skips.set(cell.id, { reason: "upstream-failed", cause: cell.id });
           continue;
         }
 
         const ended = yield* Effect.tryPromise({
           try: () =>
-            evaluate(
-              cell,
-              parsed,
-              graph,
-              run.document,
-              executionId,
-              run.runId,
-              state.controller.signal,
-            ),
+            evaluate(cell, parsed, graph, run.document, executionId, run.runId, signal),
           catch: failureOf,
         }).pipe(Effect.result);
 
-        if (state.aborted) {
+        if (signal.aborted) {
           report(
             Backend.Event.Completed({
               executionId,
@@ -891,8 +748,7 @@ export const make = (options: Options): Backend.Make =>
               outcome: { kind: "cancelled" },
             }),
           );
-          outcome = "cancelled";
-          break;
+          return "cancelled" as const;
         }
 
         if (Result.isFailure(ended)) {
@@ -906,19 +762,15 @@ export const make = (options: Options): Backend.Make =>
             }),
           );
           outcome = "failed";
-          skipped.set(cell.id, { reason: "upstream-failed", cause: cell.id });
+          skips.set(cell.id, { reason: "upstream-failed", cause: cell.id });
           continue;
         }
 
         for (const binding of ended.success) {
-          owners.set(binding.name, cell.id);
-          revisions.set(binding.name, { execution_id: executionId, update: 0 });
+          cellResults.bind(binding.name, cell.id, executionId);
           report(Backend.Event.VariableBound({ executionId, ...binding }));
         }
-        currents.set(cell.id, {
-          fingerprint: cell.code_fingerprint,
-          inputs: dependsOn,
-        });
+        cellResults.succeed(cell, dependsOn);
         report(
           Backend.Event.Completed({
             executionId,
@@ -928,11 +780,14 @@ export const make = (options: Options): Backend.Make =>
         );
       }
 
-      report(Backend.Event.RunDone({ runId: run.runId, outcome }));
+      return outcome;
     });
 
     /** Runs scratch Malloy on the model of every cell with a current result. */
-    const execute = Effect.fnUntraced(function* (run: Backend.CodeRun, state: Active) {
+    const execute = Effect.fnUntraced(function* (
+      run: Backend.CodeRun,
+      signal: AbortSignal,
+    ) {
       const executionId = Ids.execution();
 
       report(
@@ -949,9 +804,8 @@ export const make = (options: Options): Backend.Make =>
           ],
         }),
       );
-      if (state.aborted) {
-        report(Backend.Event.RunDone({ runId: run.runId, outcome: "cancelled" }));
-        return;
+      if (signal.aborted) {
+        return "cancelled" as const;
       }
       report(Backend.Event.Started({ executionId }));
       const scratch = Protocol.Schemas.CellId.make("scratch-" + executionId);
@@ -968,7 +822,7 @@ export const make = (options: Options): Backend.Make =>
           }
           const graph = analyze(committed);
           const owned = new Set(
-            [...committed.cells.keys()].filter((id) => currents.has(id)),
+            [...committed.cells.keys()].filter((id) => cellResults.has(id)),
           );
           const members = Graph.topological(graph, owned, [
             ...committed.cells.keys(),
@@ -988,8 +842,8 @@ export const make = (options: Options): Backend.Make =>
           const started = performance.now();
           const result = await results.capture(
             executionId,
-            await stream(connection, prepared.sql, state.controller.signal),
-            state.controller.signal,
+            await stream(connection, prepared.sql, signal),
+            signal,
           );
 
           if (result.relation) {
@@ -1005,7 +859,7 @@ export const make = (options: Options): Backend.Make =>
         },
         catch: failureOf,
       }).pipe(Effect.result);
-      const outcome = state.aborted
+      const outcome = signal.aborted
         ? "cancelled"
         : Result.isFailure(ended)
           ? "failed"
@@ -1015,46 +869,17 @@ export const make = (options: Options): Backend.Make =>
         Backend.Event.Completed({
           executionId,
           outcome:
-            Result.isFailure(ended) && !state.aborted
+            Result.isFailure(ended) && !signal.aborted
               ? failed(ended.failure)
-              : { kind: state.aborted ? "cancelled" : "succeeded" },
+              : { kind: signal.aborted ? "cancelled" : "succeeded" },
         }),
       );
-      report(Backend.Event.RunDone({ runId: run.runId, outcome }));
+
+      return outcome;
     });
 
-    /** Runs `work` as the active run, one at a time, without blocking the command. */
-    const activate = (
-      runId: Protocol.RunId,
-      work: (state: Active) => Effect.Effect<void>,
-    ) =>
-      Effect.suspend(() => {
-        const state: Active = {
-          runId,
-          controller: new AbortController(),
-          aborted: false,
-        };
-
-        active = state;
-        return work(state).pipe(
-          Effect.ensuring(
-            Effect.sync(() => {
-              if (active === state) {
-                active = null;
-              }
-            }),
-          ),
-          permit.withPermits(1),
-          Effect.forkIn(scope),
-          Effect.asVoid,
-        );
-      });
-
     const halt = () => {
-      if (active !== null) {
-        active.aborted = true;
-        active.controller.abort();
-      }
+      runner.active()?.controller.abort();
       database?.connection.interrupt();
     };
 
@@ -1064,10 +889,8 @@ export const make = (options: Options): Backend.Make =>
       database = null;
       open?.connection.closeSync();
       open?.instance.closeSync();
-      owners.clear();
-      revisions.clear();
+      cellResults.clear();
       held.clear();
-      currents.clear();
       loads.clear();
     });
 
@@ -1141,16 +964,15 @@ export const make = (options: Options): Backend.Make =>
         Effect.suspend(() => {
           halt();
           return Effect.gen(function* () {
-            yield* permit.withPermits(1)(Effect.void);
-            yield* close;
+            yield* runner.whenIdle(close);
             report(Backend.Event.Stopped({ runtimeId }));
           }).pipe(Effect.forkIn(scope), Effect.asVoid);
         }),
-      runCells: (run) => activate(run.runId, (state) => runCells(run, state)),
-      execute: (run) => activate(run.runId, (state) => execute(run, state)),
+      runCells: (run) => runner.accept(run.runId, (signal) => runCells(run, signal)),
+      execute: (run) => runner.accept(run.runId, (signal) => execute(run, signal)),
       cancel: (runId) =>
         Effect.sync(() => {
-          if (active?.runId === runId) {
+          if (runner.active()?.runId === runId) {
             halt();
           }
         }),
@@ -1179,9 +1001,11 @@ export const make = (options: Options): Backend.Make =>
         Effect.tryPromise({
           try: async (signal) => {
             const connection = database?.connection;
-            const known = revisions.get(name);
 
-            if (connection === undefined || !same(known, revision)) {
+            if (
+              connection === undefined ||
+              !Graph.sameRevision(cellResults.revision(name), revision)
+            ) {
               return null;
             }
             const entry = held.get(name);

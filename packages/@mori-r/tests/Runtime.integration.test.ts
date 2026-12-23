@@ -37,6 +37,11 @@ CellsContract.suite("R", {
     gravity: "gravity <- mori$live(9.8, min = 0, max = 20, step = 0.1)",
     fall: "fall <- gravity * 2",
     label: 'sprintf("Fall: %.1f", fall)',
+    fixed: "gravity <- 7",
+  },
+  console: {
+    flood: 'while (TRUE) print("tick")',
+    once: 'cat("before\\n")\n"after"',
   },
 });
 
@@ -216,13 +221,17 @@ const cells: ReadonlyArray<Protocol.CellInput> = [
   { id: Protocol.Schemas.CellId.make("data"), code: "data <- list(n = 1)" },
 ];
 
+const make = Cells.backend(engine, spec, {
+  onCellChange: "autorun",
+  save: () => Effect.void,
+});
+
+EngineContract.runs("R", Effect.succeed({ make, cells }));
+
 EngineContract.suite(
   "R",
   Effect.succeed({
-    make: Cells.backend(engine, spec, {
-      onCellChange: "autorun",
-      save: () => Effect.void,
-    }),
+    make,
     cells,
     touch: (backend, document) =>
       Effect.gen(function* () {

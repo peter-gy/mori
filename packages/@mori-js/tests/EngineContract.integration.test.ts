@@ -13,10 +13,14 @@ const cells: ReadonlyArray<Protocol.CellInput> = [
 
 // An analysis of a revision without the defining cell takes its names out of the
 // namespace, and the analysis of the full revision lets a later run bind them again.
+const make = Cells.backend(engine, spec, { onCellChange: "autorun" });
+
+EngineContract.runs("JavaScript", Effect.succeed({ make, cells }));
+
 EngineContract.suite(
   "JavaScript",
   Effect.succeed({
-    make: Cells.backend(engine, spec, { onCellChange: "autorun" }),
+    make,
     cells,
     touch: (backend, document) =>
       Effect.gen(function* () {
@@ -54,5 +58,10 @@ CellsContract.suite("JavaScript", {
     gravity: "const gravity = mori.live(9.8, { min: 0, max: 20, step: 0.1 });",
     fall: "const fall = gravity * 2;",
     label: "`Fall: ${fall.toFixed(1)}`",
+    fixed: "const gravity = 7;",
+  },
+  console: {
+    flood: 'while (true) print("tick");',
+    once: 'print("before");\n"after"',
   },
 });

@@ -56,6 +56,26 @@ const defaultFormatCell = (value: unknown): FormattedCell => ({
 const cellBorder =
   "padding:3px 14px 3px 0;border-bottom:1px solid color-mix(in srgb,currentColor 14%,transparent);";
 
+/**
+ * Says below a table's output, as HTML or as text, why its rows were not kept, so a
+ * reader knows why no viewer pages them. `cause` is the error or the reason itself.
+ */
+export function unviewed<
+  M extends { readonly mimetype: string; readonly data: string },
+>(media: M, cause: unknown): M {
+  const reason = Predicate.isError(cause) ? cause.message : String(cause);
+  const text = `${reason}, so this table has no viewer.`;
+
+  return {
+    ...media,
+    data:
+      media.data +
+      (media.mimetype === "text/html"
+        ? `<div style="opacity:0.7;font:12px/1.45 system-ui,-apple-system,sans-serif;margin-top:6px">${escapeHtml(text)}</div>`
+        : `\n${text}`),
+  };
+}
+
 /** Renders `records` as an HTML table of up to 50 rows and 20 columns. */
 export function renderTable<Value>(
   records: ReadonlyArray<{ readonly [column: string]: Value }>,

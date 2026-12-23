@@ -9,6 +9,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect, Redacted } from "effect";
 import { cellFile, data, result, until } from "@mori/core/testing/Served";
 import type { State } from "@mori/core/testing/Served";
+import * as Hurl from "../src/Hurl.ts";
 import { open } from "./host.ts";
 
 const notebookFile = cellFile("#");
@@ -189,6 +190,47 @@ describe("failures", () => {
       });
     } finally {
       await s.close();
+    }
+  });
+
+  it("fails a request whose response is larger than a cell reads, and joins its commands", async () => {
+    const server = await local(
+      { "content-type": "text/plain" },
+      "x".repeat(Hurl.maxBodyBytes + 1),
+    );
+    const s = await open(
+      {
+        "large.hurl": notebookFile({
+          large: "GET {{server}}/first\nHTTP 200",
+          twice: `GET ${repository}\nHTTP 200\nGET ${repository}/releases\nHTTP 200`,
+        }),
+      },
+      { variables: { server: server.url } },
+    );
+
+    try {
+      const notebook = await s.notebook("large.hurl");
+
+      await notebook.start();
+      await notebook.run("large", "twice");
+      const state = await notebook.state();
+      const twice = result(state, "twice");
+
+      expect(result(state, "large").outcome).toMatchObject({
+        kind: "failed",
+        error: {
+          name: "HttpError",
+          message: "The response is larger than 32 MiB, the most a cell reads",
+        },
+      });
+      expect(twice.outcome).toEqual({ kind: "succeeded" });
+      expect(twice.console.match(/^curl /gm)).toHaveLength(2);
+      expect(
+        state.consoles.filter((item) => item.execution_id === twice.execution?.id),
+      ).toHaveLength(1);
+    } finally {
+      await s.close();
+      await server.close();
     }
   });
 

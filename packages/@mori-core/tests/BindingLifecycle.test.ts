@@ -3,6 +3,7 @@ import * as Bindings from "@mori/protocol/Bindings";
 import { Arbitrary, Deferred, Effect, Fiber, Schema, Stream } from "effect";
 import * as Backend from "../src/Backend.ts";
 import * as Host from "../src/Host.ts";
+import * as Ids from "../src/Ids.ts";
 import type * as Protocol from "../src/Protocol.ts";
 import { cell, cellId, project, projectId } from "./fixtures.ts";
 
@@ -184,6 +185,42 @@ it.live.prop(
       }
     }).pipe(Effect.scoped),
   { arbitrary: { runs: 100 } },
+);
+
+it.live(
+  "withdraws a live value that left its runtime, and answers no commit to it",
+  () =>
+    Effect.gen(function* () {
+      const { runtime, commit, snapshot, writes, report, bindingEvents } =
+        yield* setup();
+      const cursor = (yield* bindingEvents()).at(-1)?.id;
+      const body = { runtime_id: runtime.id, revision: 0 };
+
+      // A report about a runtime the notebook does not hold changes nothing.
+      yield* report(
+        Backend.Event.BindingRemoved({ runtimeId: Ids.runtime(), id: "gravity" }),
+      );
+      expect(yield* commit("same", { ...body, value: 0 })).toMatchObject({
+        revision: 0,
+      });
+
+      const removed = Backend.Event.BindingRemoved({
+        runtimeId: runtime.id,
+        id: "gravity",
+      });
+
+      yield* report(removed);
+      yield* report(removed);
+      const refused = yield* Effect.flip(commit("late", { ...body, value: 1 }));
+
+      expect(refused._tag).toBe("NotFoundProblem");
+      expect(writes).toEqual([]);
+      expect(yield* snapshot).toEqual([]);
+      expect(yield* bindingEvents(cursor)).toMatchObject([
+        { event: "mori.binding.removed", data: { id: "gravity" } },
+        { event: "ready" },
+      ]);
+    }).pipe(Effect.scoped),
 );
 
 it.live("drops the binding when the engine exits before acknowledging a commit", () =>

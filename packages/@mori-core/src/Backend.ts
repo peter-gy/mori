@@ -242,6 +242,14 @@ export type Event = Data.TaggedEnum<{
   };
   /** The name left the namespace. A report for a runtime that is no longer live is dropped. */
   VariableUnbound: { readonly runtimeId: Protocol.RuntimeId; readonly name: string };
+  /**
+   * A live value the runtime declared when it became ready left it, as when its cell was
+   * deleted or ran with code that declares no live value.
+   *
+   * The notebook withdraws the binding, so a later commit to it finds none. A report for
+   * a runtime that is no longer live is dropped.
+   */
+  BindingRemoved: { readonly runtimeId: Protocol.RuntimeId; readonly id: string };
   /** A running execution asked for a line of text. */
   InputRequested: {
     readonly executionId: Protocol.ExecutionId;
@@ -251,6 +259,9 @@ export type Event = Data.TaggedEnum<{
   };
   /**
    * The run's cycle ended and will schedule nothing more.
+   *
+   * Exactly one follows every run the backend accepted, however its work ended, since
+   * the notebook hands over no other run before it. `Runner` makes that promise.
    *
    * Unfinished executions complete `cancelled` first. `message` says why the cycle
    * failed when no execution's error does.
@@ -367,14 +378,19 @@ export interface Backend<Prepared = void> {
   readonly services?: Services.Context<never> | undefined;
   /**
    * Applies a value to the named live binding. A successful return acknowledges the
-   * mutation. An InvalidRequestProblem leaves the previous value intact. Core advances
-   * the revision and any same-named variable. A backend owns dependent scheduling.
+   * mutation. An InvalidRequestProblem leaves the previous value intact, and a
+   * NotFoundProblem says that the live value left the runtime, which the backend also
+   * reports as {@link Event.BindingRemoved}. Core advances the revision and any
+   * same-named variable. A backend owns dependent scheduling.
    */
   readonly commitBinding?:
     | ((
         id: string,
         value: Protocol.Json,
-      ) => Effect.Effect<void, Protocol.Problems.InvalidRequestProblem>)
+      ) => Effect.Effect<
+        void,
+        Protocol.Problems.InvalidRequestProblem | Protocol.Problems.NotFoundProblem
+      >)
     | undefined;
   /** Samples a binding while it holds the requested revision. */
   readonly readValue?:

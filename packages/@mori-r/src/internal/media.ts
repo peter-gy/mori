@@ -7,7 +7,7 @@
  */
 import * as Chart from "@mori/design/Chart";
 import * as Rows from "@mori/relations";
-import { renderTable } from "@mori/relations/Html";
+import { renderTable, unviewed } from "@mori/relations/Html";
 import type { Schema } from "effect";
 
 /** A JSON record, as one row of a data frame holds it. */
@@ -178,10 +178,16 @@ export function themeSvg(raw: string, alt?: string): string {
   return svg;
 }
 
-/** Builds a `@mori/relations` snapshot and HTML fallback from R data.frame columns and rows. */
+/**
+ * Builds a `@mori/relations` snapshot and HTML fallback from R data.frame columns and
+ * rows. A table past the snapshot's limits shows the fallback alone, with the reason.
+ */
 export function relation(columns: ReadonlyArray<string>, records: ReadonlyArray<Row>) {
-  return {
-    output: { mimetype: "text/html", data: renderTable(records, { columns }) },
-    rows: Rows.fromRecords(records),
-  };
+  const output = { mimetype: "text/html", data: renderTable(records, { columns }) };
+
+  try {
+    return { output, rows: Rows.fromRecords(records) };
+  } catch (error) {
+    return { output: unviewed(output, error), rows: undefined };
+  }
 }

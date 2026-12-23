@@ -45,9 +45,9 @@ Running a cell also runs every cell that reads from it, and first runs any ances
 
 The cell's last statement gives its output: a `return`, a function call, or an expression on its own lines, such as `total` or `a + b`. A `return` inside a top-level block, such as `if done then return "early" end`, ends the cell with that value as its output, and the names the cell defines bind `nil`. Strings, numbers, and booleans display as text, and other tables as JSON. `mori.md(text)` displays Markdown and `mori.html(text)` displays HTML. Each execution binds the names it defines, with their type, such as `integer`, `float`, or `table`, and a short preview.
 
-A list of records, such as `{ { region = "north", units = 120 }, ... }`, opens in the document’s table viewer, which can page, sort, filter, and profile the snapshot recorded when the cell ran. Lua tables have no field order, so columns are sorted by name unless `mori.records(rows, { "region", "units" })` names their order. Records imported from another engine keep the order they arrived in.
+A list of records, such as `{ { region = "north", units = 120 }, ... }`, opens in the document’s table viewer, which can page, sort, filter, and profile the snapshot recorded when the cell ran. Lua tables have no field order, so columns are sorted by name unless `mori.records(rows, { "region", "units" })` names their order. Records imported from another engine keep the order they arrived in. A table past the [limits](../@mori-js/README.md#values-and-outputs) of a snapshot shows its first rows, with a line below that gives the reason.
 
-`print`, `io.write`, `io.stdout`, and `io.stderr` write to the execution's console. An error fails the execution with its message, the line it came from, and a traceback of cell frames.
+`print`, `io.write`, `io.stdout`, and `io.stderr` write to the execution's console, which shows text while the cell runs and keeps the first 1 MiB. An error fails the execution with its message, the line it came from, and a traceback of cell frames.
 
 `runtime.execute` evaluates scratch code against the document's values. Its assignments stay local, and when the contents of a table it reads by name differ afterwards, as after `table.insert(list, 3)`, the variable's revision advances and the results that read it become outdated.
 
@@ -96,7 +96,9 @@ local gravity = mori.live(240, { min = 40, max = 800, step = 10 })
 local bounce = math.sqrt(2 * gravity * 160)
 ```
 
-A number takes `{ min = …, max = …, step = … }`, and a boolean, string, or other literal takes no control. A commit through `mori.binding.commit` replaces the value in the Lua state and advances the variable's update, and under `autorun` the host runs `bounce` and the other cells that read `gravity`. A numeric live value written as a float, such as `9.8` or `10.0`, or whose grid is fractional stays a Lua float, so committing `10` binds `10.0`. Edits to the declaring cell apply when the runtime restarts, which also returns each live value to its source value.
+A number takes `{ min = …, max = …, step = … }`, and a boolean, string, or other literal takes no control. A commit through `mori.binding.commit` replaces the value in the Lua state and advances the variable's update, and under `autorun` the host runs `bounce` and the other cells that read `gravity`. A numeric live value written as a float, such as `9.8` or `10.0`, or whose grid is fractional stays a Lua float, so committing `10` binds `10.0`.
+
+A run that evaluates the name from code without `mori.live`, or deleting the cell, withdraws the binding, and a later commit to it answers `404`. A live value written while the runtime runs binds its source value, and clients can adjust it once the runtime restarts. Edits to a declaration, such as another range, also apply then, and the restart returns each live value to its source value.
 
 The host publishes `mori.syntax` from its parser with language `lua`. Each literal of a cell whose every statement assigns a number, string, or boolean literal, such as `local floor = 160`, is a source parameter that clients rewrite in the source. [Cell syntax](../@mori-protocol/extensions/syntax/spec.md)
 

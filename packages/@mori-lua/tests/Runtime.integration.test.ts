@@ -33,6 +33,11 @@ CellsContract.suite("Lua", {
     gravity: "local gravity = mori.live(9.8, { min = 0, max = 20, step = 0.1 })",
     fall: "local fall = gravity * 2",
     label: "string.format('Fall: %.1f', fall)",
+    fixed: "local gravity = 7",
+  },
+  console: {
+    flood: 'while true do print("tick") end',
+    once: 'print("before")\nreturn "after"',
   },
 });
 
@@ -256,10 +261,14 @@ const cells: ReadonlyArray<Protocol.CellInput> = [
 
 // An analysis of a revision without the defining cell takes its names out of the
 // namespace, and the analysis of the full revision lets a later run bind them again.
+const make = Cells.backend(engine, spec, { onCellChange: "autorun" });
+
+EngineContract.runs("Lua", Effect.succeed({ make, cells }));
+
 EngineContract.suite(
   "Lua",
   Effect.succeed({
-    make: Cells.backend(engine, spec, { onCellChange: "autorun" }),
+    make,
     cells,
     touch: (backend, document) =>
       Effect.gen(function* () {

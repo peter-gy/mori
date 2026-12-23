@@ -19,6 +19,7 @@
 import * as NodeFs from "node:fs";
 import * as NodeWorker from "node:worker_threads";
 import * as Rows from "@mori/relations";
+import { unviewed } from "@mori/relations/Html";
 import * as Console from "@mori/core/Console";
 import * as Table from "@mori/core/Table";
 import * as Transfer from "@mori/core/Transfer";
@@ -166,8 +167,8 @@ function records(
     const snapshot = Rows.fromRecords(rows);
 
     return snapshot.columns.length > 0 ? { output, rows: snapshot } : { output };
-  } catch {
-    return { output };
+  } catch (error) {
+    return { output: unviewed(output, error) };
   }
 }
 

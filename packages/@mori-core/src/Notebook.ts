@@ -1291,6 +1291,16 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         return runtime?.id !== event.runtimeId || runtime.state.status === "ended"
           ? undefined
           : yield* apply(executions.unbind(event.name));
+      case "BindingRemoved":
+        if (
+          runtime?.id === event.runtimeId &&
+          runtime.state.status !== "ended" &&
+          bindings.delete(event.id)
+        ) {
+          remove("mori.binding", event.id, null);
+        }
+
+        return;
       case "InputRequested":
         return yield* apply(
           executions.request(

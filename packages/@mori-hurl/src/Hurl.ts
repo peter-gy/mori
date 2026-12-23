@@ -46,6 +46,12 @@ class HurlError extends Schema.TaggedError<HurlError>()("HurlError", {
 export const installHint =
   "Run mori through `pixi run` in the mori repository, which provides the Hurl that pixi.lock pins.";
 
+/** The bytes of one response's body, past which the request fails. */
+export const maxBodyBytes = 32 * 1024 * 1024;
+
+/** The bytes kept from the end of what a process logs, where Hurl writes its errors. */
+const maxLogBytes = 1024 * 1024;
+
 /** The paths of the two binaries. */
 export interface Binaries {
   readonly hurl: string;
@@ -151,7 +157,10 @@ interface Ended {
   readonly stderr: string;
 }
 
-/** Runs a command to its end, collecting both outputs. Interruption ends the process. */
+/**
+ * Runs a command to its end, collecting its output and the end of its log. Interruption
+ * ends the process.
+ */
 const execute = (command: ChildProcess.Command) =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -160,7 +169,11 @@ const execute = (command: ChildProcess.Command) =>
       const [stdout, stderr, code] = yield* Effect.all(
         [
           Stream.mkString(Stream.decodeText(handle.stdout)),
-          Stream.mkString(Stream.decodeText(handle.stderr)),
+          Stream.runFold(
+            Stream.decodeText(handle.stderr),
+            () => "",
+            (log, text) => (log + text).slice(-maxLogBytes),
+          ),
           handle.exitCode,
         ],
         { concurrency: "unbounded" },
@@ -387,14 +400,14 @@ export interface Request {
   readonly timeout: Duration.Duration;
 }
 
-/** How a run ended, with the bodies of every response it received. */
+/** How a run ended, with the body of the last response it received. */
 interface Report {
   /** Hurl's exit code: 0, 3 for a runtime error, 4 for a failed assert. */
   readonly code: number;
   readonly stderr: string;
   readonly entries: ReadonlyArray<EntryResult>;
-  /** Response bodies by the path the report names them with. */
-  readonly bodies: ReadonlyMap<string, Uint8Array>;
+  /** The last response's body, or undefined when it had none. */
+  readonly body: Uint8Array | undefined;
 }
 
 /**
@@ -472,6 +485,8 @@ export const run = (binaries: Binaries, request: Request) =>
             request.root,
             "--max-time",
             `${Math.max(1, Math.ceil(Duration.toMillis(request.timeout)))}ms`,
+            "--max-filesize",
+            String(maxBodyBytes),
             file,
           ],
           {
@@ -490,7 +505,7 @@ export const run = (binaries: Binaries, request: Request) =>
           code: ended.code,
           stderr: ended.stderr,
           entries: [],
-          bodies: new Map(),
+          body: undefined,
         };
         return failed;
       }
@@ -500,17 +515,16 @@ export const run = (binaries: Binaries, request: Request) =>
         ),
       );
       const entries = results.flatMap((result) => result.entries);
-      const bodies = new Map<string, Uint8Array>();
-
-      for (const call of entries.flatMap((entry) => entry.calls)) {
-        const body = call.response.body;
-
-        if (body !== undefined && !bodies.has(body)) {
-          bodies.set(body, yield* fs.readFile(NodePath.join(report, body)));
-        }
-      }
-
-      const done: Report = { code: ended.code, stderr: ended.stderr, entries, bodies };
+      const path = entries.flatMap((entry) => entry.calls).at(-1)?.response.body;
+      const done: Report = {
+        code: ended.code,
+        stderr: ended.stderr,
+        entries,
+        body:
+          path === undefined
+            ? undefined
+            : yield* fs.readFile(NodePath.join(report, path)),
+      };
 
       return done;
     }),

@@ -7,6 +7,15 @@
  * and the diagnostics that keep it from running, such as a name two cells define or
  * cells that depend on each other.
  *
+ * {@link Results} holds what a runtime's executions bound and read, and answers which
+ * results are current, which a run needs to know of every ancestor. A result is current
+ * while its code is unchanged, every name it refers to holds the revision it read,
+ * including names that were unbound, and the results that bound those names are current,
+ * as the host protocol defines it. The runtime adds what only it knows: the cell
+ * still refers to the same names, still binds the names it defines, may run at all, and
+ * every cell that defines a name it refers to has a current result itself.
+ * {@link plan} and {@link skip} decide which cells a run evaluates and which it skips.
+ *
  * @example
  * ```ts
  * import * as Graph from "@mori/core/Graph";
@@ -25,6 +34,7 @@
  */
 import type * as Bindings from "@mori/protocol/Bindings";
 import type { Schema } from "effect";
+import type * as Backend from "./Backend.ts";
 import type * as Document from "./Document.ts";
 import type * as Protocol from "./Protocol.ts";
 
@@ -396,3 +406,268 @@ export function descendants(
 
   return found;
 }
+
+/** The revisions an execution reads, by name, with null for a name nothing bound. */
+export type Inputs = Readonly<Record<string, Protocol.Revision | null>>;
+
+/** Whether two names hold the same revision, or are both unbound. */
+export const sameRevision = (
+  a: Protocol.Revision | null | undefined,
+  b: Protocol.Revision | null | undefined,
+): boolean =>
+  (a ?? null) === null || (b ?? null) === null
+    ? (a ?? null) === (b ?? null)
+    : a?.execution_id === b?.execution_id && a?.update === b?.update;
+
+/**
+ * What one runtime's executions left: which cell bound each name at which revision, and
+ * what each cell's last successful execution read.
+ *
+ * The methods that take names out answer them, so the engine drops their values too.
+ */
+export class Results {
+  readonly #owners = new Map<string, Protocol.CellId>();
+  readonly #revisions = new Map<string, Protocol.Revision>();
+  readonly #read = new Map<
+    string,
+    { readonly fingerprint: string; readonly inputs: Inputs }
+  >();
+
+  /** The revision `name` holds, or undefined while it is unbound. */
+  revision(name: string): Protocol.Revision | undefined {
+    return this.#revisions.get(name);
+  }
+
+  /** The revisions `names` hold now, as an execution's `depends_on` records them. */
+  inputs(names: Iterable<string>): Inputs {
+    return Object.fromEntries(
+      [...names].map((name) => [name, this.#revisions.get(name) ?? null]),
+    );
+  }
+
+  /** Whether a cell's last execution succeeded and no run has planned it since. */
+  has(cellId: string): boolean {
+    return this.#read.has(cellId);
+  }
+
+  /** Records that an execution of `cellId` bound `name`. */
+  bind(name: string, cellId: Protocol.CellId, executionId: Protocol.ExecutionId): void {
+    this.#owners.set(name, cellId);
+    this.#revisions.set(name, { execution_id: executionId, update: 0 });
+  }
+
+  /** Advances the revision of a bound name whose value changed, or answers false. */
+  update(name: string): boolean {
+    const revision = this.#revisions.get(name);
+
+    if (revision === undefined) {
+      return false;
+    }
+    this.#revisions.set(name, { ...revision, update: revision.update + 1 });
+
+    return true;
+  }
+
+  /** Records that an execution of `cell` succeeded after reading `inputs`. */
+  succeed(cell: Document.Cell, inputs: Inputs): void {
+    this.#read.set(cell.id, { fingerprint: cell.code_fingerprint, inputs });
+  }
+
+  /** Drops the results of cells a run plans, whose executions retire, with their names. */
+  release(cellIds: ReadonlySet<string>): Array<string> {
+    for (const id of cellIds) {
+      this.#read.delete(id);
+    }
+
+    return this.#unbind((_name, owner) => cellIds.has(owner));
+  }
+
+  /**
+   * Drops the results of cells that left `document`, and the names whose cell left it
+   * or, given the document's `graph`, no longer defines them.
+   */
+  prune(document: Document.State, graph?: Pick<Graph, "cells">): Array<string> {
+    for (const id of this.#read.keys()) {
+      if (!document.cells.has(id)) {
+        this.#read.delete(id);
+      }
+    }
+
+    return this.#unbind(
+      (name, owner) =>
+        !document.cells.has(owner) ||
+        (graph !== undefined && !(graph.cells[owner]?.defs ?? []).includes(name)),
+    );
+  }
+
+  /** Forgets everything, as when the runtime ends. */
+  clear(): void {
+    this.#owners.clear();
+    this.#revisions.clear();
+    this.#read.clear();
+  }
+
+  /**
+   * Answers whether a cell's result still holds for `document` once a run evaluates the
+   * cells in `rerun`.
+   *
+   * `rerun` may gain cells the answer already called outdated, as a plan does while it
+   * grows. Cells of a cycle are never current.
+   */
+  currency(
+    document: Document.State,
+    graph: Pick<Graph, "cells">,
+    rerun: ReadonlySet<string> = new Set(),
+  ): (cellId: string) => boolean {
+    const known = new Map<string, boolean>();
+
+    /** Whether a cell's result is current. No cell bound an unbound name, which is. */
+    const isCurrent = (id: string | null): boolean => {
+      if (id === null) {
+        return true;
+      }
+      const answered = known.get(id);
+
+      if (answered !== undefined) {
+        return answered;
+      }
+      known.set(id, false);
+      const cell = document.cells.get(id);
+      const last = this.#read.get(id);
+      const analysis = graph.cells[id];
+      const refs = new Set(analysis?.refs ?? []);
+      const current =
+        !rerun.has(id) &&
+        cell !== undefined &&
+        last !== undefined &&
+        analysis !== undefined &&
+        !cell.config.disabled &&
+        blocking(analysis) === undefined &&
+        last.fingerprint === cell.code_fingerprint &&
+        Object.keys(last.inputs).length === refs.size &&
+        [...refs].every(
+          (name) =>
+            Object.hasOwn(last.inputs, name) &&
+            sameRevision(this.#revisions.get(name), last.inputs[name]) &&
+            // The cell that bound the name may define it no more, and is no parent then.
+            isCurrent(this.#owners.get(name) ?? null),
+        ) &&
+        analysis.defs.every((name) => this.#owners.get(name) === id) &&
+        (analysis.parents ?? []).every(isCurrent);
+
+      known.set(id, current);
+
+      return current;
+    };
+
+    return isCurrent;
+  }
+
+  #unbind(leaves: (name: string, owner: Protocol.CellId) => boolean): Array<string> {
+    const gone = [...this.#owners].flatMap(([name, owner]) =>
+      leaves(name, owner) ? [name] : [],
+    );
+
+    for (const name of gone) {
+      this.#owners.delete(name);
+      this.#revisions.delete(name);
+    }
+
+    return gone;
+  }
+}
+
+/**
+ * The cells a run evaluates, in order: the requested ones, with `autorun` the cells that
+ * read from them, and every ancestor whose result is not current or that reads from a
+ * cell the run evaluates.
+ */
+export function plan(
+  run: Pick<Backend.CellRun, "document" | "cellIds">,
+  graph: Pick<Graph, "cells">,
+  results: Results,
+  onCellChange: "autorun" | "lazy",
+): Array<Document.Cell> {
+  const selected = new Set<string>([
+    ...run.cellIds,
+    ...(onCellChange === "autorun" ? descendants(graph, run.cellIds) : []),
+  ]);
+  const isCurrent = results.currency(run.document, graph, selected);
+
+  // Only outdated ancestors join, so what the rule answered so far stays right.
+  for (const id of selected) {
+    for (const parent of graph.cells[id]?.parents ?? []) {
+      if (!isCurrent(parent)) {
+        selected.add(parent);
+      }
+    }
+  }
+
+  return topological(graph, selected, [...run.document.cells.keys()]).flatMap(
+    (id) => run.document.cells.get(id) ?? [],
+  );
+}
+
+/** Why a run completes a cell without evaluating it, and the cell that caused it. */
+export interface Skip {
+  readonly reason: "upstream-failed" | "disabled";
+  readonly cause: Protocol.CellId;
+}
+
+/**
+ * Whether a run skips `cell`, given the ancestors in `ended` that failed or were skipped.
+ *
+ * A cell's own blocking diagnostic comes before the skips of its parents, so every
+ * member of a cycle fails with its diagnostic.
+ */
+export function skip<S>(
+  cell: Document.Cell,
+  analysis: Protocol.CellAnalysis | undefined,
+  ended: ReadonlyMap<string, S>,
+): Skip | S | undefined {
+  if (cell.config.disabled) {
+    return { reason: "disabled", cause: cell.id };
+  }
+
+  if (blocking(analysis) !== undefined) {
+    return undefined;
+  }
+
+  for (const parent of analysis?.parents ?? []) {
+    const found = ended.get(parent);
+
+    if (found !== undefined) {
+      return found;
+    }
+  }
+
+  return undefined;
+}
+
+/** The outcome of a cell a run skipped. */
+export const skipped = (
+  { reason, cause }: Skip,
+  cellId: Protocol.CellId,
+): Protocol.ExecutionOutcome => ({
+  kind: "skipped",
+  reason,
+  message:
+    cause === cellId
+      ? "This cell is disabled."
+      : reason === "disabled"
+        ? "A cell this one reads from is disabled."
+        : "A cell this one reads from did not complete.",
+  related:
+    cause === cellId
+      ? []
+      : [
+          { cell_id: cause, range: null, message: "Did not complete" },
+          { cell_id: cellId, range: null, message: "Reads from it" },
+        ],
+});
+
+/** The outcome of a cell its own diagnostic keeps from running. */
+export const diagnosed = (diagnostic: Diagnostic): Protocol.ExecutionOutcome => ({
+  kind: "failed",
+  error: { ...diagnostic, name: null, traceback: null },
+});

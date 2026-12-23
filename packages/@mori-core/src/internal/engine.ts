@@ -72,7 +72,12 @@ export interface Engine {
     | ((
         id: string,
         value: Protocol.Json,
-      ) => Effect.Effect<void, Fault | Protocol.Problems.InvalidRequestProblem>)
+      ) => Effect.Effect<
+        void,
+        | Fault
+        | Protocol.Problems.InvalidRequestProblem
+        | Protocol.Problems.NotFoundProblem
+      >)
     | undefined;
   readonly readValue?:
     | ((
@@ -256,8 +261,13 @@ export const make = (
           call(
             "commitBinding",
             () => commitBinding(id, value),
-            (error): error is Protocol.Problems.InvalidRequestProblem =>
-              Predicate.isTagged(error, "InvalidRequestProblem"),
+            (
+              error,
+            ): error is
+              | Protocol.Problems.InvalidRequestProblem
+              | Protocol.Problems.NotFoundProblem =>
+              Predicate.isTagged(error, "InvalidRequestProblem") ||
+              Predicate.isTagged(error, "NotFoundProblem"),
           )),
       readValue:
         readValue &&

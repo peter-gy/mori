@@ -26,6 +26,7 @@ import type * as Engine from "../src/Engine.ts";
 import type * as Protocol from "../src/Protocol.ts";
 import { cellFile, open, result, until } from "./Served.ts";
 import type { Notebook } from "./Served.ts";
+import * as Console from "../src/Console.ts";
 import { read, table } from "./ValueContract.ts";
 
 /** An engine under test and the cells it runs in each case, in its own language. */
@@ -67,6 +68,15 @@ export interface Subject {
     readonly fall: string;
     /** Shows `Fall: <fall>` with one decimal, such as `Fall: 19.6`. */
     readonly label: string;
+    /** Binds `gravity` to a plain 7. */
+    readonly fixed: string;
+  };
+  /** Cells that print. */
+  readonly console: {
+    /** Prints `tick` and a line break until it is interrupted. */
+    readonly flood: string;
+    /** Prints `before` and a line break, then shows `after`. */
+    readonly once: string;
   };
 }
 
@@ -93,7 +103,8 @@ const running = async (notebook: Notebook) => {
 
 /** Registers the shared cases for the engine `name`. */
 export const suite = (name: string, subject: Subject) => {
-  const { implementation, extension, chain, values, live } = subject;
+  const { implementation, extension, chain, values } = subject;
+  const { fixed, ...live } = subject.live;
   const file = cellFile(subject.comment);
   const path = (base: string) => base + "." + extension;
 
@@ -284,6 +295,177 @@ export const suite = (name: string, subject: Subject) => {
         expect(result(await notebook.state(), "label").output?.data).toContain(
           "Fall: 19.6",
         );
+      } finally {
+        await s.close();
+      }
+    });
+
+    it("withdraws a live value once its cell runs without declaring it, until a restart", async () => {
+      const s = await open(implementation, { [path("scene")]: file(live) });
+
+      try {
+        const notebook = await s.notebook(path("scene"));
+
+        await notebook.start();
+        await notebook.run("gravity");
+        const runtime = await running(notebook);
+        const commit = (key: string, runtimeId: Protocol.RuntimeId) =>
+          Effect.runPromise(
+            s.host
+              .commitBinding({
+                key,
+                notebookId: notebook.id,
+                body: { id: "gravity", runtime_id: runtimeId, revision: 0, value: 10 },
+              })
+              .pipe(
+                Effect.map((binding) => binding.value),
+                Effect.catchTag("NotFoundProblem", () => Effect.succeed("not found")),
+              ),
+          );
+        const shown = async () =>
+          result(await notebook.state(), "label").output?.data ?? "";
+
+        await notebook.replace("gravity", fixed);
+        await notebook.run("gravity");
+        expect(await shown()).toContain("Fall: 14.0");
+        expect(await commit("late", runtime.id)).toBe("not found");
+        expect(await shown()).toContain("Fall: 14.0");
+
+        // A live value declared while the runtime runs binds what its source says.
+        await notebook.replace("gravity", live.gravity);
+        await notebook.run("gravity");
+        expect(await shown()).toContain("Fall: 19.6");
+        expect(await commit("early", runtime.id)).toBe("not found");
+
+        await notebook.restart();
+        expect(await commit("again", (await running(notebook)).id)).toBe(10);
+      } finally {
+        await s.close();
+      }
+    });
+
+    it("withdraws a live value whose cell was deleted, though it never ran", async () => {
+      const s = await open(implementation, { [path("scene")]: file(live) });
+
+      try {
+        const notebook = await s.notebook(path("scene"));
+
+        await notebook.start();
+        const runtime = await running(notebook);
+        const cell = (await notebook.state()).cells.find(({ id }) => id === "gravity");
+
+        if (cell === undefined) {
+          throw new Error("The document has no live cell");
+        }
+        await notebook.client.edit([
+          { kind: "delete_cell", id: cell.id, base_etag: "*" },
+        ]);
+        await notebook.run("fall");
+        const refused = await Effect.runPromise(
+          Effect.flip(
+            s.host.commitBinding({
+              key: "late",
+              notebookId: notebook.id,
+              body: { id: "gravity", runtime_id: runtime.id, revision: 0, value: 10 },
+            }),
+          ),
+        );
+
+        expect(refused._tag).toBe("NotFoundProblem");
+      } finally {
+        await s.close();
+      }
+    });
+
+    it("bounds what a loop that prints forever sends, and stays interruptible", async () => {
+      const s = await open(implementation, {
+        [path("loud")]: file({ kept: chain.rate, flood: subject.console.flood }),
+        [path("quiet")]: file({ rate: chain.rate }),
+      });
+
+      try {
+        const loud = await s.notebook(path("loud"));
+        const quiet = await s.notebook(path("quiet"));
+
+        await Promise.all([loud.start(), quiet.start()]);
+        await loud.run("kept");
+        const kept = result(await loud.state(), "kept").execution?.id;
+        const flooding = loud.run("flood");
+        const printed = async () =>
+          Buffer.byteLength(result(await loud.state(), "flood").console);
+
+        await until(async () => (await printed()) >= Console.limit, 20_000);
+        // The other document answers while the loop goes on printing.
+        expect((await quiet.run("rate")).state).toMatchObject({
+          outcome: { kind: "succeeded" },
+        });
+
+        const handle = await Effect.runPromise(s.host.notebook(loud.id));
+
+        await Effect.runPromise(handle.interrupt("stop"));
+        expect((await flooding).state).toMatchObject({
+          outcome: { kind: "cancelled" },
+        });
+        const state = await loud.state();
+        const flood = result(state, "flood");
+        const entries = state.consoles.filter(
+          (item) => item.execution_id === flood.execution?.id,
+        );
+
+        expect(flood.console).toMatch(/^(\[1\] "tick"|tick)\n/);
+        // The host's own notice about dropped text comes on top of the limit.
+        expect(await printed()).toBeLessThan(Console.limit + Console.batch);
+        expect(entries.length).toBeLessThan(2000);
+        // The namespace survived the interrupt.
+        expect(result(state, "kept").execution?.id).toBe(kept);
+      } finally {
+        await s.close();
+      }
+    });
+
+    it("restarts under a cell that never ends, whose run is cancelled", async () => {
+      const s = await open(implementation, {
+        [path("loud")]: file({ rate: chain.rate, flood: subject.console.flood }),
+      });
+
+      try {
+        const notebook = await s.notebook(path("loud"));
+
+        await notebook.start();
+        const flooding = notebook.run("flood");
+
+        await until(
+          async () => result(await notebook.state(), "flood").console !== "",
+          20_000,
+        );
+        await notebook.restart();
+        expect((await flooding).state).toMatchObject({
+          outcome: { kind: "cancelled" },
+        });
+        expect((await notebook.run("rate")).state).toMatchObject({
+          outcome: { kind: "succeeded" },
+        });
+      } finally {
+        await s.close();
+      }
+    });
+
+    it("publishes what a cell printed before its result", async () => {
+      const s = await open(implementation, {
+        [path("once")]: file({ once: subject.console.once }),
+      });
+
+      try {
+        const notebook = await s.notebook(path("once"));
+
+        await notebook.start();
+        for (let run = 0; run < 5; run++) {
+          await notebook.run("once");
+          const once = result(await notebook.state(), "once");
+
+          expect(once.console).toBe("before\n");
+          expect(once.output?.data).toBe("after");
+        }
       } finally {
         await s.close();
       }
