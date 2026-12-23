@@ -19,6 +19,7 @@ import type * as View from "@mori/view/View";
 import { Effect, Layer, Schema, Stream } from "effect";
 import * as Agent from "./agent/Agent.ts";
 import { AppRoute, WorkspaceRoute } from "./routes.ts";
+import { Drafts } from "./views/notebook/Drafts.ts";
 
 export const AppMessage = UiSchema.TaggedEnum({
   ChangedRoute: { route: AppRoute },
@@ -196,7 +197,7 @@ const root = <R, Services>(
           }),
   });
 
-  return Html.component({
+  const App = Html.component({
     name: "App",
     props: Schema.Struct({
       route: AppRoute,
@@ -342,6 +343,9 @@ const root = <R, Services>(
       });
     },
   });
+
+  // Unsent code outlives the views it was typed in.
+  return App.pipe(Component.provide([Drafts]));
 };
 
 /** Builds the app with page services supplied by its caller. */

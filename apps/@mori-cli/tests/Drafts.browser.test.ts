@@ -1,0 +1,202 @@
+/**
+ * Typed code in the production web build, in Chromium, against a JavaScript host: it
+ * stays under the caret while a stream reset brings a fresh snapshot, and survives
+ * another client deleting its cell.
+ */
+import * as NodeFs from "node:fs/promises";
+import * as NodeOs from "node:os";
+import * as NodePath from "node:path";
+import * as Edit from "@mori/clients/Edit";
+import * as Session from "@mori/clients/Session";
+import { implementation as Js } from "@mori/js/host";
+import { Effect, Exit, Result, Scope } from "effect";
+import * as Playwright from "playwright";
+import { afterAll, beforeAll, expect, inject, it } from "vite-plus/test";
+import { serveHost } from "../src/Serve.ts";
+import * as Web from "../src/Web.ts";
+
+const scope = Scope.makeUnsafe();
+const source = ["alpha", "beta", "gamma"]
+  .map((name, index) => `// @cell ${name}\nconst ${name} = ${index + 1};\n`)
+  .join("\n");
+let browser: Playwright.Browser;
+let directory: string;
+let launch: string;
+let connection: Session.Connection;
+
+beforeAll(async () => {
+  directory = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-drafts-"));
+  const web = inject("web");
+  await Promise.all(
+    ["reset", "deleted"].map((name) =>
+      NodeFs.writeFile(NodePath.join(directory, `${name}.js`), source),
+    ),
+  );
+  const served = await Effect.runPromise(
+    Effect.gen(function* () {
+      const js = yield* serveHost({
+        host: Js.host({ root: directory }),
+        port: 0,
+        discovery: false,
+        name: "mori-js",
+      });
+      connection = { url: js.api, token: js.token } satisfies Session.Connection;
+      return yield* Web.serve({
+        port: 0,
+        web,
+        launchKey: "drafts-test",
+        discover: false,
+        hosts: [{ id: "js", name: "Drafts", url: js.api, token: js.token }],
+      });
+    }).pipe(Scope.provide(scope)),
+  );
+  launch = served.open;
+  browser = await Playwright.chromium.launch();
+}, 120_000);
+
+afterAll(async () => {
+  await browser?.close();
+  await Effect.runPromise(Scope.close(scope, Exit.void));
+  if (directory) {
+    await NodeFs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+const open = async (page: Playwright.Page, notebook: string) => {
+  await page.goto(launch);
+  await page.getByRole("link", { name: new RegExp(`^${notebook}\\.js`) }).click();
+  await page.getByRole("article", { name: "Cell 3: gamma" }).waitFor();
+  return page.getByRole("region", { name: "Notebook view" });
+};
+
+/**
+ * Lets the test cut the page's notebook stream and answer the reconnect with a `reset`
+ * whose snapshot does not come until the test ends that answer too.
+ */
+const controlStreams = (page: Playwright.Page) =>
+  page.addInitScript(`(() => {
+    const fetch = window.fetch;
+    let cut = () => {};
+    let resetting = false;
+    window.cutWithReset = () => { resetting = true; cut(); };
+    window.fetch = async (input, init) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!/\\/notebooks\\/[^/]+\\/events/.test(url)) return fetch(input, init);
+      if (resetting) {
+        resetting = false;
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("event: reset\\ndata: {}\\n\\n"));
+            window.sendSnapshot = () => controller.close();
+          },
+        }), { headers: { "content-type": "text/event-stream" } });
+      }
+      const response = await fetch(input, init);
+      const reader = response.body.getReader();
+      let open = true;
+      return new Response(new ReadableStream({
+        start(controller) {
+          cut = () => { open = false; controller.close(); void reader.cancel(); };
+        },
+        async pull(controller) {
+          const { done, value } = await reader.read();
+          if (!open) return;
+          if (done) controller.close(); else controller.enqueue(value);
+        },
+        cancel: (reason) => reader.cancel(reason),
+      }), response);
+    };
+  })()`);
+
+it("keeps typed code, focus, caret and undo through a stream reset", async () => {
+  const page = await browser.newPage();
+  try {
+    await controlStreams(page);
+    const pane = await open(page, "reset");
+    const editor = pane.getByRole("textbox", { name: "Code of beta" });
+    const status = page.locator(".ws-status-text");
+    await editor.click();
+    await editor.press("End");
+    await editor.pressSequentially(" // mine");
+    await editor.press("ArrowLeft");
+    const element = await editor.elementHandle();
+    const state = () =>
+      editor.evaluate(
+        (node: HTMLTextAreaElement, before) => ({
+          same: node === before,
+          focused: document.activeElement === node,
+          caret: node.selectionStart,
+          value: node.value,
+        }),
+        element,
+      );
+    const typed = await state();
+    expect(typed).toMatchObject({ same: true, focused: true });
+    expect(typed.value).toContain(" // mine");
+
+    await page.evaluate("window.cutWithReset()");
+    await expect.poll(() => status.textContent()).toBe("Catching up…");
+    await page.waitForFunction("window.sendSnapshot !== undefined");
+    expect(await pane.getByRole("article").count()).toBe(3);
+    expect(await state()).toEqual(typed);
+    const run = pane
+      .getByRole("article", { name: "Cell 2: beta" })
+      .getByRole("button", { name: "Save and run" });
+    expect(await run.isDisabled()).toBe(true);
+    await editor.pressSequentially("!");
+
+    await page.evaluate("window.sendSnapshot()");
+    await expect.poll(() => status.textContent()).toBe("Live · 3 cells");
+    expect(await state()).toMatchObject({ same: true, focused: true });
+    expect(await editor.inputValue()).toContain(" // min!e");
+    await editor.press("ControlOrMeta+z");
+    expect(await editor.inputValue()).not.toContain("!");
+    expect(await run.isEnabled()).toBe(true);
+  } finally {
+    await page.close();
+  }
+});
+
+it("offers code typed into a cell that another client deleted", async () => {
+  const page = await browser.newPage();
+  const client = Session.connect(connection);
+  const catalog = new Session.HostSession(client);
+  let peer: Session.NotebookSession | undefined;
+  try {
+    const pane = await open(page, "deleted");
+    await pane.getByRole("textbox", { name: "Code of beta" }).fill("const beta = 20;");
+
+    const { notebooks } = await catalog.waitFor((state) =>
+      [...state.notebooks.values()].some(({ name }) => name.startsWith("deleted")),
+    );
+    const id = [...notebooks.values()].find(({ name }) =>
+      name.startsWith("deleted"),
+    )?.id;
+    peer = catalog.notebook(id ?? "");
+    const state = await peer.ready;
+    const cell = Session.named(state, "beta")[0] ?? "";
+    const planned = Edit.plan(state, Edit.read(state), [
+      { kind: "delete_cell", id: cell },
+    ]);
+    const deleted = await peer.client.edit(Result.getOrThrow(planned).changes);
+    expect(deleted.ok).toBe(true);
+
+    const notice = pane.getByRole("note");
+    await expect
+      .poll(() => notice.textContent())
+      .toContain("beta was deleted elsewhere. The code you typed is kept.");
+    expect(await pane.getByRole("article").count()).toBe(2);
+    await notice.getByRole("button", { name: "Add it back" }).click();
+
+    await expect.poll(() => pane.getByRole("article").count()).toBe(3);
+    await notice.waitFor({ state: "detached" });
+    const restored = await peer.waitFor((current) =>
+      Session.cells(current).some(({ code }) => code === "const beta = 20;"),
+    );
+    expect(restored.document?.order[1]).toBe(cell);
+  } finally {
+    peer?.close();
+    catalog.close();
+    await page.close();
+  }
+}, 60_000);

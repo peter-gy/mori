@@ -1,5 +1,5 @@
 import { HtmlCommand } from "effect/ui/html";
-import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
+import { HtmlLocator } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 import { Menu, MenuEvents, ToastProvider } from "effect/ui/kit";
 import * as EditPlan from "@mori/clients/Edit";
@@ -12,12 +12,10 @@ import { TipButton, TipButtonEvents } from "@mori/design";
 import { Effect, Schema } from "effect";
 import { failure, notice } from "../src/components/Notice.ts";
 import { cellActions } from "../src/views/notebook/CellActions.ts";
-import {
-  NotebookView,
-  WaitBeforeNoticeExpires,
-} from "../src/views/notebook/NotebookView.ts";
+import { WaitBeforeNoticeExpires } from "../src/views/notebook/NotebookView.ts";
 import { SortCells } from "../src/views/notebook/SortCells.ts";
 import { forecast } from "./notebooks.ts";
+import { openNotebook } from "./scenes.ts";
 
 const props = { host: "py", notebook: "n1", selected: null };
 const sorting = SortCells({ preview: null });
@@ -62,7 +60,7 @@ const conflict = new Notebook.OperationFailed({
 describe("dragging a cell", () => {
   it.effect("shows the drop at once and sends one set_order", () =>
     Effect.gen(function* () {
-      const s = yield* HtmlScene.make(NotebookView, props);
+      const { scene: s } = yield* openNotebook(props);
 
       s.loaded("notebook", live)
         .expectMount(sorting)
@@ -86,7 +84,7 @@ describe("dragging a cell", () => {
 
   it.effect("keeps the order it froze while a peer reorders mid-drag", () =>
     Effect.gen(function* () {
-      const s = yield* HtmlScene.make(NotebookView, props);
+      const { scene: s } = yield* openNotebook(props);
 
       s.loaded("notebook", live)
         .expectMount(sorting)
@@ -113,7 +111,7 @@ describe("dragging a cell", () => {
 
   it.effect("rolls a refused move back and offers to try it on the new order", () =>
     Effect.gen(function* () {
-      const s = yield* HtmlScene.make(NotebookView, props);
+      const { scene: s } = yield* openNotebook(props);
 
       s.loaded("notebook", live)
         .expectMount(sorting)
@@ -146,7 +144,7 @@ describe("dragging a cell", () => {
 
   it.effect("puts a cancelled drag back without an edit", () =>
     Effect.gen(function* () {
-      const s = yield* HtmlScene.make(NotebookView, props);
+      const { scene: s } = yield* openNotebook(props);
 
       s.loaded("notebook", live)
         .expectMount(sorting)
@@ -162,7 +160,7 @@ describe("dragging a cell", () => {
 describe("moving a cell from the keyboard", () => {
   it.effect("lifts on Space, moves with the arrows, and drops on Space", () =>
     Effect.gen(function* () {
-      const s = yield* HtmlScene.make(NotebookView, props);
+      const { scene: s } = yield* openNotebook(props);
 
       s.loaded("notebook", live)
         .expectMount(sorting)
@@ -196,7 +194,7 @@ describe("moving a cell from the keyboard", () => {
 
   it.effect("puts the cell back on Escape and when focus leaves the handle", () =>
     Effect.gen(function* () {
-      const s = yield* HtmlScene.make(NotebookView, props);
+      const { scene: s } = yield* openNotebook(props);
 
       s.loaded("notebook", live)
         .expectMount(sorting)
@@ -216,7 +214,7 @@ describe("moving a cell from the keyboard", () => {
 
   it.effect("ignores a pointer's click on the handle", () =>
     Effect.gen(function* () {
-      const s = yield* HtmlScene.make(NotebookView, props);
+      const { scene: s } = yield* openNotebook(props);
 
       s.loaded("notebook", live)
         .expectMount(sorting)
@@ -229,7 +227,7 @@ describe("moving a cell from the keyboard", () => {
 
   it.effect("moves one place with Alt and an arrow, queuing a second move", () =>
     Effect.gen(function* () {
-      const s = yield* HtmlScene.make(NotebookView, props);
+      const { scene: s } = yield* openNotebook(props);
 
       s.loaded("notebook", live)
         .expectMount(sorting)
@@ -262,7 +260,7 @@ describe("moving a cell from the keyboard", () => {
 describe("cell actions", () => {
   it.effect("deletes a cell and restores it where it was", () =>
     Effect.gen(function* () {
-      const s = yield* HtmlScene.make(NotebookView, props);
+      const { scene: s } = yield* openNotebook(props);
 
       s.loaded("notebook", live)
         .expectMount(sorting)
@@ -309,7 +307,7 @@ describe("cell actions", () => {
 
   it.effect("hides a cell's code and renames it, keeping its source", () =>
     Effect.gen(function* () {
-      const s = yield* HtmlScene.make(NotebookView, props);
+      const { scene: s } = yield* openNotebook(props);
       s.loaded("notebook", live)
         .expectMount(sorting)
         .childEmit(TipButton, "code-forecast", TipButtonEvents.Pressed())
@@ -340,7 +338,7 @@ describe("cell actions", () => {
 
   it.effect("adds a cell above the first from the right-click menu", () =>
     Effect.gen(function* () {
-      const s = yield* HtmlScene.make(NotebookView, props);
+      const { scene: s } = yield* openNotebook(props);
 
       s.loaded("notebook", live)
         .expectMount(sorting)
@@ -369,7 +367,7 @@ describe("cell actions", () => {
 
   it.effect("tells the user the code was copied", () =>
     Effect.gen(function* () {
-      const s = yield* HtmlScene.make(NotebookView, props);
+      const { scene: s } = yield* openNotebook(props);
 
       s.loaded("notebook", live)
         .expectMount(sorting)
@@ -386,7 +384,7 @@ describe("cell actions", () => {
 describe("permissions", () => {
   it.effect("offers no handle and no moves without notebook.edit", () =>
     Effect.gen(function* () {
-      const s = yield* HtmlScene.make(NotebookView, props);
+      const { scene: s } = yield* openNotebook(props);
 
       s.loaded("notebook", { ...live, operations: ["runtime.run"] })
         .expect(handle("growth"))

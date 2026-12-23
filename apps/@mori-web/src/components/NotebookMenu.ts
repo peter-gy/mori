@@ -114,9 +114,6 @@ const NotebookMenuModel = Schema.Struct({
   renameBase: Schema.NullOr(
     Schema.Struct({ name: Schema.String, path: Schema.NullOr(Schema.String) }),
   ),
-  submission: Schema.NullOr(
-    Schema.Struct({ request: Schema.String, key: Schema.String }),
-  ),
 });
 
 /** The launcher row menu, workspace menu, or project-scoped create button. */
@@ -134,7 +131,6 @@ export const NotebookMenu = Html.component({
     error: null,
     submitting: false,
     renameBase: null,
-    submission: null,
   }),
   update: {
     RequestedOpenMenu: ($) => $.evolve({ menu: true }),
@@ -158,7 +154,6 @@ export const NotebookMenu = Html.component({
         project: (preferred ?? $.props.projects[0])?.id ?? "",
         error: null,
         renameBase: action.value === "rename" ? ($.props.notebook ?? null) : null,
-        submission: null,
       });
     },
     RequestedCloseDialog: ($) =>
@@ -243,18 +238,8 @@ export const NotebookMenu = Html.component({
         return model;
       }
 
-      const signature = JSON.stringify(request);
-      const key =
-        model.error?.status === 0 && model.submission?.request === signature
-          ? model.submission.key
-          : crypto.randomUUID();
-
-      return $.evolve({
-        submitting: true,
-        error: null,
-        submission: { request: signature, key },
-      }).run(
-        Host.ManageNotebook.make({ host: props.host, action: request, key }).pipe(
+      return $.evolve({ submitting: true, error: null }).run(
+        Host.ManageNotebook.make({ host: props.host, action: request }).pipe(
           Command.match({
             onSuccess: (id) =>
               NotebookMenuMessage.SucceededManageNotebook({ id, action }),

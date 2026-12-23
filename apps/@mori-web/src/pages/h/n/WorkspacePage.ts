@@ -177,7 +177,9 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
     result: AsyncResult.AsyncResult<Snapshot.Snapshot, Notebook.Disconnected>,
   ) => {
     const notebook =
-      AsyncResult.isSuccess(result) && !result.waiting && result.value.phase === "live"
+      AsyncResult.isSuccess(result) &&
+      !result.waiting &&
+      result.value.phase !== "snapshot"
         ? result.value
         : undefined;
     const choices = views
@@ -483,7 +485,12 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
   );
 
   const RuntimeMenu = WorkspacePageDef.fragment(
-    (h, model: typeof WorkspacePageDef.model.Type, snapshot: Snapshot.Snapshot) => {
+    (
+      h,
+      model: typeof WorkspacePageDef.model.Type,
+      snapshot: Snapshot.Snapshot,
+      ready: boolean,
+    ) => {
       const runtime = snapshot.runtime;
       const live = runtime !== null && runtime.status !== "ended";
       // Interrupt also stops work without a run, such as a cell's background thread,
@@ -500,7 +507,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       const items = actions.map((action) => ({
         value: action.value,
         label: action.label,
-        disabled: !enabled[action.value],
+        disabled: !ready || !enabled[action.value],
       }));
 
       if (actions.length === 0) {
@@ -583,7 +590,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
   );
 
   const SaveState = WorkspacePageDef.fragment(
-    (h, document: Snapshot.Document, savable: boolean) => {
+    (h, document: Snapshot.Document, savable: boolean, ready: boolean) => {
       const saving = h.isRunning(Notebook.Save);
 
       return h.div
@@ -605,7 +612,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
           !document.saved &&
             savable &&
             Button(h, { variant: "secondary", size: "sm" })
-              .disabled(saving)
+              .disabled(saving || !ready)
               .on("click", WorkspacePageMessage.ClickedSave())
               .children(Icon(h, "save", 14), "Save"),
         );
@@ -1178,7 +1185,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
           ? hostCatalog.value.result.value
           : undefined;
       const notebook = catalog?.notebooks.find(({ id }) => id === target.notebook);
-      const stale = live === undefined ? [] : Snapshot.stale(live);
+      const stale = Snapshot.stale(snapshot);
       const featured = Snapshot.featured(snapshot);
       const editable = View.permits(snapshot, "notebook.edit");
       const canSave = View.permits(snapshot, "notebook.save");
@@ -1224,10 +1231,14 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                     .class("ws-status-text")
                     .children(
                       AsyncResult.isFailure(result)
-                        ? "Lost the document's stream"
+                        ? Notebook.stopped(result).reason === "removed"
+                          ? "Deleted"
+                          : "Lost the document's stream"
                         : snapshot.phase === "live"
                           ? `Live · ${counts.cells} ${counts.cells === 1 ? "cell" : "cells"}`
-                          : "Connecting…",
+                          : snapshot.phase === "replay"
+                            ? "Catching up…"
+                            : "Connecting…",
                     ),
                   counts.outdated > 0 &&
                     h.span
@@ -1251,7 +1262,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
             ),
             snapshot.document !== null &&
               (editable || canSave) &&
-              SaveState(h, snapshot.document, canSave),
+              SaveState(h, snapshot.document, canSave, live !== undefined),
             NotebookMenu(h, {
               key: target.notebook,
               props: {
@@ -1276,13 +1287,14 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                       },
               },
             }),
-            RuntimeMenu(h, model, snapshot),
+            RuntimeMenu(h, model, snapshot, live !== undefined),
             View.permits(snapshot, "runtime.run") &&
               Button(h, { variant: stale.length > 0 ? "primary" : "quiet" })
                 .class("run-stale")
                 .attr("data-stale", stale.length > 0 ? "" : undefined)
                 .disabled(
                   stale.length === 0 ||
+                    live === undefined ||
                     h.isRunning(Notebook.Run) ||
                     !Snapshot.canRun(snapshot),
                 )
@@ -1297,7 +1309,7 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
           ),
         ),
         !model.hintDismissed &&
-          snapshot.phase === "live" &&
+          snapshot.phase !== "snapshot" &&
           editable &&
           !showsSourceParameters &&
           featured !== undefined &&

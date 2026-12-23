@@ -207,6 +207,7 @@ export const make: Effect.Effect<Handler, never, Render.Service | Scope.Scope> =
             origin: host.url,
             identity: attachment.identity ?? "mori-render",
             client: () => opened.client,
+            observed: () => opened.client,
             request: () =>
               Effect.fail(
                 new Gateway.Unreachable({

@@ -52,25 +52,25 @@ export const InputsView = Html.component({
   view: (h) =>
     AsyncResult.match(h.queries.notebook, {
       onInitial: () => h.p.class("view-empty").children("Connecting to the document…"),
-      onFailure: () =>
-        h.p.class("view-empty").children("The document’s stream stopped."),
+      onFailure: (failure) =>
+        h.p.class("view-empty").children(Notebook.stopped(failure).message),
       onSuccess: ({ value: snapshot }) => {
-        const connected = Notebook.ready(h.queries.notebook) !== undefined;
+        const ready = Notebook.ready(h.queries.notebook) !== undefined;
         const { bindings, prompts } = snapshot;
         const sources = snapshot.cells.filter(
           (cell) => cell.code !== null && cell.parameters.length > 0,
         );
         const target = View.target(h.props);
-        const edit = connected && snapshot.operations.includes("notebook.edit");
-        const run = connected && Snapshot.canRun(snapshot);
-        const save = connected && snapshot.operations.includes("notebook.save");
-        const commit = connected && Snapshot.canCommitBinding(snapshot);
-        const reply = connected && Snapshot.canReply(snapshot);
+        const edit = snapshot.operations.includes("notebook.edit");
+        const run = Snapshot.canRun(snapshot);
+        const save = snapshot.operations.includes("notebook.save");
+        const commit = Snapshot.canCommitBinding(snapshot);
+        const reply = Snapshot.canReply(snapshot);
         if (sources.length === 0 && bindings.length === 0 && prompts.length === 0) {
           return h.p
             .class("view-empty")
             .children(
-              connected ? emptyText(snapshot) : "Waiting for the document’s inputs…",
+              ready ? emptyText(snapshot) : "Waiting for the document’s inputs…",
             );
         }
         return h.div.class("binding-list").children(
@@ -93,6 +93,7 @@ export const InputsView = Html.component({
                             cell,
                             parameter,
                             writable: edit,
+                            ready,
                             run,
                             save,
                           },
@@ -110,7 +111,7 @@ export const InputsView = Html.component({
                 bindings.map((binding) =>
                   BindingEditor(h, {
                     key: JSON.stringify([binding.runtime_id, binding.id]),
-                    props: { target, binding, writable: commit },
+                    props: { target, binding, writable: commit, ready },
                   }),
                 ),
               ),
@@ -134,7 +135,7 @@ export const InputsView = Html.component({
                         ),
                       InputPrompt(h, {
                         key: input.id,
-                        props: { target, input, writable: reply },
+                        props: { target, input, writable: reply, ready },
                       }),
                     ),
                 ),

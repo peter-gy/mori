@@ -12,7 +12,15 @@ const props = (code: string) => {
   if (cell === undefined || parameter === undefined) {
     throw new Error("Expected a source parameter");
   }
-  return { target, cell, parameter, writable: true, run: true, save: true };
+  return {
+    target,
+    cell,
+    parameter,
+    writable: true,
+    ready: true,
+    run: true,
+    save: true,
+  };
 };
 
 describe("SourceParameter", () => {
@@ -124,6 +132,28 @@ describe("SourceParameter", () => {
         .expectExact(Notebook.Save)
         .resolve(Notebook.Save, "doc-2")
         .expectNone();
+    }),
+  );
+
+  it.effect("keeps typed text and its field while the notebook catches up", () =>
+    Effect.gen(function* () {
+      const input = props("%%sql\nregion = 'EU'");
+      const s = yield* HtmlScene.make(SourceParameter, input);
+      const field = HtmlLocator.role("textbox", { name: "region" });
+
+      s.type(field, "US")
+        .props({ ...input, ready: false })
+        .expect(field)
+        .toHaveValue("US")
+        .expect(field)
+        .toHaveAttributes({ disabled: false })
+        .submit(field)
+        .expectNone()
+        .props(input)
+        .submit(field)
+        .expectExact(Notebook.Edit)
+        .resolve(Notebook.Edit, { cells: [], document: "doc-2" })
+        .resolve(Notebook.Save, "doc-2");
     }),
   );
 });

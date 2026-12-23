@@ -4,10 +4,12 @@
  * A {@link HostSession} follows the catalog stream and a {@link NotebookSession}
  * follows one notebook's stream, both through the mori Effect client, so they work with
  * any host that speaks the marimo host protocol. Each folds events into an immutable
- * state with the client's reducers: the snapshot ends at `ready`, `reset` discards
- * everything before the fresh snapshot, and a reconnect replays what it missed. A
- * listener sees the state after every event, so a terminal, a browser, and an agent
- * built on a session observe the same sequence.
+ * state with the client's reducers: the snapshot ends at `ready`, and a reconnect
+ * replays what it missed. On `reset` a session discards its records, and until the
+ * fresh snapshot is complete it goes on showing the state it had, in the `replay`
+ * phase, so nobody loses sight of the notebook while it catches up. Act on a state only
+ * in the `live` phase. A listener sees the state after every event, so a terminal, a
+ * browser, and an agent built on a session observe the same sequence.
  *
  * The notebook's analysis describes one revision of the document. {@link analysis}
  * returns it only while its `document_etag` names the current document.
@@ -43,6 +45,8 @@ import type {
 import * as Freshness from "./Freshness.ts";
 import * as MarimoSyntax from "./MarimoSyntax.ts";
 import { Effect, Schema } from "effect";
+import type { Clock } from "effect";
+import type { Execution, Run } from "./Events.ts";
 import { Schemas } from "@mori/protocol/Schemas";
 import type { Binding } from "@mori/protocol/Bindings";
 import type { Composite, Links, Segment } from "@mori/protocol/Composite";
@@ -54,14 +58,12 @@ import type {
   CellOutput,
   ConsoleOutput,
   DocumentOutput,
-  ExecutionOutput,
   HostOutput,
   InputOutput,
   JsonValueOutput,
   NotebookOutput,
   OutputOutput,
   ProjectOutput,
-  RunOutput,
   RuntimeOutput,
   VariableOutput,
 } from "@mori/protocol/Schemas";
@@ -89,6 +91,8 @@ export interface Connection {
   readonly sessionId?: string | undefined;
   /** Sends each request. Defaults to `globalThis.fetch`. */
   readonly fetch?: typeof globalThis.fetch | undefined;
+  /** Times deadlines, retries and reconnects. Defaults to the system clock. */
+  readonly clock?: Clock.Clock | undefined;
 }
 
 /**
@@ -133,6 +137,7 @@ export function connect(connection: Connection): Client {
     fetch: send,
     token: connection.token,
     sessionId: connection.sessionId,
+    clock: connection.clock,
   });
 }
 
@@ -242,10 +247,67 @@ function until<State, Event>(
   });
 }
 
+/** What a stream has said, folded into `State`, with its place in the stream. */
+interface Folded {
+  readonly phase: "snapshot" | "replay" | "live";
+}
+
+/**
+ * The records of one stream across its connections.
+ *
+ * `reset` starts a new fold from `empty`. The last complete one stays on show until
+ * the snapshot that replaces it ends.
+ */
+class Records<State extends Folded> {
+  readonly #empty: State;
+  #current: State;
+  /** The last complete records, while a snapshot that follows a reset arrives. */
+  #held: State | null = null;
+
+  constructor(empty: State) {
+    this.#empty = empty;
+    this.#current = empty;
+  }
+
+  /** The records received since the last reset. */
+  get current(): State {
+    return this.#current;
+  }
+
+  /** The records to show: the current ones, or the held ones while those are partial. */
+  get shown(): State {
+    return this.#held ?? this.#current;
+  }
+
+  /** Folds one event's result in. `ready` completes the records it ends. */
+  set(next: State): void {
+    this.#current = next;
+    if (next.phase !== "snapshot") {
+      this.#held = null;
+    }
+  }
+
+  /** Discards the records, as `reset` asks. */
+  reset(): void {
+    this.#held =
+      this.shown.phase === "snapshot" ? null : { ...this.shown, phase: "replay" };
+    this.#current = this.#empty;
+  }
+
+  /** Expects the stream to resume, or to send its snapshot again when it was partial. */
+  reconnect(): void {
+    this.#current =
+      this.#current.phase === "snapshot"
+        ? this.#empty
+        : { ...this.#current, phase: "replay" };
+  }
+}
+
 // ---- catalog ----------------------------------------------------------
 
 /** What the catalog stream has said about the host. */
 export interface CatalogState {
+  /** `live` when complete and current, `replay` while a complete state catches up. */
   readonly phase: "snapshot" | "replay" | "live";
   readonly status: Status;
   readonly host: HostOutput | null;
@@ -269,10 +331,11 @@ const emptyCatalog: CatalogReduced = {
   composites: new Map(),
   guides: new Map(),
 };
-function reduceCatalog(s: CatalogReduced, e: CatalogStreamEvent): CatalogReduced {
+function reduceCatalog(
+  s: CatalogReduced,
+  e: Exclude<CatalogStreamEvent, { readonly event: "reset" }>,
+): CatalogReduced {
   switch (e.event) {
-    case "reset":
-      return emptyCatalog;
     case "ready":
       return { ...s, phase: "live" };
     case "host":
@@ -326,7 +389,7 @@ export class HostSession {
   readonly ready: Promise<CatalogState>;
   readonly #events;
   readonly #listeners = new Listeners<CatalogState, CatalogStreamEvent>();
-  #reduced: CatalogReduced = emptyCatalog;
+  readonly #records = new Records(emptyCatalog);
   #status: Status = "connecting";
   #connected = false;
   #closed = false;
@@ -339,7 +402,11 @@ export class HostSession {
     this.#events = client.events({ onStatus: (status) => this.#onStatus(status) });
     this.#events.subscribe(
       (event) => {
-        this.#reduced = reduceCatalog(this.#reduced, event);
+        if (event.event === "reset") {
+          this.#records.reset();
+        } else {
+          this.#records.set(reduceCatalog(this.#records.current, event));
+        }
         this.#publish(event);
       },
       (error) => {
@@ -403,10 +470,7 @@ export class HostSession {
   #onStatus(status: Status) {
     // A reconnect keeps confirmed state, but it is a replay until the next `ready`.
     if (status === "connecting" && this.#connected) {
-      this.#reduced =
-        this.#reduced.phase === "snapshot"
-          ? emptyCatalog
-          : { ...this.#reduced, phase: "replay" };
+      this.#records.reconnect();
     }
 
     if (status === "connected") {
@@ -422,10 +486,7 @@ export class HostSession {
   }
 
   #view(): CatalogState {
-    return {
-      status: this.#status,
-      ...this.#reduced,
-    };
+    return { status: this.#status, ...this.#records.shown };
   }
 }
 
@@ -514,6 +575,7 @@ export interface NotebookState {
   readonly breakpoints: BreakpointsRecord | null;
   /** The notebook's resolved configuration when served by a marimo host. */
   readonly configuration: ConfigurationRecord | null;
+  /** `live` when complete and current, `replay` while a complete state catches up. */
   readonly phase: "snapshot" | "replay" | "live";
   readonly status: Status;
   readonly notebook: NotebookOutput | null;
@@ -523,8 +585,14 @@ export interface NotebookState {
   readonly analysis: AnalysisOutput | null;
   readonly runtime: RuntimeOutput | null;
   readonly attachments: ReadonlyMap<string, AttachmentOutput>;
-  readonly runs: ReadonlyMap<string, RunOutput>;
-  readonly executions: ReadonlyMap<string, ExecutionOutput>;
+  readonly runs: ReadonlyMap<string, Run>;
+  /**
+   * The `Idempotency-Key` of the request that made each run, by run id. A run the
+   * runtime scheduled on its own has none, and neither does a run whose events a
+   * snapshot sent after its work was done.
+   */
+  readonly requests: ReadonlyMap<string, string>;
+  readonly executions: ReadonlyMap<string, Execution>;
   /** Outputs by item id. */
   readonly outputs: ReadonlyMap<string, OutputOutput>;
   /** Inputs declared by the live runtime, keyed by binding id. */
@@ -598,6 +666,7 @@ const emptyNotebook: NotebookReduced = {
   cells: new Map(),
   attachments: new Map(),
   runs: new Map(),
+  requests: new Map(),
   executions: new Map(),
   outputs: new Map(),
   segments: new Map(),
@@ -609,12 +678,10 @@ const emptyNotebook: NotebookReduced = {
 };
 function reduceNotebook(
   s: NotebookReduced,
-  e: NotebookStreamEvent,
+  e: Exclude<NotebookStreamEvent, { readonly event: "reset" }>,
   limit: number,
 ): NotebookReduced {
   switch (e.event) {
-    case "reset":
-      return emptyNotebook;
     case "ready":
       return { ...s, phase: "live" };
     case "notebook.removed":
@@ -672,10 +739,24 @@ function reduceNotebook(
       return { ...s, attachments: put(s.attachments, e.data.attachment) };
     case "attachment.removed":
       return { ...s, attachments: drop(s.attachments, e.data.id) };
-    case "run":
-      return { ...s, runs: put(s.runs, e.data.run) };
+    case "run": {
+      const { run, request_id: key } = e.data;
+      return {
+        ...s,
+        runs: put(s.runs, run),
+        // A later request, such as a cancel, can carry its own key on the same run.
+        requests:
+          key === undefined || s.runs.has(run.id)
+            ? s.requests
+            : new Map(s.requests).set(run.id, key),
+      };
+    }
     case "run.removed":
-      return { ...s, runs: drop(s.runs, e.data.id) };
+      return {
+        ...s,
+        runs: drop(s.runs, e.data.id),
+        requests: drop(s.requests, e.data.id),
+      };
     case "execution":
       return { ...s, executions: put(s.executions, e.data.execution) };
     case "execution.removed": {
@@ -720,7 +801,7 @@ export class NotebookSession {
   readonly #groups: boolean;
   readonly #events;
   readonly #listeners = new Listeners<NotebookState, NotebookStreamEvent>();
-  #reduced: NotebookReduced;
+  readonly #records = new Records(emptyNotebook);
   #status: Status = "connecting";
   #connected = false;
   #closed = false;
@@ -732,7 +813,6 @@ export class NotebookSession {
     this.client = client;
     this.#customLimit = options.customLimit ?? 200;
     this.#groups = options.kinds === undefined || options.kinds.includes("document");
-    this.#reduced = emptyNotebook;
     this.#state = this.#view();
     this.#events = client.events({
       kinds: options.kinds,
@@ -741,11 +821,16 @@ export class NotebookSession {
     });
     this.#events.subscribe(
       (event) => {
-        this.#reduced = reduceNotebook(this.#reduced, event, this.#customLimit);
         if (event.event === "reset") {
+          this.#records.reset();
           this.#cursor = null;
-        } else if (event.id !== undefined && this.#reduced.phase !== "snapshot") {
-          this.#cursor = event.id;
+        } else {
+          this.#records.set(
+            reduceNotebook(this.#records.current, event, this.#customLimit),
+          );
+          if (event.id !== undefined && this.#records.current.phase !== "snapshot") {
+            this.#cursor = event.id;
+          }
         }
         this.#publish(event);
       },
@@ -774,7 +859,10 @@ export class NotebookSession {
     return this.#cursor;
   }
 
-  /** Why the stream stopped, when it stopped on its own. */
+  /**
+   * Why the stream stopped, when it stopped on its own: `NotebookRemoved` once the host
+   * removed the notebook, or the `EventUnreadable` or `StreamRefused` that ended it.
+   */
   get error() {
     return this.#failure?.reason;
   }
@@ -807,7 +895,7 @@ export class NotebookSession {
   }
 
   /** Waits until a run has completed and returns it. */
-  async settled(runId: string, timeout = 30_000): Promise<RunOutput> {
+  async settled(runId: string, timeout = 30_000): Promise<Run> {
     const state = await this.waitFor(
       (current) => current.runs.get(runId)?.state.status === "completed",
       timeout,
@@ -846,10 +934,7 @@ export class NotebookSession {
   #onStatus(status: Status) {
     // A reconnect keeps confirmed state while the stream replays what it missed.
     if (status === "connecting" && this.#connected) {
-      this.#reduced =
-        this.#reduced.phase === "snapshot"
-          ? emptyNotebook
-          : { ...this.#reduced, phase: "replay" };
+      this.#records.reconnect();
     }
 
     if (status === "connected") {
@@ -870,19 +955,20 @@ export class NotebookSession {
     // whatever order the group's records come in. A snapshot permits any order and
     // becomes complete at ready. A subscription that leaves out the document never
     // sees a group's end, so it exposes each selected record as it arrives.
+    const shown = this.#records.shown;
     if (!this.#groups) {
-      return { status: this.#status, ...this.#reduced };
+      return { status: this.#status, ...shown };
     }
     const published =
-      this.#reduced.phase === "snapshot" ||
+      shown.phase === "snapshot" ||
       event?.event === "document" ||
       event?.event === "notebook.removed" ||
       event?.event === "ready";
-    const { syntax, document } = this.#reduced;
+    const { syntax, document } = shown;
     return {
       status: this.#status,
-      ...this.#reduced,
-      cells: published ? this.#reduced.cells : this.#state.cells,
+      ...shown,
+      cells: published ? shown.cells : this.#state.cells,
       syntax:
         published && syntax?.document_etag === document?.etag
           ? syntax
@@ -1174,7 +1260,7 @@ export const readyRuntime = Effect.fnUntraced(function* (
           session.client.start(
             decisions === undefined ? { signal } : { decisions, signal },
           ),
-        catch: () => runtimeFailure("Could not request a runtime from the host."),
+        catch: () => runtimeFailure("The host did not confirm the runtime's start."),
       });
 
     let result = yield* start();

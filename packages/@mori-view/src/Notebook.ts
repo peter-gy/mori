@@ -32,6 +32,7 @@
  *
  * @module
  */
+import { EventUnreadable, NotebookRemoved, StreamRefused } from "@mori/clients/Client";
 import type { Problem, Result as Answer } from "@mori/clients/Client";
 import type { StaleBindingProblem } from "@mori/protocol/Bindings";
 import { Commit } from "@mori/protocol/Bindings";
@@ -64,10 +65,40 @@ import * as Transient from "./Transient.ts";
 export const Target = Schema.Struct({ host: Schema.String, notebook: Schema.String });
 export type Target = typeof Target.Type;
 
-/** The notebook's stream stopped. */
+/** The notebook's stream stopped, with a sentence for the person who was watching it. */
 export class Disconnected extends Schema.TaggedError<Disconnected>()("Disconnected", {
+  /** `removed` when the notebook is gone, `failed` when only the stream is. */
+  reason: Schema.Literals(["removed", "failed"]),
   message: Schema.String,
 }) {}
+
+/** Says why a session's stream stopped. */
+const disconnected = (error: unknown) => {
+  if (Schema.is(NotebookRemoved)(error)) {
+    return new Disconnected({
+      reason: "removed",
+      message: "This document was deleted from its host.",
+    });
+  }
+  if (Schema.is(StreamRefused)(error) && error.status === 404) {
+    return new Disconnected({
+      reason: "removed",
+      message: "This document is no longer on its host.",
+    });
+  }
+  return new Disconnected({
+    reason: "failed",
+    message: Schema.is(EventUnreadable)(error)
+      ? `The host sent a "${error.event}" event that this version of Mori cannot read, so the page stopped following the document. Update Mori, then reload.`
+      : "The document's stream stopped.",
+  });
+};
+
+/** The reason a {@link Live} result failed, for a view to show in place of the notebook. */
+export const stopped = (
+  result: AsyncResult.Failure<unknown, Disconnected>,
+): Disconnected =>
+  Option.getOrElse(Cause.findErrorOption(result.cause), () => disconnected(undefined));
 
 /** A choice a host needs before it completes an operation, with the options it offers. */
 export const Decision = Schema.Struct({
@@ -77,12 +108,12 @@ export const Decision = Schema.Struct({
 });
 export type Decision = typeof Decision.Type;
 
-/** The host refused an operation or could not be reached, with its problem. */
+/** The host refused an operation, with its problem, or never confirmed it. */
 export class OperationFailed extends Schema.TaggedError<OperationFailed>()(
   "OperationFailed",
   {
     operation: Schema.String,
-    /** The HTTP status, or 0 when the host could not be reached. */
+    /** The HTTP status, or 0 when nobody knows whether the host did the work. */
     status: Schema.Number,
     title: Schema.String,
     detail: Schema.NullOr(Schema.String),
@@ -169,12 +200,7 @@ const follow = (open: Effect.Effect<Session.NotebookSession, never, Scope.Scope>
           session.subscribe((_, event) => {
             if (session.error !== undefined) {
               cancel();
-              Queue.failCauseUnsafe(
-                queue,
-                Cause.fail(
-                  new Disconnected({ message: "The document's stream stopped." }),
-                ),
-              );
+              Queue.failCauseUnsafe(queue, Cause.fail(disconnected(session.error)));
             } else if (event?.event === "ready") {
               // A stream that drops right after `ready` leaves the live state for one tick.
               // Consumers that end on a live state, such as ScratchRun, must still see it.
@@ -307,13 +333,24 @@ const unreachable = (operation: string) =>
     decisions: [],
   });
 
+const unconfirmed = (operation: string) =>
+  new OperationFailed({
+    operation,
+    status: 0,
+    title: "The host did not confirm this",
+    detail: "It may already be done. Check the document before you try again.",
+    cell: null,
+    current: null,
+    decisions: [],
+  });
+
 const attempt = <T>(
   operation: string,
   request: (signal: AbortSignal) => Promise<Answer<T, NotebookProblem>>,
 ) =>
   Effect.tryPromise({
     try: (signal) => request(signal),
-    catch: () => unreachable(operation),
+    catch: () => unconfirmed(operation),
   });
 
 const settle =
@@ -589,35 +626,26 @@ export class Reply extends Command.Service<Reply>()("@mori/view/Notebook/Reply",
       const gateway = yield* Gateway.Service;
 
       return ({ target, input, value }) => {
-        const client = gateway.client(target.host);
-        const idempotencyKey = client.nextIdempotencyKey();
         return send("input.reply", (signal) =>
-          client
+          gateway
+            .client(target.host)
             .notebook(target.notebook)
-            .input(input, { value: Redacted.value(value) }, { signal, idempotencyKey }),
-        ).pipe(
-          Effect.retry({ times: 1, while: (error) => error.status === 0 }),
-          Effect.asVoid,
-        );
+            .input(input, { value: Redacted.value(value) }, { signal }),
+        ).pipe(Effect.asVoid);
       };
     }),
   );
 }
 
-function runtimeClient(
-  gateway: Gateway.Interface,
-  target: Target,
-  session: Session.NotebookSession | undefined,
-) {
+/** The marimo session a run may prompt through, when the notebook takes replies. */
+function runtimeSession(session: Session.NotebookSession | undefined) {
   const runtime = session?.state.runtime;
   // marimo assigns this session id to runtimes started over the host protocol.
-  const sessionId =
-    runtime?.state.status === "ready" &&
+  return runtime?.state.status === "ready" &&
     runtime.marimo_version !== null &&
     session?.state.notebook?.operations.includes("input.reply")
-      ? `host-${runtime.id}`
-      : undefined;
-  return gateway.client(target.host, undefined, sessionId).notebook(target.notebook);
+    ? `host-${runtime.id}`
+    : undefined;
 }
 
 const runWithRuntime = Effect.fnUntraced(function* (
@@ -681,8 +709,13 @@ export class Run extends Command.Service<Run>()("@mori/view/Notebook/Run", {
           cell.etag === undefined ? { id: cell.id } : { id: cell.id, etag: cell.etag },
         );
         return runWithRuntime(sessions, target, "runtime.run", (session) => {
-          const client = runtimeClient(gateway, target, session);
-          return (signal) => client.run({ cells: requested, signal });
+          const client = gateway.client(target.host).notebook(target.notebook);
+          return (signal) =>
+            client.run({
+              cells: requested,
+              signal,
+              runtimeSession: runtimeSession(session),
+            });
         });
       };
     }),
@@ -701,8 +734,9 @@ export class Execute extends Command.Service<Execute>()("@mori/view/Notebook/Exe
       const sessions = yield* Sessions;
       return ({ target, code }) =>
         runWithRuntime(sessions, target, "runtime.execute", (session) => {
-          const client = runtimeClient(gateway, target, session);
-          return (signal) => client.execute({ code, signal });
+          const client = gateway.client(target.host).notebook(target.notebook);
+          return (signal) =>
+            client.execute({ code, signal, runtimeSession: runtimeSession(session) });
         });
     }),
   ).pipe(Layer.provide(Sessions.layer));
@@ -830,13 +864,12 @@ export class CommitBinding extends Command.Service<CommitBinding>()(
     Effect.gen(function* () {
       const gateway = yield* Gateway.Service;
       return ({ target, id, commit }) => {
-        // The engine may already have applied a commit whose response was lost.
-        const client = gateway.client(target.host);
-        const idempotencyKey = client.nextIdempotencyKey();
-        const notebook = client.notebook(target.notebook);
         return send("mori.binding.commit", (signal) =>
-          notebook.commitBinding(id, commit, { signal, idempotencyKey }),
-        ).pipe(Effect.retry({ times: 1, while: (error) => error.status === 0 }));
+          gateway
+            .client(target.host)
+            .notebook(target.notebook)
+            .commitBinding(id, commit, { signal }),
+        );
       };
     }),
   );

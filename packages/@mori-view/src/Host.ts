@@ -21,7 +21,7 @@
  * @module
  */
 import { Command, Query, UiSchema } from "effect/ui";
-import { StreamRefused } from "@mori/clients/Client";
+import { EventUnreadable, StreamRefused } from "@mori/clients/Client";
 import type { Client, NotebookClient, Result as Reply } from "@mori/clients/Client";
 import * as EditPlan from "@mori/clients/Edit";
 import * as Session from "@mori/clients/Session";
@@ -184,7 +184,7 @@ export class Notebooks extends Query.Service<Notebooks>()("@mori/view/Host/Noteb
           Effect.sync(() => {
             const refused = Deferred.makeUnsafe<never, Disconnected>();
             const session = new Session.HostSession(
-              gateway.client(host, (response) => {
+              gateway.observed(host, (response) => {
                 if (!response.ok) {
                   Deferred.doneUnsafe(
                     refused,
@@ -204,7 +204,12 @@ export class Notebooks extends Query.Service<Notebooks>()("@mori/view/Host/Noteb
             Effect.raceFirst(
               Effect.tryPromise({
                 try: () => session.waitFor((state) => state.phase === "live", 4000),
-                catch: () => new Disconnected({ message: "The host did not answer." }),
+                catch: (cause) =>
+                  new Disconnected({
+                    message: Schema.is(EventUnreadable)(cause)
+                      ? `The host sent a "${cause.event}" event that this version of Mori cannot read.`
+                      : "The host did not answer.",
+                  }),
               }),
               Deferred.await(refused),
             ).pipe(Effect.map(fromState)),
@@ -333,7 +338,6 @@ export class ImportFile extends Command.Service<ImportFile>()(
       host: Schema.String,
       project: Schema.String,
       source: ImportSource,
-      key: Schema.String,
     },
     success: Schema.String,
     error: Schema.Union([Gateway.Rejected, Gateway.Unreachable]),
@@ -346,18 +350,16 @@ export class ImportFile extends Command.Service<ImportFile>()(
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const gateway = yield* Gateway.Service;
-      return ({ host, project, source, key }) =>
+      return ({ host, project, source }) =>
         Effect.gen(function* () {
           const { filename, bytes } = yield* sourceBytes(source);
           const reply = yield* Effect.tryPromise({
             try: (signal) =>
-              gateway
-                .client(host)
-                .importFile(project, filename, bytes, { signal, idempotencyKey: key }),
+              gateway.client(host).importFile(project, filename, bytes, { signal }),
             catch: () =>
               new Gateway.Unreachable({
                 message:
-                  "The host did not confirm the import. Retry to check the result.",
+                  "The host did not confirm the import. Import the same file again to check, which imports it only once.",
               }),
           });
           if (!reply.ok) {
@@ -410,10 +412,15 @@ const settle = <A>(result: Reply<A>) =>
         refused(result.problem.detail ?? result.problem.title, result.status),
       );
 
+/** Sends a mutation. A status of 0 says that nobody knows whether the host did it. */
 const send = <A>(request: (signal: AbortSignal) => Promise<Reply<A>>) =>
   Effect.tryPromise({
     try: request,
-    catch: () => refused("The host could not be reached.", 0),
+    catch: () =>
+      refused(
+        "The host did not confirm this, so it may already be done. Trying again is safe.",
+        0,
+      ),
   }).pipe(Effect.flatMap(settle));
 
 /** Sends a read that changes nothing on the host, again after a transient failure. */
@@ -480,7 +487,6 @@ export class JoinSources extends Command.Service<JoinSources>()(
       project: Schema.String,
       left: Schema.String,
       right: Schema.String,
-      key: Schema.String,
     },
     success: Schema.String,
     error: NotebookActionFailed,
@@ -490,11 +496,9 @@ export class JoinSources extends Command.Service<JoinSources>()(
   static readonly layer = this.toLayer(
     Effect.gen(function* () {
       const gateway = yield* Gateway.Service;
-      return ({ host, project, left, right, key }) =>
+      return ({ host, project, left, right }) =>
         send((signal) =>
-          gateway
-            .client(host)
-            .sqlJoin(project, left, right, { signal, idempotencyKey: key }),
+          gateway.client(host).sqlJoin(project, left, right, { signal }),
         ).pipe(Effect.map((record) => record.id));
     }),
   );
@@ -537,11 +541,11 @@ const fields = ({ path, name }: Pick<typeof Location.Type, "path" | "name">) => 
   return name === undefined ? { path } : { path, name };
 };
 
-const create = (client: Client, location: typeof Location.Type, key: string) =>
+const create = (client: Client, location: typeof Location.Type) =>
   send((signal) =>
     client.createNotebook(
       { project_id: location.project, ...fields(location) },
-      { signal, idempotencyKey: key },
+      { signal },
     ),
   );
 
@@ -550,7 +554,6 @@ const sameConfig = Schema.toEquivalence(Schemas.CellConfig);
 const duplicate = Effect.fnUntraced(function* (
   client: Client,
   { notebook, location }: Extract<NotebookAction, { _tag: "Duplicate" }>,
-  key: string,
 ) {
   const source = yield* documentOf(client.notebook(notebook));
   const cells: Array<typeof Schemas.CellInput.Encoded> = [];
@@ -570,7 +573,7 @@ const duplicate = Effect.fnUntraced(function* (
     cells.push({ id, code, name, config });
   }
 
-  const created = yield* create(client, location, key);
+  const created = yield* create(client, location);
   const target = client.notebook(created.id);
 
   return yield* Effect.gen(function* () {
@@ -659,7 +662,7 @@ const duplicate = Effect.fnUntraced(function* (
 export class ManageNotebook extends Command.Service<ManageNotebook>()(
   "@mori/view/Host/ManageNotebook",
   {
-    args: { host: Schema.String, action: NotebookAction, key: Schema.String },
+    args: { host: Schema.String, action: NotebookAction },
     success: Schema.String,
     error: NotebookActionFailed,
     invalidates: ({ host }) => [Notebooks.entry({ host })],
@@ -669,25 +672,23 @@ export class ManageNotebook extends Command.Service<ManageNotebook>()(
     Effect.gen(function* () {
       const gateway = yield* Gateway.Service;
 
-      return ({ host, action, key }) => {
+      return ({ host, action }) => {
         const client = gateway.client(host);
 
         switch (action._tag) {
           case "Create":
-            return create(client, action.location, key).pipe(
+            return create(client, action.location).pipe(
               Effect.map((record) => record.id),
             );
           case "Rename":
             return send((signal) =>
-              client
-                .notebook(action.notebook)
-                .update(fields(action), { signal, idempotencyKey: key }),
+              client.notebook(action.notebook).update(fields(action), { signal }),
             ).pipe(Effect.map((record) => record.id));
           case "Duplicate":
-            return duplicate(client, action, key);
+            return duplicate(client, action);
           case "Delete":
             return send((signal) =>
-              client.notebook(action.notebook).delete({ signal, idempotencyKey: key }),
+              client.notebook(action.notebook).delete({ signal }),
             ).pipe(Effect.as(action.notebook));
         }
       };

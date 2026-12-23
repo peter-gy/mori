@@ -48,7 +48,7 @@ export interface Unreachable {
 
 /** The connected hosts. */
 export interface Interface {
-  /** The attachment identity the agent's streams and request keys carry. */
+  /** The attachment identity the agent's streams carry. */
   readonly identity: string;
   /** The name people see on the agent's attachment and messages. */
   readonly name: string;
@@ -80,8 +80,6 @@ export interface Interface {
     readonly host: string;
     readonly notebook: string;
   }) => Effect.Effect<void>;
-  /** A new idempotency key that names this agent. */
-  readonly key: () => string;
 }
 
 export class Service extends Context.Service<Service, Interface>()(
@@ -372,6 +370,5 @@ export const make = Effect.fnUntraced(function* (
         sessions.get(key)?.close();
         sessions.delete(key);
       }),
-    key: () => `${identity}:${random(16)}`,
   });
 });

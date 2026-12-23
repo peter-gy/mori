@@ -15,6 +15,7 @@ const editor = (
     target,
     binding: { id: "level", runtime_id: "rt1", revision: 3, control, value },
     writable,
+    ready: true,
   });
 
 describe("Runtime inputs", () => {
@@ -64,6 +65,7 @@ describe("Runtime inputs", () => {
           target,
           binding: initial,
           writable: true,
+          ready: true,
         });
         scene
           .type(field, "My edit")
@@ -71,6 +73,7 @@ describe("Runtime inputs", () => {
             target,
             binding: { ...initial, revision: 4, value: "Their edit" },
             writable: true,
+            ready: true,
           })
           .submit(field)
           .expectExact(Notebook.CommitBinding);

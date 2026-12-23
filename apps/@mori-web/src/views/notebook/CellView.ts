@@ -42,10 +42,12 @@ import {
   NotebookViewDef,
   NotebookViewMessage,
   activeRun,
-  hasDraft,
+  aheadOf,
+  isSending,
   shownCode,
 } from "./NotebookViewDef.ts";
-import type { Draft, LivePreview } from "./NotebookViewDef.ts";
+import type { Draft } from "./Drafts.ts";
+import type { LivePreview, Submission } from "./NotebookViewDef.ts";
 import { SqlEditor } from "./SqlEditor.ts";
 
 /** The keys a lifted handle answers: they move, drop or cancel the move. */
@@ -68,7 +70,7 @@ export function factsOf(
   snapshot: Snapshot.Snapshot,
   cell: Snapshot.Cell,
   view: {
-    readonly draft: Draft | undefined;
+    readonly submission: Submission | undefined;
     readonly selection: ScratchRequest | undefined;
     readonly folded: boolean;
     readonly expanded: boolean;
@@ -79,7 +81,8 @@ export function factsOf(
   const run = activeRun(snapshot, cell.id, view.selection);
 
   return {
-    operations: snapshot.operations,
+    // Until the snapshot is current, only what this view does on its own is offered.
+    operations: connected ? snapshot.operations : [],
     code: cell.code !== null,
     disabled: cell.config.disabled,
     output:
@@ -92,7 +95,7 @@ export function factsOf(
     expanded: view.expanded,
     cancellable:
       connected && snapshot.operations.includes("runtime.cancel") && run !== undefined,
-    sending: view.draft?.sending === true,
+    sending: isSending(view.submission),
     position: view.position,
   };
 }
@@ -205,6 +208,7 @@ const stateText = (cell: Snapshot.Cell) =>
 export interface CellProps {
   readonly cell: Snapshot.Cell;
   readonly draft: Draft | undefined;
+  readonly submission: Submission | undefined;
   /** Whether the user may edit the cell's source and settings. */
   readonly editable: boolean;
   readonly runnable: boolean;
@@ -213,6 +217,8 @@ export interface CellProps {
     readonly edit: boolean;
     readonly run: boolean;
     readonly save: boolean;
+    /** Whether the page shows the notebook as it is now. */
+    readonly ready: boolean;
   };
   /** The key of the glow the cell shows, or undefined for none. */
   readonly glow: string | undefined;
@@ -251,6 +257,7 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
   const {
     cell,
     draft,
+    submission,
     editable,
     runnable,
     snapshot,
@@ -261,16 +268,16 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
   const operations = snapshot.operations;
   const label = labelOf(cell);
   const selected = h.props.selected === cell.id;
-  const code = shownCode(cell, draft);
+  const code = shownCode(cell, { draft, submission });
   const frame = Snapshot.sqlFrame(cell);
   const sql = frame !== undefined;
   const active = activeRun(snapshot, cell.id, selection);
   const connected = snapshot.phase === "live" && snapshot.connection === "connected";
   const cancel =
     connected && operations.includes("runtime.cancel") ? active?.id : undefined;
-  const dirty = draft !== undefined && draft.accepted === null;
-  const conflict = dirty && draft.conflict;
-  const sending = draft?.sending === true;
+  const dirty = draft !== undefined;
+  const conflict = draft?.conflict === true;
+  const sending = isSending(submission);
   const took =
     cell.startedAt !== null && cell.completedAt !== null
       ? duration(cell.completedAt - cell.startedAt)
@@ -282,10 +289,11 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
     ...cell.inputs.map((input) => ({ seq: input.seq, entry: null, input })),
   ].sort((a, b) => a.seq - b.seq);
   const output = cell.output !== null || io.length > 0 || cell.error !== null;
+  const held = draft !== undefined || submission !== undefined;
   const showsCode = CodeVisibility.codeShown(cell, {
     override: props.code,
     selected,
-    editing: draft !== undefined || expanded,
+    editing: held || expanded,
   });
   // Code hidden on purpose keeps the toolbar's eye in view, so the cell always shows
   // how to bring its code back. Prose folds its code and leaves the eye to hover.
@@ -293,7 +301,7 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
     !showsCode && cell.code !== null && (props.code === false || cell.config.hideCode);
   const groups = cellActions(
     factsOf(snapshot, cell, {
-      draft,
+      submission,
       selection,
       folded: props.folded,
       expanded,
@@ -399,6 +407,11 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
         .class("nb-status")
         .attrs({ "data-tone": cell.status, title: cell.detail ?? undefined })
         .children(stateText(cell)),
+    cell.ended !== null &&
+      h.span
+        .class("nb-flag")
+        .attr("title", "The host ended this run in a way this version does not know")
+        .children(cell.ended),
     dirty && !conflict && h.span.class("nb-flag").children("edited here"),
     conflict &&
       h.span
@@ -472,7 +485,7 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
                   ? "Save and run"
                   : "Run cell",
               icon: "play",
-              disabled: sending,
+              disabled: sending || !connected,
             },
             onEmit: {
               Pressed: () => NotebookViewMessage.PressedRun({ cell: cell.id }),
@@ -577,6 +590,7 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
                       target: View.target(h.props),
                       input,
                       writable: props.inputActions.answer.has(input.id),
+                      ready: props.inputActions.ready,
                     },
                   }),
             ),
@@ -592,7 +606,12 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
               target: View.target(h.props),
               cell,
               parameter,
-              writable: props.inputActions.edit && !hasDraft(cell, draft),
+              // A source parameter waits while the code editor holds the cell.
+              writable:
+                props.inputActions.edit &&
+                !dirty &&
+                aheadOf(cell, submission) === undefined,
+              ready: props.inputActions.ready,
               run: props.inputActions.run,
               save: props.inputActions.save,
             },
@@ -601,7 +620,7 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
       ),
     showsCode &&
       !props.near &&
-      draft === undefined &&
+      !held &&
       !selected &&
       !expanded &&
       native()
@@ -618,7 +637,7 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
         ),
     showsCode &&
       sql &&
-      (props.near || draft !== undefined || selected || expanded) &&
+      (props.near || held || selected || expanded) &&
       native()
         .class("nb-sql")
         .children(
@@ -633,7 +652,7 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
               catalog: props.catalog,
               bindings: snapshot.variables.map((variable) => variable.name),
               editable: editable && !sending,
-              runnable: runnable && !sending && active === undefined,
+              runnable: runnable && connected && !sending && active === undefined,
               // Scratch code is in the notebook's language.
               selectable:
                 snapshot.language === "sql" && operations.includes("runtime.execute"),
@@ -664,7 +683,7 @@ export const CellView = NotebookViewDef.fragment((h, props: CellProps) => {
         ),
     showsCode &&
       !sql &&
-      (props.near || draft !== undefined || selected) &&
+      (props.near || held || selected) &&
       native()
         .class("md-code nb-code")
         .attr("data-draft", dirty ? "" : undefined)

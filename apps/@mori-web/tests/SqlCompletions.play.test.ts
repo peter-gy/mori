@@ -1,3 +1,4 @@
+import { Component } from "effect/ui";
 import { ToastProvider } from "effect/ui/kit";
 import { Html } from "effect/ui/html";
 import { HtmlLocator, HtmlPlay } from "effect/ui/html/testing";
@@ -12,6 +13,7 @@ import { Deferred, Effect, Layer, Queue, Schema, Stream } from "effect";
 import * as Calls from "@mori/agent/Calls";
 import * as Bridge from "../src/agent/Bridge.ts";
 import { SaveDecisionProvider } from "../src/components/SaveDecision.ts";
+import { Drafts } from "../src/views/notebook/Drafts.ts";
 import { NotebookView } from "../src/views/notebook/NotebookView.ts";
 import { forecast } from "./notebooks.ts";
 
@@ -76,19 +78,21 @@ const Workspace = Html.component({
   props: View.Props,
   model: Schema.Null,
   message: Schema.Never,
-}).make({
-  init: () => null,
-  update: ($) => $.model,
-  view: (h) =>
-    ToastProvider(h, {
-      props: { timeout: 6000, limit: 3 },
-      view: () =>
-        SaveDecisionProvider(h, {
-          props: {},
-          view: () => NotebookView(h, { props: h.props }),
-        }),
-    }),
-});
+})
+  .make({
+    init: () => null,
+    update: ($) => $.model,
+    view: (h) =>
+      ToastProvider(h, {
+        props: { timeout: 6000, limit: 3 },
+        view: () =>
+          SaveDecisionProvider(h, {
+            props: {},
+            view: () => NotebookView(h, { props: h.props }),
+          }),
+      }),
+  })
+  .pipe(Component.provide([Drafts]));
 
 const unused = () => Effect.die("This test sends no commands");
 

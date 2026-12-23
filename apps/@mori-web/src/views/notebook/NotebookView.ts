@@ -12,11 +12,13 @@
  * A draft remembers the cell's etag from the keystroke that started it, and its edit
  * names that etag, so a change another client made while it was typed fails with
  * `412` instead of being overwritten. The draft is kept, rebased on the etag the host
- * reported, and marked, so running it again replaces theirs on purpose.
+ * reported, and marked, so running it again replaces theirs on purpose. Drafts live in
+ * `Drafts.ts`, beside the views. When another client deletes a cell that has one, a
+ * notice offers to add it back.
  *
  * An edited cell submits its run with the cell etag the edit returned. The host
  * admits the run before the view requests a save, which can change cell revisions.
- * The draft stays visible until the stream catches up. While the edit or run request
+ * The sent code stays visible until the stream catches up. While the edit or run request
  * is pending, the view keeps the Run control disabled. A cell whose source sets
  * parameters, as its host declares in `mori.syntax`, has controls that edit each
  * literal and can run the accepted revision. A cell with SQL opens in the SQL editor,
@@ -30,6 +32,9 @@
  *
  * A cell waiting at Python's `input()` shows its prompt where the console reached it,
  * with a field to answer when the notebook permits `input.reply`.
+ *
+ * While the stream catches up after a lost connection or a reset, the view shows the
+ * notebook as it last was. People can go on typing, and what would reach the host waits.
  *
  * @module
  */
@@ -80,11 +85,13 @@ import {
   NotebookViewDef,
   NotebookViewMessage,
   activeRun,
+  aheadOf,
+  isSending,
   shownCode,
   snapshotOf,
-  superseded,
 } from "./NotebookViewDef.ts";
-import type { Draft, Drafts, LivePreview, Notice } from "./NotebookViewDef.ts";
+import type { LivePreview, Notice, Submission } from "./NotebookViewDef.ts";
+import * as Drafts from "./Drafts.ts";
 import { SortCells } from "./SortCells.ts";
 import "./notebook.css";
 
@@ -102,11 +109,16 @@ export const WaitBeforeNoticeExpires = Command.make(
   () => Effect.sleep("10 seconds"),
 );
 
-const withDraft = (drafts: Drafts, cell: string, draft: Draft): Drafts =>
-  new Map(drafts).set(cell, draft);
+type Submissions = ReadonlyMap<string, Submission>;
 
-const withoutDraft = (drafts: Drafts, cell: string): Drafts => {
-  const next = new Map(drafts);
+const withSubmission = (
+  submissions: Submissions,
+  cell: string,
+  submission: Submission,
+): Submissions => new Map(submissions).set(cell, submission);
+
+const withoutSubmission = (submissions: Submissions, cell: string): Submissions => {
+  const next = new Map(submissions);
   next.delete(cell);
 
   return next;
@@ -120,18 +132,23 @@ const toggled = (set: ReadonlySet<string>, id: string): ReadonlySet<string> => {
   return next;
 };
 
-/** The drafts the stream has caught up with, and those of deleted cells, removed. */
-const settled = (drafts: Drafts, snapshot: Snapshot.Snapshot): Drafts => {
-  if (snapshot.phase !== "live" || drafts.size === 0) {
-    return drafts;
+/** The submissions the stream has not caught up with. */
+const settled = (
+  submissions: Submissions,
+  snapshot: Snapshot.Snapshot,
+): Submissions => {
+  if (snapshot.phase !== "live" || submissions.size === 0) {
+    return submissions;
   }
-  const cells = new Map(snapshot.cells.map((cell) => [cell.id, cell]));
 
   return new Map(
-    [...drafts].filter(([id, draft]) => {
-      const cell = cells.get(id);
+    [...submissions].filter(([id, submission]) => {
+      const cell = Snapshot.cell(snapshot, id);
 
-      return cell !== undefined && (draft.sending || !superseded(cell, draft));
+      return (
+        isSending(submission) ||
+        (cell !== undefined && aheadOf(cell, submission) !== undefined)
+      );
     }),
   );
 };
@@ -175,6 +192,14 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
   const target = View.target($.props);
   const snapshot = snapshotOf($.queries.notebook);
   const permits = (operation: string) => snapshot.operations.includes(operation);
+  /** Whether someone may ask for `operation` now, on the notebook as it is on screen. */
+  const may = (operation: string) =>
+    Notebook.ready($.queries.notebook) !== undefined && permits(operation);
+  const drafts = Drafts.of($.reads.drafts, target);
+  const keep = (cell: string, draft: Drafts.Draft) =>
+    Drafts.DraftsMessage.KeptDraft({ target, cell, draft });
+  const drop = (cells: ReadonlyArray<string>) =>
+    Drafts.DraftsMessage.DroppedDrafts({ target, cells });
   const labelFor = (id: string) => {
     const cell = Snapshot.cell(snapshot, id);
     return cell === undefined ? id : labelOf(cell);
@@ -244,34 +269,30 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
 
   const run = (id: string) => {
     const cell = Snapshot.cell(snapshot, id);
-    const draft = $.model.drafts.get(id);
+    const draft = drafts.get(id);
+    const submission = $.model.submissions.get(id);
 
-    if (!permits("runtime.run") || cell === undefined || draft?.sending === true) {
+    if (!may("runtime.run") || cell === undefined || isSending(submission)) {
       return $.model;
     }
 
     const step = $.model.livePreview === null ? $ : stoppedPreview();
-    if (draft === undefined || draft.accepted !== null) {
-      return step.run(
-        runCell(
-          id,
-          draft !== undefined && draft.accepted !== null && !superseded(cell, draft)
-            ? draft.accepted
-            : cell.etag,
-        ),
-      );
+    if (draft === undefined) {
+      return step.run(runCell(id, aheadOf(cell, submission) ?? cell.etag));
     }
+    const { code, base } = draft;
 
     return step
       .evolve({
-        drafts: (drafts) => withDraft(drafts, id, { ...draft, sending: true }),
+        submissions: (submissions) =>
+          withSubmission(submissions, id, { _tag: "Editing", code, base }),
       })
       .run(
         change([
           {
             kind: "replace_cell",
-            cell: { id, code: draft.code },
-            base_etag: draft.base,
+            cell: { id, code },
+            base_etag: base,
           },
         ]).pipe(
           Command.match({
@@ -284,7 +305,7 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
   };
 
   const cancelRun = (run: string) =>
-    permits("runtime.cancel")
+    may("runtime.cancel")
       ? $.run(
           Notebook.Cancel.make({ target, run }).pipe(
             Command.match({ onSuccess: () => Component.noop, onFailure: failed }),
@@ -302,8 +323,18 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
       }),
     );
 
+  /** Ends a lift without moving the cell. */
+  const putBack = (lift: CellOrder.Lift) =>
+    $.evolve({
+      lifted: null,
+      announcement: `${labelFor(lift.cell)} returned to position ${lift.from + 1} of ${lift.order.length}.`,
+    });
+
   /** Shows a move at once and sends it, or queues it behind the one in flight. */
   const commit = (lift: CellOrder.Lift, to: number, refocus: Refocus) => {
+    if (!may("notebook.edit")) {
+      return putBack(lift);
+    }
     const label = labelFor(lift.cell);
     const count = lift.order.length;
     const result = CellOrder.drop(lift, $.model.pending, CellOrder.host(snapshot), to);
@@ -327,8 +358,14 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
       : moved.run(sendOrder(lift.cell, result.change), ...focusing);
   };
 
+  /** Picks a cell up, unless nobody may move it now. */
+  const pickUp = (cell: string, via: "pointer" | "keyboard") =>
+    may("notebook.edit")
+      ? CellOrder.lift(snapshot, $.model.pending, cell, via)
+      : undefined;
+
   const moveBy = (cell: string, by: number, refocus?: Refocus) => {
-    const lift = CellOrder.lift(snapshot, $.model.pending, cell, "keyboard");
+    const lift = pickUp(cell, "keyboard");
     if (lift === undefined || $.model.lifted !== null) {
       return $.model;
     }
@@ -336,13 +373,6 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
 
     return to < 0 || to >= lift.order.length ? $.model : commit(lift, to, refocus);
   };
-
-  /** Ends a lift without moving the cell. */
-  const putBack = (lift: CellOrder.Lift) =>
-    $.evolve({
-      lifted: null,
-      announcement: `${labelFor(lift.cell)} returned to position ${lift.from + 1} of ${lift.order.length}.`,
-    });
 
   /** The pending move's next step once the host's order or the edit's answer is known. */
   const followPending = (pending: CellOrder.Pending | null) => {
@@ -376,7 +406,7 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
     const found = Snapshot.cell(snapshot, id);
     const index = snapshot.document?.order.indexOf(id) ?? -1;
 
-    return found === undefined || !permits("notebook.edit")
+    return found === undefined || !may("notebook.edit")
       ? $.model
       : $.evolve({ menu: null, context: null }).run(
           change([{ kind: "delete_cell", id }]).pipe(
@@ -399,7 +429,7 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
   const addAt = (index: number) => {
     const id = EditPlan.cellId();
 
-    return permits("notebook.edit")
+    return may("notebook.edit")
       ? $.run(
           change([
             {
@@ -426,7 +456,10 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
   const viewing = (cell: Snapshot.Cell): CodeVisibility.Viewing => ({
     override: overrides().get(cell.id),
     selected: $.props.selected === cell.id,
-    editing: $.model.drafts.has(cell.id) || $.model.expanded === cell.id,
+    editing:
+      drafts.has(cell.id) ||
+      $.model.submissions.has(cell.id) ||
+      $.model.expanded === cell.id,
   });
 
   /** Shows or hides a cell's code here, and writes `hide_code` when the host permits. */
@@ -435,7 +468,7 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
     if (found === undefined || found.code === null) {
       return $.model;
     }
-    const change = CodeVisibility.setCode(found, show, permits("notebook.edit"));
+    const change = CodeVisibility.setCode(found, show, may("notebook.edit"));
     const step = $.evolve({
       code: CodeVisibility.prune(
         new Map(overrides()).set(id, change.override),
@@ -459,7 +492,7 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
   const disable = (id: string, disabled: boolean) => {
     const found = Snapshot.cell(snapshot, id);
 
-    return found === undefined || found.code === null || !permits("notebook.edit")
+    return found === undefined || found.code === null || !may("notebook.edit")
       ? $.model
       : $.run(edit([{ kind: "replace_cell", cell: { id, config: { disabled } } }]));
   };
@@ -484,7 +517,7 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
       case "add-below":
         return addAt(position + 1);
       case "rename":
-        return permits("notebook.edit") && found.code !== null
+        return may("notebook.edit") && found.code !== null
           ? $.evolve({
               renaming: { cell: id, value: found.name === "_" ? "" : found.name },
             }).run(focus(CellNameInput.at(id)))
@@ -534,35 +567,26 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
     SelectedProducer: ({ cell }) => $.emit(View.Events.Selected({ cell })),
     UpdatedDraft: ({ cell, code }) => {
       const found = Snapshot.cell(snapshot, cell);
-      const draft = $.model.drafts.get(cell);
+      const draft = drafts.get(cell);
+      const submission = $.model.submissions.get(cell);
 
-      if (found === undefined || draft?.sending === true) {
+      if (found === undefined || isSending(submission)) {
         return $.model;
       }
-      // The first keystroke records the etag the draft starts from, and later ones
-      // keep it. Typing over an accepted draft starts from the revision it wrote.
-      const base =
-        draft === undefined
-          ? found.etag
-          : draft.accepted === null
-            ? draft.base
-            : superseded(found, draft)
-              ? found.etag
-              : draft.accepted;
-      const conflict = draft !== undefined && draft.accepted === null && draft.conflict;
-
-      const step = $.evolve({
-        drafts: (drafts) =>
-          code === (found.code ?? "") && base === found.etag && !conflict
-            ? withoutDraft(drafts, cell)
-            : withDraft(drafts, cell, {
-                code,
-                base,
-                sending: false,
-                accepted: null,
-                conflict,
-              }),
-      });
+      const step = $.send(
+        Drafts.Drafts,
+        code === shownCode(found, { draft: undefined, submission })
+          ? drop([cell])
+          : keep(cell, {
+              code,
+              // The first keystroke records the etag the draft starts from, and later
+              // ones keep it. Typing over sent code starts from the revision it wrote.
+              base: draft?.base ?? aheadOf(found, submission) ?? found.etag,
+              conflict: draft?.conflict === true,
+              label: labelOf(found),
+              after: snapshot.document?.order[found.index - 1] ?? null,
+            }),
+      );
       const active = $.model.livePreview;
       if (active?.cell !== cell || active.code === code) {
         return step;
@@ -577,18 +601,20 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
         return stoppedPreview();
       }
       const found = Snapshot.cell(snapshot, cell);
-      const draft = $.model.drafts.get(cell);
+      const submission = $.model.submissions.get(cell);
       if (
-        !Notebook.ready($.queries.notebook) ||
-        !permits("mori.sql.preview") ||
-        !permits("notebook.edit") ||
+        !may("mori.sql.preview") ||
+        !may("notebook.edit") ||
         found === undefined ||
         found.code === null ||
-        draft?.sending === true
+        isSending(submission)
       ) {
         return $.model;
       }
-      const livePreview = nextPreview(cell, shownCode(found, draft));
+      const livePreview = nextPreview(
+        cell,
+        shownCode(found, { draft: drafts.get(cell), submission }),
+      );
       return $.evolve({ livePreview, previewRevision: livePreview.revision }).run(
         previewDraft(livePreview),
       );
@@ -611,8 +637,7 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
         return run(cell);
       }
       if (
-        !Notebook.ready($.queries.notebook) ||
-        !permits("runtime.execute") ||
+        !may("runtime.execute") ||
         $.model.selections.get(cell)?.kind === "submitting"
       ) {
         return $.model;
@@ -655,9 +680,9 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
     CollapsedCell: () => $.evolve({ expanded: null }),
     PressedRun: ({ cell }) => run(cell),
     PressedDiscardShortcut: ({ cell }) =>
-      $.model.drafts.get(cell)?.sending === true
+      isSending($.model.submissions.get(cell)) || !drafts.has(cell)
         ? $.model
-        : $.evolve({ drafts: (drafts) => withoutDraft(drafts, cell) }),
+        : $.send(Drafts.Drafts, drop([cell])),
     RequestedOpenCellMenu: ({ cell }) =>
       $.model.lifted === null ? $.evolve({ menu: cell, context: null }) : $.model,
     RequestedCloseCellMenu: () => $.evolve({ menu: null }),
@@ -688,7 +713,7 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
           ? commit(lifted, lifted.to, CellHandle.at(cell))
           : $.model;
       }
-      const lift = CellOrder.lift(snapshot, $.model.pending, cell, "keyboard");
+      const lift = pickUp(cell, "keyboard");
       return lift === undefined
         ? $.model
         : $.evolve({
@@ -719,7 +744,7 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
         ? putBack($.model.lifted)
         : $.model,
     LiftedCell: ({ cell }) => {
-      const lift = CellOrder.lift(snapshot, $.model.pending, cell, "pointer");
+      const lift = pickUp(cell, "pointer");
       return lift === undefined || $.model.lifted !== null
         ? $.model
         : $.evolve({
@@ -763,6 +788,7 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
       if (
         notice?._tag !== "Unmoved" ||
         known === undefined ||
+        !may("notebook.edit") ||
         $.model.pending !== null
       ) {
         return $.model;
@@ -782,22 +808,26 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
             announcement: `Moved ${notice.label}.`,
           }).run(sendOrder(notice.cell, change));
     },
-    AcceptedDelete: ({ cell, restore, label, index, accepted }) =>
-      (restore === null
-        ? $.evolve({ announcement: `Deleted ${label}.` })
-        : noticed(
-            { _tag: "Deleted", cell: restore, label, index },
-            `Deleted ${label}. Undo restores it.`,
-          )
+    AcceptedDelete: ({ cell, restore, label, index, accepted }) => {
+      const step = (
+        restore === null
+          ? $.evolve({ announcement: `Deleted ${label}.` })
+          : noticed(
+              { _tag: "Deleted", cell: restore, label, index },
+              `Deleted ${label}. Undo restores it.`,
+            )
       )
         .evolve({
-          drafts: (drafts) => withoutDraft(drafts, cell),
+          submissions: (submissions) => withoutSubmission(submissions, cell),
           folded: (folded) => (folded.has(cell) ? toggled(folded, cell) : folded),
         })
-        .run(...saving(accepted)),
+        .run(...saving(accepted));
+
+      return drafts.has(cell) ? step.send(Drafts.Drafts, drop([cell])) : step;
+    },
     ClickedUndoDelete: () => {
       const notice = $.model.notice;
-      return notice?._tag !== "Deleted" || !permits("notebook.edit")
+      return notice?._tag !== "Deleted" || !may("notebook.edit")
         ? $.model
         : $.evolve({ notice: null, announcement: `Restored ${notice.label}.` }).run(
             change([
@@ -818,6 +848,28 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
             ),
           );
     },
+    // The cell comes back under its own id, so its draft settles once the stream has it.
+    ClickedRestoreDraft: ({ cell }) => {
+      const draft = drafts.get(cell);
+      return draft === undefined || !may("notebook.edit")
+        ? $.model
+        : $.evolve({ announcement: `Adding ${draft.label} back.` }).run(
+            change([
+              {
+                kind: "create_cell",
+                cell: { id: cell, code: draft.code },
+                ...Snapshot.placement(snapshot, draft.after),
+              },
+            ]).pipe(
+              Command.match({
+                onSuccess: (accepted) =>
+                  NotebookViewMessage.SucceededCreate({ cell, accepted }),
+                onFailure: failed,
+              }),
+            ),
+          );
+    },
+    ClickedDiscardDraft: ({ cell }) => $.send(Drafts.Drafts, drop([cell])),
     DismissedNotice: () => $.evolve({ notice: null }),
     CompletedWaitBeforeNoticeExpires: ({ notice }) =>
       notice === $.model.notices ? $.evolve({ notice: null }) : $.model,
@@ -826,6 +878,10 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
         return addAt(index);
       }
       const id = EditPlan.cellId();
+
+      if (!may("notebook.edit")) {
+        return $.model;
+      }
 
       return $.run(
         change([
@@ -849,7 +905,8 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
         : $.evolve({ renaming: { ...$.model.renaming, value } }),
     SubmittedCellName: () => {
       const renaming = $.model.renaming;
-      if (renaming === null) {
+      // The name typed so far waits in its field while the stream catches up.
+      if (renaming === null || Notebook.ready($.queries.notebook) === undefined) {
         return $.model;
       }
       const found = Snapshot.cell(snapshot, renaming.cell);
@@ -901,31 +958,38 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
       ),
     SucceededEdit: ({ cell, accepted }) => {
       const etag = Notebook.acceptedEtag(accepted, cell);
+      const submission = $.model.submissions.get(cell);
+      const draft = drafts.get(cell);
+
+      if (submission === undefined || etag === undefined) {
+        return $.evolve({
+          submissions: (submissions) => withoutSubmission(submissions, cell),
+        }).run(...saving(accepted));
+      }
+      const { code, base } = submission;
       const step = $.evolve({
-        drafts: (drafts) => {
-          const draft = drafts.get(cell);
+        submissions: (submissions) =>
+          withSubmission(submissions, cell, { _tag: "Running", code, base, etag }),
+      }).run(runCell(cell, etag, accepted));
 
-          return draft === undefined || etag === undefined
-            ? withoutDraft(drafts, cell)
-            : withDraft(drafts, cell, {
-                ...draft,
-                accepted: etag,
-                conflict: false,
-              });
-        },
-      });
-
-      return etag === undefined
-        ? step.run(...saving(accepted))
-        : step.run(runCell(cell, etag, accepted));
+      // Another pane may have typed on while this one sent the code.
+      return draft === undefined || draft.code === code
+        ? step.send(Drafts.Drafts, drop([cell]))
+        : step.send(
+            Drafts.Drafts,
+            keep(cell, { ...draft, base: etag, conflict: false }),
+          );
     },
     FinishedEditRun: ({ cell, accepted, error }) => {
       const next = $.evolve({
-        drafts: (drafts) => {
-          const draft = drafts.get(cell);
-          return draft === undefined
-            ? drafts
-            : settled(withDraft(drafts, cell, { ...draft, sending: false }), snapshot);
+        submissions: (submissions) => {
+          const submission = submissions.get(cell);
+          return submission?._tag === "Running"
+            ? settled(
+                withSubmission(submissions, cell, { ...submission, _tag: "Accepted" }),
+                snapshot,
+              )
+            : submissions;
         },
       });
       const step =
@@ -941,9 +1005,8 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
       const preview = $.model.livePreview;
       const stop =
         preview !== null &&
-        (!Notebook.ready($.queries.notebook) ||
-          !permits("mori.sql.preview") ||
-          !permits("notebook.edit") ||
+        (!may("mori.sql.preview") ||
+          !may("notebook.edit") ||
           (Snapshot.cell(snapshot, preview.cell)?.code ?? null) === null);
       const step = stop ? stoppedPreview() : $;
       const next = followPending($.model.pending);
@@ -951,10 +1014,20 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
       const known = (id: string | null) =>
         id === null ? null : Snapshot.cell(snapshot, id) === undefined ? null : id;
 
-      return step
+      // Code that reached the host, whoever sent it, is no longer a draft.
+      const landed =
+        snapshot.phase === "live"
+          ? snapshot.cells.flatMap((cell) =>
+              cell.code !== null && drafts.get(cell.id)?.code === cell.code
+                ? [cell.id]
+                : [],
+            )
+          : [];
+
+      const changed = step
         .evolve({
           ...observe($.model, results),
-          drafts: (drafts) => settled(drafts, snapshot),
+          submissions: (submissions) => settled(submissions, snapshot),
           code: (code) => CodeVisibility.prune(code, snapshot, $.props.selected),
           expanded: known,
           menu: known,
@@ -972,6 +1045,7 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
               : null,
         })
         .run(...next.commands);
+      return landed.length === 0 ? changed : changed.send(Drafts.Drafts, drop(landed));
     },
     ApproachedCells: ({ cells }) =>
       $.evolve({ near: (near) => new Set([...near, ...cells]) }),
@@ -982,32 +1056,25 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
           Command.match({ onSuccess: () => Component.noop, onFailure: failed }),
         ),
       ),
-    FailedEdit: ({ cell, error }) =>
-      $.evolve({
-        drafts: (drafts) => {
-          const draft = drafts.get(cell);
+    FailedEdit: ({ cell, error }) => {
+      const draft = drafts.get(cell);
+      const step = $.evolve({
+        submissions: (submissions) => withoutSubmission(submissions, cell),
+      }).send(ToastProvider, toast(failure(error)));
 
-          if (draft === undefined) {
-            return drafts;
-          }
-
-          // Rebased on the cell as the host has it now, the draft replaces that
-          // revision when it runs again, and says so until then.
-          return withDraft(
-            drafts,
-            cell,
-            error.status === 412
-              ? {
-                  ...draft,
-                  sending: false,
-                  base:
-                    error.current ?? Snapshot.cell(snapshot, cell)?.etag ?? draft.base,
-                  conflict: true,
-                }
-              : { ...draft, sending: false },
+      // Rebased on the cell as the host has it now, the draft replaces that revision
+      // when it runs again, and says so until then.
+      return draft === undefined || error.status !== 412
+        ? step
+        : step.send(
+            Drafts.Drafts,
+            keep(cell, {
+              ...draft,
+              base: error.current ?? Snapshot.cell(snapshot, cell)?.etag ?? draft.base,
+              conflict: true,
+            }),
           );
-        },
-      }).send(ToastProvider, toast(failure(error))),
+    },
     FailedSave: ({ etag, error }) =>
       $.send(SaveDecisionProvider, decide(target, etag, error)),
     FailedOperation: ({ error }) => $.send(ToastProvider, toast(failure(error))),
@@ -1022,9 +1089,55 @@ const noticeText = (notice: Notice) =>
       ? `Another client changed the order first, so ${notice.label} went back.`
       : `${notice.label} couldn't be moved.`;
 
+/** The quiet bar at the foot of the notebook, with a way back and a way to let go. */
+const NoticeBar = NotebookViewDef.fragment(
+  (
+    h,
+    notice: {
+      readonly text: string;
+      readonly action: string;
+      readonly accept: NotebookViewMessage;
+      /** Names the close button for assistive technology. */
+      readonly dismiss: string;
+      readonly close: NotebookViewMessage;
+      readonly ready: boolean;
+    },
+  ) =>
+    h.div
+      .class("nb-notice")
+      .attr("role", "note")
+      .children(
+        h.span.class("nb-notice-text").children(notice.text),
+        Button(h, { variant: "quiet", size: "sm" })
+          .disabled(h.isRunning(Notebook.Edit) || !notice.ready)
+          .on("click", notice.accept)
+          .children(notice.action),
+        h.button
+          .class("md-icon-button")
+          .attrs({
+            type: "button",
+            "aria-label": notice.dismiss,
+            title: notice.dismiss,
+          })
+          .on("click", notice.close)
+          .children(Icon(h, "close", 14)),
+      ),
+);
+
+/** The first draft whose cell another client deleted, once the stream says so. */
+const orphanOf = (snapshot: Snapshot.Snapshot, drafts: Drafts.CellDrafts) => {
+  if (snapshot.phase !== "live") {
+    return undefined;
+  }
+  const cells = new Set(snapshot.cells.map((cell) => cell.id));
+  const found = [...drafts].find(([id]) => !cells.has(id));
+
+  return found === undefined ? undefined : { cell: found[0], label: found[1].label };
+};
+
 export const NotebookView = NotebookViewDef.make({
   init: () => ({
-    drafts: new Map<string, Draft>(),
+    submissions: new Map<string, Submission>(),
     selections: new Map<string, ScratchRequest>(),
     livePreview: null,
     previewRevision: 0,
@@ -1049,32 +1162,38 @@ export const NotebookView = NotebookViewDef.make({
   view: (h, model) =>
     AsyncResult.match(h.queries.notebook, {
       onInitial: () => h.p.class("view-empty").children("Connecting to the document…"),
-      onFailure: () =>
-        h.p.class("view-empty").children("The document's stream stopped."),
+      onFailure: (failure) =>
+        h.p.class("view-empty").children(Notebook.stopped(failure).message),
       onSuccess: ({ value: snapshot }) => {
         const editable = snapshot.operations.includes("notebook.edit");
         const runnable = snapshot.operations.includes("runtime.run");
         const connected = Notebook.ready(h.queries.notebook) !== undefined;
         const target = View.target(h.props);
+        const drafts = Drafts.of(h.reads.drafts, target);
         const inputActions = {
-          edit: connected && editable,
-          run: connected && Snapshot.canRun(snapshot),
+          edit: editable,
+          run: Snapshot.canRun(snapshot),
           answer: new Set(
-            connected && Snapshot.canReply(snapshot)
+            Snapshot.canReply(snapshot)
               ? snapshot.prompts.map(({ input }) => input.id)
               : [],
           ),
-          save: connected && snapshot.operations.includes("notebook.save"),
+          save: snapshot.operations.includes("notebook.save"),
+          ready: connected,
         };
+        // This view's own delete drops the draft when its edit settles.
+        const orphan = h.isRunning(Notebook.Edit)
+          ? undefined
+          : orphanOf(snapshot, drafts);
         const scratch = snapshot.prompts.filter(({ cell }) => cell === null);
-        const canCommit = connected && Snapshot.canCommitBinding(snapshot);
+        const canCommit = Snapshot.canCommitBinding(snapshot);
         const transfers = snapshot.composite
           ? Composite.plannedTransfers(snapshot)
           : undefined;
         const cells = CellOrder.shown(snapshot, model.lifted, model.pending);
         const count = cells.length;
         const reorderable = CellOrder.host(snapshot) !== undefined && count > 1;
-        const insertable = editable && snapshot.phase === "live";
+        const insertable = editable && connected;
         const notebook = h.div.class("nb");
         const catalog = AsyncResult.isSuccess(h.queries.catalog)
           ? h.queries.catalog.value
@@ -1089,12 +1208,12 @@ export const NotebookView = NotebookViewDef.make({
           CodeVisibility.codeShown(cell, {
             override: overrides.get(cell.id),
             selected: h.props.selected === cell.id,
-            editing: model.drafts.has(cell.id),
+            editing: drafts.has(cell.id) || model.submissions.has(cell.id),
           });
         const groupsOf = (cell: Snapshot.Cell, index: number) =>
           cellActions(
             factsOf(snapshot, cell, {
-              draft: model.drafts.get(cell.id),
+              submission: model.submissions.get(cell.id),
               selection: model.selections.get(cell.id),
               folded: model.folded.has(cell.id),
               expanded: false,
@@ -1120,7 +1239,8 @@ export const NotebookView = NotebookViewDef.make({
           const fullscreen = trigger === undefined;
           return CellView(h, {
             cell,
-            draft: model.drafts.get(cell.id),
+            draft: drafts.get(cell.id),
+            submission: model.submissions.get(cell.id),
             editable: editable && cell.code !== null,
             runnable,
             inputActions,
@@ -1191,7 +1311,7 @@ export const NotebookView = NotebookViewDef.make({
                 snapshot.bindings.map((binding) =>
                   BindingEditor(h, {
                     key: JSON.stringify([binding.runtime_id, binding.id]),
-                    props: { target, binding, writable: canCommit },
+                    props: { target, binding, writable: canCommit, ready: connected },
                   }),
                 ),
               ),
@@ -1208,6 +1328,7 @@ export const NotebookView = NotebookViewDef.make({
                       target,
                       input,
                       writable: inputActions.answer.has(input.id),
+                      ready: connected,
                     },
                   }),
                 ),
@@ -1273,27 +1394,29 @@ export const NotebookView = NotebookViewDef.make({
                   ),
               ),
           }),
-          model.notice !== null &&
-            h.div
-              .class("nb-notice")
-              .attr("role", "note")
-              .children(
-                h.span.class("nb-notice-text").children(noticeText(model.notice)),
-                Button(h, { variant: "quiet", size: "sm" })
-                  .disabled(h.isRunning(Notebook.Edit))
-                  .on(
-                    "click",
-                    model.notice._tag === "Deleted"
-                      ? NotebookViewMessage.ClickedUndoDelete()
-                      : NotebookViewMessage.ClickedRetryMove(),
-                  )
-                  .children(model.notice._tag === "Deleted" ? "Undo" : "Try again"),
-                h.button
-                  .class("md-icon-button")
-                  .attrs({ type: "button", "aria-label": "Dismiss" })
-                  .on("click", NotebookViewMessage.DismissedNotice())
-                  .children(Icon(h, "close", 14)),
-              ),
+          model.notice !== null
+            ? NoticeBar(h, {
+                text: noticeText(model.notice),
+                action: model.notice._tag === "Deleted" ? "Undo" : "Try again",
+                accept:
+                  model.notice._tag === "Deleted"
+                    ? NotebookViewMessage.ClickedUndoDelete()
+                    : NotebookViewMessage.ClickedRetryMove(),
+                dismiss: "Dismiss",
+                close: NotebookViewMessage.DismissedNotice(),
+                ready: connected,
+              })
+            : orphan !== undefined &&
+                NoticeBar(h, {
+                  text: `${orphan.label} was deleted elsewhere. The code you typed is kept.`,
+                  action: "Add it back",
+                  accept: NotebookViewMessage.ClickedRestoreDraft({
+                    cell: orphan.cell,
+                  }),
+                  dismiss: "Discard the code",
+                  close: NotebookViewMessage.ClickedDiscardDraft({ cell: orphan.cell }),
+                  ready: connected,
+                }),
           Dialog(h, {
             props: { open: expanded !== undefined },
             onEmit: {
@@ -1328,7 +1451,7 @@ export const NotebookView = NotebookViewDef.make({
             h.div.class("nb-add").children(
               Button(h, { variant: "quiet", size: "sm" })
                 .on("click", NotebookViewMessage.ClickedAddCell({ index: null }))
-                .disabled(h.isRunning(Notebook.Edit))
+                .disabled(h.isRunning(Notebook.Edit) || !connected)
                 .children(
                   Icon(h, "plus", 14),
                   h.props.selected === null ? "Add a cell" : "Add a cell below",

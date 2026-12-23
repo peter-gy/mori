@@ -20,7 +20,6 @@ const Message = UiSchema.TaggedEnum({
     project: Schema.String,
     url: Schema.String,
     filename: Schema.String,
-    key: Schema.String,
   },
   Imported: { id: Schema.String },
   Failed: { message: Schema.String },
@@ -31,7 +30,6 @@ const initial = () => ({
   project: "",
   mode: "file" as const,
   file: null,
-  last: null,
   error: "",
   pending: false,
 });
@@ -59,7 +57,6 @@ export const DataImport = Html.component({
     project: Schema.String,
     mode: Mode,
     file: Schema.NullOr(Schema.File),
-    last: Schema.NullOr(Schema.Struct({ input: Schema.String, key: Schema.String })),
     error: Schema.String,
     pending: Schema.Boolean,
   }),
@@ -80,14 +77,12 @@ export const DataImport = Html.component({
   init: initial,
   update: {
     Opened: ($) => $.evolve({ open: true, project: $.props.projects[0]?.id ?? "" }),
-    ChangedProject: ($, { project }) => $.evolve({ project, file: null, last: null }),
+    ChangedProject: ($, { project }) => $.evolve({ project, file: null }),
     Closed: ($) => ($.model.pending ? $.model : initial()),
     ChangedMode: ($, { mode }) =>
-      mode === $.model.mode
-        ? $.model
-        : $.evolve({ mode, file: null, last: null, error: "" }),
-    ChoseFile: ($, { file }) => $.evolve({ file, last: null, error: "" }),
-    Submitted: ($, { project, url, filename, key }) => {
+      mode === $.model.mode ? $.model : $.evolve({ mode, file: null, error: "" }),
+    ChoseFile: ($, { file }) => $.evolve({ file, error: "" }),
+    Submitted: ($, { project, url, filename }) => {
       if ($.model.pending || !$.props.projects.some(({ id }) => id === project)) {
         return $.model;
       }
@@ -99,14 +94,11 @@ export const DataImport = Html.component({
       if (!source) {
         return $.evolve({ error: "Choose a file to import." });
       }
-      const input = JSON.stringify([project, url, filename]);
-      const last = $.model.last?.input === input ? $.model.last : { input, key };
-      return $.evolve({ last, error: "", pending: true }).run(
+      return $.evolve({ error: "", pending: true }).run(
         Host.ImportFile.make({
           host: $.props.host,
           project,
           source,
-          key: last.key,
         }).pipe(
           Command.match({
             onSuccess: (id) => Message.Imported({ id }),
@@ -156,7 +148,6 @@ export const DataImport = Html.component({
                     project: fields.project ?? h.props.projects[0]?.id ?? "",
                     url: fields.url?.trim() ?? "",
                     filename: fields.filename?.trim() ?? "",
-                    key: crypto.randomUUID(),
                   }),
                 )
                 .children(

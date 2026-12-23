@@ -17,6 +17,9 @@
  * no `document`, so `Session` exposes each selected record as it arrives, and a filtered
  * client always exposes the latest record it applied.
  *
+ * A `reset` starts a new set of records, and `Session` goes on exposing the last complete
+ * one until the `ready` that ends the new snapshot, so it adds no view to these.
+ *
  * One cell holds a parameter and shows a table. Its first execution has finished with
  * table `r1` and the client has caught up. Then the code is edited once, with the
  * group's syntax and cell in either order, the cell reruns once, and the rerun displays
@@ -24,8 +27,8 @@
  *
  * @covers packages/@mori-core/src/internal/executions.ts 133ea05cab3fa4e6
  * @covers packages/@mori-core/src/Notebook.ts 88e72703ce29316d
- * @covers packages/@mori-clients/src/Session.ts 2d5cc727f27d3bc6
- * @covers packages/@mori-view/src/Snapshot.ts 8e7699362e1919d5
+ * @covers packages/@mori-clients/src/Session.ts b4fafd342bfb9959
+ * @covers packages/@mori-view/src/Snapshot.ts 8412b838cc469177
  * @bounds one edit in either order, one rerun that displays tables r2 and r3 and media at most once each, then retires the first execution
  * @module
  */

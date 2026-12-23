@@ -13,6 +13,7 @@ const isReply = Schema.is(
 const props = (password: boolean) => ({
   target,
   writable: true,
+  ready: true,
   input: {
     id: "i1",
     seq: 1,

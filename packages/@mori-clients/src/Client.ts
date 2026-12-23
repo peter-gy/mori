@@ -8,9 +8,19 @@ import type { Configure } from "@mori/protocol/Config";
 import * as Contract from "@mori/protocol/Client";
 import { Schemas } from "@mori/protocol/Schemas";
 import type * as Sql from "@mori/protocol/Sql";
-import { Effect, Option, Result as EffectResult, Schema, Stream } from "effect";
+import {
+  Clock,
+  Effect,
+  Option,
+  Result as EffectResult,
+  Schedule,
+  Schema,
+  Stream,
+} from "effect";
 import { Sse } from "effect/encoding";
-import { FetchHttpClient, HttpClientResponse } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
+import * as Events from "./Events.ts";
+import * as Mutations from "./Mutations.ts";
 
 /** An event name from a newer host or extension, kept intact for forward compatibility. */
 export interface UnknownEvent {
@@ -23,9 +33,7 @@ export interface UnknownEvent {
 export type CatalogStreamEvent =
   | typeof clientEvents.CatalogStreamEvent.Type
   | UnknownEvent;
-export type NotebookStreamEvent =
-  | typeof clientEvents.NotebookStreamEvent.Type
-  | UnknownEvent;
+export type NotebookStreamEvent = Events.NotebookStreamEvent | UnknownEvent;
 export type Problem = typeof Schemas.Problem.Type | UnknownProblem;
 export type ApiClient = Effect.Success<ReturnType<typeof Contract.make>>;
 export type SetConfigurationPayload = Parameters<
@@ -40,10 +48,16 @@ export interface ClientOptions {
   readonly token?: string | undefined;
   /** Prefix for generated `Idempotency-Key` values, enabling O(1) echo attribution. */
   readonly sessionId?: string | undefined;
+  /** Times deadlines, retries and reconnects. Defaults to the system clock. */
+  readonly clock?: Clock.Clock | undefined;
 }
 interface Mutation {
   readonly signal?: AbortSignal | undefined;
-  readonly idempotencyKey?: string | undefined;
+  /**
+   * The marimo session a run belongs to, sent as `Marimo-Session-Id`. The reference
+   * host reads it to decide whether the run may prompt for input.
+   */
+  readonly runtimeSession?: string | undefined;
 }
 interface Follow {
   readonly kinds?: ReadonlyArray<string> | undefined;
@@ -78,18 +92,22 @@ const decodeUnknownData = (raw: string): Schema.Json => {
   return EffectResult.isSuccess(decoded) ? decoded.success : raw;
 };
 
+/** The members every RFC 9457 problem has, whoever defined its type. */
+const AnyProblem = Schema.Struct({
+  type: Schema.String,
+  title: Schema.String,
+  status: Schema.Number,
+});
+
 /**
- * Whether an error is a definitive 4xx protocol rejection that retired its request key.
+ * Whether an error is a problem that says the host did not accept the request.
  *
- * Transport and 5xx failures return false so callers may safely retry with the same
- * `Idempotency-Key` within the host's retry window.
+ * Any RFC 9457 problem with a 4xx status is, whether the protocol, a feature or a newer
+ * host defines its type. After a transport failure or a 5xx the host may have done the
+ * work, so the outcome is unknown.
  */
-export function isDefinitiveRejection(error: unknown): error is Problem {
-  return (
-    (Schema.is(Schemas.Problem)(error) || Schema.is(UnknownProblem)(error)) &&
-    error.status >= 400 &&
-    error.status < 500
-  );
+export function isDefinitiveRejection(error: unknown): error is typeof AnyProblem.Type {
+  return Schema.is(AnyProblem)(error) && error.status >= 400 && error.status < 500;
 }
 
 /** A host refused a stream request or answered it with another media type. */
@@ -101,6 +119,58 @@ export class StreamRefused extends Schema.TaggedError<StreamRefused>()(
   },
 ) {}
 
+/**
+ * The host sent an event this version knows by name but cannot read.
+ *
+ * It ends the stream, since reconnecting would bring the same event again and skipping
+ * it would leave the records behind it wrong.
+ */
+export class EventUnreadable extends Schema.TaggedError<EventUnreadable>()(
+  "EventUnreadable",
+  {
+    /** The event's name, such as `run`. */
+    event: Schema.String,
+    message: Schema.String,
+  },
+) {}
+
+/** The host removed the notebook and ended its stream. */
+export class NotebookRemoved extends Schema.TaggedError<NotebookRemoved>()(
+  "NotebookRemoved",
+  { message: Schema.String },
+) {}
+
+/** The connection failed or the host closed it, which a reconnect may mend. */
+class Dropped extends Schema.TaggedError<Dropped>()("Dropped", {}) {}
+
+type StreamEnd =
+  | StreamRefused
+  | EventUnreadable
+  | NotebookRemoved
+  | Dropped
+  | Sse.Retry;
+
+/** Statuses a host or a proxy answers while it starts or is overloaded. */
+const transient = new Set([408, 429, 500, 502, 503, 504]);
+
+/** How many refusals in a row a stream takes with a {@link transient} status. */
+const patience = 3;
+
+/** How long a connection lasts before a new one starts over at the shortest wait. */
+const steady = 10_000;
+
+/** Doubles the wait from 250 milliseconds up to 5 seconds, or waits as the host asks. */
+const backoff = Schedule.min([
+  Schedule.exponential("250 millis"),
+  Schedule.spaced("5 seconds"),
+]).pipe(
+  Schedule.jittered,
+  Schedule.setInputType<StreamEnd>(),
+  Schedule.modifyDelay(({ duration, input }) =>
+    Effect.succeed(Sse.Retry.is(input) ? input.duration : duration),
+  ),
+);
+
 function follow<A, E>(
   request: (
     cursor: string | undefined,
@@ -108,114 +178,145 @@ function follow<A, E>(
   decode: (input: unknown) => EffectResult.Result<A, Schema.SchemaError>,
   known: ReadonlySet<string>,
   options: Follow,
+  clock: Clock.Clock,
+  /** The notebook the stream is about, whose removal ends it. */
+  notebookId?: string,
 ) {
   const controller = new AbortController();
   let cursor = options.cursor;
   let snapshot = options.cursor === undefined;
+  let removed = false;
+  let refusals = 0;
+
+  const receive = (
+    frame: Sse.Event,
+    onEvent: (event: A | UnknownEvent) => void,
+  ): Effect.Effect<void, EventUnreadable> => {
+    const id = frame.id === undefined ? {} : { id: frame.id };
+    if (known.has(frame.event)) {
+      const event = EffectResult.flatMap(decodeJsonResult(frame.data), (data) =>
+        decode({ event: frame.event, data, ...id }),
+      );
+      if (EffectResult.isFailure(event)) {
+        return Effect.fail(
+          new EventUnreadable({
+            event: frame.event,
+            message: `Could not read the host's ${frame.event} event: ${event.failure.message}`,
+          }),
+        );
+      }
+      onEvent(event.success);
+    } else {
+      onEvent({
+        event: "unknown",
+        name: frame.event,
+        data: decodeUnknownData(frame.data),
+        ...id,
+      });
+    }
+    if (frame.event === "reset") {
+      cursor = undefined;
+      snapshot = true;
+    }
+    if (frame.event === "ready") {
+      snapshot = false;
+    }
+    if (!snapshot && frame.id !== undefined) {
+      cursor = frame.id;
+    }
+    return Effect.void;
+  };
+
+  /** Follows one connection. Succeeds once a steady one ends, to connect afresh. */
+  const connect = (
+    onEvent: (event: A | UnknownEvent) => void,
+  ): Effect.Effect<void, StreamEnd> =>
+    Effect.gen(function* () {
+      const response = yield* request(cursor).pipe(
+        Effect.mapError(() => new Dropped()),
+      );
+      const accepted =
+        response.headers["content-type"]?.startsWith("text/event-stream");
+      if (response.status !== 200 || accepted !== true) {
+        refusals += 1;
+        return yield* new StreamRefused({
+          status: response.status,
+          message:
+            response.status === 200
+              ? "Expected text/event-stream"
+              : "Event stream returned HTTP " + response.status,
+        });
+      }
+      refusals = 0;
+      options.onStatus?.("connected");
+      const opened = yield* Clock.currentTimeMillis;
+      const end = yield* response.stream.pipe(
+        Stream.timeout("45 seconds"),
+        Stream.decodeText(),
+        Stream.pipeThroughChannel(Sse.decode()),
+        Stream.runForEach((frame) =>
+          Effect.suspend(() => {
+            const received = receive(frame, onEvent);
+            if (frame.event === "notebook") {
+              removed = false;
+            } else if (notebookId !== undefined && frame.event === "notebook.removed") {
+              removed = true;
+            }
+            return received;
+          }),
+        ),
+        Effect.as(new Dropped()),
+        Effect.catch((error) =>
+          Effect.succeed(
+            Schema.is(EventUnreadable)(error) || Sse.Retry.is(error)
+              ? error
+              : new Dropped(),
+          ),
+        ),
+      );
+      if (removed) {
+        return yield* new NotebookRemoved({
+          message: `The host removed notebook ${notebookId}`,
+        });
+      }
+      if (Schema.is(EventUnreadable)(end)) {
+        return yield* end;
+      }
+      options.onStatus?.("connecting");
+      if (
+        end._tag === "Dropped" &&
+        (yield* Clock.currentTimeMillis) - opened >= steady
+      ) {
+        return;
+      }
+      return yield* Effect.fail(end);
+    }).pipe(Effect.scoped);
+
   return {
     close: () => controller.abort(),
+    /**
+     * Calls `onEvent` with each event until the stream ends for good, then `onEnd` once.
+     *
+     * A lost connection is retried without an end. {@link NotebookRemoved} is the end of
+     * a removed notebook's stream, {@link EventUnreadable} and {@link StreamRefused} are
+     * failures, and closing the stream ends it with no error.
+     */
     subscribe(
       onEvent: (event: A | UnknownEvent) => void,
       onEnd: (error?: unknown) => void,
     ) {
-      const loop = Effect.gen(function* () {
-        let refusals = 0;
-        while (!controller.signal.aborted) {
-          options.onStatus?.("connecting");
-          const attempt = yield* Effect.result(
-            Effect.scoped(
-              Effect.gen(function* () {
-                const response = yield* request(cursor);
-                if (response.status !== 200) {
-                  return yield* new StreamRefused({
-                    status: response.status,
-                    message: "Event stream returned HTTP " + response.status,
-                  });
-                }
-                if (
-                  !response.headers["content-type"]?.startsWith("text/event-stream")
-                ) {
-                  return yield* new StreamRefused({
-                    status: response.status,
-                    message: "Expected text/event-stream",
-                  });
-                }
-                refusals = 0;
-                options.onStatus?.("connected");
-                yield* response.stream.pipe(
-                  Stream.timeout("45 seconds"),
-                  Stream.decodeText(),
-                  Stream.pipeThroughChannel(Sse.decode()),
-                  Stream.runForEach((frame) =>
-                    Effect.gen(function* () {
-                      if (known.has(frame.event)) {
-                        const data = decodeJsonResult(frame.data);
-                        if (EffectResult.isFailure(data)) {
-                          return yield* new StreamRefused({
-                            status: 502,
-                            message: `Invalid JSON in ${frame.event} event: ${data.failure.message}`,
-                          });
-                        }
-                        const event = decode(
-                          frame.id === undefined
-                            ? { event: frame.event, data: data.success }
-                            : { event: frame.event, data: data.success, id: frame.id },
-                        );
-                        if (EffectResult.isFailure(event)) {
-                          return yield* new StreamRefused({
-                            status: 502,
-                            message: `Invalid ${frame.event} event: ${event.failure.message}`,
-                          });
-                        }
-                        onEvent(event.success);
-                      } else {
-                        const unknown: UnknownEvent =
-                          frame.id === undefined
-                            ? {
-                                event: "unknown",
-                                name: frame.event,
-                                data: decodeUnknownData(frame.data),
-                              }
-                            : {
-                                event: "unknown",
-                                name: frame.event,
-                                id: frame.id,
-                                data: decodeUnknownData(frame.data),
-                              };
-                        onEvent(unknown);
-                      }
-                      if (frame.event === "reset") {
-                        cursor = undefined;
-                        snapshot = true;
-                      }
-                      if (frame.event === "ready") {
-                        snapshot = false;
-                      }
-                      if (!snapshot && frame.id !== undefined) {
-                        cursor = frame.id;
-                      }
-                    }),
-                  ),
-                );
-              }),
-            ),
-          );
-          if (attempt._tag === "Failure" && Schema.is(StreamRefused)(attempt.failure)) {
-            const { status } = attempt.failure;
-            if (![408, 429, 500, 502, 503, 504].includes(status) || refusals >= 3) {
-              return yield* attempt.failure;
-            }
-            yield* Effect.sleep(250 * 2 ** refusals++);
-            continue;
-          }
-          options.onStatus?.("connecting");
-          yield* Effect.sleep(
-            attempt._tag === "Failure" && Sse.Retry.is(attempt.failure)
-              ? attempt.failure.duration
-              : "250 millis",
-          );
-        }
-      });
+      options.onStatus?.("connecting");
+      const loop = connect(onEvent).pipe(
+        Effect.retry({
+          schedule: backoff,
+          while: (end) =>
+            end._tag === "StreamRefused"
+              ? transient.has(end.status) && refusals <= patience
+              : end._tag === "Dropped" || end._tag === "Retry",
+        }),
+        Effect.repeat(Schedule.spaced("250 millis")),
+        Effect.provideService(Clock.Clock, clock),
+      );
       void Effect.runPromise(loop, { signal: controller.signal }).then(
         () => onEnd(),
         (error: unknown) => onEnd(controller.signal.aborted ? undefined : error),
@@ -231,25 +332,36 @@ const randomSessionId = () =>
     byte.toString(16).padStart(2, "0"),
   ).join("");
 
-/** A host connection using the API URL the host advertises. */
+/**
+ * A host connection using the API URL the host advertises.
+ *
+ * The client owns its requests' `Idempotency-Key`s. A mutation whose outcome is
+ * uncertain is sent again with the same key, first by the client and later when the
+ * caller sends the same request through the same client. Its promise rejects, or
+ * answers a 5xx, only when the outcome is still unknown after about a minute.
+ */
 export class Client {
   /** Session prefix carried by every generated `Idempotency-Key` from this client. */
   readonly sessionId: string;
   readonly #api;
   readonly #fetch;
+  readonly #clock;
   #sequence = 0;
 
   constructor(url: string | URL, options: ClientOptions = {}) {
     this.sessionId = options.sessionId ?? randomSessionId();
     this.#api = Effect.runSync(
-      Contract.make(url, options.token).pipe(Effect.provide(FetchHttpClient.layer)),
+      HttpClient.HttpClient.pipe(
+        Effect.flatMap((http) =>
+          Contract.make(url, options.token).pipe(
+            Effect.provideService(HttpClient.HttpClient, Mutations.make(http)),
+          ),
+        ),
+        Effect.provide(FetchHttpClient.layer),
+      ),
     );
+    this.#clock = options.clock ?? Effect.runSync(Clock.Clock);
     this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
-  }
-
-  /** Generates a fresh session-prefixed `Idempotency-Key`. */
-  nextIdempotencyKey(): string {
-    return `${this.sessionId}-${++this.#sequence}`;
   }
 
   /** Whether `requestId` matches an `Idempotency-Key` generated by this client. */
@@ -257,14 +369,23 @@ export class Client {
     return typeof requestId === "string" && requestId.startsWith(`${this.sessionId}-`);
   }
 
-  #headers(options: Mutation) {
-    return {
-      idempotencyKey: options.idempotencyKey ?? this.nextIdempotencyKey(),
-    };
+  #headers(_options: Mutation) {
+    return { idempotencyKey: `${this.sessionId}-${++this.#sequence}` };
   }
 
-  #send<A, E>(effect: Effect.Effect<A, E>) {
-    return effect.pipe(Effect.provideService(FetchHttpClient.Fetch, this.#fetch));
+  #send<A, E>(effect: Effect.Effect<A, E>, runtimeSession?: string) {
+    const send: typeof fetch =
+      runtimeSession === undefined
+        ? this.#fetch
+        : (input, init) => {
+            const headers = new Headers(init?.headers);
+            headers.set("marimo-session-id", runtimeSession);
+            return this.#fetch(input, { ...init, headers });
+          };
+    return effect.pipe(
+      Effect.provideService(FetchHttpClient.Fetch, send),
+      Effect.provideService(Clock.Clock, this.#clock),
+    );
   }
 
   #reply<A, E, P extends { readonly status: number } = never>(
@@ -273,7 +394,7 @@ export class Client {
     featureProblem?: (error: unknown) => error is P,
   ): Promise<Result<A, Problem | P>> {
     return Effect.runPromise(
-      this.#send(effect).pipe(
+      this.#send(effect, options.runtimeSession).pipe(
         Effect.map(([data, response]) => ({
           ok: true as const,
           data,
@@ -309,6 +430,7 @@ export class Client {
       Schema.decodeUnknownResult(clientEvents.CatalogStreamEvent),
       catalog,
       options,
+      this.#clock,
     );
   }
 
@@ -394,7 +516,6 @@ export class Client {
     return {
       id,
       sessionId: this.sessionId,
-      nextIdempotencyKey: () => this.nextIdempotencyKey(),
       isOwnRequest: (requestId: string | null | undefined) =>
         this.isOwnRequest(requestId),
       events: (options: Follow = {}) =>
@@ -411,9 +532,11 @@ export class Client {
                 responseMode: "response-only",
               }),
             ),
-          Schema.decodeUnknownResult(clientEvents.NotebookStreamEvent),
+          Schema.decodeUnknownResult(Events.NotebookStreamEvent),
           notebook,
           options,
+          this.#clock,
+          id,
         ),
       querySqlCatalog: (payload: Sql.CatalogQuery) =>
         this.#send(this.#api["mori.sql"].queryCatalog({ params, payload })),

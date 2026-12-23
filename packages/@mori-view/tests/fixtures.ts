@@ -146,6 +146,7 @@ export function state(options: {
     runtime: options.runtime ?? null,
     attachments: new Map(),
     runs: new Map(),
+    requests: new Map(),
     executions: new Map((options.executions ?? []).map((item) => [item.id, item])),
     outputs: new Map(),
     segments: new Map(),

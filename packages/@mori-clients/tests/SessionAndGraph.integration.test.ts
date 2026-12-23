@@ -590,15 +590,15 @@ describe("NotebookSession", () => {
 
     const emitted = await served.client
       .notebook(notebookId)
-      .emit({ type: "mori.test.ping", data: { n: 1 } }, { idempotencyKey: "ping-1" });
+      .emit({ type: "mori.test.ping", data: { n: 1 } });
 
     expect(emitted.ok).toBe(true);
     const state = await session.waitFor((current) => current.custom.length === 1);
     expect(state.custom[0]).toMatchObject({
       type: "mori.test.ping",
       data: { n: 1 },
-      requestId: "ping-1",
     });
+    expect(served.client.isOwnRequest(state.custom[0]?.requestId)).toBe(true);
 
     const late = follow(served);
     expect((await late.ready).custom).toEqual([]);

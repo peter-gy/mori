@@ -19,7 +19,8 @@ import * as Canvas from "@mori/protocol/Canvas";
 import * as Guide from "@mori/protocol/Guide";
 import * as Svg from "@mori/render/Svg";
 import type * as Http from "@mori/protocol/Http";
-import type { ExecutionOutput, MediaOutput, RunOutput } from "@mori/protocol/Schemas";
+import * as Events from "@mori/clients/Events";
+import type { MediaOutput } from "@mori/protocol/Schemas";
 
 /** How many characters of text one output carries. */
 const textLimit = 3000;
@@ -112,7 +113,7 @@ export function media(value: MediaOutput | null, limit = textLimit) {
 type State = Session.NotebookState;
 
 /** The error a completed execution ended with, without its rendered traceback. */
-const failure = (execution: ExecutionOutput | undefined) => {
+const failure = (execution: Events.Execution | undefined) => {
   if (execution?.state.status !== "completed") {
     return null;
   }
@@ -147,7 +148,7 @@ const failure = (execution: ExecutionOutput | undefined) => {
  * What one execution produced: its output, a table's identity, console, and inputs,
  * and `http`, the `mori.http` exchange its output describes, or null.
  */
-function results(state: State, execution: ExecutionOutput) {
+function results(state: State, execution: Events.Execution) {
   const produced = Session.results(state, execution.id);
   const output = produced.output;
   const shown = output === null ? undefined : Session.shown(output);
@@ -165,7 +166,9 @@ function results(state: State, execution: ExecutionOutput) {
     execution_id: execution.id,
     status: execution.state.status,
     outcome:
-      execution.state.status === "completed" ? execution.state.outcome.kind : null,
+      execution.state.status === "completed"
+        ? Events.kindOf(execution.state.outcome)
+        : null,
     output:
       output === null
         ? null
@@ -375,7 +378,7 @@ function picture(value: MediaOutput): string | null {
  * revenue)`, `line chart: Monthly recurring revenue`, `text: Subscription pricing`, the
  * error, the input it waits for, or its console's last line.
  */
-function summary(state: State, execution: ExecutionOutput): string | null {
+function summary(state: State, execution: Events.Execution): string | null {
   const error = failure(execution);
   if (error !== null) {
     return line(
@@ -409,7 +412,7 @@ const exchanged = (exchange: Http.Exchange) =>
   ].join(", ");
 
 /** The one line an execution's summary shows of its output and console. */
-function shownLine(state: State, execution: ExecutionOutput): string | null {
+function shownLine(state: State, execution: Events.Execution): string | null {
   const produced = Session.results(state, execution.id);
   const output = produced.output;
   const read = output === null ? undefined : Session.shown(output);
@@ -563,7 +566,7 @@ export function cells(state: State, options: Options = {}) {
 }
 
 /** A run with each of its executions' results. */
-export function run(state: State, record: RunOutput) {
+export function run(state: State, record: Events.Run) {
   const executions = [...state.executions.values()].filter(
     (execution) => execution.run_id === record.id,
   );
@@ -597,7 +600,7 @@ export function run(state: State, record: RunOutput) {
  * they used, and the worst outcome. Its id is the first run still going, or the last
  * run once all completed, so notebook_read with `cursor` can wait on it. Null for no runs.
  */
-export function combined(state: State, records: ReadonlyArray<RunOutput>) {
+export function combined(state: State, records: ReadonlyArray<Events.Run>) {
   const runs = records.map((record) => run(state, record));
   const going = runs.find((entry) => entry.status !== "completed");
   const last = runs.at(-1);

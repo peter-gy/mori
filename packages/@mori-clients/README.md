@@ -22,7 +22,7 @@ for (const [cellId, cell] of Freshness.compute(state)) {
 session.close();
 ```
 
-A session talks to its host through the Effect client derived from `@mori/protocol`, so the same code works with a mori host, a stock marimo server, or any other host. It folds the notebook stream into one immutable state with the client's reducers and calls subscribers after every event, which is how `mori watch`, the web app, and `mori audit` share one view of the notebook. A live edit publishes its cell records and ends with the document. The session exposes those cells together with the document revision that orders them. On a fresh attachment, wait for `session.ready` before reading the snapshot. `Session.analysis` returns the analysis only while it describes the current document.
+A session talks to its host through the Effect client derived from `@mori/protocol`, so the same code works with a mori host, a stock marimo server, or any other host. It folds the notebook stream into one immutable state with the client's reducers and calls subscribers after every event, which is how `mori watch`, the web app, and `mori audit` share one view of the notebook. A live edit publishes its cell records and ends with the document. The session exposes those cells together with the document revision that orders them. On a fresh attachment, wait for `session.ready` before reading the snapshot. `state.phase` is `live` while the state is complete and current. After a lost connection or a `reset`, it is `replay` until the stream is `ready` again, and the session goes on showing the state it had, so a view stays up while the notebook catches up. Act on a state only in the `live` phase. `Session.analysis` returns the analysis only while it describes the current document.
 
 `Edit.plan` turns an edit into one request. A caller passes the state it holds, the etags it observed as an `Edit.Read`, and its intent as `Edit.Change` values that name cells by id, and gets back the changes with a `base_etag` on each, or an `InvalidEditError` whose `reason` says why it refused, such as `unread` for a cell the read does not name. The host applies the group atomically or answers `412 precondition-failed` with the document and the cell as they are now. The caller then plans again from a new read, or keeps its change as a draft beside the host's record.
 
@@ -42,7 +42,31 @@ if (Result.isSuccess(planned)) {
 }
 ```
 
-Each `Client` tags generated `Idempotency-Key` headers with its `sessionId` prefix so `client.isOwnRequest` and `session.isOwnEvent` attribute echoed stream events in O(1) without tracking a set of pending keys. `isDefinitiveRejection` distinguishes 4xx protocol rejections (including `UnknownProblem`) that retire a request key from 5xx or transport failures that remain safe to retry. Event streams enforce a 45-second heartbeat timeout, preserve unknown event names as `UnknownEvent`, and fold `marimo.breakpoints` and `marimo.configuration` records into `NotebookState`.
+## Requests that lose their answer
+
+A `Client` makes the `Idempotency-Key` of every mutation. When no answer arrives within 20 seconds, the answer breaks off, or it is a 5xx, the host may or may not have done the work, so the client sends the request again with the same key, up to three times within a minute. After that the promise rejects, or answers the 5xx, and the outcome is unknown. The client keeps the key for four minutes and gives it to the next identical request, one with the same operation, target and payload, so trying again never does the work twice. Any other answer settles the request and retires its key. Share one `Client` for each host, since another one knows nothing of its keys.
+
+```ts
+const run = () => client.notebook("n1").run({ cells: [{ id: "growth" }] });
+
+const first = await run().catch(() => undefined);
+// Joins the first run if the host accepted it, and starts it otherwise.
+const reply = first ?? (await run());
+```
+
+Keys start with the client's `sessionId`, so `client.isOwnRequest` and `session.isOwnEvent` recognize the events a client's own requests caused. `state.requests` maps each run to the key of the request that made it. `isDefinitiveRejection` says whether an error is a 4xx problem of any type, after which the host has done nothing.
+
+## Streams that end
+
+A stream reconnects after a lost connection, waiting 250 milliseconds at first and up to five seconds as failures repeat. It ends for good in three cases, which a session reports in `session.error`:
+
+- `NotebookRemoved`, once the host removed the notebook and ended its stream.
+- `StreamRefused`, when the host refuses the stream, such as with a `401`, or answers a fourth time in a row that it is unavailable.
+- `EventUnreadable`, when an event this version knows by name does not have its declared shape. The error names the event.
+
+A client works with hosts newer than itself. An event name it does not know arrives as an `UnknownEvent`, and a kind of run origin or execution outcome it does not know as `{ kind: "unknown", name }`. `Events.kindOf` gives the name to show. Sessions fold `marimo.breakpoints` and `marimo.configuration` records into `NotebookState`.
+
+## Freshness
 
 `Freshness.compute` applies the protocol's rules for result freshness, including outdated upstream results, and gives an outdated result's reason: `replaced`, `updated`, or `edited`. A notebook keeps its results across a runtime restart, so a result stays current after its runtime stops. `Freshness.residency` says whether the live runtime holds each result's values: `live`, `ended` after a stop or a restart, and `restored` while the notebook has no runtime, such as when a host opened it with a session cache's results. `Freshness.needsRun` combines the two. `Session.dependencies` computes freshness, residency and syntax together. `Freshness.stale` selects cells that need a run, excluding manual cells and their waiting dependents. A failed cell whose result is current stays out until someone names it. `Graph.build` lays the analysis out in layers with labelled edges and cycles. `MarimoSyntax` reads marimo's Python cells for hosts that publish no syntax, and writes SQL and Markdown cells with a private marimo import.
 

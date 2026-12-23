@@ -38,6 +38,11 @@ export const SourceParameter = Html.component({
     cell: Snapshot.Cell,
     parameter: Snapshot.Parameter,
     writable: Schema.Boolean,
+    /**
+     * Whether the page shows the notebook as it is now. Until it does, the control
+     * keeps what was typed and sends nothing.
+     */
+    ready: Schema.Boolean,
     /** Whether the page may run cells. A manual or disabled cell still waits. */
     run: Schema.Boolean,
     save: Schema.Boolean,
@@ -59,6 +64,7 @@ export const SourceParameter = Html.component({
     const commit = (value: typeof Scalar.Type, version: string) => {
       if (
         !$.props.writable ||
+        !$.props.ready ||
         $.model.sending ||
         $.model.awaitingStream === cell.etag ||
         cell.code === null
@@ -152,7 +158,7 @@ export const SourceParameter = Html.component({
     });
   },
   view: (h, model) => {
-    const { parameter, cell, writable } = h.props;
+    const { parameter, cell, writable, ready } = h.props;
     const { name, literal } = parameter;
     const version = cell.etag;
     const disabled = !writable || model.sending || model.awaitingStream === version;
@@ -172,7 +178,7 @@ export const SourceParameter = Html.component({
               type: "button",
               "aria-label": (direction === 1 ? "Increase " : "Decrease ") + name,
             })
-            .disabled(disabled || stepped === literal.value)
+            .disabled(disabled || !ready || stepped === literal.value)
             .on("click", Message.Committed({ version, value: stepped }))
             .children(direction === 1 ? "+" : "−");
         };
@@ -185,7 +191,7 @@ export const SourceParameter = Html.component({
                 value: literal.value,
                 version,
                 disabled: !writable,
-                pending: model.sending || model.awaitingStream === version,
+                pending: !ready || model.sending || model.awaitingStream === version,
                 step: literal.integer
                   ? 1
                   : Number((Math.abs(literal.value) * 0.01 || 0.01).toPrecision(2)),
@@ -201,7 +207,7 @@ export const SourceParameter = Html.component({
         return h.input
           .attrs({ type: "checkbox", "aria-label": name })
           .checked(literal.value)
-          .disabled(disabled)
+          .disabled(disabled || !ready)
           .on("change", ({ checked }) =>
             Message.Committed({ value: checked, version }),
           );
@@ -223,7 +229,7 @@ export const SourceParameter = Html.component({
             ),
           Button(h, { variant: "secondary", size: "sm" })
             .attr("type", "submit")
-            .disabled(disabled || model.draft === null)
+            .disabled(disabled || !ready || model.draft === null)
             .children("Apply"),
         );
     };

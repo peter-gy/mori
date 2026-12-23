@@ -1,4 +1,4 @@
-import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
+import { HtmlLocator } from "effect/ui/html/testing";
 import { TipButton, TipButtonEvents } from "@mori/design";
 import * as Notebook from "@mori/view/Notebook";
 import * as Snapshot from "@mori/view/Snapshot";
@@ -6,9 +6,9 @@ import { assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { RenderFrame } from "@mori/render/Frame";
 import * as CodeVisibility from "../src/views/notebook/CodeVisibility.ts";
-import { NotebookView } from "../src/views/notebook/NotebookView.ts";
 import { SortCells } from "../src/views/notebook/SortCells.ts";
 import { forecast } from "./notebooks.ts";
+import { openNotebook } from "./scenes.ts";
 
 const props = { host: "py", notebook: "n1", selected: null };
 const target = { host: "py", notebook: "n1" };
@@ -124,7 +124,7 @@ describe("code visibility", () => {
 describe("showing and hiding code in the notebook", () => {
   it.effect("shows an executed chart's code from its toolbar and hides it again", () =>
     Effect.gen(function* () {
-      const s = yield* HtmlScene.make(NotebookView, props);
+      const { scene: s } = yield* openNotebook(props);
 
       s.loaded("notebook", ran())
         .expectMount(sorting)
@@ -143,7 +143,7 @@ describe("showing and hiding code in the notebook", () => {
 
   it.effect("writes hide_code from the eye, and clears it from the eye again", () =>
     Effect.gen(function* () {
-      const s = yield* HtmlScene.make(NotebookView, props);
+      const { scene: s } = yield* openNotebook(props);
 
       s.loaded("notebook", ran())
         .expectMount(sorting)
@@ -190,7 +190,7 @@ describe("showing and hiding code in the notebook", () => {
 
   it.effect("toggles code from the cell's name with H", () =>
     Effect.gen(function* () {
-      const s = yield* HtmlScene.make(NotebookView, props);
+      const { scene: s } = yield* openNotebook(props);
       const name = HtmlLocator.role("button", { name: "forecast" });
 
       s.loaded("notebook", ran())
@@ -205,7 +205,7 @@ describe("showing and hiding code in the notebook", () => {
 
   it.effect("hides code in this view when the host refuses edits", () =>
     Effect.gen(function* () {
-      const s = yield* HtmlScene.make(NotebookView, props);
+      const { scene: s } = yield* openNotebook(props);
 
       s.loaded("notebook", { ...ran(), operations: ["runtime.run"] })
         .expectMount(RenderFrame({ html: chart }))
@@ -221,7 +221,7 @@ describe("showing and hiding code in the notebook", () => {
 
   it.effect("shows and hides every cell's code from the notebook", () =>
     Effect.gen(function* () {
-      const s = yield* HtmlScene.make(NotebookView, props);
+      const { scene: s } = yield* openNotebook(props);
 
       s.loaded("notebook", ran())
         .expectMount(sorting)

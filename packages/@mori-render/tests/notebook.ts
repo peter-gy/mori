@@ -38,6 +38,7 @@ const cell = (shows: Shows, index = 0): Snapshot.Cell => ({
   residency: "live",
   needsRun: shows.status === "outdated",
   detail: shows.detail ?? null,
+  ended: null,
   execution: `run-${shows.id}`,
   output: shows.output ?? null,
   console: [],

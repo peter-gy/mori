@@ -149,7 +149,7 @@ Each parameter button submits a run with the cell revision the host accepted. Wh
 
 A cell whose first line names its engine, as the cells of a composite document do with `%%sql`, `%%python`, and `%%js`, shows that engine's logo beside its name in the Notebook view. A cell with SQL in its declared syntax opens in the SQL editor, which completes names, toggles comments, and runs a selection inside that SQL when the document's scratch code is SQL.
 
-A draft in the Notebook view keeps the etag of the cell it started from. If another client changes the cell first, the edit fails, the cell shows **changed elsewhere**, and running the draft again replaces their version. An accepted edit runs the revision it wrote and saves that document on hosts that permit `notebook.save`.
+A draft in the Notebook view keeps the etag of the cell it started from. If another client changes the cell first, the edit fails, the cell shows **changed elsewhere**, and running the draft again replaces their version. Drafts stay when you change a pane's view, close the pane, or open another document. If another client deletes a cell you typed in, a notice at the foot of the notebook offers to add it back with your code. An accepted edit runs the revision it wrote and saves that document on hosts that permit `notebook.save`.
 
 HTML outputs, including the HTML marimo sends for `mo.md`, render in an iframe whose sandbox gives the document an opaque origin, so it can't read the page or call the gateway as the tab. A content security policy lets only the frame's own sizing script run, and loads images and fonts only from `data:` and `blob:` URLs. Links in an output open in a new tab, and marimo's interactive elements show a placeholder. SVG and other images render as `<img>`.
 

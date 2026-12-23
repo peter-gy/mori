@@ -32,7 +32,7 @@
  *
  * @module
  */
-import type { ExecutionOutput } from "@mori/protocol/Schemas";
+import type * as Events from "./Events.ts";
 
 /** Why an outdated result no longer describes the notebook, in the protocol's order. */
 export type Reason = "replaced" | "updated" | "edited";
@@ -47,9 +47,9 @@ export type Reason = "replaced" | "updated" | "edited";
  */
 export type Residency = "live" | "ended" | "restored";
 
-/** How a completed execution ended, such as `succeeded` or `failed`. */
+/** How a completed execution ended, such as `succeeded`, `failed` or `unknown`. */
 export type Outcome = Extract<
-  ExecutionOutput["state"],
+  Events.Execution["state"],
   { status: "completed" }
 >["outcome"]["kind"];
 

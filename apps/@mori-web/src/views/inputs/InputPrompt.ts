@@ -21,6 +21,11 @@ export const InputPrompt = Html.component({
     target: Notebook.Target,
     input: Snapshot.Input,
     writable: Schema.Boolean,
+    /**
+     * Whether the page shows the notebook as it is now. Until it does, the control
+     * keeps what was typed and sends nothing.
+     */
+    ready: Schema.Boolean,
   }),
   model: Schema.Struct({
     answer: Schema.Redacted(Schema.String),
@@ -40,6 +45,7 @@ export const InputPrompt = Html.component({
     UpdatedAnswer: ($, { value }) => $.evolve({ answer: value, error: null }),
     SubmittedAnswer: ($) =>
       !$.props.writable ||
+      !$.props.ready ||
       $.props.input.status !== "pending" ||
       $.model.sending ||
       $.model.settled
@@ -69,7 +75,7 @@ export const InputPrompt = Html.component({
     },
   },
   view: (h, model) => {
-    const { input, writable } = h.props;
+    const { input, writable, ready } = h.props;
     if (input.status !== "pending" || !writable || model.settled) {
       return h.p
         .class("nb-input")
@@ -110,7 +116,7 @@ export const InputPrompt = Html.component({
         ),
         Button(h, { variant: "secondary", size: "sm" })
           .attr("type", "submit")
-          .disabled(model.sending)
+          .disabled(model.sending || !ready)
           .children("Send"),
         model.error !== null &&
           h.span.class("binding-error").attr("role", "alert").children(model.error),

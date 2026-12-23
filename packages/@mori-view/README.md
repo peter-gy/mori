@@ -67,7 +67,9 @@ Every component that watches the same notebook shares one stream, and the host l
 
 A cell also carries its `config` (column, disabled, hidden code, expanded output) and the `inputs` its latest execution asked for, such as Python's `input()`, in the same `seq` order as its `console`. `document.saved` says whether the current document has reached storage, and `document.savedEtag` names the document that last did.
 
-`Notebook.ready(result)` returns the snapshot of a `Live` result once its stream has sent the whole snapshot and is connected, and undefined before that or while the query switches to another notebook. Cells arrive before their results, so a command chosen from the cells, such as running every stale one, waits for `ready`.
+`Notebook.ready(result)` returns the snapshot of a `Live` result once its stream has sent the whole snapshot and is connected, and undefined before that or while the query switches to another notebook. Cells arrive before their results, so a command chosen from the cells, such as running every stale one, waits for `ready`. While the stream catches up after a lost connection or a reset, the snapshot keeps the notebook as it last was, in the `replay` phase. Keep showing it and let people go on typing, and disable what would reach the host until `ready` answers again.
+
+A `Live` result fails once its stream ends for good. `Notebook.stopped(failure)` gives the sentence to show in its place, with the reason `removed` when the notebook is gone.
 
 ## Commands
 
@@ -93,6 +95,8 @@ $.run(
 `Run` takes an optional etag for each cell and runs that cell only if it still has that revision. Pass the etag `Accepted` gave an edit to run exactly what the edit wrote. `Run` starts the runtime when the host reports `no-runtime`, then retries while the host answers `409` for a runtime that is still starting. `Save` writes the document to storage with `If-Match`, so a document that changed since the view read its etag fails with `412` and `current` set to the document's etag. `Reply` answers a pending input with a `Redacted` value. `Control` starts, stops, restarts, or interrupts the runtime, answering any start decision with the first option the host offers. `Cancel` ends one run.
 
 A view can edit a live runtime input when the notebook advertises `mori.binding.commit`. Read the controls in `snapshot.bindings` and capture the binding’s `runtime_id` and `revision` when the edit begins. Submit its new JSON value with `Notebook.CommitBinding`. The receipt carries the accepted value, and each attached client sees the new revision on its notebook stream. A changed revision or replaced runtime rejects the stale edit.
+
+An `OperationFailed` with status `0` means that the host never confirmed the operation, so it may already be done. The page's client for a host has by then sent the request several times under one `Idempotency-Key`, and it reuses that key when a command sends the same request again within four minutes, so commands take no keys. [Requests that lose their answer](../@mori-clients/README.md#requests-that-lose-their-answer)
 
 ## Gateway and hosts
 

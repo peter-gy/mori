@@ -246,6 +246,65 @@ describe("Notebook.Run", () => {
   });
 });
 
+/** Runs `effect` while the test clock moves through every wait it meets. */
+const ticking = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const fiber = yield* Effect.forkChild(Effect.exit(effect));
+
+    for (let step = 0; step < 200 && fiber.pollUnsafe() === undefined; step++) {
+      yield* Effect.promise(
+        () =>
+          new Promise<void>((resolve) => {
+            setTimeout(resolve, 0);
+          }),
+      );
+      yield* TestClock.adjust("1 second");
+    }
+    return yield* Effect.flatten(Fiber.join(fiber));
+  });
+
+const lost = () => {
+  throw new TypeError("fetch failed");
+};
+const keys = (host: ReturnType<typeof scripted>) =>
+  host.requests.map((request) => request.headers.get("idempotency-key"));
+
+describe("an outcome nobody knows", () => {
+  it.effect("says so, and runs a cell once when it is asked to again", () => {
+    const host = scripted([lost, lost, lost, lost, () => json(202, run)]);
+    const again = Notebook.Run.make({ target, cells: [{ id: "growth" }] }).effect;
+
+    return Effect.gen(function* () {
+      const error = yield* ticking(Effect.flip(again));
+      assert.strictEqual(error.status, 0);
+      assert.strictEqual(error.title, "The host did not confirm this");
+      assert.strictEqual(yield* ticking(again), "run1");
+
+      assert.lengthOf(host.requests, 5);
+      assert.lengthOf(new Set(keys(host)), 1);
+    }).pipe(Effect.provide(host.layer));
+  });
+
+  it.effect(
+    "retries a lost save by itself, without a conflict with its own write",
+    () => {
+      const host = scripted([
+        lost,
+        () => json(200, { document: document("doc-2", "doc-2"), cells: {} }),
+      ]);
+
+      return Effect.gen(function* () {
+        const saved = yield* ticking(
+          Notebook.Save.make({ target, etag: "doc-2" }).effect,
+        );
+        assert.strictEqual(saved, "doc-2");
+        assert.lengthOf(host.requests, 2);
+        assert.lengthOf(new Set(keys(host)), 1);
+      }).pipe(Effect.provide(host.layer));
+    },
+  );
+});
+
 const document = (etag: string, saved: string | null): Protocol.DocumentOutput => ({
   notebook_id: "n1",
   order: ["growth"],
@@ -284,7 +343,9 @@ describe("Notebook.ScratchRun", () => {
 
       return Effect.gen(function* () {
         const follow = yield* Notebook.ScratchRun;
-        const states = yield* Stream.runCollect(follow({ target, run: run.id }));
+        const states = yield* ticking(
+          Stream.runCollect(follow({ target, run: run.id })),
+        );
         const last = states.at(-1);
 
         assert.strictEqual(last?.phase, "live");
@@ -296,6 +357,36 @@ describe("Notebook.ScratchRun", () => {
         );
       }).pipe(Effect.provide(host.layer));
     },
+  );
+});
+
+const ends = (...frames: ReadonlyArray<string>) => {
+  const host = scripted([eventStream(...frames)]);
+  return Effect.gen(function* () {
+    const follow = yield* Notebook.ScratchRun;
+    const error = yield* ticking(
+      Effect.flip(Stream.runDrain(follow({ target, run: run.id }))),
+    );
+    assert.lengthOf(host.requests, 1);
+    return error;
+  }).pipe(Effect.provide(host.layer));
+};
+
+describe("a stream that ends for good", () => {
+  it.effect("says that the notebook is gone", () =>
+    Effect.gen(function* () {
+      const error = yield* ends('event: notebook.removed\ndata: {"id":"n1"}\n\n');
+      assert.strictEqual(error.reason, "removed");
+      assert.strictEqual(error.message, "This document was deleted from its host.");
+    }),
+  );
+
+  it.effect("names the event it could not read", () =>
+    Effect.gen(function* () {
+      const error = yield* ends('event: run\ndata: {"run":{"id":"r1"}}\n\n');
+      assert.strictEqual(error.reason, "failed");
+      assert.include(error.message, 'a "run" event');
+    }),
   );
 });
 
@@ -514,21 +605,10 @@ describe("Notebook.Reply", () => {
 describe("Notebook.SqlCatalog", () => {
   const args = { target, revision: "", session: "rt1", refresh: 0 };
 
-  /** Reads the catalog while letting the test clock run through every backoff wait. */
+  /** Reads the catalog through every backoff wait. */
   const readCatalog = Effect.gen(function* () {
     const read = yield* Notebook.SqlCatalog;
-    const fiber = yield* Effect.forkChild(Effect.result(read(args)));
-
-    for (let step = 0; step < 20 && fiber.pollUnsafe() === undefined; step++) {
-      yield* Effect.promise(
-        () =>
-          new Promise<void>((resolve) => {
-            setTimeout(resolve, 0);
-          }),
-      );
-      yield* TestClock.adjust("1 second");
-    }
-    return yield* Fiber.join(fiber);
+    return yield* ticking(Effect.result(read(args)));
   });
 
   it.effect(

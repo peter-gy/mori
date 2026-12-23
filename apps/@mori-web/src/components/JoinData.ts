@@ -14,7 +14,7 @@ const Message = UiSchema.TaggedEnum({
   Closed: {},
   ChangedProject: { project: Schema.String },
   ChoseLeft: { left: Schema.String },
-  Submitted: { right: Schema.String, key: Schema.String },
+  Submitted: { right: Schema.String },
   Joined: { notebook: Schema.String },
   Failed: { message: Schema.String },
 });
@@ -27,7 +27,6 @@ const Def = Html.component({
     project: Schema.String,
     left: Schema.String,
     error: Schema.String,
-    last: Schema.NullOr(Schema.Struct({ input: Schema.String, key: Schema.String })),
   }),
   message: Message,
   queries: {
@@ -50,7 +49,7 @@ const sourceLabel = (source: Sql.Source) =>
   (source.mode === "snapshot" ? " snapshot" : "");
 
 export const JoinData = Def.make({
-  init: () => ({ open: false, project: "", left: "", error: "", last: null }),
+  init: () => ({ open: false, project: "", left: "", error: "" }),
   update: {
     Opened: ($) =>
       $.evolve({
@@ -62,7 +61,7 @@ export const JoinData = Def.make({
     Closed: ($) => $.evolve({ open: false }),
     ChangedProject: ($, { project }) => $.evolve({ project, left: "", error: "" }),
     ChoseLeft: ($, { left }) => $.evolve({ left, error: "" }),
-    Submitted: ($, { right, key }) => {
+    Submitted: ($, { right }) => {
       const { project, left } = $.model;
       const sources = AsyncResult.isSuccess($.queries.sources)
         ? $.queries.sources.value
@@ -79,15 +78,12 @@ export const JoinData = Def.make({
           error: "Choose two different data sources served by the same engine.",
         });
       }
-      const input = JSON.stringify([project, left, right]);
-      const last = $.model.last?.input === input ? $.model.last : { input, key };
-      return $.evolve({ error: "", last }).run(
+      return $.evolve({ error: "" }).run(
         Host.JoinSources.make({
           host: $.props.host,
           project,
           left,
           right,
-          key: last.key,
         }).pipe(
           Command.match({
             onSuccess: (notebook) => Message.Joined({ notebook }),
@@ -97,7 +93,7 @@ export const JoinData = Def.make({
       );
     },
     Joined: ($, { notebook }) =>
-      $.evolve({ open: false, last: null }).run(
+      $.evolve({ open: false }).run(
         Router.push(
           AppRoute,
           AppRoute.Workspace({
@@ -151,7 +147,6 @@ export const JoinData = Def.make({
                 .on("submit", ({ fields }) =>
                   Message.Submitted({
                     right: fields.right ?? "",
-                    key: crypto.randomUUID(),
                   }),
                 )
                 .children(

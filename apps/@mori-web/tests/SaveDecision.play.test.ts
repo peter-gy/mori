@@ -314,7 +314,7 @@ it.layer(layer, { buildPerTest: true })("the save decision dialog", (it) => {
           new Notebook.OperationFailed({
             operation: "notebook.save",
             status: 0,
-            title: "The host could not be reached",
+            title: "The host did not confirm this",
             detail: null,
             cell: null,
             current: null,

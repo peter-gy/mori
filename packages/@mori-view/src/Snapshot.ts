@@ -28,6 +28,7 @@ import type { CellOutput, InputOutput, OutputOutput } from "@mori/protocol/Schem
 import { Schemas } from "@mori/protocol/Schemas";
 import * as Syntax from "@mori/protocol/Syntax";
 import type * as EditPlan from "@mori/clients/Edit";
+import * as Events from "@mori/clients/Events";
 import * as Freshness from "@mori/clients/Freshness";
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
 import * as Canvas from "@mori/protocol/Canvas";
@@ -180,6 +181,8 @@ export const Cell = Schema.Struct({
   needsRun: Schema.Boolean,
   /** A sentence naming what made the result outdated, or why it was skipped. */
   detail: Schema.NullOr(Schema.String),
+  /** How the latest execution ended when a newer host names a kind of its own, or null. */
+  ended: Schema.NullOr(Schema.String),
   /** The latest execution, or null before the cell ran. */
   execution: Schema.NullOr(Schema.String),
   /** The current output, or the preceding result while the host retains it during a rerun. */
@@ -251,9 +254,11 @@ export const Execution = Schema.Struct({
   /** The host's recorded reads, or null until the execution completes. */
   reads: Schema.NullOr(Schema.Array(Read)),
   status: Progress,
-  outcome: Schema.NullOr(
-    Schema.Literals(["succeeded", "failed", "cancelled", "skipped"]),
-  ),
+  /**
+   * `succeeded`, `failed`, `cancelled`, `skipped`, or a kind that a newer host names.
+   * Null until the execution completes.
+   */
+  outcome: Schema.NullOr(Schema.String),
   createdAt: Schema.NullOr(Schema.Number),
   startedAt: Schema.NullOr(Schema.Number),
   completedAt: Schema.NullOr(Schema.Number),
@@ -299,7 +304,8 @@ export type Segment = typeof Segment.Type;
 /** A cycle of work and the executions it caused. */
 export const Run = Schema.Struct({
   id: Schema.String,
-  origin: Schema.Literals(["cells", "code", "runtime"]),
+  /** `cells`, `code`, `runtime`, or a kind that a newer host names. */
+  origin: Schema.String,
   /** The cells a `cells` run was asked to run. */
   cells: Schema.Array(Schema.String),
   status: Progress,
@@ -601,7 +607,7 @@ function executionOf(execution: ExecutionOutput, engine: string | null): Executi
           }))
         : null,
     status: state.status,
-    outcome: state.status === "completed" ? state.outcome.kind : null,
+    outcome: state.status === "completed" ? Events.kindOf(state.outcome) : null,
     createdAt: millis(execution.created_at),
     startedAt: state.status === "queued" ? null : millis(state.started_at),
     completedAt: state.status === "completed" ? millis(state.completed_at) : null,
@@ -800,7 +806,7 @@ function projectHistory(
 
       return {
         id: run.id,
-        origin: origin.kind,
+        origin: Events.kindOf(origin),
         cells: origin.kind === "cells" ? origin.cell_ids : [],
         status: progress.status,
         outcome: progress.status === "completed" ? progress.outcome.kind : null,
@@ -1060,6 +1066,7 @@ export function projector() {
                 : outcome?.kind === "skipped"
                   ? outcome.message
                   : null,
+        ended: outcome?.kind === "unknown" ? outcome.name : null,
         execution: execution?.id ?? null,
         output: mediaOf(state, output),
         console: [...entries]

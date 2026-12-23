@@ -24,6 +24,11 @@ const Editor = Html.component({
     target: Notebook.Target,
     binding: Snapshot.Binding,
     writable: Schema.Boolean,
+    /**
+     * Whether the page shows the notebook as it is now. Until it does, the control
+     * keeps what was typed and sends nothing.
+     */
+    ready: Schema.Boolean,
   }),
   model: Schema.Struct({
     draft: Schema.NullOr(Draft),
@@ -57,7 +62,7 @@ export const BindingEditor = Editor.make({
   update: ($, message) => {
     const binding = latest($.props.binding, $.model.accepted);
     const commit = (revision: number, value: Schema.Json) =>
-      !$.props.writable || $.model.sending || $.model.retired
+      !$.props.writable || !$.props.ready || $.model.sending || $.model.retired
         ? $.model
         : $.evolve({ sending: true, error: null }).run(
             Notebook.CommitBinding.make({
@@ -131,7 +136,7 @@ export const BindingEditor = Editor.make({
                 step: control.step,
                 version: String(revision),
                 disabled: model.retired,
-                pending: model.sending,
+                pending: !h.props.ready || model.sending,
                 variant: "binding",
               },
               onEmit: {
@@ -144,7 +149,7 @@ export const BindingEditor = Editor.make({
           return h.input
             .attrs({ type: "checkbox", "aria-label": id })
             .checked(value === true)
-            .disabled(disabled)
+            .disabled(disabled || !h.props.ready)
             .on("change", ({ checked }) =>
               Message.Committed({ revision, value: checked }),
             );
@@ -174,7 +179,7 @@ export const BindingEditor = Editor.make({
               entry,
               Button(h, { variant: "secondary", size: "sm" })
                 .attr("type", "submit")
-                .disabled(disabled || model.draft === null)
+                .disabled(disabled || !h.props.ready || model.draft === null)
                 .children("Apply"),
             );
         }

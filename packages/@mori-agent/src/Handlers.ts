@@ -11,6 +11,7 @@
 import * as Problems from "@marimo-team/host-protocol/Problems";
 import type { NotebookStreamEvent, Result as Reply } from "@mori/clients/Client";
 import * as Edit from "@mori/clients/Edit";
+import * as Events from "@mori/clients/Events";
 import * as Session from "@mori/clients/Session";
 import { StaleBindingProblem } from "@mori/protocol/Bindings";
 import * as Canvas from "@mori/protocol/Canvas";
@@ -67,7 +68,7 @@ const summarize = (event: NotebookStreamEvent) => {
         status: event.data.execution.state.status,
         outcome:
           event.data.execution.state.status === "completed"
-            ? event.data.execution.state.outcome.kind
+            ? Events.kindOf(event.data.execution.state.outcome)
             : null,
       };
     case "run":
@@ -447,7 +448,6 @@ const followups = (
  */
 const ready = (
   opened: Hosts.Opened,
-  key: string,
   decisions: Readonly<Record<string, string>> | undefined,
   timeout: number,
 ) =>
@@ -470,8 +470,8 @@ const ready = (
       const started = yield* reply((signal) =>
         opened.session.client.start(
           decisions === undefined
-            ? { signal, idempotencyKey: key }
-            : { signal, idempotencyKey: key, decisions: { ...decisions } },
+            ? { signal }
+            : { signal, decisions: { ...decisions } },
         ),
       );
       id = started.id;
@@ -578,10 +578,7 @@ export const layer = toolkit.toLayer(
     ) =>
       Effect.gen(function* () {
         const accepted = yield* reply((signal) =>
-          opened.session.client.configure(
-            { base_etag: base, set },
-            { signal, idempotencyKey: hosts.key() },
-          ),
+          opened.session.client.configure({ base_etag: base, set }, { signal }),
         );
         yield* reads.record(readKey(opened), {
           appConfig: accepted.document.app_config_etag,
@@ -1048,7 +1045,6 @@ export const layer = toolkit.toLayer(
             const accepted = yield* reply((signal) =>
               opened.session.client.edit(request, {
                 signal,
-                idempotencyKey: hosts.key(),
               }),
             );
             yield* reads.record(readKey(opened), {
@@ -1088,12 +1084,11 @@ export const layer = toolkit.toLayer(
 
             summary.cells = json(cells);
             if (run === true && runnable.length > 0) {
-              yield* ready(opened, hosts.key(), undefined, timeout_ms ?? 60_000);
+              yield* ready(opened, undefined, timeout_ms ?? 60_000);
               const started = yield* reply((signal) =>
                 opened.session.client.run({
                   cells: runnable.map((entry) => ({ id: entry.id, etag: entry.etag })),
                   signal,
-                  idempotencyKey: hosts.key(),
                 }),
               );
               const result = yield* finished(opened, started.id, timeout_ms ?? 60_000);
@@ -1189,7 +1184,6 @@ export const layer = toolkit.toLayer(
               yield* reply((signal) =>
                 opened.session.client.replaceBreakpoints(resolved, {
                   signal,
-                  idempotencyKey: hosts.key(),
                 }),
               ),
             );
@@ -1200,7 +1194,6 @@ export const layer = toolkit.toLayer(
               yield* reply((signal) =>
                 opened.session.client.setConfiguration(host_config, {
                   signal,
-                  idempotencyKey: hosts.key(),
                 }),
               ),
             );
@@ -1250,7 +1243,7 @@ export const layer = toolkit.toLayer(
               !opened.session.state.bindings.has(binding.id) &&
               opened.session.state.runtime?.state.status !== "ready"
             ) {
-              yield* ready(opened, hosts.key(), undefined, timeout);
+              yield* ready(opened, undefined, timeout);
               yield* until(opened, (state) => state.bindings.has(binding.id), 5000);
             }
             const current = opened.session.state.bindings.get(binding.id);
@@ -1274,7 +1267,7 @@ export const layer = toolkit.toLayer(
               opened.session.client.commitBinding(
                 binding.id,
                 { runtime_id: runtime, revision: at, value: binding.value },
-                { signal, idempotencyKey: hosts.key() },
+                { signal },
               ),
             );
             const downstream = declared
@@ -1285,7 +1278,6 @@ export const layer = toolkit.toLayer(
                 opened.session.client.run({
                   cells: downstream.map((id) => ({ id })),
                   signal,
-                  idempotencyKey: hosts.key(),
                 }),
               );
               const result = yield* finished(opened, started.id, timeout);
@@ -1311,11 +1303,7 @@ export const layer = toolkit.toLayer(
           if (input !== undefined) {
             const asked = opened.session.state.inputs.get(input.id);
             const answered = yield* reply((signal) =>
-              opened.session.client.input(
-                input.id,
-                { value: input.value },
-                { signal, idempotencyKey: hosts.key() },
-              ),
+              opened.session.client.input(input.id, { value: input.value }, { signal }),
             );
             const runId =
               asked === undefined
@@ -1348,7 +1336,6 @@ export const layer = toolkit.toLayer(
           yield* reply((signal) =>
             opened.session.client.emit(payload, {
               signal,
-              idempotencyKey: hosts.key(),
             }),
           );
           return json({ sent: payload });
@@ -1368,12 +1355,11 @@ export const layer = toolkit.toLayer(
           const opened = yield* hosts.open({ host, notebook });
 
           if (code !== undefined) {
-            yield* ready(opened, hosts.key(), undefined, timeout_ms ?? 60_000);
+            yield* ready(opened, undefined, timeout_ms ?? 60_000);
             const started = yield* reply((signal) =>
               opened.session.client.execute({
                 code,
                 signal,
-                idempotencyKey: hosts.key(),
               }),
             );
             if (wait === false) {
@@ -1401,12 +1387,11 @@ export const layer = toolkit.toLayer(
               etag === undefined ? { id: found.id } : { id: found.id, etag },
             );
           }
-          yield* ready(opened, hosts.key(), undefined, timeout_ms ?? 60_000);
+          yield* ready(opened, undefined, timeout_ms ?? 60_000);
           const started = yield* reply((signal) =>
             opened.session.client.run({
               cells: requested,
               signal,
-              idempotencyKey: hosts.key(),
             }),
           );
           if (wait === false) {
@@ -1420,19 +1405,14 @@ export const layer = toolkit.toLayer(
           const opened = yield* hosts.open({ host, notebook });
           switch (action) {
             case "start": {
-              const runtime = yield* ready(
-                opened,
-                hosts.key(),
-                decisions,
-                timeout_ms ?? 60_000,
-              );
+              const runtime = yield* ready(opened, decisions, timeout_ms ?? 60_000);
               return json({
                 runtime: { id: runtime.id, status: runtime.state.status },
               });
             }
             case "stop": {
               const stopped = yield* reply((signal) =>
-                opened.session.client.stop({ signal, idempotencyKey: hosts.key() }),
+                opened.session.client.stop({ signal }),
               );
               yield* until(
                 opened,
@@ -1450,7 +1430,7 @@ export const layer = toolkit.toLayer(
             }
             case "restart": {
               const replacement = yield* reply((signal) =>
-                opened.session.client.restart({ signal, idempotencyKey: hosts.key() }),
+                opened.session.client.restart({ signal }),
               );
               yield* until(
                 opened,
@@ -1472,7 +1452,6 @@ export const layer = toolkit.toLayer(
               const runtime = yield* reply((signal) =>
                 opened.session.client.interrupt({
                   signal,
-                  idempotencyKey: hosts.key(),
                 }),
               );
               return json({
@@ -1493,7 +1472,6 @@ export const layer = toolkit.toLayer(
                 opened.session.client.cancel({
                   runId: run_id,
                   signal,
-                  idempotencyKey: hosts.key(),
                 }),
               );
               return json({
@@ -1510,10 +1488,9 @@ export const layer = toolkit.toLayer(
           const saved = yield* reply((signal) =>
             opened.session.client.save(
               decisions === undefined
-                ? { signal, idempotencyKey: hosts.key(), ifMatch: `"${etag}"` }
+                ? { signal, ifMatch: `"${etag}"` }
                 : {
                     signal,
-                    idempotencyKey: hosts.key(),
                     ifMatch: `"${etag}"`,
                     decisions: { ...decisions },
                   },
@@ -1536,7 +1513,6 @@ export const layer = toolkit.toLayer(
             const created = yield* reply((signal) =>
               found.client.sqlJoin(target.id, join.left, join.right, {
                 signal,
-                idempotencyKey: hosts.key(),
               }),
             );
             return json({ notebook: created });
@@ -1550,7 +1526,6 @@ export const layer = toolkit.toLayer(
                 file.bytes,
                 {
                   signal,
-                  idempotencyKey: hosts.key(),
                 },
               ),
             );
@@ -1567,7 +1542,6 @@ export const layer = toolkit.toLayer(
           const created = yield* reply((signal) =>
             found.client.createNotebook(request, {
               signal,
-              idempotencyKey: hosts.key(),
             }),
           );
           yield* Effect.ignore(
@@ -1595,14 +1569,13 @@ export const layer = toolkit.toLayer(
               const updated = yield* reply((signal) =>
                 opened.session.client.update(request, {
                   signal,
-                  idempotencyKey: hosts.key(),
                 }),
               );
               return json({ notebook: updated });
             }
             case "open": {
               const shown = yield* reply((signal) =>
-                opened.session.client.open({ signal, idempotencyKey: hosts.key() }),
+                opened.session.client.open({ signal }),
               );
               return json(shown);
             }
@@ -1633,9 +1606,7 @@ export const layer = toolkit.toLayer(
       notebook_delete: ({ host, notebook }) =>
         Effect.gen(function* () {
           const opened = yield* hosts.open({ host, notebook });
-          yield* reply((signal) =>
-            opened.session.client.delete({ signal, idempotencyKey: hosts.key() }),
-          );
+          yield* reply((signal) => opened.session.client.delete({ signal }));
           return json({ deleted: opened.record.id });
         }),
     });

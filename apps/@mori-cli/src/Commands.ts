@@ -9,6 +9,7 @@
 import type { NotebookStreamEvent } from "@mori/clients/Client";
 import * as AsciiGraph from "@mori/clients/AsciiGraph";
 import * as Edit from "@mori/clients/Edit";
+import * as Events from "@mori/clients/Events";
 import * as Freshness from "@mori/clients/Freshness";
 import * as Graph from "@mori/clients/Graph";
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
@@ -20,6 +21,16 @@ import * as Signals from "./Signals.ts";
 import { clip, color, media, paint, table, terminalLabel } from "./Terminal.ts";
 
 const print = (text = "") => process.stdout.write(`${text}\n`);
+
+/** The mark of an execution's status or outcome. */
+const glyphs = new Map([
+  ["queued", "⧗"],
+  ["running", "▶"],
+  ["succeeded", "●"],
+  ["failed", "✕"],
+  ["cancelled", "■"],
+  ["skipped", "↷"],
+]);
 
 const runtimeStatus = (
   runtime: { readonly state: { readonly status: string } } | null | undefined,
@@ -233,7 +244,7 @@ function line(
 
       const outcome =
         execution.state.status === "completed"
-          ? ` ${execution.state.outcome.kind}`
+          ? ` ${terminalLabel(Events.kindOf(execution.state.outcome))}`
           : "";
 
       return `  ${paint("dim", "·")} ${name(execution.cell_id)} ${execution.state.status}${outcome}`;
@@ -533,7 +544,7 @@ export async function query(
 
         const status =
           execution.state.status === "completed"
-            ? execution.state.outcome.kind
+            ? Events.kindOf(execution.state.outcome)
             : execution.state.status;
 
         if (seen.get(execution.id) === status) {
@@ -541,15 +552,7 @@ export async function query(
         }
         seen.set(execution.id, status);
 
-        const glyph =
-          {
-            queued: "⧗",
-            running: "▶",
-            succeeded: "●",
-            failed: "✕",
-            cancelled: "■",
-            skipped: "↷",
-          }[status] ?? "·";
+        const glyph = glyphs.get(status) ?? "·";
 
         const who = AsciiGraph.label(
           current.cells.get(execution.cell_id ?? ""),
@@ -557,7 +560,7 @@ export async function query(
         );
 
         print(
-          `${paint(status === "failed" ? "red" : status === "succeeded" ? "green" : "blue", glyph)} ${terminalLabel(who)} ${status}`,
+          `${paint(status === "failed" ? "red" : status === "succeeded" ? "green" : "blue", glyph)} ${terminalLabel(who)} ${terminalLabel(status)}`,
         );
       }
     });

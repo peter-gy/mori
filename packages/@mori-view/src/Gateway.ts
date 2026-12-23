@@ -28,7 +28,7 @@
 import type { Client } from "@mori/clients/Client";
 import { Query, Command } from "effect/ui";
 import * as Session from "@mori/clients/Session";
-import { Context, Effect, Layer, Schedule, Schema } from "effect";
+import { Clock, Context, Effect, Layer, Schedule, Schema } from "effect";
 
 /** A host as the gateway lists it, without its token. */
 export const HostSummary = Schema.Struct({
@@ -69,15 +69,15 @@ export interface Interface {
   /** Groups the notebook streams of this page into one attachment. */
   readonly identity: string;
   /**
-   * A protocol client for one host, through the gateway. `observe`, when given, sees
-   * every response the client receives, such as a refused event stream.
-   * The reference host uses `sessionId` when deciding whether a run may prompt.
+   * The page's protocol client for one host, through the gateway. Every caller shares
+   * it, so a request sent again after an uncertain outcome keeps its key.
    */
-  readonly client: (
-    host: string,
-    observe?: (response: Response) => void,
-    sessionId?: string,
-  ) => Client;
+  readonly client: (host: string) => Client;
+  /**
+   * A client of its own for reading `host`, whose `observe` sees every response, such
+   * as a refused event stream.
+   */
+  readonly observed: (host: string, observe: (response: Response) => void) => Client;
   /** Sends a request to the gateway's own API, such as `/api/hosts`. */
   readonly request: (
     path: string,
@@ -107,6 +107,8 @@ export interface Options {
    * throws, as a blocked one does, counts as none.
    */
   readonly storage?: Pick<Storage, "getItem" | "setItem"> | undefined;
+  /** Times the clients' deadlines, retries and reconnects. Defaults to the system clock. */
+  readonly clock?: Clock.Clock | undefined;
 }
 
 const sessionKey = "mori-web-session";
@@ -142,31 +144,30 @@ export function make(options: Options): Interface {
     return base(input, { ...init, headers });
   };
 
+  const connect = (host: string, fetch: typeof globalThis.fetch) =>
+    Session.connect({
+      url: new URL(`/api/hosts/${encodeURIComponent(host)}/marimo`, options.origin),
+      attachment: { kind: "browser", name, identity },
+      fetch,
+      clock: options.clock,
+    });
+  const clients = new Map<string, Client>();
+
   return {
     origin: options.origin,
     identity,
-    client: (host, observe, sessionId) => {
-      const fetcher: typeof globalThis.fetch = (input, init) => {
-        if (sessionId === undefined) {
-          return send(input, init);
-        }
-        const headers = new Headers(init?.headers);
-        headers.set("Marimo-Session-Id", sessionId);
-        return send(input, { ...init, headers });
-      };
-      return Session.connect({
-        url: new URL(`/api/hosts/${encodeURIComponent(host)}/marimo`, options.origin),
-        attachment: { kind: "browser", name, identity },
-        fetch:
-          observe === undefined
-            ? fetcher
-            : (input, init) =>
-                fetcher(input, init).then((response) => {
-                  observe(response);
-                  return response;
-                }),
-      });
+    client: (host) => {
+      const client = clients.get(host) ?? connect(host, send);
+      clients.set(host, client);
+      return client;
     },
+    observed: (host, observe) =>
+      connect(host, (input, init) =>
+        send(input, init).then((response) => {
+          observe(response);
+          return response;
+        }),
+      ),
     request: (path, init) =>
       Effect.tryPromise({
         try: (signal) => send(new URL(path, options.origin), { ...init, signal }),
@@ -184,9 +185,12 @@ export function make(options: Options): Interface {
   };
 }
 
-/** A gateway at `origin`, such as one a test serves. */
+/** A gateway at `origin`, such as one a test serves, on the clock the layer is built with. */
 export const layer = (options: Options): Layer.Layer<Service> =>
-  Layer.succeed(Service, make(options));
+  Layer.effect(
+    Service,
+    Effect.map(Clock.Clock, (clock) => make({ clock, ...options })),
+  );
 
 const tabIdentity = () => {
   const key = "mori-web-identity";

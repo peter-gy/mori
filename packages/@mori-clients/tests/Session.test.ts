@@ -1,0 +1,264 @@
+import { assert, describe, it } from "@effect/vitest";
+import { Effect, Schema } from "effect";
+import {
+  EventUnreadable,
+  NotebookRemoved,
+  StreamRefused,
+  isDefinitiveRejection,
+} from "../src/Client.ts";
+import * as Session from "../src/Session.ts";
+import {
+  clientOf,
+  documentOf,
+  ended,
+  flush,
+  frame,
+  pass,
+  run,
+  streaming,
+} from "./streams.ts";
+
+const open = Effect.gen(function* () {
+  const { client, connections } = yield* streaming;
+  const session = yield* Effect.acquireRelease(
+    Effect.sync(() => new Session.NotebookSession(client.notebook("n1"))),
+    (opened) => Effect.sync(() => opened.close()),
+  );
+  yield* flush;
+  return { client, connections, session };
+});
+
+const listed = (id: string) =>
+  frame("notebook", {
+    notebook: {
+      id,
+      project_id: "p1",
+      path: null,
+      name: id,
+      operations: [],
+      modified_at: null,
+    },
+  });
+
+const ready = (id: string) => frame("ready", {}, id);
+const cells = (session: Session.NotebookSession) => [...session.state.cells.keys()];
+
+describe("events of a newer host", () => {
+  it.effect("keeps kinds of run origin and outcome this version does not know", () =>
+    Effect.gen(function* () {
+      const { connections, session } = yield* open;
+      connections[0]?.send(
+        frame("run", { run: run("r1", { kind: "schedule", cron: "0 9 * * *" }) }),
+        frame("execution", {
+          execution: ended("e1", { kind: "timed-out", limit: 60 }),
+        }),
+        ready("1"),
+      );
+      yield* flush;
+
+      const state = session.state;
+      assert.strictEqual(state.phase, "live");
+      assert.deepStrictEqual(state.runs.get("r1")?.origin, {
+        kind: "unknown",
+        name: "schedule",
+      });
+      const execution = state.executions.get("e1")?.state;
+      assert.deepStrictEqual(
+        execution?.status === "completed" ? execution.outcome : undefined,
+        { kind: "unknown", name: "timed-out" },
+      );
+    }),
+  );
+
+  it.effect("ends the stream once at an event it cannot read, and names it", () =>
+    Effect.gen(function* () {
+      const { connections, session } = yield* open;
+      connections[0]?.send(...documentOf("a"), ready("1"));
+      yield* flush;
+      // A known kind without the cells it must name.
+      connections[0]?.send(frame("run", { run: run("r1", { kind: "cells" }) }, "2"));
+      yield* flush;
+      yield* pass(60, 5);
+
+      assert.strictEqual(connections.length, 1);
+      assert.strictEqual(session.state.status, "closed");
+      assert.isTrue(Schema.is(EventUnreadable)(session.error));
+      assert.include(session.error, { event: "run" });
+      assert.deepStrictEqual(cells(session), ["a"]);
+    }),
+  );
+});
+
+describe("lost connections", () => {
+  it.effect("retries an unreachable host with waits that grow to five seconds", () =>
+    Effect.gen(function* () {
+      let tries = 0;
+      const client = yield* clientOf(() => {
+        tries += 1;
+        return Promise.reject(new TypeError("fetch failed"));
+      });
+      const session = new Session.NotebookSession(client.notebook("n1"));
+      yield* flush;
+      yield* pass(2);
+      const early = tries;
+      yield* pass(60);
+      const minute = tries - early;
+      session.close();
+
+      assert.isAtLeast(early, 3);
+      assert.isAtMost(early, 5);
+      // Five seconds apart, give or take the jitter.
+      assert.isAtLeast(minute, 10);
+      assert.isAtMost(minute, 17);
+      assert.isUndefined(session.error);
+    }),
+  );
+
+  it.effect("stops after a fourth refusal in a row", () =>
+    Effect.gen(function* () {
+      let tries = 0;
+      const client = yield* clientOf(() => {
+        tries += 1;
+        return Promise.resolve(new Response(null, { status: 503 }));
+      });
+      const session = new Session.NotebookSession(client.notebook("n1"));
+      yield* flush;
+      yield* pass(10);
+
+      assert.strictEqual(tries, 4);
+      assert.isTrue(Schema.is(StreamRefused)(session.error));
+    }),
+  );
+
+  it.effect("resumes a dropped stream from its cursor", () =>
+    Effect.gen(function* () {
+      const { connections, session } = yield* open;
+      connections[0]?.send(...documentOf("a"), ready("7"));
+      yield* flush;
+      connections[0]?.end();
+      yield* flush;
+
+      assert.strictEqual(session.state.status, "connecting");
+      assert.strictEqual(session.state.phase, "replay");
+      yield* pass(1);
+      assert.strictEqual(connections[1]?.cursor, "7");
+    }),
+  );
+});
+
+describe("a removed notebook", () => {
+  it.effect("ends for good once the host ends its stream", () =>
+    Effect.gen(function* () {
+      const { connections, session } = yield* open;
+      connections[0]?.send(
+        ...documentOf("a"),
+        ready("1"),
+        frame("notebook.removed", { id: "n1" }, "2"),
+      );
+      connections[0]?.end();
+      yield* flush;
+      yield* pass(30, 5);
+
+      assert.strictEqual(connections.length, 1);
+      assert.isTrue(Schema.is(NotebookRemoved)(session.error));
+      assert.isNull(session.state.notebook);
+    }),
+  );
+});
+
+describe("reset", () => {
+  it.effect("shows the last complete notebook until the new snapshot is ready", () =>
+    Effect.gen(function* () {
+      const { connections, session } = yield* open;
+      connections[0]?.send(...documentOf("a", "b"), ready("1"));
+      yield* flush;
+      const seen: Array<string> = [];
+      session.subscribe((state) => {
+        seen.push(`${state.phase} ${[...state.cells.keys()].join()}`);
+      });
+
+      connections[0]?.send(frame("reset", {}));
+      yield* flush;
+      assert.isNull(session.cursor);
+      connections[0]?.send(...documentOf("b", "c"));
+      yield* flush;
+      connections[0]?.send(ready("9"));
+      yield* flush;
+
+      assert.deepStrictEqual([...new Set(seen)], ["replay a,b", "live b,c"]);
+      assert.strictEqual(session.cursor, "9");
+    }),
+  );
+
+  it.effect("keeps showing it when the connection drops before the snapshot ends", () =>
+    Effect.gen(function* () {
+      const { connections, session } = yield* open;
+      connections[0]?.send(...documentOf("a", "b"), ready("1"));
+      yield* flush;
+      connections[0]?.send(frame("reset", {}), ...documentOf("c"));
+      connections[0]?.end();
+      yield* flush;
+      yield* pass(1);
+
+      assert.isNull(connections[1]?.cursor ?? null);
+      assert.strictEqual(session.state.phase, "replay");
+      assert.deepStrictEqual(cells(session), ["a", "b"]);
+      connections[1]?.send(...documentOf("d"), ready("3"));
+      yield* flush;
+      assert.strictEqual(session.state.phase, "live");
+      assert.deepStrictEqual(cells(session), ["d"]);
+    }),
+  );
+
+  it.effect("keeps showing the catalog while its new snapshot arrives", () =>
+    Effect.gen(function* () {
+      const { client, connections } = yield* streaming;
+      const session = new Session.HostSession(client);
+      yield* flush;
+      connections[0]?.send(listed("n1"), ready("1"), frame("reset", {}), listed("n2"));
+      yield* flush;
+
+      assert.strictEqual(session.state.phase, "replay");
+      assert.deepStrictEqual([...session.state.notebooks.keys()], ["n1"]);
+      connections[0]?.send(ready("2"));
+      yield* flush;
+      assert.deepStrictEqual([...session.state.notebooks.keys()], ["n2"]);
+      session.close();
+    }),
+  );
+});
+
+describe("requests", () => {
+  it.effect("maps each run to the key of the request that made it", () =>
+    Effect.gen(function* () {
+      const { connections, session } = yield* open;
+      connections[0]?.send(
+        ready("1"),
+        frame("run", { run: run("r1"), request_id: "me-1" }, "2"),
+        // A cancel sends its own key on the run it ends.
+        frame("run", { run: run("r1"), request_id: "other-4" }, "3"),
+        frame("run", { run: run("r2", { kind: "runtime" }) }, "4"),
+        frame("run", { run: run("r3"), request_id: "me-2" }, "5"),
+        frame("run.removed", { id: "r3" }, "6"),
+      );
+      yield* flush;
+
+      assert.deepStrictEqual([...session.state.requests], [["r1", "me-1"]]);
+      assert.isTrue(session.client.isOwnRequest(session.state.requests.get("r1")));
+    }),
+  );
+});
+
+describe("isDefinitiveRejection", () => {
+  it("covers every 4xx problem, whoever defined its type", () => {
+    const stale = {
+      type: "urn:mori:problem:stale-binding",
+      title: "Stale binding",
+      status: 412,
+      binding: null,
+    };
+    assert.isTrue(isDefinitiveRejection(stale));
+    assert.isFalse(isDefinitiveRejection({ ...stale, status: 503 }));
+    assert.isFalse(isDefinitiveRejection(new TypeError("fetch failed")));
+  });
+});

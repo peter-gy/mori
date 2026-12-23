@@ -1,7 +1,7 @@
 /**
- * The notebook view's definition: its Model, its messages, and the drafts it keeps of
- * code typed into cells. `NotebookView.ts` gives it its `update` and `view`, and
- * `CellView.ts` draws each cell.
+ * The notebook view's definition: its Model, its messages, and the code it sent for
+ * cells. Code typed and not sent lives in `Drafts.ts`, which outlives the view.
+ * `NotebookView.ts` gives it its `update` and `view`, and `CellView.ts` draws each cell.
  *
  * @module
  */
@@ -21,22 +21,33 @@ import {
 } from "../../components/Afterglow.ts";
 import { ScratchRequest } from "../database/ScratchResult.ts";
 import * as CellOrder from "./CellOrder.ts";
+import { Drafts } from "./Drafts.ts";
+import type { Draft } from "./Drafts.ts";
 
-export const Draft = Schema.Struct({
+const sent = {
   code: Schema.String,
-  /** The cell's etag when the draft began, which its edit names as the precondition. */
+  /** The cell's etag before the edit. */
   base: Schema.String,
-  /** Set until the edit or its run request settles. */
-  sending: Schema.Boolean,
-  /** The accepted cell etag, used until the stream catches up. */
-  accepted: Schema.NullOr(Schema.String),
-  /** Set when another client's change made the draft's edit fail. */
-  conflict: Schema.Boolean,
-});
-export type Draft = typeof Draft.Type;
+};
 
-/** Drafts by cell id. A `Map`, so an id such as `constructor` is just a key. */
-export type Drafts = ReadonlyMap<string, Draft>;
+/**
+ * Code this view sent for a cell, from the edit until the stream shows it.
+ *
+ * `Editing` waits for the host to accept the edit, `Running` for it to admit the run
+ * that follows, and `Accepted` for the stream to catch up with the etag the edit got.
+ */
+export const Submission = Schema.Union([
+  Schema.TaggedStruct("Editing", sent),
+  Schema.TaggedStruct("Running", { ...sent, etag: Schema.String }),
+  Schema.TaggedStruct("Accepted", { ...sent, etag: Schema.String }),
+]);
+export type Submission = typeof Submission.Type;
+
+/** What the view holds for one cell beside the host's record. */
+export interface Held {
+  readonly draft: Draft | undefined;
+  readonly submission: Submission | undefined;
+}
 
 export const LivePreview = Schema.Struct({
   cell: Schema.String,
@@ -115,6 +126,8 @@ export const NotebookViewMessage = UiSchema.TaggedEnum({
     accepted: Notebook.Accepted,
   },
   ClickedUndoDelete: {},
+  ClickedRestoreDraft: { cell: Schema.String },
+  ClickedDiscardDraft: { cell: Schema.String },
   DismissedNotice: {},
   CompletedWaitBeforeNoticeExpires: { notice: Schema.Number },
   ClickedAddCell: { index: Schema.NullOr(Schema.Number) },
@@ -148,10 +161,11 @@ export type NotebookViewMessage = typeof NotebookViewMessage.Type;
 export const NotebookViewDef = Html.component({
   name: "NotebookView",
   props: View.Props,
-  // A gesture, a move in flight or a timed notice depends on work that Back doesn't
-  // restart, so none of them is saved.
+  // A gesture, an edit or a move in flight, or a timed notice depends on work that Back
+  // doesn't restart, so none of them is saved.
   restore: (model) => ({
     ...model,
+    submissions: new Map(),
     livePreview: null,
     menu: null,
     context: null,
@@ -161,7 +175,7 @@ export const NotebookViewDef = Html.component({
     renaming: null,
   }),
   model: Schema.Struct({
-    drafts: Schema.ReadonlyMap(Schema.String, Draft),
+    submissions: Schema.ReadonlyMap(Schema.String, Submission),
     selections: Schema.ReadonlyMap(Schema.String, ScratchRequest),
     livePreview: Schema.NullOr(LivePreview),
     previewRevision: Schema.Number,
@@ -193,6 +207,7 @@ export const NotebookViewDef = Html.component({
   }),
   message: NotebookViewMessage,
   events: View.Events,
+  reads: { drafts: Drafts },
   queries: {
     notebook: {
       query: Notebook.Live,
@@ -224,17 +239,26 @@ export const snapshotOf = (
   result: AsyncResult.AsyncResult<Snapshot.Snapshot, Notebook.Disconnected>,
 ) => (AsyncResult.isSuccess(result) ? result.value : Snapshot.empty);
 
-/** Whether the stream has caught up with or passed an accepted draft. */
-export const superseded = (cell: Snapshot.Cell, draft: Draft) =>
-  draft.accepted !== null && (cell.etag === draft.accepted || cell.etag !== draft.base);
+/** Whether the view waits for the host to accept a cell's edit or admit its run. */
+export const isSending = (submission: Submission | undefined) =>
+  submission !== undefined && submission._tag !== "Accepted";
 
-/** The code the editor shows: the draft while it is still ahead of the stream. */
-export const shownCode = (cell: Snapshot.Cell, draft: Draft | undefined) =>
-  draft === undefined || superseded(cell, draft) ? (cell.code ?? "") : draft.code;
+/** The etag of the revision an edit wrote, while the stream still shows the one before. */
+export const aheadOf = (cell: Snapshot.Cell, submission: Submission | undefined) =>
+  submission === undefined ||
+  submission._tag === "Editing" ||
+  cell.etag === submission.etag ||
+  cell.etag !== submission.base
+    ? undefined
+    : submission.etag;
 
-/** A source parameter waits while the code editor holds a draft of its cell. */
-export const hasDraft = (cell: Snapshot.Cell, draft: Draft | undefined) =>
-  draft !== undefined && !superseded(cell, draft);
+/** The code the editor shows: what was typed, then what was sent, then the host's. */
+export const shownCode = (cell: Snapshot.Cell, { draft, submission }: Held) =>
+  draft?.code ??
+  (submission !== undefined &&
+  (submission._tag === "Editing" || aheadOf(cell, submission) !== undefined)
+    ? submission.code
+    : (cell.code ?? ""));
 
 /** The run of `cell` that is still going, if any. */
 export const activeRun = (

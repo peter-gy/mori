@@ -45,6 +45,7 @@ const cell = (
         ? "Cell growth changed since it ran"
         : "growth comes from cell growth, which is outdated: Cell growth changed since it ran"
       : null,
+  ended: null,
   execution,
   output: null,
   console: [],

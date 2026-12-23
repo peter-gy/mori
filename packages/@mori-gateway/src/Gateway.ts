@@ -46,7 +46,7 @@ import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import * as NodeZlib from "node:zlib";
-import { StreamRefused } from "@mori/clients/Client";
+import { EventUnreadable, StreamRefused } from "@mori/clients/Client";
 import * as Session from "@mori/clients/Session";
 import { proxyAllowlist } from "@mori/protocol";
 import { parquetMediaType } from "@mori/protocol/Relations";
@@ -345,6 +345,10 @@ async function catalogError(url: string, token: string, signal: AbortSignal) {
       }
 
       return `${error.message}. Check the host's API URL.`;
+    }
+
+    if (Schema.is(EventUnreadable)(error)) {
+      return `The host sent a ${error.event} event this version of mori cannot read. Update mori.`;
     }
 
     return "Could not reach the host or read its catalog within 4 seconds.";

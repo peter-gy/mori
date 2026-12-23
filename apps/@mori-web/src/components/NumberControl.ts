@@ -187,7 +187,7 @@ export const NumberField = Mount.makeStream(
 
         const sync = (next: Options) => {
           current = next;
-          if (blocked(next)) {
+          if (next.disabled) {
             edit = undefined;
           }
           input.disabled = next.disabled;
@@ -289,6 +289,10 @@ export const NumberField = Mount.makeStream(
           announce(input, input.value);
         });
         on("blur", () => {
+          // Text typed before the control had to wait stays until it can be committed.
+          if (current.pending && edit?.kind === "typing") {
+            return;
+          }
           const value = edit?.kind === "typing" ? typed(input, edit.base) : undefined;
           if (edit && typeof value === "number") {
             commit(value, edit.base);

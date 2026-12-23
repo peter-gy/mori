@@ -620,8 +620,8 @@ export const RunsView = RunsViewDef.make({
   view: (h, model) =>
     AsyncResult.match(h.queries.notebook, {
       onInitial: () => h.p.class("view-empty").children("Connecting to the document…"),
-      onFailure: () =>
-        h.p.class("view-empty").children("The document's stream stopped."),
+      onFailure: (failure) =>
+        h.p.class("view-empty").children(Notebook.stopped(failure).message),
       onSuccess: ({ value: snapshot }) => {
         const now = Math.max(model.now, latestTime(snapshot));
         const byId = new Map(

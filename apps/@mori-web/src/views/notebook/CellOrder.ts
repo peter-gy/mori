@@ -61,9 +61,9 @@ export interface Host {
   readonly base: string;
 }
 
-/** The host's order, when the notebook is live and the user may edit it. */
+/** The host's order, once its snapshot is complete and when the user may edit it. */
 export function host(snapshot: Snapshot.Snapshot): Host | undefined {
-  return snapshot.phase === "live" &&
+  return snapshot.phase !== "snapshot" &&
     snapshot.document !== null &&
     snapshot.operations.includes("notebook.edit") &&
     snapshot.document.order.length === snapshot.cells.length

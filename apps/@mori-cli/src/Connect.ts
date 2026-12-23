@@ -11,7 +11,7 @@
 import { discoverHosts } from "@marimo-team/client/node";
 import { Schema } from "effect";
 import { CliError } from "effect/cli";
-import { StreamRefused } from "@mori/clients/Client";
+import { EventUnreadable, StreamRefused } from "@mori/clients/Client";
 import * as Session from "@mori/clients/Session";
 
 /** A host to connect to. */
@@ -95,6 +95,13 @@ export function failure(target: Target, error: unknown) {
           status: "refused",
           message: `${target.url} refused the catalog stream: ${reason}. Check that --url names the host's API.`,
         };
+  }
+
+  if (Schema.is(EventUnreadable)(error)) {
+    return {
+      status: "unreadable",
+      message: `${target.url} sent a ${error.event} event this version of mori cannot read. Update mori.`,
+    };
   }
 
   return { status: "unreachable", message: `Could not reach ${target.url}: ${reason}` };

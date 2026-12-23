@@ -508,6 +508,42 @@ it.layer(workspace.layer, { buildPerTest: true })("App", (it) => {
   );
 });
 
+const drafting = host("/h/py/n/n1?panes=notebook");
+const unused = () => Effect.die("This test sends no such command");
+const editing = Layer.mergeAll(
+  Notebook.SqlCatalog.toLayer(unused),
+  Notebook.ScratchRun.toLayer(() => Stream.empty),
+  Notebook.CommitBinding.toLayer(unused),
+  Notebook.Execute.toLayer(unused),
+  Notebook.PreviewSqlDraft.toLayer(unused),
+  Gateway.layer({ origin: "http://127.0.0.1:9" }),
+);
+const DraftingWeb = App.makeNoDeps<View.Requirements<typeof notebook | typeof runs>>([
+  notebook,
+  runs,
+]);
+
+it.layer(Layer.provideMerge(editing, drafting.layer), { buildPerTest: true })(
+  "Drafts",
+  (it) => {
+    it.effect("keeps typed code while its pane shows another view", () =>
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(DraftingWeb, props);
+        const editor = HtmlLocator.role("textbox", { name: "Code of growth" });
+
+        yield* play.type(editor, "growth = 0.5");
+        yield* play.click(HtmlLocator.role("combobox", { name: "View: Notebook" }));
+        yield* play.click(HtmlLocator.role("option", { name: /^Runs/ }));
+        yield* play.expect(editor).toBeAbsent();
+        yield* play.click(HtmlLocator.role("combobox", { name: "View: Runs" }));
+        yield* play.click(HtmlLocator.role("option", { name: /^Notebook/ }));
+
+        yield* play.expect(editor).toHaveValue("growth = 0.5");
+      }),
+    );
+  },
+);
+
 const composite = host("/h/py/n/n1?panes=graph,variables,runs", tier());
 
 it.layer(composite.layer, { buildPerTest: true })("Composite workspace", (it) => {

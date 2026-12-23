@@ -15,7 +15,5 @@ it.live("names the agent in a page served over plain HTTP", () =>
     const hosts = yield* Hosts.make({ name: "Browser agent" }, Effect.succeed([]));
 
     expect(hosts.identity).toMatch(/^agent-[0-9a-f]{8}$/);
-    expect(hosts.key()).toMatch(new RegExp(`^${hosts.identity}:[0-9a-f]{32}$`));
-    expect(hosts.key()).not.toBe(hosts.key());
   }).pipe(Effect.scoped),
 );
