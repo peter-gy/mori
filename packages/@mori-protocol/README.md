@@ -39,7 +39,7 @@ defines each object's identity, lifetime, and reset behavior.
 
 Use `make(apiUrl, token)` from `@mori/protocol/Client` with Effect's HTTP
 transport. Pass the API URL published in the discovery record, including
-`/api/marimo/v1`. The notebook group includes `readValue`, which the [values spec](features/values/spec.md) defines. Its query names
+`/api/marimo/v1`. The notebook group includes `readValue`, which the [values spec](extensions/values/spec.md) defines. Its query names
 the variable, the execution that bound it, and that execution's update
 number. A successful response carries `application/json` or
 `application/vnd.apache.arrow.stream` and a SHA-256 digest in `Mori-Digest`.
@@ -49,9 +49,9 @@ encodings available for the requested value.
 When a mori host caps a plain-text output at 16 KiB, the output's media becomes a
 marimo mimebundle with the leading text as `text/plain` and `mori.preview` metadata
 that names the full text's revision and size in UTF-8 bytes. Read the exact retained text with
-`GET /notebooks/<notebook_id>/outputs/<output_id>/text?revision=<revision>` under the
+`GET /extensions/mori.output/notebooks/<notebook_id>/outputs/<output_id>/text?revision=<revision>` under the
 API base path. The response is a JSON string. A replaced or expired output returns
-`404`. The [output spec](features/output/spec.md) defines the preview and the read.
+`404`. The [output spec](extensions/output/spec.md) defines the preview and the read.
 
 A table output describes its table inside the same record: its mimebundle carries
 `mori.relation` metadata with the table's `revision`, `columns`, `rows`, and `export`
@@ -60,11 +60,11 @@ only the leading rows of a larger result adds `truncated: true`, and `rows` coun
 retained rows. `Relations.detach` splits an output's media into what it shows and the
 table it describes. A replacement table for the same execution keeps the output ID and
 publishes its revision, and the table ends with the output that shows it. The
-[relations spec](features/relations/spec.md) defines the descriptor's lifetime, the
+[relations spec](extensions/relations/spec.md) defines the descriptor's lifetime, the
 query and export semantics, and each reply.
 
 When the notebook permits `mori.relation.query`, send
-`POST /notebooks/<notebook_id>/executions/<execution_id>/relation/query` with the
+`POST /extensions/mori.relation/notebooks/<notebook_id>/executions/<execution_id>/query` with the
 streamed `revision` and a `query`. With the Effect client created by
 `make(apiUrl, token)`, read the first 100 rows of a `relation` that
 `Session.shown(output).relation` from `@mori/clients` addresses with
@@ -82,7 +82,7 @@ const page =
 ```
 
 When the notebook permits `mori.relation.export`, send
-`POST /notebooks/<notebook_id>/executions/<execution_id>/relation/export` with
+`POST /extensions/mori.relation/notebooks/<notebook_id>/executions/<execution_id>/export` with
 `revision`, `format: "parquet"`, and `selection`. The selection accepts the page
 query's `columns`, `sort`, `search`, and `filters`. The response streams a
 completed `application/vnd.apache.parquet` file with its `Content-Length`. A
@@ -129,7 +129,7 @@ with invalid ordinals returns `400`, an execution with no retained table returns
 
 A backend may expose writable values in a running notebook. Clients discover their
 controls and current revisions on its event stream, preview edits locally, and submit
-a value when the user commits. The [runtime binding contract](features/bindings/spec.md)
+a value when the user commits. The [runtime binding contract](extensions/bindings/spec.md)
 defines the commit request, concurrent edits, retries, and snapshot recovery.
 
 Notebook streams also carry `mori.syntax`, which says how to read and edit each
@@ -138,7 +138,7 @@ it evaluates. A host's own parser produces it with each document revision. The
 [cell syntax spec](extensions/syntax/spec.md) defines the record, the rewrite rules,
 and the marimo convention clients follow when a host publishes none.
 
-A notebook's `document` carries state clients share beside its cells in `app_config`, such as the notebook's guidance for agents under `mori.guide` and mori's canvas under `mori.canvas`, defined by `@mori/protocol/Canvas`. When the notebook permits `mori.notebook.configure`, send `POST /notebooks/<notebook_id>/app-config` with the `app_config_etag` you read and the keys to replace, such as `{"base_etag": "ac-1", "set": {"mori.canvas": {...}}}`. A stale etag answers `412` with the document as it now is, and every client receives the new document on its stream. The [config spec](features/config/spec.md) defines the request and the [canvas spec](config/canvas/spec.md) the canvas.
+A notebook's `document` carries state clients share beside its cells in `app_config`, such as the notebook's guidance for agents under `mori.guide` and mori's canvas under `mori.canvas`, defined by `@mori/protocol/Canvas`. When the notebook permits `mori.notebook.configure`, send `POST /extensions/mori.notebook/notebooks/<notebook_id>/app-config` with the `app_config_etag` you read and the keys to replace, such as `{"base_etag": "ac-1", "set": {"mori.canvas": {...}}}`. A stale etag answers `412` with the document as it now is, and every client receives the new document on its stream. The [config spec](extensions/config/spec.md) defines the request and the [canvas spec](config/canvas/spec.md) the canvas.
 
 The catalog stream carries a `mori.guide` record for each guide a host declares: one for the host, one for each engine it runs, and one for each project whose root holds an `AGENTS.md`. `Guide.compose` from `@mori/protocol/Guide` layers the ones that apply to one notebook and adds the notebook's own `mori.guide`. A client puts its own instructions before them, as mori's agent toolkit does with how its tools work.
 

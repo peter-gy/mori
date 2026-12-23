@@ -150,21 +150,20 @@ export default defineHostExtension({
   objects: [
     {
       kind: "mori.composite",
-      schema: Composite,
+      put: Composite,
       streams: ["catalog", "notebook"],
-      removable: false,
     },
     {
       kind: "mori.links",
-      schema: Links,
+      put: Links,
       streams: ["notebook"],
-      removable: false,
     },
     {
       kind: "mori.segment",
-      schema: Segment,
+      put: Segment,
       streams: ["notebook"],
-      removable: true,
+      delete: true,
     },
   ],
+  groups: [],
 });

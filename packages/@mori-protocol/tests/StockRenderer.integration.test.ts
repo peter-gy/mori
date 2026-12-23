@@ -10,8 +10,8 @@ import * as NodeUrl from "node:url";
 import { describe, expect, it } from "@effect/vitest";
 import { Schema } from "effect";
 import * as Bundle from "../src/Bundle.ts";
-import * as Output from "../src/features/output.ts";
-import * as Relations from "../src/features/relations.ts";
+import * as Output from "../src/extensions/output.ts";
+import * as Relations from "../src/extensions/relations.ts";
 
 const checkout = process.env["MARIMO_CHECKOUT"];
 

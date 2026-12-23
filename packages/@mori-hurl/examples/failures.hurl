@@ -6,7 +6,7 @@
 # what the server said.
 
 # @cell missing
-GET {{js_api}}/notebooks/nb-0000000000000000/value
+GET {{js_api}}/extensions/mori.value/notebooks/nb-0000000000000000/value
 Authorization: Bearer {{js_token}}
 [Query]
 name: sentence

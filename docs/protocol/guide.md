@@ -1,6 +1,6 @@
 # The mori protocol
 
-mori serves SQL, JavaScript, Lua, Malloy, HTTP, R, and composite notebooks over the [marimo host protocol](https://github.com/marimo-team/marimo/blob/f119058f56be2c3050981ccf8a78466be8480cf2/protocols/host/guide.md), the contract between a program that owns reactive notebooks (the host) and the programs that work with them (clients). marimo's [guide](https://github.com/marimo-team/marimo/blob/f119058f56be2c3050981ccf8a78466be8480cf2/protocols/host/guide.md) and [specification](https://github.com/marimo-team/marimo/blob/748136961df0b38703f1306b815d152c49d29582/protocols/host/spec.md) define the core: records, streams, operations, etags, and the notebook model. This guide covers what mori adds on top and how each addition keeps the core's rules.
+mori serves SQL, JavaScript, Lua, Malloy, HTTP, R, and composite notebooks over the [marimo host protocol](https://github.com/marimo-team/marimo/blob/0daeb3a54395f6cc4841ddf96460097daf1cbf15/protocols/host/guide.md), the contract between a program that owns reactive notebooks (the host) and the programs that work with them (clients). marimo's [guide](https://github.com/marimo-team/marimo/blob/0daeb3a54395f6cc4841ddf96460097daf1cbf15/protocols/host/guide.md) and [specification](https://github.com/marimo-team/marimo/blob/0daeb3a54395f6cc4841ddf96460097daf1cbf15/protocols/host/spec.md) define the core: records, streams, operations, etags, and the notebook model. This guide covers what mori adds on top and how each addition keeps the core's rules.
 
 A mori addition is either a **protocol feature** or a **host API extension**. A feature is a candidate shared contract that any host may serve and any client, agents included, may rely on. Each one has a spec and conformance tests that run against every host that advertises it. An extension is internal to mori's hosts and mori's own clients: the web app, the CLI, and the agent toolkit. The contract for both lives in [@mori/protocol](../../packages/@mori-protocol/README.md).
 
@@ -69,7 +69,7 @@ Every feature lives in [`packages/@mori-protocol/src/features`](../../packages/@
 A cell bound `price` at revision `{e12, 0}`. A client reads it by that revision.
 
 ```http
-GET /notebooks/n1/value?name=price&execution_id=e12&update=0
+GET /extensions/mori.value/notebooks/n1/value?name=price&execution_id=e12&update=0
 Accept: application/json
 ```
 
@@ -82,11 +82,11 @@ Mori-Digest: 4ec9599fc203d176a301536c2e091a19bc852759b255bd6818810a42c5fed14a
 17
 ```
 
-A newer revision answers `412` with the variable as it now is, and a table can be read as an [Apache Arrow IPC stream](https://arrow.apache.org/docs/format/Columnar.html#ipc-streaming-format), the columnar format DuckDB and pandas exchange tables in. [Spec](../../packages/@mori-protocol/features/values/spec.md)
+A newer revision answers `412` with the variable as it now is, and a table can be read as an [Apache Arrow IPC stream](https://arrow.apache.org/docs/format/Columnar.html#ipc-streaming-format), the columnar format DuckDB and pandas exchange tables in. [Spec](../../packages/@mori-protocol/extensions/values/spec.md)
 
 ### Querying a displayed table
 
-A table output's media is a [marimo mimebundle](../../packages/@mori-protocol/src/Bundle.ts), media type `application/vnd.marimo+mimebundle`, whose JSON maps media types to representations and keeps metadata under `__metadata__`. Beside the HTML any client draws, its metadata describes the table under `mori.relation`, which marimo's renderer leaves alone. [Stream example](../../packages/@mori-protocol/features/relations/fixtures/notebook-events.sse)
+A table output's media is a [marimo mimebundle](../../packages/@mori-protocol/src/Bundle.ts), media type `application/vnd.marimo+mimebundle`, whose JSON maps media types to representations and keeps metadata under `__metadata__`. Beside the HTML any client draws, its metadata describes the table under `mori.relation`, which marimo's renderer leaves alone. [Stream example](../../packages/@mori-protocol/extensions/relations/fixtures/notebook-events.sse)
 
 ```json
 {
@@ -103,41 +103,41 @@ A table output's media is a [marimo mimebundle](../../packages/@mori-protocol/sr
 ```
 
 ```http
-POST /notebooks/n1/executions/ex-1/relation/query
+POST /extensions/mori.relation/notebooks/n1/executions/ex-1/query
 Content-Type: application/json
 
 {"revision":"r1","query":{"kind":"page","offset":0,"limit":100}}
 ```
 
-The table lives exactly as long as the output that shows it, because it is part of that record. A client replaces the output whole, so it never holds a table without its output, whatever order other records arrive in. `Relations.detach` and `Session.shown` split an output into what it shows and the table it describes. [Spec](../../packages/@mori-protocol/features/relations/spec.md)
+The table lives exactly as long as the output that shows it, because it is part of that record. A client replaces the output whole, so it never holds a table without its output, whatever order other records arrive in. `Relations.detach` and `Session.shown` split an output into what it shows and the table it describes. [Spec](../../packages/@mori-protocol/extensions/relations/spec.md)
 
 ### Reading a capped output
 
-A mori host sends a text output larger than 16 KiB as its leading text and a preview in the same mimebundle's metadata, `mori.preview` with the full text's `revision` and size. `GET /notebooks/n1/outputs/it-7/text?revision=full-3` returns the whole text. [Spec](../../packages/@mori-protocol/features/output/spec.md)
+A mori host sends a text output larger than 16 KiB as its leading text and a preview in the same mimebundle's metadata, `mori.preview` with the full text's `revision` and size. `GET /extensions/mori.output/notebooks/n1/outputs/it-7/text?revision=full-3` returns the whole text. [Spec](../../packages/@mori-protocol/extensions/output/spec.md)
 
 ### Committing a binding
 
 A Lua cell `local gravity = mori.live(240, { min = 40, max = 800, step = 10 })` declares a binding when its runtime becomes ready. A client commits a value against the runtime and revision it read.
 
 ```http
-POST /notebooks/n1/runtime/bindings/gravity/commit
+POST /extensions/mori.binding/notebooks/n1/bindings/gravity/commit
 Idempotency-Key: adjust-gravity-1
 
 {"runtime_id":"rt-1","revision":0,"value":300}
 ```
 
-The host publishes the binding at revision 1 with the request key and reruns its readers through the ordinary runtime queue. A gesture from a superseded revision or runtime answers `412` with the current binding. [Spec](../../packages/@mori-protocol/features/bindings/spec.md)
+The host publishes the binding at revision 1 with the request key and reruns its readers through the ordinary runtime queue. A gesture from a superseded revision or runtime answers `412` with the current binding. [Spec](../../packages/@mori-protocol/extensions/bindings/spec.md)
 
 ### Configuring the app config
 
 ```http
-POST /notebooks/n1/app-config
+POST /extensions/mori.notebook/notebooks/n1/app-config
 Idempotency-Key: arrange-1
 
 {"base_etag":"ac-7f31","set":{"mori.guide":"Read the orders table before you write SQL."}}
 ```
 
-`set` replaces top-level keys and a null removes one. The app config has its own etag, so a configure never conflicts with a cell edit. A host checks the keys in namespaces it owns. [Spec](../../packages/@mori-protocol/features/config/spec.md)
+`set` replaces top-level keys and a null removes one. The app config has its own etag, so a configure never conflicts with a cell edit. A host checks the keys in namespaces it owns. [Spec](../../packages/@mori-protocol/extensions/config/spec.md)
 
 ## Host API extensions
 
@@ -214,12 +214,12 @@ Start from the notebook objects the addition touches, their lifetimes, and the o
 - A **guide** is guidance for agents a host declares on its catalog stream, layered per notebook by `Guide.compose`.
 - A **document change group** is the core's unit of a live edit: the changed cells and their syntax, ending with the `document` they belong to.
 
-[values]: ../../packages/@mori-protocol/features/values/spec.md
-[rel]: ../../packages/@mori-protocol/features/relations/spec.md
-[output]: ../../packages/@mori-protocol/features/output/spec.md
-[binding]: ../../packages/@mori-protocol/features/bindings/spec.md
-[guide]: ../../packages/@mori-protocol/features/guide/spec.md
-[config]: ../../packages/@mori-protocol/features/config/spec.md
+[values]: ../../packages/@mori-protocol/extensions/values/spec.md
+[rel]: ../../packages/@mori-protocol/extensions/relations/spec.md
+[output]: ../../packages/@mori-protocol/extensions/output/spec.md
+[binding]: ../../packages/@mori-protocol/extensions/bindings/spec.md
+[guide]: ../../packages/@mori-protocol/extensions/guide/spec.md
+[config]: ../../packages/@mori-protocol/extensions/config/spec.md
 [syntax]: ../../packages/@mori-protocol/extensions/syntax/spec.md
 [composite]: ../../packages/@mori-protocol/extensions/composite/spec.md
 [sql]: ../../packages/@mori-protocol/extensions/sql/spec.md

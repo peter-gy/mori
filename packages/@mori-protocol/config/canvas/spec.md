@@ -1,6 +1,6 @@
 # Canvas
 
-mori's web client and agents lay a notebook's cells and frames out on a canvas, which the notebook keeps in `app_config["mori.canvas"]`. Clients write it with [`mori.notebook.configure`](../../features/config/spec.md) and read it from the `document` record, so every browser and agent sees the same arrangement. The canvas is a document configuration schema private to mori's clients: it travels in the app config that `mori.notebook.configure` writes and the `document` record carries, with no endpoint or stream object of its own, and only mori's clients read it. The [Effect module](../../src/config/canvas.ts) defines the schema and `placeFrames`.
+mori's web client and agents lay a notebook's cells and frames out on a canvas, which the notebook keeps in `app_config["mori.canvas"]`. Clients write it with [`mori.notebook.configure`](../../extensions/config/spec.md) and read it from the `document` record, so every browser and agent sees the same arrangement. The canvas is a document configuration schema private to mori's clients: it travels in the app config that `mori.notebook.configure` writes and the `document` record carries, with no endpoint or stream object of its own, and only mori's clients read it. The [Effect module](../../src/config/canvas.ts) defines the schema and `placeFrames`.
 
 ## Shape
 

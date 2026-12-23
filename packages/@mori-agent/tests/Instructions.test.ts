@@ -9,7 +9,6 @@ it("puts the toolkit's instructions before the notebook's guidance", () => {
         id: "project:p1",
         layer: "project",
         project_id: ProjectId.make("p1"),
-        languages: null,
         source: "AGENTS.md",
         title: "Project p1",
         body: "Round to cents.",

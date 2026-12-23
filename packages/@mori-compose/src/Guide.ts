@@ -15,7 +15,6 @@ export function guide(engines: ReadonlyArray<Engine>): Guide.Guide {
   return {
     id: "mori.compose",
     layer: "host",
-    project_id: null,
     languages: null,
     source: "@mori/compose",
     title: "Composite notebooks",

@@ -6,9 +6,9 @@ import { HttpClient, HttpClientError, HttpClientRequest } from "effect/http";
 import { HttpApiClient } from "effect/http-api";
 import { ClientApi, decodeUnknownProblem } from "./Contract.ts";
 import { Schemas } from "./Schemas.ts";
-import { StaleBindingProblem } from "./features/bindings.ts";
-import { StaleRelationProblem } from "./features/relations.ts";
-import { NotAcceptableProblem, StaleRevisionProblem } from "./features/values.ts";
+import { StaleBindingProblem } from "./extensions/bindings.ts";
+import { StaleRelationProblem } from "./extensions/relations.ts";
+import { NotAcceptableProblem, StaleRevisionProblem } from "./extensions/values.ts";
 
 const knownProblems = new Set<string>([
   ...Schemas.Problem.members.map((problem) => problem.fields.type.schema.literal),

@@ -10,7 +10,9 @@ export function read(
   variable: Pick<Protocol.Variable, "name" | "revision">,
   accept = "*/*",
 ) {
-  const target = new URL(url + "/notebooks/" + encodeURIComponent(id) + "/value");
+  const target = new URL(
+    url + "/extensions/mori.value/notebooks/" + encodeURIComponent(id) + "/value",
+  );
   target.search = new URLSearchParams({
     name: variable.name,
     execution_id: variable.revision.execution_id,

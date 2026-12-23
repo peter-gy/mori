@@ -165,7 +165,6 @@ export const hostGuide = (engine: Engine): Guide.Guide | undefined =>
   engine.guides.host && {
     id: "mori." + engine.kind,
     layer: "host",
-    project_id: null,
     languages: null,
     source: "@mori/" + engine.kind,
     title: engine.guides.host.title,
@@ -176,7 +175,6 @@ export const hostGuide = (engine: Engine): Guide.Guide | undefined =>
 export const cellGuide = (engine: Engine): Guide.Guide => ({
   id: "mori.compose." + engine.kind,
   layer: "engine",
-  project_id: null,
   languages: [engine.language],
   source: "@mori/compose",
   title: "%%" + engine.kind + " cells",

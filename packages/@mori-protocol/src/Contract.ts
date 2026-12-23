@@ -1,11 +1,10 @@
 /** The HTTP operations and stream records shared by mori hosts and clients.
  *
- * The contract has two parts. Protocol features are candidate shared contracts that
- * any host may serve and any client, agents included, may rely on, each with its own
- * spec and conformance tests. Host API extensions are internal to mori's hosts and
- * mori's clients. Each feature lives in `features/` and each extension in
- * `extensions/`. Schemas that mori's clients keep in a notebook's app config, such as
- * the canvas, live in `config/` and travel through the config feature.
+ * mori adds to marimo's host protocol through host API extensions. Each one lives in
+ * `extensions/`, declares its records and routes with `defineHostExtension`, and has
+ * its spec and conformance tests under the package's `extensions/<name>`. Schemas that
+ * mori's clients keep in a notebook's app config, such as the canvas, live in `config/`
+ * and travel through the `mori.notebook` extension.
  *
  * @module
  */
@@ -17,36 +16,46 @@ import {
 } from "@marimo-team/host-protocol/experimental";
 import { extensions as marimoExtensions } from "@marimo-team/host-protocol/marimo";
 import { objects } from "@marimo-team/host-protocol/Objects";
+import type { StreamName } from "@marimo-team/host-protocol/Objects";
 import { UnknownProblem as WireUnknownProblem } from "@marimo-team/host-protocol/Problems";
 import { Effect, Schema } from "effect";
 import { HttpApi, OpenApi } from "effect/http-api";
 import type { HttpApiGroup } from "effect/http-api";
+import { eventNames } from "./Events.ts";
+import bindings from "./extensions/bindings.ts";
 import composite from "./extensions/composite.ts";
-import files, { groups as filesGroups } from "./extensions/files.ts";
-import sql, { groups as sqlGroups } from "./extensions/sql.ts";
+import config from "./extensions/config.ts";
+import files from "./extensions/files.ts";
+import guide from "./extensions/guide.ts";
+import output from "./extensions/output.ts";
+import relations from "./extensions/relations.ts";
+import sql from "./extensions/sql.ts";
 import syntax from "./extensions/syntax.ts";
-import bindings from "./features/bindings.ts";
-import config from "./features/config.ts";
-import guide from "./features/guide.ts";
-import output from "./features/output.ts";
-import relations from "./features/relations.ts";
-import values from "./features/values.ts";
+import values from "./extensions/values.ts";
 
-/** mori's protocol features, beside the experimental features marimo defines. */
-export const features = [values, relations, output, bindings, guide, config] as const;
+export { eventNames, kindOf } from "./Events.ts";
 
-/** mori's host API extensions. */
-export const extensions = [syntax, composite, sql, files] as const;
+/** The extensions every mori host serves through `@mori/core`. */
+const core = [
+  values,
+  relations,
+  output,
+  bindings,
+  config,
+  guide,
+  syntax,
+  composite,
+] as const;
 
-/**
- * What every mori host serves through `@mori/core`: marimo's experimental features,
- * mori's features, and the extensions whose records the core publishes.
- */
-const served = [...upstream, ...features, syntax, composite] as const;
+/** mori's host API extensions, the ones a host package adds to the core's last. */
+export const extensions = [...core, sql, files] as const;
+
+/** What every mori host serves: marimo's experimental features and the core's extensions. */
+const served = [...upstream, ...core] as const;
 const contract = makeHostContract(served);
 const clientContract = makeHostContract([...served, ...marimoExtensions]);
 
-/** The stream event schemas served by mori hosts, including mori's features and extensions. */
+/** The stream event schemas served by mori hosts, including mori's extensions. */
 export const events = contract.events;
 
 /** The stream event schemas a client recognizes, including stock marimo extensions. */
@@ -55,16 +64,22 @@ export const clientEvents = clientContract.events;
 /** Objects served by mori hosts and the streams that carry each one. */
 export const objectDefinitions = [
   ...objects,
-  ...[...upstream, ...features, ...extensions].flatMap((feature) => [
-    ...feature.objects,
-  ]),
+  ...[...upstream, ...extensions].flatMap((feature) => [...feature.objects]),
 ];
 
-/** Objects a client recognizes, including stock marimo extensions. */
-export const clientObjectDefinitions = [
-  ...objectDefinitions,
-  ...marimoExtensions.flatMap((extension) => [...extension.objects]),
-];
+/** The names of the events a client recognizes on a stream, stock marimo extensions included. */
+export const clientEventNames = (stream: StreamName): ReadonlySet<string> =>
+  new Set([
+    "ready",
+    "reset",
+    ...(stream === "notebook" ? ["custom"] : []),
+    ...[
+      ...objectDefinitions,
+      ...marimoExtensions.flatMap((extension) => [...extension.objects]),
+    ]
+      .filter((object) => object.streams.some((name) => name === stream))
+      .flatMap(eventNames),
+  ]);
 
 /** An unrecognized stream event from a newer host or extension, kept intact for forward compatibility. */
 export const UnknownStreamEvent = Schema.Struct({
@@ -124,22 +139,13 @@ const mount = <
     .prefix(basePath);
 
 /** The `mori.sql` extension's routes, which a SQL host serves beside {@link Api}. */
-export const SqlApi = mount(sqlGroups);
+export const SqlApi = mount(sql.groups);
 
 /** The `mori.files` extension's routes, which a host that imports files serves beside {@link Api}. */
-export const FilesApi = mount(filesGroups);
+export const FilesApi = mount(files.groups);
 
-const openEvent = (stream: "catalog" | "notebook") => {
-  const names = new Set([
-    "ready",
-    "reset",
-    ...(stream === "notebook" ? ["custom"] : []),
-    ...clientObjectDefinitions
-      .filter((object) => object.streams.some((s) => s === stream))
-      .flatMap((object) =>
-        object.removable ? [object.kind, object.kind + ".removed"] : [object.kind],
-      ),
-  ]);
+const openEvent = (stream: StreamName) => {
+  const names = clientEventNames(stream);
   return Schema.Struct({
     event: Schema.String.check(Schema.makeFilter((name) => !names.has(name))),
     id: Schema.optionalKey(Schema.String),
@@ -149,21 +155,20 @@ const openEvent = (stream: "catalog" | "notebook") => {
 
 /**
  * Every operation a client may request: the core protocol, marimo's host extensions,
- * mori's features, and mori's extensions. Its event schemas admit future event names
+ * and mori's extensions. Its event schemas admit future event names
  * while validating every known payload.
  */
 export const ClientApi = HttpApi.make("Host").add(
   Host.group(
     Schema.Union([clientEvents.CatalogStreamEvent, openEvent("catalog")]),
-    ...served.flatMap((feature) => [...feature.catalogEndpoints]),
+    ...upstream.flatMap((feature) => [...feature.catalogEndpoints]),
   ),
   Notebook.group(
     Schema.Union([clientEvents.NotebookStreamEvent, openEvent("notebook")]),
-    ...served.flatMap((feature) => [...feature.notebookEndpoints]),
+    ...upstream.flatMap((feature) => [...feature.notebookEndpoints]),
   ),
   ...marimoExtensions.flatMap((extension) => [...extension.groups]),
-  ...sqlGroups,
-  ...filesGroups,
+  ...extensions.flatMap((extension) => [...extension.groups]),
 );
 
 /**

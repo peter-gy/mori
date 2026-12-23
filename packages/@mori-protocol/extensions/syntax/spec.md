@@ -73,7 +73,7 @@ A parameter is a literal the source sets, such as `growth = 0.08` or `local floo
 | `boolean` | A boolean       | `spelling[1]` for true and `spelling[0]` for false, such as `["False", "True"]`.                                                                                                   |
 | `text`    | A string        | The string between `quote` characters, with backslash escapes for backslash, the quote, line feed, carriage return, and tab.                                                       |
 
-A host declares only literals whose language accepts these spellings. A runtime binding is the live counterpart of a parameter: committing a binding changes the running engine and leaves the source as it is. [Runtime bindings](../../features/bindings/spec.md)
+A host declares only literals whose language accepts these spellings. A runtime binding is the live counterpart of a parameter: committing a binding changes the running engine and leaves the source as it is. [Runtime bindings](../../extensions/bindings/spec.md)
 
 ## Embedded SQL
 

@@ -1,6 +1,6 @@
 /**
  * Declares a mori host API extension: records and operations that mori's hosts serve
- * for mori's own clients, outside the shared protocol.
+ * beside marimo's host protocol.
  *
  * It follows marimo's `defineHostExtension`. An extension is named in mori's namespace,
  * publishes its records on the protocol's streams, and mounts its operations under
@@ -23,6 +23,7 @@
  *
  * export default defineHostExtension({
  *   name: "mori.sql",
+ *   objects: [],
  *   groups: [
  *     notebookGroup("mori.sql", [catalog, preview]),
  *     projectGroup("mori.sql", [sources]),
@@ -68,18 +69,19 @@ export const projectGroup = <
 
 /**
  * Declares an extension from the records it publishes and the route groups that
- * {@link notebookGroup} and {@link projectGroup} build. Record kinds stay in mori's
- * namespace, as the protocol asks of every producer.
+ * {@link notebookGroup} and {@link projectGroup} build. An extension without records or
+ * without routes says so with an empty list. Record kinds stay in mori's namespace, as
+ * the protocol asks of every producer.
  */
 export function defineHostExtension<
   const Name extends `mori.${string}`,
-  const Object extends ObjectDefinition = never,
-  const Group extends HttpApiGroup.Constraint = never,
+  const Object extends ObjectDefinition,
+  const Groups extends ReadonlyArray<HttpApiGroup.Constraint>,
 >(extension: {
   readonly name: Name;
-  readonly objects?: ReadonlyArray<Object>;
-  readonly groups?: ReadonlyArray<Group>;
+  readonly objects: ReadonlyArray<Object>;
+  readonly groups: Groups;
 }) {
-  const { name, objects = [], groups = [] } = extension;
-  return { name, ...defineFeature({ objects, groups }) };
+  const { name, objects, groups } = extension;
+  return { name, ...defineFeature({ objects }), groups };
 }

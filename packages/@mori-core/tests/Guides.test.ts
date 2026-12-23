@@ -12,7 +12,6 @@ import * as MockBackend from "./MockBackend.ts";
 const declared: Guide.Guide = {
   id: "example",
   layer: "host",
-  project_id: null,
   languages: null,
   source: "@example/host",
   title: "Example notebooks",
@@ -51,7 +50,6 @@ describe("guides on the catalog stream", () => {
             id: "project:p1",
             layer: "project",
             project_id: "p1",
-            languages: null,
             source: "AGENTS.md",
             title: "Project Scratch",
             body: "Keep costs in euros.",

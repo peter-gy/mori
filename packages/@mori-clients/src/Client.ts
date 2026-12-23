@@ -2,9 +2,9 @@
  * @module
  */
 import type * as Relations from "@mori/protocol/Relations";
-import { clientEvents, clientObjectDefinitions, UnknownProblem } from "@mori/protocol";
+import { clientEventNames, clientEvents, UnknownProblem } from "@mori/protocol";
 import { Commit, StaleBindingProblem } from "@mori/protocol/Bindings";
-import type { Configure } from "@mori/protocol/Config";
+import { Configure } from "@mori/protocol/Config";
 import * as Contract from "@mori/protocol/Client";
 import { Schemas } from "@mori/protocol/Schemas";
 import type * as Sql from "@mori/protocol/Sql";
@@ -72,20 +72,9 @@ interface Follow {
     | undefined;
 }
 
-const kinds = (stream: "catalog" | "notebook") =>
-  new Set([
-    "ready",
-    "reset",
-    ...(stream === "notebook" ? ["custom"] : []),
-    ...clientObjectDefinitions
-      .filter((obj) => obj.streams.some((s) => s === stream))
-      .flatMap((obj) =>
-        obj.removable ? [obj.kind, obj.kind + ".removed"] : [obj.kind],
-      ),
-  ]);
 const decodeJsonResult = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Json));
-const catalog = kinds("catalog");
-const notebook = kinds("notebook");
+const catalog = clientEventNames("catalog");
+const notebook = clientEventNames("notebook");
 
 const decodeUnknownData = (raw: string): Schema.Json => {
   const decoded = decodeJsonResult(raw);
@@ -642,8 +631,14 @@ export class Client {
         this.#reply(api.emit({ ...call(options), payload }), options),
       execute: ({ code, ...options }: Mutation & { code: string }) =>
         this.#reply(api.execute({ ...call(options), payload: { code } }), options),
-      configure: (payload: typeof Configure.Type, options: Mutation = {}) =>
-        this.#reply(api.configure({ ...call(options), payload }), options),
+      configure: (payload: typeof Configure.Encoded, options: Mutation = {}) =>
+        this.#reply(
+          this.#api["mori.notebook"].configure({
+            ...call(options),
+            payload: Schema.decodeUnknownSync(Configure)(payload),
+          }),
+          options,
+        ),
       replaceBreakpoints: (
         cells: Readonly<Record<string, ReadonlyArray<number>>>,
         options: Mutation = {},
@@ -676,7 +671,7 @@ export class Client {
         options: Mutation = {},
       ) =>
         this.#reply(
-          api.commitBinding({
+          this.#api["mori.binding"].commit({
             ...call(options),
             params: { ...params, id },
             payload: Schema.decodeUnknownSync(Commit)(payload),
@@ -686,7 +681,7 @@ export class Client {
         ),
       queryRelation: (execution: string, revision: string, query: Relations.Query) =>
         this.#send(
-          api.queryRelation({
+          this.#api["mori.relation"].query({
             params: { ...params, executionId: Schemas.ExecutionId.make(execution) },
             payload: { revision, query },
           }),
@@ -708,7 +703,7 @@ export class Client {
         selection: Relations.ExportSelection,
       ) =>
         this.#send(
-          api.exportRelation({
+          this.#api["mori.relation"].export({
             params: { ...params, executionId: Schemas.ExecutionId.make(execution) },
             payload: { revision, format: "parquet", selection },
             responseMode: "response-only",
@@ -731,7 +726,7 @@ export class Client {
         ),
       readOutput: (id: string, revision: string) =>
         this.#send(
-          api.readOutput({
+          this.#api["mori.output"].read({
             params: { ...params, outputId: Schemas.ItemId.make(id) },
             query: { revision: Schemas.ItemId.make(revision) },
           }),
@@ -742,7 +737,7 @@ export class Client {
         accept = "*/*",
       ) =>
         this.#send(
-          api.readValue({
+          this.#api["mori.value"].read({
             params,
             query: {
               name,

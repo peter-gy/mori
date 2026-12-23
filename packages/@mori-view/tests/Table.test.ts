@@ -296,7 +296,7 @@ it("aborts the save file if a Parquet response ends early", async () => {
     assert.equal(result._tag, "Failure");
     assert.deepEqual(requested.mock.calls, [
       [
-        "/api/hosts/custom/marimo/notebooks/n1/executions/previous/relation/export",
+        "/api/hosts/custom/marimo/extensions/mori.relation/notebooks/n1/executions/previous/export",
         {
           format: "parquet",
           revision: "previous-table",
@@ -384,7 +384,7 @@ it.each([
         const { request, revision, query } = await pageRequest(input, init);
         assert.equal(
           new URL(request.url).pathname,
-          "/api/hosts/custom/marimo/notebooks/n1/executions/previous/relation/query",
+          "/api/hosts/custom/marimo/extensions/mori.relation/notebooks/n1/executions/previous/query",
         );
         assert.equal(revision, "previous-table");
         assert.deepEqual(query.columns, [1, 0]);

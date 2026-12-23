@@ -374,99 +374,6 @@ const notebookGroup = (options: Options) =>
       const host = yield* Host.Service;
 
       return handlers.handleAll({
-        configure: ({ params, payload, headers }) =>
-          host
-            .configure({
-              key: headers.idempotencyKey,
-              notebookId: params.notebookId,
-              body: { baseEtag: payload.base_etag, set: payload.set },
-            })
-            .pipe(declared("PreconditionFailedProblem")),
-        commitBinding: ({ params, payload, headers }) =>
-          host
-            .commitBinding({
-              key: headers.idempotencyKey,
-              notebookId: params.notebookId,
-              body: { ...payload, id: params.id },
-            })
-            .pipe(declared("NoRuntimeProblem", "StaleBindingProblem")),
-        queryRelation: ({ params, payload }) =>
-          host.queryRelation(
-            params.notebookId,
-            params.executionId,
-            payload.revision,
-            payload.query,
-          ),
-        exportRelation: ({ params, payload }) =>
-          Effect.gen(function* () {
-            const directory = yield* Effect.acquireRelease(
-              Effect.tryPromise({
-                try: () =>
-                  NodeFs.promises.mkdtemp(
-                    NodePath.join(NodeOs.tmpdir(), "mori-export-"),
-                  ),
-                catch: exportFailure,
-              }),
-              (path) =>
-                Effect.promise(() =>
-                  NodeFs.promises.rm(path, { recursive: true, force: true }),
-                ),
-            );
-            const path = NodePath.join(directory, "result.parquet");
-            yield* host.exportRelation(
-              params.notebookId,
-              params.executionId,
-              payload.revision,
-              payload.selection,
-              path,
-            );
-            const file = yield* Effect.tryPromise({
-              try: () => NodeFs.promises.stat(path),
-              catch: exportFailure,
-            });
-            return HttpServerResponse.stream(
-              Stream.suspend(() =>
-                Stream.fromAsyncIterable<Uint8Array, unknown>(
-                  NodeFs.createReadStream(path),
-                  (error) => error,
-                ),
-              ),
-              {
-                contentType: parquetMediaType,
-                contentLength: file.size,
-                headers: { "cache-control": "no-store" },
-              },
-            );
-          }),
-        readOutput: ({ params, query }) =>
-          Effect.flatMap(host.notebook(params.notebookId), (notebook) =>
-            notebook.readOutput(params.outputId, query.revision),
-          ),
-        readValue: ({ params, query, headers }) =>
-          Effect.gen(function* () {
-            const notebook = yield* host.notebook(params.notebookId);
-            const capture = yield* notebook.readValue(
-              query.name,
-              {
-                execution_id: query.executionId,
-                update: query.update,
-              },
-              headers.accept,
-            );
-            const digest = NodeCrypto.createHash("sha256");
-            for (const chunk of capture.chunks) {
-              digest.update(chunk);
-            }
-            return HttpServerResponse.stream(Stream.fromIterable(capture.chunks), {
-              contentType: Value.mediaTypes[capture.encoding],
-              headers: {
-                "cache-control": "no-store",
-                "mori-capture": capture.mode,
-                "mori-digest": digest.digest("hex"),
-                "mori-captured-at": capture.capturedAt,
-              },
-            });
-          }),
         delete: ({ params, headers }) =>
           host
             .delete({
@@ -607,6 +514,133 @@ const notebookGroup = (options: Options) =>
     }),
   );
 
+/** Handlers of the extensions the core serves, one group for each. */
+const extensionGroups = Layer.mergeAll(
+  HttpApiBuilder.group(Protocol.Api, "mori.notebook", (handlers) =>
+    Effect.gen(function* () {
+      const host = yield* Host.Service;
+      return handlers.handle("configure", ({ params, payload, headers }) => {
+        const { base_etag: baseEtag, ...change } = payload;
+        return host
+          .configure({
+            key: headers.idempotencyKey,
+            notebookId: params.notebookId,
+            body: { baseEtag, change },
+          })
+          .pipe(declared("PreconditionFailedProblem"));
+      });
+    }),
+  ),
+  HttpApiBuilder.group(Protocol.Api, "mori.binding", (handlers) =>
+    Effect.gen(function* () {
+      const host = yield* Host.Service;
+      return handlers.handle("commit", ({ params, payload, headers }) =>
+        host
+          .commitBinding({
+            key: headers.idempotencyKey,
+            notebookId: params.notebookId,
+            body: { ...payload, id: params.id },
+          })
+          .pipe(declared("NoRuntimeProblem", "StaleBindingProblem")),
+      );
+    }),
+  ),
+  HttpApiBuilder.group(Protocol.Api, "mori.relation", (handlers) =>
+    Effect.gen(function* () {
+      const host = yield* Host.Service;
+      return handlers
+        .handle("query", ({ params, payload }) =>
+          host.queryRelation(
+            params.notebookId,
+            params.executionId,
+            payload.revision,
+            payload.query,
+          ),
+        )
+        .handle("export", ({ params, payload }) =>
+          Effect.gen(function* () {
+            const directory = yield* Effect.acquireRelease(
+              Effect.tryPromise({
+                try: () =>
+                  NodeFs.promises.mkdtemp(
+                    NodePath.join(NodeOs.tmpdir(), "mori-export-"),
+                  ),
+                catch: exportFailure,
+              }),
+              (path) =>
+                Effect.promise(() =>
+                  NodeFs.promises.rm(path, { recursive: true, force: true }),
+                ),
+            );
+            const path = NodePath.join(directory, "result.parquet");
+            yield* host.exportRelation(
+              params.notebookId,
+              params.executionId,
+              payload.revision,
+              payload.selection,
+              path,
+            );
+            const file = yield* Effect.tryPromise({
+              try: () => NodeFs.promises.stat(path),
+              catch: exportFailure,
+            });
+            return HttpServerResponse.stream(
+              Stream.suspend(() =>
+                Stream.fromAsyncIterable<Uint8Array, unknown>(
+                  NodeFs.createReadStream(path),
+                  (error) => error,
+                ),
+              ),
+              {
+                contentType: parquetMediaType,
+                contentLength: file.size,
+                headers: { "cache-control": "no-store" },
+              },
+            );
+          }),
+        );
+    }),
+  ),
+  HttpApiBuilder.group(Protocol.Api, "mori.output", (handlers) =>
+    Effect.gen(function* () {
+      const host = yield* Host.Service;
+      return handlers.handle("read", ({ params, query }) =>
+        Effect.flatMap(host.notebook(params.notebookId), (notebook) =>
+          notebook.readOutput(params.outputId, query.revision),
+        ),
+      );
+    }),
+  ),
+  HttpApiBuilder.group(Protocol.Api, "mori.value", (handlers) =>
+    Effect.gen(function* () {
+      const host = yield* Host.Service;
+      return handlers.handle("read", ({ params, query, headers }) =>
+        Effect.gen(function* () {
+          const notebook = yield* host.notebook(params.notebookId);
+          const capture = yield* notebook.readValue(
+            query.name,
+            { execution_id: query.executionId, update: query.update },
+            headers.accept,
+          );
+          const digest = NodeCrypto.createHash("sha256");
+          for (const chunk of capture.chunks) {
+            digest.update(chunk);
+          }
+          return HttpServerResponse.stream(Stream.fromIterable(capture.chunks), {
+            contentType: Value.mediaTypes[capture.encoding],
+            headers: {
+              "cache-control": "no-store",
+              "mori-capture": capture.mode,
+              "mori-digest": digest.digest("hex"),
+              "mori-captured-at": capture.capturedAt,
+            },
+          });
+        }),
+      );
+    }),
+  ),
+);
+
 /** Admits every request that reached a route, because {@link security} checked its token. */
 const admitted = Layer.succeed(
   Protocol.Host.HostToken,
@@ -627,9 +661,11 @@ export const layer = (options: Options) =>
       return Layer.mergeAll(
         HttpApiBuilder.layer(Protocol.Api).pipe(
           Layer.provide(
-            Layer.mergeAll(hostGroup(options), notebookGroup(options)).pipe(
-              Layer.provideMerge(handlerServices),
-            ),
+            Layer.mergeAll(
+              hostGroup(options),
+              notebookGroup(options),
+              extensionGroups,
+            ).pipe(Layer.provideMerge(handlerServices)),
           ),
         ),
         ...host.features.map((feature) =>

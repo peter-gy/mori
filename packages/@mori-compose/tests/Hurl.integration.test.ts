@@ -149,7 +149,7 @@ it("leaves a %%hurl reader a manual cell holds out of a rerun, with its result",
           'notebook: jsonpath "$.id"',
         ),
         status:
-          "%%hurl\nGET {{js_api}}/notebooks/{{notebook}}/value?name=x&execution_id=e{{quantity}}&update=0\nAuthorization: Bearer {{js_token}}\nHTTP *",
+          "%%hurl\nGET {{js_api}}/extensions/mori.value/notebooks/{{notebook}}/value?name=x&execution_id=e{{quantity}}&update=0\nAuthorization: Bearer {{js_token}}\nHTTP *",
         twice: "%%js\nconst twice = quantity * 2;",
       }),
     },

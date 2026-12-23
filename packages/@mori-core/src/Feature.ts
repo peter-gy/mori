@@ -1,5 +1,5 @@
 /**
- * Protocol features that a host package serves beside the core routes.
+ * Features that a host package serves beside the core routes.
  *
  * Core serves the routes of `Protocol.Api`. The host that offers any other feature
  * supplies that feature's handlers. The package builds a {@link Feature} from the

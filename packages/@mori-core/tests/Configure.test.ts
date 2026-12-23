@@ -89,7 +89,7 @@ describe("mori.notebook.configure", () => {
     const request = serve();
     const before = await documentOf(request);
     const response = await request(
-      "/notebooks/n1/app-config",
+      "/extensions/mori.notebook/notebooks/n1/app-config",
       post({ base_etag: before.app_config_etag, set: { "mori.canvas": canvas } }),
     );
     expect(response.status).toBe(200);
@@ -105,7 +105,7 @@ describe("mori.notebook.configure", () => {
     const request = serve();
     const current = await documentOf(request);
     const response = await request(
-      "/notebooks/n1/app-config",
+      "/extensions/mori.notebook/notebooks/n1/app-config",
       post({ base_etag: "an-old-etag", set: { "mori.guide": "Keep costs in euros." } }),
     );
     const stale = Schema.decodeUnknownSync(Stale)(await response.json());
@@ -113,7 +113,7 @@ describe("mori.notebook.configure", () => {
     expect(stale.document.app_config_etag).toBe(current.app_config_etag);
 
     const rebased = await request(
-      "/notebooks/n1/app-config",
+      "/extensions/mori.notebook/notebooks/n1/app-config",
       post({
         base_etag: stale.document.app_config_etag,
         set: { "mori.guide": "Keep costs in euros." },
@@ -122,21 +122,57 @@ describe("mori.notebook.configure", () => {
     expect(rebased.status).toBe(200);
   });
 
-  it("removes a key set to null and leaves the others", async () => {
+  it("removes a named key and leaves the others", async () => {
     const request = serve();
     const response = await request(
-      "/notebooks/n1/app-config",
-      post({ base_etag: "*", set: { width: null } }),
+      "/extensions/mori.notebook/notebooks/n1/app-config",
+      post({ base_etag: "*", remove: ["width"] }),
     );
     const accepted = Schema.decodeUnknownSync(Accepted)(await response.json());
     expect(accepted.document.app_config.width).toBeUndefined();
     expect(accepted.document.app_config["mori.links"]).toEqual({ kept: true });
   });
 
+  it("keeps a key set to null", async () => {
+    const request = serve();
+    const response = await request(
+      "/extensions/mori.notebook/notebooks/n1/app-config",
+      post({ base_etag: "*", set: { width: null } }),
+    );
+    const accepted = Schema.decodeUnknownSync(Accepted)(await response.json());
+    expect(accepted.document.app_config).toHaveProperty("width", null);
+  });
+
+  it.each([
+    ["names no key to change", { base_etag: "*" }],
+    [
+      "sets and removes the same key",
+      { base_etag: "*", set: { width: "full" }, remove: ["width"] },
+    ],
+  ])("refuses a request that %s", async (_name, body) => {
+    const response = await serve()(
+      "/extensions/mori.notebook/notebooks/n1/app-config",
+      post(body),
+    );
+    expect(response.status).toBe(400);
+  });
+
+  it("refuses to remove a key the host owns", async () => {
+    const request = serve();
+    const response = await request(
+      "/extensions/mori.notebook/notebooks/n1/app-config",
+      post({ base_etag: "*", remove: ["mori.links"] }),
+    );
+    expect(response.status).toBe(403);
+    expect((await documentOf(request)).app_config["mori.links"]).toEqual({
+      kept: true,
+    });
+  });
+
   it("refuses an invalid canvas and keys the host owns", async () => {
     const request = serve();
     const invalid = await request(
-      "/notebooks/n1/app-config",
+      "/extensions/mori.notebook/notebooks/n1/app-config",
       post({
         base_etag: "*",
         set: {
@@ -150,7 +186,7 @@ describe("mori.notebook.configure", () => {
     expect(Schema.decodeUnknownSync(Refused)(await invalid.json()).status).toBe(400);
 
     const owned = await request(
-      "/notebooks/n1/app-config",
+      "/extensions/mori.notebook/notebooks/n1/app-config",
       post({ base_etag: "*", set: { "mori.links": {} } }),
     );
     expect(Schema.decodeUnknownSync(Refused)(await owned.json()).status).toBe(403);
@@ -164,10 +200,20 @@ describe("mori.notebook.configure", () => {
     const key = crypto.randomUUID();
     const body = { base_etag: "*", set: { "mori.guide": "Name new cells." } };
     const first = Schema.decodeUnknownSync(Accepted)(
-      await (await request("/notebooks/n1/app-config", post(body, key))).json(),
+      await (
+        await request(
+          "/extensions/mori.notebook/notebooks/n1/app-config",
+          post(body, key),
+        )
+      ).json(),
     );
     const again = Schema.decodeUnknownSync(Accepted)(
-      await (await request("/notebooks/n1/app-config", post(body, key))).json(),
+      await (
+        await request(
+          "/extensions/mori.notebook/notebooks/n1/app-config",
+          post(body, key),
+        )
+      ).json(),
     );
     expect(again.document.etag).toBe(first.document.etag);
   });
@@ -177,7 +223,7 @@ describe("a notebook that does not permit mori.notebook.configure", () => {
   it("refuses the change", async () => {
     const request = serve(["notebook.edit"]);
     const response = await request(
-      "/notebooks/n1/app-config",
+      "/extensions/mori.notebook/notebooks/n1/app-config",
       post({ base_etag: "*", set: { "mori.canvas": canvas } }),
     );
     expect(response.status).toBe(403);

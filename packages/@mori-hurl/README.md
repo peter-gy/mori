@@ -65,7 +65,7 @@ A response may hold 32 MiB, and a larger one fails the cell. An output shows up 
 
 The cell's output is its last response. A JSON array of objects becomes a table that clients page, sort, filter, and profile through `mori.relation`, other JSON shows indented, and HTML, text, SVG, and images show as such. The output carries the exchange under `mori.http`: the method, URL, status, timings, size, and what the response's `ETag`, `Last-Modified`, `Cache-Control`, and `Expires` headers say about the server's copy. A client shows when that lifetime has passed, and running the cell again fetches the response again, with whatever conditional headers the cell writes. A `304 Not Modified` answer reads as revalidated. [HTTP exchanges](../@mori-protocol/extensions/http/spec.md)
 
-Each capture binds its JSON value with its type, such as `string`, `number`, `object`, or `table` for a list of objects, and a short preview. Read it with `GET /api/marimo/v1/notebooks/{id}/value`: a table as Arrow IPC and other values as JSON. The cell's console shows the `curl` command Hurl ran. `runtime.execute` runs scratch Hurl against the runtime's values and binds nothing.
+Each capture binds its JSON value with its type, such as `string`, `number`, `object`, or `table` for a list of objects, and a short preview. Read it with `GET /api/marimo/v1/extensions/mori.value/notebooks/{id}/value`: a table as Arrow IPC and other values as JSON. The cell's console shows the `curl` command Hurl ran. `runtime.execute` runs scratch Hurl against the runtime's values and binds nothing.
 
 ## Secrets and trust
 

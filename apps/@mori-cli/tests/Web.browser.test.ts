@@ -2282,7 +2282,7 @@ it("queries and exports a retained table in the normal notebook output", async (
     Object.defineProperty(window, "showSaveFilePicker", { value: undefined });
   });
   const pending = Promise.withResolvers<void>();
-  await page.route("**/relation/query", async (route) => {
+  await page.route("**/extensions/mori.relation/**/query", async (route) => {
     if (route.request().postData()?.includes('"search":"held query"')) {
       await pending.promise;
     }
@@ -3007,7 +3007,8 @@ it("scrolls a 12,000-row result through bounded pages and resets after selection
     // Column summaries share the endpoint, so count the row pages alone.
     if (
       response.ok() &&
-      response.url().endsWith("/relation/query") &&
+      response.url().includes("/extensions/mori.relation/") &&
+      response.url().endsWith("/query") &&
       response.request().postData()?.includes('"kind":"page"') === true
     ) {
       transfers.push(response.body().then((bytes) => bytes.length));

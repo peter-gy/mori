@@ -1,4 +1,5 @@
 import { Api as stableApi, referencePolicy } from "@marimo-team/host-protocol/Host";
+import { Host as Experimental } from "@marimo-team/host-protocol/experimental";
 import { Effect, Schema } from "effect";
 import { OpenApi } from "effect/http-api";
 import { describe, expect, it } from "vite-plus/test";
@@ -7,12 +8,14 @@ import {
   basePath,
   ClientApi,
   decodeUnknownProblem,
+  FilesApi,
   proxyAllowlist,
+  SqlApi,
   UnknownProblem,
   UnknownStreamEvent,
 } from "../src/Contract.ts";
-import { parquetMediaType } from "../src/features/relations.ts";
-import { mediaTypes } from "../src/features/values.ts";
+import { parquetMediaType } from "../src/extensions/relations.ts";
+import { mediaTypes } from "../src/extensions/values.ts";
 
 describe("mori's host contract", () => {
   const document = OpenApi.fromApi(Api, { referencePolicy });
@@ -23,7 +26,9 @@ describe("mori's host contract", () => {
     }
   });
   it("publishes the revision precondition and both value encodings", () => {
-    const operation = document.paths[basePath + "/notebooks/{notebook_id}/value"]?.get;
+    const operation =
+      document.paths[basePath + "/extensions/mori.value/notebooks/{notebook_id}/value"]
+        ?.get;
     expect(operation?.operationId).toBe("mori.value.read");
     expect(operation?.parameters?.map((p) => p.name)).toEqual(
       expect.arrayContaining(["name", "execution_id", "update"]),
@@ -60,6 +65,34 @@ describe("mori's host contract", () => {
     });
     expect(operation?.description).toContain("nonnegative integer update");
     expect(operation?.responses).toHaveProperty("412");
+  });
+
+  it("mounts everything mori adds under the extension its operation names", () => {
+    const stable = new Set(
+      Object.keys(
+        OpenApi.fromApi(Experimental.Api.prefix(basePath), { referencePolicy }).paths,
+      ),
+    );
+    const everything = Api.addHttpApi(SqlApi).addHttpApi(FilesApi);
+    const added = Object.entries(
+      OpenApi.fromApi(everything, { referencePolicy }).paths,
+    ).filter(([path]) => !stable.has(path));
+    expect(added.length).toBeGreaterThan(0);
+    for (const [path, item] of added) {
+      const name = /^\/api\/marimo\/v1\/extensions\/(mori\.[a-z]+)\//.exec(path)?.[1];
+      expect(name, path).toBeDefined();
+      for (const operation of [
+        item.get,
+        item.post,
+        item.put,
+        item.patch,
+        item.delete,
+      ]) {
+        if (operation !== undefined) {
+          expect(operation.operationId).toMatch(new RegExp(`^${name}\\.`));
+        }
+      }
+    }
   });
 
   it("includes marimo host extensions in ClientApi and derives gateway allowlists", () => {

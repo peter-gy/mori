@@ -31,7 +31,7 @@ notebook: jsonpath "$.id"`;
 
 /** Reads a value of the document `create` made, which answers whatever its state is. */
 const probe = (execution: string) =>
-  `GET {{js_api}}/notebooks/{{notebook}}/value?name=x&execution_id=${execution}&update=0\nAuthorization: Bearer {{js_token}}\nHTTP *`;
+  `GET {{js_api}}/extensions/mori.value/notebooks/{{notebook}}/value?name=x&execution_id=${execution}&update=0\nAuthorization: Bearer {{js_token}}\nHTTP *`;
 
 describe("requests", () => {
   it("chains a capture into the next request and binds typed values", async () => {

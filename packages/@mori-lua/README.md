@@ -53,7 +53,7 @@ A list of records, such as `{ { region = "north", units = 120 }, ... }`, opens i
 
 A composite host supplies a spool for cross-engine values. The cell form `local plan = mori.load("<handle>")` binds a fresh copy of a staged value, and the form `mori.export(plan)` captures its binding as JSON or, for a list of records, as an Arrow table. JSON `null` becomes `nil`, so it drops a field from a record. [Composite documents](../@mori-compose/README.md)
 
-Read a published variable with `GET /api/marimo/v1/notebooks/{id}/value`, as for [@mori/js](../@mori-js/README.md#interrupting). Records are served as Arrow IPC and other values as JSON. A function or a table with a metatable has no JSON form, so reading it answers 406 with the reason.
+Read a published variable with `GET /api/marimo/v1/extensions/mori.value/notebooks/{id}/value`, as for [@mori/js](../@mori-js/README.md#interrupting). Records are served as Arrow IPC and other values as JSON. A function or a table with a metatable has no JSON form, so reading it answers 406 with the reason.
 
 Document code runs with the Lua standard library. `os.exit`, `io.read`, and `debug.sethook` raise errors, because the runtime owns the process, has no input, and interrupts cells with a hook.
 

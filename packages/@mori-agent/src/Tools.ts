@@ -316,8 +316,11 @@ export const NotebookEdit = defineTool(
       }),
     ),
     config: Schema.optionalKey(
-      Schema.Record(Schema.String, Schema.NullOr(Schema.Json)).annotate({
-        description: "Other `app_config` keys to set or null to remove.",
+      Schema.Struct({
+        set: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
+        remove: Schema.optionalKey(Schema.Array(Schema.String)),
+      }).annotate({
+        description: "Other `app_config` keys to `set` to a value or to `remove`.",
       }),
     ),
     base_etag: etag,

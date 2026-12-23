@@ -28,6 +28,7 @@ import {
   Semaphore,
 } from "effect";
 import * as Bindings from "@mori/protocol/Bindings";
+import type * as Config from "@mori/protocol/Config";
 import * as Relations from "@mori/protocol/Relations";
 import * as RuntimeBindings from "./internal/bindings.ts";
 import type * as Backend from "./Backend.ts";
@@ -166,15 +167,15 @@ export interface Interface {
     requestId: string | null,
   ) => Effect.Effect<Protocol.EditResponse, Problem>;
   /**
-   * Replaces top-level app config keys if the app config is still the one `baseEtag`
-   * names, and publishes the document.
+   * Sets and removes top-level app config keys if the app config is still the one
+   * `baseEtag` names, and publishes the document.
    *
    * `mori.canvas` and `mori.guide` must match their schemas. Other `mori.` keys belong
-   * to the host and are refused. A null value removes its key.
+   * to the host and are refused.
    */
   readonly configure: (
     baseEtag: string,
-    set: Readonly<Record<string, Protocol.Json | null>>,
+    change: Config.Change,
     requestId: string | null,
   ) => Effect.Effect<Protocol.EditResponse, Problem>;
   /**
@@ -1969,11 +1970,11 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         }),
       ),
 
-    configure: (baseEtag, set, requestId) =>
+    configure: (baseEtag, change, requestId) =>
       locked(
         Effect.gen(function* () {
           yield* require();
-          const refused = AppConfig.check(set);
+          const refused = AppConfig.check(change);
           if (refused !== null) {
             return yield* refused;
           }
@@ -1987,7 +1988,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           }
           const applied = Document.replace(previous, {
             cells: [...previous.cells.values()].map(Document.cellInput),
-            appConfig: AppConfig.apply(previous.appConfig, set),
+            appConfig: AppConfig.apply(previous.appConfig, change),
           });
           yield* publishChanged(previous, applied, requestId);
 

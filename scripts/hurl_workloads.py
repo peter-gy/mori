@@ -26,7 +26,7 @@ CASES = {
     "test_idle_interrupt_does_not_arm_future_work",
 }
 
-READ = "GET {{js_api}}/notebooks/{{source}}/value?name=%s&execution_id=unknown&update=0\nAuthorization: Bearer {{js_token}}\nHTTP 412"
+READ = "GET {{js_api}}/extensions/mori.value/notebooks/{{source}}/value?name=%s&execution_id=unknown&update=0\nAuthorization: Bearer {{js_token}}\nHTTP 412"
 
 WORKLOADS = {
     "x = 1": READ % "price" + '\n[Captures]\nx: jsonpath "$.status"',

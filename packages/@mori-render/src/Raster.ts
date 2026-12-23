@@ -101,7 +101,7 @@ export interface Page {
   readonly state: Renderer.State;
   /**
    * Answers the page's relation queries, a host path such as
-   * `/notebooks/n1/executions/e1/relation/query`, from the host the server read. Tables
+   * `/extensions/mori.relation/notebooks/n1/executions/e1/query`, from the host the server read. Tables
    * read their rows again once they hydrate. Without it, they fail to.
    */
   readonly relay?: Relay | undefined;

@@ -472,7 +472,7 @@ it("keeps the page still while a SQL parameter changes", async () => {
     // A loaded runner answers a rerun's first page well after the new table arrives.
     // The route holds each page query until the test has looked at the retained table.
     let entered = Promise.withResolvers<void>();
-    await page.route("**/relation/query", async (route) => {
+    await page.route("**/extensions/mori.relation/**/query", async (route) => {
       entered.resolve();
       await held.promise;
       await route.continue();

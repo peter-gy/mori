@@ -33,7 +33,7 @@ describe("Runtime input commits", () => {
     expect(result).toEqual(binding);
     expect(sent?.method).toBe("POST");
     expect(sent?.url).toBe(
-      "http://localhost/api/hosts/local/marimo/notebooks/game/runtime/bindings/radius/commit",
+      "http://localhost/api/hosts/local/marimo/extensions/mori.binding/notebooks/game/bindings/radius/commit",
     );
     expect(sent?.headers.get("idempotency-key")).toBeTruthy();
     expect(await sent?.json()).toEqual(commit);

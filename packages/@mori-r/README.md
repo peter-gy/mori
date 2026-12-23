@@ -93,7 +93,7 @@ The host publishes `mori.syntax` with language `r`. Each literal of a cell whose
 
 A composite host supplies a spool for cross-engine values. The cell form `name <- mori$load("<handle>")` binds a staged value, and `mori$export(name)` captures one. A table from another engine arrives as a `data.frame`, a JSON object as a named list, an array as a vector or list, and `null` as `NA`. A `data.frame` leaves as an Arrow table, with dates and times as ISO 8601 text and factors as their labels, and other values leave as JSON. A function, an environment, a model object, or a non-finite number has no JSON form, so exporting it fails with the reason. [Composite documents](../@mori-compose/README.md)
 
-Read a published variable with `GET /api/marimo/v1/notebooks/{id}/value`, as for [@mori/js](../@mori-js/README.md#interrupting). A `data.frame` is served as Arrow IPC and other values as JSON, and a value with no JSON form answers 406.
+Read a published variable with `GET /api/marimo/v1/extensions/mori.value/notebooks/{id}/value`, as for [@mori/js](../@mori-js/README.md#interrupting). A `data.frame` is served as Arrow IPC and other values as JSON, and a value with no JSON form answers 406.
 
 ## Interrupting
 

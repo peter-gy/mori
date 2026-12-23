@@ -97,7 +97,7 @@ jsonpath "$.id" == "{{run}}"
 jsonpath "$.state.status" == "completed"
 jsonpath "$.state.outcome.kind" == "succeeded"
 
-GET {{js_api}}/notebooks/{{notebook}}/value
+GET {{js_api}}/extensions/mori.value/notebooks/{{notebook}}/value
 Authorization: Bearer {{js_token}}
 [Query]
 name: sentence
@@ -109,7 +109,7 @@ bound_by: jsonpath "$.variable.revision.execution_id"
 update: jsonpath "$.variable.revision.update"
 
 # @cell value
-GET {{js_api}}/notebooks/{{notebook}}/value
+GET {{js_api}}/extensions/mori.value/notebooks/{{notebook}}/value
 Authorization: Bearer {{js_token}}
 Accept: application/json
 [Query]

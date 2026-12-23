@@ -106,7 +106,7 @@ async function readUntil(response: Response, marker: string) {
 describe("value read authority", () => {
   it("checks the host operation before inspecting the requested revision", async () => {
     const absent = serve();
-    const response = await absent("/notebooks/n1/value");
+    const response = await absent("/extensions/mori.value/notebooks/n1/value");
     expect(response.status).toBe(501);
   });
   it("checks notebook permission before disclosing a binding or validating the query", async () => {
@@ -115,7 +115,7 @@ describe("value read authority", () => {
       { operations: [...Host.operations, "mori.value.read"] },
       Host.operations,
     );
-    const response = await forbidden("/notebooks/n1/value");
+    const response = await forbidden("/extensions/mori.value/notebooks/n1/value");
     expect(response.status).toBe(403);
     expect(await problem(response)).not.toHaveProperty("variable");
   });
@@ -123,7 +123,7 @@ describe("value read authority", () => {
 
 describe("runtime binding commits", () => {
   const operations = [...Host.operations, "mori.binding.commit"];
-  const endpoint = "/notebooks/n1/runtime/bindings/gain/commit";
+  const endpoint = "/extensions/mori.binding/notebooks/n1/bindings/gain/commit";
   const snapshotPath = "/notebooks/n1/events?kinds=mori.binding";
   function withBindings(
     applyValue: (
@@ -185,7 +185,7 @@ describe("runtime binding commits", () => {
     await readUntil(await typed.request(snapshotPath), "event: mori.binding");
     const write = (id: string, value: unknown, revision = 0) =>
       typed.request(
-        `/notebooks/n1/runtime/bindings/${id}/commit`,
+        `/extensions/mori.binding/notebooks/n1/bindings/${id}/commit`,
         json({ runtime_id: runtime.id, revision, value }),
       );
     expect((await write("enabled", "false")).status).toBe(400);
@@ -227,7 +227,7 @@ describe("runtime binding commits", () => {
     await readUntil(await refusing.request(snapshotPath), "event: mori.binding");
     const commit = (id: string, value: unknown) =>
       refusing.request(
-        `/notebooks/n1/runtime/bindings/${id}/commit`,
+        `/extensions/mori.binding/notebooks/n1/bindings/${id}/commit`,
         json({ runtime_id: runtime.id, revision: 0, value }),
       );
     expect((await commit("enabled", false)).status).toBe(400);

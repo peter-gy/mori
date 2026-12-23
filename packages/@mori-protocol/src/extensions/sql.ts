@@ -14,8 +14,8 @@ import {
   notebookGroup,
   projectGroup,
 } from "../defineHostExtension.ts";
-import * as Relations from "../features/relations.ts";
-import { ExportSelection, StaleRelationProblem } from "../features/relations.ts";
+import * as Relations from "./relations.ts";
+import { ExportSelection, StaleRelationProblem } from "./relations.ts";
 
 /** A database column and the constraints available to the author. */
 export const Column = Schema.Struct({
@@ -184,9 +184,11 @@ const join = HttpApiEndpoint.post("join", "/join", {
  * The SQL extension's routes: catalog reads, draft previews and Selection SQL on a
  * notebook, and attachable sources and joins on a project.
  */
-export const groups = [
-  notebookGroup("mori.sql", [catalog, preview, catalogQuery, selectionQuery]),
-  projectGroup("mori.sql", [sources, join]),
-] as const;
-
-export default defineHostExtension({ name: "mori.sql", groups });
+export default defineHostExtension({
+  name: "mori.sql",
+  objects: [],
+  groups: [
+    notebookGroup("mori.sql", [catalog, preview, catalogQuery, selectionQuery]),
+    projectGroup("mori.sql", [sources, join]),
+  ],
+});

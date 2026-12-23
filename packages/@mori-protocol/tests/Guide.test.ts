@@ -1,29 +1,21 @@
 import { describe, expect, it } from "@effect/vitest";
 import { ProjectId } from "@marimo-team/host-protocol/Schemas";
-import * as Guide from "../src/features/guide.ts";
+import * as Guide from "../src/extensions/guide.ts";
 
-const guide = (
-  id: string,
-  layer: Guide.Layer,
-  languages: ReadonlyArray<string> | null,
-  projectId: string | null = null,
-): Guide.Guide => ({
-  id,
-  layer,
-  project_id: projectId === null ? null : ProjectId.make(projectId),
-  languages,
-  source: id,
-  title: id,
-  body: `${id} body`,
+const text = (id: string) => ({ id, source: id, title: id, body: `${id} body` });
+const project = (id: string, projectId: string): Guide.Guide => ({
+  ...text(id),
+  layer: "project",
+  project_id: ProjectId.make(projectId),
 });
 
 describe("Guide.compose", () => {
-  const guides = [
-    guide("project-a", "project", null, "a"),
-    guide("engine-lua", "engine", ["lua"]),
-    guide("host", "host", null),
-    guide("engine-sql", "engine", ["sql"]),
-    guide("project-b", "project", null, "b"),
+  const guides: ReadonlyArray<Guide.Guide> = [
+    project("project-a", "a"),
+    { ...text("engine-lua"), layer: "engine", languages: ["lua"] },
+    { ...text("host"), layer: "host", languages: null },
+    { ...text("engine-sql"), layer: "engine", languages: ["sql"] },
+    project("project-b", "b"),
   ];
 
   it("layers the host, matching engines, project, and notebook guides in order", () => {

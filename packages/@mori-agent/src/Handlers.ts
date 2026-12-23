@@ -15,6 +15,7 @@ import * as Events from "@mori/clients/Events";
 import * as Session from "@mori/clients/Session";
 import { StaleBindingProblem } from "@mori/protocol/Bindings";
 import * as Canvas from "@mori/protocol/Canvas";
+import type * as Config from "@mori/protocol/Config";
 import * as Guide from "@mori/protocol/Guide";
 import { StaleRelationProblem } from "@mori/protocol/Relations";
 import * as Values from "@mori/protocol/Values";
@@ -138,7 +139,7 @@ const catalog = (entry: Hosts.Host) => {
       layer: guide.layer,
       title: guide.title,
       source: guide.source,
-      languages: guide.languages,
+      languages: guide.layer === "project" ? null : guide.languages,
     })),
   };
 };
@@ -568,17 +569,13 @@ export const layer = toolkit.toLayer(
       });
 
     /**
-     * Replaces app config keys through `mori.notebook.configure`, records the new etag
+     * Sets and removes app config keys through `mori.notebook.configure`, records the new etag
      * as read, and waits until the stream shows the change.
      */
-    const configure = (
-      opened: Hosts.Opened,
-      base: string,
-      set: Readonly<Record<string, Schema.Json | null>>,
-    ) =>
+    const configure = (opened: Hosts.Opened, base: string, change: Config.Change) =>
       Effect.gen(function* () {
         const accepted = yield* reply((signal) =>
-          opened.session.client.configure({ base_etag: base, set }, { signal }),
+          opened.session.client.configure({ base_etag: base, ...change }, { signal }),
         );
         yield* reads.record(readKey(opened), {
           appConfig: accepted.document.app_config_etag,
@@ -1013,7 +1010,8 @@ export const layer = toolkit.toLayer(
         Effect.gen(function* () {
           const hasConfig =
             guide !== undefined ||
-            (config !== undefined && Object.keys(config).length > 0);
+            config?.set !== undefined ||
+            config?.remove !== undefined;
           if (
             changes === undefined &&
             canvas === undefined &&
@@ -1141,7 +1139,7 @@ export const layer = toolkit.toLayer(
                   canvas,
                 );
                 const outcome = yield* Effect.result(
-                  configure(opened, sent, { [Canvas.key]: json(patched) }),
+                  configure(opened, sent, { set: { [Canvas.key]: json(patched) } }),
                 );
                 if (outcome._tag === "Success") {
                   summary.canvas = json(
@@ -1163,19 +1161,17 @@ export const layer = toolkit.toLayer(
           }
 
           if (hasConfig) {
-            const keys = new Map<string, Schema.Json | null>(
-              Object.entries(config ?? {}),
-            );
-            if (guide !== undefined) {
-              keys.set(Guide.key, guide);
-            }
             const base = base_etag ?? (yield* reads.get(readKey(opened))).appConfig;
             if (base === null) {
               return yield* Effect.fail(
                 unread("the app config", "Call notebook_read, then retry the edit."),
               );
             }
-            const accepted = yield* configure(opened, base, Object.fromEntries(keys));
+            const { set = {}, remove = [] } = config ?? {};
+            const accepted = yield* configure(opened, base, {
+              set: typeof guide === "string" ? { ...set, [Guide.key]: guide } : set,
+              remove: guide === null ? [...remove, Guide.key] : remove,
+            });
             summary.guide = json(accepted.document.app_config[Guide.key] ?? null);
             saved = accepted.saved;
           }

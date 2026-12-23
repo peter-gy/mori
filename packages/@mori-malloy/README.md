@@ -68,4 +68,4 @@ The host publishes `mori.syntax` with language `malloy`. Each given whose defaul
 
 A composite host supplies a spool, and `%%malloy` cells run in a private Malloy host. The cell form `orders = mori.load("<handle>")` binds a value another engine staged. A table becomes a DuckDB table and a source named `orders`, and a number, string, or boolean becomes a given that cells read as `$orders`. The form `mori.export(name)` captures a query's or a source's rows as an Arrow table and a given's value as JSON. [Composite documents](../@mori-compose/README.md)
 
-Read a published variable with `GET /api/marimo/v1/notebooks/{id}/value`. A source or a query is served as Arrow IPC and a given as JSON.
+Read a published variable with `GET /api/marimo/v1/extensions/mori.value/notebooks/{id}/value`. A source or a query is served as Arrow IPC and a given as JSON.

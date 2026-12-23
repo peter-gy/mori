@@ -134,7 +134,7 @@ def main():
                 "uv", "run", "--locked", "--project", str(suite), "--with", "pyarrow==22.0.0",
                 "python", "-m", "pytest",
                 "-c", str(suite / "pyproject.toml"), str(suite), str(protocol / "experimental"),
-                str(mori / "features"), "--record", str(record), "--slow", *profile,
+                str(mori / "extensions"), "--record", str(record), "--slow", *profile,
             ], env=env, timeout=300).returncode
         finally:
             for host in reversed(processes):

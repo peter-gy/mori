@@ -421,7 +421,7 @@ const relationGateway = Gateway.layer({
     const path = new URL(request.url).pathname;
     assert.match(
       path,
-      /^\/api\/hosts\/(py|other)\/marimo\/notebooks\/n1\/executions\/a-forecast\/relation\/query$/,
+      /^\/api\/hosts\/(py|other)\/marimo\/extensions\/mori\.relation\/notebooks\/n1\/executions\/a-forecast\/query$/,
     );
     return Promise.resolve(
       Response.json({

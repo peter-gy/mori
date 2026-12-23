@@ -1,6 +1,6 @@
 # @mori/relations
 
-`@mori/relations` captures a table's rows in memory and answers the [relation queries](../@mori-protocol/features/relations/spec.md#query) of the `mori.relation` feature over them, so a host without a database engine can serve table pages and profiles.
+`@mori/relations` captures a table's rows in memory and answers the [relation queries](../@mori-protocol/extensions/relations/spec.md#query) of the `mori.relation` feature over them, so a host without a database engine can serve table pages and profiles.
 
 ```ts
 import * as Rows from "@mori/relations";

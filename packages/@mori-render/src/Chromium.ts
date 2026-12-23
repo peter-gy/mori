@@ -40,7 +40,7 @@ const origin = "http://render.mori.invalid";
 
 /** The gateway path of a relation query, with the host path it forwards. */
 const relationQuery =
-  /^\/api\/hosts\/[A-Za-z0-9_-]+\/marimo(\/notebooks\/[^/]+\/executions\/[^/]+\/relation\/query)$/;
+  /^\/api\/hosts\/[A-Za-z0-9_-]+\/marimo(\/extensions\/mori\.relation\/notebooks\/[^/]+\/executions\/[^/]+\/query)$/;
 
 /** How long the page's relation queries stay quiet before a capture. */
 const quiet = 150;

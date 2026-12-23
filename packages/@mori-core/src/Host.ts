@@ -33,6 +33,7 @@ import { Context, Effect, Exit, Layer, Option, Scope, Semaphore } from "effect";
 import * as NodeFs from "node:fs";
 import * as NodePath from "node:path";
 import type * as Bindings from "@mori/protocol/Bindings";
+import type * as Config from "@mori/protocol/Config";
 import type * as Guide from "@mori/protocol/Guide";
 import type * as Relations from "@mori/protocol/Relations";
 import type * as Backend from "./Backend.ts";
@@ -352,12 +353,9 @@ export interface Interface {
   readonly cancel: (
     call: Call<{ readonly runId: string }>,
   ) => Effect.Effect<Protocol.Run, Problem>;
-  /** Replaces app config keys if the app config is still the one the client read. */
+  /** Sets and removes app config keys if the app config is still the one the client read. */
   readonly configure: (
-    call: Call<{
-      readonly baseEtag: string;
-      readonly set: Readonly<Record<string, Protocol.Json | null>>;
-    }>,
+    call: Call<{ readonly baseEtag: string; readonly change: Config.Change }>,
   ) => Effect.Effect<Protocol.EditResponse, Problem>;
   /** Commits a value to a named binding if its runtime and revision still match. */
   readonly commitBinding: (
@@ -554,7 +552,6 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         id,
         layer: "project",
         project_id: listed.id,
-        languages: null,
         source: "AGENTS.md",
         title: `Project ${listed.name}`,
         body: found.text,
@@ -1276,7 +1273,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         key,
         { notebookId, body },
         withNotebook(notebookId, (handle) =>
-          handle.configure(body.baseEtag, body.set, key),
+          handle.configure(body.baseEtag, body.change, key),
         ),
       ),
 

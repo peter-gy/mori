@@ -1,6 +1,6 @@
 # mori
 
-mori is a local data workspace for people and coding agents who build and explore reactive documents. It serves multiple runtimes as hosts over the [marimo host protocol](https://github.com/marimo-team/marimo/blob/748136961df0b38703f1306b815d152c49d29582/protocols/host/spec.md), the wire protocol of the reactive Python notebook [marimo](https://marimo.io/), and opens their documents in linked browser views or headless agent tools. A document is what one notebook file holds, such as a `.py`, `.mori`, or `.sql` file, and the Notebook, Canvas, Graph, and other views each show the same document. The project is experimental.
+mori is a local data workspace for people and coding agents who build and explore reactive documents. It serves multiple runtimes as hosts over the [marimo host protocol](https://github.com/marimo-team/marimo/blob/0daeb3a54395f6cc4841ddf96460097daf1cbf15/protocols/host/spec.md), the wire protocol of the reactive Python notebook [marimo](https://marimo.io/), and opens their documents in linked browser views or headless agent tools. A document is what one notebook file holds, such as a `.py`, `.mori`, or `.sql` file, and the Notebook, Canvas, Graph, and other views each show the same document. The project is experimental.
 
 ![Canvas view of the coffee.mori composite document showing DuckDB, JavaScript, Malloy, Lua, Markdown, and linked-document cells running live with dependency edges flowing into a stacked bar chart](docs/images/canvas.png)
 

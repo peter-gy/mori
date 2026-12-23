@@ -54,7 +54,8 @@ const importFile = HttpApiEndpoint.post("import", "/", {
   .annotate(OpenApi.Identifier, "mori.files.import")
   .annotate(OpenApi.Summary, "Import a data file and register its notebook");
 
-/** The file extension's routes, on a project that imports files. */
-export const groups = [projectGroup("mori.files", [formats, importFile])] as const;
-
-export default defineHostExtension({ name: "mori.files", groups });
+export default defineHostExtension({
+  name: "mori.files",
+  objects: [],
+  groups: [projectGroup("mori.files", [formats, importFile])],
+});

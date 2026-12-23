@@ -151,7 +151,7 @@ const serve = Effect.fnUntraced(function* (host: Host.Interface) {
   ) =>
     Effect.promise(() =>
       fetch(
-        `${apiUrl}/notebooks/${notebookId}/executions/${executionId}/relation/${action}`,
+        `${apiUrl}/extensions/mori.relation/notebooks/${notebookId}/executions/${executionId}/${action}`,
         {
           method: "POST",
           headers: {
@@ -269,10 +269,12 @@ it.live(
         Effect.provide(FetchHttpClient.layer),
       );
       expect(
-        yield* client.Notebook.queryRelation({
-          params: { notebookId, executionId },
-          payload: { revision: relation.revision, query: page },
-        }).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch)),
+        yield* client["mori.relation"]
+          .query({
+            params: { notebookId, executionId },
+            payload: { revision: relation.revision, query: page },
+          })
+          .pipe(Effect.provideService(FetchHttpClient.Fetch, fetch)),
       ).toEqual(firstPage);
       for (const query of [
         { ...page, limit: 1001 },

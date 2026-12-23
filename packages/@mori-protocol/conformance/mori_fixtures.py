@@ -26,10 +26,10 @@ ROOT = Path(__file__).resolve().parents[3]
 BUNDLE = "application/vnd.marimo+mimebundle"
 
 HURL_READ = "\n\n".join((
-    "GET {{js_api}}/notebooks/{{source}}/value?name=price&execution_id=unknown&update=0\n"
+    "GET {{js_api}}/extensions/mori.value/notebooks/{{source}}/value?name=price&execution_id=unknown&update=0\n"
     "Authorization: Bearer {{js_token}}\nHTTP 412\n[Captures]\n"
     'bound_by: jsonpath "$.variable.revision.execution_id"',
-    "GET {{js_api}}/notebooks/{{source}}/value?name=price&execution_id={{bound_by}}&update=0\n"
+    "GET {{js_api}}/extensions/mori.value/notebooks/{{source}}/value?name=price&execution_id={{bound_by}}&update=0\n"
     "Authorization: Bearer {{js_token}}\nHTTP 200",
 ))
 
@@ -117,6 +117,11 @@ def mori_problem(response, status: int, kind: str) -> dict[str, Any]:
     assert value["status"] == status
     assert value["type"] == f"urn:mori:problem:{kind}"
     return value
+
+
+def extension_path(notebook: dict[str, Any], name: str) -> str:
+    """The path below which the extension `name` mounts its routes for a notebook."""
+    return f"/extensions/{name}" + notebook_path(notebook)
 
 
 def _bundle(media: dict[str, Any] | None) -> tuple[dict[str, Any], dict[str, Any]] | None:

@@ -87,7 +87,7 @@ function request(
   revision = relation.revision,
 ) {
   return fetch(
-    `${s.url}/notebooks/${s.handle.id}/executions/${relation.execution_id}/relation/query`,
+    `${s.url}/extensions/mori.relation/notebooks/${s.handle.id}/executions/${relation.execution_id}/query`,
     {
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
@@ -110,7 +110,7 @@ function exportRequest(
   revision = relation.revision,
 ) {
   return fetch(
-    `${s.url}/notebooks/${s.handle.id}/executions/${relation.execution_id}/relation/export`,
+    `${s.url}/extensions/mori.relation/notebooks/${s.handle.id}/executions/${relation.execution_id}/export`,
     {
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },

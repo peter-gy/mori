@@ -27,7 +27,7 @@
  */
 import { Clock, Duration, Effect, Queue, Scope, Stream } from "effect";
 import type { Cause, Semaphore } from "effect";
-import { objectDefinitions } from "@mori/protocol";
+import { kindOf, objectDefinitions } from "@mori/protocol";
 import type * as Protocol from "./Protocol.ts";
 
 /** One event and where it belongs. */
@@ -202,7 +202,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
 export interface Filter {
   /** The notebook stream's notebook, or null for the catalog stream. */
   readonly notebookId: string | null;
-  /** The kinds to send, or null for every kind. A kind also selects `<kind>.removed`. */
+  /** The kinds to send, or null for every kind. A kind selects every event about it. */
   readonly kinds: ReadonlySet<string> | null;
   /** Narrows a notebook stream to one run, its executions, and their items. */
   readonly runId: string | null;
@@ -224,10 +224,6 @@ const kindsOn = (stream: "catalog" | "notebook") =>
 const catalogKinds = kindsOn("catalog");
 const notebookKinds = kindsOn("notebook");
 notebookKinds.add("custom");
-
-/** The kind an event describes, so `cell.removed` is a `cell` event. */
-export const kindOf = (event: string): string =>
-  event.endsWith(".removed") ? event.slice(0, -".removed".length) : event;
 
 /**
  * Whether `entry` passes `filter`.

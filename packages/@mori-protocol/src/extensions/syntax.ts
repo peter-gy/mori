@@ -273,7 +273,6 @@ export function encode(text: string, quoted: Quoted | null): string {
 
 export default defineHostExtension({
   name: "mori.syntax",
-  objects: [
-    { kind: "mori.syntax", schema: Syntax, streams: ["notebook"], removable: false },
-  ],
+  objects: [{ kind: "mori.syntax", put: Syntax, streams: ["notebook"] }],
+  groups: [],
 });

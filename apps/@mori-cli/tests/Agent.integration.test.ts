@@ -2169,7 +2169,7 @@ describe("Hurl notebooks over MCP", () => {
     try {
       const source = await create("made.mori", {
         make: '%%hurl\nPOST {{js_api}}/notebooks\nAuthorization: Bearer {{js_token}}\nIdempotency-Key: {{newUuid}}\n{"project_id": "js", "path": "made-{{newUuid}}.js"}\nHTTP 201\n[Captures]\nnotebook: jsonpath "$.id"',
-        look: "%%hurl\nGET {{js_api}}/notebooks/{{notebook}}/value?name=x&execution_id=e&update=0\nAuthorization: Bearer {{js_token}}\nHTTP *\n[Captures]\nanswer: status",
+        look: "%%hurl\nGET {{js_api}}/extensions/mori.value/notebooks/{{notebook}}/value?name=x&execution_id=e&update=0\nAuthorization: Bearer {{js_token}}\nHTTP *\n[Captures]\nanswer: status",
       });
       const linking = await create("made-link.mori", {
         link: "%%link ./made.mori\nanswer = answer",
@@ -2296,7 +2296,7 @@ describe("Hurl notebooks over MCP", () => {
 
       const scratch = await text("notebook_run", {
         ...target,
-        code: "GET {{js_api}}/notebooks/nb-0000000000000000/value?name=x&execution_id=e&update=0\nAuthorization: Bearer {{js_token}}\nHTTP 404",
+        code: "GET {{js_api}}/extensions/mori.value/notebooks/nb-0000000000000000/value?name=x&execution_id=e&update=0\nAuthorization: Bearer {{js_token}}\nHTTP 404",
       });
       expect(scratch).toContain("***");
       expect(
