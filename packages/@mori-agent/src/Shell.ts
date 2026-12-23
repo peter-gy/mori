@@ -95,7 +95,7 @@ export const run = (options: Options, args: ReadonlyArray<string>) =>
       const found = yield* hosts.hosts;
       return {
         ok: true,
-        output: `${Mcp.instructions(found.hosts)}\n\n${usage(names)}\n`,
+        output: `${Mcp.instructions(found)}\n\n${usage(names)}\n`,
       } satisfies Outcome;
     }
     if (first === "skill") {

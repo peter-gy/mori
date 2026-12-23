@@ -10,7 +10,8 @@ import * as Host from "@mori/core/Host";
 import * as Http from "@mori/core/Http";
 import * as Protocol from "@mori/core/Protocol";
 import * as MockBackend from "@mori/core/testing/MockBackend";
-import { Deferred, Effect, Fiber, Layer } from "effect";
+import { Deferred, Effect, Fiber, Layer, Ref } from "effect";
+import * as Failure from "../src/Failure.ts";
 import * as Hosts from "../src/Hosts.ts";
 
 const token = "hosts";
@@ -92,6 +93,7 @@ const reading = (url: string) =>
           name: "direct",
           url,
           token,
+          sharesDisk: true,
           connect: (attachment: Session.Attachment) =>
             Session.connect({ url, token, attachment, fetch: counting }),
         },
@@ -128,5 +130,47 @@ it.live("closes the catalog stream of a look that was interrupted", () =>
     yield* Fiber.interrupt(look);
 
     yield* Deferred.await(idle);
+  }).pipe(Effect.scoped),
+);
+
+it.live("keeps connected hosts through a look that failed, and says that it did", () =>
+  Effect.gen(function* () {
+    const url = yield* Effect.promise(serve);
+    const failure = Failure.local(
+      "Could not look for hosts",
+      "The scan broke",
+      "Retry",
+    );
+    const broken = yield* Ref.make(false);
+    const hosts = yield* Hosts.make(
+      { name: "agent" },
+      Effect.gen(function* () {
+        if (yield* Ref.get(broken)) {
+          return yield* Effect.fail(failure);
+        }
+        return [
+          {
+            id: "direct",
+            name: "direct",
+            url,
+            token,
+            sharesDisk: true,
+            connect: (attachment: Session.Attachment) =>
+              Session.connect({ url, token, attachment }),
+          },
+        ];
+      }),
+    );
+    const [connected] = (yield* hosts.hosts).hosts;
+
+    yield* Ref.set(broken, true);
+    const look = yield* hosts.hosts;
+    expect(look.failure).toEqual(failure);
+    expect(look.hosts).toHaveLength(1);
+    expect(look.hosts[0]?.catalog).toBe(connected?.catalog);
+    expect(connected?.catalog.state.phase).toBe("live");
+
+    // A host that look could not list may still run.
+    expect(yield* Effect.flip(hosts.host("other"))).toEqual(failure);
   }).pipe(Effect.scoped),
 );

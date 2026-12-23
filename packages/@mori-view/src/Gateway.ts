@@ -237,7 +237,11 @@ const Problem = Schema.Struct({
   error: Schema.optional(Schema.String),
 });
 
-const reasonOf = Effect.fnUntraced(function* (response: Response, fallback: string) {
+/** The code and reason a refusal of the gateway carries. */
+export const reasonOf = Effect.fnUntraced(function* (
+  response: Response,
+  fallback: string,
+) {
   const body = yield* Effect.promise(() => response.text().catch(() => "{}"));
   const problem = yield* Schema.decodeEffect(Schema.fromJsonString(Problem))(body).pipe(
     Effect.orElseSucceed(() => ({ code: undefined, error: undefined })),

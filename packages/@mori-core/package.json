@@ -22,6 +22,7 @@
     "./Http": "./src/Http.ts",
     "./Ids": "./src/Ids.ts",
     "./Notebook": "./src/Notebook.ts",
+    "./LayoutFile": "./src/LayoutFile.ts",
     "./Protocol": "./src/Protocol.ts",
     "./Retained": "./src/Retained.ts",
     "./Runner": "./src/Runner.ts",

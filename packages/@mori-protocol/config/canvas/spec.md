@@ -34,3 +34,5 @@ A notebook without `mori.canvas` shows dependency layers down with no frames. Ea
 ## Notebooks a host cannot configure
 
 A host that does not list `mori.notebook.configure`, such as `marimo edit`, keeps no canvas in its documents. A mori client then keeps the canvas of a notebook file at `layouts/<notebook stem>.canvas.json` beside the file, as marimo keeps grid and slide layouts, with the same JSON as `mori.canvas`.
+
+Only a missing file is an empty canvas. A client that cannot read or decode the file, such as one a newer version wrote, reports it and leaves it as it is. A client replaces the file only while it is still the revision it read, and otherwise applies its change to the new one, so writers in different processes keep each other's changes.

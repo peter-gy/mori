@@ -663,7 +663,10 @@ export const layer = toolkit.toLayer(
           return json({
             hosts: listed,
             unreachable: found.unreachable,
-            next: "Call notebook_read with a host id and a notebook's id or path.",
+            discovery_failure: found.failure,
+            next:
+              found.failure?.next ??
+              "Call notebook_read with a host id and a notebook's id or path.",
           });
         }),
 
@@ -753,9 +756,15 @@ export const layer = toolkit.toLayer(
             order: state.document?.order_etag,
             appConfig: state.document?.app_config_etag,
           });
+          // A canvas file that did not read leaves the rest of the notebook readable.
           const canvas = opened.record.operations.includes("mori.notebook.configure")
-            ? digest.canvas
-            : ((yield* layouts.read(opened)) ?? digest.canvas);
+            ? { canvas: digest.canvas }
+            : yield* layouts.read(opened).pipe(
+                Effect.match({
+                  onSuccess: (stored) => ({ canvas: stored ?? digest.canvas }),
+                  onFailure: (canvas_failure) => ({ canvas: null, canvas_failure }),
+                }),
+              );
           const seen = yield* reads.seen;
           const sections = guideOf(opened).sections;
           const unseen = sections.filter(
@@ -773,7 +782,7 @@ export const layer = toolkit.toLayer(
               ),
             },
             ...rest,
-            canvas,
+            ...canvas,
             cursor: opened.session.cursor,
           });
         }),

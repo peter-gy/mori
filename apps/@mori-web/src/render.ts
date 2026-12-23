@@ -111,7 +111,9 @@ if (container !== null && canvas !== undefined) {
     Effect.provide(
       Layer.mergeAll(
         Notebook.Live.toLayer(Effect.succeed(() => Stream.make(snapshot))),
-        Layout.Live.toLayer(Effect.succeed(() => Stream.make(null))),
+        Layout.Live.toLayer(
+          Effect.succeed(() => Stream.make({ _tag: "InNotebook" as const })),
+        ),
         // A render never edits, but the view holds the commands it would edit with.
         Notebook.Configure.layer,
         Notebook.Edit.layer,

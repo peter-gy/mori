@@ -18,7 +18,7 @@ import * as Tools from "../src/Tools.ts";
 const makeStubHosts = (advertisedOps: ReadonlySet<string>): Hosts.Interface => ({
   name: "test-agent",
   identity: "test-agent-id",
-  hosts: Effect.succeed({ hosts: [], unreachable: [] }),
+  hosts: Effect.succeed({ hosts: [], unreachable: [], failure: null }),
   host: (id) =>
     Effect.fail(
       Failure.local(

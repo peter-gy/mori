@@ -26,14 +26,14 @@ import * as NodeFsPromises from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as Session from "@mori/clients/Session";
 import * as Gateway from "@mori/gateway/Gateway";
-import * as Canvas from "@mori/protocol/Canvas";
+import * as LayoutFile from "@mori/core/LayoutFile";
 import { discoverHosts } from "@marimo-team/client/node";
 import * as Cache from "@mori/render/Cache";
 import * as Chromium from "@mori/render/Chromium";
 import * as Endpoint from "@mori/render/Endpoint";
 import * as Raster from "@mori/render/Raster";
 import * as Render from "@mori/render/Render";
-import { Context, Effect, Layer, Option, Schema, Scope } from "effect";
+import { Context, Effect, Layer, Schema, Scope } from "effect";
 import * as Failure from "./Failure.ts";
 import * as Files from "./Files.ts";
 import * as Hosts from "./Hosts.ts";
@@ -86,28 +86,40 @@ export const hosts = (options: Options) =>
     Hosts.Service,
     Hosts.make(
       options,
-      Effect.promise(async (): Promise<ReadonlyArray<Hosts.Found>> => {
-        const records: Array<Discovered> = [];
-        if (options.url !== undefined) {
-          records.push({
-            name: "direct",
-            url: apiUrl(options.url),
-            token: options.token ?? "",
-          });
-        } else {
-          for await (const record of discoverHosts()) {
-            records.push({ name: record.name, url: record.url, token: record.token });
+      Effect.tryPromise({
+        try: async (): Promise<ReadonlyArray<Hosts.Found>> => {
+          const records: Array<Discovered> = [];
+          if (options.url !== undefined) {
+            records.push({
+              name: "direct",
+              url: apiUrl(options.url),
+              token: options.token ?? "",
+            });
+          } else {
+            for await (const record of discoverHosts()) {
+              records.push({ name: record.name, url: record.url, token: record.token });
+            }
           }
-        }
-        return named(records)
-          .filter(
-            (host) => options.only === undefined || options.only.includes(host.id),
-          )
-          .map((host) => ({
-            ...host,
-            connect: (attachment) =>
-              Session.connect({ url: host.url, token: host.token, attachment }),
-          }));
+          return named(records)
+            .filter(
+              (host) => options.only === undefined || options.only.includes(host.id),
+            )
+            .map((host) => ({
+              ...host,
+              // A URL can lead to another machine, whose paths mean nothing here.
+              sharesDisk: options.url === undefined,
+              connect: (attachment) =>
+                Session.connect({ url: host.url, token: host.token, attachment }),
+            }));
+        },
+        catch: (error) =>
+          Failure.local(
+            "Could not look for hosts",
+            error instanceof Error ? error.message : String(error),
+            options.url === undefined
+              ? "Call catalog again. Hosts may be running that this answer leaves out."
+              : "Pass the host's API URL or origin as --url.",
+          ),
       }),
     ),
   );
@@ -145,22 +157,28 @@ export const files = Layer.succeed(
   }),
 );
 
-const decodeCanvas = Schema.decodeUnknownOption(Schema.fromJsonString(Canvas.Canvas));
-
-/** The layout file of an open notebook, or null for a notebook without a file. */
-const layoutFile = (opened: Hosts.Opened) => {
+/** The project directory and path of a notebook whose layout file is on this disk. */
+const located = (opened: Hosts.Opened) => {
   const root = opened.host.catalog.state.projects.get(opened.record.project_id)?.root;
-  return root === undefined || root === null || opened.record.path === null
+  const { path } = opened.record;
+  return !opened.host.sharesDisk || root === undefined || root === null || path === null
     ? null
-    : NodePath.join(root, Canvas.layoutFile(opened.record.path));
+    : { root, path };
 };
 
-const readLayout = (file: string) =>
-  Effect.promise(() =>
-    NodeFsPromises.readFile(file, "utf8").then(
-      (text) => Option.getOrElse(decodeCanvas(text), () => Canvas.empty),
-      () => Canvas.empty,
-    ),
+const layoutFailure = (
+  title: string,
+  error:
+    | LayoutFile.LayoutUnreadable
+    | LayoutFile.LayoutStale
+    | LayoutFile.LayoutUnwritable,
+) =>
+  Failure.local(
+    title,
+    error.message,
+    error._tag === "LayoutUnreadable"
+      ? "Tell the person which file it is. Nothing overwrites it, so they can repair it or move it away."
+      : "Call notebook_read, then try again.",
   );
 
 /** Layout files on this machine's disk, beside the notebooks. */
@@ -168,34 +186,42 @@ export const layouts = Layer.succeed(
   Layouts.Service,
   Layouts.Service.of({
     read: (opened) => {
-      const file = layoutFile(opened);
-      return file === null ? Effect.succeed(null) : readLayout(file);
-    },
-    edit: (opened, change) =>
-      Effect.gen(function* () {
-        const file = layoutFile(opened);
-        if (file === null) {
-          return yield* Effect.fail(
-            Failure.local(
-              "This notebook keeps no canvas",
-              `Host ${opened.host.id} does not offer mori.notebook.configure, and the notebook has no file to keep a canvas beside.`,
-              "Arrange a notebook that has a path, or one on a mori host.",
+      const at = located(opened);
+      return at === null
+        ? Effect.succeed(null)
+        : LayoutFile.read(at.root, at.path).pipe(
+            Effect.map(({ canvas }) => canvas),
+            Effect.mapError((error) =>
+              layoutFailure("The canvas could not be read", error),
             ),
           );
-        }
-        const canvas = change(yield* readLayout(file));
-        // The file is replaced in one step, so a reader never sees half of it.
-        yield* Effect.promise(async () => {
-          await NodeFsPromises.mkdir(NodePath.dirname(file), { recursive: true });
-          const staged = `${file}.${process.pid}.tmp`;
-          await NodeFsPromises.writeFile(
-            staged,
-            `${JSON.stringify(canvas, null, 2)}\n`,
-          );
-          await NodeFsPromises.rename(staged, file);
-        });
-        return { canvas, stored: file };
-      }),
+    },
+    edit: (opened, change) => {
+      const at = located(opened);
+      if (at === null) {
+        return Effect.fail(
+          Layouts.nowhere(
+            opened,
+            opened.host.sharesDisk
+              ? "The notebook has no file to keep a canvas beside."
+              : "The host was named by its URL, so its files may be on another machine.",
+          ),
+        );
+      }
+      if (!opened.record.operations.includes("notebook.edit")) {
+        return Effect.fail(
+          Failure.local(
+            "The canvas was not saved",
+            "The notebook does not permit edits.",
+            "Check the notebook's `operations` in catalog.",
+          ),
+        );
+      }
+      return LayoutFile.edit(at.root, at.path, change).pipe(
+        Effect.map(({ canvas, path }) => ({ canvas, stored: path })),
+        Effect.mapError((error) => layoutFailure("The canvas was not saved", error)),
+      );
+    },
   }),
 );
 

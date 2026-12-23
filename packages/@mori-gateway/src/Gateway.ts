@@ -46,54 +46,23 @@ import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import * as NodeZlib from "node:zlib";
-import { EventUnreadable, StreamRefused } from "@mori/clients/Client";
-import * as Session from "@mori/clients/Session";
 import { proxyAllowlist } from "@mori/protocol";
 import { parquetMediaType } from "@mori/protocol/Relations";
-import { discoverHosts } from "@marimo-team/client/node";
+import * as Access from "@mori/core/Access";
 import { stateDir } from "@mori/core/Discovery";
-import type { HostRecordOutput } from "@mori/protocol/Schemas";
-import * as Canvas from "@mori/protocol/Canvas";
+import type { Context } from "effect";
 import { Effect, Option, Schema } from "effect";
+import * as Connections from "./Connections.ts";
+import * as Layouts from "./Layouts.ts";
 import * as NotebookLinks from "./NotebookLinks.ts";
+
+export type { ManagedHost } from "./Connections.ts";
 
 /** The gateway could not start. */
 export class GatewayError extends Schema.TaggedError<GatewayError>()("GatewayError", {
   message: Schema.String,
   cause: Schema.Defect(),
 }) {}
-
-/** Where a host came from. */
-export type Source = "managed" | "local" | "manual";
-
-/** A host as the browser sees it, without its token. */
-export interface HostSummary {
-  /** A connection id. For discovered hosts it names one serving process. */
-  readonly id: string;
-  /** A label to show people, such as `DuckDB + SQLite`. */
-  readonly name: string;
-  /** The host's API base URL. */
-  readonly url: string;
-  readonly source: Source;
-  /** The engine behind the host, such as `sql`, `js`, or `python`. */
-  readonly engine: string;
-  /** One sentence about what the host serves. */
-  readonly description: string | null;
-  /** The serving process, for discovered hosts. */
-  readonly pid: number | null;
-}
-
-/** A host the gateway's own program started and keeps alive. */
-export interface ManagedHost {
-  /** A short URL-safe id, such as `sql`. */
-  readonly id: string;
-  readonly name: string;
-  readonly url: string;
-  readonly token: string;
-  /** An engine label for clients that recognize the runtime. */
-  readonly engine?: string | undefined;
-  readonly description?: string | undefined;
-}
 
 /** How to run a gateway. */
 export interface Options {
@@ -109,7 +78,7 @@ export interface Options {
    */
   readonly publicOrigins?: ReadonlyArray<string> | undefined;
   /** Hosts to list first, with the credentials to reach them. */
-  readonly hosts?: ReadonlyArray<ManagedHost> | undefined;
+  readonly hosts?: ReadonlyArray<Connections.ManagedHost> | undefined;
   /** Whether to list hosts from local discovery records. Defaults to true. */
   readonly discover?: boolean | undefined;
   /** The marimo state directory to discover hosts in. */
@@ -153,21 +122,6 @@ export interface Served {
   readonly links: ReadonlyArray<string>;
 }
 
-interface Connection {
-  readonly summary: HostSummary;
-  readonly token: string;
-}
-
-const hashId = (value: string) =>
-  NodeCrypto.createHash("sha256").update(value).digest("hex").slice(0, 16);
-
-const matches = (actual: string | undefined, expected: string) => {
-  const value = Buffer.from(actual ?? "");
-  const target = Buffer.from(expected);
-
-  return value.length === target.length && NodeCrypto.timingSafeEqual(value, target);
-};
-
 const json = (
   response: NodeHttp.ServerResponse,
   status: number,
@@ -183,8 +137,13 @@ const json = (
     .end(JSON.stringify(body));
 };
 
-/** The largest `POST /api/hosts` body the gateway reads. */
-const registrationLimit = 64 * 1024;
+const answer = (
+  response: NodeHttp.ServerResponse,
+  { status, body }: Connections.Answer,
+) => json(response, status, body);
+
+/** The largest body the gateway reads for a route of its own. */
+const ownLimit = 1024 * 1024;
 
 /** The largest body the gateway forwards to a host, the limit `@mori/core` reads. */
 const proxyLimit = 16 * 1024 * 1024;
@@ -242,42 +201,21 @@ const tooLarge = (
   }
 };
 
+const settled = (effect: Effect.Effect<Connections.Answer, Connections.Refusal>) =>
+  Effect.catch(effect, (error) => Effect.succeed(Connections.refused(error)));
+
 /** What `POST /api/hosts` takes. */
-const ConnectInput = Schema.Struct({
-  url: Schema.String,
-  token: Schema.String,
-  name: Schema.optionalKey(Schema.String),
-});
-const decodeConnectInput = Schema.decodeUnknownSync(
-  Schema.fromJsonString(ConnectInput),
+const decodeConnectInput = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      url: Schema.String.check(
+        Schema.makeFilter((url) => Connections.isApiUrl(url) || "Not an API URL"),
+      ),
+      token: Schema.String,
+      name: Schema.optional(Schema.String),
+    }),
+  ),
 );
-
-const decodeLayout = Schema.decodeUnknownOption(Schema.fromJsonString(Canvas.Canvas));
-const decodeLayoutWrite = Schema.decodeUnknownOption(
-  Schema.fromJsonString(Schema.Struct({ base: Schema.String, canvas: Canvas.Canvas })),
-);
-
-const normalizeUrl = (input: string) => {
-  const url = new URL(input);
-
-  if (
-    !["http:", "https:"].includes(url.protocol) ||
-    url.username ||
-    url.password ||
-    url.search ||
-    url.hash
-  ) {
-    throw new Error("Use an HTTP or HTTPS API URL without credentials or a query.");
-  }
-
-  return url.href.replace(/\/+$/, "");
-};
-
-// `marimo edit` runs Python. mori hosts name themselves `mori-<engine>`.
-const engineOf = (record: HostRecordOutput) =>
-  record.name === "marimo"
-    ? "python"
-    : (/^mori-(.+)$/.exec(record.name)?.[1] ?? "unknown");
 
 const types = new Map([
   [".html", "text/html; charset=utf-8"],
@@ -313,48 +251,6 @@ function acceptsGzip(header: string | undefined) {
   return accepted > 0 && accepted <= 1;
 }
 
-async function readCatalog(url: string, token: string, signal: AbortSignal) {
-  const session = new Session.HostSession(
-    Session.connect({
-      url,
-      token,
-      fetch: (input, init) => fetch(input, { ...init, redirect: "error" }),
-    }),
-  );
-  const close = () => session.close();
-  signal.addEventListener("abort", close, { once: true });
-
-  try {
-    signal.throwIfAborted();
-    return await session.waitFor((state) => state.phase === "live", 4000);
-  } finally {
-    signal.removeEventListener("abort", close);
-    session.close();
-  }
-}
-
-/** Checks that the submitted credentials can read a complete catalog. */
-async function catalogError(url: string, token: string, signal: AbortSignal) {
-  try {
-    await readCatalog(url, token, signal);
-    return undefined;
-  } catch (error) {
-    if (Schema.is(StreamRefused)(error)) {
-      if (error.status === 401 || error.status === 403) {
-        return "The host refused the token. Check its credentials.";
-      }
-
-      return `${error.message}. Check the host's API URL.`;
-    }
-
-    if (Schema.is(EventUnreadable)(error)) {
-      return `The host sent a ${error.event} event this version of mori cannot read. Update mori.`;
-    }
-
-    return "Could not reach the host or read its catalog within 4 seconds.";
-  }
-}
-
 // Request headers, response headers, and media types derived from the protocol contract.
 // Everything else, cookies included, stays on the gateway origin.
 const forwarded = proxyAllowlist.requestHeaders;
@@ -363,9 +259,6 @@ const protocolTypes = proxyAllowlist.mediaTypes;
 
 const mediaType = (header: string | null) =>
   (header ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
-
-/** How long a discovery scan vouches for a local host before the next request rescans. */
-const recordLifetime = 1000;
 
 const isInside = (root: string, path: string) => {
   const inside = NodePath.relative(root, path);
@@ -381,360 +274,145 @@ const isInside = (root: string, path: string) => {
 const isLoopback = (origin: string) =>
   ["127.0.0.1", "localhost", "[::1]"].includes(new URL(origin).hostname);
 
-/**
- * Creates the gateway's request handler.
- *
- * `serve` wraps it in a loopback server. Tests drive it directly.
- */
-export function createHandler(options: Options & { readonly origin: () => string }) {
+const linkUnavailable: Connections.Answer = {
+  status: 404,
+  body: {
+    code: "notebook-link-unavailable",
+    error:
+      "The bookmarked document is unavailable. Check its host or reopen it from All hosts.",
+  },
+};
+
+const linkAmbiguous: Connections.Answer = {
+  status: 409,
+  body: {
+    code: "notebook-link-ambiguous",
+    error:
+      "More than one discovery record or catalog entry matches this document link.",
+  },
+};
+
+/** What a gateway's routes need from the program that serves it. */
+interface Serving extends Options {
+  /** The loopback origin, known once the server listens. */
+  readonly origin: () => string;
+  /** The services and log settings of the program. */
+  readonly context: Context.Context<never>;
+}
+
+/** Creates the request handler that {@link serve} wraps in a loopback server. */
+function createHandler(options: Serving) {
   const launchKey =
     options.launchKey ?? NodeCrypto.randomBytes(24).toString("base64url");
 
   const sessionToken = NodeCrypto.randomBytes(32).toString("base64url");
   const clientName = options.clientName ?? "mori-web";
-
-  const managed = new Map<string, Connection>(
-    (options.hosts ?? []).map((host) => [
-      host.id,
-      {
-        summary: {
-          id: host.id,
-          name: host.name,
-          url: normalizeUrl(host.url),
-          source: "managed",
-          engine: host.engine ?? "unknown",
-          description: host.description ?? null,
-          pid: process.pid,
-        },
-        token: host.token,
-      },
-    ]),
-  );
-
-  const manual = new Map<string, Connection>();
+  const bookmarks = options.stateDir ?? stateDir();
+  const connections = Connections.make({
+    hosts: options.hosts ?? [],
+    discover: options.discover ?? true,
+    stateDir: bookmarks,
+  });
+  const run = Effect.runPromiseWith(options.context);
+  /** Aborts the work of each request the gateway has not answered yet. */
   const inflight = new Set<AbortController>();
-  let local = new Map<string, Connection>();
-  let scannedAt = Number.NEGATIVE_INFINITY;
-  let scanning: ReturnType<typeof scan> | undefined;
   let closed = false;
 
-  const managedUrls = () => new Set([...managed.values()].map((c) => c.summary.url));
-
-  async function scan() {
-    const found = new Map<string, Connection>();
-    const urls = new Set<string>();
-    const ambiguous = new Set<string>();
-
-    if (options.discover === false) {
-      return { found, ambiguous };
-    }
-    const startedAt = Date.now();
-    const skip = managedUrls();
-
-    const discovered = discoverHosts(
-      options.stateDir === undefined ? {} : { stateDir: options.stateDir },
-    );
-
-    for await (const record of discovered) {
-      const url = normalizeUrl(record.url);
-
-      if (skip.has(url)) {
-        continue;
-      }
-      if (urls.has(url)) {
-        ambiguous.add(url);
-      }
-      urls.add(url);
-
-      const id = hashId(`${url}:${record.process.pid}:${record.process.started_at}`);
-      found.set(id, {
-        summary: {
-          id,
-          name: record.name,
-          url,
-          source: "local",
-          engine: engineOf(record),
-          description: null,
-          pid: record.process.pid,
-        },
-        token: record.token,
-      });
-    }
-
-    if (!closed) {
-      local = found;
-      scannedAt = startedAt;
-    }
-
-    return { found, ambiguous };
-  }
-
-  const rescan = () =>
-    (scanning ??= scan().finally(() => {
-      scanning = undefined;
-    }));
-
-  const listed = async () => {
-    const { found } = await rescan();
-
-    return [...managed.values(), ...found.values(), ...manual.values()].map(
-      (connection) => connection.summary,
-    );
-  };
-
-  /**
-   * The host behind `id`, with a discovered host's record checked again first.
-   *
-   * A local id names one record's URL, process id, and start time, and a scan keeps
-   * only records whose process is still running. Rescanning before a request, at most
-   * once per {@link recordLifetime} so reconnecting streams share a scan, keeps a
-   * token from reaching a process that took over the port after the host stopped.
-   */
-  const connection = async (id: string) =>
-    managed.get(id) ??
-    manual.get(id) ??
-    (Date.now() - scannedAt < recordLifetime ? local : (await rescan()).found).get(id);
-
-  // Recheck a local write after reading its body, since the host can stop while
-  // the client is still uploading. The request stays pinned to its original id.
-  const stillCurrent = async (host: Connection) => {
-    const { found, ambiguous } = await rescan();
-    const { id, name, url } = host.summary;
-    const current = found.get(id);
-
-    return (
-      !ambiguous.has(url) &&
-      !managed.has(id) &&
-      !manual.has(id) &&
-      current?.summary.name === name &&
-      current.token === host.token
-    );
-  };
-
-  async function notebookLink(
-    response: NodeHttp.ServerResponse,
+  /** Resolves a workspace address or a saved locator to a notebook of a current host. */
+  const notebookLink = (
     params: URLSearchParams,
-  ) {
-    const hostId = params.get("host");
-    const notebook = params.get("notebook");
-    const source = params.get("source");
-    const locator = source === null ? undefined : NotebookLinks.parse(source);
-    const unavailable = () =>
-      json(response, 404, {
-        code: "notebook-link-unavailable",
-        error:
-          "The bookmarked document is unavailable. Check its host or reopen it from All hosts.",
-      });
-    const conflict = () =>
-      json(response, 409, {
-        code: "notebook-link-ambiguous",
-        error:
-          "More than one discovery record or catalog entry matches this document link.",
-      });
+  ): Effect.Effect<Connections.Answer, Connections.Refusal> =>
+    Effect.gen(function* () {
+      const hostId = params.get("host");
+      const notebook = params.get("notebook");
+      const source = params.get("source");
+      const locator = source === null ? undefined : NotebookLinks.parse(source);
 
-    if (source !== null ? locator === undefined : !hostId || !notebook) {
-      json(response, 400, {
-        error: "Enter a document address or a valid source locator.",
-      });
-      return;
-    }
+      if (source !== null ? locator === undefined : !hostId || !notebook) {
+        return {
+          status: 400,
+          body: { error: "Enter a document address or a valid source locator." },
+        };
+      }
 
-    if (
-      locator === undefined &&
-      hostId !== null &&
-      (managed.has(hostId) || manual.has(hostId))
-    ) {
-      json(response, 200, { host: hostId, notebook, source: null });
-      return;
-    }
-
-    const { found, ambiguous } = await rescan();
-    const host =
-      locator === undefined
-        ? found.get(hostId ?? "")
-        : [...found.values()].find(
-            ({ summary }) =>
-              NotebookLinks.hostKey(summary.name, summary.url) === locator.host,
+      const host = yield* locator === undefined
+        ? connections.resolve(hostId ?? "", "write")
+        : connections.discovered(
+            ({ name, url }) => NotebookLinks.hostKey(name, url) === locator.host,
           );
-    if (host === undefined) {
-      unavailable();
-      return;
-    }
-    if (ambiguous.has(host.summary.url)) {
-      conflict();
-      return;
-    }
 
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    inflight.add(controller);
-    response.on("close", abort);
-
-    try {
-      // A catalog the host could not serve, a project it is still indexing, or a file
-      // that saves kept replacing says nothing about the bookmarked file, so the answer
-      // is a retryable 503, apart from the 404 of a file that is gone from a finished
-      // index.
-      const catalog = await readCatalog(
-        host.summary.url,
-        host.token,
-        controller.signal,
-      ).catch(() => undefined);
-
-      if (catalog === undefined) {
-        if (!controller.signal.aborted) {
-          json(response, 503, {
-            code: "notebook-link-catalog-unavailable",
-            error:
-              "The document's host did not answer with its documents. Try again shortly.",
-          });
-        }
-        return;
+      if (host.summary.source !== "local") {
+        return { status: 200, body: { host: host.summary.id, notebook, source: null } };
       }
-      const identity = NotebookLinks.hostKey(host.summary.name, host.summary.url);
-      const result = await NotebookLinks.resolve(
-        catalog,
-        identity,
-        options.stateDir ?? stateDir(),
-        locator ?? notebook ?? "",
+
+      const catalog = yield* connections.catalog(host);
+      const result = yield* Effect.promise(() =>
+        NotebookLinks.resolve(
+          catalog,
+          NotebookLinks.hostKey(host.summary.name, host.summary.url),
+          bookmarks,
+          locator ?? notebook ?? "",
+        ),
       );
+      // The host can stop while the gateway reads its catalog and files.
+      yield* connections.resolve(host.summary.id, "write");
 
-      if (controller.signal.aborted) {
-        return;
+      if (result.status === "found") {
+        return {
+          status: 200,
+          body: {
+            host: host.summary.id,
+            notebook: result.notebook,
+            source: result.source,
+          },
+        };
       }
-      if (!(await stillCurrent(host))) {
-        unavailable();
-      } else if (result.status === "ambiguous" && locator !== undefined) {
-        conflict();
-      } else if (result.status === "indexing") {
-        json(response, 503, {
-          code: "notebook-link-indexing",
-          error:
-            "The document's host is still indexing its project. Try again shortly.",
-        });
-      } else if (result.status === "changing") {
-        json(response, 503, {
-          code: "notebook-link-changing",
-          error:
-            "The document's file kept changing as it was saved. Try again shortly.",
-        });
-      } else if (result.status === "found") {
-        json(response, 200, {
-          host: host.summary.id,
-          notebook: result.notebook,
-          source: result.source,
-        });
-      } else if (
-        locator === undefined &&
+      if (result.status === "ambiguous" && locator !== undefined) {
+        return linkAmbiguous;
+      }
+      if (result.status === "indexing") {
+        return {
+          status: 503,
+          body: {
+            code: "notebook-link-indexing",
+            error:
+              "The document's host is still indexing its project. Try again shortly.",
+          },
+        };
+      }
+      if (result.status === "changing") {
+        return {
+          status: 503,
+          body: {
+            code: "notebook-link-changing",
+            error:
+              "The document's file kept changing as it was saved. Try again shortly.",
+          },
+        };
+      }
+
+      return locator === undefined &&
         notebook !== null &&
         catalog.notebooks.has(notebook)
-      ) {
-        json(response, 200, { host: host.summary.id, notebook, source: null });
-      } else {
-        unavailable();
-      }
-    } catch {
-      if (!controller.signal.aborted) {
-        unavailable();
-      }
-    } finally {
-      response.off("close", abort);
-      inflight.delete(controller);
-    }
-  }
-
-  /**
-   * Reads or writes the canvas of a notebook whose host keeps no mori app config, in the
-   * layout file beside the notebook. A write names the etag it read and answers 412 with
-   * the canvas as it now is when the file changed since.
-   */
-  async function layout(
-    request: NodeHttp.IncomingMessage,
-    response: NodeHttp.ServerResponse,
-    hostId: string,
-    notebookId: string,
-  ) {
-    const host = await connection(hostId);
-    if (host === undefined) {
-      json(response, 404, { code: "host-unavailable", error: "No such host." });
-      return;
-    }
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    inflight.add(controller);
-    response.on("close", abort);
-    let catalog: Awaited<ReturnType<typeof readCatalog>> | undefined;
-    try {
-      catalog = await readCatalog(
-        host.summary.url,
-        host.token,
-        controller.signal,
-      ).catch(() => undefined);
-    } finally {
-      response.off("close", abort);
-      inflight.delete(controller);
-    }
-    const record = catalog?.notebooks.get(notebookId);
-    const root =
-      record === undefined
-        ? null
-        : (catalog?.projects.get(record.project_id)?.root ?? null);
-    if (record === undefined || root === null || record.path === null) {
-      json(response, 404, {
-        code: "layout-unavailable",
-        error: "The document has no file to keep a canvas beside.",
-      });
-      return;
-    }
-    if (record.operations.includes("mori.notebook.configure")) {
-      json(response, 409, {
-        code: "layout-in-notebook",
-        error: "The document keeps its canvas in its app config.",
-      });
-      return;
-    }
-    const file = NodePath.resolve(root, Canvas.layoutFile(record.path));
-    if (!isInside(NodePath.resolve(root), file)) {
-      json(response, 404, {
-        code: "layout-unavailable",
-        error: "No such document file.",
-      });
-      return;
-    }
-    const current = await NodeFs.readFile(file, "utf8").catch(() => null);
-    const etag =
-      current === null
-        ? "none"
-        : NodeCrypto.createHash("sha256").update(current).digest("hex").slice(0, 16);
-    const canvas =
-      current === null
-        ? Canvas.empty
-        : Option.getOrElse(decodeLayout(current), () => Canvas.empty);
-    if (request.method === "GET") {
-      json(response, 200, { canvas, etag });
-      return;
-    }
-    const body = await readBody(request, registrationLimit);
-    const write =
-      body === undefined ? undefined : decodeLayoutWrite(body.toString("utf8"));
-    if (write === undefined || Option.isNone(write)) {
-      json(response, 400, { error: "Send { base, canvas } with a valid canvas." });
-      return;
-    }
-    if (write.value.base !== "*" && write.value.base !== etag) {
-      json(response, 412, { canvas, etag });
-      return;
-    }
-    const text = `${JSON.stringify(write.value.canvas, null, 2)}\n`;
-    await NodeFs.mkdir(NodePath.dirname(file), { recursive: true });
-    const staged = `${file}.${process.pid}.tmp`;
-    await NodeFs.writeFile(staged, text);
-    await NodeFs.rename(staged, file);
-    json(response, 200, {
-      canvas: write.value.canvas,
-      etag: NodeCrypto.createHash("sha256").update(text).digest("hex").slice(0, 16),
-    });
-  }
+        ? { status: 200, body: { host: host.summary.id, notebook, source: null } }
+        : linkUnavailable;
+    }).pipe(
+      // A catalog the host could not serve says nothing about the bookmarked file, so
+      // the answer is a retryable 503, apart from the 404 of a file that is gone.
+      Effect.catchTags({
+        CatalogUnavailable: () =>
+          Effect.succeed({
+            status: 503,
+            body: {
+              code: "notebook-link-catalog-unavailable",
+              error:
+                "The document's host did not answer with its documents. Try again shortly.",
+            },
+          }),
+        HostUnavailable: () => Effect.succeed(linkUnavailable),
+        HostAmbiguous: () => Effect.succeed(linkAmbiguous),
+      }),
+    );
 
   const origins = () => {
     const loopback = new URL(options.origin());
@@ -748,13 +426,40 @@ export function createHandler(options: Options & { readonly origin: () => string
     return all;
   };
 
+  /** The host with an id, or the answer that says why no token reaches it. */
+  const resolve = (id: string, use: "read" | "write", signal: AbortSignal) =>
+    run(
+      connections
+        .resolve(id, use)
+        .pipe(Effect.catch((error) => Effect.succeed(Connections.refused(error)))),
+      { signal },
+    );
+
   async function proxy(
     request: NodeHttp.IncomingMessage,
     response: NodeHttp.ServerResponse,
-    host: Connection,
+    id: string,
     path: string,
     search: string,
+    signal: AbortSignal,
   ) {
+    const reads = request.method === "GET" || request.method === "HEAD";
+    const body = reads ? undefined : await readBody(request, proxyLimit);
+
+    if (!reads && body === undefined) {
+      tooLarge(response, proxyLimit, true);
+
+      return;
+    }
+
+    const found = await resolve(id, reads ? "read" : "write", signal);
+
+    if ("status" in found) {
+      answer(response, found);
+
+      return;
+    }
+    const host = found;
     const headers = new Headers();
 
     for (const name of forwarded) {
@@ -787,33 +492,9 @@ export function createHandler(options: Options & { readonly origin: () => string
       method: request.method ?? "GET",
       headers,
       redirect: "error",
+      signal,
+      body: body ?? null,
     };
-
-    if (request.method !== "GET" && request.method !== "HEAD") {
-      const body = await readBody(request, proxyLimit);
-
-      if (body === undefined) {
-        tooLarge(response, proxyLimit, true);
-
-        return;
-      }
-      init.body = body;
-
-      if (host.summary.source === "local" && !(await stillCurrent(host))) {
-        json(response, 404, {
-          code: "host-unavailable",
-          error: "This host is no longer available.",
-        });
-
-        return;
-      }
-    }
-
-    const controller = new AbortController();
-    inflight.add(controller);
-    const abort = () => controller.abort();
-    response.on("close", abort);
-    init.signal = controller.signal;
 
     try {
       const upstream = await fetch(`${host.summary.url}${path}${search}`, init);
@@ -869,22 +550,16 @@ export function createHandler(options: Options & { readonly origin: () => string
         }
 
         if (!response.write(chunk.value)) {
-          await once(response, "drain", { signal: controller.signal });
+          await once(response, "drain", { signal });
         }
       }
 
       response.end();
     } catch {
-      if (controller.signal.aborted) {
+      if (signal.aborted) {
         return;
       }
-
-      // The next request rescans before it reaches a local host again. A host that
-      // stopped drops out of that scan, and one that was briefly unreachable, such as
-      // while it restarts, stays reachable instead of answering 404 until the scan.
-      if (host.summary.source === "local") {
-        scannedAt = Number.NEGATIVE_INFINITY;
-      }
+      connections.doubt();
 
       if (response.headersSent) {
         response.destroy();
@@ -894,9 +569,6 @@ export function createHandler(options: Options & { readonly origin: () => string
           error: `Could not reach ${host.summary.name}. It may have stopped.`,
         });
       }
-    } finally {
-      response.off("close", abort);
-      inflight.delete(controller);
     }
   }
 
@@ -983,6 +655,7 @@ export function createHandler(options: Options & { readonly origin: () => string
   async function handle(
     request: NodeHttp.IncomingMessage,
     response: NodeHttp.ServerResponse,
+    signal: AbortSignal,
   ) {
     if (closed) {
       json(response, 503, { error: "The gateway is shutting down." });
@@ -1024,7 +697,7 @@ export function createHandler(options: Options & { readonly origin: () => string
     }
 
     if (url.pathname === "/api/session" && request.method === "POST") {
-      if (!matches(request.headers.authorization, `Bearer ${launchKey}`)) {
+      if (!Access.bears(request.headers.authorization, launchKey)) {
         json(response, 401, {
           code: "session-required",
           error:
@@ -1042,7 +715,7 @@ export function createHandler(options: Options & { readonly origin: () => string
     // The session travels in a header the page sets, never in a cookie, so another
     // service on this loopback address, which shares cookies across ports, can't
     // receive or replay it.
-    if (!matches(request.headers.authorization, `Bearer ${sessionToken}`)) {
+    if (!Access.bears(request.headers.authorization, sessionToken)) {
       json(response, 401, {
         code: "session-required",
         error: "Open the launch link the gateway printed.",
@@ -1058,13 +731,14 @@ export function createHandler(options: Options & { readonly origin: () => string
     }
 
     if (url.pathname === "/api/notebook-links" && request.method === "GET") {
-      await notebookLink(response, url.searchParams);
+      answer(response, await run(settled(notebookLink(url.searchParams)), { signal }));
 
       return;
     }
 
     if (url.pathname === "/api/hosts" && request.method === "GET") {
-      json(response, 200, await listed());
+      const listed = Effect.map(connections.list, (body) => ({ status: 200, body }));
+      answer(response, await run(settled(listed), { signal }));
 
       return;
     }
@@ -1081,58 +755,30 @@ export function createHandler(options: Options & { readonly origin: () => string
         return;
       }
 
-      try {
-        const body = await readBody(request, registrationLimit);
+      const body = await readBody(request, ownLimit);
 
-        if (body === undefined) {
-          tooLarge(response, registrationLimit, false);
+      if (body === undefined) {
+        tooLarge(response, ownLimit, false);
 
-          return;
-        }
-        const input = decodeConnectInput(body.toString("utf8"));
-        const hostUrl = normalizeUrl(input.url);
-        const id = hashId(hostUrl);
-
-        const summary: HostSummary = {
-          id,
-          name:
-            input.name === undefined || input.name === ""
-              ? new URL(hostUrl).host
-              : input.name,
-          url: hostUrl,
-          source: "manual",
-          engine: "unknown",
-          description: null,
-          pid: null,
-        };
-
-        const controller = new AbortController();
-        const abort = () => controller.abort();
-        inflight.add(controller);
-        response.on("close", abort);
-
-        try {
-          const error = await catalogError(hostUrl, input.token, controller.signal);
-
-          if (controller.signal.aborted) {
-            return;
-          }
-
-          if (error !== undefined) {
-            json(response, 502, { code: "host-catalog-unavailable", error });
-
-            return;
-          }
-
-          manual.set(id, { summary, token: input.token });
-          json(response, 201, summary);
-        } finally {
-          response.off("close", abort);
-          inflight.delete(controller);
-        }
-      } catch {
-        json(response, 400, { error: "Enter an HTTP or HTTPS API URL and its token." });
+        return;
       }
+      const input = decodeConnectInput(body.toString("utf8"));
+
+      if (Option.isNone(input)) {
+        json(response, 400, { error: "Enter an HTTP or HTTPS API URL and its token." });
+
+        return;
+      }
+      const registered = connections.register(input.value).pipe(
+        Effect.map((summary) => ({ status: 201, body: summary })),
+        Effect.catch(({ message }) =>
+          Effect.succeed({
+            status: 502,
+            body: { code: "host-catalog-unavailable", error: message },
+          }),
+        ),
+      );
+      answer(response, await run(registered, { signal }));
 
       return;
     }
@@ -1144,11 +790,23 @@ export function createHandler(options: Options & { readonly origin: () => string
       layoutRoute?.[1] !== undefined &&
       (request.method === "GET" || request.method === "PUT")
     ) {
-      await layout(
-        request,
+      const target = {
+        host: layoutRoute[1],
+        notebook: url.searchParams.get("notebook") ?? "",
+      };
+      if (request.method === "GET") {
+        answer(response, await run(Layouts.read(connections, target), { signal }));
+        return;
+      }
+      const body = await readBody(request, ownLimit);
+      if (body === undefined) {
+        tooLarge(response, ownLimit, false);
+        return;
+      }
+      answer(
         response,
-        layoutRoute[1],
-        url.searchParams.get("notebook") ?? "",
+        // A write that reached the file finishes even when the client left.
+        await run(Layouts.write(connections, target, body.toString("utf8"))),
       );
       return;
     }
@@ -1161,24 +819,21 @@ export function createHandler(options: Options & { readonly origin: () => string
         json(response, 405, { error: "Render with POST." });
         return;
       }
-      const host = await connection(renderRoute[1]);
-      if (host === undefined) {
-        json(response, 404, {
-          code: "host-unavailable",
-          error: "This host is no longer available.",
-        });
+      const body = await readBody(request, ownLimit);
+      if (body === undefined) {
+        tooLarge(response, ownLimit, false);
         return;
       }
-      const body = await readBody(request, registrationLimit);
-      if (body === undefined) {
-        tooLarge(response, registrationLimit, false);
+      const host = await resolve(renderRoute[1], "write", signal);
+      if ("status" in host) {
+        answer(response, host);
         return;
       }
       const header = (name: string) => {
         const value = request.headers[name];
         return typeof value === "string" ? value : undefined;
       };
-      const answer = await options.render(
+      const rendered = await options.render(
         { id: host.summary.id, url: host.summary.url, token: host.token },
         body.toString("utf8"),
         {
@@ -1187,7 +842,7 @@ export function createHandler(options: Options & { readonly origin: () => string
           identity: header("marimo-attachment-identity"),
         },
       );
-      json(response, answer.status, answer.body);
+      answer(response, rendered);
       return;
     }
 
@@ -1201,34 +856,41 @@ export function createHandler(options: Options & { readonly origin: () => string
       return;
     }
 
-    const host = await connection(match[1]);
-
-    if (host === undefined) {
-      json(response, 404, {
-        code: "host-unavailable",
-        error: "This host is no longer available.",
-      });
-
-      return;
-    }
-
-    await proxy(request, response, host, match[2], url.search);
+    await proxy(request, response, match[1], match[2], url.search, signal);
   }
 
   return {
     launchKey,
     handle: (request: NodeHttp.IncomingMessage, response: NodeHttp.ServerResponse) => {
-      void handle(request, response).catch(() => {
-        if (response.destroyed) {
-          return;
-        }
-
-        if (response.headersSent) {
-          response.destroy();
-        } else {
-          json(response, 500, { error: "The gateway failed to answer." });
-        }
+      const controller = new AbortController();
+      inflight.add(controller);
+      response.on("close", () => {
+        controller.abort();
+        inflight.delete(controller);
       });
+
+      void handle(request, response, controller.signal).catch(
+        async (error: unknown) => {
+          // A client that left, or a gateway that closes, interrupts the work itself.
+          if (controller.signal.aborted) {
+            return;
+          }
+          if (response.headersSent) {
+            response.destroy();
+          } else {
+            json(response, 500, { error: "The gateway failed to answer." });
+          }
+          await run(
+            Effect.logError("The gateway failed to answer", error).pipe(
+              Effect.annotateLogs({
+                method: request.method,
+                // The query can name a notebook's bookmark, so only the path is kept.
+                path: request.url?.split("?")[0],
+              }),
+            ),
+          );
+        },
+      );
     },
     close: () => {
       closed = true;
@@ -1237,8 +899,6 @@ export function createHandler(options: Options & { readonly origin: () => string
         controller.abort();
       }
       inflight.clear();
-      manual.clear();
-      local.clear();
     },
   };
 }
@@ -1248,7 +908,9 @@ export const serve = Effect.fnUntraced(function* (options: Options) {
   let origin = "";
 
   const gateway = yield* Effect.acquireRelease(
-    Effect.sync(() => createHandler({ ...options, origin: () => origin })),
+    Effect.map(Effect.context<never>(), (context) =>
+      createHandler({ ...options, context, origin: () => origin }),
+    ),
     (gateway) => Effect.sync(() => gateway.close()),
   );
 

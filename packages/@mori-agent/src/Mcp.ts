@@ -57,21 +57,23 @@ export const protocols = [
  * guides each declares, and where to start. The rules and guides themselves come from
  * `catalog` (`guide: true`) and `notebook_read`, so first contact stays short.
  */
-export function instructions(hosts: ReadonlyArray<Hosts.Host>): string {
+export function instructions({ hosts, failure }: Hosts.Look): string {
   const listed =
-    hosts.length === 0
-      ? "No hosts are running yet. Start one, such as `mori demo`, then call catalog."
-      : hosts
-          .map((host) => {
-            const guides = host.catalog.state.guides
-              .values()
-              .filter((guide) => guide.layer === "host")
-              .map((guide) => guide.title)
-              .toArray();
-            const notebooks = host.catalog.state.notebooks.size;
-            return `- \`${host.id}\`: ${notebooks} ${notebooks === 1 ? "notebook" : "notebooks"}${guides.length === 0 ? "" : `. ${guides.join("; ")}`}`;
-          })
-          .join("\n");
+    hosts.length === 0 && failure !== null
+      ? `${failure.problem.title}. ${failure.problem.detail ?? ""} ${failure.next}`
+      : hosts.length === 0
+        ? "No hosts are running yet. Start one, such as `mori demo`, then call catalog."
+        : hosts
+            .map((host) => {
+              const guides = host.catalog.state.guides
+                .values()
+                .filter((guide) => guide.layer === "host")
+                .map((guide) => guide.title)
+                .toArray();
+              const notebooks = host.catalog.state.notebooks.size;
+              return `- \`${host.id}\`: ${notebooks} ${notebooks === 1 ? "notebook" : "notebooks"}${guides.length === 0 ? "" : `. ${guides.join("; ")}`}`;
+            })
+            .join("\n");
   return [
     "# mori notebooks",
     Instructions.connect.about,
@@ -378,7 +380,7 @@ export const layer = (options: Options) =>
         ...server,
         description:
           "Work with the notebooks of every mori and marimo host on this machine",
-        instructions: instructions(found.hosts),
+        instructions: instructions(found),
         protocols,
         onStdinEnd: "interrupt",
         registrations: registrations(hosts, found.hosts),
@@ -409,7 +411,7 @@ export const layerHttp = (options: HttpOptions) =>
         path: options.path ?? "/mcp",
         description:
           "Work with the notebooks of every mori and marimo host on this machine",
-        instructions: instructions(found.hosts),
+        instructions: instructions(found),
         protocols,
         allowedOrigins: options.allowedOrigins,
         registrations: registrations(hosts, found.hosts),

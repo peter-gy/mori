@@ -48,6 +48,8 @@ export interface Scene {
   readonly links: ReadonlyArray<Link>;
   /** Whether nodes stay where they are dropped, with edges drawn straight between them. */
   readonly free: boolean;
+  /** Whether nodes can be moved. A drag that starts on a node pans otherwise. */
+  readonly movable: boolean;
   /** Names the arrangement. A new one glides the nodes and frames the result. */
   readonly arrangement: string;
   readonly selected: string | null;
@@ -238,6 +240,7 @@ export function stage(root: HTMLElement, report: (report: Report) => void) {
     places: [],
     links: [],
     free: false,
+    movable: false,
     arrangement: "",
     selected: null,
     ready: false,
@@ -952,7 +955,7 @@ export function stage(root: HTMLElement, report: (report: Report) => void) {
         return;
       }
       const node = gesture.node;
-      if (node === null || (gesture.touch && !scene.free)) {
+      if (node === null || !scene.movable || (gesture.touch && !scene.free)) {
         if (gesture.shift && !gesture.touch) {
           gesture = {
             kind: "marquee",
@@ -1157,8 +1160,8 @@ export function stage(root: HTMLElement, report: (report: Report) => void) {
       }
       // The browser cancels a pointer it takes over, as for a scroll or a system
       // gesture. The drag then commits nothing and its cells go back to where it found
-      // them.
-      if (event.type === "pointercancel") {
+      // them, as they do when the canvas stopped taking changes meanwhile.
+      if (event.type === "pointercancel" || !scene.movable) {
         for (const [id, origin] of ended.origins) {
           const box = drawn.get(id);
           if (box !== undefined) {
@@ -1317,6 +1320,9 @@ export function stage(root: HTMLElement, report: (report: Report) => void) {
     return best?.id;
   };
   const nudge = (dx: number, dy: number) => {
+    if (!scene.movable) {
+      return;
+    }
     const ids =
       picked.size > 0 ? [...picked] : scene.selected === null ? [] : [scene.selected];
     const positions = ids.flatMap((id) => {

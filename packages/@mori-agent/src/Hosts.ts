@@ -28,6 +28,11 @@ export interface Host {
    * when the host is reached through a gateway that holds it.
    */
   readonly token: string;
+  /**
+   * Whether the paths the host's catalog names are on this machine's disk, which a
+   * host found through its private discovery record vouches for.
+   */
+  readonly sharesDisk: boolean;
   readonly client: Client;
   readonly catalog: Session.HostSession;
 }
@@ -46,17 +51,26 @@ export interface Unreachable {
   readonly reason: string;
 }
 
+/** What a look for hosts found. */
+export interface Look {
+  /** The hosts that answer, each with a live catalog. */
+  readonly hosts: ReadonlyArray<Host>;
+  readonly unreachable: ReadonlyArray<Unreachable>;
+  /**
+   * Why the look could not list the hosts running now, or null when it did. `hosts`
+   * then holds the ones an earlier look found that still answer, and others may run.
+   */
+  readonly failure: Failure.Failure | null;
+}
+
 /** The connected hosts. */
 export interface Interface {
   /** The attachment identity the agent's streams carry. */
   readonly identity: string;
   /** The name people see on the agent's attachment and messages. */
   readonly name: string;
-  /** The hosts that answer, after looking for new ones, each with a live catalog. */
-  readonly hosts: Effect.Effect<{
-    readonly hosts: ReadonlyArray<Host>;
-    readonly unreachable: ReadonlyArray<Unreachable>;
-  }>;
+  /** Looks for hosts and reads each one's catalog. */
+  readonly hosts: Effect.Effect<Look>;
   /**
    * The operations the hosts found by the last look advertise, without looking for new
    * ones. Look with {@link Interface.hosts} to bring it up to date.
@@ -110,6 +124,8 @@ export interface Found {
   readonly name: string;
   readonly url: string;
   readonly token: string;
+  /** Whether the host's paths are on this machine's disk. See {@link Host.sharesDisk}. */
+  readonly sharesDisk: boolean;
   /** A protocol client for the host that announces `attachment`. */
   readonly connect: (attachment: Session.Attachment) => Client;
 }
@@ -149,18 +165,21 @@ export function resolve(
 }
 
 /**
- * Builds the service over the hosts `find` lists each time the agent looks. Closing
- * the scope closes every stream it opened.
+ * Builds the service over the hosts `find` lists each time the agent looks. A `find`
+ * that fails says nothing about which hosts run, so the hosts it listed last stay
+ * connected. Closing the scope closes every stream it opened.
  */
 export const make = Effect.fnUntraced(function* (
   options: Options,
-  find: Effect.Effect<ReadonlyArray<Found>>,
+  find: Effect.Effect<ReadonlyArray<Found>, Failure.Failure>,
 ) {
   const identity = options.identity ?? `agent-${random(4)}`;
   const timeout = options.timeout ?? 10_000;
   const follow = options.follow ?? true;
   const attachment = { kind: "agent", name: options.name, identity };
   const connected = new Map<string, Host>();
+  /** The hosts the last look that worked listed. */
+  let listed: ReadonlyArray<Found> = [];
   const sessions = new Map<string, Session.NotebookSession>();
   /** The catalog read in flight for each host, which every look at it shares. */
   const reads = yield* FiberMap.make<string, Host | Unreachable, never>();
@@ -217,6 +236,7 @@ export const make = Effect.fnUntraced(function* (
           name: found.name,
           url: found.url,
           token: found.token,
+          sharesDisk: found.sharesDisk,
           client,
           catalog: new Session.HostSession(client),
         };
@@ -244,7 +264,16 @@ export const make = Effect.fnUntraced(function* (
   };
 
   const hosts = Effect.gen(function* () {
-    const named = yield* find;
+    const failure = yield* find.pipe(
+      Effect.match({
+        onSuccess: (found) => {
+          listed = found;
+          return null;
+        },
+        onFailure: (error) => error,
+      }),
+    );
+    const named = listed;
     const urls = new Set(named.map((host) => host.url));
     for (const [url, host] of connected) {
       if (!urls.has(url)) {
@@ -270,24 +299,28 @@ export const make = Effect.fnUntraced(function* (
         unreachable.push(result);
       }
     }
-    return { hosts: live, unreachable };
+    return { hosts: live, unreachable, failure } satisfies Look;
   });
 
   const host = (id: string) =>
     Effect.gen(function* () {
-      const listed =
-        [...connected.values()].find((candidate) => candidate.id === id) ??
-        (yield* hosts).hosts.find((candidate) => candidate.id === id);
-      if (listed === undefined) {
+      const known = [...connected.values()].find((candidate) => candidate.id === id);
+      if (known !== undefined) {
+        return known;
+      }
+      const look = yield* hosts;
+      const found = look.hosts.find((candidate) => candidate.id === id);
+      if (found === undefined) {
         return yield* Effect.fail(
-          Failure.local(
-            "Unknown host",
-            `No host ${id} is running.`,
-            "Call catalog to list the hosts and their ids.",
-          ),
+          look.failure ??
+            Failure.local(
+              "Unknown host",
+              `No host ${id} is running.`,
+              "Call catalog to list the hosts and their ids.",
+            ),
         );
       }
-      return listed;
+      return found;
     });
 
   const open = (target: { readonly host: string; readonly notebook: string }) =>

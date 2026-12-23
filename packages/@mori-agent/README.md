@@ -40,6 +40,8 @@ A failed tool returns the host's problem, a `next` step, and an `outcome`. An ou
 
 `Handlers.layer` reaches hosts, files, layout files, and renders through services so one implementation runs on Node/Bun and in the browser. `Local.layer` provides them on this machine through discovery and the disk, and `Browser.layer` provides them inside a gateway-served page using the tab's session and browser downloads.
 
+A look for hosts that fails keeps the hosts it found before and says why it failed: `catalog` returns the reason as `discovery_failure`, null after a look that worked, beside the hosts that still answer. When a notebook's layout file does not read, `notebook_read` returns `canvas: null` with the reason in `canvas_failure`, and `notebook_edit` refuses to change the canvas. A host named with `--url` may run on another machine, so `mori agent` keeps no layout file for its notebooks.
+
 ```ts
 import { Layer } from "effect";
 import * as Handlers from "@mori/agent/Handlers";

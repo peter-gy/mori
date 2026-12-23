@@ -16,6 +16,7 @@
  * browser. A notebook whose host keeps no mori app config, such as one on `marimo edit`,
  * keeps its canvas in a layout file beside the notebook, which the gateway serves as
  * `Layout`. A notebook with neither arranges for this view alone, and the toolbar says so.
+ * While the layout file does not read, the canvas takes no changes and says why.
  *
  * The canvas shares the workspace's selection. Selecting a node or a tile selects
  * its cell in every pane, and selecting a cell elsewhere brings its node into view.
@@ -58,6 +59,8 @@ import { FrameView, OutputView, kindOf, metaOf, widths } from "@mori/render/Card
 import { statusText } from "@mori/render/Result";
 import { labelText } from "../graph/layout.ts";
 import { Arrangement, Position, arrange, engines } from "./arrange.ts";
+import { storeOf } from "./store.ts";
+import type { Store } from "./store.ts";
 import type { Arranged } from "./arrange.ts";
 import * as Spec from "./spec.ts";
 import { stage } from "./stage.ts";
@@ -184,7 +187,7 @@ const Framed = Schema.Struct({
 });
 
 /** Runs the stage on the canvas element and reports what it measures and what the user does. */
-const Stage = Mount.makeStream(
+export const Stage = Mount.makeStream(
   "CanvasStage",
   {
     args: {
@@ -208,6 +211,7 @@ const Stage = Mount.makeStream(
         }),
       ),
       free: Schema.Boolean,
+      movable: Schema.Boolean,
       arrangement: Schema.String,
       selected: Schema.NullOr(Schema.String),
       ready: Schema.Boolean,
@@ -550,14 +554,30 @@ const Node = CanvasViewDef.fragment(
   },
 );
 
+/** What the toolbar says about a canvas whose changes go nowhere, or are not taken. */
+const noteOf = (store: Store): string | null => {
+  switch (store._tag) {
+    case "Shared":
+      return null;
+    case "Local":
+      return `${store.reason} Changes stay in this browser.`;
+    case "Held":
+      return store.reason === null
+        ? null
+        : `The canvas cannot be changed now. ${store.reason}`;
+  }
+};
+
 const Toolbar = CanvasViewDef.fragment(
   (
     h,
     model: Model,
     arrangement: Canvas.Arrangement,
     composite: boolean,
-    shared: boolean,
+    store: Store,
   ) => {
+    const held = store._tag === "Held";
+    const note = model.refused ?? noteOf(store);
     const picked = model.picked.filter((id) => !id.startsWith("frame:"));
     return h.div
       .class("canvas-toolbar")
@@ -578,7 +598,7 @@ const Toolbar = CanvasViewDef.fragment(
                   "aria-checked": arrangement === option.id ? "true" : "false",
                   title: option.hint,
                 })
-                .disabled(option.id === "engines" && !composite)
+                .disabled(held || (option.id === "engines" && !composite))
                 .on(
                   "click",
                   CanvasViewMessage.PickedArrangement({ arrangement: option.id }),
@@ -598,7 +618,7 @@ const Toolbar = CanvasViewDef.fragment(
                 ? "Shift-click or Shift-drag cells, then frame them as a view of their own"
                 : "Frame the selected cells as a view of their own",
           })
-          .disabled(picked.length === 0)
+          .disabled(held || picked.length === 0)
           .on("click", CanvasViewMessage.ClickedFrameSelection())
           .children(
             Icon(h, "frame", 15),
@@ -614,14 +634,8 @@ const Toolbar = CanvasViewDef.fragment(
           })
           .on("click", CanvasViewMessage.ClickedSpec())
           .children(Icon(h, "code", 15), h.span.children("Spec")),
-        (!shared || model.refused !== null) &&
-          h.span
-            .class("canvas-toolbar-note")
-            .attr("role", "status")
-            .children(
-              model.refused ??
-                "This document keeps no canvas, so changes stay in this browser",
-            ),
+        note !== null &&
+          h.span.class("canvas-toolbar-note").attr("role", "status").children(note),
       );
   },
 );
@@ -723,7 +737,8 @@ const Zoom = CanvasViewDef.fragment((h) =>
     ),
 );
 
-const Board = CanvasViewDef.fragment((h, snapshot: Snapshot.Snapshot, model: Model) => {
+const Board = CanvasViewDef.fragment((h, store: Store, model: Model) => {
+  const { snapshot } = store;
   const arranged = arrangedFor(snapshot, model);
   const selected = h.props.selected;
   const byId = new Map(snapshot.cells.map((cell) => [cell.id, cell]));
@@ -798,6 +813,7 @@ const Board = CanvasViewDef.fragment((h, snapshot: Snapshot.Snapshot, model: Mod
         }),
         links,
         free: canvas.arrangement === "free",
+        movable: store._tag !== "Held",
         arrangement: canvas.arrangement,
         selected,
         ready: ready && model.restored,
@@ -941,8 +957,7 @@ const Board = CanvasViewDef.fragment((h, snapshot: Snapshot.Snapshot, model: Mod
         model,
         canvas.arrangement,
         snapshot.composite && engines(snapshot.cells).length > 1,
-        snapshot.operations.includes("mori.notebook.configure") ||
-          layoutOf(h.queries.layout) !== null,
+        store,
       ),
       Zoom(h),
       h.canvas.class("canvas-minimap").attrs({
@@ -959,26 +974,13 @@ const Board = CanvasViewDef.fragment((h, snapshot: Snapshot.Snapshot, model: Mod
     );
 });
 
-/** The layout file's canvas, for a notebook that keeps its canvas in one. */
-const layoutOf = (result: AsyncResult.AsyncResult<Layout.Layout | null, unknown>) =>
-  AsyncResult.isSuccess(result) ? result.value : null;
-
-/**
- * The snapshot with the canvas the notebook keeps: its app config's, or its layout
- * file's with the file's etag as the base of the next write.
- */
-const withLayout = (snapshot: Snapshot.Snapshot, layout: Layout.Layout | null) =>
-  layout === null
-    ? snapshot
-    : { ...snapshot, canvas: layout.canvas, appConfigEtag: layout.etag };
-
-/** The notebook's snapshot once it is live, which canvas changes apply to. */
-const live = (
-  result: AsyncResult.AsyncResult<Snapshot.Snapshot, unknown>,
-  layout: AsyncResult.AsyncResult<Layout.Layout | null, unknown>,
-) =>
-  AsyncResult.isSuccess(result)
-    ? withLayout(result.value, layoutOf(layout))
+/** The notebook's canvas and where it is kept, once its stream shows the notebook. */
+const stored = (queries: {
+  readonly notebook: AsyncResult.AsyncResult<Snapshot.Snapshot, unknown>;
+  readonly layout: AsyncResult.AsyncResult<Layout.State, unknown>;
+}) =>
+  AsyncResult.isSuccess(queries.notebook)
+    ? storeOf(queries.notebook.value, queries.layout)
     : undefined;
 
 /** The messages a canvas write answers with, whichever store took it. */
@@ -991,37 +993,43 @@ const answered = Command.match({
     }),
 });
 
-/**
- * The next canvas write to send, when one is pending and the notebook permits it, based
- * on the app config the stream shows.
- */
+/** The next canvas write to send, when one is pending and something keeps the canvas. */
 const flush = (
-  snapshot: Snapshot.Snapshot | undefined,
-  layout: AsyncResult.AsyncResult<Layout.Layout | null, unknown>,
+  store: Store | undefined,
   props: View.Props,
   writes: CanvasWrites.State,
 ) => {
-  const file = layoutOf(layout) !== null;
   const sent =
-    snapshot !== undefined &&
-    (file || snapshot.operations.includes("mori.notebook.configure"))
-      ? CanvasWrites.send(writes, snapshot.appConfigEtag)
+    store?._tag === "Shared"
+      ? CanvasWrites.send(writes, store.snapshot.appConfigEtag)
       : null;
-  if (sent === null || snapshot === undefined) {
+  if (sent === null || store?._tag !== "Shared") {
     return { writes, command: null };
   }
   const request = {
     target: View.target(props),
     base: sent.write.base,
-    canvas: Canvas.apply(snapshot.canvas, sent.write.patch),
+    canvas: Canvas.apply(store.snapshot.canvas, sent.write.patch),
   };
   return {
     writes: sent.state,
-    command: file
-      ? Layout.Write.make(request).pipe(answered)
-      : Notebook.Configure.make(request).pipe(answered),
+    command:
+      store.keeper === "file"
+        ? Layout.Write.make(request).pipe(answered)
+        : Notebook.Configure.make(request).pipe(answered),
   };
 };
+
+/** The writes and the next one to send, after a query of the view changed. */
+const caughtUp = (
+  store: Store | undefined,
+  props: View.Props,
+  writes: CanvasWrites.State,
+) =>
+  // A canvas that did not read says nothing about which writes it holds.
+  store === undefined || store._tag === "Held"
+    ? { writes, command: null }
+    : flush(store, props, CanvasWrites.observed(writes, store.snapshot.appConfigEtag));
 
 const CanvasViewNoDeps = CanvasViewDef.make({
   init: () => ({
@@ -1050,13 +1058,7 @@ const CanvasViewNoDeps = CanvasViewDef.make({
       $.run(Bridge.FramedCanvas.make({ key }).pipe(Command.asNoop)),
     ChangedNotebook: ($, { results, path, named }) => {
       const key = named ? keyOf($.props, path) : null;
-      const snapshot = live($.queries.notebook, $.queries.layout);
-      const plan = flush(
-        snapshot,
-        $.queries.layout,
-        $.props,
-        CanvasWrites.observed($.model.writes, snapshot?.appConfigEtag ?? null),
-      );
+      const plan = caughtUp(stored($.queries), $.props, $.model.writes);
       const evolved = $.evolve({ ...observe($.model, results), writes: plan.writes });
       const next = plan.command === null ? evolved : evolved.run(plan.command);
       return key !== null && key !== $.model.key
@@ -1064,23 +1066,18 @@ const CanvasViewNoDeps = CanvasViewDef.make({
         : next;
     },
     ChangedLayout: ($) => {
-      const snapshot = live($.queries.notebook, $.queries.layout);
-      const plan = flush(
-        snapshot,
-        $.queries.layout,
-        $.props,
-        CanvasWrites.observed($.model.writes, snapshot?.appConfigEtag ?? null),
-      );
+      const plan = caughtUp(stored($.queries), $.props, $.model.writes);
       const next = $.evolve({ writes: plan.writes });
       return plan.command === null ? next : next.run(plan.command);
     },
     LoadedCamera: ($, { key, camera }) =>
       key === $.model.key ? $.evolve({ restored: true, camera }) : $.model,
     PickedArrangement: ($, { arrangement }) => {
-      const snapshot = live($.queries.notebook, $.queries.layout);
-      if (snapshot === undefined) {
+      const store = stored($.queries);
+      if (store === undefined || store._tag === "Held") {
         return $.model;
       }
+      const { snapshot } = store;
       const canvas = canvasOf(snapshot, $.model);
       if (arrangement === canvas.arrangement) {
         return $.model;
@@ -1093,8 +1090,7 @@ const CanvasViewNoDeps = CanvasViewDef.make({
             )
           : {};
       const plan = flush(
-        live($.queries.notebook, $.queries.layout),
-        $.queries.layout,
+        store,
         $.props,
         CanvasWrites.change($.model.writes, { arrangement, positions }),
       );
@@ -1106,10 +1102,11 @@ const CanvasViewNoDeps = CanvasViewDef.make({
         sizes: new Map(sizes.map(({ id, width, height }) => [id, { width, height }])),
       }),
     MovedNodes: ($, { positions }) => {
-      const snapshot = live($.queries.notebook, $.queries.layout);
-      if (snapshot === undefined) {
+      const store = stored($.queries);
+      if (store === undefined || store._tag === "Held") {
         return $.model;
       }
+      const { snapshot } = store;
       const canvas = canvasOf(snapshot, $.model);
       // A drag in another arrangement starts Free from the places on screen.
       const start =
@@ -1117,8 +1114,7 @@ const CanvasViewNoDeps = CanvasViewDef.make({
           ? []
           : pointsOf(snapshot, canvas, arrangedFor(snapshot, $.model).places);
       const plan = flush(
-        live($.queries.notebook, $.queries.layout),
-        $.queries.layout,
+        store,
         $.props,
         CanvasWrites.change($.model.writes, {
           arrangement: "free",
@@ -1143,10 +1139,11 @@ const CanvasViewNoDeps = CanvasViewDef.make({
             WriteCamera.make({ key: $.model.key, camera }).pipe(Command.asNoop),
           ),
     ClickedFrameSelection: ($) => {
-      const snapshot = live($.queries.notebook, $.queries.layout);
-      if (snapshot === undefined) {
+      const store = stored($.queries);
+      if (store === undefined || store._tag === "Held") {
         return $.model;
       }
+      const { snapshot } = store;
       // A frame names its cells by name, which every format keeps, or by id for a
       // cell without a name.
       const names = $.model.picked.flatMap((id) => {
@@ -1164,8 +1161,7 @@ const CanvasViewNoDeps = CanvasViewDef.make({
         names,
       );
       const plan = flush(
-        live($.queries.notebook, $.queries.layout),
-        $.queries.layout,
+        store,
         $.props,
         CanvasWrites.change($.model.writes, { frames: [frame] }),
       );
@@ -1177,11 +1173,13 @@ const CanvasViewNoDeps = CanvasViewDef.make({
       return plan.command === null ? next : next.run(plan.command);
     },
     ClickedRemoveFrame: ($, { id }) => {
-      const snapshot = live($.queries.notebook, $.queries.layout);
-      const frames = snapshot === undefined ? [] : canvasOf(snapshot, $.model).frames;
+      const store = stored($.queries);
+      if (store === undefined || store._tag === "Held") {
+        return $.model;
+      }
+      const { frames } = canvasOf(store.snapshot, $.model);
       const plan = flush(
-        live($.queries.notebook, $.queries.layout),
-        $.queries.layout,
+        store,
         $.props,
         CanvasWrites.change($.model.writes, { remove_frames: [id] }),
       );
@@ -1195,12 +1193,12 @@ const CanvasViewNoDeps = CanvasViewDef.make({
       return plan.command === null ? next : next.run(plan.command);
     },
     ClickedSpec: ($) => {
-      const snapshot = live($.queries.notebook, $.queries.layout);
+      const store = stored($.queries);
       return $.evolve({
         draft:
           $.model.draft === null
             ? Spec.print(
-                snapshot === undefined ? [] : canvasOf(snapshot, $.model).frames,
+                store === undefined ? [] : canvasOf(store.snapshot, $.model).frames,
               )
             : null,
         problem: null,
@@ -1212,14 +1210,16 @@ const CanvasViewNoDeps = CanvasViewDef.make({
       if ("problem" in parsed) {
         return $.evolve({ problem: parsed.problem });
       }
-      const snapshot = live($.queries.notebook, $.queries.layout);
-      const kept = new Set(parsed.frames.map((frame) => frame.id));
-      const removed = (snapshot === undefined ? [] : canvasOf(snapshot, $.model).frames)
-        .map((frame) => frame.id)
-        .filter((id) => !kept.has(id));
+      const store = stored($.queries);
+      if (store === undefined || store._tag === "Held") {
+        return $.evolve({ problem: "The canvas cannot be changed now." });
+      }
+      const named = new Set(parsed.frames.map((frame) => frame.id));
+      const removed = canvasOf(store.snapshot, $.model)
+        .frames.map((frame) => frame.id)
+        .filter((id) => !named.has(id));
       const plan = flush(
-        live($.queries.notebook, $.queries.layout),
-        $.queries.layout,
+        store,
         $.props,
         CanvasWrites.change($.model.writes, {
           frames: parsed.frames,
@@ -1234,23 +1234,18 @@ const CanvasViewNoDeps = CanvasViewDef.make({
       return plan.command === null ? next : next.run(plan.command);
     },
     SucceededConfigure: ($) => {
-      const snapshot = live($.queries.notebook, $.queries.layout);
+      const store = stored($.queries);
       const plan = flush(
-        live($.queries.notebook, $.queries.layout),
-        $.queries.layout,
+        store,
         $.props,
-        CanvasWrites.succeeded($.model.writes, snapshot?.appConfigEtag ?? null),
+        CanvasWrites.succeeded($.model.writes, store?.snapshot.appConfigEtag ?? null),
       );
       const next = $.evolve({ refused: null, writes: plan.writes });
       return plan.command === null ? next : next.run(plan.command);
     },
     FailedConfigure: ($, { stale, reason }) => {
-      const plan = flush(
-        live($.queries.notebook, $.queries.layout),
-        $.queries.layout,
-        $.props,
-        CanvasWrites.failed($.model.writes, stale),
-      );
+      const store = stored($.queries);
+      const plan = flush(store, $.props, CanvasWrites.failed($.model.writes, stale));
       const next = $.evolve({
         refused: stale ? null : `The canvas was not saved: ${reason}`,
         writes: plan.writes,
@@ -1276,7 +1271,7 @@ const CanvasViewNoDeps = CanvasViewDef.make({
                   ? "This document has no cells yet."
                   : "Reading the document…",
               )
-          : Board(h, withLayout(snapshot, layoutOf(h.queries.layout)), model),
+          : Board(h, storeOf(snapshot, h.queries.layout), model),
     }),
 });
 

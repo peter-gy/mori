@@ -1,6 +1,6 @@
 /**
- * Canvas writes against their model in `specs/CanvasWrites.tla.ts`: two clients that
- * write the shared canvas at once both see their changes land.
+ * Canvas writes against their model in `specs/CanvasWrites.tla.ts`: clients that write
+ * the shared canvas at once all see their changes land.
  */
 import { afterAll, describe, expect, it, vi } from "@effect/vitest";
 import * as Session from "@mori/clients/Session";
@@ -24,7 +24,7 @@ const move = (client: Client, node: Node): Canvas.Patch => ({
 const holder = (canvas: Canvas.Canvas, node: Node) => {
   const place = canvas.positions[node];
   const x = place !== undefined && Canvas.isPosition(place) ? place.x : undefined;
-  return x === 1 ? "a" : x === 2 ? "b" : "start";
+  return x === 1 ? "a" : x === 2 ? "b" : x === 3 ? "agent" : "start";
 };
 
 describe("two clients writing one canvas through a host", () => {
@@ -155,11 +155,13 @@ describe("two clients writing one canvas through a host", () => {
 
 describe("canvas writes against their model", () => {
   const commands = (["a", "b"] as const).flatMap((client) => [
-    { _tag: "Change", client, node: "n1" } as const,
-    { _tag: "Change", client, node: "n2" } as const,
+    { _tag: "Change", client } as const,
     { _tag: "Send", client } as const,
+    { _tag: "Commit", client } as const,
     { _tag: "Respond", client } as const,
     { _tag: "Observe", client } as const,
+    { _tag: "AgentRead", client } as const,
+    { _tag: "AgentWrite", client } as const,
   ]);
   const command = Arbitrary.map(
     Arbitrary.schema(
@@ -169,64 +171,65 @@ describe("canvas writes against their model", () => {
   );
 
   it.effect.prop(
-    "keeps the host's canvas where the model keeps it, and settles on it",
-    { commands: Arbitrary.array(command, { maxLength: 24 }) },
+    "keeps the file where the model keeps it, and settles on it",
+    { commands: Arbitrary.array(command, { maxLength: 32 }) },
     ({ commands: steps }) =>
       Effect.gen(function* () {
         const model = yield* Effect.promise(() => fresh());
-        // A host that applies a write only when its base is the current revision.
-        const host = { canvas: Canvas.empty, etag: 0, history: [Canvas.empty] };
-        const clients = {
-          a: {
-            state: CanvasWrites.initial,
-            seen: 0,
-            answer: null as boolean | null,
-            changes: 0,
-          },
-          b: {
-            state: CanvasWrites.initial,
-            seen: 0,
-            answer: null as boolean | null,
-            changes: 0,
-          },
+        // A file that a writer replaces only while it is the revision the writer read.
+        const file = { canvas: Canvas.empty, etag: 0 };
+        const install = (next: Staged) => {
+          if (next.on !== file.etag) {
+            return false;
+          }
+          file.canvas = next.canvas;
+          file.etag += 1;
+          return true;
         };
+        const clients = { a: browser(), b: browser() };
+        const agent = { staged: null as Staged | null, done: false };
         const observed = () => ({
-          canvas: { n1: holder(host.canvas, "n1"), n2: holder(host.canvas, "n2") },
-          etag: host.etag,
+          canvas: { n1: holder(file.canvas, "n1"), n2: holder(file.canvas, "n2") },
+          etag: file.etag,
         });
-
-        for (const step of steps) {
-          const client = clients[step.client];
-          switch (step._tag) {
+        const step = (tag: (typeof commands)[number]["_tag"], name: Client) => {
+          const client = clients[name];
+          switch (tag) {
             case "Change":
-              model.change(step.client, step.node);
-              if (client.changes < 1) {
-                client.changes += 1;
+              model.change(name);
+              if (!client.changed) {
+                client.changed = true;
                 client.state = CanvasWrites.change(
                   client.state,
-                  move(step.client, step.node),
+                  move(name, name === "a" ? "n1" : "n2"),
                 );
               }
               break;
             case "Send": {
-              model.send(step.client);
+              model.send(name);
               const sent = CanvasWrites.send(client.state, String(client.seen));
               if (sent !== null) {
                 client.state = sent.state;
-                client.answer = sent.write.base === String(host.etag);
-                if (client.answer) {
-                  host.canvas = Canvas.apply(
-                    host.history[client.seen] ?? Canvas.empty,
-                    sent.write.patch,
-                  );
-                  host.etag += 1;
-                  host.history.push(host.canvas);
+                if (sent.write.base === String(file.etag)) {
+                  client.staged = {
+                    canvas: Canvas.apply(file.canvas, sent.write.patch),
+                    on: file.etag,
+                  };
+                } else {
+                  client.answer = false;
                 }
               }
               break;
             }
+            case "Commit":
+              model.commit(name);
+              if (client.staged !== null) {
+                client.answer = install(client.staged);
+                client.staged = null;
+              }
+              break;
             case "Respond":
-              model.respond(step.client);
+              model.respond(name);
               if (client.answer !== null) {
                 client.state = client.answer
                   ? CanvasWrites.succeeded(client.state, String(client.seen))
@@ -235,57 +238,78 @@ describe("canvas writes against their model", () => {
               }
               break;
             case "Observe":
-              model.observe(step.client);
-              if (client.seen < host.etag) {
+              model.observe(name);
+              if (client.seen < file.etag) {
                 client.seen += 1;
                 client.state = CanvasWrites.observed(client.state, String(client.seen));
               }
               break;
+            case "AgentRead":
+              model.agentRead();
+              if (!agent.done && agent.staged === null) {
+                agent.staged = {
+                  canvas: Canvas.apply(file.canvas, {
+                    positions: { n1: { x: 3, y: 0 } },
+                  }),
+                  on: file.etag,
+                };
+              }
+              break;
+            case "AgentWrite":
+              model.agentWrite();
+              if (agent.staged !== null) {
+                agent.done = install(agent.staged);
+                agent.staged = null;
+              }
+              break;
           }
           expect(observed()).toEqual(model.observeModel());
+        };
+
+        for (const { _tag, client } of steps) {
+          step(_tag, client);
         }
 
-        // Drained, every client settles on the host's canvas.
+        // Drained, every client settles on the file's canvas.
         for (let round = 0; round < 8; round++) {
           for (const name of ["a", "b"] as const) {
-            const client = clients[name];
-            model.respond(name);
-            for (let at = 0; at < 8; at++) {
-              model.observe(name);
+            for (const tag of [
+              "Commit",
+              "Respond",
+              "AgentRead",
+              "AgentWrite",
+            ] as const) {
+              step(tag, name);
             }
-            model.send(name);
-            if (client.answer !== null) {
-              client.state = client.answer
-                ? CanvasWrites.succeeded(client.state, String(client.seen))
-                : CanvasWrites.failed(client.state, true);
-              client.answer = null;
+            while (clients[name].seen < file.etag) {
+              step("Observe", name);
             }
-            while (client.seen < host.etag) {
-              client.seen += 1;
-              client.state = CanvasWrites.observed(client.state, String(client.seen));
-            }
-            const sent = CanvasWrites.send(client.state, String(client.seen));
-            if (sent !== null) {
-              client.state = sent.state;
-              client.answer = sent.write.base === String(host.etag);
-              if (client.answer) {
-                host.canvas = Canvas.apply(host.canvas, sent.write.patch);
-                host.etag += 1;
-                host.history.push(host.canvas);
-              }
-            }
+            step("Send", name);
           }
         }
-        expect(observed()).toEqual(model.observeModel());
         for (const name of ["a", "b"] as const) {
-          expect(CanvasWrites.settled(clients[name].state)).toBe(true);
-          expect(CanvasWrites.shown(host.canvas, clients[name].state)).toEqual(
-            host.canvas,
-          );
+          const { state } = clients[name];
+          expect(CanvasWrites.settled(state)).toBe(true);
+          expect(CanvasWrites.shown(file.canvas, state)).toEqual(file.canvas);
         }
       }),
     { timeout: 60_000, arbitrary: { runs: 300, seed: 11 } },
   );
+});
+
+/** A whole canvas about to replace the revision it was built on. */
+interface Staged {
+  readonly canvas: Canvas.Canvas;
+  readonly on: number;
+}
+
+/** One browser: its writes, the revision it shows, and its write's progress. */
+const browser = () => ({
+  state: CanvasWrites.initial,
+  seen: 0,
+  staged: null as Staged | null,
+  answer: null as boolean | null,
+  changed: false,
 });
 
 /** A copy of the model with fresh state, since a spec keeps its state in its module. */

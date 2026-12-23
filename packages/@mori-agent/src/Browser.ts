@@ -26,7 +26,7 @@
  */
 import * as Session from "@mori/clients/Session";
 import * as Gateway from "@mori/view/Gateway";
-import * as Canvas from "@mori/protocol/Canvas";
+import * as Layout from "@mori/view/Layout";
 import { Effect, Layer, Option, Predicate, Schema } from "effect";
 import * as Failure from "./Failure.ts";
 import * as Files from "./Files.ts";
@@ -47,6 +47,22 @@ const exchange = (gateway: Gateway.Interface, path: string, init?: RequestInit) 
     ),
   );
 
+const decodeRefusal = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ error: Schema.String })),
+);
+
+/** The reason a refusal of the gateway gives, or nothing for another body. */
+const reasonIn = (text: string) =>
+  Option.match(decodeRefusal(text), { onNone: () => "", onSome: ({ error }) => error });
+
+/** The failure of a look that did not get the gateway's hosts. */
+const unlisted = (detail: string) =>
+  Failure.local(
+    "Could not look for hosts",
+    detail.trim(),
+    "Call catalog again. If it keeps failing, ask the person to reload the page or open the launch link again.",
+  );
+
 /** The hosts the gateway that serves the page lists. */
 export const hosts = (options: Hosts.Options) =>
   Layer.effect(
@@ -63,16 +79,26 @@ export const hosts = (options: Hosts.Options) =>
       return yield* Hosts.make(
         { ...options, follow: false },
         exchange(gateway, "/api/hosts").pipe(
-          Effect.map(({ status, text }) =>
-            status === 200 ? Option.getOrElse(decodeHosts(text), () => []) : [],
-          ),
-          Effect.orElseSucceed(() => []),
+          Effect.mapError((error) => unlisted(error.message)),
+          Effect.flatMap(({ status, text }) => {
+            if (status !== 200) {
+              return Effect.fail(
+                unlisted(`The gateway answered ${status}. ${reasonIn(text)}`),
+              );
+            }
+            return Option.match(decodeHosts(text), {
+              onNone: () =>
+                Effect.fail(unlisted("The gateway's answer is not a list of hosts.")),
+              onSome: (listed) => Effect.succeed(listed),
+            });
+          }),
           Effect.map((listed) =>
             listed.map((summary): Hosts.Found => ({
               id: summary.id,
               name: summary.name,
               url: summary.url,
               token: "",
+              sharesDisk: false,
               connect: (attachment) =>
                 Session.connect({
                   url: new URL(
@@ -117,60 +143,73 @@ export const files = Layer.succeed(
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 
-const Layout = Schema.Struct({ canvas: Canvas.Canvas, etag: Schema.String });
-const decodeLayout = Schema.decodeUnknownOption(Schema.fromJsonString(Layout));
+/** The codes of a notebook that keeps its canvas nowhere the gateway reaches. */
+const nowhere = new Set(["layout-unavailable", "layout-not-shared"]);
 
-const layoutPath = (opened: Hosts.Opened) =>
-  `/api/hosts/${encodeURIComponent(opened.host.id)}/layouts/canvas?notebook=${encodeURIComponent(opened.record.id)}`;
+const layoutFailure = (title: string, { message }: Layout.LayoutFailed) =>
+  Failure.local(title, message, "Call notebook_read, then try again.");
+
+const targetOf = (opened: Hosts.Opened) => ({
+  host: opened.host.id,
+  notebook: opened.record.id,
+});
+
+/** Why an edit did not land, and whether reading the file again could let it. */
+interface Refusal {
+  readonly stale: boolean;
+  readonly failure: Failure.Failure;
+}
+
+/** How often an edit reads again after another writer changed the file first. */
+const attempts = 5;
 
 /** Layout files the gateway keeps beside the notebooks of the hosts it reaches. */
 export const layouts = Layer.effect(
   Layouts.Service,
   Effect.gen(function* () {
     const gateway = yield* Gateway.Service;
-    const read = (opened: Hosts.Opened) =>
-      exchange(gateway, layoutPath(opened)).pipe(
-        Effect.map(({ status, text }) =>
-          status === 200 ? Option.getOrNull(decodeLayout(text)) : null,
-        ),
-        Effect.orElseSucceed(() => null),
-      );
     return Layouts.Service.of({
-      read: (opened) => Effect.map(read(opened), (layout) => layout?.canvas ?? null),
+      read: (opened) =>
+        Layout.read(gateway, targetOf(opened)).pipe(
+          Effect.map(({ canvas }) => canvas),
+          Effect.catch((error) =>
+            nowhere.has(error.code ?? "")
+              ? Effect.succeed(null)
+              : Effect.fail(layoutFailure("The canvas could not be read", error)),
+          ),
+        ),
       edit: (opened, change) =>
         Effect.gen(function* () {
-          // A write names the etag it read, so a change made in between is rebased.
-          for (let attempt = 0; ; attempt++) {
-            const layout = yield* read(opened);
-            if (layout === null) {
-              return yield* Effect.fail(
-                Failure.local(
-                  "This notebook keeps no canvas",
-                  `Host ${opened.host.id} does not offer mori.notebook.configure, and the notebook has no file to keep a canvas beside.`,
-                  "Arrange a notebook that has a path, or one on a mori host.",
-                ),
-              );
-            }
-            const canvas = change(layout.canvas);
-            const answer = yield* exchange(gateway, layoutPath(opened), {
-              method: "PUT",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({ base: layout.etag, canvas }),
-            }).pipe(Effect.mapError(Failure.unknown));
-            if (answer.status === 200) {
-              return { canvas, stored: `the layout file of ${opened.record.path}` };
-            }
-            if (answer.status !== 412 || attempt >= 4) {
-              return yield* Effect.fail(
-                Failure.local(
-                  "The canvas was not saved",
-                  `The gateway answered ${answer.status}.`,
-                  "Call notebook_read, then try again.",
-                ),
-              );
-            }
-          }
-        }),
+          const target = targetOf(opened);
+          const { canvas, etag } = yield* Layout.read(gateway, target).pipe(
+            Effect.mapError((error): Refusal => ({
+              stale: false,
+              failure: nowhere.has(error.code ?? "")
+                ? Layouts.nowhere(opened, error.message)
+                : layoutFailure("The canvas could not be read", error),
+            })),
+          );
+          const written = yield* Layout.write(gateway, target, {
+            base: etag,
+            canvas: change(canvas),
+          }).pipe(
+            Effect.mapError((error): Refusal => ({
+              stale: error.status === 412,
+              // Without a readable answer, the gateway may have written the file.
+              failure:
+                error.code === null
+                  ? Failure.unknown(error)
+                  : layoutFailure("The canvas was not saved", error),
+            })),
+          );
+          return {
+            canvas: written.canvas,
+            stored: `the layout file of ${opened.record.path}`,
+          };
+        }).pipe(
+          Effect.retry({ times: attempts - 1, while: ({ stale }) => stale }),
+          Effect.mapError(({ failure }) => failure),
+        ),
     });
   }),
 );

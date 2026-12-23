@@ -4,8 +4,9 @@ import * as NodeHttp from "node:http";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import * as SaveReceipts from "@mori/core/SaveReceipts";
-import { Effect, Exit, Schema, Scope } from "effect";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import * as Canvas from "@mori/protocol/Canvas";
+import { Effect, Exit, Logger, References, Schema, Scope } from "effect";
+import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import * as Gateway from "../src/Gateway.ts";
 
 const scopes: Array<Scope.Closeable> = [];
@@ -221,6 +222,36 @@ const catalogNotebook = (
     },
   },
 });
+
+const canvasOf = (arrangement: string) => ({
+  version: 1,
+  arrangement,
+  positions: {},
+  frames: [],
+});
+
+/** Calls the canvas route of a gateway that manages the host at `url` as `python`. */
+const layouts = async (url: string) => {
+  const gateway = await start({
+    hosts: [{ id: "python", name: "marimo", url, token: "host-token" }],
+  });
+  const headers = await session(gateway);
+  const route = (notebook: string, host = "python") =>
+    `${gateway.origin}/api/hosts/${host}/layouts/canvas?notebook=${notebook}`;
+
+  return {
+    gateway,
+    headers,
+    get: (notebook = "n1", host = "python") =>
+      fetch(route(notebook, host), { headers }),
+    put: (base: string, arrangement: string, host = "python") =>
+      fetch(route("n1", host), {
+        method: "PUT",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ base, canvas: canvasOf(arrangement) }),
+      }),
+  };
+};
 
 describe("Gateway.serve", () => {
   it("lists managed custom hosts whose runtime is unspecified", async () => {
@@ -667,68 +698,283 @@ describe("Gateway.serve", () => {
     }
   });
 
-  it("keeps the canvas of a notebook without mori app config in a layout file beside it", async () => {
-    const root = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-layouts-"));
+  it("sends no token to a host whose address two records claim, for reads or edits", async () => {
+    const host = await upstream();
+    const stateDir = await NodeFs.mkdtemp(
+      NodePath.join(NodeOs.tmpdir(), "mori-state-"),
+    );
     try {
-      const project = {
-        id: "p1",
-        name: "Python",
-        root,
-        status: "indexed",
-        message: null,
-        operations: [],
-      };
-      const host = await upstream(undefined, () => [
-        { event: "project", data: { project } },
-        catalogNotebook("n1", "queueing.py", []),
-        catalogNotebook("n2", "shared.js", ["mori.notebook.configure"]),
-      ]);
-      const gateway = await start({
-        hosts: [{ id: "python", name: "marimo", url: host.url, token: "host-token" }],
+      await publishRecord(stateDir, host.url, "secret");
+      await publishRecord(stateDir, host.url, "other", "other.json");
+      const served = await start({ discover: true, stateDir });
+      const headers = await session(served);
+      const [listed] = decodeHosts(
+        await (await fetch(`${served.origin}/api/hosts`, { headers })).json(),
+      );
+      const route = `${served.origin}/api/hosts/${listed?.id}/marimo`;
+
+      for (const response of [
+        await fetch(`${route}/events`, { headers }),
+        await fetch(`${route}/notebooks/n1/edits`, {
+          method: "POST",
+          headers,
+          body: "{}",
+        }),
+      ]) {
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({ code: "host-ambiguous" });
+      }
+      expect(host.seen).toEqual([]);
+    } finally {
+      await NodeFs.rm(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  it("answers 500 for its own failure and logs the request without its query", async () => {
+    const logged: Array<unknown> = [];
+    const logger = Logger.make((entry) => {
+      logged.push({
+        message: entry.message,
+        level: entry.logLevel,
+        fields: entry.fiber.getRef(References.CurrentLogAnnotations),
       });
-      const headers = await session(gateway);
-      const route = (id: string) =>
-        new URL(`/api/hosts/python/layouts/canvas?notebook=${id}`, gateway.origin);
-      const Answer = Schema.Struct({
+    });
+    const scope = await Effect.runPromise(Scope.make());
+    scopes.push(scope);
+    const served = await Effect.runPromise(
+      Gateway.serve({
+        web: null,
+        port: 0,
+        discover: false,
+        hosts: [
+          { id: "lab", name: "Lab", url: "http://127.0.0.1:9/api", token: "secret" },
+        ],
+        render: () => Promise.reject(new Error("The renderer broke")),
+      }).pipe(Scope.provide(scope), Effect.provide(Logger.layer([logger]))),
+    );
+    const response = await fetch(`${served.origin}/api/hosts/lab/render?source=v1`, {
+      method: "POST",
+      headers: await session(served),
+      body: "{}",
+    });
+
+    expect(response.status).toBe(500);
+    await expect.poll(() => logged).toHaveLength(1);
+    expect(logged).toMatchObject([
+      {
+        message: ["The gateway failed to answer", expect.any(Error)],
+        level: "Error",
+        fields: { method: "POST", path: "/api/hosts/lab/render" },
+      },
+    ]);
+  });
+
+  describe("canvas files", () => {
+    let root: string;
+    let file: string;
+
+    beforeEach(async () => {
+      root = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-layouts-"));
+      file = NodePath.join(root, "layouts", "queueing.canvas.json");
+    });
+
+    afterEach(async () => {
+      await NodeFs.rm(root, { recursive: true, force: true });
+    });
+
+    const decode = Schema.decodeUnknownSync(
+      Schema.Struct({
         canvas: Schema.Struct({ arrangement: Schema.String }),
         etag: Schema.String,
-      });
-      const decode = Schema.decodeUnknownSync(Answer);
-      const canvas = { version: 1, arrangement: "across", positions: {}, frames: [] };
-      const put = (base: string) =>
-        fetch(route("n1"), {
-          method: "PUT",
-          headers: { ...headers, "content-type": "application/json" },
-          body: JSON.stringify({ base, canvas }),
-        });
+        readOnly: Schema.NullOr(Schema.String),
+      }),
+    );
+    const decodeFile = Schema.decodeUnknownSync(
+      Schema.fromJsonString(Schema.Struct({ arrangement: Schema.String })),
+    );
 
-      const empty = decode(await (await fetch(route("n1"), { headers })).json());
-      expect(empty).toEqual({
-        canvas: expect.objectContaining({ arrangement: "down" }),
-        etag: "none",
-      });
+    /** A catalog of one project under `root` and one notebook without mori app config. */
+    const records = (
+      operations: ReadonlyArray<string> = ["notebook.edit"],
+      status = "indexed",
+    ) => [
+      {
+        event: "project",
+        data: {
+          project: {
+            id: "p1",
+            name: "Python",
+            root,
+            status,
+            message: null,
+            operations: [],
+          },
+        },
+      },
+      catalogNotebook("n1", "queueing.py", operations),
+      catalogNotebook("n2", "shared.js", ["mori.notebook.configure"]),
+    ];
 
-      const written = await put(empty.etag);
-      expect(written.status).toBe(200);
-      const stored = Schema.decodeUnknownSync(
-        Schema.fromJsonString(Schema.Struct({ arrangement: Schema.String })),
-      )(
-        await NodeFs.readFile(
-          NodePath.join(root, "layouts", "queueing.canvas.json"),
-          "utf8",
-        ),
+    it("creates the file on the first write and refuses a write from an older read", async () => {
+      const { get, put } = await layouts(
+        (await upstream(undefined, () => records())).url,
       );
-      expect(stored.arrangement).toBe("across");
+      const empty = decode(await (await get()).json());
+      expect(empty).toEqual({
+        canvas: { arrangement: "down" },
+        etag: "none",
+        readOnly: null,
+      });
 
-      const stale = await put(empty.etag);
+      expect((await put(empty.etag, "across")).status).toBe(200);
+      expect(decodeFile(await NodeFs.readFile(file, "utf8")).arrangement).toBe(
+        "across",
+      );
+
+      const stale = await put(empty.etag, "engines");
       expect(stale.status).toBe(412);
-      expect(decode(await stale.json()).canvas.arrangement).toBe("across");
+      expect(await stale.json()).toMatchObject({ code: "layout-stale" });
 
-      const kept = await fetch(route("n2"), { headers });
+      const kept = await get("n2");
       expect(kept.status).toBe(409);
-    } finally {
-      await NodeFs.rm(root, { recursive: true, force: true });
-    }
+      expect(await kept.json()).toMatchObject({ code: "layout-in-notebook" });
+    });
+
+    it("lands exactly one of two concurrent writes, and the file is the one that got 200", async () => {
+      const { get, put } = await layouts(
+        (await upstream(undefined, () => records())).url,
+      );
+
+      for (let round = 0; round < 40; round++) {
+        const { etag } = decode(await (await get()).json());
+        const writes = await Promise.all(
+          ["across", "down"].map(async (arrangement) => ({
+            arrangement,
+            status: (await put(etag, arrangement)).status,
+          })),
+        );
+        const stored = decodeFile(await NodeFs.readFile(file, "utf8")).arrangement;
+
+        expect(new Set(writes.map(({ status }) => status))).toEqual(
+          new Set([200, 412]),
+        );
+        expect(writes.find(({ status }) => status === 200)?.arrangement).toBe(stored);
+      }
+    });
+
+    it("keeps every change when browsers and an agent's process write at once", async () => {
+      const { gateway, headers } = await layouts(
+        (await upstream(undefined, () => records())).url,
+      );
+      const route = `${gateway.origin}/api/hosts/python/layouts/canvas?notebook=n1`;
+      const Held = Schema.Struct({ canvas: Canvas.Canvas, etag: Schema.String });
+      const read = async () =>
+        Schema.decodeUnknownSync(Held)(await (await fetch(route, { headers })).json());
+      const browser = async (name: string) => {
+        for (let at = 0; at < 10;) {
+          const { canvas, etag } = await read();
+          const moved = Canvas.apply(canvas, {
+            positions: { [`${name}-${at}`]: { x: at, y: 0 } },
+          });
+          const response = await fetch(route, {
+            method: "PUT",
+            headers: { ...headers, "content-type": "application/json" },
+            body: JSON.stringify({ base: etag, canvas: moved }),
+          });
+          expect([200, 412]).toContain(response.status);
+          at += response.status === 200 ? 1 : 0;
+        }
+      };
+      const agent = new Promise<string>((resolve, reject) => {
+        NodeChildProcess.execFile(
+          "bun",
+          [
+            NodePath.join(
+              import.meta.dirname,
+              "../../@mori-core/tests/LayoutFile.worker.ts",
+            ),
+            root,
+            "queueing.py",
+            "agent",
+            "10",
+          ],
+          (error, stdout) => (error ? reject(error) : resolve(stdout)),
+        );
+      });
+      await Promise.all([browser("a"), browser("b"), agent]);
+
+      const names = ["a", "agent", "b"].flatMap((name) =>
+        Array.from({ length: 10 }, (_, at) => `${name}-${at}`),
+      );
+      expect(Object.keys((await read()).canvas.positions).sort()).toEqual(names.sort());
+    });
+
+    it("answers 422 for a file it cannot read, names it, and leaves it alone", async () => {
+      const { get, put } = await layouts(
+        (await upstream(undefined, () => records())).url,
+      );
+      const newer = '{"version":99,"mine":"hand written"}\n';
+      await NodeFs.mkdir(NodePath.dirname(file));
+      await NodeFs.writeFile(file, newer);
+
+      for (const response of [await get(), await put("none", "across")]) {
+        expect(response.status).toBe(422);
+        expect(await response.json()).toMatchObject({
+          code: "layout-unreadable",
+          error: expect.stringContaining("queueing.canvas.json"),
+        });
+      }
+      expect(await NodeFs.readFile(file, "utf8")).toBe(newer);
+    });
+
+    it("answers 503 while the host's catalog is unavailable or still indexing", async () => {
+      const broken = await layouts(
+        (await upstream({ status: 500, type: "application/json" })).url,
+      );
+      const failed = await broken.get();
+      expect(failed.status).toBe(503);
+      expect(await failed.json()).toMatchObject({ code: "host-catalog-unavailable" });
+
+      const indexing = await layouts(
+        (await upstream(undefined, () => records(undefined, "indexing").slice(0, 1)))
+          .url,
+      );
+      const waiting = await indexing.get();
+      expect(waiting.status).toBe(503);
+      expect(await waiting.json()).toMatchObject({ code: "host-indexing" });
+    });
+
+    it("shows a canvas the notebook does not permit to change, and refuses a write", async () => {
+      const { get, put } = await layouts(
+        (await upstream(undefined, () => records([]))).url,
+      );
+      const shown = decode(await (await get()).json());
+      expect(shown.readOnly).toBe("The document does not permit edits.");
+
+      const refused = await put(shown.etag, "across");
+      expect(refused.status).toBe(403);
+      expect(await refused.json()).toMatchObject({ code: "layout-read-only" });
+      await expect(NodeFs.stat(file)).rejects.toThrow();
+    });
+
+    it("reads and writes no path that a host added by hand names", async () => {
+      const { url } = await upstream(undefined, () => records());
+      const { gateway, headers, get, put } = await layouts(url);
+      const added = await fetch(`${gateway.origin}/api/hosts`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ url, token: "host-token" }),
+      });
+      const { id } = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))(
+        await added.json(),
+      );
+
+      for (const response of [await get("n1", id), await put("none", "across", id)]) {
+        expect(response.status).toBe(403);
+        expect(await response.json()).toMatchObject({ code: "layout-not-shared" });
+      }
+      await expect(NodeFs.stat(file)).rejects.toThrow();
+    });
   });
 
   it("scopes a saved notebook link to its discovered endpoint and a unique catalog path", async () => {
