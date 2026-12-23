@@ -8,6 +8,7 @@
 import * as Bundle from "@mori/protocol/Bundle";
 import * as Output from "@mori/protocol/Output";
 import * as Relations from "@mori/protocol/Relations";
+import * as ConsoleText from "../Console.ts";
 import * as Ids from "../Ids.ts";
 import type * as Protocol from "../Protocol.ts";
 
@@ -70,7 +71,7 @@ interface Result {
   seq: number;
 }
 
-/** An execution's console: its entries by id, and what counts against {@link consoleLimit}. */
+/** An execution's console: its entries by id, and what counts against its bounds. */
 interface Console {
   readonly entries: Map<string, { readonly seq: number; readonly bytes: number }>;
   /** The UTF-8 bytes of the text the entries hold, without the notice of a full console. */
@@ -144,13 +145,10 @@ const internalFailure = (message: string): Protocol.ExecutionOutcome => ({
   },
 });
 
-/** How much console text an execution keeps, in UTF-8 bytes. */
-const consoleLimit = 1024 * 1024;
-
 const consoleNotice: Protocol.ConsoleContent = {
   kind: "text",
   stream: "stderr",
-  text: "\nThe cell printed more than 1 MiB of text. The text after this was dropped.\n",
+  text: "\nThe cell printed more than its console keeps. The text after this was dropped.\n",
 };
 
 const previewBytes = 16 * 1024;
@@ -501,8 +499,10 @@ export class Executions {
   /**
    * Appends a console entry, or replaces the one with the same id.
    *
-   * The console keeps the first {@link consoleLimit} bytes of its text. The entry that
-   * goes past them is cut, and one last entry says that later text was dropped.
+   * The console keeps the first {@link ConsoleText.limit} bytes of its text, in at most
+   * {@link ConsoleText.maxEntries} entries of any kind. The entry that goes past the
+   * bytes is cut, one past the count is left out, and one last entry says that later text
+   * was dropped.
    */
   appendConsole(
     executionId: string,
@@ -517,15 +517,23 @@ export class Executions {
     const { console } = result;
     const previous = console.entries.get(id);
 
+    if (
+      previous === undefined &&
+      content.kind === "text" &&
+      (console.full || content.text === "")
+    ) {
+      return [];
+    }
+
+    if (previous === undefined && console.entries.size >= ConsoleText.maxEntries) {
+      return this.#fill(result);
+    }
+
     if (content.kind !== "text") {
       return [this.#entry(result, id, content, 0)];
     }
-
-    if (previous === undefined && (console.full || content.text === "")) {
-      return [];
-    }
     const bytes = Buffer.byteLength(content.text, "utf8");
-    const room = consoleLimit - console.bytes + (previous?.bytes ?? 0);
+    const room = ConsoleText.limit - console.bytes + (previous?.bytes ?? 0);
 
     if (bytes <= room) {
       return [this.#entry(result, id, content, bytes)];
@@ -546,15 +554,20 @@ export class Executions {
             ),
           ];
 
-    if (!console.full) {
-      console.full = true;
-      changes.push(this.#entry(result, Ids.item(), consoleNotice, 0));
-    }
-
-    return changes;
+    return [...changes, ...this.#fill(result)];
   }
 
-  /** Records a console entry whose text counts `bytes` against the limit. */
+  /** Ends a console's text with the notice that later text was dropped, once. */
+  #fill(result: Result): Array<Change> {
+    if (result.console.full) {
+      return [];
+    }
+    result.console.full = true;
+
+    return [this.#entry(result, Ids.item(), consoleNotice, 0)];
+  }
+
+  /** Records a console entry whose text counts `bytes` against the console's limit. */
   #entry(
     result: Result,
     id: Protocol.ItemId,

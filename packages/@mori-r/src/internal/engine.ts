@@ -7,8 +7,8 @@
  * it. The worker's stdin is empty, so cell code that reads stdin never sees a command.
  *
  * What a cell prints arrives over the process's stdout and stderr while it runs. The
- * engine joins it into console entries, reads on once the execution printed more than
- * `Console.limit` but drops the text, and settles an execution only after both streams
+ * engine joins it into console entries, reads on once the execution spent its
+ * `Console.Budget` but drops the text, and settles an execution only after both streams
  * carried the mark that `prelude.R` writes behind the execution's output.
  *
  * An interrupt or cancellation sends `SIGINT` to the R process once the worker
@@ -688,9 +688,9 @@ export function spawn(
           }
           if (inflight?.kind === "exec" && inflight.request.kind === "run") {
             entries.write(
-              inflight.request.executionId,
+              { executionId: inflight.request.executionId, budget: inflight.budget },
               stream,
-              inflight.budget.take(text),
+              text,
             );
           }
         },

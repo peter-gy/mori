@@ -7,6 +7,7 @@ import { describe as group, expect, it } from "@effect/vitest";
 import { Effect, Fiber, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import * as Backend from "../src/Backend.ts";
+import * as Console from "../src/Console.ts";
 import * as Ids from "../src/Ids.ts";
 import type * as Protocol from "../src/Protocol.ts";
 import { Schemas } from "../src/Protocol.ts";
@@ -220,6 +221,65 @@ group("a console", () => {
       yield* Effect.sleep(20);
       expect(consoles(source.seen)).toHaveLength(2);
       expect(consoles(mirror.seen)).toEqual(consoles(source.seen));
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("keeps a bounded number of entries, of which each can be replaced", () =>
+    Effect.gen(function* () {
+      const { notebook, instance, stream, seen, run, executionId } = yield* running;
+      const last = Ids.item();
+      const late = Ids.item();
+      const report = (text: string, id?: Protocol.ItemId) =>
+        instance.report(printed(executionId, text, id));
+
+      for (let line = 1; line < Console.maxEntries; line++) {
+        yield* report("x");
+      }
+      yield* report("last", last);
+      yield* report("replaced", last);
+      yield* report("late", late);
+      yield* report("later", late);
+      yield* instance.report(
+        Backend.Event.ConsoleAppended({
+          executionId,
+          content: { kind: "media", media: { mimetype: "text/plain", data: "late" } },
+        }),
+      );
+      yield* report("replaced again", last);
+      yield* instance.report(
+        Backend.Event.RunDone({ runId: run.id, outcome: "succeeded" }),
+      );
+      yield* notebook.awaitRun(run.id);
+
+      const [first, replaced, notice, again, ...rest] = consoles(seen).slice(
+        Console.maxEntries - 1,
+      );
+      expect([first, replaced, again]).toEqual(["last", "replaced", "replaced again"]);
+      expect(notice).toContain("dropped");
+      expect(rest).toEqual([]);
+      yield* stream.drain;
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("counts its entries from none once it was cleared", () =>
+    Effect.gen(function* () {
+      const { notebook, instance, stream, seen, run, executionId } = yield* running;
+
+      for (let round = 0; round < 2; round++) {
+        for (let line = 0; line <= Console.maxEntries; line++) {
+          yield* instance.report(printed(executionId, "x"));
+        }
+        yield* instance.report(Backend.Event.ConsoleCleared({ executionId }));
+      }
+      yield* instance.report(printed(executionId, "again"));
+      yield* instance.report(
+        Backend.Event.RunDone({ runId: run.id, outcome: "succeeded" }),
+      );
+      yield* notebook.awaitRun(run.id);
+      const shown = consoles(seen);
+      expect(shown.filter((text) => text === "x")).toHaveLength(2 * Console.maxEntries);
+      expect(shown.at(-1)).toBe("again");
+      yield* stream.drain;
     }).pipe(Effect.scoped),
   );
 

@@ -56,7 +56,7 @@ Each cell runs in its own environment, which holds the values it reads, and the 
 - `mori$md(...)` displays Markdown and `mori$html(...)` displays HTML, joining their arguments with newlines.
 - A single number, string, or logical displays as itself, and any other value as R prints it.
 
-Output that a cell prints and messages it writes go to the execution's console while the cell runs, and an execution keeps the first 1 MiB. An error fails the execution with its message and the line of the cell it came from. Each execution binds the names it defines, with their class and a short preview.
+Output that a cell prints and messages it writes go to the execution's console while the cell runs, and an execution keeps the first 1 MiB in at most 10,000 entries. An error fails the execution with its message and the line of the cell it came from. Each execution binds the names it defines, with their class and a short preview.
 
 ## Charts
 

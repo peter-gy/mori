@@ -47,7 +47,7 @@ The cell's last statement gives its output: a `return`, a function call, or an e
 
 A list of records, such as `{ { region = "north", units = 120 }, ... }`, opens in the document’s table viewer, which can page, sort, filter, and profile the snapshot recorded when the cell ran. Lua tables have no field order, so columns are sorted by name unless `mori.records(rows, { "region", "units" })` names their order. Records imported from another engine keep the order they arrived in. A table past the [limits](../@mori-js/README.md#values-and-outputs) of a snapshot shows its first rows, with a line below that gives the reason.
 
-`print`, `io.write`, `io.stdout`, and `io.stderr` write to the execution's console, which shows text while the cell runs and keeps the first 1 MiB. An error fails the execution with its message, the line it came from, and a traceback of cell frames.
+`print`, `io.write`, `io.stdout`, and `io.stderr` write to the execution's console, which shows text while the cell runs and keeps the first 1 MiB in at most 10,000 entries. An error fails the execution with its message, the line it came from, and a traceback of cell frames.
 
 `runtime.execute` evaluates scratch code against the document's values. Its assignments stay local, and when the contents of a table it reads by name differ afterwards, as after `table.insert(list, 3)`, the variable's revision advances and the results that read it become outdated.
 

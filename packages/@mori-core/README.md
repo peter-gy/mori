@@ -169,9 +169,9 @@ input pending. Variable updates and unbinds name their runtime, and the notebook
 drops one whose runtime has ended. Report each variable change before the end of
 the runtime whose namespace changed. A backend may report as fast as it can: the notebook
 applies reports in turns, between which edits and other commands go ahead. A cell keeps
-the first 1 MiB of its console text, and one last entry says that later text was dropped. An
-engine's tests check that with `EngineContract.suite` from
-`@mori/core/testing/EngineContract`. Removing a notebook, or closing its host, waits
+the first 1 MiB of its console text in at most 10,000 entries, and one last entry says
+that later text was dropped. An engine's tests check that with `EngineContract.suite`
+from `@mori/core/testing/EngineContract`. Removing a notebook, or closing its host, waits
 for the backend calls in flight before the backend's scope closes.
 
 ## Publish the host for local clients

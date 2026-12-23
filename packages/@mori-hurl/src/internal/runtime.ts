@@ -488,6 +488,7 @@ export const make = (options: Options): Backend.Make =>
 
       const commands = new Console.Budget().take(
         entries.map((entry) => clean(entry.curl_cmd) + "\n").join(""),
+        true,
       );
 
       if (commands !== "") {

@@ -145,7 +145,7 @@ const implementation = Cells.implement(sums, {
 
 The session's side of the work comes with three promises, which `@mori/core/testing/CellsContract` checks against the engine's own cells:
 
-- Send what an execution prints through `launch`'s `console` while it runs, joined into entries, and everything it printed before its result. `Console.merge` from `@mori/core/Console` joins the output of a process into one entry per 10 milliseconds or 16 KiB, and a `Console.Budget` per execution answers empty once the text passed the 1 MiB a host keeps. An engine on `Worker.session` writes with `Console.writer` instead, so text arrives while the worker is busy.
+- Send what an execution prints through `launch`'s `console` while it runs, joined into entries, and everything it printed before its result. `Console.merge` from `@mori/core/Console` joins the output of a process into one entry per 10 milliseconds or 16 KiB, and a `Console.Budget` per execution drops what passes the 1 MiB of text or the 10,000 entries a host keeps. An engine on `Worker.session` writes with `Console.writer` instead, so text arrives while the worker is busy.
 - Answer `cancelled` for an execution that `interrupt` or `cancel` stopped, with the namespace as it was. When the engine has to end its worker, call `reset`, and report nothing for that runtime afterwards.
 - Decode what a worker or a process sends with a `Schema`, and end the runtime with `exit` when it does not match.
 

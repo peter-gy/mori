@@ -144,6 +144,42 @@ it("cuts one huge write close to the limit", () => {
   expect(Buffer.byteLength(text)).toBeGreaterThan(Console.limit);
 });
 
+it("stops sending an execution that writes to both streams in turn", () => {
+  const { entries, reader, write, readWhenAsked } = pair();
+  const loud = execution("loud");
+
+  readWhenAsked();
+  for (let line = 0; line < 2 * Console.maxEntries; line++) {
+    write(loud, "stdout", "o");
+    write(loud, "stderr", "e");
+  }
+  write(execution("quiet"), "stdout", "kept");
+  reader.drain();
+
+  // One entry past the bound tells the host that there was more.
+  expect(entries).toHaveLength(Console.maxEntries + 2);
+  expect(entries.at(-1)).toEqual(["quiet", "stdout", "kept"]);
+});
+
+it("counts the entries another execution's writes split", () => {
+  const { entries, reader, write, readWhenAsked } = pair();
+  const executions = [execution("e1"), execution("e2")];
+
+  readWhenAsked();
+  for (let line = 0; line < 2 * Console.maxEntries; line++) {
+    for (const one of executions) {
+      write(one, "stdout", "x");
+    }
+  }
+  reader.drain();
+  for (const { executionId } of executions) {
+    // The one that goes on alone joins what it writes from then on.
+    expect(entries.filter(([id]) => id === executionId)).toHaveLength(
+      Console.maxEntries + 1,
+    );
+  }
+});
+
 const Writes = Schema.Array(
   Schema.Struct({
     id: Schema.Literals(["e1", "e2"]),
@@ -197,20 +233,29 @@ it("joins a process's writes until 16 KiB, a pause, or another source", () => {
       entries.push(entry);
     });
 
-    merge.write("e1", "stdout", "a");
-    merge.write("e1", "stdout", "b");
-    merge.write("e1", "stdout", "");
+    const one = execution("e1");
+
+    merge.write(one, "stdout", "a");
+    merge.write(one, "stdout", "b");
+    merge.write(one, "stdout", "");
     vi.advanceTimersByTime(Console.interval);
     expect(entries).toEqual([["e1", "stdout", "ab"]]);
 
-    merge.write("e1", "stdout", "c");
-    merge.write("e1", "stderr", "d");
+    merge.write(one, "stdout", "c");
+    merge.write(one, "stderr", "d");
     expect(entries.at(-1)).toEqual(["e1", "stdout", "c"]);
     merge.flush();
     expect(entries.at(-1)).toEqual(["e1", "stderr", "d"]);
 
-    merge.write("e1", "stdout", "x".repeat(Console.batch));
+    merge.write(one, "stdout", "x".repeat(Console.batch));
     expect(entries).toHaveLength(4);
+
+    for (let line = 0; line < Console.maxEntries; line++) {
+      merge.write(one, "stdout", "o");
+      merge.write(one, "stderr", "e");
+    }
+    merge.flush();
+    expect(entries).toHaveLength(Console.maxEntries + 1);
   } finally {
     vi.useRealTimers();
   }

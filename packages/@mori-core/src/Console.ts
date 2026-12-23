@@ -3,9 +3,9 @@
  *
  * Consecutive writes to one stream of one execution form one entry, which leaves
  * {@link interval} milliseconds after its first write or once it holds {@link batch}
- * bytes, so a loop that prints costs its host a bounded number of entries. An execution
- * sends text until it passed {@link limit}, which its {@link Budget} counts, and what
- * it prints afterwards is dropped where it is printed.
+ * bytes. An execution keeps {@link limit} bytes of text in at most {@link maxEntries}
+ * entries. Its {@link Budget} counts both, and what it prints past either bound is
+ * dropped where it is printed. The host applies the same bounds to every backend.
  *
  * A worker thread writes with {@link writer} into memory it shares with the host, which
  * reads it with {@link reader}. The host reads on its own clock, so text arrives while
@@ -33,6 +33,14 @@ import { Schema } from "effect";
 /** The bytes of console text one execution keeps. */
 export const limit = 1024 * 1024;
 
+/**
+ * The console entries one execution keeps.
+ *
+ * An entry costs its host far more than a short text, so a loop that writes to both
+ * streams in turn reaches this bound long before {@link limit}.
+ */
+export const maxEntries = 10_000;
+
 /** The bytes of text after which an entry is sent. */
 export const batch = 16 * 1024;
 
@@ -51,39 +59,67 @@ const encoder = new TextEncoder();
 const start = (text: string, length: number) =>
   text.slice(0, /[\uD800-\uDBFF]/.test(text.charAt(length - 1)) ? length + 1 : length);
 
-/** Counts the console text one execution sent. */
+/** Counts the console text one execution sent and the entries it started. */
 export class Budget {
   #sent = 0;
+  #entries = 0;
 
   /**
-   * The part of `text` to send.
+   * The part of `text` to send, where `starts` says whether it begins another entry.
    *
-   * The text that passes {@link limit} still leaves, cut close to it, so whoever keeps
-   * the first `limit` bytes learns that there was more. Later text answers empty.
+   * The text that passes {@link limit} still leaves, cut close to it, and so does the
+   * entry that passes {@link maxEntries}, so the host learns that there was more. Later
+   * text answers empty.
    */
-  take(text: string): string {
-    if (this.#sent > limit) {
+  take(text: string, starts: boolean): string {
+    if (text === "" || this.#sent > limit || this.#entries > maxEntries) {
       return "";
     }
     const room = limit - this.#sent + 1;
     const part = text.length > room ? start(text, room) : text;
 
     this.#sent += Buffer.byteLength(part);
+    this.#entries += starts ? 1 : 0;
 
     return part;
   }
 }
 
+/** The execution text belongs to, with what is left of its budget. */
+export interface Execution {
+  readonly executionId: string;
+  readonly budget: Budget;
+}
+
+/** Writes text an execution printed, as far as its budget goes. */
+export type Write = (execution: Execution, stream: Stream, text: string) => void;
+
 /** Joins the writes of a process whose output the host reads. */
 export interface Merge {
   /** Adds text to the pending entry, or starts another when its source differs. */
-  readonly write: Report;
+  readonly write: Write;
   /** Sends the pending entry now, as before a report of another kind. */
   readonly flush: () => void;
 }
 
 /** Joins consecutive writes to one stream of one execution into entries for `report`. */
 export function merge(report: Report): Merge {
+  const entries = join(report);
+
+  return {
+    flush: entries.flush,
+    write: ({ executionId, budget }, stream, text) => {
+      entries.write(
+        executionId,
+        stream,
+        budget.take(text, entries.starts(executionId, stream)),
+      );
+    },
+  };
+}
+
+/** Joins text that a budget let through. */
+function join(report: Report) {
   let pending: {
     readonly executionId: string;
     readonly stream: Stream;
@@ -102,25 +138,28 @@ export function merge(report: Report): Merge {
     }
   };
 
-  return {
-    flush,
-    write: (executionId, stream, text) => {
-      if (text === "") {
-        return;
-      }
+  /** Whether text from this source begins another entry. */
+  const starts = (executionId: string, stream: Stream) =>
+    pending?.executionId !== executionId || pending.stream !== stream;
 
-      if (pending?.executionId !== executionId || pending.stream !== stream) {
-        flush();
-        pending = { executionId, stream, text: "" };
-        timer = setTimeout(flush, interval);
-      }
-      pending.text += text;
+  const write: Report = (executionId, stream, text) => {
+    if (text === "") {
+      return;
+    }
 
-      if (pending.text.length >= batch) {
-        flush();
-      }
-    },
+    if (pending === null || starts(executionId, stream)) {
+      flush();
+      pending = { executionId, stream, text: "" };
+      timer = setTimeout(flush, interval);
+    }
+    pending.text += text;
+
+    if (pending.text.length >= batch) {
+      flush();
+    }
   };
+
+  return { flush, starts, write };
 }
 
 // The shared memory holds three counters, then a ring of frames. A frame is a 32-bit
@@ -155,21 +194,15 @@ const Source = Schema.fromJsonString(
 const encodeSource = Schema.encodeSync(Source);
 const decodeSource = Schema.decodeUnknownSync(Source);
 
-/** The execution text belongs to, with what is left of its budget. */
-export interface Execution {
-  readonly executionId: string;
-  readonly budget: Budget;
-}
-
 /**
  * Writes a worker's console text into `shared`, calling `signal` when the host has text
  * to read.
  *
  * It waits while the memory is full, so call it from a worker thread alone.
  */
-export function writer(shared: SharedArrayBuffer, signal: () => void) {
+export function writer(shared: SharedArrayBuffer, signal: () => void): Write {
   const { state, ring } = views(shared);
-  let source: string | null = null;
+  let source: typeof Source.Type | null = null;
 
   const copy = (bytes: Uint8Array, position: number) => {
     const at = position & (capacity - 1);
@@ -207,17 +240,17 @@ export function writer(shared: SharedArrayBuffer, signal: () => void) {
     }
   };
 
-  return ({ executionId, budget }: Execution, stream: Stream, text: string): void => {
-    let rest = budget.take(text);
+  return ({ executionId, budget }, stream, text) => {
+    const starts = source?.executionId !== executionId || source.stream !== stream;
+    let rest = budget.take(text, starts);
 
     if (rest === "") {
       return;
     }
-    const next = encodeSource({ executionId, stream });
 
-    if (next !== source) {
-      put(encoder.encode(next), true);
-      source = next;
+    if (starts) {
+      source = { executionId, stream };
+      put(encoder.encode(encodeSource(source)), true);
     }
 
     while (rest !== "") {
@@ -255,7 +288,7 @@ export function reader(
   broken: (reason: string) => void,
 ): Reader {
   const { state, ring } = views(shared);
-  const entries = merge(report);
+  const entries = join(report);
   const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
   let source: typeof Source.Type | null = null;
   let timer: NodeJS.Timeout | undefined;
