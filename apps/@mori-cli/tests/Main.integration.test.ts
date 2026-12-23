@@ -254,6 +254,78 @@ describe("mori serve", () => {
     },
   );
 
+  it("exports spans and logs to the collector the environment names", async () => {
+    const received: Array<{ readonly path: string; readonly body: string }> = [];
+    const collector = NodeHttp.createServer((request, response) => {
+      let body = "";
+      request.setEncoding("utf8").on("data", (chunk: string) => {
+        body += chunk;
+      });
+      request.on("end", () => {
+        received.push({ path: request.url ?? "", body });
+        response.writeHead(200, { "content-type": "application/json" }).end("{}");
+      });
+    });
+    await new Promise<void>((resolve) => {
+      collector.listen(0, "127.0.0.1", resolve);
+    });
+    const address = collector.address();
+    const port = typeof address === "object" ? address?.port : undefined;
+
+    try {
+      const directory = await temporary("mori-traced-");
+      await NodeFs.writeFile(
+        NodePath.join(directory, "a.js"),
+        "// @cell one\nconst hidden_name = 1;\n",
+      );
+      const token = "token-kept-from-the-collector";
+      const served = await launch(
+        [
+          "serve",
+          "js",
+          directory,
+          "--port",
+          "0",
+          "--no-discovery",
+          "--token-file",
+          await credential("traced", token),
+        ],
+        /api +(http:\S+)/,
+        { OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${port}` },
+      );
+      const catalog = new Session.HostSession(
+        Session.connect({ url: served.match[1] ?? "", token }),
+      );
+      try {
+        const notebook = await notebookAt(catalog, "a.js");
+        await notebook.ready;
+        await runCell(notebook, "one");
+        notebook.close();
+      } finally {
+        catalog.close();
+      }
+      served.child.kill("SIGTERM");
+      expect(await served.exited).toBe(0);
+
+      const sent = (path: string) =>
+        received
+          .flatMap((request) => (request.path === path ? [request.body] : []))
+          .join("");
+      for (const name of ["runtime.run", "Backend.runCells"]) {
+        expect(sent("/v1/traces")).toContain(`"name":"${name}"`);
+      }
+      expect(sent("/v1/traces")).toContain('"stringValue":"mori"');
+      expect(sent("/v1/metrics")).toBe("");
+      for (const hidden of [token, "hidden_name"]) {
+        expect(received.map((request) => request.body).join("")).not.toContain(hidden);
+      }
+      expect(served.stderr()).toBe("");
+    } finally {
+      collector.closeAllConnections();
+      collector.close();
+    }
+  });
+
   it("serves a directory of Lua notebooks whose live input reruns its readers", async () => {
     const directory = await FileHost.examples(
       await temporary("mori-lua-serve-"),

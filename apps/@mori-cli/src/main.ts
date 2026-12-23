@@ -25,6 +25,7 @@ import * as HurlEngine from "@mori/hurl";
 import { make as hurlImplementation } from "@mori/hurl/host";
 import { stateDir } from "@mori/core/Discovery";
 import * as Http from "@mori/core/Http";
+import * as Trace from "@mori/core/Trace";
 import * as SqlEngine from "@mori/sql";
 import { checkSqliteNode } from "@mori/sql/host";
 import { Cause, Console, Effect, Exit, Fiber, Layer, Option, Redacted } from "effect";
@@ -39,6 +40,7 @@ import * as Examples from "./Examples.ts";
 import { serveHost } from "./Serve.ts";
 import * as Signals from "./Signals.ts";
 import * as Sources from "./Sources.ts";
+import * as Telemetry from "./Telemetry.ts";
 import { paint, terminalText } from "./Terminal.ts";
 import * as Web from "./Web.ts";
 
@@ -115,22 +117,24 @@ const untilSignal = (
   command: string,
   program: Effect.Effect<unknown, unknown, Scope.Scope>,
 ) =>
-  runAsync(async () => {
-    const fiber = Effect.runFork(program.pipe(Effect.scoped));
-    const done = new AbortController();
-    let cancelFeedback: (() => void) | undefined;
-    void Signals.shutdown(done.signal).then(() => {
-      cancelFeedback = Signals.scheduleShutdownFeedback();
-      return Effect.runPromise(Fiber.interrupt(fiber));
-    });
-    const exit = await Effect.runPromise(Fiber.await(fiber));
-    done.abort();
-    cancelFeedback?.();
+  Effect.flatMap(Effect.context<never>(), (context) =>
+    runAsync(async () => {
+      const fiber = Effect.runForkWith(context)(program.pipe(Effect.scoped));
+      const done = new AbortController();
+      let cancelFeedback: (() => void) | undefined;
+      void Signals.shutdown(done.signal).then(() => {
+        cancelFeedback = Signals.scheduleShutdownFeedback();
+        return Effect.runPromise(Fiber.interrupt(fiber));
+      });
+      const exit = await Effect.runPromise(Fiber.await(fiber));
+      done.abort();
+      cancelFeedback?.();
 
-    if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)) {
-      throw new UsageError(`mori ${command} stopped: ${Cause.pretty(exit.cause)}`);
-    }
-  });
+      if (Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)) {
+        throw new UsageError(`mori ${command} stopped: ${Cause.pretty(exit.cause)}`);
+      }
+    }),
+  );
 
 /** A `--variable` value as Hurl infers its type: a boolean, null, a number, or text. */
 function inferred(text: string) {
@@ -653,46 +657,52 @@ const mcpCommand = Command.make(
         yield* untilSignal(
           "mcp",
           Effect.acquireUseRelease(
-            Effect.tryPromise(async () => {
-              const web = HttpRouter.toWebHandler(AgentMcp.layerHttp(agentOptions));
-              const server = NodeHttp.createServer(
-                Http.nodeListener(
-                  Http.guard(
-                    {
-                      handler: (request) => web.handler(request),
-                      dispose: web.dispose,
-                    },
-                    credential.token,
+            Effect.flatMap(Effect.context<never>(), (context) =>
+              Effect.tryPromise(async () => {
+                const web = HttpRouter.toWebHandler(
+                  AgentMcp.layerHttp(agentOptions).pipe(
+                    Layer.provideMerge(Layer.succeedContext(Trace.observers(context))),
                   ),
-                ),
-              );
-              await new Promise<void>((resolve, reject) => {
-                server.once("error", reject);
-                server.listen(config.port, "127.0.0.1", () => {
-                  resolve();
+                );
+                const server = NodeHttp.createServer(
+                  Http.nodeListener(
+                    Http.guard(
+                      {
+                        handler: (request) => web.handler(request),
+                        dispose: web.dispose,
+                      },
+                      credential.token,
+                    ),
+                  ),
+                );
+                await new Promise<void>((resolve, reject) => {
+                  server.once("error", reject);
+                  server.listen(config.port, "127.0.0.1", () => {
+                    resolve();
+                  });
                 });
-              });
-              const address = server.address();
-              const port =
-                address !== null && typeof address === "object"
-                  ? address.port
-                  : config.port;
-              const url = `http://127.0.0.1:${port}/mcp`;
-              process.stdout.write(
-                [
-                  `mori mcp listening on ${url}`,
-                  "",
-                  `  token file  ${credential.path}`,
-                  ...(config.printToken ? [`  token       ${credential.token}`] : []),
-                  "",
-                  "Clients send the token as `Authorization: Bearer <token>`. To register the server with Claude Code:",
-                  "",
-                  `  claude mcp add --transport http mori ${url} --header "Authorization: Bearer $(cat ${Credentials.quoted(credential.path)})"`,
-                  "",
-                ].join("\n"),
-              );
-              return { server, dispose: web.dispose };
-            }),
+                const address = server.address();
+                const port =
+                  address !== null && typeof address === "object"
+                    ? address.port
+                    : config.port;
+                const url = `http://127.0.0.1:${port}/mcp`;
+                process.stdout.write(
+                  [
+                    `mori mcp listening on ${url}`,
+                    "",
+                    `  token file  ${credential.path}`,
+                    ...(config.printToken ? [`  token       ${credential.token}`] : []),
+                    "",
+                    "Clients send the token as `Authorization: Bearer <token>`. To register the server with Claude Code:",
+                    "",
+                    `  claude mcp add --transport http mori ${url} --header "Authorization: Bearer $(cat ${Credentials.quoted(credential.path)})"`,
+                    "",
+                  ].join("\n"),
+                );
+                return { server, dispose: web.dispose };
+              }),
+            ),
             () => Effect.never,
             ({ server, dispose }) =>
               Effect.promise(async () => {
@@ -1343,7 +1353,7 @@ const nodePlatformLayer = Layer.mergeAll(
 const runCli = (argv: ReadonlyArray<string>) =>
   Signals.ignoreClosedStdio.pipe(
     Effect.andThen(Command.runWith(cli, { version: cliVersion })(argv)),
-    Effect.provide(nodePlatformLayer),
+    Effect.provide(Layer.merge(nodePlatformLayer, Telemetry.layer(cliVersion))),
   );
 
 if (import.meta.main) {

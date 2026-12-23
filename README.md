@@ -135,6 +135,16 @@ In the table below, `mori` stands for `pixi run mori` at the repository root.
 
 Run `mori hosts` to list active hosts and documents from a terminal. Pass `--grant <host:path>` to `mori serve compose` when a composite document links values from another local host. See the [CLI guide](apps/@mori-cli/README.md) for browser imports, joins, `mori query`, and credential flags.
 
+### Find a stalled run
+
+A host logs a warning on standard error when it has waited ten seconds for an engine to answer a call. When a run stays queued or running, look for `mori.backend.call_slow` in the terminal of the command that serves it:
+
+```text
+timestamp=2026-12-23T17:16:07.614Z level=WARN fiber=#20 message=mori.backend.call_slow notebook_id=nb-0r38afnesw2603sv request_id=2c078eff-e275-4052-b3d5-3e54e91bed6b runtime_id=rt-tqncvb2yn2vqc2ga run_id=run-yd3jat74g2bznrjk operation=runCells after="10 seconds"
+```
+
+Here the engine has not returned from `runCells` for the run `run-yd3jat74g2bznrjk`, so every later run of that document waits behind it. The run ID is the one `mori watch` prints. To see what the call waits for in turn, send the host's spans to an OpenTelemetry collector and open the trace with that `request_id`. [Logs and traces](apps/@mori-cli/README.md#logs-and-traces) describes the other events and the variables.
+
 ## Connect an agent
 
 `mori mcp` exposes every running host's documents over [MCP](https://modelcontextprotocol.io/), the Model Context Protocol for tool-calling agents, over stdio or Streamable HTTP (`mori mcp --http --port 2788`). With a host or demo running, register it with Claude Code from the repository root:

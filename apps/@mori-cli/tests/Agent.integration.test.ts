@@ -186,17 +186,24 @@ const Failed = Schema.Struct({
  * Spawns `mori mcp` and speaks newline-delimited JSON-RPC to it, as a harness does. It
  * finds the hosts whose records are under `home`, the demo's state by default.
  */
-async function mcp(home = state) {
+async function mcp(home = state, verbose: NodeJS.ProcessEnv = {}) {
   const child = NodeChild.spawn("bun", [main, "mcp", "--name", "test-agent"], {
     cwd: home,
-    env: { ...process.env, XDG_STATE_HOME: home, XDG_CACHE_HOME: home },
+    env: { ...process.env, XDG_STATE_HOME: home, XDG_CACHE_HOME: home, ...verbose },
     stdio: ["pipe", "pipe", "pipe"],
   });
   children.add(child);
+  /** Every line of standard output, which must be a message, and what went to stderr. */
+  const lines: Array<string> = [];
+  let logged = "";
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    logged += chunk;
+  });
   const pending = new Map<number, (message: typeof Message.Type) => void>();
   const notified: Array<string> = [];
   let next = 1;
   NodeReadline.createInterface({ input: child.stdout }).on("line", (line) => {
+    lines.push(line);
     const message = Schema.decodeUnknownSync(Message)(line);
     if (message.id !== undefined) {
       pending.get(message.id)?.(message);
@@ -258,6 +265,8 @@ async function mcp(home = state) {
     "";
   return {
     instructions,
+    lines,
+    logged: () => logged,
     notified,
     request,
     text,
@@ -349,6 +358,29 @@ const Guided = Schema.Struct({
 });
 
 describe("mori mcp", () => {
+  it("keeps standard output to the protocol at the most verbose level", async () => {
+    // Nothing listens at the collector's address, so the process has a failure to log.
+    const session = await mcp(state, {
+      MORI_LOG_LEVEL: "all",
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://127.0.0.1:9",
+    });
+    try {
+      await session.call(Catalog, "catalog", {});
+      await expect.poll(session.logged, { timeout: 20_000 }).toContain("exporter");
+      await session.listed();
+    } finally {
+      await session.close();
+    }
+    expect(session.lines.length).toBeGreaterThanOrEqual(3);
+    for (const line of session.lines) {
+      expect(Schema.decodeUnknownSync(Message)(line)).toBeDefined();
+    }
+    // Every line on standard error is one entry.
+    for (const line of session.logged().trim().split("\n")) {
+      expect(line).toMatch(/^timestamp=\S+ level=[A-Z]+ fiber=/);
+    }
+  });
+
   it("lists the hosts and reads a notebook with its guide", async () => {
     const session = await mcp();
     try {

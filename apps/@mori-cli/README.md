@@ -108,6 +108,33 @@ mori query <document> $'%%js\nfee * 12'
 
 `mori serve` accepts `--token-file <path>` to use a chosen bearer token. `mori web` and `mori demo` accept `--key-file <path>` to use a chosen launch key. Store one nonempty line in a regular file owned by your user. Use mode `0600` to keep it private. The server generates a credential when you omit the flag. Startup prints addresses. Pass `--print-token` on `serve` or `--print-launch-link` on `web` and `demo` when you need the credential in the terminal.
 
+## Logs and traces
+
+Every command writes warnings and errors to standard error, one line of `key=value` pairs each. Standard output keeps what the command promises, such as the protocol of `mori mcp`. Set the least severe level with `--log-level` or `MORI_LOG_LEVEL`, which takes `all`, `trace`, `debug`, `info`, `warn`, `error`, `fatal`, or `none` and defaults to `warn`. The flag wins over the variable.
+
+A line names its event in `message` and says whom the work was for in `notebook_id`, `runtime_id`, `run_id`, and `request_id`, the `Idempotency-Key` of the request behind it. A failure adds its `cause` with the stack. These events explain a stalled run, a failed request, and a file that stays after its document was deleted:
+
+| Event                           | What happened                                                                                                 |
+| ------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `mori.backend.call_slow`        | An engine has not returned from `operation` after ten seconds. It is logged once for each call                |
+| `mori.backend.call_failed`      | An engine's `operation` failed, as an error when it threw or died                                             |
+| `mori.run.died`                 | The work of a run threw, which ended the run `failed`                                                         |
+| `mori.http.failed`              | The host API answered 500 or broke off a response                                                             |
+| `mori.gateway.failed`           | The gateway answered 500                                                                                      |
+| `mori.gateway.host_unreachable` | The gateway could not reach the host a request named                                                          |
+| `mori.stream.reader_behind`     | An event stream closed because its client read too slowly. The client resumes from its last event             |
+| `mori.store.delete_refused`     | A document's file could not be deleted. The host tries again for about a quarter of an hour                   |
+| `mori.store.delete_abandoned`   | The host stopped trying, and the file stays                                                                   |
+| `mori.python.retired`           | A composite host ended its Python process, for the `reason` given. The next run that needs one starts it anew |
+
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` to send spans and logs to an OpenTelemetry collector over OTLP/HTTP as the service `mori`. Without it, nothing is exported. The other standard variables apply too, such as `OTEL_EXPORTER_OTLP_HEADERS` and `OTEL_SERVICE_NAME`.
+
+```sh
+OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 mori serve compose ./notebooks
+```
+
+A trace begins with a request and holds the calls made for it: `runtime.run` for the mutation, `Backend.runCells` for the engine, and in a composite document `Child.run` for each engine's part and `Source.wait` for a link that waits for its source. Spans carry IDs and never a token, a cell's code, or a value. A span is exported when it ends, so a call that is still out shows only as `mori.backend.call_slow`.
+
 ## Serving the web app on another origin
 
 Configure a reverse proxy to point at the gateway's loopback address and pass the proxy's browser-facing origin with `--public-origin`. With `--print-launch-link`, the gateway prints a launch link for each origin. Anyone who opens one can edit and run code on every listed host with your user's privileges. Share it only with people you would give a shell on this machine. Register hosts from the loopback page. [What a launch link grants](../../packages/@mori-gateway/README.md#what-a-launch-link-grants)
