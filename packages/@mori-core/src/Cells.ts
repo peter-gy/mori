@@ -263,14 +263,7 @@ export interface Spec<C extends Cell> {
 }
 
 /** The operations an engine built by {@link implement} offers. */
-const operations = [
-  ...Host.operations.filter(
-    (operation) =>
-      operation !== "notebook.open" && operation !== "mori.relation.export",
-  ),
-  "mori.binding.commit",
-  "mori.value.read",
-];
+const operations = Host.operations.filter((operation) => operation !== "notebook.open");
 
 /** The range of a one-based line of `code`, from its first non-blank character. */
 export function lineRange(code: string, line: number | null): Graph.Range | null {

@@ -188,7 +188,6 @@ const read = Effect.fnUntraced(function* (
 
 const world = Effect.fnUntraced(function* (history: number | undefined) {
   const host = yield* Host.make({
-    operations: [...Host.operations, "mori.binding.commit"],
     history,
     retention: "1 minute",
   });

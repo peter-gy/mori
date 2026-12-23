@@ -52,9 +52,7 @@ const setup = Effect.fnUntraced(function* (
         forget: () => Effect.void,
       } satisfies Backend.Backend;
     });
-  const host = yield* Host.make({
-    operations: [...Host.operations, "mori.binding.commit"],
-  });
+  const host = yield* Host.make();
   yield* host.addProject(project, { backend: engine });
   const book = yield* host.registerNotebook({
     projectId,

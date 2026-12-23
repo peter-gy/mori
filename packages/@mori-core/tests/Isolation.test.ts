@@ -9,6 +9,7 @@ import { TestClock } from "effect/testing";
 import * as Backend from "../src/Backend.ts";
 import * as Ids from "../src/Ids.ts";
 import type * as Protocol from "../src/Protocol.ts";
+import { Schemas } from "../src/Protocol.ts";
 import type * as Records from "../src/Records.ts";
 import {
   body,
@@ -263,6 +264,40 @@ group("an idle notebook", () => {
       expect(taken).toBe(1);
       yield* TestClock.adjust("1 hour");
       expect(taken).toBe(1);
+    }).pipe(Effect.scoped),
+  );
+});
+
+group("a notebook's operations", () => {
+  const optional = new Set([
+    "runtime.execute",
+    "mori.value.read",
+    "mori.binding.commit",
+    "mori.relation.query",
+    "mori.relation.export",
+  ]);
+
+  it.live("list what needs the engine only when the engine has it", () =>
+    Effect.gen(function* () {
+      const { host, mock } = yield* setup({ mock: { withoutExecute: true } });
+      const listed = (id: string) =>
+        host.record(id)?.operations.filter((name) => optional.has(name));
+      const reads = yield* host.registerNotebook({
+        projectId,
+        id: Schemas.NotebookId.make("n2"),
+        name: "Reads values",
+        backend: (context) =>
+          Effect.map(mock.backend(context), (backend) => ({
+            ...backend,
+            readValue: () => Effect.succeed(null),
+          })),
+      });
+
+      expect(listed(n1)).toEqual([]);
+      expect(listed(reads.id)).toEqual(["mori.value.read"]);
+      expect(
+        yield* Effect.flip(host.execute({ ...call, body: { code: "show hi" } })),
+      ).toMatchObject({ _tag: "ForbiddenProblem" });
     }).pipe(Effect.scoped),
   );
 });

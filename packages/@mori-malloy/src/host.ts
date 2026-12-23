@@ -38,14 +38,12 @@ import * as Runtime from "./internal/runtime.ts";
  * as plain text that can outgrow a preview, so a host without a spool caps no output
  * and offers no full-text read.
  */
-const operationsOf = (options: Engine.Options) => [
-  ...Host.operations.filter(
+const operationsOf = (options: Engine.Options) =>
+  Host.operations.filter(
     (operation) =>
       operation !== "notebook.open" &&
       (options.spool !== undefined || operation !== "mori.output.read"),
-  ),
-  "mori.value.read",
-];
+  );
 
 const internal = (cause: unknown) =>
   new Protocol.Problems.InternalProblem({ detail: String(cause) });

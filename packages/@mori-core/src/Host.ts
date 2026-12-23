@@ -49,7 +49,12 @@ import { Problems } from "./Protocol.ts";
 import * as Protocol from "./Protocol.ts";
 import * as Records from "./Records.ts";
 
-/** Every operation this version of the protocol defines, in the order hosts list them. */
+/**
+ * Every operation the core serves, in the order hosts list them.
+ *
+ * A notebook lists those its engine can serve, so a host leaves one out only when none
+ * of its notebooks should offer it.
+ */
 export const operations = [
   "notebook.create",
   "notebook.delete",
@@ -70,6 +75,8 @@ export const operations = [
   "mori.relation.query",
   "mori.relation.export",
   "mori.notebook.configure",
+  "mori.binding.commit",
+  "mori.value.read",
 ] as const;
 
 /** A failure a host operation answers with. */

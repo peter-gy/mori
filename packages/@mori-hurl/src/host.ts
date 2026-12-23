@@ -29,13 +29,7 @@ import * as Policy from "./internal/policy.ts";
 import * as Runtime from "./internal/runtime.ts";
 
 /** The operations a Hurl host offers. */
-const operations = [
-  ...Host.operations.filter(
-    (operation) =>
-      operation !== "notebook.open" && operation !== "mori.relation.export",
-  ),
-  "mori.value.read",
-];
+const operations = Host.operations.filter((operation) => operation !== "notebook.open");
 
 const internal = (cause: unknown) =>
   new Protocol.Problems.InternalProblem({ detail: String(cause) });

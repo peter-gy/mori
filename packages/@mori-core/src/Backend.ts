@@ -439,8 +439,8 @@ export interface Backend<Prepared = void> {
   /**
    * Evaluates scratch code against the runtime's values, ending with `RunDone`.
    *
-   * Omit it when the engine has no scratch execution. Leave `runtime.execute` out
-   * of the host's operations then.
+   * Omit it when the engine has no scratch execution. Its notebooks then do not list
+   * `runtime.execute`.
    */
   readonly execute?: ((run: CodeRun) => Effect.Effect<void>) | undefined;
   /**

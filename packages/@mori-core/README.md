@@ -142,8 +142,11 @@ ignored an interrupt, reports `Reset` with the reason. The notebook ends that ru
 `failed`, so no result it produced reads current, and calls `start` for a replacement
 without a `stop`.
 
-Omit `execute` and leave `runtime.execute` out of the host's operations when the
-engine has no scratch execution. Add `analyze` to publish each cell's definitions,
+Some commands are optional, and a notebook lists the operation that needs one only when
+its backend has it: `runtime.execute` with `execute`, `mori.value.read` with
+`readValue`, `mori.binding.commit` with `commitBinding`, `mori.relation.query` with
+`queryRelation`, and `mori.relation.export` with `exportRelation`. Pass `operations` to
+the host to leave one out for every notebook. Add `analyze` to publish each cell's definitions,
 references, and parents, `syntax` to declare each cell's language, source
 parameters, and SQL span as `mori.syntax`, and `save` to write revisions to a store.
 
@@ -176,7 +179,7 @@ yield *
 The record stays in `~/.local/state/marimo/hosts-v1` while the scope is open, so
 marimo's discovery and clients built on it can find the host.
 
-A host that offers `mori.value.read` supplies `Backend.readValue`. The host
+A backend with `readValue` serves `mori.value.read`. The host
 checks the notebook's permission before resolving the name. Core checks its
 revision before sampling and again before returning the bytes. Backends also
 check the requested revision at the point where they read the binding.

@@ -92,8 +92,6 @@ export const operations = [
     (operation) => operation !== "runtime.execute" && operation !== "notebook.open",
   ),
   "mori.sql.selection",
-  "mori.binding.commit",
-  "mori.value.read",
 ];
 
 const internal = (cause: unknown) =>

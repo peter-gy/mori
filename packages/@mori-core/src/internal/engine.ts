@@ -233,9 +233,11 @@ export const make = (
 
     return {
       serves: {
+        "runtime.execute": execute !== undefined,
         "mori.binding.commit": commitBinding !== undefined,
         "mori.relation.export": exportRelation !== undefined,
         "mori.relation.query": queryRelation !== undefined,
+        "mori.value.read": readValue !== undefined,
       },
       syntax: backend.syntax,
       services,

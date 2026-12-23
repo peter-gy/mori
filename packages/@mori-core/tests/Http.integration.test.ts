@@ -105,72 +105,73 @@ async function readUntil(response: Response, marker: string) {
 
 describe("value read authority", () => {
   it("checks the host operation before inspecting the requested revision", async () => {
-    const absent = serve();
+    const absent = serve(
+      {},
+      { operations: Host.operations.filter((op) => op !== "mori.value.read") },
+    );
     const response = await absent("/extensions/mori.value/notebooks/n1/value");
     expect(response.status).toBe(501);
   });
   it("checks notebook permission before disclosing a binding or validating the query", async () => {
-    const forbidden = serve(
-      {},
-      { operations: [...Host.operations, "mori.value.read"] },
-      Host.operations,
-    );
+    const forbidden = serve();
     const response = await forbidden("/extensions/mori.value/notebooks/n1/value");
     expect(response.status).toBe(403);
     expect(await problem(response)).not.toHaveProperty("variable");
   });
 });
 
+function withBindings(
+  applyValue: (
+    value: unknown,
+  ) => Effect.Effect<void, Problems.InvalidRequestProblem> = () => Effect.void,
+) {
+  const calls: Array<readonly [string, unknown]> = [];
+  const request = serve({}, {}, undefined, ({ report }) =>
+    Effect.succeed({
+      prepare: () => Effect.void,
+      start: (runtimeId) =>
+        report(
+          Backend.Event.Running({
+            runtimeId,
+            bindings: [
+              {
+                id: "gain",
+                control: { kind: "number", min: -0.1, max: 1, step: 0.1 },
+                value: 0,
+              },
+              { id: "label", control: { kind: "text" }, value: "original" },
+              { id: "enabled", control: { kind: "boolean" }, value: true },
+              { id: "data", control: { kind: "json" }, value: {} },
+            ],
+          }),
+        ),
+      commitBinding: (id, value) =>
+        Effect.andThen(
+          applyValue(value),
+          Effect.sync(() => {
+            calls.push([id, value]);
+          }),
+        ),
+      stop: (runtimeId) => report(Backend.Event.Stopped({ runtimeId })),
+      runCells: () => Effect.void,
+      cancel: () => Effect.void,
+      interrupt: Effect.void,
+      replyInput: () => Effect.void,
+      forget: () => Effect.void,
+    }),
+  );
+  return { request, calls };
+}
+
 describe("runtime binding commits", () => {
-  const operations = [...Host.operations, "mori.binding.commit"];
   const endpoint = "/extensions/mori.binding/notebooks/n1/bindings/gain/commit";
   const snapshotPath = "/notebooks/n1/events?kinds=mori.binding";
-  function withBindings(
-    applyValue: (
-      value: unknown,
-    ) => Effect.Effect<void, Problems.InvalidRequestProblem> = () => Effect.void,
-  ) {
-    const calls: Array<readonly [string, unknown]> = [];
-    const request = serve({}, { operations }, operations, ({ report }) =>
-      Effect.succeed({
-        prepare: () => Effect.void,
-        start: (runtimeId) =>
-          report(
-            Backend.Event.Running({
-              runtimeId,
-              bindings: [
-                {
-                  id: "gain",
-                  control: { kind: "number", min: -0.1, max: 1, step: 0.1 },
-                  value: 0,
-                },
-                { id: "label", control: { kind: "text" }, value: "original" },
-                { id: "enabled", control: { kind: "boolean" }, value: true },
-                { id: "data", control: { kind: "json" }, value: {} },
-              ],
-            }),
-          ),
-        commitBinding: (id, value) =>
-          Effect.andThen(
-            applyValue(value),
-            Effect.sync(() => {
-              calls.push([id, value]);
-            }),
-          ),
-        stop: (runtimeId) => report(Backend.Event.Stopped({ runtimeId })),
-        runCells: () => Effect.void,
-        cancel: () => Effect.void,
-        interrupt: Effect.void,
-        replyInput: () => Effect.void,
-        forget: () => Effect.void,
-      }),
-    );
-    return { request, calls };
-  }
-
   it("checks operation and notebook permission before decoding a write", async () => {
-    const absent = serve();
-    const forbidden = serve({}, { operations }, Host.operations);
+    const absent = serve(
+      {},
+      { operations: Host.operations.filter((op) => op !== "mori.binding.commit") },
+    );
+    const forbidden = serve();
     expect((await absent(endpoint, { method: "POST" })).status).toBe(501);
     expect((await forbidden(endpoint, { method: "POST" })).status).toBe(403);
   });
