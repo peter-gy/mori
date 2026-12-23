@@ -29,7 +29,7 @@ import * as Cache from "./Cache.ts";
 import * as Media from "./Media.ts";
 import * as Png from "./Png.ts";
 import * as Raster from "./Raster.ts";
-import { RenderProblem } from "./Raster.ts";
+import { RenderProblem } from "./Problem.ts";
 import * as Version from "./internal/version.ts";
 
 /** Where the driver finds the web build and keeps its browser. */
@@ -511,7 +511,7 @@ export const layer = (
     Effect.gen(function* () {
       const build = yield* load(options.web);
       const browser = yield* Browser.make(driver(options, build), options);
-      return Raster.make({
+      return yield* Raster.make({
         page: browser.page,
         // Without a web build every page fails, and a failure is never kept.
         build: Effect.match(build, {

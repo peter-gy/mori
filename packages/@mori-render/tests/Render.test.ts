@@ -275,10 +275,7 @@ const pages = () => {
 const drawingIn = (page: Raster.Interface["page"], build = "web") =>
   Render.layer.pipe(
     Layer.provide([
-      Layer.succeed(
-        Raster.Service,
-        Raster.make({ page, build: Effect.succeed(build) }),
-      ),
+      Layer.effect(Raster.Service, Raster.make({ page, build: Effect.succeed(build) })),
       Cache.layerMemory,
     ]),
     Layer.provideMerge(Gateway.layer({ origin: "http://127.0.0.1:9" })),

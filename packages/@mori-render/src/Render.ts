@@ -34,7 +34,7 @@ import * as Cache from "./Cache.ts";
 import * as Media from "./Media.ts";
 import * as Png from "./Png.ts";
 import * as Raster from "./Raster.ts";
-import { RenderProblem } from "./Raster.ts";
+import { RenderProblem } from "./Problem.ts";
 import * as Result from "./Result.ts";
 import * as Root from "./Root.ts";
 import * as Scene from "./Scene.ts";
@@ -42,7 +42,7 @@ import * as Svg from "./Svg.ts";
 import * as Vega from "./Vega.ts";
 import * as Version from "./internal/version.ts";
 
-export { RenderProblem } from "./Raster.ts";
+export { RenderProblem } from "./Problem.ts";
 
 /** A render's bytes and what they show. */
 export interface Rendered {

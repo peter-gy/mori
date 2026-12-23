@@ -15,16 +15,10 @@
  *
  * @module
  */
-import {
-  Duration,
-  Effect,
-  FiberHandle,
-  Schema,
-  Semaphore,
-  SynchronizedRef,
-} from "effect";
+import { Duration, Effect, FiberHandle, Schema, SynchronizedRef } from "effect";
 import type * as Raster from "./Raster.ts";
-import { RenderProblem } from "./Raster.ts";
+import * as Turns from "./internal/turns.ts";
+import { RenderProblem } from "./Problem.ts";
 
 /** The driver found no browser to launch, so it has to install one first. */
 export class Missing extends Schema.TaggedError<Missing>()(
@@ -91,17 +85,6 @@ type State =
       readonly users: number;
     };
 
-/** A render that found no page to draw in. */
-const busy = (detail: string) =>
-  Effect.fail(
-    new RenderProblem({
-      title: "The renderer is busy",
-      detail,
-      next: "Render again in a moment.",
-      status: 503,
-    }),
-  );
-
 /** Builds the lifecycle over `driver`. Closing the scope closes the browser. */
 export const make = Effect.fnUntraced(function* (
   driver: Driver,
@@ -110,27 +93,15 @@ export const make = Effect.fnUntraced(function* (
   const scope = yield* Effect.scope;
   const idle = Duration.fromInputUnsafe(options.idle ?? "60 seconds");
   const deadline = Duration.fromInputUnsafe(options.deadline ?? "20 seconds");
-  const wait = Duration.fromInputUnsafe(options.wait ?? "60 seconds");
-  const pages = options.pages ?? 2;
-  const queue = options.queue ?? 16;
-  const captures = yield* Semaphore.make(pages);
-  // Renders between admit() and dismiss(): capturing, waiting, or launching.
-  let admitted = 0;
+  const pages = yield* Turns.make({
+    name: "page",
+    slots: options.pages ?? 2,
+    queue: options.queue ?? 16,
+    wait: options.wait ?? "60 seconds",
+  });
   const idleTimer = yield* FiberHandle.make<void>();
   const state = yield* SynchronizedRef.make<State>({ phase: "closed", generation: 0 });
   const counts = { launches: 0, installs: 0 };
-
-  // admit(): a render past the queue's bound is refused before it holds anything.
-  const admit = Effect.suspend(() => {
-    if (admitted >= pages + queue) {
-      return busy(`${admitted} renders are drawing or waiting for a page.`);
-    }
-    admitted += 1;
-    return Effect.void;
-  });
-  const dismiss = Effect.sync(() => {
-    admitted -= 1;
-  });
 
   // closeIdle(): only a browser no render holds closes, and only the one the timer was
   // armed for, so a render that took it again keeps it.
@@ -232,17 +203,13 @@ export const make = Effect.fnUntraced(function* (
   // capture(): waits for a page, then draws in it. The scope returns the page however
   // the capture ends.
   const capture = (
+    turn: Turns.Turn,
     instance: Instance,
     rendered: Raster.Page,
     drawing: Raster.Options,
   ) =>
     Effect.gen(function* () {
-      yield* Semaphore.takeScoped(captures, 1).pipe(
-        Effect.timeoutOrElse({
-          duration: wait,
-          orElse: () => busy(`No page was free within ${Duration.format(wait)}.`),
-        }),
-      );
+      yield* turn;
       return yield* instance.capture(rendered, drawing).pipe(
         Effect.timeoutOrElse({
           duration: deadline,
@@ -259,15 +226,12 @@ export const make = Effect.fnUntraced(function* (
     }).pipe(Effect.scoped);
 
   const page: Interface["page"] = (rendered, drawing) =>
-    Effect.acquireUseRelease(
-      admit,
-      () =>
-        Effect.acquireUseRelease(
-          acquire,
-          ({ instance }) => capture(instance, rendered, drawing),
-          ({ generation }) => release(generation),
-        ),
-      () => dismiss,
+    pages.admit((turn) =>
+      Effect.acquireUseRelease(
+        acquire,
+        ({ instance }) => capture(turn, instance, rendered, drawing),
+        ({ generation }) => release(generation),
+      ),
     );
 
   const status = Effect.map(SynchronizedRef.get(state), (current) => ({

@@ -8,9 +8,13 @@
  * `@mori/design/Chart`'s colors shows that theme. resvg runs in a process
  * of its own for each SVG, because a document that makes its native code panic aborts
  * the process it runs in. That draw fails with {@link Crashed}, and the renderer stays
- * up. {@link Interface.page} draws a page the server rendered in a headless Chromium,
- * which {@link layer} starts on the first render that needs it. {@link layerSvg} draws
- * SVG alone, and its pages fail with a problem that says what to install.
+ * up. A few of these processes run at once, and more draws wait in a bounded queue, past
+ * which they fail with a problem that says the renderer is busy. A draw whose caller
+ * leaves gives up its process or its place.
+ *
+ * {@link Interface.page} draws a page the server rendered in a headless Chromium, which
+ * `Chromium.layer` starts on the first render that needs it. {@link layerSvg} draws SVG
+ * alone, and its pages fail with a problem that says what to do instead.
  *
  * Every image is at most `Png.longEdge` device pixels on its long edge. A taller
  * image is cut into bands: the result says it was clipped and at which CSS offset the
@@ -21,11 +25,14 @@
 import * as NodeChild from "node:child_process";
 import * as NodePath from "node:path";
 import { Context, Effect, Layer, Schema } from "effect";
+import type { Duration } from "effect";
 import type { Renderer } from "effect/ui";
 import type * as Notebook from "@mori/view/Notebook";
 import type * as Snapshot from "@mori/view/Snapshot";
 import * as Chart from "@mori/design/Chart";
 import type * as Resvg from "./internal/resvg.ts";
+import * as Turns from "./internal/turns.ts";
+import { RenderProblem } from "./Problem.ts";
 import * as Svg from "./Svg.ts";
 import type { Theme } from "./Api.ts";
 
@@ -40,17 +47,6 @@ export const surfaces: Record<Theme, string> = {
   light: Chart.light.paper,
   dark: Chart.dark.paper,
 };
-
-/** A render failed, with what an agent or person can do next. */
-export class RenderProblem extends Schema.TaggedError<RenderProblem>()(
-  "@mori/render/Problem",
-  {
-    title: Schema.String,
-    detail: Schema.String,
-    next: Schema.String,
-    status: Schema.optionalKey(Schema.Literals([404, 422, 503])),
-  },
-) {}
 
 /**
  * resvg's process ended without drawing an SVG, as when the document made its native
@@ -258,7 +254,7 @@ const drawn = (request: Resvg.Request) =>
  * Draws `svg` at the width it declares, or the layout width when it declares none or
  * a wider one, as an `<img>` with `max-width: 100%` shows it.
  */
-const svg: Interface["svg"] = (document, options) => {
+const svg = (turns: Turns.Turns, document: string, options: Options) => {
   if (document.length > maxSvgBytes) {
     return Effect.fail(
       new RenderProblem({
@@ -269,15 +265,22 @@ const svg: Interface["svg"] = (document, options) => {
     );
   }
   const css = Math.min(declaredWidth(document) ?? options.width, options.width);
-  return drawn({
-    // resvg has no media queries, so the document's theme rules resolve here.
-    svg: Svg.scheme(document, options.theme),
-    width: Math.max(1, Math.round(css * options.scale)),
-    background: surfaces[options.theme],
-    fonts: fontFiles,
-    scale: options.scale,
-    offset: options.offset,
-  });
+  return turns.admit((turn) =>
+    turn.pipe(
+      Effect.andThen(
+        drawn({
+          // resvg has no media queries, so the document's theme rules resolve here.
+          svg: Svg.scheme(document, options.theme),
+          width: Math.max(1, Math.round(css * options.scale)),
+          background: surfaces[options.theme],
+          fonts: fontFiles,
+          scale: options.scale,
+          offset: options.offset,
+        }),
+      ),
+      Effect.scoped,
+    ),
+  );
 };
 
 /** Pages need a browser this layer doesn't have. */
@@ -291,12 +294,34 @@ const noBrowser = (): Effect.Effect<Image, RenderProblem> =>
     }),
   );
 
-/** Draws SVG with resvg. Pages fail with a problem that names what to do instead. */
-export const layerSvg: Layer.Layer<Service> = Layer.succeed(
-  Service,
-  Service.of({ svg, page: noBrowser, build: Effect.succeed("none") }),
-);
+/** How a raster service draws pages, and how many SVGs it draws at once. */
+export interface MakeOptions extends Pick<Interface, "page" | "build"> {
+  /** resvg processes that run at once. Defaults to 4. */
+  readonly processes?: number | undefined;
+  /** SVGs that wait for a process before more are refused. Defaults to 64. */
+  readonly queue?: number | undefined;
+  /** How long an SVG waits for a process. Defaults to 60 seconds. */
+  readonly wait?: Duration.Input | undefined;
+}
 
 /** Builds a raster service whose pages go to `page`, which draws them with `build`. */
-export const make = (options: Pick<Interface, "page" | "build">) =>
-  Service.of({ svg, ...options });
+export const make = Effect.fnUntraced(function* (options: MakeOptions) {
+  const turns = yield* Turns.make({
+    name: "resvg process",
+    slots: options.processes ?? 4,
+    queue: options.queue ?? 64,
+    wait: options.wait ?? "60 seconds",
+  });
+
+  return Service.of({
+    svg: (document, drawing) => svg(turns, document, drawing),
+    page: options.page,
+    build: options.build,
+  });
+});
+
+/** Draws SVG with resvg. Pages fail with a problem that names what to do instead. */
+export const layerSvg: Layer.Layer<Service> = Layer.effect(
+  Service,
+  make({ page: noBrowser, build: Effect.succeed("none") }),
+);

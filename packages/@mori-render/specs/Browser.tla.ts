@@ -4,17 +4,18 @@
  *
  * Each exported action is one indivisible step of `Browser.ts`. `acquire` runs under
  * the lifecycle lock, so the install and the launch it may do are one step, and so are
- * `release`, the idle timer's `closeIdle`, and `exited`. A capture waits for a permit
- * of the page semaphore, and the spec allows one page at a time so two renders contend
- * for it. One more may wait, so the third render to arrive is refused. The idle timer is
- * a fiber of its own: `release` arms it for the browser it held, and it fires later,
- * after any number of other steps.
+ * `release`, the idle timer's `closeIdle`, and `exited`. The pages are the turns of
+ * `internal/turns.ts`, whose queue lets a render in before it launches anything. The spec
+ * allows one page at a time so two renders contend for it. One more may wait, so the
+ * third render to arrive is refused. The idle timer is a fiber of its own: `release` arms
+ * it for the browser it held, and it fires later, after any number of other steps.
  *
  * A render may leave at any step before it releases, because its request was given up or
- * because its wait or its capture passed a deadline. `leave` returns the permit it
+ * because its wait or its capture passed a deadline. `leave` gives up the turn it
  * holds, and `release` follows as after a capture that ended.
  *
- * @covers packages/@mori-render/src/Browser.ts a18259558895407b
+ * @covers packages/@mori-render/src/Browser.ts 54b6810ddad42bdc
+ * @covers packages/@mori-render/src/internal/turns.ts 4191b2eedf004773
  * @bounds three renders, two run once and one twice, one browser exit
  * @module
  */
@@ -35,9 +36,9 @@ let users = 0;
 let installed = false;
 let installs = 0;
 let launches = 0;
-// The page semaphore's permits in use.
+// The turns at a page in use.
 let pages = 0;
-// Renders admit() let in that dismiss() did not count out yet.
+// Renders that entered the queue and did not leave it yet.
 let admitted = 0;
 let refused = 0;
 // Idle timers armed for a generation and not fired yet.
@@ -68,7 +69,7 @@ const holds = (render: Render) => step.get(render) !== "idle";
 
 const ranOut = (render: Render) => (runs.get(render) ?? 0) >= runLimit(render);
 
-// admit() refuses a render past the queue's bound before it holds anything. acquire():
+// enter() refuses a render past the queue's bound before it holds anything. acquire():
 // an open browser gains a user, a closed one installs if missing and launches.
 export const acquire = (render: Render) => {
   if (step.get(render) !== "idle" || ranOut(render)) {
@@ -99,7 +100,7 @@ export const acquire = (render: Render) => {
   step.set(render, "holding");
 };
 
-// page(): the capture waits for a permit of the semaphore.
+// capture(): the render waits for its turn at a page.
 export const capture = (render: Render) => {
   if (step.get(render) !== "holding" || pages >= pageLimit) {
     return;
@@ -108,7 +109,7 @@ export const capture = (render: Render) => {
   step.set(render, "capturing");
 };
 
-// The capture ends, or fails because the browser went away, and returns its permit.
+// The capture ends, or fails because the browser went away, and gives up its turn.
 export const captured = (render: Render) => {
   if (step.get(render) !== "capturing") {
     return;
@@ -129,7 +130,7 @@ export const leave = (render: Render) => {
 };
 
 // release(): only the browser the render held loses a user, and the last one out arms
-// the idle timer for it. dismiss() then makes room in the queue.
+// the idle timer for it. depart() then makes room in the queue.
 export const release = (render: Render) => {
   if (step.get(render) !== "captured") {
     return;
@@ -192,7 +193,7 @@ export const usersCountHolders = () =>
 /** The idle timer never closes a browser a render holds. */
 export const idleNeverClosesAHeldBrowser = () => !idleClosedAHeldBrowser;
 
-/** At most the semaphore's permits capture at once. */
+/** At most as many renders capture at once as there are pages. */
 export const capturesBounded = () => pages >= 0 && pages <= pageLimit;
 
 /** A page is in use exactly while a render captures in it, however renders end. */

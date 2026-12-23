@@ -85,7 +85,7 @@ async function serve() {
       const renderer = yield* Layer.build(
         Render.layer.pipe(
           Layer.provide([
-            Layer.succeed(
+            Layer.effect(
               Raster.Service,
               Raster.make({
                 page: () =>

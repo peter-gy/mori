@@ -20,7 +20,7 @@ import * as Snapshot from "@mori/view/Snapshot";
 import { Effect } from "effect";
 import type * as Api from "./Api.ts";
 import * as Cards from "./Cards.ts";
-import { RenderProblem } from "./Raster.ts";
+import { RenderProblem } from "./Problem.ts";
 import type * as Root from "./Root.ts";
 
 /** What a picture shows: a cell or a frame, or a canvas, which only a browser lays out. */
