@@ -65,4 +65,4 @@ The engine chooses which cells to evaluate again. The host queues them as a run 
 - When a value stops being writable while its runtime goes on, as when its cell is deleted, the host MUST send `mori.binding.removed` for it, and MUST answer a later commit to it with `not-found`.
 - A new runtime MAY declare the same id again at revision zero, so a client compares the runtime id and the revision.
 
-The [TLA+ model](Binding.tla) and its [configuration](Binding.cfg) check competing edits, delayed delivery, retries, and runtime replacement. The [conformance tests](conformance/test_bindings.py) hold a host to these requirements, and the [client tests](../../../@mori-view/tests/Bindings.test.ts) cover the captured revision and the reused key.
+A [model of commits](../../../@mori-core/specs/BindingCommit.tla.ts) checks competing edits, delayed delivery, retries, removal, and runtime replacement. The [conformance tests](conformance/test_bindings.py) hold a host to these requirements, and the [client tests](../../../@mori-view/tests/Bindings.test.ts) cover the captured revision and the reused key.
