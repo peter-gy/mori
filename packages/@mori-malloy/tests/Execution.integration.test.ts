@@ -3,6 +3,7 @@ import * as Protocol from "@mori/core/Protocol";
 import * as Bundle from "@mori/protocol/Bundle";
 import { Effect } from "effect";
 import { open, result } from "@mori/core/testing/Served";
+import * as ValueContract from "@mori/core/testing/ValueContract";
 import { implementation } from "../src/host.ts";
 
 /** A `.malloynb` notebook of Malloy cells, named by their ids. */
@@ -228,6 +229,49 @@ describe("runs", () => {
       );
 
       expect(page).toMatchObject({ rows: [["East"], ["West"]] });
+    } finally {
+      await s.close();
+    }
+  });
+
+  it("keeps every row of a run while clients read values", async () => {
+    const rows = 300_000;
+    const s = await open(implementation, {
+      "data/orders.csv": ordersCsv,
+      "reads.malloynb": notebookFile({
+        orders: "source: orders is duckdb.table('data/orders.csv')",
+        many: `run: duckdb.sql("""SELECT range AS n FROM range(${rows})""") -> { select: * }`,
+      }),
+    });
+
+    try {
+      const notebook = await s.notebook("reads.malloynb");
+
+      await notebook.start();
+      await notebook.run("orders");
+      const orders = (await notebook.state()).variables.find(
+        (variable) => variable.name === "orders",
+      );
+      const read = async () => {
+        const reply = await ValueContract.read(s.url, s.token, notebook.id, orders!);
+
+        return (await ValueContract.table(reply)).numRows;
+      };
+      let running = true;
+      const run = notebook.run("many").finally(() => {
+        running = false;
+      });
+      const counts: Array<number> = [];
+
+      while (running) {
+        counts.push(...(await Promise.all([read(), read()])));
+      }
+      await run;
+      const many = result(await notebook.state(), "many");
+
+      expect(many.outcome).toEqual({ kind: "succeeded" });
+      expect(many.relation).toMatchObject({ rows });
+      expect(new Set(counts)).toEqual(new Set([5]));
     } finally {
       await s.close();
     }

@@ -123,6 +123,63 @@ const decodeProblems = Schema.decodeUnknownOption(
   }),
 );
 
+/** A runtime's DuckDB database. */
+interface Database {
+  readonly instance: DuckDBInstance;
+  /** The connection of the runs, which nothing else queries. */
+  readonly connection: DuckDBConnection;
+  /** Aborts once the runtime ended, which stops the reads in progress. */
+  readonly ended: AbortController;
+}
+
+/**
+ * Opens a connection whose queries resolve files against `root` and read times in UTC.
+ * DuckDB keeps both settings for one connection.
+ */
+async function connect(
+  instance: DuckDBInstance,
+  root: string,
+): Promise<DuckDBConnection> {
+  const connection = await instance.connect();
+
+  try {
+    await connection.run("SET file_search_path = " + sqlString(root));
+    await connection.run("SET TimeZone = 'UTC'");
+  } catch (error) {
+    connection.closeSync();
+    throw error;
+  }
+  return connection;
+}
+
+/**
+ * Reads the database on a connection of its own, which stops with `signal` or the
+ * runtime.
+ *
+ * DuckDB ends the result a connection streams as soon as another statement runs on it,
+ * and the stream then looks complete. A read on the runs' connection would cut a run
+ * short, and reads would cut each other short.
+ */
+async function reading<A>(
+  { instance, ended }: Database,
+  root: string,
+  signal: AbortSignal,
+  read: (connection: DuckDBConnection, signal: AbortSignal) => Promise<A>,
+): Promise<A> {
+  const connection = await connect(instance, root);
+  const stop = AbortSignal.any([signal, ended.signal]);
+  const interrupt = () => connection.interrupt();
+
+  stop.addEventListener("abort", interrupt, { once: true });
+  try {
+    stop.throwIfAborted();
+    return await read(connection, stop);
+  } finally {
+    stop.removeEventListener("abort", interrupt);
+    connection.closeSync();
+  }
+}
+
 /** Starts a query on a connection, after checking that `signal` has not aborted. */
 async function stream(
   connection: DuckDBConnection,
@@ -257,8 +314,7 @@ export const make = (options: Options): Backend.Make =>
     >();
     /** The files whole-file imports name, with the names each defines. */
     const imported = new Map<string, ReadonlyArray<string> | null>();
-    let database: { instance: DuckDBInstance; connection: DuckDBConnection } | null =
-      null;
+    let database: Database | null = null;
     let current: Protocol.RuntimeId | null = null;
     let committed = ctx.document;
 
@@ -891,6 +947,7 @@ export const make = (options: Options): Backend.Make =>
       const open = database;
 
       database = null;
+      open?.ended.abort();
       open?.connection.closeSync();
       open?.instance.closeSync();
       cellResults.clear();
@@ -939,14 +996,12 @@ export const make = (options: Options): Backend.Make =>
               allow_persistent_secrets: "false",
               autoinstall_known_extensions: "false",
             });
-            const connection = await instance.connect();
-            await connection.run("SET file_search_path = " + sqlString(options.root));
-            await connection.run("SET TimeZone = 'UTC'");
+            const connection = await connect(instance, options.root);
             const version = (
               await connection.runAndReadAll("SELECT version() AS v")
             ).getRowsJson()[0]?.[0];
 
-            database = { instance, connection };
+            database = { instance, connection, ended: new AbortController() };
             current = runtimeId;
             report(
               Backend.Event.Running({
@@ -1004,10 +1059,10 @@ export const make = (options: Options): Backend.Make =>
       readValue: (name, revision, accept) =>
         Effect.tryPromise({
           try: async (signal) => {
-            const connection = database?.connection;
+            const open = database;
 
             if (
-              connection === undefined ||
+              open === null ||
               !Graph.sameRevision(cellResults.revision(name), revision)
             ) {
               return null;
@@ -1021,7 +1076,11 @@ export const make = (options: Options): Backend.Make =>
             if (!Value.accepts(accept, encoding)) {
               return { encoding, mode: "sample" as const };
             }
-            return capture(name, connection, committed, signal);
+            const document = committed;
+
+            return reading(open, options.root, signal, (connection, stop) =>
+              capture(name, connection, document, stop),
+            );
           },
           catch: (error) =>
             new Backend.BackendError({
