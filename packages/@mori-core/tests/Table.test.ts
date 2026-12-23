@@ -66,3 +66,35 @@ it("encodes an exported value as Arrow records or bounded JSON, and explains a r
     Result.fail("Cast the column to a string or a finite numeric type"),
   );
 });
+it("keeps the order of columns whose names are numbers", () => {
+  const b = new Table.Builder([
+    { name: "city", type: "text" },
+    { name: "2023", type: "float" },
+    { name: "2022", type: "float" },
+  ]);
+  b.append(["Vienna", 1, 2]);
+  const { chunks } = b.finish();
+  const names = Arrow.tableFromIPC(chunks).schema.fields.map(({ name }) => name);
+  expect(names).toEqual(["city", "2023", "2022"]);
+  expect(Table.sqlRelation(chunks, 1024, "duckdb").sql).toContain("('Vienna',1,2)");
+});
+it.each([
+  ["DATE", Date.UTC(-43, 2, 15), Date.UTC(12_000, 0, 1)],
+  ["TIMESTAMP", BigInt(Date.UTC(-43, 2, 15)) * 1000n, 9_223_372_036_854_775_807n],
+])("refuses a %s outside the years 0 to 9999 by name", (type, early, late) => {
+  const table = (value: number | bigint) => {
+    const b = new Table.Builder([{ name: "day", type: Table.sqlType(type) }]);
+    b.append([value]);
+    return b.finish().chunks;
+  };
+  const year = Date.UTC(2024, 1, 29);
+  expect(
+    Table.toRecords(table(type === "DATE" ? year : BigInt(year) * 1000n), 1024),
+  ).toContain("2024-02-29");
+  for (const value of [early, late]) {
+    const refusal = /day .*years 0 to 9999.*VARCHAR/;
+    expect(() => Table.toRecords(table(value), 1024)).toThrow(refusal);
+    expect(() => Table.sqlRelation(table(value), 1024, "duckdb")).toThrow(refusal);
+    expect(() => Table.sqlRelation(table(value), 1024, "sqlite")).toThrow(refusal);
+  }
+});

@@ -144,6 +144,27 @@ function columnData(
   return Arrow.makeData({ type, children, ...validity });
 }
 
+/** One batch of `columns` in their order, which an object would change for `"2023"`. */
+const ordered = (
+  columns: ReadonlyArray<readonly [string, Arrow.Data<Arrow.DataType>]>,
+) => {
+  const schema = new Arrow.Schema(
+    columns.map(([name, { type }]) => new Arrow.Field(name, type, true)),
+  );
+  return new Arrow.Table(
+    schema,
+    new Arrow.RecordBatch(
+      schema,
+      Arrow.makeData({
+        type: new Arrow.Struct(schema.fields),
+        length: columns[0]?.[1].length ?? 0,
+        nullCount: 0,
+        children: columns.map(([, data]) => data),
+      }),
+    ),
+  );
+};
+
 /** Accumulates bounded record batches and closes them with one Arrow stream footer. */
 export class Builder {
   readonly #writer: Writer;
@@ -205,13 +226,10 @@ export class Builder {
       this.#types[i] = kind;
       const type = typeof kind === "object" ? kind : types[kind];
       const values = this.#rows.map((row) => row[i]);
-      return [
-        column.name,
-        Arrow.makeVector(columnData(column.name, type, values)),
-      ] as const;
+      return [column.name, columnData(column.name, type, values)] as const;
     });
     const table = columns.length
-      ? new Arrow.Table(Object.fromEntries(columns))
+      ? ordered(columns)
       : new Arrow.Table(
           new Arrow.RecordBatch(
             new Arrow.Schema([]),
@@ -516,6 +534,19 @@ export function toRecords(bytes: ReadonlyArray<Uint8Array>, limit: number): stri
   return "[" + rows.join(",") + "]";
 }
 
+/** Spells milliseconds since 1970 in ISO 8601, whose four-digit years end at 9999. */
+function instant(name: string, millis: number): string {
+  const date = new Date(millis);
+  const year = date.getUTCFullYear();
+  if (!(year >= 0 && year <= 9999)) {
+    throw new Error(
+      name +
+        " holds a date outside the years 0 to 9999. Cast it to VARCHAR before transferring it",
+    );
+  }
+  return date.toISOString();
+}
+
 function recordsField(name: string, vector: Arrow.Vector, index: number): Schema.Json {
   const type: unknown = vector.type;
   if (Arrow.DataType.isTimestamp(type) && vector.isValid(index)) {
@@ -547,7 +578,7 @@ function recordsField(name: string, vector: Arrow.Vector, index: number): Schema
               : raw;
       const sub = ((micros % 1000n) + 1000n) % 1000n;
       return (
-        new Date(Number((micros - sub) / 1000n)).toISOString().slice(0, -1) +
+        instant(name, Number((micros - sub) / 1000n)).slice(0, -1) +
         String(sub).padStart(3, "0") +
         "Z"
       );
@@ -566,12 +597,12 @@ function recordValue(name: string, type: unknown, value: unknown): Schema.Json {
     return recordValue(name, type.dictionary, value);
   }
   if (Arrow.DataType.isDate(type) && typeof value === "number") {
-    return new Date(value).toISOString().slice(0, 10);
+    return instant(name, value).slice(0, 10);
   }
   if (Arrow.DataType.isTimestamp(type) && typeof value === "number") {
     const millis = Math.floor(value);
     return (
-      new Date(millis).toISOString().slice(0, -1) +
+      instant(name, millis).slice(0, -1) +
       String(Math.round((value - millis) * 1000)).padStart(3, "0") +
       "Z"
     );
@@ -657,6 +688,14 @@ function columnType(type: Arrow.DataType): string | undefined {
 
 /** Reads one value of a bridged column, with dates, times, and decimals as text. */
 function scalar(name: string, type: Arrow.DataType, vector: Arrow.Vector, i: number) {
+  if (Arrow.DataType.isTimestamp(type) && vector.isValid(i)) {
+    const text = recordsField(name, vector, i);
+    if (typeof text !== "string") {
+      throw new Error("Invalid timestamp in " + name);
+    }
+    // Both engines spell a wall-clock time this way.
+    return text.replace("T", " ").replace(/\.?0*Z$/, "");
+  }
   const value: unknown = vector.get(i);
   if (value === null || Predicate.isUint8Array(value) || typeof value === "bigint") {
     return value;
@@ -674,14 +713,6 @@ function scalar(name: string, type: Arrow.DataType, vector: Arrow.Vector, i: num
       ? digits.slice(0, -type.scale) + "." + digits.slice(-type.scale)
       : digits;
     return (raw.startsWith("-") ? "-" : "") + scaled;
-  }
-  if (Arrow.DataType.isTimestamp(type)) {
-    const text = recordsField(name, vector, i);
-    if (typeof text !== "string") {
-      throw new Error("Invalid timestamp in " + name);
-    }
-    // Both engines spell a wall-clock time this way.
-    return text.replace("T", " ").replace(/\.?0*Z$/, "");
   }
   const item = recordValue(name, type, value);
   if (
