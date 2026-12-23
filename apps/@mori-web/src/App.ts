@@ -16,10 +16,10 @@ import * as Gateway from "@mori/view/Gateway";
 import * as Host from "@mori/view/Host";
 import * as Notebook from "@mori/view/Notebook";
 import type * as View from "@mori/view/View";
-import { Effect, Layer, Schema, Stream } from "effect";
+import { Effect, Layer, Match, Schema, Stream } from "effect";
 import * as Agent from "./agent/Agent.ts";
 import { AppRoute, WorkspaceRoute } from "./routes.ts";
-import { Drafts } from "./views/notebook/Drafts.ts";
+import { Drafts, DraftsMessage } from "./views/notebook/Drafts.ts";
 
 export const AppMessage = UiSchema.TaggedEnum({
   ChangedRoute: { route: AppRoute },
@@ -105,27 +105,69 @@ const LauncherPage = Component.lazy("LauncherPage", () =>
   import("./pages/LauncherPage.ts").then((module) => module.LauncherPage),
 );
 
+const KeptDrafts = Component.lazy("KeptDrafts", () =>
+  import("./views/notebook/KeptDrafts.ts").then((module) => module.KeptDrafts),
+);
+
 const Session = Schema.Literals(["checking", "ready", "required", "unreachable"]);
+
+/** Why an address leads to no notebook now, and whether waiting can help. */
+const Unresolved = Schema.Literals(["away", "unreachable", "missing"]);
 
 const WorkspaceLinkMessage = UiSchema.TaggedEnum({
   SucceededResolve: { link: Gateway.NotebookLink },
-  FailedResolve: { reason: Schema.String },
+  FailedResolve: { cause: Unresolved, reason: Schema.String },
   ClickedRetry: {},
+  /** The open notebook's stream was lost, or came back. */
+  ChangedStream: { lost: Schema.Boolean },
+  /** Time passed while the stream was lost. */
+  Waited: {},
 });
+
+/** The notebook at a workspace address. */
+const Found = UiSchema.TaggedEnum({
+  Opening: {},
+  Open: {
+    target: Notebook.Target,
+    /** Its stream: followed, lost, or lost because its host's process stopped. */
+    stream: Schema.Literals(["followed", "lost", "away"]),
+    /** Whether the gateway is asked where the notebook is now. */
+    asking: Schema.Boolean,
+  },
+  Unavailable: { reason: Schema.String },
+});
+
+const causeOf = Match.type<
+  Gateway.Rejected | Gateway.Unreachable | Gateway.HostAway
+>().pipe(
+  Match.withReturnType<typeof Unresolved.Type>(),
+  Match.tag("@mori/view/HostAway", () => "away"),
+  Match.tag("@mori/view/Unreachable", () => "unreachable"),
+  Match.tag("@mori/view/Rejected", () => "missing"),
+  Match.exhaustive,
+);
+
 const resolve = (route: WorkspaceRoute) =>
   Gateway.ResolveNotebook.make({ address: route.params }).pipe(
     Command.match({
       onSuccess: (link) => WorkspaceLinkMessage.SucceededResolve({ link }),
       onFailure: (error) =>
-        WorkspaceLinkMessage.FailedResolve({ reason: error.message }),
+        WorkspaceLinkMessage.FailedResolve({
+          cause: causeOf(error),
+          reason: error.message,
+        }),
     }),
   );
 
 const root = <R, Services>(
   views: ReadonlyArray<View.View<R>>,
   Workspace: Component.Lazy<
-    { readonly route: WorkspaceRoute; readonly target: Notebook.Target },
-    never,
+    {
+      readonly route: WorkspaceRoute;
+      readonly target: Notebook.Target;
+      readonly away: boolean;
+    },
+    { readonly _tag: "ChangedStream"; readonly lost: boolean },
     Services
   >,
 ) => {
@@ -133,16 +175,18 @@ const root = <R, Services>(
   const WorkspaceLink = Html.component({
     name: "WorkspaceLink",
     props: Schema.Struct({ route: WorkspaceRoute }),
-    model: Schema.Struct({
-      target: Schema.NullOr(Notebook.Target),
-      reason: Schema.NullOr(Schema.String),
-    }),
+    model: Found,
     message: WorkspaceLinkMessage,
   }).make({
-    init: ($) => $.set({ target: null, reason: null }).run(resolve($.props.route)),
+    init: ($) => $.set(Found.Opening()).run(resolve($.props.route)),
     update: {
       SucceededResolve: ($, { link }) => {
-        const route = $.props.route;
+        const { route } = $.props;
+        const open = $.model;
+        // The stream came back while the gateway looked, so the notebook is where it was.
+        if (open._tag === "Open" && open.stream === "followed") {
+          return Found.Open({ ...open, asking: false });
+        }
 
         if (route._tag === "Workspace" && link.source !== null) {
           return $.run(
@@ -155,46 +199,100 @@ const root = <R, Services>(
             ).pipe(Command.asNoop),
           );
         }
+        const target = { host: link.host, notebook: link.notebook };
+        if (
+          open._tag === "Open" &&
+          open.target.host === target.host &&
+          open.target.notebook === target.notebook
+        ) {
+          return Found.Open({ target, stream: "lost", asking: false });
+        }
+        const found = $.set(Found.Open({ target, stream: "followed", asking: false }));
 
-        return $.evolve({ target: { host: link.host, notebook: link.notebook } });
+        return link.source === null
+          ? found
+          : found.send(
+              Drafts,
+              DraftsMessage.PlacedNotebook({ target, source: link.source }),
+            );
       },
-      FailedResolve: ($, { reason }) => $.evolve({ reason }),
-      ClickedRetry: ($) => $.evolve({ reason: null }).run(resolve($.props.route)),
+      FailedResolve: ($, { cause, reason }) => {
+        const open = $.model;
+        if (
+          open._tag !== "Open" ||
+          (cause === "missing" && open.stream !== "followed")
+        ) {
+          return Found.Unavailable({ reason });
+        }
+
+        return Found.Open({
+          ...open,
+          asking: false,
+          stream: cause === "away" && open.stream !== "followed" ? "away" : open.stream,
+        });
+      },
+      ClickedRetry: ($) => $.set(Found.Opening()).run(resolve($.props.route)),
+      ChangedStream: ($, { lost }) =>
+        $.model._tag === "Open"
+          ? Found.Open({ ...$.model, stream: lost ? "lost" : "followed" })
+          : $.model,
+      Waited: ($) =>
+        $.model._tag === "Open" && !$.model.asking
+          ? $.set(Found.Open({ ...$.model, asking: true })).run(resolve($.props.route))
+          : $.model,
     },
+    // A host that starts again serves the notebook under a new address.
+    subscriptions: ({ model }) => [
+      model._tag === "Open" &&
+        model.stream !== "followed" &&
+        Subscription.make(
+          "look-again",
+          Stream.tick("2 seconds").pipe(
+            Stream.drop(1),
+            Stream.map(() => WorkspaceLinkMessage.Waited()),
+          ),
+        ),
+    ],
     view: (h, model) =>
-      model.target === null
-        ? h.main
-            .class("gate")
-            .children(
-              h.div
-                .class("gate-card md-card")
-                .children(
-                  Wordmark(h),
-                  model.reason === null
-                    ? h.p.class("md-caption").children("Opening document…")
-                    : h.div
-                        .class("gate-body")
-                        .children(
-                          h.h1.class("md-heading").children("Document unavailable"),
-                          h.p.class("md-body").children(model.reason),
-                          Button(h, { variant: "secondary" })
-                            .on("click", WorkspaceLinkMessage.ClickedRetry())
-                            .children(Icon(h, "restart"), "Try again"),
-                          LinkButton(h, { variant: "secondary" })
-                            .attr("href", AppRoute.print(AppRoute.Launcher()))
-                            .children("All hosts"),
-                        ),
-                ),
-            )
-        : Workspace(h, {
-            props: { route: h.props.route, target: model.target },
+      model._tag === "Open"
+        ? Workspace(h, {
+            key: JSON.stringify([model.target.host, model.target.notebook]),
+            props: {
+              route: h.props.route,
+              target: model.target,
+              away: model.stream === "away",
+            },
+            onEmit: {
+              ChangedStream: ({ lost }) => WorkspaceLinkMessage.ChangedStream({ lost }),
+            },
             fallback: (result) =>
               result._tag === "Initial"
                 ? h.text("")
                 : h.p
                     .class("page-failure")
                     .children("This workspace stopped. Reload to try again."),
-          }),
+          })
+        : h.main.class("gate").children(
+            h.div.class("gate-card md-card").children(
+              Wordmark(h),
+              model._tag === "Opening"
+                ? h.p.class("md-caption").children("Opening document…")
+                : h.div.class("gate-body").children(
+                    h.h1.class("md-heading").children("Document unavailable"),
+                    h.p.class("md-body").children(model.reason),
+                    Button(h, { variant: "secondary" })
+                      .on("click", WorkspaceLinkMessage.ClickedRetry())
+                      .children(Icon(h, "restart"), "Try again"),
+                    LinkButton(h, { variant: "secondary" })
+                      .attr("href", AppRoute.print(AppRoute.Launcher()))
+                      .children("All hosts"),
+                    KeptDrafts(h, {
+                      props: { address: h.props.route.params },
+                      fallback: () => h.text(""),
+                    }),
+                  ),
+            ),
+          ),
   });
 
   const App = Html.component({

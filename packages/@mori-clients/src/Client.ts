@@ -80,6 +80,8 @@ interface Follow {
   readonly onStatus?:
     | ((status: "connecting" | "connected" | "closed") => void)
     | undefined;
+  /** Called with each refusal, after which the stream may connect again or end. */
+  readonly onRefused?: ((refusal: StreamRefused) => void) | undefined;
 }
 
 const decodeJsonResult = Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Json));
@@ -96,9 +98,24 @@ export class StreamRefused extends Schema.TaggedError<StreamRefused>()(
   "StreamRefused",
   {
     status: Schema.Number,
+    /**
+     * The problem type a host gives, such as `urn:marimo:problem:not-found`, or the code
+     * a gateway gives, such as `session-required`. Null when the answer names none.
+     */
+    reason: Schema.NullOr(Schema.String),
     message: Schema.String,
   },
 ) {}
+
+/** What the body of a refusal says about its reason. */
+const decodeRefusal = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      type: Schema.optional(Schema.String),
+      code: Schema.optional(Schema.String),
+    }),
+  ),
+);
 
 /**
  * The host sent an event this version knows by name but cannot read.
@@ -131,10 +148,20 @@ type StreamEnd =
   | Dropped
   | Sse.Retry;
 
-/** Statuses a host or a proxy answers while it starts or is overloaded. */
-const transient = new Set([408, 429, 500, 502, 503, 504]);
+/** Statuses a proxy answers while the host behind it is down, or a host while it starts. */
+const outage = new Set([502, 503, 504]);
 
-/** How many refusals in a row a stream takes with a {@link transient} status. */
+/**
+ * Whether the host is out of reach, however long that takes. A gateway answers 404 with
+ * `host-unavailable` once a host's process has stopped.
+ */
+const unreached = ({ status, reason }: StreamRefused) =>
+  outage.has(status) || (status === 404 && reason === "host-unavailable");
+
+/** Statuses of a host that answers, but fails or is overloaded. */
+const failing = new Set([408, 429, 500]);
+
+/** How many times in a row a stream connects again after a {@link failing} status. */
 const patience = 3;
 
 /** How long a connection lasts before a new one starts over at the shortest wait. */
@@ -198,7 +225,7 @@ function follow<A, E>(
   let cursor = options.cursor;
   let snapshot = options.cursor === undefined;
   let removed = false;
-  let refusals = 0;
+  let failures = 0;
 
   const receive = (
     frame: Sse.Event,
@@ -254,16 +281,27 @@ function follow<A, E>(
       const accepted =
         response.headers["content-type"]?.startsWith("text/event-stream");
       if (response.status !== 200 || accepted !== true) {
-        refusals += 1;
-        return yield* new StreamRefused({
+        const body =
+          response.status === 200
+            ? ""
+            : yield* Effect.orElseSucceed(response.text, () => "");
+        const { type, code } = Option.getOrElse(decodeRefusal(body), () => ({
+          type: undefined,
+          code: undefined,
+        }));
+        failures = failing.has(response.status) ? failures + 1 : 0;
+        const refusal = new StreamRefused({
           status: response.status,
+          reason: type ?? code ?? null,
           message:
             response.status === 200
               ? "Expected text/event-stream"
               : "Event stream returned HTTP " + response.status,
         });
+        options.onRefused?.(refusal);
+        return yield* refusal;
       }
-      refusals = 0;
+      failures = 0;
       options.onStatus?.("connected");
       const opened = yield* Clock.currentTimeMillis;
       const end = yield* response.stream.pipe(
@@ -313,9 +351,10 @@ function follow<A, E>(
     /**
      * Calls `onEvent` with each event until the stream ends for good, then `onEnd` once.
      *
-     * A lost connection is retried without an end. {@link NotebookRemoved} is the end of
-     * a removed notebook's stream, {@link EventUnreadable} and {@link StreamRefused} are
-     * failures, and closing the stream ends it with no error.
+     * A lost connection, or a host that a proxy cannot reach, is retried without an end.
+     * {@link NotebookRemoved} is the end of a removed notebook's stream,
+     * {@link EventUnreadable} and {@link StreamRefused} are failures, and closing the
+     * stream ends it with no error.
      */
     subscribe(
       onEvent: (event: A | UnknownEvent) => void,
@@ -327,7 +366,7 @@ function follow<A, E>(
           schedule: backoff,
           while: (end) =>
             end._tag === "StreamRefused"
-              ? transient.has(end.status) && refusals <= patience
+              ? unreached(end) || (failing.has(end.status) && failures <= patience)
               : end._tag === "Dropped" || end._tag === "Retry",
         }),
         Effect.repeat(Schedule.spaced("250 millis")),

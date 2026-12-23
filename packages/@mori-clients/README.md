@@ -60,10 +60,10 @@ Keys start with the client's `sessionId`, so `client.isOwnRequest` and `session.
 
 ## Streams that end
 
-A stream reconnects after a lost connection, waiting 250 milliseconds at first and up to five seconds as failures repeat. It ends for good in three cases, which a session reports in `session.error`:
+A stream reconnects after a lost connection, waiting 250 milliseconds at first and up to five seconds as failures repeat. It waits the same way, for as long as it takes, for a host that a proxy answers for with `502`, `503` or `504`, or that a gateway answers for with `404 host-unavailable`. Meanwhile `state.status` is `connecting`, and a session goes on showing the notebook as it last was. It ends for good in three cases, which a session reports in `session.error`:
 
 - `NotebookRemoved`, once the host removed the notebook and ended its stream.
-- `StreamRefused`, when the host refuses the stream, such as with a `401`, or answers a fourth time in a row that it is unavailable.
+- `StreamRefused`, when the host refuses the stream, such as with a `401`, or answers `408`, `429` or `500` a fourth time in a row. Its `reason` is the problem type or the gateway's code.
 - `EventUnreadable`, when an event this version knows by name does not have its declared shape. The error names the event.
 
 A client works with hosts newer than itself. An event name it does not know arrives as an `UnknownEvent`, and a kind of run origin or execution outcome it does not know as `{ kind: "unknown", name }`. `Events.kindOf` gives the name to show. Sessions fold `marimo.breakpoints` and `marimo.configuration` records into `NotebookState`.

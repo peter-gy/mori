@@ -25,7 +25,7 @@ export const openNotebook = Effect.fnUntraced(function* (
     provider.send(Drafts.DraftsMessage.KeptDraft({ target, cell, draft }));
   }
   const scene = yield* HtmlScene.make(NotebookView, props);
-  scene.shared(Drafts.Drafts, provider.model.notebooks);
+  scene.shared(Drafts.Drafts, provider.model);
 
   return {
     scene,
@@ -34,7 +34,7 @@ export const openNotebook = Effect.fnUntraced(function* (
       for (;;) {
         const send = scene.current.sent[0];
         if (send?.owner !== Drafts.Drafts) {
-          return scene.shared(Drafts.Drafts, provider.model.notebooks);
+          return scene.shared(Drafts.Drafts, provider.model);
         }
         const message = decode(send.message);
         scene.sent(Drafts.Drafts, message);
@@ -42,6 +42,6 @@ export const openNotebook = Effect.fnUntraced(function* (
       }
     },
     /** The drafts of the view's notebook. */
-    drafts: () => Drafts.of(provider.model.notebooks, target),
+    drafts: () => Drafts.of(provider.model, target),
   };
 });

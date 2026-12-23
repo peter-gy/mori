@@ -65,6 +65,11 @@ export class Rejected extends Schema.TaggedError<Rejected>()("@mori/view/Rejecte
   message: Schema.String,
 }) {}
 
+/** The process that served a document has stopped, and nothing serves it in its place yet. */
+export class HostAway extends Schema.TaggedError<HostAway>()("@mori/view/HostAway", {
+  message: Schema.String,
+}) {}
+
 /** How a page reaches the gateway. */
 export interface Interface {
   /** The gateway's origin, such as `http://127.0.0.1:2780`. */
@@ -366,7 +371,11 @@ export const NotebookLink = Schema.Struct({
   source: Schema.NullOr(Schema.String),
 });
 
-/** Resolves a workspace address before the page opens any notebook stream. */
+/**
+ * Resolves a workspace address before the page opens any notebook stream, and again once
+ * the notebook's host has gone, since a host that starts again has a new id and gives its
+ * notebooks new ones.
+ */
 export class ResolveNotebook extends Command.Service<ResolveNotebook>()(
   "@mori/view/Gateway/ResolveNotebook",
   {
@@ -377,7 +386,7 @@ export class ResolveNotebook extends Command.Service<ResolveNotebook>()(
       ]),
     },
     success: NotebookLink,
-    error: Schema.Union([Rejected, Unreachable]),
+    error: Schema.Union([Rejected, Unreachable, HostAway]),
   },
 ) {
   static readonly layer = this.toLayer(
@@ -394,13 +403,15 @@ export class ResolveNotebook extends Command.Service<ResolveNotebook>()(
           const response = yield* gateway.request(`/api/notebook-links?${query}`);
 
           if (!response.ok) {
-            const { message } = yield* reasonOf(
+            const { code, message } = yield* reasonOf(
               response,
               "The gateway could not open the document.",
             );
             return yield* response.status === 503
               ? new Unreachable({ message })
-              : new Rejected({ message });
+              : code === "notebook-link-host-unavailable"
+                ? new HostAway({ message })
+                : new Rejected({ message });
           }
 
           return yield* decode(response);

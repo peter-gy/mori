@@ -37,6 +37,7 @@ import * as Output from "@mori/protocol/Output";
 import * as Relations from "@mori/protocol/Relations";
 import { Client } from "./Client.ts";
 import type {
+  StreamRefused,
   CatalogStreamEvent,
   NotebookClient,
   NotebookStreamEvent,
@@ -187,6 +188,8 @@ function until<State, Event>(
   current: () => State,
   listeners: Listeners<State, Event>,
   failure: () => StreamFailure | undefined,
+  /** Why the host refuses the stream now, which says more than that time ran out. */
+  refusal: () => StreamRefused | undefined,
   predicate: (state: State) => boolean,
   timeout: number,
   signal?: AbortSignal,
@@ -221,10 +224,11 @@ function until<State, Event>(
     const timer = setTimeout(() => {
       cleanup();
       reject(
-        new SessionTimeout({
-          timeoutMs: timeout,
-          message: `Timed out after ${timeout}ms waiting for the session`,
-        }),
+        refusal() ??
+          new SessionTimeout({
+            timeoutMs: timeout,
+            message: `Timed out after ${timeout}ms waiting for the session`,
+          }),
       );
     }, timeout);
 
@@ -392,11 +396,18 @@ export class HostSession {
   #closed = false;
   #state: CatalogState;
   #failure: StreamFailure | undefined;
+  /** The last refusal, until a connection opens. */
+  #refusal: StreamRefused | undefined;
 
   constructor(client: Client) {
     this.client = client;
     this.#state = this.#view();
-    this.#events = client.events({ onStatus: (status) => this.#onStatus(status) });
+    this.#events = client.events({
+      onStatus: (status) => this.#onStatus(status),
+      onRefused: (refusal) => {
+        this.#refusal = refusal;
+      },
+    });
     this.#events.subscribe(
       (event) => {
         if (event.event === "reset") {
@@ -427,7 +438,8 @@ export class HostSession {
   }
 
   /**
-   * Settles once `predicate` holds, or rejects when the stream stops or after `timeout` ms.
+   * Settles once `predicate` holds, or rejects when the stream stops or after `timeout` ms,
+   * then with the refusal when a host behind a proxy is still out of reach.
    *
    * {@link HostSession.close} rejects every pending wait with {@link SessionClosed}.
    */
@@ -436,6 +448,7 @@ export class HostSession {
       () => this.#state,
       this.#listeners,
       () => this.#stopped(),
+      () => this.#refusal,
       predicate,
       timeout,
     );
@@ -472,6 +485,7 @@ export class HostSession {
 
     if (status === "connected") {
       this.#connected = true;
+      this.#refusal = undefined;
     }
     this.#status = status;
     this.#publish(null);
@@ -828,6 +842,8 @@ export class NotebookSession {
   #closed = false;
   #state: NotebookState;
   #failure: StreamFailure | undefined;
+  /** The last refusal, until a connection opens. */
+  #refusal: StreamRefused | undefined;
   #cursor: string | null = null;
 
   constructor(client: NotebookClient, options: NotebookSessionOptions = {}) {
@@ -839,6 +855,9 @@ export class NotebookSession {
       kinds: options.kinds,
       runId: options.runId,
       onStatus: (status) => this.#onStatus(status),
+      onRefused: (refusal) => {
+        this.#refusal = refusal;
+      },
     });
     this.#events.subscribe(
       (event) => {
@@ -896,7 +915,8 @@ export class NotebookSession {
   }
 
   /**
-   * Settles once `predicate` holds, or rejects when the stream stops or after `timeout` ms.
+   * Settles once `predicate` holds, or rejects when the stream stops or after `timeout` ms,
+   * then with the refusal when a host behind a proxy is still out of reach.
    *
    * {@link NotebookSession.close} rejects every pending wait with {@link SessionClosed}.
    */
@@ -909,6 +929,7 @@ export class NotebookSession {
       () => this.#state,
       this.#listeners,
       () => this.#stopped(),
+      () => this.#refusal,
       predicate,
       timeout,
       signal,
@@ -960,6 +981,7 @@ export class NotebookSession {
 
     if (status === "connected") {
       this.#connected = true;
+      this.#refusal = undefined;
     }
     this.#status = status;
     this.#publish(null);

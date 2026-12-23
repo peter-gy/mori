@@ -69,11 +69,14 @@ export type Target = typeof Target.Type;
 export class Disconnected extends Schema.TaggedError<Disconnected>()(
   "@mori/view/NotebookDisconnected",
   {
-    /** `removed` when the notebook is gone, `failed` when only the stream is. */
+    /** `removed` when the host says it has no such notebook, `failed` for anything else. */
     reason: Schema.Literals(["removed", "failed"]),
     message: Schema.String,
   },
 ) {}
+
+/** The problem a host answers for a notebook it does not have. */
+const notFound = "urn:marimo:problem:not-found";
 
 /** Says why a session's stream stopped. */
 const disconnected = (error: unknown) => {
@@ -83,7 +86,7 @@ const disconnected = (error: unknown) => {
       message: "This document was deleted from its host.",
     });
   }
-  if (Schema.is(StreamRefused)(error) && error.status === 404) {
+  if (Schema.is(StreamRefused)(error) && error.reason === notFound) {
     return new Disconnected({
       reason: "removed",
       message: "This document is no longer on its host.",

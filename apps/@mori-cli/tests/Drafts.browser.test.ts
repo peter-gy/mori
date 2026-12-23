@@ -1,8 +1,9 @@
 /**
  * Typed code in the production web build, in Chromium, against a JavaScript host: it
  * stays under the caret while a stream reset brings a fresh snapshot, and survives
- * another client deleting its cell.
+ * another client deleting its cell and a restart of the host's process.
  */
+import * as NodeChild from "node:child_process";
 import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
@@ -200,3 +201,108 @@ it("offers code typed into a cell that another client deleted", async () => {
     await page.close();
   }
 }, 60_000);
+
+/** Serves `root` from a process of its own, as `mori serve js` does, until `stop`. */
+const serveProcess = async (root: string, state: string, port: number) => {
+  const child = NodeChild.spawn(
+    "bun",
+    [
+      NodePath.resolve(import.meta.dirname, "../src/main.ts"),
+      "serve",
+      "js",
+      root,
+      "--port",
+      String(port),
+    ],
+    {
+      env: { ...process.env, XDG_STATE_HOME: state },
+      stdio: ["ignore", "pipe", "inherit"],
+    },
+  );
+  const exited = new Promise<void>((resolve) => {
+    child.on("exit", () => resolve());
+  });
+  const listening = await new Promise<number>((resolve, reject) => {
+    let output = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      output += chunk;
+      const found = /api +http:\/\/127\.0\.0\.1:(\d+)[\s\S]*Ctrl-C to stop/.exec(
+        output,
+      );
+      if (found !== null) {
+        resolve(Number(found[1]));
+      }
+    });
+    void exited.then(() => reject(new Error(`The host exited:\n${output}`)));
+  });
+
+  return {
+    port: listening,
+    stop: () => {
+      child.kill();
+      return exited;
+    },
+  };
+};
+
+it("opens the document again with its typed code once a stopped host is back", async () => {
+  const state = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-restart-"));
+  const root = NodePath.join(state, "notebooks");
+  await NodeFs.mkdir(root);
+  // The last cell has no name, so the host numbers it by its place.
+  await NodeFs.writeFile(
+    NodePath.join(root, "restart.js"),
+    `${source}\n// @cell\nconst delta = 4;\n`,
+  );
+  const gateway = Scope.makeUnsafe();
+  let host = await serveProcess(root, state, 0);
+  const page = await browser.newPage();
+  try {
+    const served = await Effect.runPromise(
+      Web.serve({
+        port: 0,
+        web: inject("web"),
+        launchKey: "restart-test",
+        stateDir: NodePath.join(state, "marimo"),
+      }).pipe(Scope.provide(gateway)),
+    );
+    await page.goto(served.open);
+    await page.getByRole("link", { name: /^restart\.js/ }).click();
+    const pane = page.getByRole("region", { name: "Notebook view" });
+    const beta = pane.getByRole("textbox", { name: "Code of beta" });
+    const delta = pane
+      .getByRole("article", { name: /^Cell 4/ })
+      .getByRole("textbox", { name: /^Code of/ });
+    const status = page.locator(".ws-status-text");
+    await beta.fill("const beta = 20;");
+    await delta.fill("const delta = 40;");
+
+    await host.stop();
+    await expect
+      .poll(() => status.textContent(), { timeout: 15_000 })
+      .toContain("Host stopped");
+    expect(await beta.inputValue()).toBe("const beta = 20;");
+    expect(await page.getByRole("combobox", { name: "Host: mori-js" }).count()).toBe(1);
+    await beta.fill("const beta = 21;");
+
+    host = await serveProcess(root, state, host.port);
+    await expect
+      .poll(() => status.textContent(), { timeout: 15_000 })
+      .toBe("Live · 4 cells");
+    expect(await beta.inputValue()).toBe("const beta = 21;");
+    expect(await delta.inputValue()).toBe("const delta = 40;");
+
+    // The draft still starts from the cell the host has, so it runs without a conflict.
+    await beta.press("Shift+Enter");
+    await expect
+      .poll(() => NodeFs.readFile(NodePath.join(root, "restart.js"), "utf8"), {
+        timeout: 15_000,
+      })
+      .toContain("const beta = 21;");
+  } finally {
+    await page.close();
+    await Effect.runPromise(Scope.close(gateway, Exit.void));
+    await host.stop();
+    await NodeFs.rm(state, { recursive: true, force: true });
+  }
+}, 90_000);

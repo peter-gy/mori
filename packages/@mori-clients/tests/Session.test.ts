@@ -109,12 +109,70 @@ describe("lost connections", () => {
     }),
   );
 
-  it.effect("stops after a fourth refusal in a row", () =>
+  it.effect.each([502, 503, 504])("waits for a host behind a %i", (status) =>
+    Effect.gen(function* () {
+      let tries = 0;
+      let up = false;
+      const client = yield* clientOf(() => {
+        tries += 1;
+        return Promise.resolve(
+          up
+            ? new Response([...documentOf("a"), ready("1")].join(""), {
+                headers: { "content-type": "text/event-stream" },
+              })
+            : new Response(null, { status }),
+        );
+      });
+      const session = new Session.NotebookSession(client.notebook("n1"));
+      yield* flush;
+      yield* pass(60);
+      assert.isAtLeast(tries, 12);
+      assert.isAtMost(tries, 22);
+      assert.strictEqual(session.state.status, "connecting");
+      assert.isUndefined(session.error);
+
+      up = true;
+      yield* pass(6);
+      assert.deepStrictEqual(cells(session), ["a"]);
+      session.close();
+    }),
+  );
+
+  it.effect("waits for a host its gateway lost, and shows the notebook meanwhile", () =>
     Effect.gen(function* () {
       let tries = 0;
       const client = yield* clientOf(() => {
         tries += 1;
-        return Promise.resolve(new Response(null, { status: 503 }));
+        return Promise.resolve(
+          tries === 1
+            ? new Response([...documentOf("a"), ready("1")].join(""), {
+                headers: { "content-type": "text/event-stream" },
+              })
+            : Response.json(
+                { code: "host-unavailable", error: "Gone" },
+                { status: 404 },
+              ),
+        );
+      });
+      const session = new Session.NotebookSession(client.notebook("n1"));
+      yield* flush;
+      yield* pass(30);
+
+      assert.isAtLeast(tries, 6);
+      assert.isUndefined(session.error);
+      assert.strictEqual(session.state.status, "connecting");
+      assert.strictEqual(session.state.phase, "replay");
+      assert.deepStrictEqual(cells(session), ["a"]);
+      session.close();
+    }),
+  );
+
+  it.effect("stops after a fourth failure of the host itself in a row", () =>
+    Effect.gen(function* () {
+      let tries = 0;
+      const client = yield* clientOf(() => {
+        tries += 1;
+        return Promise.resolve(new Response(null, { status: 500 }));
       });
       const session = new Session.NotebookSession(client.notebook("n1"));
       yield* flush;
@@ -122,6 +180,39 @@ describe("lost connections", () => {
 
       assert.strictEqual(tries, 4);
       assert.isTrue(Schema.is(StreamRefused)(session.error));
+    }),
+  );
+
+  it.effect("tells a caller that waited too long why the host is out of reach", () =>
+    Effect.gen(function* () {
+      const client = yield* clientOf(() =>
+        Promise.resolve(new Response(null, { status: 503 })),
+      );
+      const session = new Session.NotebookSession(client.notebook("n1"));
+      const error = yield* Effect.flip(
+        Effect.tryPromise({
+          try: () => session.waitFor((state) => state.phase === "live", 50),
+          catch: (cause) => cause,
+        }),
+      );
+      session.close();
+
+      assert.include(error, { status: 503 });
+    }),
+  );
+
+  it.effect("ends with the reason a host gives for a refusal", () =>
+    Effect.gen(function* () {
+      const type = "urn:marimo:problem:not-found";
+      const client = yield* clientOf(() =>
+        Promise.resolve(
+          Response.json({ type, title: "Not found", status: 404 }, { status: 404 }),
+        ),
+      );
+      const session = new Session.NotebookSession(client.notebook("n1"));
+      yield* flush;
+
+      assert.include(session.error, { status: 404, reason: type });
     }),
   );
 

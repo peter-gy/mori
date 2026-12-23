@@ -1381,7 +1381,7 @@ describe("Gateway.serve", () => {
           },
         },
       ]);
-      await publishRecord(stateDir, host.url, "host-token");
+      const record = await publishRecord(stateDir, host.url, "host-token");
 
       const gateway = await start({ discover: true, stateDir });
       const headers = await session(gateway);
@@ -1415,6 +1415,19 @@ describe("Gateway.serve", () => {
       const recovered = await locate({ source: link.source });
       expect(recovered.status).toBe(200);
       expect(await recovered.json()).toEqual(link);
+
+      // A stopped host is told apart from a missing file, which waiting won't bring back.
+      await NodeFs.rm(record);
+      for (const address of [
+        { source: link.source },
+        { host: registered.id, notebook: "n1" },
+      ]) {
+        const stopped = await locate(address);
+        expect(stopped.status).toBe(404);
+        expect(await stopped.json()).toMatchObject({
+          code: "notebook-link-host-unavailable",
+        });
+      }
     } finally {
       await NodeFs.rm(stateDir, { recursive: true, force: true });
     }

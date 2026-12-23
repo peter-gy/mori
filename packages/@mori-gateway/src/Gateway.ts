@@ -294,6 +294,15 @@ const linkUnavailable: Connections.Answer = {
   },
 };
 
+const linkHostUnavailable: Connections.Answer = {
+  status: 404,
+  body: {
+    code: "notebook-link-host-unavailable",
+    error:
+      "The document's host is not running. Start it again, or open the document from All hosts.",
+  },
+};
+
 const linkAmbiguous: Connections.Answer = {
   status: 409,
   body: {
@@ -420,7 +429,7 @@ function createHandler(options: Serving) {
                 "The document's host did not answer with its documents. Try again shortly.",
             },
           }),
-        HostUnavailable: () => Effect.succeed(linkUnavailable),
+        HostUnavailable: () => Effect.succeed(linkHostUnavailable),
         HostAmbiguous: () => Effect.succeed(linkAmbiguous),
       }),
     );

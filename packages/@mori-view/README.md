@@ -69,7 +69,9 @@ A cell also carries its `config` (column, disabled, hidden code, expanded output
 
 `Notebook.ready(result)` returns the snapshot of a `Live` result once its stream has sent the whole snapshot and is connected, and undefined before that or while the query switches to another notebook. Cells arrive before their results, so a command chosen from the cells, such as running every stale one, waits for `ready`. While the stream catches up after a lost connection or a reset, the snapshot keeps the notebook as it last was, in the `replay` phase. Keep showing it and let people go on typing, and disable what would reach the host until `ready` answers again.
 
-A `Live` result fails once its stream ends for good. `Notebook.stopped(failure)` gives the sentence to show in its place, with the reason `removed` when the notebook is gone.
+While the host cannot be reached, `Live` keeps retrying and the snapshot's `connection` is `connecting`. A host that starts again has a new gateway id and gives its notebooks new ids, so ask `Gateway.ResolveNotebook` where the notebook's source locator leads now and follow that target. It fails with `HostAway` while the host is stopped.
+
+A `Live` result fails once its stream ends for good. `Notebook.stopped(failure)` gives the sentence to show in its place, with the reason `removed` when the host says it has no such notebook.
 
 ## Commands
 

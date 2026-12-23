@@ -360,8 +360,8 @@ describe("Notebook.ScratchRun", () => {
   );
 });
 
-const ends = (...frames: ReadonlyArray<string>) => {
-  const host = scripted([eventStream(...frames)]);
+const ends = (answer: () => Response) => {
+  const host = scripted([answer]);
   return Effect.gen(function* () {
     const follow = yield* Notebook.ScratchRun;
     const error = yield* ticking(
@@ -375,15 +375,39 @@ const ends = (...frames: ReadonlyArray<string>) => {
 describe("a stream that ends for good", () => {
   it.effect("says that the notebook is gone", () =>
     Effect.gen(function* () {
-      const error = yield* ends('event: notebook.removed\ndata: {"id":"n1"}\n\n');
+      const error = yield* ends(
+        eventStream('event: notebook.removed\ndata: {"id":"n1"}\n\n'),
+      );
       assert.strictEqual(error.reason, "removed");
       assert.strictEqual(error.message, "This document was deleted from its host.");
     }),
   );
 
+  it.effect("says that a host does not have the notebook", () =>
+    Effect.gen(function* () {
+      const type = "urn:marimo:problem:not-found";
+      const error = yield* ends(() =>
+        Response.json({ type, title: "Not found", status: 404 }, { status: 404 }),
+      );
+      assert.strictEqual(error.reason, "removed");
+      assert.strictEqual(error.message, "This document is no longer on its host.");
+    }),
+  );
+
+  it.effect("calls no notebook gone for another refusal", () =>
+    Effect.gen(function* () {
+      const error = yield* ends(() =>
+        Response.json({ error: "No such route." }, { status: 404 }),
+      );
+      assert.strictEqual(error.reason, "failed");
+    }),
+  );
+
   it.effect("names the event it could not read", () =>
     Effect.gen(function* () {
-      const error = yield* ends('event: run\ndata: {"run":{"id":"r1"}}\n\n');
+      const error = yield* ends(
+        eventStream('event: run\ndata: {"run":{"id":"r1"}}\n\n'),
+      );
       assert.strictEqual(error.reason, "failed");
       assert.include(error.message, 'a "run" event');
     }),

@@ -570,7 +570,8 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
       const draft = drafts.get(cell);
       const submission = $.model.submissions.get(cell);
 
-      if (found === undefined || isSending(submission)) {
+      const was = draft?.was ?? (found === undefined ? null : restoreOf(found));
+      if (found === undefined || was === null || isSending(submission)) {
         return $.model;
       }
       const step = $.send(
@@ -583,6 +584,7 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
               // ones keep it. Typing over sent code starts from the revision it wrote.
               base: draft?.base ?? aheadOf(found, submission) ?? found.etag,
               conflict: draft?.conflict === true,
+              was,
               label: labelOf(found),
               after: snapshot.document?.order[found.index - 1] ?? null,
             }),
@@ -857,7 +859,7 @@ const NotebookViewUpdate = NotebookViewDef.update(($, message) => {
             change([
               {
                 kind: "create_cell",
-                cell: { id: cell, code: draft.code },
+                cell: { ...draft.was, id: cell, code: draft.code },
                 ...Snapshot.placement(snapshot, draft.after),
               },
             ]).pipe(

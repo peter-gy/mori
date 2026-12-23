@@ -10,6 +10,10 @@
  * that is live, connected, and of the notebook the route names, since cells arrive
  * before their results while a snapshot streams in.
  *
+ * While the stream is lost the panes go on showing the notebook as it last was, so people
+ * can read and type, and the page tells its parent, which looks for the notebook again.
+ * Once the stream ends for good, the page says why and lists the code nobody sent.
+ *
  * @module
  */
 import { Command, Component, Head, Router, UiSchema } from "effect/ui";
@@ -39,11 +43,21 @@ import {
 } from "../../../components/SaveDecision.ts";
 import { Presence, RuntimeBadge } from "../../../components/Status.ts";
 import { AppRoute, WorkspaceRoute, workspace } from "../../../routes.ts";
+import { Drafts, DraftsMessage } from "../../../views/notebook/Drafts.ts";
+import { KeptDrafts } from "../../../views/notebook/KeptDrafts.ts";
 import * as Registry from "../../../views/registry.ts";
 
 const WorkspaceProps = Schema.Struct({
   route: WorkspaceRoute,
   target: Notebook.Target,
+  /** Whether the process that served the notebook has stopped. */
+  away: Schema.Boolean,
+});
+
+/** What the workspace reports to the page that opened its notebook. */
+const WorkspaceEvents = UiSchema.TaggedEnum({
+  /** The notebook's stream was lost, or came back. */
+  ChangedStream: { lost: Schema.Boolean },
 });
 
 /** The most panes a workspace shows side by side. */
@@ -81,6 +95,7 @@ const WorkspacePageMessage = UiSchema.TaggedEnum({
   FailedOperation: { error: Notebook.OperationFailed },
   AgentAsked: { asked: Bridge.Asked },
   ChangedOperations: {},
+  ListedHosts: {},
   AgentDeletedNotebook: {},
   ClickedConfirmAgentDelete: {},
   RequestedCloseAgentDelete: {},
@@ -226,8 +241,15 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       runCode: Schema.NullOr(Schema.String),
       /** The route and operations the agent's tools were last offered. */
       offered: Schema.NullOr(Schema.String),
+      /** The notebook's host as last listed, which names it while it is stopped. */
+      host: Schema.NullOr(Gateway.HostSummary),
+      /** Whether the stream was lost when the page last reported it. */
+      lost: Schema.Boolean,
+      /** Whether drafts from before the host restarted were given to the cells. */
+      reopened: Schema.Boolean,
     }),
     message: WorkspacePageMessage,
+    events: WorkspaceEvents,
     queries: {
       notebook: {
         query: Notebook.Live,
@@ -236,7 +258,11 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
         dropPrevious: true,
         onChange: () => WorkspacePageMessage.ChangedOperations(),
       },
-      hosts: { query: Gateway.Hosts, args: () => ({}) },
+      hosts: {
+        query: Gateway.Hosts,
+        args: () => ({}),
+        onChange: () => WorkspacePageMessage.ListedHosts(),
+      },
       identity: { query: Gateway.Identity, args: () => ({}) },
       catalogs: {
         queryMany: Host.Notebooks,
@@ -782,6 +808,9 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       runCells: [],
       runCode: null,
       offered: null,
+      host: null,
+      lost: false,
+      reopened: false,
     }),
     update: {
       SelectedCell: ($, { cell }) =>
@@ -1098,11 +1127,34 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
         const route = Agent.workspaceRoute($.props.target);
         const offered =
           operations === undefined ? null : `${route} ${operations.join(" ")}`;
-        return operations === undefined || offered === $.model.offered
-          ? $.model
-          : $.evolve({ offered }).run(
-              Bridge.OfferTools.make({ route, operations }).pipe(Command.asNoop),
-            );
+        const offering =
+          operations === undefined || offered === $.model.offered
+            ? $
+            : $.evolve({ offered }).run(
+                Bridge.OfferTools.make({ route, operations }).pipe(Command.asNoop),
+              );
+        const opening =
+          live === undefined || $.model.reopened
+            ? offering
+            : offering.evolve({ reopened: true }).send(
+                Drafts,
+                DraftsMessage.ReopenedNotebook({
+                  target: $.props.target,
+                  cells: live.cells.map(({ id, name, etag }) => ({ id, name, etag })),
+                }),
+              );
+        const lost =
+          AsyncResult.isSuccess(result) && result.value.connection !== "connected";
+        return lost === $.model.lost
+          ? opening.evolve({})
+          : opening.evolve({ lost }).emit(WorkspaceEvents.ChangedStream({ lost }));
+      },
+      ListedHosts: ($) => {
+        const { hosts } = $.queries;
+        const host = AsyncResult.isSuccess(hosts)
+          ? hosts.value.find(({ id }) => id === $.props.target.host)
+          : undefined;
+        return host === undefined ? $.model : $.evolve({ host });
       },
       AgentDeletedNotebook: ($) =>
         $.run(Router.replace(AppRoute, AppRoute.Launcher()).pipe(Command.asNoop)),
@@ -1162,8 +1214,13 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
       const snapshot = snapshotOf(result);
       // Hosts whose catalog can't be read, such as a stale discovery record, can't be
       // switched to, so the switchers leave them out.
+      const listed = AsyncResult.isSuccess(h.queries.hosts)
+        ? h.queries.hosts.value
+        : [];
       const hosts = (
-        AsyncResult.isSuccess(h.queries.hosts) ? h.queries.hosts.value : []
+        model.host === null || listed.some(({ id }) => id === target.host)
+          ? listed
+          : [model.host, ...listed]
       ).filter((host) => {
         const entry = h.queries.catalogs.get({ host: host.id });
 
@@ -1225,20 +1282,28 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                       ? "failed"
                       : snapshot.phase === "live"
                         ? "current"
-                        : "queued",
+                        : h.props.away
+                          ? "outdated"
+                          : "queued",
                   ),
                   h.span
                     .class("ws-status-text")
                     .children(
                       AsyncResult.isFailure(result)
                         ? Notebook.stopped(result).reason === "removed"
-                          ? "Deleted"
+                          ? "No longer on its host"
                           : "Lost the document's stream"
                         : snapshot.phase === "live"
                           ? `Live · ${counts.cells} ${counts.cells === 1 ? "cell" : "cells"}`
-                          : snapshot.phase === "replay"
-                            ? "Catching up…"
-                            : "Connecting…",
+                          : h.props.away
+                            ? route._tag === "SavedWorkspace"
+                              ? "Host stopped, waiting for it to start again"
+                              : "Host stopped"
+                            : snapshot.phase === "snapshot"
+                              ? "Connecting…"
+                              : snapshot.connection === "connected"
+                                ? "Catching up…"
+                                : "Reconnecting…",
                     ),
                   counts.outdated > 0 &&
                     h.span
@@ -1287,7 +1352,13 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
                       },
               },
             }),
-            RuntimeMenu(h, model, snapshot, live !== undefined),
+            RuntimeMenu(
+              h,
+              model,
+              // A runtime ends with the process that served it.
+              h.props.away ? { ...snapshot, runtime: null } : snapshot,
+              live !== undefined,
+            ),
             View.permits(snapshot, "runtime.run") &&
               Button(h, { variant: stale.length > 0 ? "primary" : "quiet" })
                 .class("run-stale")
@@ -1319,37 +1390,45 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
             featured.parameter,
             live === undefined || nudging(model.nudge, featured.cell),
           ),
-        h.div
-          .class("ws-panes")
-          .attr("data-count", String(panes.length))
-          .children(
-            panes.map((view, index) =>
-              PaneOf(h, {
-                key: `${index}`,
-                props: {
-                  view,
-                  host: target.host,
-                  notebook: target.notebook,
-                  selected,
-                  choices,
-                  capabilities,
-                  canSplit: choices.length > 0 && panes.length < maxPanes,
-                  canClose: panes.length > 1,
-                },
-                onEmit: {
-                  RequestedView: ({ view: next }) =>
-                    WorkspacePageMessage.RequestedPaneView({ index, view: next }),
-                  RequestedSplit: () =>
-                    WorkspacePageMessage.RequestedSplitPane({ index }),
-                  RequestedClose: () =>
-                    WorkspacePageMessage.RequestedClosePane({ index }),
-                  Selected: ({ cell }) => WorkspacePageMessage.SelectedCell({ cell }),
-                  Opened: ({ cell, view }) =>
-                    WorkspacePageMessage.OpenedCell({ index, cell, view }),
-                },
-              }),
-            ),
-          ),
+        AsyncResult.isFailure(result)
+          ? h.div
+              .class("ws-ended")
+              .children(
+                h.p.class("view-empty").children(Notebook.stopped(result).message),
+                KeptDrafts(h, { props: { address: target } }),
+              )
+          : h.div
+              .class("ws-panes")
+              .attr("data-count", String(panes.length))
+              .children(
+                panes.map((view, index) =>
+                  PaneOf(h, {
+                    key: `${index}`,
+                    props: {
+                      view,
+                      host: target.host,
+                      notebook: target.notebook,
+                      selected,
+                      choices,
+                      capabilities,
+                      canSplit: choices.length > 0 && panes.length < maxPanes,
+                      canClose: panes.length > 1,
+                    },
+                    onEmit: {
+                      RequestedView: ({ view: next }) =>
+                        WorkspacePageMessage.RequestedPaneView({ index, view: next }),
+                      RequestedSplit: () =>
+                        WorkspacePageMessage.RequestedSplitPane({ index }),
+                      RequestedClose: () =>
+                        WorkspacePageMessage.RequestedClosePane({ index }),
+                      Selected: ({ cell }) =>
+                        WorkspacePageMessage.SelectedCell({ cell }),
+                      Opened: ({ cell, view }) =>
+                        WorkspacePageMessage.OpenedCell({ index, cell, view }),
+                    },
+                  }),
+                ),
+              ),
         AgentDelete(h, model.consent !== null, snapshot),
         AgentRun(h, model.runConsent !== null, model.runCells, model.runCode),
       );
@@ -1362,17 +1441,22 @@ export const make = <R>(views: ReadonlyArray<View.View<R>>) => {
     name: "Workspace",
     props: WorkspaceProps,
     model: Schema.Null,
-    message: Schema.Never,
+    message: WorkspaceEvents,
+    events: WorkspaceEvents,
   }).make({
     init: () => null,
-    update: ($) => $.model,
+    update: ($, message) => $.emit(message),
     view: (h) =>
       SaveDecisionProvider(h, {
         props: {},
         view: () =>
-          h.div
-            .class("workspace-frame")
-            .children(Page(h, { props: h.props }), SaveDecisionDialog(h, {})),
+          h.div.class("workspace-frame").children(
+            Page(h, {
+              props: h.props,
+              onEmit: { ChangedStream: WorkspaceEvents.ChangedStream },
+            }),
+            SaveDecisionDialog(h, {}),
+          ),
       }),
   });
 };

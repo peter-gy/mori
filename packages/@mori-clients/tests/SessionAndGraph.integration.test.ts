@@ -44,7 +44,8 @@ function follow(
 describe("HostSession", () => {
   it.each([
     [503, 1, 2],
-    [503, 5, 4],
+    [503, 5, 6],
+    [500, 5, 4],
     [401, 1, 1],
   ])(
     "handles HTTP %i for %i responses with %i catalog requests",

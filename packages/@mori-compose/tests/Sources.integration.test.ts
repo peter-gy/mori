@@ -14,7 +14,7 @@ import { document, open } from "./host.ts";
 
 const notebookFile = cellFile("//");
 
-it("reconnects to a source catalog after its stream gave up on refusals", async () => {
+it("reconnects to a source catalog after its stream gave up on a failing host", async () => {
   const source = await serve(js, {
     "rates.js": notebookFile({ growth: "const growth = 2;" }),
   });
@@ -29,7 +29,7 @@ it("reconnects to a source catalog after its stream gave up on refusals", async 
     waits: { current: [] },
     fetch: async (url, init) => {
       requests += 1;
-      return refusing ? new Response(null, { status: 503 }) : fetch(url, init);
+      return refusing ? new Response(null, { status: 500 }) : fetch(url, init);
     },
   });
   try {
@@ -38,7 +38,7 @@ it("reconnects to a source catalog after its stream gave up on refusals", async 
       .resolve(path, () => {}, new AbortController().signal)
       .catch((error: unknown) => ({ status: "failed", error }));
     expect(refused.status).not.toBe("resolved");
-    // The stream retries three refusals and gives up on the fourth.
+    // The stream retries three failures and gives up on the fourth.
     expect(requests).toBe(4);
 
     refusing = false;
@@ -59,11 +59,12 @@ it("reconnects to a source catalog after its stream gave up on refusals", async 
   }
 });
 
-it("follows a source notebook with a new session once the shared one gave up, and keeps sharing it", async () => {
+/** A source notebook whose streams a test drops, and refuses to open again with a status. */
+async function interrupted() {
   const source = await serve(js, {
     "rates.js": notebookFile({ growth: "const growth = 2;" }),
   });
-  let refusing = false;
+  let refusal: number | null = null;
   // Aborting a notebook stream's response drops the connection, as a network fault does.
   const streams: Array<AbortController> = [];
   const root = source.project?.root ?? source.root;
@@ -77,8 +78,8 @@ it("follows a source notebook with a new session once the shared one gave up, an
       if (!/\/notebooks\/[^/]+\/events/.test(String(url))) {
         return fetch(url, init);
       }
-      if (refusing) {
-        return new Response(null, { status: 503 });
+      if (refusal !== null) {
+        return new Response(null, { status: refusal });
       }
       const dropped = new AbortController();
       streams.push(dropped);
@@ -86,42 +87,82 @@ it("follows a source notebook with a new session once the shared one gave up, an
       return fetch(url, { ...init, signal: AbortSignal.any(signals) });
     },
   });
-  const resolve = async () => {
-    const resolution = await sources.resolve(
-      Path.join(root, "rates.js"),
-      () => {},
-      new AbortController().signal,
-    );
-    if (resolution.status !== "resolved") {
-      throw new Error("The source did not resolve: " + resolution.message);
-    }
-    return resolution.binding;
+
+  return {
+    resolve: async () => {
+      const resolution = await sources.resolve(
+        Path.join(root, "rates.js"),
+        () => {},
+        new AbortController().signal,
+      );
+      if (resolution.status !== "resolved") {
+        throw new Error("The source did not resolve: " + resolution.message);
+      }
+      return resolution.binding;
+    },
+    /** Drops every stream and answers `status` to new ones. */
+    refuse: (status: number) => {
+      refusal = status;
+      for (const stream of streams.splice(0)) {
+        stream.abort();
+      }
+    },
+    answer: () => {
+      refusal = null;
+    },
+    close: async () => {
+      sources.close();
+      await source.close();
+    },
   };
+}
+
+it("follows a source notebook with a new session once the shared one gave up, and keeps sharing it", async () => {
+  const source = await interrupted();
   try {
-    const first = await resolve();
-    // The notebook stream gives up once the source refuses four reconnects.
-    refusing = true;
-    for (const stream of streams) {
-      stream.abort();
-    }
+    const first = await source.resolve();
+    // The notebook stream gives up once the source fails four reconnects.
+    source.refuse(500);
     await first.session.waitFor(() => false, 10_000).catch(() => {});
     expect(first.session.state.status).toBe("closed");
-    refusing = false;
+    source.answer();
 
-    const second = await resolve();
+    const second = await source.resolve();
 
     expect(second.session).not.toBe(first.session);
     expect(second.session.state.status).not.toBe("closed");
 
     // The old binding closing last of its session leaves the new session shared.
     first.close();
-    const third = await resolve();
+    const third = await source.resolve();
 
     expect(third.session).toBe(second.session);
     third.close();
     second.close();
   } finally {
-    sources.close();
+    await source.close();
+  }
+}, 30_000);
+
+it("keeps the session of a source that was out of reach for longer than a failing one is tried", async () => {
+  const source = await interrupted();
+  try {
+    const first = await source.resolve();
+    source.refuse(503);
+    // A failing host would have ended the stream by now.
+    await first.session.waitFor(() => false, 5000).catch(() => {});
+    expect(first.session.state.status).toBe("connecting");
+    source.answer();
+    await first.session.waitFor(
+      (state) => state.status === "connected" && state.phase === "live",
+      15_000,
+    );
+    const second = await source.resolve();
+
+    expect(second.session).toBe(first.session);
+    second.close();
+    first.close();
+  } finally {
     await source.close();
   }
 }, 30_000);

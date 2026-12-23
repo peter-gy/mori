@@ -136,17 +136,17 @@ describe("Gateway.ResolveNotebook", () => {
   const link = { host: "h1", notebook: "n1", source: address.source };
 
   /** A gateway that answers each notebook-link request with the next of `statuses`. */
-  const answering = (statuses: ReadonlyArray<number>) => {
+  const answering = (
+    statuses: ReadonlyArray<number>,
+    code = "notebook-link-catalog-unavailable",
+  ) => {
     let asked = 0;
     const fetch: typeof globalThis.fetch = async () => {
       const status = statuses[asked] ?? 200;
       asked += 1;
       return status === 200
         ? Response.json(link)
-        : Response.json(
-            { code: "notebook-link-catalog-unavailable", error: "Down" },
-            { status },
-          );
+        : Response.json({ code, error: "Down" }, { status });
     };
     return { fetch, asked: () => asked };
   };
@@ -178,6 +178,16 @@ describe("Gateway.ResolveNotebook", () => {
 
       assert.strictEqual((yield* Fiber.join(fiber))._tag, "@mori/view/Unreachable");
       assert.strictEqual(gateway.asked(), 3);
+    }),
+  );
+
+  it.effect("says that the document's host stopped", () =>
+    Effect.gen(function* () {
+      const gateway = answering([404], "notebook-link-host-unavailable");
+      const error = yield* Effect.flip(resolve(gateway.fetch));
+
+      assert.strictEqual(error._tag, "@mori/view/HostAway");
+      assert.strictEqual(gateway.asked(), 1);
     }),
   );
 

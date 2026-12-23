@@ -651,7 +651,19 @@ describe("NotebookView", () => {
 
     it.effect("offer a deleted cell's code back, and add it as a cell", () =>
       Effect.gen(function* () {
-        const { scene, keep, drafts } = yield* typed;
+        const { scene, keep, drafts } = yield* openNotebook(props);
+        scene
+          .loaded("notebook", {
+            ...live,
+            cells: live.cells.map((cell) => ({
+              ...cell,
+              name: cell.id,
+              config: { ...cell.config, column: 1 },
+            })),
+          })
+          .expectMount(sorting)
+          .type(code("growth"), growth);
+        keep();
         scene
           .loaded("notebook", without)
           .expect(offer)
@@ -662,7 +674,21 @@ describe("NotebookView", () => {
           .expect(offer)
           .toBeAbsent();
         assert.deepStrictEqual(sent(scene.pending[0]?.command.args).changes, [
-          { kind: "create_cell", cell: { id: "growth", code: growth } },
+          {
+            kind: "create_cell",
+            // The cell comes back as it was, apart from its code.
+            cell: {
+              id: "growth",
+              code: growth,
+              name: "growth",
+              config: {
+                column: 1,
+                disabled: false,
+                hide_code: false,
+                expand_output: false,
+              },
+            },
+          },
         ]);
         scene
           .resolve(Notebook.Edit, accepted("etag-new"))

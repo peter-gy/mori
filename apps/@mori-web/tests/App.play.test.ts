@@ -9,7 +9,8 @@ import * as Notebook from "@mori/view/Notebook";
 import type * as Snapshot from "@mori/view/Snapshot";
 import * as View from "@mori/view/View";
 import { assert, it } from "@effect/vitest";
-import { Effect, Layer, Schema, Stream } from "effect";
+import { Effect, Layer, Queue, Schema, Stream } from "effect";
+import { TestClock } from "effect/testing";
 import * as Agent from "../src/agent/Agent.ts";
 import * as App from "../src/App.ts";
 import { AppRoute } from "../src/routes.ts";
@@ -543,6 +544,187 @@ it.layer(Layer.provideMerge(editing, drafting.layer), { buildPerTest: true })(
     );
   },
 );
+
+const source = "v1.host.path.file";
+const editor = HtmlLocator.role("textbox", { name: "Code of growth" });
+const status = (text: string) =>
+  Locator.inside(
+    HtmlLocator.role("navigation", { name: "Document" }),
+    Locator.text(text),
+  );
+
+/**
+ * The app on a document whose host the test stops and starts, with what the gateway
+ * answers for the document's locator.
+ */
+const restarting = () => {
+  const live = forecast(["current", "current", "current"]);
+  const served = host(`/source/${source}?panes=notebook`);
+  const answers = {
+    link: { host: "py", notebook: "n1", source },
+    up: true,
+    listed: true,
+  };
+  const streams = new Map<
+    string,
+    Queue.Queue<Snapshot.Snapshot, Notebook.Disconnected>
+  >();
+  const layer = Layer.provideMerge(
+    editing,
+    Layer.merge(
+      served.layer,
+      Layer.mergeAll(
+        Gateway.ResolveNotebook.toLayer(() =>
+          Effect.gen(function* () {
+            if (!answers.up) {
+              return yield* new Gateway.HostAway({
+                message: "The host is not running.",
+              });
+            }
+            if (!answers.listed) {
+              return yield* new Gateway.Rejected({ message: "The file is gone." });
+            }
+            return answers.link;
+          }),
+        ),
+        Notebook.Live.toLayer((target) =>
+          Stream.unwrap(
+            Effect.gen(function* () {
+              const queue = yield* Queue.make<
+                Snapshot.Snapshot,
+                Notebook.Disconnected
+              >();
+              yield* Queue.offer(queue, live);
+              streams.set(target.host, queue);
+              return Stream.fromQueue(queue);
+            }),
+          ),
+        ),
+      ),
+    ),
+  );
+  const stream = (name: string) => {
+    const queue = streams.get(name);
+    if (queue === undefined) {
+      throw new Error(`Nothing follows a notebook of ${name}`);
+    }
+    return queue;
+  };
+
+  return {
+    answers,
+    layer,
+    followed: () => [...streams.keys()],
+    lose: Effect.suspend(() =>
+      Queue.offer(stream("py"), { ...live, phase: "replay", connection: "connecting" }),
+    ),
+    find: Effect.suspend(() => Queue.offer(stream("py"), live)),
+    end: (error: Notebook.Disconnected) =>
+      Effect.suspend(() => Queue.fail(stream("py"), error)),
+  };
+};
+
+const restarted = restarting();
+it.layer(restarted.layer, { buildPerTest: true })("A host that restarts", (it) => {
+  it.effect("keeps the document on screen, then opens it where it is now", () =>
+    Effect.gen(function* () {
+      const play = yield* HtmlPlay.make(DraftingWeb, props);
+      yield* play.type(editor, "growth = 0.5");
+
+      restarted.answers.up = false;
+      yield* restarted.lose;
+      yield* play.expect(status("Reconnecting…")).toExist();
+      yield* TestClock.adjust("2 seconds");
+      yield* play
+        .expect(status("Host stopped, waiting for it to start again"))
+        .toExist();
+      yield* play.expect(editor).toHaveValue("growth = 0.5");
+      yield* play.type(editor, "growth = 0.55");
+
+      restarted.answers.up = true;
+      restarted.answers.link = { host: "py2", notebook: "n7", source };
+      yield* TestClock.adjust("2 seconds");
+      yield* play.expect(status("Live · 3 cells")).toExist();
+      yield* play.expect(editor).toHaveValue("growth = 0.55");
+      yield* play.expect(Locator.text("edited here")).toExist();
+      assert.deepStrictEqual(restarted.followed(), ["py", "py2"]);
+      assert.include(yield* currentUrl, `/source/${source}`);
+    }),
+  );
+});
+
+const blinking = restarting();
+it.layer(blinking.layer, { buildPerTest: true })("A connection that drops", (it) => {
+  it.effect("goes on with the document once its stream is back", () =>
+    Effect.gen(function* () {
+      const play = yield* HtmlPlay.make(DraftingWeb, props);
+      yield* blinking.lose;
+      yield* play.expect(status("Reconnecting…")).toExist();
+      yield* blinking.find;
+      yield* play.expect(status("Live · 3 cells")).toExist();
+
+      blinking.answers.listed = false;
+      yield* TestClock.adjust("10 seconds");
+      yield* play.expect(status("Live · 3 cells")).toExist();
+      assert.deepStrictEqual(blinking.followed(), ["py"]);
+    }),
+  );
+});
+
+const missing = restarting();
+it.layer(missing.layer, { buildPerTest: true })(
+  "A host back without the file",
+  (it) => {
+    it.effect("says why the document is unavailable and shows its unsent code", () =>
+      Effect.gen(function* () {
+        const play = yield* HtmlPlay.make(DraftingWeb, props);
+        yield* play.type(editor, "growth = 0.5");
+        missing.answers.listed = false;
+        yield* missing.lose;
+        yield* play.expect(status("Reconnecting…")).toExist();
+        yield* TestClock.adjust("2 seconds");
+
+        yield* play.expect(Locator.text("The file is gone.")).toExist();
+        yield* play
+          .expect(
+            Locator.inside(
+              HtmlLocator.role("region", { name: "Code you have not sent" }),
+              Locator.text("growth = 0.5"),
+            ),
+          )
+          .toExist();
+      }),
+    );
+  },
+);
+
+const deleted = restarting();
+it.layer(deleted.layer, { buildPerTest: true })("A deleted document", (it) => {
+  it.effect("shows the code nobody sent, to copy", () =>
+    Effect.gen(function* () {
+      const play = yield* HtmlPlay.make(DraftingWeb, props);
+      yield* play.type(editor, "growth = 0.5");
+      yield* deleted.end(
+        new Notebook.Disconnected({
+          reason: "removed",
+          message: "This document was deleted from its host.",
+        }),
+      );
+
+      yield* play
+        .expect(Locator.text("This document was deleted from its host."))
+        .toExist();
+      yield* play.expect(status("No longer on its host")).toExist();
+      yield* play.expect(Locator.text("growth = 0.5")).toExist();
+      yield* play
+        .expect(HtmlLocator.role("button", { name: "Copy the code of growth" }))
+        .toExist();
+      // Nothing looks for a document its host says is gone.
+      yield* TestClock.adjust("10 seconds");
+      yield* play.expect(Locator.text("growth = 0.5")).toExist();
+    }),
+  );
+});
 
 const composite = host("/h/py/n/n1?panes=graph,variables,runs", tier());
 
