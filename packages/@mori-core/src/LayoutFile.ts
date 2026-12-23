@@ -33,7 +33,7 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as Canvas from "@mori/protocol/Canvas";
-import { Effect, Predicate, Schema } from "effect";
+import { Effect, Predicate, Schedule, Schema } from "effect";
 import * as Files from "./Files.ts";
 
 /** A canvas as its file holds it. */
@@ -206,8 +206,15 @@ export const write = Effect.fnUntraced(function* (
   return yield* replace(project, notebook, current, canvas);
 });
 
-/** How many revisions an {@link edit} tries to build on before it gives up. */
-const attempts = 20;
+/**
+ * When an {@link edit} that another writer beat tries again: 19 times, after a wait that
+ * doubles from 5 ms to about 100 ms. Without a wait, a process that gets little time can
+ * lose every try to busy ones within milliseconds.
+ */
+const contention = Schedule.min([
+  Schedule.exponential("5 millis"),
+  Schedule.spaced("100 millis"),
+]).pipe(Schedule.jittered, Schedule.upTo({ times: 19 }));
 
 /**
  * Applies `change` to the canvas the file holds and writes the result, reading again
@@ -226,7 +233,7 @@ export const edit = Effect.fnUntraced(
     return yield* replace(project, notebook, current, change(current.canvas));
   },
   Effect.retry({
-    times: attempts - 1,
+    schedule: contention,
     while: (error) => error._tag === "LayoutStale",
   }),
 );
