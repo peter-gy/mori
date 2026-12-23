@@ -50,7 +50,7 @@ const ancestor = (
   cell: string,
   name: string,
   locator: string,
-) => ({ host, notebook_id: notebook, cell_id: cell, name, locator });
+) => ({ host_id: host, notebook_id: notebook, cell_id: cell, name, locator });
 
 const preview = (state: Session.NotebookState, name: string) =>
   [...state.variables.values()].find((variable) => variable.name === name)?.preview;
@@ -113,7 +113,7 @@ it("carries a source's staleness through a chain of two composites and back", as
         );
         const total = linked(current, "link", "total")?.samples.at(-1);
         const firstPath = Path.join(await NodeFs.realpath(compose.root), "first.mori");
-        const host = upstream.state.links?.host ?? null;
+        const host = upstream.state.links?.host_id ?? null;
         expect(host).toEqual(expect.any(String));
         expect(total?.depth).toBe(2);
         expect(total?.ancestry).toHaveLength(3);
@@ -284,7 +284,7 @@ it("follows the revisions an execution read, not every name its link imports", a
         (s) => linked(s, "link", "z")?.freshness === "current",
       );
       const root = await NodeFs.realpath(compose.root);
-      const host = held.links?.host ?? null;
+      const host = held.links?.host_id ?? null;
       expect(linked(held, "link", "z")?.samples.at(-1)?.ancestry).toEqual([
         ancestor(host, a.id, "x", "x", Path.join(root, "a.mori")),
         ancestor(host, b.id, "link", "x", Path.join(root, "b.mori")),

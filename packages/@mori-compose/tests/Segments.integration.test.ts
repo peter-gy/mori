@@ -7,6 +7,15 @@ const watch = (url: string | URL, notebookId: string) =>
     Session.connect({ url, token: "compose" }).notebook(notebookId),
   );
 
+/** When a completed segment began and ended. */
+const times = (segment: ReturnType<typeof segmentsOf>[number] | undefined) =>
+  segment?.state.status === "completed"
+    ? {
+        started: Date.parse(segment.state.started_at ?? ""),
+        completed: Date.parse(segment.state.completed_at),
+      }
+    : { started: Number.NaN, completed: Number.NaN };
+
 const segmentsOf = (state: Session.NotebookState, runId: string) =>
   [...state.segments.values()].filter((segment) => segment.run_id === runId);
 
@@ -33,7 +42,9 @@ it("publishes each engine segment of a run with its executions and transfers", a
       const state = await session.waitFor(
         (s) =>
           segmentsOf(s, run.id).length === 3 &&
-          segmentsOf(s, run.id).every((segment) => segment.state === "completed"),
+          segmentsOf(s, run.id).every(
+            (segment) => segment.state.status === "completed",
+          ),
       );
       const byCell = new Map(
         [...state.executions.values()].flatMap((execution) =>
@@ -41,7 +52,7 @@ it("publishes each engine segment of a run with its executions and transfers", a
         ),
       );
       const [markdown, sql, js] = segmentsOf(state, run.id).sort(
-        (a, b) => Date.parse(a.started_at ?? "") - Date.parse(b.started_at ?? ""),
+        (a, b) => times(a).started - times(b).started,
       );
 
       expect(markdown).toMatchObject({
@@ -68,9 +79,10 @@ it("publishes each engine segment of a run with its executions and transfers", a
           },
         ],
       });
-      expect(Date.parse(js?.started_at ?? "")).toBeGreaterThanOrEqual(
-        Date.parse(sql?.completed_at ?? ""),
-      );
+      expect(times(js).started).toBeGreaterThanOrEqual(times(sql).completed);
+      for (const segment of [markdown, sql, js]) {
+        expect(segment?.state).toMatchObject({ outcome: { kind: "succeeded" } });
+      }
 
       // A client that connects later rebuilds the run's lanes from the snapshot.
       const late = watch(compose.client.url, nb.id);
@@ -133,18 +145,64 @@ it("completes the segments a cancelled run never reached", async () => {
       }
       const runId = submitted.data.id;
       await session.waitFor((s) =>
-        segmentsOf(s, runId).some((segment) => segment.state === "running"),
+        segmentsOf(s, runId).some((segment) => segment.state.status === "running"),
       );
       await session.client.cancel({ runId });
       await session.settled(runId);
       const state = await session.waitFor((s) =>
-        segmentsOf(s, runId).every((segment) => segment.state === "completed"),
+        segmentsOf(s, runId).every((segment) => segment.state.status === "completed"),
       );
       const unreached = segmentsOf(state, runId).filter(
-        (segment) => segment.started_at === null,
+        (segment) =>
+          segment.state.status === "completed" && segment.state.started_at === null,
       );
 
       expect(unreached.length).toBeGreaterThan(0);
+      // The segment the cancellation reached and those it never did end cancelled.
+      expect(
+        segmentsOf(state, runId).map((segment) =>
+          segment.state.status === "completed" ? segment.state.outcome.kind : null,
+        ),
+      ).toEqual(segmentsOf(state, runId).map(() => "cancelled"));
+    } finally {
+      session.close();
+    }
+  } finally {
+    await compose.close();
+  }
+}, 60_000);
+
+it("ends each segment with the outcome of its own executions", async () => {
+  const compose = await open({
+    "broken.mori": document({
+      one: "%%sql\none = 1",
+      broken: '%%js\nconst broken = [{ n: one }];\nthrow new Error("broken");',
+      total: "%%sql\nSELECT n FROM broken",
+    }),
+  });
+
+  try {
+    const nb = await compose.notebook("broken.mori");
+    const session = watch(compose.client.url, nb.id);
+
+    try {
+      await session.ready;
+      await nb.start();
+      const run = await nb.run("one");
+      await session.settled(run.id);
+      const outcomes = segmentsOf(session.state, run.id).map((segment) => [
+        segment.execution_ids.map(
+          (id) => session.state.executions.get(id)?.cell_id ?? null,
+        ),
+        segment.state.status === "completed" ? segment.state.outcome : null,
+      ]);
+
+      expect(outcomes).toEqual([
+        [["one"], { kind: "succeeded" }],
+        [["broken"], { kind: "failed", message: null }],
+        // A skipped cell does not fail its segment, as it does not fail a run.
+        [["total"], { kind: "succeeded" }],
+      ]);
     } finally {
       session.close();
     }

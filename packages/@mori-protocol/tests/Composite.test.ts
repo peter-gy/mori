@@ -2,6 +2,7 @@ import * as NodeFs from "node:fs/promises";
 import { Schema } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 import { events } from "../src/Contract.ts";
+import { Composite, Links, Segment } from "../src/extensions/composite.ts";
 
 const fixture = new URL(
   "../extensions/composite/fixtures/notebook-events.sse",
@@ -21,6 +22,9 @@ async function read(url: URL) {
     });
 }
 
+/** Whether a property's schema writes an object out in place of naming it. */
+const inline = (property: unknown) => JSON.stringify(property).includes('"properties"');
+
 describe("the composite feature", () => {
   it("decodes the stream example on the notebook stream", async () => {
     const decode = Schema.decodeUnknownSync(events.NotebookStreamEvent);
@@ -31,6 +35,53 @@ describe("the composite feature", () => {
       "mori.segment",
       "mori.segment.removed",
     ]);
+  });
+
+  it("gives a segment's state the fields its status has", () => {
+    const decode = Schema.decodeUnknownResult(Segment);
+    const segment = (state: unknown) =>
+      decode({
+        id: "s1",
+        run_id: "r1",
+        engine: "sql",
+        execution_ids: ["e1"],
+        state,
+        inputs: [],
+      })._tag;
+    const at = "2026-11-28T10:00:01.000Z";
+    const outcome = { kind: "cancelled" };
+
+    expect(segment({ status: "queued" })).toBe("Success");
+    expect(segment({ status: "running", started_at: at })).toBe("Success");
+    expect(segment({ status: "running" })).toBe("Failure");
+    expect(
+      segment({ status: "completed", started_at: null, completed_at: at, outcome }),
+    ).toBe("Success");
+    expect(segment({ status: "completed", started_at: at, completed_at: at })).toBe(
+      "Failure",
+    );
+  });
+
+  it("describes every property and names every object", () => {
+    const lacking = [Composite, Links, Segment].flatMap((schema) => {
+      const { definitions } = Schema.toJsonSchemaDocument(schema);
+
+      return Object.entries(definitions).flatMap(([name, definition]) =>
+        name.startsWith("Mori")
+          ? Object.entries(definition.properties ?? {}).flatMap(([key, property]) =>
+              key === "status" && name.startsWith("MoriSegment")
+                ? []
+                : JSON.stringify(property).includes('"description"')
+                  ? inline(property)
+                    ? [`${name}.${key} holds an object without a name`]
+                    : []
+                  : [`${name}.${key}`],
+            )
+          : [],
+      );
+    });
+
+    expect(lacking).toEqual([]);
   });
 
   it("carries engines on the catalog stream and links on notebook streams alone", async () => {

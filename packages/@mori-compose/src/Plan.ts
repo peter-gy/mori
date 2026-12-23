@@ -29,22 +29,14 @@
 import type * as Document from "@mori/core/Document";
 import type * as Protocol from "@mori/core/Protocol";
 import * as Analysis from "./Analysis.ts";
-
-/** The latest result of a public cell, as the coordinator mirrored it. */
-export interface Result {
-  readonly execution: string;
-  readonly fingerprint: string;
-  readonly succeeded: boolean;
-  readonly dependsOn: Readonly<Record<string, Protocol.Revision | null>>;
-  /** The composite runtime it ran in. */
-  readonly runtimeId: string;
-}
+import type * as Results from "./Results.ts";
 
 /** What the coordinator knows about the notebook's results and captures. */
 interface State {
-  readonly results: ReadonlyMap<string, Result>;
-  /** The revision each bound name holds. */
-  readonly revisions: ReadonlyMap<string, Protocol.Revision>;
+  /** The latest execution of a cell. */
+  readonly latest: (cell: string) => Results.Execution | undefined;
+  /** The revision a bound name holds. */
+  readonly revision: (name: string) => Protocol.Revision | undefined;
   /** Whether a verified capture of `name` at `revision` is pinned. */
   readonly captured: (name: string, revision: Protocol.Revision) => boolean;
   /** Whether the engine's bridge of `name` already holds `revision`. */
@@ -54,7 +46,7 @@ interface State {
     revision: Protocol.Revision,
   ) => boolean;
   /** The live composite runtime. */
-  readonly runtimeId: string;
+  readonly runtimeId: string | undefined;
 }
 
 /** Cells of one engine, or Markdown cells the composite renders, in order. */
@@ -114,31 +106,35 @@ function current(input: Omit<Input, "requested" | "mode">) {
 
     memo.set(id, false);
     const cell = document.cells.get(id);
-    const result = state.results.get(id);
+    const result = state.latest(id);
     const cellAnalysis = analysis.cells[id];
     const refs = cellAnalysis?.refs ?? [];
+    const dependsOn =
+      result?.state.status === "completed" && result.state.outcome.kind === "succeeded"
+        ? result.state.dependsOn
+        : undefined;
     const valid =
       cell !== undefined &&
       result !== undefined &&
+      dependsOn !== undefined &&
       cellAnalysis !== undefined &&
-      result.succeeded &&
-      result.runtimeId === state.runtimeId &&
+      result.runtime === state.runtimeId &&
       result.fingerprint === cell.code_fingerprint &&
       !cell.config.disabled &&
       Analysis.blocking(cellAnalysis) === undefined &&
       refs.every(
         (name) =>
-          Object.hasOwn(result.dependsOn, name) &&
-          same(state.revisions.get(name), result.dependsOn[name]),
+          Object.hasOwn(dependsOn, name) && same(state.revision(name), dependsOn[name]),
       ) &&
       // marimo also records the builtins a cell read, such as `max`, without a
       // revision. Such a read holds while no cell binds the name.
-      Object.entries(result.dependsOn).every(
+      Object.entries(dependsOn).every(
         ([name, revision]) =>
-          refs.includes(name) || (revision === null && !state.revisions.has(name)),
+          refs.includes(name) ||
+          (revision === null && state.revision(name) === undefined),
       ) &&
       cellAnalysis.defs.every(
-        (name) => state.revisions.get(name)?.execution_id === result.execution,
+        (name) => state.revision(name)?.execution_id === result.id,
       ) &&
       (cellAnalysis.parents ?? []).every(check);
 
@@ -271,7 +267,7 @@ export function make(input: Input): Planned {
         const missing =
           foreign &&
           (analysis.cells[id]?.refs ?? []).some((name) => {
-            const revision = state.revisions.get(name);
+            const revision = state.revision(name);
 
             return (
               analysis.definers.get(name) === parent &&
@@ -298,7 +294,7 @@ export function make(input: Input): Planned {
       if (engine !== null) {
         const afresh = foreignReads(id).filter((name) => {
           const definer = analysis.definers.get(name);
-          const revision = state.revisions.get(name);
+          const revision = state.revision(name);
 
           return (
             (definer !== undefined && selected.has(definer)) ||

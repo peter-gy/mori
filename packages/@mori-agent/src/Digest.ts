@@ -777,19 +777,16 @@ export function notebook(state: State, options: Options = {}) {
       .filter((record) => record.state.status !== "completed")
       .map((record) => ({ id: record.id, status: record.state.status }))
       .toArray(),
-    links:
-      state.links === null
-        ? []
-        : Object.entries(state.links.links).map(([cell, link]) => ({
-            cell,
-            locator: link.locator,
-            status: link.status,
-            message: link.message,
-            names: Object.entries(link.names).map(
-              ([name, bound]) =>
-                `${name} = ${bound.source} (${bound.state}, ${bound.freshness})`,
-            ),
-          })),
+    links: Object.entries(Session.links(state)?.links ?? {}).map(([cell, link]) => ({
+      cell,
+      locator: link.locator,
+      status: link.status,
+      message: link.message,
+      names: Object.entries(link.names).map(
+        ([name, bound]) =>
+          `${name} = ${bound.source} (${bound.state}, ${bound.freshness})`,
+      ),
+    })),
     canvas: canvas(state),
     attachments: [...state.attachments.values()].map((attachment) => ({
       kind: attachment.kind,

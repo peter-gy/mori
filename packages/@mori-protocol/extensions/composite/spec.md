@@ -13,21 +13,28 @@ messages.
 | `mori.links`     | notebook           | one per notebook    | with the notebook                                     |
 | `mori.segment`   | notebook, with run | `id` within its run | `mori.segment.removed` when the host releases the run |
 
+MUST, SHOULD, and MAY have the meanings of [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119).
+
 ## Engines
 
 `mori.composite` names the notebook, the `document_etag` whose engine markers it describes,
-and the status of each engine those markers select. The host publishes a new record in
-full when an engine changes status or an edit changes the set of engines. A launcher reads
-the catalog stream to show each notebook's engines without opening its notebook stream.
+and the status of each engine those markers select. The host MUST publish a new record in
+full when an engine changes status or an edit changes the set of engines. Once a runtime
+has stopped or failed, the host MUST report each engine that ran in it `ended`. A launcher
+MAY read the catalog stream to show each notebook's engines without opening its notebook
+stream.
 
 ## Links
 
 `mori.links` names the notebook, the `document_etag` whose link cells it describes, and
-`host`, the instance of the composite host. The host mints `host` when it starts, as it
-mints notebook ids, so a restarted host publishes a new one. Each entry of `links` is keyed
-by link cell id and carries the cell's locator, the grant it reads under, the resolved
-source notebook, a status, and per local name its source name, state, freshness, and
-samples.
+`host_id`, the instance of the composite host. The host MUST mint a new `host_id` each time
+it starts, as it mints notebook ids. Each entry of `links` is keyed by link cell id and
+carries the cell's locator, the grant it reads under, the resolved source notebook, a
+status, and per local name its source name, state, freshness, and samples.
+
+An entry MUST describe the code its cell holds in the document the record names. A cell
+whose link ran other code is `unresolved`, with no grant and no notebook, until it runs
+again.
 
 A link resolves its locator to a source notebook when it attaches. Ancestry identifies that
 notebook by its id, and the resolved path stays a label for people.
@@ -36,40 +43,86 @@ Each sample carries the local revision it bound, the source revision it read, it
 how and when the source captured it, and its provenance:
 
 - `ancestry` lists the source bindings the sampled revision derives from. A binding is a
-  variable and the cell that bound it, identified by `host`, `notebook_id`, `cell_id`, and
-  `name`. `host` is the source's `mori.links` instance, or null for a source host that
-  publishes none, such as a SQL, JavaScript, or stock marimo host. `locator` is the
+  variable and the cell that bound it, identified by `host_id`, `notebook_id`, `cell_id`,
+  and `name`. `host_id` is the source's `mori.links` instance, or null for a source host
+  that publishes none, such as a SQL, JavaScript, or stock marimo host. `locator` is the
   absolute path the link resolved, for display.
 - `depth` counts the links the revision crossed, one for a terminal source.
 
 The reader traces provenance from the execution that bound the sampled revision through
 the revisions that execution recorded in `depends_on`, then theirs. A revision a composite
 source's link cell bound contributes the ancestry and depth published with that sample.
-Two names imported through one link cell keep separate ancestry. A reader waits for the
-source to publish the provenance of a revision before it commits a sample of it.
+Two names imported through one link cell MUST keep separate ancestry.
+
+The newest sample of a name MUST be last. The host MUST keep publishing an older sample
+while a retained execution read its local revision or the name still holds it, whether the
+link cell ran again or was edited since. A name an edited cell no longer binds keeps its
+entry for as long as such a sample stays. So a client can show the exact sample any result
+read, and a composite that links this one can trace the result. The sample's bytes stay
+readable while the host retains the execution that bound them.
+
+### Waits and cycles
+
+A reader MUST NOT commit a sample before the source has published its provenance. Each wait
+of a link on its source MUST end: with what the link waited for, with the source's stream,
+or at a bound the host sets. A link that gives up SHOULD fail with an error that names the
+source and what the source had not done.
+
+Two composites on one host can link each other. When a link needs its source to run while
+the source waits, directly or through other notebooks, for the link's own notebook, the
+host MUST fail the link at once, unless the source already binds every name. The error
+SHOULD say which notebook waits for which and what to run first.
 
 A sample whose ancestry contains the reader's own binding of that name, or a binding of a
-cell that reads it, would feed the notebook its own output. The host refuses the sample and
-reports the link `cyclic` with a `message` that names the cell. A link cell that is running
-fails with `link-cycle`, and an update publishes nothing, so the previous sample stays. A
-sample deeper than the host's limit is refused the same way.
+cell that reads it, would feed the notebook its own output. The host MUST refuse the sample
+and report the link `cyclic` with a `message` that names the cell. A link cell that is
+running fails with `link-cycle`, and an update publishes nothing, so the previous sample
+stays. A sample deeper than the host's limit MUST be refused the same way.
 
-The newest sample of a name is last. Older samples stay while a retained execution read
-their local revision, so a client can show the exact sample any result read.
+## Segments
+
+`mori.segment` names its run, the engine that evaluates it, its public executions in plan
+order, and the values it read from other engines. Its `state` is tagged on `status` like a
+run's:
+
+| `status`    | Fields                                  | When                                 |
+| ----------- | --------------------------------------- | ------------------------------------ |
+| `queued`    |                                         | the run was planned                  |
+| `running`   | `started_at`                            | its engine began to work on it       |
+| `completed` | `started_at`, `completed_at`, `outcome` | its work ended, or its run did first |
+
+`outcome` follows the rules of a run's outcome over the segment's own executions. It is
+`cancelled` when an execution was cancelled or never finished, `failed` when one failed, and
+`succeeded` otherwise, skipped executions included. When the runtime failed under a running
+segment, `outcome.message` says why. A segment its run never reached MUST complete
+`cancelled` with a null `started_at`. A completed segment MUST NOT change its state again.
 
 ## Lifetime and reset
 
 A record replaces the previous record of the same kind in full. A snapshot carries the
-latest `mori.composite` and `mori.links` only when their `document_etag` matches the
-notebook's document. A client that receives `reset` discards both and
-rebuilds them from the snapshot that follows, which carries the current samples with their
-provenance.
+latest `mori.composite` and `mori.links`, as it carries the latest `analysis`, and either MAY
+describe an earlier document than the snapshot does. A client MUST compare `document_etag`
+with the notebook's document before it reads a record as a description of the current cells.
+A client that receives `reset` MUST discard both and rebuild them from the snapshot that
+follows, which carries the current samples with their provenance.
 
-Stopping the runtime releases every link's binding, and the next record reports each link
-cell unresolved with no samples until it runs again. A host that restarts
-publishes a new `host` and new notebook ids, so ancestry it published earlier names
-bindings no longer served.
+A runtime that stops or fails releases every link's binding. The host MUST then report each
+link cell `unresolved` with no samples until it runs again. A host that restarts publishes a
+new `host_id` and new notebook ids, so ancestry it published earlier names bindings no
+longer served.
 
 `mori.segment` follows its run. A stream filtered by `run_id` carries the run's segments,
-a snapshot rebuilds them while the host holds the run, and `mori.segment.removed` follows
-when it releases the run.
+a snapshot rebuilds them while the host holds the run, and the host MUST send
+`mori.segment.removed` when it releases the run.
+
+## Tests
+
+The [schema tests](../../tests/Composite.test.ts) decode the stream example and each
+segment state. Against a composite host,
+[LinkLifecycle](../../../@mori-compose/tests/LinkLifecycle.integration.test.ts) covers edited
+links, retained samples, bounded waits, and the records of a failed runtime,
+[Chains](../../../@mori-compose/tests/Chains.integration.test.ts) covers ancestry, depth, and
+refused samples, and [Segments](../../../@mori-compose/tests/Segments.integration.test.ts)
+covers segment states, outcomes, and removal.
+[Composite.test.ts](../../../@mori-view/tests/Composite.test.ts) in `@mori/view` covers the
+comparison a client makes.

@@ -323,7 +323,7 @@ interface Driver {
 export interface OpenOptions extends Partial<
   Pick<
     ComposeHost.Options,
-    "engines" | "python" | "onCellChange" | "grants" | "linkDepth"
+    "engines" | "python" | "onCellChange" | "grants" | "linkDepth" | "linkTimeout"
   >
 > {
   readonly state?: string;
@@ -371,6 +371,7 @@ export async function open(
         state,
         grants: options.grants,
         linkDepth: options.linkDepth,
+        linkTimeout: options.linkTimeout,
       }).pipe(Scope.provide(scope)),
     );
     const app = Http.toWebHandler(Layer.succeed(Host.Service, host), {

@@ -287,6 +287,20 @@ export const Transfer = Schema.Struct({
 });
 export type Transfer = typeof Transfer.Type;
 
+/** Where a segment is: waiting, running, or ended with its outcome. */
+export const SegmentState = Schema.Union([
+  Schema.Struct({ status: Schema.Literal("queued") }),
+  Schema.Struct({ status: Schema.Literal("running"), startedAt: Schema.Number }),
+  Schema.Struct({
+    status: Schema.Literal("completed"),
+    /** Null when the segment's run ended before it began. */
+    startedAt: Schema.NullOr(Schema.Number),
+    completedAt: Schema.Number,
+    outcome: Schema.Literals(["succeeded", "failed", "cancelled"]),
+  }),
+]);
+export type SegmentState = typeof SegmentState.Type;
+
 /** A stretch of a composite run that one engine evaluated, as the host reported it. */
 export const Segment = Schema.Struct({
   id: Schema.String,
@@ -294,9 +308,7 @@ export const Segment = Schema.Struct({
   engine: Schema.String,
   /** The public executions the segment evaluated, in plan order. */
   executions: Schema.Array(Schema.String),
-  status: Progress,
-  startedAt: Schema.NullOr(Schema.Number),
-  completedAt: Schema.NullOr(Schema.Number),
+  state: SegmentState,
   inputs: Schema.Array(Transfer),
 });
 export type Segment = typeof Segment.Type;
@@ -716,14 +728,28 @@ function topology(
 type SegmentOutput =
   Session.NotebookState["segments"] extends ReadonlyMap<string, infer S> ? S : never;
 
+function segmentState(state: SegmentOutput["state"]): SegmentState {
+  switch (state.status) {
+    case "queued":
+      return state;
+    case "running":
+      return { status: "running", startedAt: millis(state.started_at) ?? 0 };
+    case "completed":
+      return {
+        status: "completed",
+        startedAt: millis(state.started_at),
+        completedAt: millis(state.completed_at) ?? 0,
+        outcome: state.outcome.kind,
+      };
+  }
+}
+
 function segmentOf(segment: SegmentOutput): Segment {
   return {
     id: segment.id,
     engine: segment.engine,
     executions: segment.execution_ids,
-    status: segment.state,
-    startedAt: millis(segment.started_at),
-    completedAt: millis(segment.completed_at),
+    state: segmentState(segment.state),
     inputs: segment.inputs.map((input) => ({
       name: input.name,
       revision: {
@@ -1160,8 +1186,7 @@ export function projector() {
       bindings: [...state.bindings.values()].filter(
         (binding) => binding.runtime_id === runtime?.id,
       ),
-      links:
-        state.links?.document_etag === document?.etag ? (state.links?.links ?? {}) : {},
+      links: Session.links(state)?.links ?? {},
       cells,
       edges,
       runs,

@@ -3,15 +3,6 @@ import { Schema } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 import { additions, events } from "../src/document.ts";
 
-/** A composite notebook's records, whose properties the composite spec describes. */
-const composite = new Set([
-  "MoriAncestor",
-  "MoriComposite",
-  "MoriLinks",
-  "MoriSegment",
-  "MoriTransfer",
-]);
-
 /** The members RFC 9457 defines for every problem. */
 const problem = new Set(["type", "title", "status", "detail", "instance"]);
 
@@ -59,9 +50,7 @@ describe("mori's part of the OpenAPI document", () => {
   );
   const schemas = Object.entries(additions.components.schemas).filter(
     ([name, schema]) =>
-      (name.startsWith("Mori") || isMoriProblem(schema)) &&
-      !envelopes.has(name) &&
-      !composite.has(name),
+      (name.startsWith("Mori") || isMoriProblem(schema)) && !envelopes.has(name),
   );
 
   it("describes every property", () => {

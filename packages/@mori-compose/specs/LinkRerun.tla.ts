@@ -16,7 +16,7 @@
  * the link, which then holds the revision the source has at that moment, or is
  * cancelled before it gets there. Either way the run completes and the link learns it.
  *
- * @covers packages/@mori-compose/src/Links.ts 684e94df5b2e1514
+ * @covers packages/@mori-compose/src/Links.ts 84ce6bf17af480ab
  * @covers packages/@mori-compose/src/internal/rerun.ts 5c3b97ed17c78954
  * @covers packages/@mori-core/src/Notebook.ts f14abf8a23519224
  * @bounds one link, one name, one reader cell, two source revisions, two edits, one cancellation
@@ -95,8 +95,8 @@ const ask = (which: "link" | "readers", want: Rerun.Want | null) => {
 
 /**
  * refresh(): a held name whose source moved is committed as a new sample, and commit()
- * wants its readers run. A refresh holds the links' permit across each request, so the
- * rest of it waits for the notebook's answer.
+ * wants its readers run. One fiber refreshes every link and waits for the notebook's
+ * answer to each request, so the rest of the refresh comes after it.
  *
  * @fair
  */
@@ -177,7 +177,7 @@ export const readersRun = () => {
 
 /**
  * The admitted run executes the link, which samples the source's current revision. The
- * run makes a new link with nothing owed.
+ * run makes a new link with nothing owed, and a refresh passes over it until it ends.
  *
  * @fair
  */

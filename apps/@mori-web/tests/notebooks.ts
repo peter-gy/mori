@@ -166,6 +166,19 @@ export const forecast = (
   };
 };
 
+/** The state of a segment that evaluated `execution` alone. */
+const segmentState = (execution: Snapshot.Execution): Snapshot.SegmentState =>
+  execution.status === "queued"
+    ? { status: "queued" }
+    : execution.status === "running"
+      ? { status: "running", startedAt: execution.startedAt ?? 0 }
+      : {
+          status: "completed",
+          startedAt: execution.startedAt,
+          completedAt: execution.completedAt ?? 0,
+          outcome: "succeeded",
+        };
+
 /** A JavaScript tier that records a read of a DuckDB threshold. */
 export function tier(
   sql: Snapshot.Status = "current",
@@ -239,9 +252,7 @@ export function tier(
           id: `s-${execution.engine ?? index}`,
           engine: execution.engine ?? "",
           executions: [execution.id],
-          status: execution.status,
-          startedAt: execution.startedAt,
-          completedAt: execution.completedAt,
+          state: segmentState(execution),
           inputs:
             execution.cell === "tier"
               ? [

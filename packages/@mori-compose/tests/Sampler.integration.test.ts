@@ -3,7 +3,7 @@ import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import * as Session from "@mori/clients/Session";
 import { describe, expect, it } from "@effect/vitest";
-import { Effect, Exit, Scope } from "effect";
+import { Duration, Effect, Exit, Scope } from "effect";
 import { Marimo } from "../src/index.ts";
 import type { ComposeHost } from "../src/index.ts";
 import * as Sources from "../src/Sources.ts";
@@ -214,7 +214,14 @@ live("the stock marimo sampler", () => {
         if (resolved.status !== "resolved") {
           throw new Error(resolved.message);
         }
-        const take = Sources.take(resolved.binding, "rate", "level", spool, "sample");
+        const take = Sources.take(resolved.binding, {
+          name: "rate",
+          local: "level",
+          spool,
+          owner: "sample",
+          reader: { notebook: "reader", patience: Duration.seconds(30) },
+          follow: false,
+        });
         await Effect.runPromise(take);
         expect(await entries()).toEqual(baseline);
         // The retained one-byte sample leaves no room for another scratch export.

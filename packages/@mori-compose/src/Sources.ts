@@ -16,6 +16,10 @@
  * in progress, and runs the cells that bind a name it does not bind yet, with
  * {@link prepare}.
  *
+ * Every wait on a source ends: with what it waited for, with the source's stream, after
+ * the {@link Reader}'s patience, or at once when the source waits for the reader's own
+ * run. An error names the source and what it owed.
+ *
  * @module
  */
 import * as Path from "node:path";
@@ -26,9 +30,27 @@ import { Schemas } from "@mori/core/Protocol";
 import type * as Protocol from "@mori/core/Protocol";
 import type { VariableOutput } from "@mori/protocol/Schemas";
 import * as Value from "@mori/core/Value";
-import { Effect } from "effect";
+import { Data, Duration, Effect, Predicate, Schema } from "effect";
+import * as Waits from "./internal/waits.ts";
 import * as Python from "./Python.ts";
 import type * as Spool from "./Spool.ts";
+
+/**
+ * Why a link could not read its source.
+ *
+ * A source that bound the name again while the link read it has `moved`, and the link
+ * reads it again. Every other failure leaves the source `unavailable` to the link.
+ */
+export class SourceError extends Data.TaggedError("SourceError")<{
+  readonly kind: "moved" | "unavailable";
+  readonly message: string;
+}> {}
+
+const unavailable = (message: string) =>
+  new SourceError({ kind: "unavailable", message });
+
+const failed = (cause: unknown) =>
+  unavailable(Predicate.isError(cause) ? cause.message : String(cause));
 
 /** Explicit authority to sample named notebooks on one source host. Paths are absolute. */
 export interface Grant {
@@ -53,38 +75,25 @@ export interface Own {
   readonly fetch: typeof globalThis.fetch;
   /** The absolute directory whose composite documents the host serves. */
   readonly root: string;
-  /** Which of the host's notebooks wait for a run of which, shared by all of them. */
-  readonly waits: Waits;
+  /** Which of the host's notebooks wait for which, shared by all of them. */
+  readonly waits: WaitList;
 }
 
-/**
- * The host's notebooks that wait for another's run to finish before a link reads it,
- * one entry per wait, by notebook id.
- */
-export type Waits = Array<{ readonly waiter: string; readonly source: string }>;
+/** The waits between one host's notebooks, as they stand now. */
+interface WaitList {
+  current: Waits.Waits;
+}
 
-/** Whether `from` waits, directly or through other waits, for `to`. */
-const reaches = (waits: Waits, from: string, to: string) => {
-  const seen = new Set<string>();
-  const next = [from];
-  for (let at = next.pop(); at !== undefined; at = next.pop()) {
-    if (at === to) {
-      return true;
-    }
-    if (!seen.has(at)) {
-      seen.add(at);
-      next.push(
-        ...waits.filter((wait) => wait.waiter === at).map((wait) => wait.source),
-      );
-    }
-  }
-  return false;
-};
+/** The notebook whose link waits on a source, and how long each of its waits may last. */
+export interface Reader {
+  readonly notebook: string;
+  readonly patience: Duration.Duration;
+}
 
 type Source = Grant & {
   readonly fetch?: typeof globalThis.fetch | undefined;
   /** The waits of the composite host itself, when the source is that host. */
-  readonly own?: Waits | undefined;
+  readonly own?: WaitList | undefined;
   readonly covers: (path: string) => boolean;
 };
 
@@ -103,7 +112,7 @@ export interface Binding {
    * The waits of the link's own host when the notebook is a composite on it, which the
    * link may run, or undefined.
    */
-  readonly own: Waits | undefined;
+  readonly own: WaitList | undefined;
   readonly session: Session.NotebookSession;
   readonly admitted: () => boolean;
   readonly close: () => void;
@@ -127,6 +136,16 @@ const readOf = (
         operations.includes("runtime.execute")
       ? "sampler"
       : undefined;
+
+/** Says which wait on a source timed out, and passes every other failure on. */
+const named = <A>(what: string, wait: Promise<A>) =>
+  wait.catch((error: unknown) => {
+    throw Schema.is(Session.SessionTimeout)(error)
+      ? unavailable(
+          `${what} within ${Duration.format(Duration.millis(error.timeoutMs))}`,
+        )
+      : error;
+  });
 
 /** Keeps source discovery separate from the paths and operations a grant admits. */
 export class Sources {
@@ -214,12 +233,15 @@ export class Sources {
     }> = [];
     for (const source of this.#sources.filter(permits)) {
       const host = this.#catalog(source);
-      await host.waitFor(
-        (state) =>
-          state.phase === "live" &&
-          [...state.projects.values()].every(
-            (project) => project.status !== "indexing",
-          ),
+      await named(
+        `${source.name} did not list its documents`,
+        host.waitFor(
+          (state) =>
+            state.phase === "live" &&
+            [...state.projects.values()].every(
+              (project) => project.status !== "indexing",
+            ),
+        ),
       );
       signal.throwIfAborted();
       if (this.#closed || host.state.status !== "connected") {
@@ -286,7 +308,7 @@ export class Sources {
     };
     try {
       signal.addEventListener("abort", close, { once: true });
-      await watcher.session.ready;
+      await named(`${notebook.path} did not send its state`, watcher.session.ready);
       signal.throwIfAborted();
       return {
         status: "resolved",
@@ -366,9 +388,14 @@ export interface Provenance {
   readonly freshness: "current" | "outdated" | "unknown";
 }
 
+/** What a source has yet to publish before a revision's provenance is known. */
+interface Owed {
+  readonly owed: string;
+}
+
 /**
- * The provenance of revision `revision` of the source's `name`, or undefined until the
- * source has published it.
+ * The provenance of revision `revision` of the source's `name`, or what the source still
+ * owes before it is known.
  *
  * Provenance follows what each execution actually read. It starts at the execution that
  * bound the revision and follows the revisions that execution recorded in `depends_on`.
@@ -377,32 +404,33 @@ export interface Provenance {
  * cross one link together keep separate ancestry.
  *
  * An execution records `depends_on` once it completes, and a composite publishes a
- * sample after binding its revision, so provenance is undefined while an execution on
- * the path is unfinished or a composite source has not yet published the sample.
+ * sample after binding its revision, so provenance waits for an unfinished execution on
+ * the path and for a sample a composite source has not published yet. A composite keeps
+ * publishing each sample a retained result read, so an older revision needs no wait.
  */
-export function provenance(
+function trace(
   binding: Binding,
   name: string,
   revision: Protocol.Revision | VariableOutput["revision"],
-): Provenance | undefined {
+): Provenance | Owed {
   const state = binding.session.state;
   const published = state.links;
 
   if (state.composite !== null && published === null) {
-    return undefined;
+    return { owed: "its links" };
   }
 
-  const host = published?.host ?? null;
+  const host = published?.host_id ?? null;
   const ancestry = new Map<string, Ancestor>();
   const add = (ancestor: Ancestor) =>
     ancestry.set(
       JSON.stringify([
-        ancestor.host,
+        ancestor.host_id,
         ancestor.notebook_id,
         ancestor.cell_id,
         ancestor.name,
         // Ids of hosts without an instance can repeat across hosts.
-        ancestor.host === null ? ancestor.locator : null,
+        ancestor.host_id === null ? ancestor.locator : null,
       ]),
       ancestor,
     );
@@ -422,46 +450,58 @@ export function provenance(
       continue;
     }
     visited.add(key);
+    // A link's sample names its revision whether or not the source still retains the
+    // execution that bound it.
+    const sampled = Object.entries(published?.links ?? {}).flatMap(([id, link]) => {
+      const linked = link.names[read];
+      const sample = linked?.samples.find((held) => same(held.local_revision, at));
+
+      return linked === undefined || sample === undefined
+        ? []
+        : [{ id, sample, freshness: linked.freshness }];
+    })[0];
+    const bound = state.executions.get(at.execution_id);
     // A reader of a revision whose execution the source has since retired is outdated,
     // and the cell that binds the name now stands in for the one that bound it then.
     const execution =
-      state.executions.get(at.execution_id) ??
+      bound ??
       state.executions.get(
         variables.find((variable) => variable.name === read)?.execution_id ?? "",
       );
+    const definer = sampled?.id ?? execution?.cell_id;
 
-    if (execution?.cell_id === null || execution?.cell_id === undefined) {
+    if (definer === null || definer === undefined) {
       continue;
     }
-    cell ??= execution.cell_id;
+    cell ??= definer;
     add({
-      host,
+      host_id: host,
       notebook_id: binding.notebook.id,
-      cell_id: Schemas.CellId.make(execution.cell_id),
+      cell_id: Schemas.CellId.make(definer),
       name: read,
       locator: binding.path,
     });
-    const link = published?.links[execution.cell_id];
 
-    if (link !== undefined) {
-      const linked = link.names[read];
-      const sample = linked?.samples.find((candidate) =>
-        same(candidate.local_revision, at),
-      );
+    if (sampled !== undefined) {
+      depth = Math.max(depth, sampled.sample.depth + 1);
+      outdated ||= sampled.freshness === "outdated";
 
-      if (linked === undefined || sample === undefined) {
-        return undefined;
-      }
-      depth = Math.max(depth, sample.depth + 1);
-      outdated ||= linked.freshness === "outdated";
-
-      for (const ancestor of sample.ancestry) {
+      for (const ancestor of sampled.sample.ancestry) {
         add(ancestor);
       }
       continue;
     }
-    if (execution.state.status !== "completed") {
-      return undefined;
+    if (published?.links[definer] !== undefined) {
+      if (bound === undefined) {
+        continue;
+      }
+      // An execution of code the cell held before it became a link has no sample.
+      if (bound.code_fingerprint === state.cells.get(definer)?.code_fingerprint) {
+        return { owed: `the sample of ${read} its link holds` };
+      }
+    }
+    if (execution?.state.status !== "completed") {
+      return { owed: `the result of the cell that binds ${read}` };
     }
     for (const [dependency, held] of Object.entries(execution.state.depends_on)) {
       if (held !== null) {
@@ -498,83 +538,251 @@ export function provenance(
   };
 }
 
+/** The provenance of a source revision, or undefined until the source published it. */
+export function provenance(
+  binding: Binding,
+  name: string,
+  revision: Protocol.Revision | VariableOutput["revision"],
+): Provenance | undefined {
+  const found = trace(binding, name, revision);
+
+  return "owed" in found ? undefined : found;
+}
+
 /** Whether a source notebook has a run that has not completed. */
 const running = (state: Session.NotebookState) =>
   [...state.runs.values()].some((run) => run.state.status !== "completed");
+
+const labelOf = (binding: Binding) => Path.basename(binding.notebook.path);
+
+/** Waits until `check` holds of the source, or fails once its stream has ended. */
+const until = (binding: Binding, check: (state: Session.NotebookState) => boolean) =>
+  Effect.callback<void, SourceError>((resume) => {
+    const session = binding.session;
+    const settle = () => {
+      if (check(session.state)) {
+        resume(Effect.void);
+      } else if (session.state.status === "closed") {
+        resume(Effect.fail(unavailable(`The connection to ${labelOf(binding)} ended`)));
+      }
+    };
+    const detach = session.subscribe(settle);
+
+    settle();
+
+    return Effect.sync(detach);
+  });
+
+/**
+ * Runs `work`, which waits for the source to bind `names`, while the host knows that
+ * the reader waits. Fails at once when the source waits for the reader, and after the
+ * reader's patience with what `owed` says the source had not done.
+ */
+const waiting = <A>(
+  binding: Binding,
+  names: ReadonlyArray<string>,
+  reader: Reader,
+  owed: () => string,
+  work: Effect.Effect<A, SourceError>,
+): Effect.Effect<A, SourceError> => {
+  const waits = binding.own;
+
+  if (waits === undefined) {
+    return bounded(binding, reader, owed, work);
+  }
+
+  return Effect.acquireUseRelease(
+    Effect.suspend(() => {
+      const wait: Waits.Wait = {
+        waiter: reader.notebook,
+        source: binding.notebook.id,
+        label: labelOf(binding),
+        names,
+        cycle: null,
+      };
+      const cycle = Waits.path(waits.current, wait.source, wait.waiter);
+
+      if (cycle === null) {
+        waits.current = [...waits.current, wait];
+
+        return Effect.void;
+      }
+
+      const why = Waits.explain(wait, cycle);
+
+      waits.current = Waits.mark(waits.current, cycle, why);
+
+      return Effect.fail(unavailable(why));
+    }),
+    () => bounded(binding, reader, owed, work),
+    () =>
+      Effect.sync(() => {
+        waits.current = Waits.leave(waits.current, reader.notebook);
+      }),
+  );
+};
+
+/** Bounds `work` on a source by the reader's patience, naming what the source owed. */
+const bounded = <A>(
+  binding: Binding,
+  reader: Reader,
+  owed: () => string,
+  work: Effect.Effect<A, SourceError>,
+) =>
+  Effect.timeoutOrElse(work, {
+    duration: reader.patience,
+    orElse: () =>
+      Effect.fail(
+        unavailable(
+          `${labelOf(binding)} did not ${owed()} within ${Duration.format(reader.patience)}`,
+        ),
+      ),
+  });
 
 /**
  * Runs the cells of a composite on the link's own host that bind any of `names` it does
  * not bind yet, starting its runtime first, so a link can read a notebook nobody has
  * run. A source with a run in progress may be about to bind them, so the link waits for
- * that run first, as `waiter`, unless the source already waits, directly or through
- * others, for the waiter's own run, which would make both wait forever. Whatever the
- * runs leave unbound, the link reports when it reads the name.
+ * that run first. A source that already waits, directly or through others, for the
+ * reader's own run can do neither, so a name it lacks fails the link at once, with which
+ * notebook waits for which. Whatever the runs leave unbound, the link reports when it
+ * reads the name.
  */
 export const prepare = (
   binding: Binding,
   names: ReadonlyArray<string>,
-  waiter: string,
-) =>
-  Effect.gen(function* () {
-    const session = binding.session;
-    const waits = binding.own;
-    const source = binding.notebook.id;
-    if (waits === undefined) {
-      return;
+  reader: Reader,
+): Effect.Effect<void, SourceError> => {
+  const session = binding.session;
+  const label = labelOf(binding);
+  /** Why the source could not finish its own links, once another link found out. */
+  const cycle = () =>
+    binding.own?.current.find((wait) => wait.waiter === reader.notebook)?.cycle ?? null;
+  const missing = () => names.filter((name) => variable(binding, name) === undefined);
+  let owed = "finish its run";
+
+  if (
+    binding.own === undefined ||
+    (missing().length === 0 && !running(session.state))
+  ) {
+    return Effect.void;
+  }
+
+  return waiting(
+    binding,
+    names,
+    reader,
+    () => owed,
+    Effect.gen(function* () {
+      yield* until(binding, (state) => !running(state));
+      if (missing().length === 0) {
+        return;
+      }
+      owed = "start its runtime";
+      const runtime = yield* Session.readyRuntime(session, { timeout: 30_000 }).pipe(
+        Effect.mapError((error) =>
+          unavailable(`${label} has no runtime to run in: ${error.message}`),
+        ),
+      );
+      owed = "analyze its cells";
+      yield* until(binding, (state) => Session.analysis(state) !== null);
+      const state = session.state;
+      const analysis = Session.analysis(state);
+      const defs = missing();
+      if (runtime === null || analysis === null) {
+        return;
+      }
+      // A manual cell changes something outside the notebook, so a link never runs it,
+      // nor a cell it holds, which a run could only skip.
+      const manual = (id: string) => state.syntax?.cells[id]?.manual === true;
+      const freshness = Freshness.compute(state);
+      const residency = Freshness.residency(state);
+      const held = Freshness.held(
+        Object.entries(analysis.cells).map(([id, cell]) => {
+          const fresh = freshness.get(id) ?? { status: "unexecuted" as const };
+          return {
+            id,
+            parents: cell.parents ?? [],
+            manual: manual(id),
+            needsRun: Freshness.needsRun(fresh, residency.get(id)),
+            failed: Freshness.isFailed(fresh),
+          };
+        }),
+      );
+      const cells = Object.entries(analysis.cells)
+        .filter(
+          ([id, cell]) =>
+            cell.defs.some((def) => defs.includes(def)) && !manual(id) && !held.has(id),
+        )
+        .map(([id]) => ({ id }));
+      if (cells.length === 0) {
+        return;
+      }
+      owed = `run the cells that bind ${defs.join(", ")}`;
+      const submitted = yield* Effect.tryPromise({
+        try: (signal) => session.client.run({ cells, signal }),
+        catch: failed,
+      });
+      if (!submitted.ok) {
+        return yield* Effect.fail(
+          unavailable(
+            `${label} refused to run the cells that bind ${defs.join(", ")}: ${submitted.problem.title}`,
+          ),
+        );
+      }
+      yield* until(
+        binding,
+        (current) => current.runs.get(submitted.data.id)?.state.status === "completed",
+      );
+      const refused = cycle();
+      if (refused !== null && missing().length > 0) {
+        return yield* Effect.fail(unavailable(refused));
+      }
+    }),
+  ).pipe(
+    // The source holds every name, so the link can read it whatever else the source does.
+    Effect.catch((error) =>
+      missing().length === 0 ? Effect.void : Effect.fail(error),
+    ),
+  );
+};
+
+/**
+ * Waits until the source has published the provenance of every name it binds, which a
+ * composite source does just after binding a revision and any source does once the
+ * execution that bound it completes.
+ */
+export const traced = (
+  binding: Binding,
+  names: ReadonlyArray<string>,
+  reader: Reader,
+): Effect.Effect<void, SourceError> => {
+  const owed = () => {
+    for (const name of names) {
+      const held = variable(binding, name);
+      const found =
+        held === undefined ? undefined : trace(binding, name, held.revision);
+
+      if (found !== undefined && "owed" in found) {
+        return `publish ${found.owed}, which ${name} derives from,`;
+      }
     }
-    if (running(session.state) && !reaches(waits, source, waiter)) {
-      const wait = { waiter, source };
-      waits.push(wait);
-      yield* Effect.tryPromise(() =>
-        session.waitFor((current) => !running(current), 300_000),
-      ).pipe(Effect.ensuring(Effect.sync(() => waits.splice(waits.indexOf(wait), 1))));
-    }
-    const missing = () => names.filter((name) => variable(binding, name) === undefined);
-    if (missing().length === 0 || running(session.state)) {
-      return;
-    }
-    const runtime = yield* Session.readyRuntime(session, { timeout: 30_000 });
-    const state = yield* Effect.tryPromise(() =>
-      session.waitFor((current) => Session.analysis(current) !== null, 30_000),
-    );
-    const analysis = Session.analysis(state);
-    const defs = missing();
-    if (runtime === null || analysis === null || running(state)) {
-      return;
-    }
-    // A manual cell changes something outside the notebook, so a link never runs it,
-    // nor a cell it holds, which a run could only skip.
-    const manual = (id: string) => state.syntax?.cells[id]?.manual === true;
-    const freshness = Freshness.compute(state);
-    const residency = Freshness.residency(state);
-    const held = Freshness.held(
-      Object.entries(analysis.cells).map(([id, cell]) => {
-        const fresh = freshness.get(id) ?? { status: "unexecuted" as const };
-        return {
-          id,
-          parents: cell.parents ?? [],
-          manual: manual(id),
-          needsRun: Freshness.needsRun(fresh, residency.get(id)),
-          failed: Freshness.isFailed(fresh),
-        };
-      }),
-    );
-    const cells = Object.entries(analysis.cells)
-      .filter(
-        ([id, cell]) =>
-          cell.defs.some((def) => defs.includes(def)) && !manual(id) && !held.has(id),
-      )
-      .map(([id]) => ({ id }));
-    if (cells.length === 0) {
-      return;
-    }
-    const submitted = yield* Effect.tryPromise((signal) =>
-      session.client.run({ cells, signal }),
-    );
-    if (submitted.ok) {
-      yield* Effect.tryPromise(() => session.settled(submitted.data.id, 300_000));
-    }
-  }).pipe(Effect.ignore);
+
+    return undefined;
+  };
+
+  return Effect.suspend(() =>
+    owed() === undefined
+      ? Effect.void
+      : waiting(
+          binding,
+          names,
+          reader,
+          () => owed() ?? "publish its results",
+          until(binding, () => owed() === undefined),
+        ),
+  );
+};
 
 /** A sample taken from a source and installed in the spool. */
 export interface Sample {
@@ -588,29 +796,45 @@ export interface Sample {
   readonly ms: number;
 }
 
-/** Takes a sample of `name` the way `binding` reads its source, and installs it for `owner`. */
-export function take(
+/**
+ * Takes a sample of `name` the way `binding` reads its source, and installs it for
+ * `owner`.
+ *
+ * A source that binds the name again meanwhile, as a run in progress does, fails the
+ * read with a `moved` {@link SourceError}. With `follow`, the link instead waits until the source holds
+ * a newer revision and no run of it is in progress, then reads that.
+ */
+export const take = (
   binding: Binding,
-  name: string,
-  local: string,
-  spool: Spool.Spool,
-  owner: string,
-): Effect.Effect<Sample, Error> {
-  return binding.read === "sampler"
-    ? scratch(binding, name, spool, owner)
-    : read(binding, name, local, spool, owner);
-}
+  request: {
+    /** The source's variable, and the local name the link binds it to. */
+    readonly name: string;
+    readonly local: string;
+    readonly spool: Spool.Spool;
+    readonly owner: string;
+    readonly reader: Reader;
+    readonly follow: boolean;
+  },
+): Effect.Effect<Sample, SourceError> => {
+  const { name, local, spool, owner, reader, follow } = request;
 
-/** Why a link can't read `name` yet, naming the source notebook to run. */
-const unbound = (binding: Binding, name: string) => {
-  const notebook = Path.basename(binding.notebook.path);
-  return new Error(
-    `${notebook} does not bind ${name} yet. Run ${notebook} to bind it.`,
+  return bounded(
+    binding,
+    reader,
+    () => `answer the read of ${name}`,
+    binding.read === "sampler"
+      ? scratch(binding, name, spool, owner)
+      : read(binding, name, local, spool, owner, follow ? reader : undefined),
   );
 };
 
-const failed = (cause: unknown) =>
-  cause instanceof Error ? cause : new Error(String(cause));
+/** Why a link can't read `name` yet, naming the source notebook to run. */
+const unbound = (binding: Binding, name: string) => {
+  const notebook = labelOf(binding);
+  return unavailable(
+    `${notebook} does not bind ${name} yet. Run ${notebook} to bind it.`,
+  );
+};
 
 /** Reads a revision and verifies the source's immutable response before installing it. */
 function read(
@@ -619,13 +843,11 @@ function read(
   local: string,
   spool: Spool.Spool,
   owner: string,
-): Effect.Effect<Sample, Error> {
+  following: Reader | undefined,
+): Effect.Effect<Sample, SourceError> {
   return Effect.gen(function* () {
     const began = Date.now();
-    const sampled = yield* Effect.tryPromise({
-      try: (signal) => settledValue(binding, name, signal),
-      catch: failed,
-    });
+    const sampled = yield* settledValue(binding, name, following);
     const target = { notebookId: "link-" + crypto.randomUUID(), name: local };
     const capture =
       sampled.encoding === "arrow"
@@ -635,12 +857,12 @@ function read(
             json: Buffer.concat(sampled.chunks).toString("utf8"),
           });
     if (!capture) {
-      return yield* Effect.fail(new Error("The spool cannot import this encoding"));
+      return yield* Effect.fail(unavailable("The spool cannot import this encoding"));
     }
     const blob = yield* capture.pipe(
       Effect.flatMap((media) => spool.adopt(target.notebookId, local, media, owner)),
       Effect.ensuring(spool.settle(target.notebookId)),
-      Effect.mapError((error) => new Error(error.message)),
+      Effect.mapError(failed),
     );
     return {
       blob,
@@ -655,27 +877,40 @@ function read(
 }
 
 /**
- * Reads `name` from the source. A source that binds the name again while the link
- * reads it, as a run in progress does, refuses the older revision, so the link waits
- * until the source holds a newer one and no run of it is in progress, then reads that.
+ * Reads `name` from the source, and for a reader that follows it, reads again up to
+ * twice when the source bound the name anew meanwhile.
  */
-async function settledValue(binding: Binding, name: string, signal: AbortSignal) {
+const settledValue = Effect.fnUntraced(function* (
+  binding: Binding,
+  name: string,
+  following: Reader | undefined,
+) {
   for (let attempt = 1; ; attempt++) {
-    const read = await fetchValue(binding, name, signal);
+    const read = yield* Effect.tryPromise({
+      try: (signal) => fetchValue(binding, name, signal),
+      catch: failed,
+    });
     if (read.moved === undefined) {
       return read;
     }
-    if (attempt === 3) {
-      throw new Error(read.moved);
+    if (following === undefined || attempt === 3) {
+      return yield* Effect.fail(
+        new SourceError({ kind: "moved", message: read.moved }),
+      );
     }
     const tried = read.revision;
-    await binding.session.waitFor(
-      (state) => !running(state) && !same(variable(binding, name)?.revision, tried),
-      60_000,
-      signal,
+    yield* waiting(
+      binding,
+      [name],
+      following,
+      () => `finish binding ${name} again`,
+      until(
+        binding,
+        (state) => !running(state) && !same(variable(binding, name)?.revision, tried),
+      ),
     );
   }
-}
+});
 
 async function fetchValue(binding: Binding, name: string, signal: AbortSignal) {
   const v = variable(binding, name);
@@ -789,7 +1024,7 @@ function scratch(
   name: string,
   spool: Spool.Spool,
   owner: string,
-): Effect.Effect<Sample, Error> {
+): Effect.Effect<Sample, SourceError> {
   const session = binding.session;
 
   return Effect.gen(function* () {
@@ -799,7 +1034,7 @@ function scratch(
       return yield* Effect.fail(unbound(binding, name));
     }
     if (!Python.forms.accepts(name)) {
-      return yield* Effect.fail(new Error(`${name} is not a Python name`));
+      return yield* Effect.fail(unavailable(`${name} is not a Python name`));
     }
     const { notebookId, incoming } = yield* spool.sampleDirectory;
     const code = Python.bound({
@@ -823,62 +1058,75 @@ function scratch(
       }
     };
     const unwatch = session.subscribe(watch);
-    const result = yield* Effect.tryPromise({
-      try: async () => {
-        watch();
-        const submitted = await session.client.execute({ code });
-        if (!submitted.ok) {
-          throw new Error(
+    const result = yield* Effect.gen(function* () {
+      watch();
+      const submitted = yield* Effect.tryPromise({
+        try: (signal) => session.client.execute({ code, signal }),
+        catch: failed,
+      });
+      if (!submitted.ok) {
+        return yield* Effect.fail(
+          unavailable(
             "The source refused the sampler's scratch run: " + submitted.problem.title,
-          );
-        }
-        const run = await session.settled(submitted.data.id);
-        const execution = [...session.state.executions.values()].find(
-          (candidate) => candidate.run_id === run.id && candidate.cell_id === null,
+          ),
         );
-        const at = starts.get(run.id);
-        const now = variable(binding, name);
-        if (
-          execution?.state.status !== "completed" ||
-          execution.state.outcome.kind !== "succeeded"
-        ) {
-          const outcome =
-            execution?.state.status === "completed"
-              ? execution.state.outcome
-              : undefined;
-          throw new Error(
+      }
+      const run = submitted.data.id;
+      yield* until(
+        binding,
+        (state) => state.runs.get(run)?.state.status === "completed",
+      );
+      const execution = [...session.state.executions.values()].find(
+        (candidate) => candidate.run_id === run && candidate.cell_id === null,
+      );
+      const at = starts.get(run);
+      const now = variable(binding, name);
+      if (
+        execution?.state.status !== "completed" ||
+        execution.state.outcome.kind !== "succeeded"
+      ) {
+        const outcome =
+          execution?.state.status === "completed" ? execution.state.outcome : undefined;
+        return yield* Effect.fail(
+          unavailable(
             outcome?.kind === "failed"
               ? "The sampler's scratch run failed: " + outcome.error.message
               : "The sampler's scratch run did not succeed",
-          );
-        }
-        if (
-          session.state.runtime?.id !== generation ||
-          at === undefined ||
-          !same(at.revision, now?.revision)
-        ) {
-          throw new Error("Source revision changed during sampling");
-        }
-        const output = [...session.state.outputs.values()].find(
-          (item) => item.execution_id === execution.id,
-        );
-        if (output?.media === undefined || output.media === null) {
-          throw new Error("The sampler's scratch run showed no receipt");
-        }
-        return {
-          media: output.media,
-          variable: at,
-          captured_at: Schemas.Timestamp.make(
-            execution.state.started_at ?? new Date().toISOString(),
           ),
-        };
-      },
-      catch: failed,
+        );
+      }
+      if (
+        session.state.runtime?.id !== generation ||
+        at === undefined ||
+        !same(at.revision, now?.revision)
+      ) {
+        return yield* Effect.fail(
+          new SourceError({
+            kind: "moved",
+            message: "Source revision changed during sampling",
+          }),
+        );
+      }
+      const output = [...session.state.outputs.values()].find(
+        (item) => item.execution_id === execution.id,
+      );
+      if (output?.media === undefined || output.media === null) {
+        return yield* Effect.fail(
+          unavailable("The sampler's scratch run showed no receipt"),
+        );
+      }
+      return {
+        media: output.media,
+        variable: at,
+        captured_at: Schemas.Timestamp.make(
+          execution.state.started_at ?? new Date().toISOString(),
+        ),
+      };
     }).pipe(Effect.ensuring(Effect.sync(unwatch)));
     // The export names the source's variable in its receipt.
     const blob = yield* spool
       .adopt(notebookId, name, result.media, owner)
-      .pipe(Effect.mapError((error) => new Error(error.message)));
+      .pipe(Effect.mapError(failed));
     return {
       blob,
       capture: "sample" as const,

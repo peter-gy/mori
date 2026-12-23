@@ -45,6 +45,7 @@ import * as Ids from "@mori/core/Ids";
 import * as Guides from "./Guide.ts";
 import * as Protocol from "@mori/core/Protocol";
 import { Features } from "@mori/sql/host";
+import type { Duration } from "effect";
 import { Effect, Layer, Predicate, Schema } from "effect";
 import type { Grant } from "./Sources.ts";
 import type * as Sources from "./Sources.ts";
@@ -68,6 +69,12 @@ export interface Options {
    * through. A sample past the bound fails its link with `link-cycle`. Defaults to 8.
    */
   readonly linkDepth?: number | undefined;
+  /**
+   * The longest a link waits for its source at a time, as for a run of it to finish or
+   * for a value to arrive. The link then fails, naming what it waited for. Defaults to
+   * five minutes.
+   */
+  readonly linkTimeout?: Duration.Input | undefined;
   /** The directory of composite documents, which must exist. */
   readonly root: string;
   /**
@@ -229,7 +236,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   );
   const own: Sources.Own = {
     name: "mori-compose",
-    waits: [],
+    waits: { current: [] },
     url: "http://127.0.0.1/api/marimo/v1",
     token,
     root,
@@ -274,6 +281,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         own,
         instance: instanceId,
         linkDepth: options.linkDepth,
+        linkTimeout: options.linkTimeout,
         root,
         spool,
         onCellChange: options.onCellChange ?? "autorun",

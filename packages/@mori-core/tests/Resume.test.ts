@@ -320,7 +320,7 @@ const play = Effect.fnUntraced(function* (
       case "links":
         yield* report(
           Backend.Event.Links({
-            links: { notebook_id: n1, host: "h", document_etag: etag, links: {} },
+            links: { notebook_id: n1, host_id: "h", document_etag: etag, links: {} },
           }),
         );
         break;
@@ -333,9 +333,7 @@ const play = Effect.fnUntraced(function* (
                 run_id: run,
                 engine: "js",
                 execution_ids: [],
-                state: "queued",
-                started_at: null,
-                completed_at: null,
+                state: { status: "queued" },
                 inputs: [],
               },
             }),

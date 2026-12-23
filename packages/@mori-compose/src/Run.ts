@@ -3,33 +3,18 @@
  * steps, and the child run it admitted for a step.
  *
  * The coordinator creates and settles these records. Its mirror reads them to translate
- * what a child reports, and fills in what the child says about each one.
+ * what a child reports, and fills in what the child says about each step.
  *
  * @module
  */
 import type * as Document from "@mori/core/Document";
 import type * as Protocol from "@mori/core/Protocol";
-import type { Deferred } from "effect";
+import { Deferred, Effect, Exit } from "effect";
 import type * as Analysis from "./Analysis.ts";
 import type * as Child from "./Child.ts";
+import type * as Results from "./Results.ts";
 
 type Related = Protocol.CellAnalysis["diagnostics"][number]["related"];
-
-/** A public execution the coordinator reports, and what it already published for it. */
-export interface Mirrored {
-  readonly id: Protocol.ExecutionId;
-  readonly cell: string;
-  readonly run: RunState;
-  readonly fingerprint: string;
-  /** The public execution whose code was running when it was scheduled, once known. */
-  cause: Protocol.ExecutionId | null;
-  started: boolean;
-  completed: boolean;
-  reads?: Readonly<Record<string, Protocol.Revision | null>>;
-  output: string | null;
-  /** What each public console item last showed. */
-  readonly consoles: Map<string, string>;
-}
 
 /** A blob staged for a bridge: its digest and the composite revision it holds. */
 export interface Staged {
@@ -39,16 +24,64 @@ export interface Staged {
 
 type Transfer = Protocol.Segment["inputs"][number];
 
-/** One step of a run's plan, as its `mori.segment` record publishes it. */
+/** One step of a run's plan, which its `mori.segment` record publishes. */
 export interface Segment {
   readonly id: string;
   readonly engine: string;
-  readonly executions: Array<Protocol.ExecutionId>;
+  /** The public executions the step evaluates, in plan order. */
+  readonly executions: Array<Results.Execution>;
   state: Protocol.Segment["state"];
-  startedAt: Protocol.Timestamp | null;
-  completedAt: Protocol.Timestamp | null;
   /** What each private bridge cell of the segment's child run loads. */
   readonly inputs: Map<string, Transfer>;
+}
+
+/** Whether an execution of the run failed. */
+export const failed = (run: RunState) =>
+  run.segments.some(({ executions }) =>
+    executions.some(
+      ({ state }) => state.status === "completed" && state.outcome.kind === "failed",
+    ),
+  );
+
+/** Ends what the run may still start, and wakes whatever waits on its fence. */
+export const fence = (run: RunState) => {
+  if (!run.fenced) {
+    run.fenced = true;
+    Deferred.doneUnsafe(run.fence, Exit.void);
+  }
+};
+
+/** A segment's record as it stands now. */
+export const record = (run: RunState, segment: Segment): Protocol.Segment => ({
+  id: segment.id,
+  run_id: run.id,
+  engine: segment.engine,
+  execution_ids: segment.executions.map((execution) => execution.id),
+  state: segment.state,
+  inputs: [...segment.inputs.values()],
+});
+
+type SegmentOutcome = Extract<
+  Protocol.Segment["state"],
+  { readonly status: "completed" }
+>["outcome"];
+
+/**
+ * How a segment's work ended, by the rules a run's outcome follows. An execution that
+ * was cancelled, or that the segment left unfinished, cut the segment short.
+ */
+export function outcomeOf(segment: Segment): SegmentOutcome {
+  const kinds = new Set(
+    segment.executions.map(({ state }) =>
+      state.status === "completed" ? state.outcome.kind : "cancelled",
+    ),
+  );
+
+  return kinds.has("cancelled")
+    ? { kind: "cancelled" }
+    : kinds.has("failed")
+      ? { kind: "failed", message: null }
+      : { kind: "succeeded" };
 }
 
 /** One child run a composite run admitted, until it ends. */
@@ -60,7 +93,7 @@ export interface Attempt {
   /** The child run, as the child answered the admission. */
   readonly childRun: string;
   /** The planned public execution of each private cell, until a child execution takes it. */
-  readonly planned: Map<string, Mirrored>;
+  readonly planned: Map<string, Results.Execution>;
   /** The blob each private bridge cell materializes. */
   readonly bridges: ReadonlyMap<string, Staged>;
   /** Why each private bridge cell that failed could not materialize its value. */
@@ -90,19 +123,55 @@ export interface RunState {
   readonly fence: Deferred.Deferred<void>;
   analysis: Analysis.Result | null;
   /** The latest public execution of each cell in this run. */
-  readonly executions: Map<string, Mirrored>;
-  /** Why a cell did not succeed in this run, so its readers skip. */
-  readonly causes: Map<string, { readonly reason: string; readonly cause: string }>;
+  readonly executions: Map<string, Results.Execution>;
   /** The planned cells a manual ancestor keeps from running, with that ancestor. */
   waiting: ReadonlyMap<string, string>;
   /** Why a name has no capture in this run. */
   readonly transfers: Map<string, string>;
-  /** Whether an execution of the run failed. */
-  failed: boolean;
   /** Whether the run's end was reported. */
   done: boolean;
   /** The run's plan steps, published once the plan is made. */
   segments: ReadonlyArray<Segment>;
+}
+
+/** Publishes queued executions of `cells` in `run`, caused by `cause` when given. */
+export const plan = (
+  results: Results.Results,
+  run: RunState,
+  cells: ReadonlyArray<string>,
+  cause: Protocol.ExecutionId | null = null,
+) =>
+  Effect.tap(results.plan(run, cells, cause), (planned) =>
+    Effect.sync(() => {
+      for (const execution of planned) {
+        run.executions.set(execution.cell, execution);
+      }
+    }),
+  );
+
+/** Why the readers of an execution's cell skip, or undefined while nothing stops them. */
+export function obstacle(
+  execution: Results.Execution | undefined,
+): { readonly reason: string; readonly cause: string } | undefined {
+  if (execution?.state.status !== "completed") {
+    return undefined;
+  }
+
+  const outcome = execution.state.outcome;
+
+  switch (outcome.kind) {
+    case "succeeded":
+      return undefined;
+    case "skipped":
+      return {
+        reason: outcome.reason,
+        cause: outcome.related[0]?.cell_id ?? execution.cell,
+      };
+    case "failed":
+      return { reason: "upstream-failed", cause: execution.cell };
+    case "cancelled":
+      return { reason: "upstream-stopped", cause: execution.cell };
+  }
 }
 
 /** A failed outcome with an error from mori. */

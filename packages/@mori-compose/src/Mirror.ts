@@ -26,8 +26,9 @@ import { Effect, Result } from "effect";
 import * as Child from "./Child.ts";
 import * as Grammar from "./Grammar.ts";
 import type * as Projection from "./Projection.ts";
-import { failure } from "./Run.ts";
-import type { Attempt, Mirrored, RunState, Segment, Staged } from "./Run.ts";
+import * as Results from "./Results.ts";
+import { failure, plan } from "./Run.ts";
+import type { Attempt, RunState, Segment, Staged } from "./Run.ts";
 import type * as Spool from "./Spool.ts";
 
 type Outcome = Protocol.ExecutionOutcome;
@@ -40,14 +41,11 @@ type Translated = Exclude<
   { readonly _tag: "Runtime" | "Run" | "Invalid" | "Lost" }
 >;
 
-/** What a mirror translates into: the coordinator's public record. */
+/** What a mirror translates between: a runtime's children and the public results. */
 export interface Options {
-  readonly runtimeId: Protocol.RuntimeId;
   readonly projections: ReadonlyMap<string, Projection.Projection>;
   readonly spool: Spool.Spool;
-  readonly relations: Map<string, RelationAddress>;
-  /** The revision each public name holds, which bindings move. */
-  readonly revisions: Map<string, Protocol.Revision>;
+  readonly results: Results.Results;
   /**
    * The names of the child bindings the runtime forwards. The composite's own commit
    * already advanced each public update a child reports for one of these.
@@ -55,41 +53,8 @@ export interface Options {
   readonly bindings: ReadonlySet<string>;
   /** The live attempt whose child run is `childRun` on `kind`. */
   readonly attempt: (kind: string, childRun: string) => Attempt | undefined;
-  /** Files the capture an export took of `name` at a composite revision. */
-  readonly capture: (
-    name: string,
-    revision: Protocol.Revision,
-    digest: string,
-    ms: number | null,
-  ) => void;
-  /** Forgets every capture of a blob the spool no longer holds. */
-  readonly invalidate: (digest: string) => void;
   readonly report: (event: Backend.Event) => Effect.Effect<void>;
-  /** Publishes queued executions of `cells` in `run`. */
-  readonly planned: (
-    run: RunState,
-    cells: ReadonlyArray<string>,
-    causedById: Protocol.ExecutionId | null,
-  ) => Effect.Effect<ReadonlyArray<Mirrored>>;
-  readonly started: (
-    exec: Mirrored,
-    at: Protocol.Timestamp | null,
-  ) => Effect.Effect<void>;
-  readonly completed: (
-    exec: Mirrored,
-    outcome: Outcome,
-    dependsOn: Readonly<Record<string, Protocol.Revision | null>>,
-    at: Protocol.Timestamp | null,
-  ) => Effect.Effect<void>;
   readonly publishSegment: (run: RunState, segment: Segment) => Effect.Effect<void>;
-}
-
-/** The child table addressed by a public execution and relation revision. */
-export interface RelationAddress {
-  readonly child: Child.Child;
-  readonly execution: Protocol.ExecutionId;
-  readonly run: Protocol.RunId;
-  readonly descriptor: Relations.Descriptor;
 }
 
 /** One composite runtime's translation of its children's records. */
@@ -107,10 +72,10 @@ export interface Mirror {
     accept?: string,
   ) => Effect.Effect<ReadResult | null, Child.ChildError>;
   /**
-   * Forgets the child executions of a public run, and every origin whose public
-   * execution `held` no longer keeps.
+   * Forgets the child executions of a public run the results released, and every origin
+   * whose public execution they no longer hold.
    */
-  readonly forget: (runId: string, held: (execution: string) => boolean) => void;
+  readonly forget: (runId: string) => void;
 }
 
 /** A child execution of an export cell, and the capture it produced. */
@@ -132,10 +97,12 @@ type Private =
   | {
       readonly kind: "cell";
       readonly attempt: Attempt;
-      readonly exec: Mirrored;
-      output: Protocol.Output | null;
-      /** The public item id of each child console item. */
-      readonly consoles: Map<string, Protocol.ItemId>;
+      readonly exec: Results.Execution;
+      /** Each child console item's public id, and what it last showed. */
+      readonly consoles: Map<
+        string,
+        { readonly id: Protocol.ItemId; readonly shown: string }
+      >;
     }
   | {
       readonly kind: "bridge";
@@ -161,7 +128,11 @@ interface Translation {
   /** The public binding each child variable item stands for, by child item id. */
   readonly variables: Map<
     string,
-    { readonly name: string; readonly exec: Mirrored; readonly execution: string }
+    {
+      readonly name: string;
+      readonly exec: Results.Execution;
+      readonly execution: string;
+    }
   >;
   /** The public input each child input stands for, by child input id. */
   readonly inputs: Map<
@@ -210,7 +181,7 @@ function dependsOf(
 
 /** Makes the mirror of one composite runtime. */
 export function make(options: Options): Mirror {
-  const { projections, relations, revisions, report } = options;
+  const { projections, results, report } = options;
   const translations = new Map<string, Translation>(
     [...projections.keys()].map((kind) => [
       kind,
@@ -223,8 +194,6 @@ export function make(options: Options): Mirror {
       },
     ]),
   );
-  /** The public execution that binds each name. */
-  const binders = new Map<string, Protocol.ExecutionId>();
   /** Where each public input goes: the child and the child input it mirrors. */
   const inputs = new Map<
     string,
@@ -264,8 +233,12 @@ export function make(options: Options): Mirror {
    * An engine skips the readers of a bridge that failed, and the composite reports
    * the failed transfer on each of them instead, with the engine's own message.
    */
-  const outcomeOf = (exec: Mirrored, attempt: Attempt, outcome: Outcome): Outcome => {
-    const run = exec.run;
+  const outcomeOf = (
+    exec: Results.Execution,
+    attempt: Attempt,
+    outcome: Outcome,
+  ): Outcome => {
+    const run = attempt.run;
     const kind = attempt.kind;
     const parsed = run.analysis?.info.get(exec.cell)?.parsed;
 
@@ -326,7 +299,9 @@ export function make(options: Options): Mirror {
         ? undefined
         : translation.executions.get(execution.caused_by_id);
 
-    return caused?.kind === "cell" && caused.exec.run === run ? caused.exec.id : null;
+    return caused?.kind === "cell" && caused.exec.run === run.id
+      ? caused.exec.id
+      : null;
   };
 
   /** Maps a child execution of an attempt to its public execution, admitting extras. */
@@ -348,14 +323,15 @@ export function make(options: Options): Mirror {
 
       // The child evaluated a cell the plan left out, or one cell twice, so the
       // evaluation gets a public execution of its own in the same run.
-      const [admitted] = yield* options.planned(
+      const [admitted] = yield* plan(
+        results,
         attempt.run,
         [cell],
         causeOf(translation, attempt.run, execution),
       );
 
       if (admitted !== undefined) {
-        attempt.segment.executions.push(admitted.id);
+        attempt.segment.executions.push(admitted);
         yield* options.publishSegment(attempt.run, attempt.segment);
       }
 
@@ -394,7 +370,7 @@ export function make(options: Options): Mirror {
           return undefined;
         }
 
-        entry = { kind: "cell", attempt, exec, output: null, consoles: new Map() };
+        entry = { kind: "cell", attempt, exec, consoles: new Map() };
         translation.origins.set(execution.id, exec.id);
       } else if (owner.kind === "bridge") {
         entry = {
@@ -448,7 +424,7 @@ export function make(options: Options): Mirror {
           entry.attempt.child.id,
           entry.name,
           entry.media,
-          `revision:${revision.execution_id}`,
+          Results.owner(revision.execution_id),
         )
         .pipe(Effect.result);
 
@@ -458,7 +434,7 @@ export function make(options: Options): Mirror {
         return;
       }
 
-      options.capture(entry.name, revision, adopted.success.digest, entry.ms);
+      results.file(entry.name, revision, adopted.success.digest, entry.ms);
       run.transfers.delete(entry.name);
     });
 
@@ -478,74 +454,40 @@ export function make(options: Options): Mirror {
 
       if (entry.kind === "cell") {
         const exec = entry.exec;
-        const cause = causeOf(translation, exec.run, execution);
+        const cause = causeOf(translation, entry.attempt.run, execution);
 
         // A child can name the cause on any frame, so the first one that does sets it,
         // before the execution completes and its cause can no longer change.
-        if (exec.cause === null && cause !== null && !exec.completed) {
-          exec.cause = cause;
-          yield* report(
-            Backend.Event.Caused({ executionId: exec.id, causedById: cause }),
-          );
+        if (cause !== null) {
+          yield* results.attribute(exec, cause);
         }
 
         // A child republishes a completed execution whose own code updated a value
-        // it read, with the entry advanced to the update, so the public execution's
-        // entry advances with it and its result stays current.
-        if (exec.completed) {
-          if (state.status !== "completed") {
-            return;
-          }
-
-          for (const [name, read] of Object.entries(
-            dependsOf(translation, state.depends_on),
-          )) {
-            const current = revisions.get(name);
-            const held = exec.reads?.[name];
-
-            if (
-              read === null ||
-              current === undefined ||
-              read.execution_id !== current.execution_id ||
-              read.update !== current.update ||
-              held === undefined ||
-              held === null ||
-              held.update === read.update
-            ) {
-              continue;
-            }
-
-            exec.reads = { ...exec.reads, [name]: read };
-            yield* report(
-              Backend.Event.Advanced({
-                runtimeId: options.runtimeId,
-                executionId: exec.id,
-                name,
-              }),
-            );
-          }
-
-          return;
+        // it read, with the entry advanced to the update.
+        if (exec.state.status === "completed") {
+          return state.status === "completed"
+            ? yield* results.reread(exec, dependsOf(translation, state.depends_on))
+            : undefined;
         }
 
         // The child's own times go through, so an execution published late, as
         // after a held answer, keeps the duration the child measured.
         if (state.status === "running") {
-          yield* options.started(exec, state.started_at);
+          yield* results.start(exec, state.started_at);
         } else if (state.status === "completed") {
           if (state.started_at !== null) {
-            yield* options.started(exec, state.started_at);
+            yield* results.start(exec, state.started_at);
           }
 
           // The child cancelled work the composite never asked it to cancel, so its
           // runtime is ending, and the fault that follows settles the execution.
-          if (state.outcome.kind === "cancelled" && !exec.run.fenced) {
+          if (state.outcome.kind === "cancelled" && !entry.attempt.run.fenced) {
             entry.attempt.abandoned = true;
 
             return;
           }
 
-          yield* options.completed(
+          yield* results.complete(
             exec,
             outcomeOf(exec, entry.attempt, state.outcome),
             dependsOf(translation, state.depends_on),
@@ -586,7 +528,7 @@ export function make(options: Options): Mirror {
             entry.staged !== null &&
             options.spool.blob(entry.staged.digest) === undefined
           ) {
-            options.invalidate(entry.staged.digest);
+            results.invalidate(entry.staged.digest);
           }
         }
 
@@ -617,7 +559,7 @@ export function make(options: Options): Mirror {
    */
   const advance = (
     translation: Translation,
-    exec: Mirrored,
+    exec: Results.Execution,
     variable: Protocol.Variable,
   ) =>
     Effect.gen(function* () {
@@ -631,57 +573,24 @@ export function make(options: Options): Mirror {
           ? undefined
           : (revisionOf(translation, variable.revision) ?? undefined);
 
-      if (binders.get(variable.name) !== exec.id) {
-        const revision = carried ?? { execution_id: exec.id, update: 0 };
+      const held = results.binding(variable.name);
+      const { update } = variable.revision;
 
-        binders.set(variable.name, exec.id);
-        revisions.set(variable.name, revision);
-
-        return yield* report(
-          Backend.Event.VariableBound({
-            executionId: exec.id,
-            ...details,
-            revision: carried,
-          }),
-        );
+      if (held?.execution !== exec.id) {
+        return yield* results.bind(exec, details, carried);
       }
 
-      const current = revisions.get(variable.name);
-
-      if (
-        current !== undefined &&
-        current.update < variable.revision.update &&
-        options.bindings.has(variable.name)
-      ) {
-        revisions.set(variable.name, { ...current, update: variable.revision.update });
-
-        return;
+      if (held.revision.update >= update) {
+        // A later frame of the same binding describes its value better, as marimo's
+        // preview of a value it formatted after binding it does.
+        return yield* results.bind(exec, details, held.revision);
       }
 
-      if (current !== undefined && current.update < variable.revision.update) {
-        for (
-          let update = current.update + 1;
-          update <= variable.revision.update;
-          update++
-        ) {
-          revisions.set(variable.name, { ...current, update });
-          yield* report(
-            Backend.Event.VariableUpdated({ runtimeId: options.runtimeId, ...details }),
-          );
-        }
-
-        return;
+      if (options.bindings.has(variable.name)) {
+        return results.follow(variable.name, update);
       }
 
-      // A later frame of the same binding describes its value better, as marimo's
-      // preview of a value it formatted after binding it does.
-      yield* report(
-        Backend.Event.VariableBound({
-          executionId: exec.id,
-          ...details,
-          revision: current,
-        }),
-      );
+      return yield* results.update(details, update);
     });
 
   /** Mirrors an output, console entry, input, or variable of a child execution. */
@@ -719,34 +628,24 @@ export function make(options: Options): Mirror {
             return;
           }
 
-          entry.output = { ...record.output, media };
-          if (table.descriptor !== undefined && entry.attempt.child.queryRelation) {
-            relations.set(entry.exec.id, {
-              child: entry.attempt.child,
-              execution: record.output.execution_id,
-              run: entry.exec.run.id,
-              // The child lists the formats it writes, and none when this host cannot
-              // reach its export.
-              descriptor: entry.attempt.child.exportRelation
-                ? { ...table.descriptor, export: table.descriptor.export ?? [] }
-                : { ...table.descriptor, export: [] },
-            });
-          } else {
-            relations.delete(entry.exec.id);
-          }
-          const relation = relations.get(entry.exec.id)?.descriptor;
-          const shown = JSON.stringify([media, relation]);
+          const held = entry.attempt.child;
 
-          if (entry.exec.output !== shown) {
-            entry.exec.output = shown;
-            yield* report(
-              Backend.Event.OutputDisplayed({
-                executionId: entry.exec.id,
-                media,
-                relation,
-              }),
-            );
-          }
+          yield* results.display(
+            entry.exec,
+            media,
+            table.descriptor === undefined || held.queryRelation === undefined
+              ? null
+              : {
+                  child: held,
+                  execution: record.output.execution_id,
+                  // The child lists the formats it writes, and none when this host
+                  // cannot reach its export.
+                  descriptor: {
+                    ...table.descriptor,
+                    export: held.exportRelation ? (table.descriptor.export ?? []) : [],
+                  },
+                },
+          );
 
           return;
         }
@@ -757,13 +656,12 @@ export function make(options: Options): Mirror {
             return;
           }
 
-          const id = entry.consoles.get(record.console.id) ?? Ids.item();
+          const before = entry.consoles.get(record.console.id);
+          const id = before?.id ?? Ids.item();
           const shown = JSON.stringify(record.console.content);
 
-          entry.consoles.set(record.console.id, id);
-
-          if (entry.exec.consoles.get(id) !== shown) {
-            entry.exec.consoles.set(id, shown);
+          if (before?.shown !== shown) {
+            entry.consoles.set(record.console.id, { id, shown });
             yield* report(
               Backend.Event.ConsoleAppended({
                 executionId: entry.exec.id,
@@ -824,30 +722,20 @@ export function make(options: Options): Mirror {
 
   /** Unbinds the public name a child variable item held, when it still holds it. */
   const unbind = (translation: Translation, id: string) =>
-    Effect.gen(function* () {
+    Effect.suspend(() => {
       const bound = translation.variables.get(id);
 
       translation.variables.delete(id);
 
-      if (
-        bound !== undefined &&
-        revisions.get(bound.name)?.execution_id === bound.exec.id
-      ) {
-        revisions.delete(bound.name);
-        binders.delete(bound.name);
-        yield* report(
-          Backend.Event.VariableUnbound({
-            runtimeId: options.runtimeId,
-            name: bound.name,
-          }),
-        );
-      }
+      return bound === undefined
+        ? Effect.void
+        : results.unbind(bound.name, bound.exec.id);
     });
 
   const forgetExecution = (translation: Translation, id: string) => {
     const entry = translation.executions.get(id);
     if (entry?.kind === "cell") {
-      relations.delete(entry.exec.id);
+      results.dropTable(entry.exec);
     }
     translation.executions.delete(id);
     for (const [key, input] of translation.inputs) {
@@ -926,7 +814,7 @@ export function make(options: Options): Mirror {
 
       return Effect.succeed(null);
     },
-    forget: (runId, held) => {
+    forget: (runId) => {
       for (const translation of translations.values()) {
         for (const [id, entry] of translation.executions) {
           if (entry.attempt.run.id === runId) {
@@ -935,13 +823,13 @@ export function make(options: Options): Mirror {
         }
 
         for (const [id, origin] of translation.origins) {
-          if (!held(origin)) {
+          if (!results.holds(origin)) {
             translation.origins.delete(id);
           }
         }
 
         for (const [id, loaded] of translation.loads) {
-          if (!held(loaded.execution_id)) {
+          if (!results.holds(loaded.execution_id)) {
             translation.loads.delete(id);
           }
         }

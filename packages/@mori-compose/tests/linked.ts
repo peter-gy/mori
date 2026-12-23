@@ -9,11 +9,12 @@ import type * as Backend from "@mori/core/Backend";
 import * as Document from "@mori/core/Document";
 import * as Ids from "@mori/core/Ids";
 import { Protocol } from "@mori/core";
-import { Deferred, Effect, Exit, Scope } from "effect";
+import { Deferred, Duration, Effect, Exit, Scope } from "effect";
 import { onTestFinished } from "vite-plus/test";
 import { implementation as js } from "@mori/js/host";
 import { cellFile, open as serve } from "@mori/core/testing/Served";
 import * as Links from "../src/Links.ts";
+import * as Results from "../src/Results.ts";
 import { Sources } from "../src/Sources.ts";
 import * as Spool from "../src/Spool.ts";
 
@@ -72,11 +73,8 @@ export async function linked(
   const requests: Array<Request> = [];
   const runs = new Map<string, Deferred.Deferred<void>>();
   const state = { admitting: false };
-  const context: Backend.Context = {
+  const context: Pick<Backend.Context, "notebookId" | "schedule"> = {
     notebookId,
-    document,
-    currentDocument: () => document,
-    report: () => Effect.void,
     schedule: (_runtime, _etag, cells) =>
       Effect.sync(() => {
         const run = state.admitting ? Ids.run() : null;
@@ -92,6 +90,11 @@ export async function linked(
   const spool = await Effect.runPromise(
     Spool.make({ directory: spoolDirectory }).pipe(Scope.provide(scope)),
   );
+  const results = Results.make({
+    report: () => Effect.void,
+    release: spool.release,
+  });
+  results.begin(runtimeId);
   const links = await Effect.runPromise(
     Effect.gen(function* () {
       return yield* Links.make({
@@ -110,15 +113,13 @@ export async function linked(
         document: () => document,
         runtime: () => runtimeId,
         publish: Effect.void,
-        revisions: new Map(),
-        capture: () => {},
-        referenced: () => false,
-        discard: () => {},
+        results,
+        staged: () => false,
         readers: () => readers.map((reader) => Protocol.Schemas.CellId.make(reader)),
         downstream: () => new Set(),
         instance: "composite",
-        notebook: notebookId,
         depth: 4,
+        patience: Duration.seconds(30),
         autorun: true,
       });
     }).pipe(Scope.provide(scope)),
@@ -139,7 +140,14 @@ export async function linked(
     /** Runs the link cell, as an execution of the composite notebook does. */
     runLink: () =>
       Effect.runPromise(
-        Effect.exit(links.run(cell, runtimeId, Ids.execution(), () => true)),
+        results.plan({ id: Ids.run(), document }, [cell.id], null).pipe(
+          Effect.flatMap(([execution]) =>
+            execution === undefined
+              ? Effect.die(new Error("The link cell was not planned"))
+              : links.run(cell, runtimeId, execution),
+          ),
+          Effect.exit,
+        ),
       ),
     /** Completes an admitted run, as when a client cancels it before it reaches the link. */
     complete: (run: Protocol.RunId | null) => {

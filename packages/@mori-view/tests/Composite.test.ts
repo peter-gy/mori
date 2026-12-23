@@ -1,7 +1,7 @@
 import { Schema } from "effect";
 import { Schemas } from "@mori/protocol/Schemas";
 import { describe, expect, it } from "@effect/vitest";
-import { Segment } from "@mori/protocol/Composite";
+import { Links, Segment } from "@mori/protocol/Composite";
 import * as Composite from "../src/Composite.ts";
 import * as Snapshot from "../src/Snapshot.ts";
 import { bound, cell, ran, state } from "./fixtures.ts";
@@ -39,10 +39,31 @@ const segment = (
     run_id: "r1",
     engine,
     execution_ids: executions,
-    state: "completed",
-    started_at: "2026-11-27T12:00:01.000Z",
-    completed_at: "2026-11-27T12:00:01.010Z",
+    state: {
+      status: "completed",
+      started_at: "2026-11-27T12:00:01.000Z",
+      completed_at: "2026-11-27T12:00:01.010Z",
+      outcome: { kind: "succeeded" },
+    },
     inputs,
+  });
+
+/** The link record of the document `etag` names. */
+const links = (etag: string) =>
+  Schema.decodeUnknownSync(Links)({
+    notebook_id: "n1",
+    document_etag: etag,
+    host_id: "host-1",
+    links: {
+      link: {
+        locator: "./a.mori",
+        grant: null,
+        notebook: null,
+        status: "unresolved",
+        message: null,
+        names: {},
+      },
+    },
   });
 
 describe("Composite notebooks", () => {
@@ -110,6 +131,17 @@ describe("Composite notebooks", () => {
     expect(reconnected[0]?.producer).toBeUndefined();
   });
 
+  it("shows the links of the current document, never those of an earlier one", () => {
+    const etag = initial.document?.etag ?? "";
+
+    expect(
+      Object.keys(Snapshot.fromState({ ...initial, links: links(etag) }).links),
+    ).toEqual(["link"]);
+    expect(
+      Snapshot.fromState({ ...initial, links: links("an-earlier-etag") }).links,
+    ).toEqual({});
+  });
+
   it("reads a run's lanes, engines, and transfers from its reported segments", () => {
     const run = Schema.decodeUnknownSync(Schemas.Run)({
       id: "r1",
@@ -152,6 +184,12 @@ describe("Composite notebooks", () => {
       ["s3", "python", ["e-py"]],
     ]);
     expect(Composite.segmentOf(snapshot, js.id)?.id).toBe("s2");
+    expect(Composite.segmentOf(snapshot, js.id)?.state).toEqual({
+      status: "completed",
+      startedAt: Date.parse("2026-11-27T12:00:01.000Z"),
+      completedAt: Date.parse("2026-11-27T12:00:01.010Z"),
+      outcome: "succeeded",
+    });
 
     const transfer = {
       name: "threshold",

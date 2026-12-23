@@ -1049,6 +1049,13 @@ export function analysis(state: NotebookState): AnalysisOutput | null {
     : null;
 }
 
+/** The link cells when they describe the current document, and null otherwise. */
+export function links(state: NotebookState): typeof Links.Type | null {
+  return state.links !== null && state.links.document_etag === state.document?.etag
+    ? state.links
+    : null;
+}
+
 /** The cells in document order. Cells the order does not list yet come last. */
 export function cells(
   state: Pick<NotebookState, "document" | "cells">,

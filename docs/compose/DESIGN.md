@@ -299,10 +299,11 @@ After that a link behaves like an input element whose value another notebook set
 source revision becomes a new sample and a `VariableUpdated` for the local name. Section
 [3.5](#35-links-as-inputs) defines the states and commit points.
 
-**Authority.** A link never starts, stops, or edits its source, and a native link only reads
-it with `mori.value.read`. The stock marimo sampler is the one exception that runs code
-there: it submits scratch code to its source, visible in the source's run queue, and is
-configured as a separate grant for trusted sources.
+**Authority.** A link never stops or edits its source, and a link to a granted source only
+reads it with `mori.value.read`. A link to a composite on its own host also starts that
+notebook's runtime and runs the cells that bind a name it lacks. The stock marimo sampler
+runs code on a granted source: it submits scratch code there, visible in the source's run
+queue, and is configured as a separate grant for trusted sources.
 
 **Replacement.** A source that a restart finds replaced keeps the link's last sample and
 reports `replaced`. The link binds the new notebook only after a `notebook.edit` rewrites the
@@ -648,7 +649,12 @@ after its fence.
 
 ### 3.3 Ids and translation
 
-Public execution and item ids are minted by `@mori/core` as for any backend. The
+Public execution and item ids are minted by `@mori/core` as for any backend. One module,
+`Results.ts`, owns the composite's public results: each execution and what it read and
+showed, the execution that binds each name and the revision the name holds, and the capture
+of each revision. Its transitions apply the rules core applies to the reports they make, so
+planning a cell, binding or updating a name, and releasing a run each happen in one place.
+The coordinator, its mirror, and the links all report through it. The
 coordinator's mirror, with maps for each child in one composite runtime, translates
 child records:
 
@@ -756,6 +762,12 @@ is the source host instance and its runtime id:
 | `disconnected` | the source stream is down or the grant no longer admits the read                                                                                                     | none. The status reports when the last sample was taken                                       |
 | `ended`        | the source runtime ended                                                                                                                                             | none. The sample stays, and a link cell that runs fails until a source runtime binds the name |
 
+A link belongs to one execution of one version of its cell. An edit of the cell or another
+run of it ends the link, and `mori.links` reports an edited cell `unresolved` until it runs.
+The samples an ended link committed stay in the record while a retained execution read them
+or the name still holds them, matched on execution id and update, since a composite that
+links this one traces its own samples through them.
+
 A sample **commits** only while the link definition's fingerprint, the composite runtime,
 the source generation, and the sampled revision all still match. A commit installs the blob,
 then publishes the update, so a local revision always names a held sample. Samples are
@@ -767,6 +779,20 @@ A source removes the previous result's variable bindings before it publishes the
 successor. Its display stays available through a rerun. A link keeps its held sample
 pending while the source is evaluating. Once the source settles, a newly published
 binding replaces the sample and a missing name becomes unbound.
+
+**Waits.** A link waits for its source to finish a run, start a runtime, analyze its cells,
+run the cells that bind a name, publish a value's provenance, and answer a read. Each wait
+ends with what it waited for, with the source's stream, or after `linkTimeout`, five minutes
+by default, with an error that names the source and what it had not done. The waits hold no
+lock of the notebook, so its other links keep committing updates.
+
+The composites of one host share a list of which notebook waits for which
+(`internal/waits.ts`). A link joins it before it asks its source to run, and leaves it when
+the wait ends. A link whose source already leads back to its own notebook never joins. It
+reads the names when the source binds them all, and otherwise fails at once, with which
+notebook waits for which and what to run first. Its failure ends its notebook's run, which
+ends the other waits of the cycle, and those links fail with the same explanation when
+their names are still unbound. `LinkWaits.tla.ts` checks that no set of links waits forever.
 
 A link cell's execution samples every name and binds all of them, or fails and binds none,
 because its run already retired the previous execution's variables. Updates move one name at
@@ -886,7 +912,8 @@ created, read, or last wrote the notebook's file, so a notebook created at the p
 keeps its file, and so does a file another program put there. Once every child runtime has ended, the shutdown applies the children's last records,
 ends every attempt, and closes the runtime's scope, and the composite runtime is published
 `stopped` after that. A child fault ends the composite runtime `failed` at once, fences every
-run, and runs the same shutdown.
+run, and runs the same shutdown. The shutdown ends every link and reports the links
+unresolved as it begins, and reports the engines `ended` once their runtimes have ended.
 
 **Stock marimo.** From slice 2 the Python engine is a stock `marimo edit` the composite owns,
 reached over loopback HTTP, where an answer can be lost. Its control is a state machine over
@@ -978,7 +1005,7 @@ every connection, as the spec requires of every stream opening.
 Within a composite notebook, a cycle in the merged graph gives `cycle-dependencies` on every
 cell in it, and those cells fail without running.
 
-Links can only form a cycle when a composite links another composite. Three mechanisms keep
+Links can only form a cycle when a composite links another composite. Four mechanisms keep
 composite sources safe.
 
 - **Ancestry.** Each sample in `mori.links` publishes its `ancestry`, the bindings its
@@ -991,6 +1018,8 @@ composite sources safe.
   revision a source's link cell bound, the ancestry and depth the source published with that
   sample. The reader commits only once every execution on that path has completed and the
   source has published each linked sample on it.
+- **A list of waits.** Links whose notebooks need each other to run fail instead of waiting,
+  as [3.5](#35-links-as-inputs) describes.
 - **A check at every commit.** A sample whose ancestry includes the reader's link binding of
   the same name, or a cell that reads that name, directly or through other cells, would feed
   the reader its own output.
@@ -1352,6 +1381,10 @@ version, so a policy change never serves an old conversion.
   when a bridge loads it, pins and all, and the captures that name it leave with it, so the
   next reader's plan runs the producer again. Adoption that finds an installed copy of the
   same digest verifies it and replaces a damaged one.
+- The directory of a child out of the composite's process, and of a sampler's scratch run,
+  is held by the scope of that child or run and goes with it.
+- A capture of a value carried forward names the execution that first bound it. It stays
+  while a name holds that revision, and the next release of a run removes it afterwards.
 - A temporary file belongs to the attempt whose export wrote it. When the attempt settles,
   the coordinator removes every temporary file of that attempt it did not adopt, including
   partial files of exports that stopped mid-write, so an aborted export leaves no blob.
@@ -1454,7 +1487,7 @@ The [extension spec](../../packages/@mori-protocol/extensions/composite/spec.md)
 object's identity, lifetime, and reset behavior, with a stream example its tests decode.
 
 `mori.composite` is one record per composite notebook on the catalog and notebook streams,
-replaced in full and present in snapshots while it describes the current document. Its state
+replaced in full. A snapshot carries the latest one, which names the document it describes. Its state
 is bounded by the document: one entry per engine. A launcher reads it from the catalog
 stream.
 
@@ -1479,7 +1512,7 @@ export const Links = Schema.Struct({
   notebook_id: NotebookId,
   document_etag: Etag,
   /** The composite host's instance, minted when it starts, which names its cells in ancestry. */
-  host: Schema.String,
+  host_id: Schema.String,
   links: Schema.Record(Schema.String, Link),
 }).annotate({ identifier: "MoriLinks" });
 ```
@@ -1503,9 +1536,8 @@ export const Segment = Schema.Struct({
   run_id: RunId,
   engine: Schema.String,
   execution_ids: Schema.Array(ExecutionId),
-  state: Schema.Literals(["queued", "running", "completed"]),
-  started_at: Schema.NullOr(Timestamp),
-  completed_at: Schema.NullOr(Timestamp),
+  /** `queued`, `running` with `started_at`, or `completed` with its times and `outcome`. */
+  state: SegmentState,
   inputs: Schema.Array(Transfer),
 }).annotate({ identifier: "MoriSegment" });
 ```
@@ -1514,7 +1546,8 @@ A segment is one step of the run's plan: an engine segment, a link segment, a Ma
 segment, or `blocked` for cells that cannot run. The coordinator publishes every segment
 `queued` with its planned executions once the run plans, then `running` and `completed` with
 their times, adds the execution of any cell the child evaluated on its own, and completes
-every segment a fenced run never reached. The child run that evaluated an engine segment
+every segment a fenced run never reached `cancelled`. A completed segment carries the
+outcome of its own executions, by the rules of a run's outcome. The child run that evaluated an engine segment
 stays inside the coordinator, which cancels it by that id. `Transfer` names the foreign name, the composite revision the bytes
 hold, the digest, encoding, byte count, `capture_ms` from the producer's export or the link's
 read, and `materialize_ms` from the segment's bridge. `@mori/core` holds a run's segments
@@ -1674,6 +1707,8 @@ ended.
 - `publishes an input answered before what its answer led to` in `@mori/core` (slice 2)
 - `keeps a cell current past a state update its own thread made after it completed`, and in `@mori/core`, `advances a completed result past an update its own code made, only from the revision just before` (slice 2)
 - `reserves room for the exports of a child out of the process before they write`, and `stops at the room the spool reserved, and leaves what it did not write to the next export` (slice 2)
+
+- `LinkLifecycle.integration.test.ts`: `keeps the sample a result read once its link runs again, so a chain can trace it`, `traces a result through the name its link bound before an edit renamed it`, `fails a cold chain of two notebooks at once, saying what to run first`, `fails a link that reads a name from its own notebook`, `ends a link's wait for a busy source at its bound, and follows other links meanwhile`, `names what a source never published once the link's bound passes`, `shows an edited link unresolved under the document that holds the edit`, and `releases the links and engines of a runtime whose engine exited`
 
 A soak harness kept outside the repository replays long sessions. Its `run.sh` copies the checkout,
 instruments the copy to read the coordinator's, the spool's, and each child's state, shortens

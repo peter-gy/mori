@@ -180,27 +180,29 @@ const Lane = RunsViewDef.fragment(
   },
 );
 
-const segmentTone = (
-  segment: Snapshot.Segment,
-  executions: ReadonlyArray<Snapshot.Execution>,
-): keyof typeof segmentText => {
-  if (segment.status !== "completed") {
-    return segment.status;
+/** How a segment's lane shows its state. */
+interface SegmentStatus {
+  readonly tone: Tone;
+  readonly text: string;
+}
+
+const segmentStatus = ({ state }: Snapshot.Segment): SegmentStatus => {
+  if (state.status !== "completed") {
+    return { tone: state.status, text: state.status };
   }
 
-  return executions.some((execution) => execution.outcome === "failed")
-    ? "failed"
-    : segment.startedAt === null
-      ? "unexecuted"
-      : "current";
-};
+  if (state.startedAt === null) {
+    return { tone: "unexecuted", text: "not reached" };
+  }
 
-const segmentText = {
-  running: "running",
-  queued: "queued",
-  failed: "failed",
-  current: "settled",
-  unexecuted: "not reached",
+  switch (state.outcome) {
+    case "succeeded":
+      return { tone: "current", text: "settled" };
+    case "failed":
+      return { tone: "failed", text: "failed" };
+    case "cancelled":
+      return { tone: "unexecuted", text: "cancelled" };
+  }
 };
 
 const SegmentLane = RunsViewDef.fragment(
@@ -220,11 +222,12 @@ const SegmentLane = RunsViewDef.fragment(
     });
     const label = cellEngineLabel(segment.engine);
     const logo = cellLogo(segment.engine);
-    const tone = segmentTone(segment, executions);
+    const status = segmentStatus(segment);
+    const { state } = segment;
     const took =
-      segment.startedAt === null
+      state.status === "queued" || state.startedAt === null
         ? null
-        : (segment.completedAt ?? now) - segment.startedAt;
+        : (state.status === "completed" ? state.completedAt : now) - state.startedAt;
 
     return h.li
       .key(segment.id)
@@ -238,7 +241,7 @@ const SegmentLane = RunsViewDef.fragment(
             h.span.class("run-group-engine").children(label),
             took !== null &&
               h.span.class("run-group-took md-data").children(duration(took)),
-            h.span.class("run-group-status").children(Dot(h, tone), segmentText[tone]),
+            h.span.class("run-group-status").children(Dot(h, status.tone), status.text),
           ),
         segment.inputs.length > 0 &&
           h.ul

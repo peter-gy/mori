@@ -2805,7 +2805,8 @@
             "description": "When the host published this event. Present on live and replayed events; omitted on snapshots."
           },
           "id": {
-            "type": "string"
+            "type": "string",
+            "description": "Identifies the segment within its notebook."
           }
         },
         "required": [
@@ -2926,53 +2927,34 @@
         "type": "object",
         "properties": {
           "id": {
-            "type": "string"
+            "type": "string",
+            "description": "Identifies the segment within its notebook."
           },
           "run_id": {
-            "$ref": "#/components/schemas/RunId"
+            "$ref": "#/components/schemas/RunId",
+            "description": "The run whose plan holds the segment."
           },
           "engine": {
-            "type": "string"
+            "type": "string",
+            "description": "What evaluates the segment: an engine's marker kind, such as `sql`, or `link`, `md`, or `blocked` for cells that cannot run."
           },
           "execution_ids": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ExecutionId"
-            }
+            },
+            "description": "The public executions the segment evaluates, in plan order."
           },
           "state": {
-            "type": "string",
-            "enum": [
-              "queued",
-              "running",
-              "completed"
-            ]
-          },
-          "started_at": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Timestamp"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "completed_at": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Timestamp"
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "$ref": "#/components/schemas/MoriSegmentState",
+            "description": "Where the segment is in its lifecycle."
           },
           "inputs": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/MoriTransfer"
-            }
+            },
+            "description": "Each value the segment read from another engine or a link."
           }
         },
         "required": [
@@ -2981,34 +2963,38 @@
           "engine",
           "execution_ids",
           "state",
-          "started_at",
-          "completed_at",
           "inputs"
-        ]
+        ],
+        "description": "One stretch of a composite run's plan that a single engine evaluated."
       },
       "MoriTransfer": {
         "type": "object",
         "properties": {
           "name": {
-            "type": "string"
+            "type": "string",
+            "description": "The composite name the value is bound to."
           },
           "revision": {
-            "$ref": "#/components/schemas/Revision"
+            "$ref": "#/components/schemas/Revision",
+            "description": "The composite revision the transferred bytes hold."
           },
           "digest": {
-            "type": "string"
+            "type": "string",
+            "description": "The SHA-256 digest of the transferred bytes, in hex."
           },
           "encoding": {
             "type": "string",
             "enum": [
               "json",
               "arrow"
-            ]
+            ],
+            "description": "How the bytes encode the value: JSON, or an Arrow IPC stream."
           },
           "bytes": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 9007199254740991
+            "maximum": 9007199254740991,
+            "description": "How many bytes crossed."
           },
           "capture_ms": {
             "anyOf": [
@@ -3026,7 +3012,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "How long the producer's export or the link's read took, or null when unknown."
           },
           "materialize_ms": {
             "anyOf": [
@@ -3044,7 +3031,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "How long the segment's bridge took to load the value, or null until it ran."
           }
         },
         "required": [
@@ -3055,7 +3043,8 @@
           "bytes",
           "capture_ms",
           "materialize_ms"
-        ]
+        ],
+        "description": "A value a segment's engine read from another engine or a link."
       },
       "Revision": {
         "type": "object",
@@ -3075,6 +3064,163 @@
           "update"
         ],
         "description": "A variable's value at a point in time. Two revisions are equal\nwhen `execution_id` and `update` are equal. Clients compare\nrevisions for equality.\n"
+      },
+      "MoriSegmentState": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/MoriSegmentQueued"
+          },
+          {
+            "$ref": "#/components/schemas/MoriSegmentRunning"
+          },
+          {
+            "$ref": "#/components/schemas/MoriSegmentCompleted"
+          }
+        ],
+        "description": "Where a segment is in its lifecycle, tagged on `status`. A segment is `queued` once its run is planned, `running` while its engine works on it, and `completed` for good once it ended with its `outcome`."
+      },
+      "MoriSegmentCompleted": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed"
+            ],
+            "description": "The segment ended and never changes its state again."
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the segment began. Null if its run ended before it did."
+          },
+          "completed_at": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "When the segment ended."
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/RunOutcome",
+            "description": "How the segment ended, by the rules of a run's outcome applied to its own executions. A segment its run never reached is `cancelled`."
+          }
+        },
+        "required": [
+          "status",
+          "started_at",
+          "completed_at",
+          "outcome"
+        ],
+        "description": "A segment that ended."
+      },
+      "RunOutcome": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/SucceededOutcome"
+          },
+          {
+            "$ref": "#/components/schemas/RunFailedOutcome"
+          },
+          {
+            "$ref": "#/components/schemas/CancelledOutcome"
+          }
+        ],
+        "description": "How a run ended, tagged on `kind`. `succeeded` means its work\nsettled without an execution failing or being cancelled. `failed`\nmeans an execution's code raised or the host could not finish the\ncycle. An execution skipped because of another cell does not fail\nits run. `cancelled` means the cycle was cut short by a cancel,\nan interrupt, or its runtime stopping, even if an earlier execution\nfailed. Execution outcomes retain their individual results.\n"
+      },
+      "CancelledOutcome": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "cancelled"
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "RunFailedOutcome": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "failed"
+            ]
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the host could not finish the cycle, to show people. Null when the run failed because an execution's code raised."
+          }
+        },
+        "required": [
+          "kind",
+          "message"
+        ]
+      },
+      "SucceededOutcome": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "succeeded"
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "MoriSegmentRunning": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "running"
+            ],
+            "description": "The segment's engine works on it."
+          },
+          "started_at": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "When the segment began."
+          }
+        },
+        "required": [
+          "status",
+          "started_at"
+        ],
+        "description": "A segment its engine works on."
+      },
+      "MoriSegmentQueued": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued"
+            ],
+            "description": "The segment waits for the ones before it."
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "description": "A segment whose run has not reached it."
       },
       "MoriLinksEvent": {
         "type": "object",
@@ -3124,186 +3270,41 @@
         "type": "object",
         "properties": {
           "notebook_id": {
-            "$ref": "#/components/schemas/NotebookId"
+            "$ref": "#/components/schemas/NotebookId",
+            "description": "The notebook this record belongs to."
           },
           "document_etag": {
-            "$ref": "#/components/schemas/Etag"
+            "$ref": "#/components/schemas/Etag",
+            "description": "The document revision whose link cells the entries describe. Equal to the document's `etag` while the record is current."
           },
-          "host": {
-            "type": "string"
+          "host_id": {
+            "type": "string",
+            "description": "The composite host's instance, which names its cells in ancestry. The host mints a new one each time it starts, as it mints new notebook ids."
           },
           "links": {
             "type": "object",
             "additionalProperties": {
-              "type": "object",
-              "properties": {
-                "locator": {
-                  "type": "string"
-                },
-                "grant": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "notebook": {
-                  "anyOf": [
-                    {
-                      "type": "object",
-                      "properties": {
-                        "id": {
-                          "$ref": "#/components/schemas/NotebookId"
-                        },
-                        "name": {
-                          "type": "string"
-                        },
-                        "path": {
-                          "type": "string"
-                        }
-                      },
-                      "required": [
-                        "id",
-                        "name",
-                        "path"
-                      ]
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "status": {
-                  "type": "string",
-                  "enum": [
-                    "resolving",
-                    "resolved",
-                    "unresolved",
-                    "ambiguous",
-                    "replaced",
-                    "disconnected",
-                    "cyclic"
-                  ]
-                },
-                "message": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "names": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "type": "object",
-                    "properties": {
-                      "source": {
-                        "type": "string"
-                      },
-                      "state": {
-                        "type": "string",
-                        "enum": [
-                          "held",
-                          "pending",
-                          "unbound",
-                          "disconnected",
-                          "ended"
-                        ]
-                      },
-                      "freshness": {
-                        "type": "string",
-                        "enum": [
-                          "current",
-                          "outdated",
-                          "unbound",
-                          "unknown"
-                        ]
-                      },
-                      "samples": {
-                        "type": "array",
-                        "items": {
-                          "type": "object",
-                          "properties": {
-                            "local_revision": {
-                              "$ref": "#/components/schemas/Revision"
-                            },
-                            "source_revision": {
-                              "$ref": "#/components/schemas/Revision"
-                            },
-                            "digest": {
-                              "type": "string"
-                            },
-                            "capture": {
-                              "type": "string",
-                              "enum": [
-                                "sample",
-                                "snapshot"
-                              ]
-                            },
-                            "captured_at": {
-                              "$ref": "#/components/schemas/Timestamp"
-                            },
-                            "ancestry": {
-                              "type": "array",
-                              "items": {
-                                "$ref": "#/components/schemas/MoriAncestor"
-                              }
-                            },
-                            "depth": {
-                              "type": "integer",
-                              "minimum": 1,
-                              "maximum": 9007199254740991
-                            }
-                          },
-                          "required": [
-                            "local_revision",
-                            "source_revision",
-                            "digest",
-                            "capture",
-                            "captured_at",
-                            "ancestry",
-                            "depth"
-                          ]
-                        }
-                      }
-                    },
-                    "required": [
-                      "source",
-                      "state",
-                      "freshness",
-                      "samples"
-                    ]
-                  }
-                }
-              },
-              "required": [
-                "locator",
-                "grant",
-                "notebook",
-                "status",
-                "message",
-                "names"
-              ]
-            }
+              "$ref": "#/components/schemas/MoriLink"
+            },
+            "description": "Every link cell of that revision, by cell id."
           }
         },
         "required": [
           "notebook_id",
           "document_etag",
-          "host",
+          "host_id",
           "links"
-        ]
+        ],
+        "description": "The link cells of one revision of a composite document, and the samples they hold."
       },
-      "MoriAncestor": {
+      "MoriLink": {
         "type": "object",
         "properties": {
-          "host": {
+          "locator": {
+            "type": "string",
+            "description": "The source the link cell names, as its first line spells it."
+          },
+          "grant": {
             "anyOf": [
               {
                 "type": "string"
@@ -3311,28 +3312,220 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "The name of the grant the link reads its source under, or null until it resolves."
           },
-          "notebook_id": {
-            "$ref": "#/components/schemas/NotebookId"
+          "notebook": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MoriLinkedNotebook"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The source notebook, or null until the link resolves."
           },
-          "cell_id": {
-            "$ref": "#/components/schemas/CellId"
+          "status": {
+            "type": "string",
+            "enum": [
+              "resolving",
+              "resolved",
+              "unresolved",
+              "ambiguous",
+              "replaced",
+              "disconnected",
+              "cyclic"
+            ],
+            "description": "Where the link stands. It is `unresolved` until its cell runs the code the document holds, `ambiguous` when more than one granted notebook matches, `replaced` when the path names a notebook with other code, and `cyclic` when a sample would feed the notebook its own output."
           },
-          "name": {
-            "type": "string"
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the link is not resolved, or null when there is nothing to say."
           },
-          "locator": {
-            "type": "string"
+          "names": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/MoriLinkedName"
+            },
+            "description": "The names the cell binds, by local name, and any name an earlier version of it bound whose samples are still read."
           }
         },
         "required": [
-          "host",
+          "locator",
+          "grant",
+          "notebook",
+          "status",
+          "message",
+          "names"
+        ],
+        "description": "One link cell: the source it reads and the names it binds."
+      },
+      "MoriLinkedName": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "The variable of the source the local name reads."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "held",
+              "pending",
+              "unbound",
+              "disconnected",
+              "ended"
+            ],
+            "description": "Whether the link holds a sample of the source's current value: `pending` while the source evaluates it again, `unbound` when the source binds no such name, `ended` when the source's runtime ended, and `disconnected` when the link follows no source."
+          },
+          "freshness": {
+            "type": "string",
+            "enum": [
+              "current",
+              "outdated",
+              "unbound",
+              "unknown"
+            ],
+            "description": "Whether the held sample is current in its source and its source's live runtime holds it. It is `outdated` when its source result is outdated or not live, or derives from a linked revision that is outdated in its own source."
+          },
+          "samples": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MoriLinkSample"
+            },
+            "description": "The samples of this name, the newest last. Older ones stay while a retained execution read their local revision, or while the name still holds it."
+          }
+        },
+        "required": [
+          "source",
+          "state",
+          "freshness",
+          "samples"
+        ],
+        "description": "One name a link cell binds, and the samples it holds of it."
+      },
+      "MoriLinkSample": {
+        "type": "object",
+        "properties": {
+          "local_revision": {
+            "$ref": "#/components/schemas/Revision",
+            "description": "The revision of the local name that holds the sampled bytes."
+          },
+          "source_revision": {
+            "$ref": "#/components/schemas/Revision",
+            "description": "The revision of the source's variable the sample was read at."
+          },
+          "digest": {
+            "type": "string",
+            "description": "The SHA-256 digest of the sampled bytes, in hex."
+          },
+          "capture": {
+            "type": "string",
+            "enum": [
+              "sample",
+              "snapshot"
+            ],
+            "description": "How the source took the bytes: `snapshot` when it held them from the run that bound the value, and `sample` when it read the live value."
+          },
+          "captured_at": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "When the source took the bytes."
+          },
+          "ancestry": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MoriAncestor"
+            },
+            "description": "The source bindings the sampled revision derives from: the revision itself, the revisions its execution read, theirs in turn, and the ancestry of every linked revision among them."
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991,
+            "description": "How many links the sample crossed, one for a terminal source."
+          }
+        },
+        "required": [
+          "local_revision",
+          "source_revision",
+          "digest",
+          "capture",
+          "captured_at",
+          "ancestry",
+          "depth"
+        ],
+        "description": "A source value a link read, and where the value comes from."
+      },
+      "MoriAncestor": {
+        "type": "object",
+        "properties": {
+          "host_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The instance of the composite host serving the cell, as its `mori.links` names it, or null for a host that publishes none."
+          },
+          "notebook_id": {
+            "$ref": "#/components/schemas/NotebookId",
+            "description": "The notebook that holds the cell."
+          },
+          "cell_id": {
+            "$ref": "#/components/schemas/CellId",
+            "description": "The cell that bound the variable."
+          },
+          "name": {
+            "type": "string",
+            "description": "The variable the cell bound. A link cell binds each of its names separately."
+          },
+          "locator": {
+            "type": "string",
+            "description": "The absolute path the link resolved when it attached to the cell's notebook, to show people. It can change while the identity stays."
+          }
+        },
+        "required": [
+          "host_id",
           "notebook_id",
           "cell_id",
           "name",
           "locator"
-        ]
+        ],
+        "description": "A source binding a linked value derives from. `host_id`, `notebook_id`, `cell_id`, and `name` identify it."
+      },
+      "MoriLinkedNotebook": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/NotebookId",
+            "description": "The source notebook's id on its host."
+          },
+          "name": {
+            "type": "string",
+            "description": "The source notebook's name."
+          },
+          "path": {
+            "type": "string",
+            "description": "The source notebook's path in its project."
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "path"
+        ],
+        "description": "The notebook a link resolved its locator to."
       },
       "MoriCompositeEvent": {
         "type": "object",
@@ -3382,60 +3575,71 @@
         "type": "object",
         "properties": {
           "notebook_id": {
-            "$ref": "#/components/schemas/NotebookId"
+            "$ref": "#/components/schemas/NotebookId",
+            "description": "The notebook this record belongs to."
           },
           "document_etag": {
-            "$ref": "#/components/schemas/Etag"
+            "$ref": "#/components/schemas/Etag",
+            "description": "The document revision whose engine markers the entries describe. Equal to the document's `etag` while the record is current."
           },
           "engines": {
             "type": "object",
             "additionalProperties": {
-              "type": "object",
-              "properties": {
-                "status": {
-                  "type": "string",
-                  "enum": [
-                    "idle",
-                    "starting",
-                    "ready",
-                    "unavailable",
-                    "ended"
-                  ]
-                },
-                "version": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "message": {
-                  "anyOf": [
-                    {
-                      "type": "string"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "status",
-                "version",
-                "message"
-              ]
-            }
+              "$ref": "#/components/schemas/MoriCompositeEngine"
+            },
+            "description": "The status of each engine the document's cells name, by marker kind, such as `sql`."
           }
         },
         "required": [
           "notebook_id",
           "document_etag",
           "engines"
-        ]
+        ],
+        "description": "The engines one revision of a composite document uses."
+      },
+      "MoriCompositeEngine": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "idle",
+              "starting",
+              "ready",
+              "unavailable",
+              "ended"
+            ],
+            "description": "Where the engine is: `idle` before a runtime needed it, `unavailable` when it could not start, and `ended` once the runtime that used it stopped or failed."
+          },
+          "version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The engine's version while it runs, or null when it reports none."
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why the engine is unavailable, or null when it is not."
+          }
+        },
+        "required": [
+          "status",
+          "version",
+          "message"
+        ],
+        "description": "The status of one engine a composite document uses."
       },
       "MoriSyntaxEvent": {
         "type": "object",

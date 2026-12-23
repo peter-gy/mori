@@ -67,7 +67,7 @@ const sample = (update: number, source: string) => ({
   captured_at: "2026-11-20T12:00:00Z",
   ancestry: [
     {
-      host: null,
+      host_id: null,
       notebook_id: "n-source",
       cell_id: "rate",
       name: "rate",

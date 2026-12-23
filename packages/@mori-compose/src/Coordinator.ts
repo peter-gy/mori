@@ -13,9 +13,9 @@
  * directly, so every call answers with its result or the problem it was refused with.
  * Each child run is an attempt, admitted in one step under the coordinator's lock:
  * the step checks the run's fence, stages the attempt's blobs, and asks the child to
- * admit the run, which answers with the child run or refuses it. Cancelling, interrupting, and stopping take the same lock, set the
- * fences, and cancel each admitted child run by its id, so a fenced run is never
- * admitted and an interrupt never reaches a successor. Before they answer they apply
+ * admit the run, which answers with the child run or refuses it. Cancelling,
+ * interrupting, and stopping take the same lock, set the fences, and cancel each
+ * admitted child run by its id, so a fenced run is never admitted and an interrupt never reaches a successor. Before they answer they apply
  * every record the children delivered, so a run whose child started before the
  * cancellation already shows it. An attempt ends when its child run completes, when
  * its child runtime has ended, or when its child notebook was deleted. Its run waits
@@ -26,9 +26,11 @@
  * The coordinator follows every child through its host's log, in log order. It ends
  * an attempt when its child run completes, and hands every other record about the
  * child's executions to the composite runtime's {@link Mirror}, which translates it into
- * the composite's own record. A child runtime that ends or is replaced without the
- * coordinator asking ends the composite runtime. A stop ends the composite runtime once
- * every child runtime it started has ended.
+ * the composite's own record. {@link Results} holds that record for the coordinator, the
+ * mirror, and the links alike. A child runtime that ends or is replaced without the
+ * coordinator asking ends the composite runtime at once, and a stop ends it once every
+ * child runtime it started has ended. Both go through one shutdown, which releases the
+ * links and reports the engines ended.
  *
  * @module
  */
@@ -37,7 +39,16 @@ import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
 import type * as Bindings from "@mori/protocol/Bindings";
 import { Features } from "@mori/sql/host";
-import { Context, Deferred, Effect, Exit, Result, Scope, Semaphore } from "effect";
+import {
+  Context,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Result,
+  Scope,
+  Semaphore,
+} from "effect";
 import { marked } from "marked";
 import * as Bundle from "@mori/protocol/Bundle";
 import * as Analysis from "./Analysis.ts";
@@ -49,8 +60,9 @@ import * as Mirror from "./Mirror.ts";
 import * as Syntax from "./Syntax.ts";
 import * as Plan from "./Plan.ts";
 import * as Projection from "./Projection.ts";
-import { failure } from "./Run.ts";
-import type { Attempt, Mirrored, RunState, Segment, Staged } from "./Run.ts";
+import * as Results from "./Results.ts";
+import * as Run from "./Run.ts";
+import type { Attempt, RunState, Segment, Staged } from "./Run.ts";
 import * as Sources from "./Sources.ts";
 import type * as Spool from "./Spool.ts";
 
@@ -64,6 +76,8 @@ export interface Options {
   readonly instance: string;
   /** The most links a linked value may have crossed. Defaults to 8. */
   readonly linkDepth?: number | undefined;
+  /** The longest a link waits for its source at a time. Defaults to five minutes. */
+  readonly linkTimeout?: Duration.Input | undefined;
   /** Declared markers and languages, including engines missing a local program. */
   readonly languages: ReadonlyMap<string, string>;
   readonly engines: ReadonlyArray<{
@@ -75,8 +89,6 @@ export interface Options {
   readonly onCellChange: "autorun" | "lazy";
   readonly save?: Backend.Backend["save"];
 }
-
-type Outcome = Protocol.ExecutionOutcome;
 
 /** What a composite runtime's preparation started: one child runtime per engine. */
 interface Prepared {
@@ -109,27 +121,20 @@ interface Runtime {
     string,
     { readonly child: Child.Child; readonly runtime: Protocol.RuntimeId }
   >;
-  stopping: boolean;
-  ended: boolean;
+  /**
+   * `live` until a stop or a fault. A `stopping` runtime still mirrors what its children
+   * report as they end, and an `ended` one mirrors nothing.
+   */
+  phase: "live" | "stopping" | "ended";
 }
 
 /** Refuses a binding commit the runtime cannot forward to an engine. */
 const refuse = (detail: string) =>
   new Protocol.Problems.InvalidRequestProblem({ detail });
 
-const captureKey = (name: string, revision: Protocol.Revision) =>
-  `${name}\u0000${revision.execution_id}\u0000${revision.update}`;
-
 const now = () => Protocol.Schemas.Timestamp.make(new Date().toISOString());
 
 const infoOf = (run: RunState, cell: string) => run.analysis?.info.get(cell);
-
-const fence = (run: RunState) => {
-  if (!run.fenced) {
-    run.fenced = true;
-    Deferred.doneUnsafe(run.fence, Exit.void);
-  }
-};
 
 /** The foreign names a cell reads, with the cells that define them. */
 const foreignReads = (run: RunState, cell: string) => {
@@ -156,57 +161,16 @@ export const make =
       const locked = <A, E>(effect: Effect.Effect<A, E>) => lock.withPermits(1)(effect);
       const report = ctx.report;
 
-      const results = new Map<string, Plan.Result>();
-      const revisions = new Map<string, Protocol.Revision>();
-      const latest = new Map<string, string>();
-      /**
-       * The execution each cell's latest one replaced, whose value an edited import
-       * cell may carry forward, so its origin outlives its run.
-       */
-      const predecessors = new Map<string, string>();
-      const captures = new Map<
-        string,
-        {
-          readonly digest: string;
-          readonly exec: string;
-          /** How long the export or link read that took the capture lasted. */
-          readonly ms: number | null;
-        }
-      >();
-      const mirrored = new Map<string, Mirrored>();
-      const relations = new Map<string, Mirror.RelationAddress>();
+      const results = Results.make({ report, release: options.spool.release });
       const attempts = new Set<Attempt>();
       const runs = new Map<string, RunState>();
       /** Shutdowns under way, which end child runtimes a later runtime must not reuse. */
       const shutdowns = new Set<Deferred.Deferred<void>>();
       let runtime: Runtime | null = null;
+      const live = () => (runtime?.phase === "live" ? runtime : null);
 
       const projections = new Map<string, Projection.Projection>();
 
-      /** Files a capture of `name` at a composite revision, which plans and bridges read. */
-      const capture = (
-        name: string,
-        revision: Protocol.Revision,
-        digest: string,
-        ms: number | null,
-      ) => {
-        captures.set(captureKey(name, revision), {
-          digest,
-          exec: revision.execution_id,
-          ms,
-        });
-      };
-
-      /** Forgets every capture of a blob the spool no longer holds, so its producer runs again. */
-      const invalidate = (digest: string) => {
-        for (const [key, held] of captures) {
-          if (held.digest === digest) {
-            captures.delete(key);
-          }
-        }
-      };
-
-      /** The records of the live composite runtime for one engine's child. */
       let statusDocument = ctx.document;
       const engineStates = new Map<string, Protocol.Composite["engines"][string]>();
       let graph: Analysis.Result | undefined;
@@ -240,7 +204,7 @@ export const make =
         const linked: Protocol.Links = {
           notebook_id: ctx.notebookId,
           document_etag: statusDocument.etag,
-          host: options.instance,
+          host_id: options.instance,
           links: links.state(statusDocument),
         };
         const next = {
@@ -282,19 +246,10 @@ export const make =
         spool: options.spool,
         context: ctx,
         document: () => ctx.currentDocument?.() ?? statusDocument,
-        runtime: () =>
-          runtime && !runtime.stopping && !runtime.ended ? runtime.id : undefined,
+        runtime: () => live()?.id,
         publish: publishState,
-        revisions,
-        capture,
-        referenced: (name, revision) =>
-          [...mirrored.values()].some((execution) => {
-            const read = execution.reads?.[name];
-            return (
-              read?.execution_id === revision.execution_id &&
-              read.update === revision.update
-            );
-          }) ||
+        results,
+        staged: (name, revision) =>
           [...attempts].some((attempt) => {
             const staged = attempt.bridges.get(name)?.revision;
             return (
@@ -302,9 +257,6 @@ export const make =
               staged.update === revision.update
             );
           }),
-        discard: (name, revision) => {
-          captures.delete(captureKey(name, revision));
-        },
         readers,
         downstream: (cell, name) => {
           const reached = new Set<string>(readers(cell, name));
@@ -320,177 +272,47 @@ export const make =
           return reached;
         },
         instance: options.instance,
-        notebook: ctx.notebookId,
         depth: options.linkDepth ?? 8,
+        patience: Duration.fromInputUnsafe(options.linkTimeout ?? "5 minutes"),
         autorun: options.onCellChange === "autorun",
       });
-      // ---- the public record ---------------------------------------------
-
-      /** Retires a cell's previous public execution, as core does when it plans the next. */
-      const retire = (cell: string) => {
-        const previous = latest.get(cell);
-
-        if (previous !== undefined) {
-          for (const [name, revision] of revisions) {
-            if (revision.execution_id === previous) {
-              revisions.delete(name);
-            }
-          }
-        }
-
-        results.delete(cell);
-      };
-
-      /** Publishes queued executions of `cells` in `run`, caused by `causedById` when given. */
-      const planned = (
-        run: RunState,
-        cells: ReadonlyArray<string>,
-        causedById: Protocol.ExecutionId | null = null,
-      ) =>
-        Effect.gen(function* () {
-          const executions = cells.flatMap((cell) => {
-            const source = run.document.cells.get(cell);
-
-            if (source === undefined) {
-              return [];
-            }
-
-            const exec: Mirrored = {
-              id: Ids.execution(),
-              cell,
-              run,
-              fingerprint: source.code_fingerprint,
-              cause: causedById,
-              started: false,
-              completed: false,
-              output: null,
-              consoles: new Map(),
-            };
-
-            retire(cell);
-
-            const previous = latest.get(cell);
-
-            if (previous !== undefined) {
-              predecessors.set(cell, previous);
-            }
-
-            latest.set(cell, exec.id);
-            mirrored.set(exec.id, exec);
-            run.executions.set(cell, exec);
-
-            return [
-              {
-                id: exec.id,
-                cellId: source.id,
-                codeFingerprint: source.code_fingerprint,
-                causedById,
-              },
-            ];
-          });
-
-          if (executions.length > 0) {
-            yield* report(Backend.Event.Planned({ runId: run.id, executions }));
-          }
-
-          return cells.flatMap((cell) => run.executions.get(cell) ?? []);
-        });
-
-      /** Starts a public execution once, at `at` when a child reported when it began. */
-      const started = (exec: Mirrored, at: Protocol.Timestamp | null = null) =>
-        Effect.suspend(() => {
-          if (exec.started || exec.completed) {
-            return Effect.void;
-          }
-
-          exec.started = true;
-
-          return report(
-            Backend.Event.Started({ executionId: exec.id, at: at ?? undefined }),
-          );
-        });
-
-      /** Completes a public execution once, recording why its readers would skip. */
-      const completed = (
-        exec: Mirrored,
-        outcome: Outcome,
-        dependsOn: Readonly<Record<string, Protocol.Revision | null>> = {},
-        at: Protocol.Timestamp | null = null,
-      ) =>
-        Effect.suspend(() => {
-          if (exec.completed) {
-            return Effect.void;
-          }
-
-          exec.completed = true;
-          exec.reads = dependsOn;
-
-          if (outcome.kind === "succeeded" && runtime !== null) {
-            exec.run.causes.delete(exec.cell);
-            results.set(exec.cell, {
-              execution: exec.id,
-              fingerprint: exec.fingerprint,
-              succeeded: true,
-              dependsOn,
-              runtimeId: runtime.id,
-            });
-          } else if (outcome.kind === "skipped") {
-            const first = outcome.related[0]?.cell_id;
-
-            exec.run.causes.set(exec.cell, {
-              reason: outcome.reason,
-              cause: first === undefined ? exec.cell : first,
-            });
-          } else if (outcome.kind !== "succeeded") {
-            exec.run.failed ||= outcome.kind === "failed";
-            exec.run.causes.set(exec.cell, {
-              reason:
-                outcome.kind === "failed" ? "upstream-failed" : "upstream-stopped",
-              cause: exec.cell,
-            });
-          }
-
-          return report(
-            Backend.Event.Completed({
-              executionId: exec.id,
-              outcome,
-              dependsOn,
-              at: at ?? undefined,
-            }),
-          );
-        });
+      // ---- segments ------------------------------------------------------
 
       /** Publishes a segment's record as it stands now. */
       const publishSegment = (run: RunState, segment: Segment) =>
-        report(
-          Backend.Event.Segment({
-            segment: {
-              id: segment.id,
-              run_id: run.id,
-              engine: segment.engine,
-              execution_ids: [...segment.executions],
-              state: segment.state,
-              started_at: segment.startedAt,
-              completed_at: segment.completedAt,
-              inputs: [...segment.inputs.values()],
-            },
-          }),
-        );
+        report(Backend.Event.Segment({ segment: Run.record(run, segment) }));
 
-      /** Moves a segment to `state`, stamping the time it began or ended. */
-      const move = (run: RunState, segment: Segment, state: "running" | "completed") =>
+      /** Starts a queued segment. */
+      const begin = (run: RunState, segment: Segment) =>
         Effect.suspend(() => {
-          if (segment.state === "completed" || segment.state === state) {
+          if (segment.state.status !== "queued") {
             return Effect.void;
           }
 
-          segment.state = state;
+          segment.state = { status: "running", started_at: now() };
 
-          if (state === "running") {
-            segment.startedAt = now();
-          } else {
-            segment.completedAt = now();
+          return publishSegment(run, segment);
+        });
+
+      /** Completes a segment once. One that never started was cut short. */
+      const complete = (
+        run: RunState,
+        segment: Segment,
+        outcome = Run.outcomeOf(segment),
+      ) =>
+        Effect.suspend(() => {
+          const { state } = segment;
+
+          if (state.status === "completed") {
+            return Effect.void;
           }
+
+          segment.state = {
+            status: "completed",
+            started_at: state.status === "running" ? state.started_at : null,
+            completed_at: now(),
+            outcome: state.status === "running" ? outcome : { kind: "cancelled" },
+          };
 
           return publishSegment(run, segment);
         });
@@ -545,7 +367,12 @@ export const make =
 
           return Effect.forEach(
             run.segments,
-            (segment) => move(run, segment, "completed"),
+            (segment) =>
+              complete(
+                run,
+                segment,
+                message === undefined ? undefined : { kind: "failed", message },
+              ),
             { discard: true },
           ).pipe(
             Effect.andThen(
@@ -578,13 +405,13 @@ export const make =
       /** Ends the composite runtime because a child it relies on is gone or changed. */
       const fault = (reason: string) =>
         Effect.gen(function* () {
-          const current = runtime;
+          const current = live();
 
-          if (current === null || current.ended || current.stopping) {
+          if (current === null) {
             return;
           }
 
-          current.ended = true;
+          current.phase = "ended";
 
           // The runtime exited on its own, so each unfinished run fails with its reason
           // and an execution it started fails indeterminate, since no engine can say
@@ -593,25 +420,31 @@ export const make =
           // cancelled, so the outcome is the same however the fibers interleave.
           for (const run of runs.values()) {
             if (!run.done) {
-              for (const exec of run.executions.values()) {
-                if (exec.started) {
-                  yield* completed(exec, failure("indeterminate", reason));
+              for (const execution of run.executions.values()) {
+                if (execution.state.status === "running") {
+                  yield* results.complete(
+                    execution,
+                    Run.failure("indeterminate", reason),
+                  );
                 }
               }
 
               yield* finish(run, "failed", reason);
             }
 
-            fence(run);
+            Run.fence(run);
           }
 
+          const ending = shutdown(current);
+
           yield* report(Backend.Event.Exited({ runtimeId: current.id, reason }));
-          yield* shutdown(current).pipe(Effect.forkIn(scope));
+          yield* ending.pipe(Effect.forkIn(scope));
         });
 
       /**
-       * Ends every child runtime a composite runtime started and every attempt on them,
-       * then closes its scope.
+       * Releases what a stopped or faulted composite runtime held: its links at once,
+       * then every child runtime it started, every attempt on them, and its scope. It
+       * publishes the links and the engines as each ends.
        *
        * A stop answers once the child runtime has ended. A child whose stop is refused
        * is deleted instead, which ends its runs as surely, and the next run opens a
@@ -622,8 +455,10 @@ export const make =
         const settled = Deferred.makeUnsafe<void>();
 
         shutdowns.add(settled);
+        links.reset();
 
         return Effect.gen(function* () {
+          yield* publishState;
           // A child runtime still starting is among the children once its start settles.
           yield* Effect.forEach([...current.starting.values()], Deferred.await, {
             discard: true,
@@ -656,9 +491,19 @@ export const make =
                 yield* end(attempt);
               }
 
-              revisions.clear();
+              results.begin(null);
+              current.phase = "ended";
             }),
           );
+
+          for (const [kind, engine] of engineStates) {
+            // An engine that never started keeps the reason it is unavailable.
+            if (engine.status === "ready") {
+              engineStates.set(kind, { ...engine, status: "ended" });
+            }
+          }
+
+          yield* publishState;
           yield* Scope.close(current.scope, Exit.void);
         }).pipe(
           Effect.ensuring(
@@ -675,16 +520,10 @@ export const make =
       /** Ends the composite runtime when the child runtime it started ended or was replaced. */
       const correlate = (kind: string, child: Protocol.Runtime) =>
         Effect.gen(function* () {
-          const current = runtime;
+          const current = live();
           const held = current?.children.get(kind);
 
-          if (
-            current === null ||
-            held === undefined ||
-            current.starting.has(kind) ||
-            current.stopping ||
-            current.ended
-          ) {
+          if (current === null || held === undefined || current.starting.has(kind)) {
             return;
           }
 
@@ -722,7 +561,7 @@ export const make =
             return yield* correlate(kind, record.runtime);
           }
 
-          if (current === null || current.ended) {
+          if (current === null || current.phase === "ended") {
             return;
           }
 
@@ -754,23 +593,22 @@ export const make =
 
       // ---- orchestration -------------------------------------------------
 
-      const markdown = (run: RunState, exec: Mirrored) =>
+      const markdown = (run: RunState, exec: Results.Execution) =>
         Effect.gen(function* () {
           const body = infoOf(run, exec.cell)?.parsed.body ?? "";
           const html = marked.parse(body, { async: false });
 
-          yield* started(exec);
-          yield* report(
-            Backend.Event.OutputDisplayed({
-              executionId: exec.id,
-              // The source rides beside the HTML for clients that draw Markdown.
-              media: Bundle.make({
-                "text/html": `<div class="markdown">${html}</div>`,
-                "text/markdown": body,
-              }),
+          yield* results.start(exec);
+          yield* results.display(
+            exec,
+            // The source rides beside the HTML for clients that draw Markdown.
+            Bundle.make({
+              "text/html": `<div class="markdown">${html}</div>`,
+              "text/markdown": body,
             }),
+            null,
           );
-          yield* completed(exec, { kind: "succeeded" });
+          yield* results.complete(exec, { kind: "succeeded" });
         });
 
       /**
@@ -780,18 +618,22 @@ export const make =
        */
       const gate = (run: RunState, cells: ReadonlyArray<string>) =>
         Effect.gen(function* () {
-          const runnable: Array<Mirrored> = [];
+          const runnable: Array<Results.Execution> = [];
 
           for (const cell of cells) {
             const exec = run.executions.get(cell);
             const source = run.document.cells.get(cell);
 
-            if (exec === undefined || source === undefined || exec.completed) {
+            if (
+              exec === undefined ||
+              source === undefined ||
+              exec.state.status === "completed"
+            ) {
               continue;
             }
 
             if (source.config.disabled) {
-              yield* completed(exec, {
+              yield* results.complete(exec, {
                 kind: "skipped",
                 reason: "disabled",
                 message: "This cell is disabled.",
@@ -803,7 +645,7 @@ export const make =
             const held = run.waiting.get(cell);
 
             if (held !== undefined) {
-              yield* completed(exec, {
+              yield* results.complete(exec, {
                 kind: "skipped",
                 reason: "manual",
                 message: `Cell ${held} changes something outside the document, so it runs only when you run it. Run it first.`,
@@ -822,7 +664,7 @@ export const make =
             const blocking = Analysis.blocking(run.analysis?.cells[cell]);
 
             if (blocking !== undefined) {
-              yield* completed(exec, {
+              yield* results.complete(exec, {
                 kind: "failed",
                 error: { ...blocking, name: null, traceback: null },
               });
@@ -833,14 +675,16 @@ export const make =
             const disabled = parents.find(
               (parent) => run.document.cells.get(parent)?.config.disabled === true,
             );
-            const upstream = parents.flatMap((parent) => run.causes.get(parent) ?? []);
+            const upstream = parents.flatMap(
+              (parent) => Run.obstacle(run.executions.get(parent)) ?? [],
+            );
             const cause =
               disabled === undefined
                 ? upstream[0]
                 : { reason: "disabled", cause: disabled };
 
             if (cause !== undefined) {
-              yield* completed(exec, {
+              yield* results.complete(exec, {
                 kind: "skipped",
                 reason: cause.reason,
                 message:
@@ -869,16 +713,11 @@ export const make =
 
       /** Starts a child runtime for `kind` in the composite runtime, unless one is live. */
       const ensureRuntime = Effect.fnUntraced(function* (kind: string) {
-        const current = runtime;
+        const current = live();
         const projection = projections.get(kind);
         const ended = new Child.ChildError({ message: "The runtime ended" });
 
-        if (
-          current === null ||
-          current.ended ||
-          current.stopping ||
-          projection === undefined
-        ) {
+        if (current === null || projection === undefined) {
           return yield* ended;
         }
 
@@ -887,10 +726,9 @@ export const make =
         yield* Effect.forEach([...shutdowns], Deferred.await, { discard: true });
 
         const child = yield* projection.execution;
-        const live = yield* child.live;
         const held = current.children.get(kind);
 
-        if (held !== undefined && live?.id === held) {
+        if (held !== undefined && (yield* child.live)?.id === held) {
           return child;
         }
 
@@ -898,7 +736,7 @@ export const make =
         // shutdown either waits for this start or the start sees the runtime stopping
         // and never begins.
         const settled = yield* Effect.sync(() => {
-          if (current.ended || current.stopping) {
+          if (live() !== current) {
             return null;
           }
 
@@ -946,7 +784,7 @@ export const make =
           Effect.uninterruptible,
         );
 
-        if (current.ended || current.stopping) {
+        if (live() !== current) {
           return yield* ended;
         }
 
@@ -971,7 +809,7 @@ export const make =
 
         const runnable = yield* locked(
           Effect.gen(function* () {
-            const ready: Array<Mirrored> = [];
+            const ready: Array<Results.Execution> = [];
 
             // Cells come in plan order, so a cell that fails here makes its readers
             // later in the step skip.
@@ -983,11 +821,9 @@ export const make =
               }
 
               const missing = foreignReads(run, cell).find((name) => {
-                const revision = revisions.get(name);
+                const revision = results.binding(name)?.revision;
                 const held =
-                  revision === undefined
-                    ? undefined
-                    : captures.get(captureKey(name, revision));
+                  revision === undefined ? undefined : results.capture(name, revision);
 
                 if (revision !== undefined && held !== undefined) {
                   staged.set(name, { revision, digest: held.digest });
@@ -999,9 +835,9 @@ export const make =
               if (missing === undefined) {
                 ready.push(exec);
               } else {
-                yield* completed(
+                yield* results.complete(
                   exec,
-                  failure(
+                  Run.failure(
                     "transfer",
                     run.transfers.get(missing) ??
                       `No capture of ${missing} reached ${kind}`,
@@ -1024,7 +860,9 @@ export const make =
             Effect.forEach(
               runnable,
               (exec) =>
-                run.fenced ? Effect.void : completed(exec, failure("engine", message)),
+                run.fenced
+                  ? Effect.void
+                  : results.complete(exec, Run.failure("engine", message)),
               { discard: true },
             ),
           );
@@ -1145,7 +983,7 @@ export const make =
             Effect.gen(function* () {
               const current = runtime;
 
-              if (run.fenced || current === null || current.ended) {
+              if (run.fenced || current === null || current.phase === "ended") {
                 return { _tag: "Fenced" } as const;
               }
 
@@ -1204,8 +1042,7 @@ export const make =
                     digest: held.digest,
                     encoding: blob.handle.endsWith(".arrow") ? "arrow" : "json",
                     bytes: blob.bytes,
-                    capture_ms:
-                      captures.get(captureKey(name, held.revision))?.ms ?? null,
+                    capture_ms: results.capture(name, held.revision)?.ms ?? null,
                     materialize_ms: null,
                   });
                 }
@@ -1241,13 +1078,13 @@ export const make =
 
         yield* locked(
           Effect.forEach(
-            runnable.filter((exec) => !exec.completed),
+            runnable.filter((exec) => exec.state.status !== "completed"),
             (exec) =>
               run.fenced
                 ? Effect.void
-                : completed(
+                : results.complete(
                     exec,
-                    failure(
+                    Run.failure(
                       "indeterminate",
                       `The ${kind} engine did not run this cell`,
                     ),
@@ -1283,10 +1120,11 @@ export const make =
               requested: run.requested,
               mode: options.onCellChange,
               state: {
-                results,
-                revisions,
-                runtimeId: current?.id ?? "",
-                captured: (name, revision) => captures.has(captureKey(name, revision)),
+                latest: results.latest,
+                revision: (name) => results.binding(name)?.revision,
+                runtimeId: current?.id,
+                captured: (name, revision) =>
+                  results.capture(name, revision) !== undefined,
                 loaded: (engine, name, revision) => {
                   const held = current?.loaded.get(engine)?.get(name)?.revision;
 
@@ -1299,17 +1137,13 @@ export const make =
             });
 
             run.waiting = made.waiting;
-            yield* planned(run, made.cells);
+            yield* Run.plan(results, run, made.cells);
 
             run.segments = made.steps.map((step): Segment => ({
               id: Ids.make("seg"),
               engine: step.engine,
-              executions: step.cells.flatMap(
-                (cell) => run.executions.get(cell)?.id ?? [],
-              ),
-              state: "queued",
-              startedAt: null,
-              completedAt: null,
+              executions: step.cells.flatMap((cell) => run.executions.get(cell) ?? []),
+              state: { status: "queued" },
               inputs: new Map(),
             }));
 
@@ -1328,7 +1162,7 @@ export const make =
             break;
           }
 
-          yield* move(run, record, "running");
+          yield* begin(run, record);
 
           if (step.engine === "md") {
             for (const exec of yield* locked(gate(run, step.cells))) {
@@ -1345,26 +1179,19 @@ export const make =
               if (!cell || !generation || run.fenced) {
                 continue;
               }
-              yield* started(exec);
+              yield* results.start(exec);
               const result = yield* Effect.result(
-                unlessFenced(
-                  run,
-                  links.run(
-                    cell,
-                    generation,
-                    exec.id,
-                    () =>
-                      (exec.completed || !run.fenced) &&
-                      latest.get(exec.cell) === exec.id,
-                  ),
-                ),
+                unlessFenced(run, links.run(cell, generation, exec)),
               );
-              yield* completed(
+              yield* results.complete(
                 exec,
                 run.fenced
                   ? { kind: "cancelled" }
                   : Result.isFailure(result)
-                    ? failure(result.failure.kind, result.failure.message)
+                    ? Run.failure(
+                        result.failure.kind === "link-cycle" ? "link-cycle" : "link",
+                        result.failure.message,
+                      )
                     : { kind: "succeeded" },
               );
             }
@@ -1374,12 +1201,12 @@ export const make =
             yield* segment(run, step, record);
           }
 
-          yield* move(run, record, "completed");
+          yield* complete(run, record);
         }
 
         yield* finish(
           run,
-          run.fenced ? "cancelled" : run.failed ? "failed" : "succeeded",
+          run.fenced ? "cancelled" : Run.failed(run) ? "failed" : "succeeded",
         );
       });
 
@@ -1419,7 +1246,7 @@ export const make =
       const backend: Backend.Backend<Prepared> = {
         queryRelation: (executionId, revision, query) =>
           Effect.suspend(() => {
-            const held = relations.get(executionId);
+            const held = results.execution(executionId)?.table;
             if (
               !held ||
               held.descriptor.revision !== revision ||
@@ -1438,7 +1265,7 @@ export const make =
           }),
         exportRelation: (executionId, revision, selection, destination) =>
           Effect.suspend(() => {
-            const held = relations.get(executionId);
+            const held = results.execution(executionId)?.table;
             if (!held || held.descriptor.revision !== revision || held.child.lost()) {
               return Effect.succeed(false);
             }
@@ -1462,7 +1289,7 @@ export const make =
         services: Context.make(Features.SqlEngine, {
           selection: (_document, executionId, revision, selection) =>
             Effect.suspend(() => {
-              const held = relations.get(executionId);
+              const held = results.execution(executionId)?.table;
               if (
                 !held ||
                 held.descriptor.revision !== revision ||
@@ -1488,15 +1315,9 @@ export const make =
         }),
         commitBinding: (id, value) =>
           Effect.gen(function* () {
-            const current = runtime;
+            const current = live();
             const target = current?.bindings.get(id);
-            if (
-              !current ||
-              current.ended ||
-              current.stopping ||
-              !target?.child.bindings ||
-              !target.child.commitBinding
-            ) {
+            if (!current || !target?.child.bindings || !target.child.commitBinding) {
               return yield* refuse(`No engine of this runtime offers ${id}`);
             }
             const held = (yield* target.child.bindings).find(
@@ -1545,7 +1366,7 @@ export const make =
         ),
         readValue: (name, revision, accept) =>
           Effect.gen(function* () {
-            const captured = captures.get(captureKey(name, revision));
+            const captured = results.capture(name, revision);
             if (captured) {
               return yield* options.spool
                 .read(captured.digest, accept)
@@ -1555,10 +1376,11 @@ export const make =
                   ),
                 );
             }
-            if (!runtime || runtime.ended || runtime.stopping) {
+            const current = live();
+            if (current === null) {
               return null;
             }
-            return yield* runtime.mirror
+            return yield* current.mirror
               .read(name, revision, accept)
               .pipe(
                 Effect.mapError(
@@ -1694,30 +1516,22 @@ export const make =
               ),
               starting: new Map(),
               mirror: Mirror.make({
-                runtimeId,
                 projections,
                 spool: options.spool,
-                relations,
-                revisions,
+                results,
                 bindings: new Set(forwarded.keys()),
                 attempt: attemptOf,
-                capture,
-                invalidate,
                 report,
-                planned,
-                started,
-                completed,
                 publishSegment,
               }),
               loaded: new Map(),
               bindings: forwarded,
-              stopping: false,
-              ended: false,
+              phase: "live",
             };
 
             runtime = current;
             prepared.adopt();
-            revisions.clear();
+            results.begin(runtimeId);
             engineStates.clear();
 
             for (const { kind, runtime: started } of prepared.children) {
@@ -1751,7 +1565,11 @@ export const make =
           Effect.gen(function* () {
             const current = runtime;
 
-            if (current === null || current.id !== runtimeId || current.ended) {
+            if (
+              current === null ||
+              current.id !== runtimeId ||
+              current.phase === "ended"
+            ) {
               return yield* report(Backend.Event.Stopped({ runtimeId }));
             }
 
@@ -1759,31 +1577,25 @@ export const make =
             // admission takes, so no work the stop found unstarted ever starts.
             yield* locked(
               Effect.gen(function* () {
-                current.stopping = true;
+                current.phase = "stopping";
 
                 for (const run of runs.values()) {
-                  fence(run);
+                  Run.fence(run);
                 }
 
                 yield* revoke(() => true);
               }),
             );
-            yield* Effect.gen(function* () {
-              yield* shutdown(current);
-              current.ended = true;
-              links.reset();
-              for (const [kind, engine] of engineStates) {
-                engineStates.set(kind, { ...engine, status: "ended" });
-              }
-              yield* publishState;
-              yield* report(Backend.Event.Stopped({ runtimeId }));
-            }).pipe(Effect.forkIn(scope));
+            yield* shutdown(current).pipe(
+              Effect.andThen(report(Backend.Event.Stopped({ runtimeId }))),
+              Effect.forkIn(scope),
+            );
           }),
         runCells: ({ runId, document, cellIds }) =>
           Effect.gen(function* () {
             const current = runtime;
 
-            if (current === null || current.ended) {
+            if (current === null || current.phase === "ended") {
               return yield* report(
                 Backend.Event.RunDone({
                   runId,
@@ -1801,10 +1613,8 @@ export const make =
               fence: Deferred.makeUnsafe<void>(),
               analysis: null,
               executions: new Map(),
-              causes: new Map(),
               waiting: new Map(),
               transfers: new Map(),
-              failed: false,
               done: false,
               segments: [],
             };
@@ -1821,7 +1631,7 @@ export const make =
                 return;
               }
 
-              fence(run);
+              Run.fence(run);
               yield* revoke((attempt) => attempt.run === run);
             }),
           ),
@@ -1830,7 +1640,7 @@ export const make =
         interrupt: locked(
           Effect.gen(function* () {
             for (const run of runs.values()) {
-              fence(run);
+              Run.fence(run);
             }
 
             yield* revoke(() => true);
@@ -1861,41 +1671,10 @@ export const make =
           locked(
             Effect.gen(function* () {
               runs.delete(runId);
-
-              for (const [id, relation] of relations) {
-                if (relation.run === runId) {
-                  relations.delete(id);
-                }
-              }
-
-              for (const [id, exec] of mirrored) {
-                if (exec.run.id !== runId) {
-                  continue;
-                }
-
-                mirrored.delete(id);
-                yield* options.spool.release(`revision:${id}`);
-
-                for (const [key, held] of captures) {
-                  if (held.exec === id) {
-                    captures.delete(key);
-                  }
-                }
-              }
-
-              // An origin stays while a binding still holds a revision it names, or
-              // while its execution is the one a cell's latest replaced.
-              const replaced = new Set(predecessors.values());
-
-              runtime?.mirror.forget(
-                runId,
-                (origin) =>
-                  mirrored.has(origin) ||
-                  replaced.has(origin) ||
-                  [...revisions.values()].some(
-                    (revision) => revision.execution_id === origin,
-                  ),
-              );
+              yield* results.forget(runId);
+              runtime?.mirror.forget(runId);
+              // A link keeps publishing the older samples a released result read.
+              links.changed();
             }),
           ),
         analyze: (document) =>
@@ -1908,13 +1687,7 @@ export const make =
             Effect.tap(() =>
               locked(
                 Effect.sync(() => {
-                  for (const cell of latest.keys()) {
-                    if (!document.cells.has(cell)) {
-                      retire(cell);
-                      latest.delete(cell);
-                      predecessors.delete(cell);
-                    }
-                  }
+                  results.keep(document);
                 }),
               ),
             ),

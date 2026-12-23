@@ -11,29 +11,45 @@
  * that crossed more links than the host's bound is refused the same way, which stops a
  * chain of distinct updates that ancestry published too late to catch.
  *
+ * A link belongs to one execution of one cell's code, so an edit of the cell or another
+ * run of it ends the link. The samples it committed stay in the notebook's record while
+ * a retained result read them or a name still holds them, since a composite that links
+ * this notebook traces its own samples through them.
+ *
+ * A link that runs waits for its source outside the notebook's own work, so other links
+ * keep following their sources meanwhile, and {@link Sources} bounds each wait.
+ *
  * @module
  */
-import * as Backend from "@mori/core/Backend";
+import type * as Backend from "@mori/core/Backend";
 import type * as Document from "@mori/core/Document";
 import * as Protocol from "@mori/core/Protocol";
 import * as Freshness from "@mori/clients/Freshness";
 import * as Crypto from "node:crypto";
 import * as Session from "@mori/clients/Session";
+import type { Duration } from "effect";
 import { Data, Effect, Queue, Scope, Semaphore, Schema, Result } from "effect";
 import * as Grammar from "./Grammar.ts";
 import * as Rerun from "./internal/rerun.ts";
+import * as Results from "./Results.ts";
 import * as Sources from "./Sources.ts";
 import type * as Spool from "./Spool.ts";
 
 type State = Protocol.Links["links"][string];
 type Name = State["names"][string];
 type Sample = Name["samples"][number];
+/** The samples a name held in links that ended, oldest first. */
+interface Past {
+  readonly source: string;
+  readonly samples: ReadonlyArray<Sample>;
+}
 interface Link {
   readonly cell: Document.Cell;
   readonly definition: Grammar.Link;
   readonly runtime: Protocol.RuntimeId;
-  readonly execution: Protocol.ExecutionId;
-  readonly active: () => boolean;
+  readonly execution: Results.Execution;
+  /** Whether its execution still runs, which settles the link's first samples itself. */
+  running: boolean;
   binding?: Sources.Binding;
   generation?: string | undefined;
   /** The runs the link owes: of its own cell, and of the cells that read its names. */
@@ -49,37 +65,34 @@ interface Link {
   >;
 }
 
-/** Why a link did not bind its names, with `link-cycle` for a sample that fed back. */
+/**
+ * Why a link did not bind its names, with `link-cycle` for a sample that fed back and
+ * `moved` for a source that bound a name again meanwhile.
+ */
 export class LinkError extends Data.TaggedError("LinkError")<{
-  readonly kind: "link" | "link-cycle";
+  readonly kind: "link" | "link-cycle" | "moved";
   readonly message: string;
 }> {}
 
 export interface Options {
   readonly sources: Sources.Sources;
   readonly spool: Spool.Spool;
-  readonly context: Backend.Context;
+  readonly context: Pick<Backend.Context, "notebookId" | "schedule" | "updateConfig">;
   readonly document: () => Document.State;
   readonly runtime: () => Protocol.RuntimeId | undefined;
   readonly publish: Effect.Effect<void>;
-  readonly revisions: Map<string, Protocol.Revision>;
-  readonly capture: (
-    name: string,
-    revision: Protocol.Revision,
-    digest: string,
-    ms: number,
-  ) => void;
-  readonly referenced: (name: string, revision: Protocol.Revision) => boolean;
-  readonly discard: (name: string, revision: Protocol.Revision) => void;
+  readonly results: Results.Results;
+  /** Whether a bridge under way loads `name` at `revision`. */
+  readonly staged: (name: string, revision: Protocol.Revision) => boolean;
   readonly readers: (cell: string, name: string) => ReadonlyArray<Protocol.CellId>;
   /** The cells that read `name` from link `cell`, directly or through other cells. */
   readonly downstream: (cell: string, name: string) => ReadonlySet<string>;
   /** The composite host's instance, which names its cells in ancestry. */
   readonly instance: string;
-  /** This notebook, which names its cells in ancestry. */
-  readonly notebook: Protocol.NotebookId;
   /** The most links a sample may have crossed. */
   readonly depth: number;
+  /** The longest a link waits for its source at a time. */
+  readonly patience: Duration.Duration;
   readonly autorun: boolean;
 }
 const problem = (cause: unknown, kind: LinkError["kind"] = "link") =>
@@ -131,36 +144,17 @@ const revisionOf = (
 /** The source notebook a binding names within one source host session. */
 const identity = (binding: Sources.Binding) =>
   JSON.stringify([binding.grant.name, binding.notebook.id]);
-/**
- * Waits until the source has published the provenance of every name it binds, which a
- * composite source does just after binding a revision and any source does once the
- * execution that bound it completes.
- */
-const traced = (binding: Sources.Binding, names: ReadonlyArray<string>) =>
-  Effect.callback<void>((resume) => {
-    const known = () =>
-      names.every((name) => {
-        const v = Sources.variable(binding, name);
-        return (
-          v === undefined || Sources.provenance(binding, name, v.revision) !== undefined
-        );
-      });
-    if (known()) {
-      resume(Effect.void);
-      return;
-    }
-    const detach = binding.session.subscribe(() => {
-      if (known()) {
-        detach();
-        resume(Effect.void);
-      }
-    });
-    return Effect.sync(detach);
-  });
 
 export const make = Effect.fnUntraced(function* (options: Options) {
   const scope = yield* Scope.Scope;
+  const results = options.results;
+  const reader: Sources.Reader = {
+    notebook: options.context.notebookId,
+    patience: options.patience,
+  };
   const links = new Map<string, Link>();
+  /** What the ended links of each cell sampled that something still reads, by name. */
+  const past = new Map<string, Map<string, Past>>();
   /** The source notebook each link cell last committed a sample of in this session. */
   const committed = new Map<string, string>();
   /**
@@ -184,21 +178,68 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const changed = () => {
     Queue.offerUnsafe(wake, undefined);
   };
+  /** Keeps a link's start and its commits apart. No wait on a source holds it. */
   const permit = yield* Semaphore.make(1);
+  const describes = (link: Link, document: Document.State) =>
+    document.cells.get(link.cell.id)?.code_fingerprint === link.cell.code_fingerprint;
   const current = (link: Link) =>
     links.get(link.cell.id) === link &&
     options.runtime() === link.runtime &&
-    options.document().cells.get(link.cell.id)?.code_fingerprint ===
-      link.cell.code_fingerprint &&
-    link.active();
+    describes(link, options.document()) &&
+    results.latest(link.cell.id) === link.execution;
+
+  /** Whether a result read this sample or is about to, or its name still holds it. */
+  const read = (local: string, { local_revision: revision }: Sample) =>
+    results.reads(local, revision) || options.staged(local, revision);
+
+  /** What `cell` sampled in links that ended, `ending` among them, that is still read. */
+  const pastOf = (cell: string, ending?: Link) => {
+    const kept = new Map<string, Past>();
+    const add = (local: string, source: string, samples: ReadonlyArray<Sample>) => {
+      const still = samples.filter((sample) => read(local, sample));
+
+      if (still.length > 0) {
+        kept.set(local, {
+          source,
+          samples: [...(kept.get(local)?.samples ?? []), ...still],
+        });
+      }
+    };
+
+    for (const [local, { source, samples }] of past.get(cell) ?? []) {
+      add(local, source, samples);
+    }
+    for (const [local, { source, samples }] of ending?.names ?? []) {
+      add(local, source, samples);
+    }
+
+    return kept;
+  };
+
+  /** Drops the past samples of `cell` nothing reads, after adding those of `ending`. */
+  const prune = (cell: string, ending?: Link) => {
+    const kept = pastOf(cell, ending);
+
+    if (kept.size > 0) {
+      past.set(cell, kept);
+    } else {
+      past.delete(cell);
+    }
+  };
+
+  /** Ends a link: it stops following its source, and its samples join the cell's past. */
   const clear = (link: Link) => {
     link.binding?.close();
-    links.delete(link.cell.id);
+
+    if (links.get(link.cell.id) === link) {
+      prune(link.cell.id, link);
+      links.delete(link.cell.id);
+    }
   };
   yield* Effect.addFinalizer(() =>
     Effect.sync(() => {
       for (const link of links.values()) {
-        clear(link);
+        link.binding?.close();
       }
       options.sources.close();
     }),
@@ -212,8 +253,23 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         continue;
       }
       const definition = Grammar.link(parsed);
-      const link = links.get(cell.id);
+      const held = links.get(cell.id);
+      // A link of code the document no longer holds says nothing about the new code.
+      const link = held !== undefined && describes(held, doc) ? held : undefined;
       const binding = link?.binding;
+      const names = new Map<string, Name>(
+        link?.names ??
+          (typeof definition === "string" ? [] : [...definition.names]).map(
+            ([local, source]) => [local, blank(source)],
+          ),
+      );
+      for (const [local, { source, samples }] of pastOf(
+        cell.id,
+        link === undefined ? held : undefined,
+      )) {
+        const name = names.get(local) ?? blank(source);
+        names.set(local, { ...name, samples: [...samples, ...name.samples] });
+      }
       output.push([
         cell.id,
         {
@@ -222,16 +278,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           message: link?.message ?? null,
           grant: binding?.grant.name ?? null,
           notebook: binding?.notebook ?? null,
-          names: link
-            ? Object.fromEntries(link.names)
-            : typeof definition === "string"
-              ? {}
-              : Object.fromEntries(
-                  [...definition.names].map(([local, source]) => [
-                    local,
-                    blank(source),
-                  ]),
-                ),
+          names: Object.fromEntries(names),
         },
       ]);
     }
@@ -244,24 +291,22 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     source: string,
     binding: Sources.Binding,
   ) =>
-    Sources.take(
-      binding,
-      source,
+    Sources.take(binding, {
+      name: source,
       local,
-      options.spool,
-      "revision:" + link.execution,
-    ).pipe(
-      Effect.map((sampled) => ({ sampled, local })),
-      Effect.mapError((error) => problem(error)),
-    );
+      spool: options.spool,
+      owner: Results.owner(link.execution.id),
+      reader,
+      follow: link.running,
+    }).pipe(Effect.map((sampled) => ({ sampled, local })));
 
   /** Why a sample of `local` with `provenance` would feed this notebook its own output. */
   const refusal = (link: Link, local: string, provenance: Sources.Provenance) => {
     const downstream = options.downstream(link.cell.id, local);
     const fed = provenance.ancestry.find(
       (ancestor) =>
-        ancestor.host === options.instance &&
-        ancestor.notebook_id === options.notebook &&
+        ancestor.host_id === options.instance &&
+        ancestor.notebook_id === options.context.notebookId &&
         (ancestor.cell_id === link.cell.id
           ? ancestor.name === local
           : downstream.has(ancestor.cell_id)),
@@ -285,16 +330,18 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     link: Link,
     names: ReadonlyArray<readonly [local: string, source: string]>,
     binding: Sources.Binding,
-    initial: boolean,
   ) =>
     Effect.forEach(names, ([local, source]) =>
       transfer(link, local, source, binding),
     ).pipe(
+      Effect.mapError((error) =>
+        problem(error, error.kind === "moved" ? "moved" : "link"),
+      ),
       Effect.flatMap((values) =>
-        Effect.uninterruptible(install(link, values, initial)),
+        permit.withPermits(1)(Effect.uninterruptible(install(link, values))),
       ),
       Effect.onError(() =>
-        options.spool.release("revision:" + link.execution, held(link)),
+        options.spool.release(Results.owner(link.execution.id), held(link)),
       ),
     );
 
@@ -309,7 +356,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const install = Effect.fnUntraced(function* (
     link: Link,
     values: ReadonlyArray<Effect.Success<ReturnType<typeof transfer>>>,
-    initial: boolean,
   ) {
     const binding = link.binding;
     if (!binding || !current(link)) {
@@ -324,7 +370,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         v?.revision.execution_id !== sampled.source_revision.execution_id ||
         v.revision.update !== sampled.source_revision.update
       ) {
-        return yield* problem("The source revision moved before commit");
+        return yield* problem("The source revision moved before commit", "moved");
       }
       const sourceCell = binding.session.state.executions.get(
         sampled.variable.execution_id,
@@ -335,7 +381,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         sampled.source_revision,
       );
       if (provenance === undefined) {
-        return yield* problem("The source's provenance moved before commit");
+        return yield* problem("The source's provenance moved before commit", "moved");
       }
       const refused = refusal(link, local, provenance);
       if (refused !== undefined) {
@@ -353,15 +399,22 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       const blob = sampled.blob;
       const name = link.names.get(local) ?? blank(sampled.variable.name);
       const previous = name.samples.at(-1);
-      const bound = options.revisions.get(local);
-      const updated = bound?.execution_id === link.execution;
+      const bound = results.binding(local);
+      const updated = bound?.execution === link.execution.id;
       const same = updated && previous?.digest === blob.digest;
-      const localRevision = {
-        execution_id: link.execution,
-        update: updated ? bound.update + (same ? 0 : 1) : 0,
-      };
-      options.capture(local, localRevision, blob.digest, sampled.ms);
-      options.revisions.set(local, localRevision);
+      const update = updated ? bound.revision.update + (same ? 0 : 1) : 0;
+      const localRevision = { execution_id: link.execution.id, update };
+      results.file(local, localRevision, blob.digest, sampled.ms);
+      if (!same) {
+        const info = {
+          name: local,
+          type: sampled.variable.type,
+          preview: sampled.variable.preview,
+        };
+        yield* updated
+          ? results.update(info, update)
+          : results.bind(link.execution, info);
+      }
       const sample: Sample = {
         local_revision: localRevision,
         source_revision: sampled.source_revision,
@@ -386,35 +439,26 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             if (old.local_revision.update === localRevision.update) {
               return false;
             }
-            if (options.referenced(local, old.local_revision)) {
+            if (read(local, old)) {
               return true;
             }
-            options.discard(local, old.local_revision);
+            results.discard(local, old.local_revision);
             return false;
           }),
           sample,
         ],
       });
       if (!same) {
-        const info = {
-          name: local,
-          type: sampled.variable.type,
-          preview: sampled.variable.preview,
-        };
-        yield* options.context.report(
-          updated
-            ? Backend.Event.VariableUpdated({ ...info, runtimeId: link.runtime })
-            : Backend.Event.VariableBound({ ...info, executionId: link.execution }),
-        );
-        if (!initial) {
-          for (const reader of options.readers(link.cell.id, local)) {
-            readers.add(reader);
+        // The run that made the link plans the readers of its first samples itself.
+        if (!link.running) {
+          for (const cell of options.readers(link.cell.id, local)) {
+            readers.add(cell);
           }
           fresh.push(revisionOf(local, localRevision));
         }
       }
     }
-    yield* options.spool.release("revision:" + link.execution, held(link));
+    yield* options.spool.release(Results.owner(link.execution.id), held(link));
     link.status = "resolved";
     link.message = null;
     link.generation = binding.session.state.runtime?.id;
@@ -458,26 +502,26 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     }
   });
 
+  /**
+   * Runs a link cell: resolves its source, waits for the source to bind and trace every
+   * name, and commits the first samples. A link that fails stays, so it can run again
+   * once its source binds what it lacked. A cancelled one ends.
+   */
   const run = Effect.fnUntraced(function* (
     cell: Document.Cell,
     runtime: Protocol.RuntimeId,
-    execution: Protocol.ExecutionId,
-    active: () => boolean,
+    execution: Results.Execution,
   ) {
     const definition = Grammar.link(Grammar.parse(cell.code));
     if (typeof definition === "string") {
       return yield* problem(definition);
-    }
-    const previous = links.get(cell.id);
-    if (previous) {
-      clear(previous);
     }
     const link: Link = {
       cell,
       definition,
       runtime,
       execution,
-      active,
+      running: true,
       status: "resolving",
       message: null,
       names: new Map(
@@ -487,7 +531,33 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       waiting: new Set(),
       owed: { link: Rerun.initial, readers: Rerun.initial },
     };
-    links.set(cell.id, link);
+    yield* permit.withPermits(1)(
+      Effect.sync(() => {
+        const previous = links.get(cell.id);
+        if (previous) {
+          clear(previous);
+        }
+        links.set(cell.id, link);
+      }),
+    );
+    yield* settle(link).pipe(
+      Effect.onInterrupt(() =>
+        Effect.andThen(
+          Effect.sync(() => clear(link)),
+          options.publish,
+        ),
+      ),
+      Effect.ensuring(
+        Effect.sync(() => {
+          link.running = false;
+          changed();
+        }),
+      ),
+    );
+  });
+
+  const settle = Effect.fnUntraced(function* (link: Link) {
+    const { definition } = link;
     yield* options.publish;
     // A resolve that throws, as when the source catalog's stream failed, settles the
     // link disconnected with the failure.
@@ -508,30 +578,34 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       yield* options.publish;
       return yield* problem(resolved.message);
     }
-    link.binding = resolved.binding;
+    const binding = resolved.binding;
+    link.binding = binding;
     if (!current(link)) {
-      resolved.binding.close();
+      binding.close();
       return yield* problem("The link changed during resolution");
     }
-    if (replaced(options.document(), link, resolved.binding)) {
+    if (replaced(options.document(), link, binding)) {
       link.status = "replaced";
       link.message =
         "The source document changed. Edit the link to confirm the binding.";
       yield* options.publish;
       return yield* problem(link.message);
     }
-    yield* Sources.prepare(
-      resolved.binding,
-      [...definition.names.values()],
-      options.context.notebookId,
+    const sources = [...definition.names.values()];
+    yield* Sources.prepare(binding, sources, reader).pipe(
+      Effect.andThen(Sources.traced(binding, sources, reader)),
+      Effect.ensuring(
+        Effect.sync(() => {
+          for (const source of sources) {
+            if (Sources.variable(binding, source) === undefined) {
+              link.waiting.add(source);
+            }
+          }
+        }),
+      ),
+      Effect.mapError((error) => problem(error)),
     );
-    yield* traced(resolved.binding, [...definition.names.values()]);
-    for (const source of definition.names.values()) {
-      if (Sources.variable(resolved.binding, source) === undefined) {
-        link.waiting.add(source);
-      }
-    }
-    yield* commit(link, [...definition.names], resolved.binding, true);
+    yield* commit(link, [...definition.names], binding);
   });
 
   /**
@@ -589,11 +663,34 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     );
   });
 
+  /** Drops the older samples of a live link that no result reads any more. */
+  const trim = Effect.fnUntraced(function* (link: Link) {
+    let dropped = false;
+    for (const [local, name] of link.names) {
+      const samples = name.samples.filter((sample, index) => {
+        const kept = index === name.samples.length - 1 || read(local, sample);
+        if (!kept) {
+          results.discard(local, sample.local_revision);
+        }
+        return kept;
+      });
+      if (samples.length < name.samples.length) {
+        dropped = true;
+        link.names.set(local, { ...name, samples });
+      }
+    }
+    if (dropped) {
+      yield* options.spool.release(Results.owner(link.execution.id), held(link));
+    }
+  });
+
   const refresh = Effect.fnUntraced(function* (link: Link) {
     if (!current(link)) {
       clear(link);
+      yield* options.publish;
       return;
     }
+    yield* trim(link);
     let binding = link.binding;
     if (link.status === "replaced") {
       return;
@@ -704,21 +801,15 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             : pending
               ? "pending"
               : "unbound";
-        if (
-          status === "unbound" &&
-          options.revisions.get(local)?.execution_id === link.execution
-        ) {
-          options.revisions.delete(local);
-          yield* options.context.report(
-            Backend.Event.VariableUnbound({ runtimeId: link.runtime, name: local }),
-          );
+        if (status === "unbound") {
+          yield* results.unbind(local, link.execution.id);
         }
         link.names.set(local, {
           ...name,
           state: status,
           freshness: status === "unbound" ? "unbound" : "unknown",
         });
-      } else if (!options.revisions.has(local)) {
+      } else if (results.binding(local) === undefined) {
         lacking.push(revisionOf(name.source, v.revision));
       } else if (
         (v.revision.execution_id !== held.source_revision.execution_id ||
@@ -728,9 +819,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         Sources.provenance(binding, name.source, v.revision) !== undefined
       ) {
         const result = yield* Effect.result(
-          commit(link, [[local, name.source]], binding, false),
+          commit(link, [[local, name.source]], binding),
         );
-        if (Result.isFailure(result) && result.failure.kind !== "link-cycle") {
+        // A source that moved on wakes the link again with its newer revision.
+        if (Result.isFailure(result) && result.failure.kind === "link") {
           link.names.set(local, {
             ...name,
             state: "disconnected",
@@ -761,25 +853,39 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     yield* ask(link, "readers");
     yield* options.publish;
   });
-  yield* Queue.take(wake).pipe(
-    Effect.andThen(
-      Effect.suspend(() =>
-        permit.withPermits(1)(
-          Effect.forEach([...links.values()], refresh, { discard: true }),
-        ),
-      ),
-    ),
-    Effect.forever,
-    Effect.forkScoped,
-  );
+  /** Refreshes every link that is not running, and drops what no cell or result needs. */
+  const pass = Effect.gen(function* () {
+    const { cells } = options.document();
+    for (const id of committed.keys()) {
+      if (!cells.has(Protocol.Schemas.CellId.make(id))) {
+        committed.delete(id);
+      }
+    }
+    for (const id of past.keys()) {
+      prune(id);
+      if (!cells.has(Protocol.Schemas.CellId.make(id))) {
+        past.delete(id);
+      }
+    }
+    for (const link of links.values()) {
+      if (!link.running) {
+        yield* refresh(link);
+      }
+    }
+    yield* options.publish;
+  });
+  yield* Queue.take(wake).pipe(Effect.andThen(pass), Effect.forever, Effect.forkScoped);
   return {
     state,
-    run: (...args: Parameters<typeof run>) => permit.withPermits(1)(run(...args)),
+    run,
     changed,
+    /** Ends every link and forgets its samples, as a runtime does when it ends. */
     reset: () => {
       for (const link of links.values()) {
-        clear(link);
+        link.binding?.close();
       }
+      links.clear();
+      past.clear();
     },
   };
 });
