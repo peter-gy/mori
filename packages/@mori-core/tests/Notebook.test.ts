@@ -1,5 +1,6 @@
 import { describe as group, expect, it } from "@effect/vitest";
 import { Deferred, Effect, Exit, Fiber, Scope } from "effect";
+import { TestClock } from "effect/testing";
 import * as Backend from "../src/Backend.ts";
 import * as Document from "../src/Document.ts";
 import * as Host from "../src/Host.ts";
@@ -1083,7 +1084,7 @@ group("documents", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.live("publishes analysis only for the revision that is still current", () =>
+  it.effect("publishes analysis only for the revision that is still current", () =>
     Effect.gen(function* () {
       const { host, notebook } = yield* setup({ mock: { analysisDelay: 50 } });
       const stream = yield* open(host);
@@ -1101,7 +1102,14 @@ group("documents", () => {
         });
       }
 
-      const events = yield* stream.until((entry) => entry.event === "analysis");
+      // The analysis of the first document was under way during both edits, and the one
+      // after it reads the last document.
+      const published = yield* Effect.forkChild(
+        stream.until((entry) => entry.event === "analysis"),
+      );
+      yield* TestClock.adjust("50 millis");
+      yield* TestClock.adjust("50 millis");
+      const events = yield* Fiber.join(published);
       const document = yield* notebook.document;
       const analysis = body<Protocol.Analysis>(events.at(-1)!);
       expect(analysis.document_etag).toBe(document.etag);

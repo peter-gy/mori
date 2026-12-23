@@ -45,6 +45,9 @@ const budget = new Map([
   ["compose", 2],
 ]);
 
+/** The last the demo logged. */
+let logged = "";
+
 beforeAll(async () => {
   if (!checkout) {
     return;
@@ -83,7 +86,10 @@ beforeAll(async () => {
   demo = child;
   let output = "";
   child.stdout.setEncoding("utf8").on("data", (chunk: string) => (output += chunk));
-  child.stderr.setEncoding("utf8").on("data", (chunk: string) => (output += chunk));
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    output += chunk;
+    logged = (logged + chunk).slice(-4000);
+  });
   launch = await new Promise<string>((resolve, reject) => {
     const timer = setInterval(() => {
       const link = /web\s+(http:\/\/\S+#key=\S+)/.exec(output)?.[1];
@@ -239,8 +245,16 @@ async function run(page: Playwright.Page, href: string) {
   try {
     await expect.poll(finished, { timeout: 120_000, interval: 500 }).toBe(true);
   } catch (error) {
+    const sent = (await page.requests()).flatMap((request) =>
+      request.method() === "POST"
+        ? [
+            `${new URL(request.url()).pathname} ${request.existingResponse()?.status() ?? request.failure()?.errorText ?? "pending"}`,
+          ]
+        : [],
+    );
+    const status = await page.locator(".ws-status-text").allTextContents();
     throw new Error(
-      `${href} did not finish its run. Its unsettled cells: ${JSON.stringify(await unsettled(page))}`,
+      `${href} did not finish its run: ${JSON.stringify({ status, sent, logged })} Its unsettled cells: ${JSON.stringify(await unsettled(page))}`,
       { cause: error },
     );
   }
