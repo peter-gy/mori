@@ -22,7 +22,7 @@ import * as Tools from "@mori/agent/Tools";
 import * as Calls from "@mori/agent/Calls";
 import * as WebMcp from "@mori/agent/WebMcp";
 import type * as Notebook from "@mori/view/Notebook";
-import { Effect, Layer, Option, PubSub, Schema, Stream } from "effect";
+import { Cause, Effect, Layer, Option, PubSub, Schema, Stream } from "effect";
 import { Tool, Toolkit } from "effect/ai";
 import { Subscription } from "effect/ui";
 import {
@@ -130,8 +130,11 @@ export const launcher = <Msg>(opened: (target: Notebook.Target) => Msg) =>
             (call) => call.tool === Tools.NotebookManage.name && call.action === "open",
           ),
           Stream.mapEffect((call) =>
-            Effect.option(
-              hosts.open({ host: call.host ?? "", notebook: call.notebook ?? "" }),
+            hosts.open({ host: call.host ?? "", notebook: call.notebook ?? "" }).pipe(
+              Effect.tapError((failure) =>
+                Effect.logWarning("mori.web.agent_open_failed", Cause.fail(failure)),
+              ),
+              Effect.option,
             ),
           ),
           Stream.filter(Option.isSome),

@@ -61,10 +61,13 @@ import * as NotebookLinks from "./NotebookLinks.ts";
 export type { ManagedHost } from "./Connections.ts";
 
 /** The gateway could not start. */
-export class GatewayError extends Schema.TaggedError<GatewayError>()("GatewayError", {
-  message: Schema.String,
-  cause: Schema.Defect(),
-}) {}
+export class GatewayError extends Schema.TaggedError<GatewayError>()(
+  "@mori/gateway/GatewayError",
+  {
+    message: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {}
 
 /** How to run a gateway. */
 export interface Options {
@@ -420,7 +423,7 @@ function createHandler(options: Serving) {
       // A catalog the host could not serve says nothing about the bookmarked file, so
       // the answer is a retryable 503, apart from the 404 of a file that is gone.
       Effect.catchTags({
-        CatalogUnavailable: () =>
+        "@mori/gateway/CatalogUnavailable": () =>
           Effect.succeed({
             status: 503,
             body: {
@@ -429,8 +432,8 @@ function createHandler(options: Serving) {
                 "The document's host did not answer with its documents. Try again shortly.",
             },
           }),
-        HostUnavailable: () => Effect.succeed(linkHostUnavailable),
-        HostAmbiguous: () => Effect.succeed(linkAmbiguous),
+        "@mori/gateway/HostUnavailable": () => Effect.succeed(linkHostUnavailable),
+        "@mori/gateway/HostAmbiguous": () => Effect.succeed(linkAmbiguous),
       }),
     );
 

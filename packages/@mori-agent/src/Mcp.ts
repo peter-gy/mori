@@ -195,7 +195,6 @@ const completeHost = (hosts: Hosts.Interface, prefix: string) =>
     Effect.map(({ hosts: running }) =>
       running.map((entry) => entry.id).filter((id) => id.startsWith(prefix)),
     ),
-    Effect.orElseSucceed(() => [] as Array<string>),
   );
 
 /** Completes notebook paths or names across running hosts matching `prefix`. */
@@ -210,7 +209,6 @@ const completeNotebook = (hosts: Hosts.Interface, prefix: string) =>
         )
         .filter((name) => name.startsWith(prefix)),
     ),
-    Effect.orElseSucceed(() => [] as Array<string>),
   );
 
 /**
@@ -254,7 +252,9 @@ export const registrations = (
       content: (_uri, host, notebook) =>
         hosts.open({ host, notebook }).pipe(
           Effect.map((opened) => Handlers.guideOf(opened).text),
-          Effect.orElseSucceed(() => `No notebook ${notebook} on host ${host}.`),
+          Effect.catch(({ problem, next }) =>
+            Effect.succeed(`${problem.title}. ${problem.detail ?? ""} ${next}`),
+          ),
         ),
     }),
     McpServer.resource({

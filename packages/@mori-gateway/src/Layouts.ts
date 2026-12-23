@@ -21,11 +21,14 @@ export interface Target {
 }
 
 /** The request asks for something this notebook or its host does not allow. */
-class LayoutRefused extends Schema.TaggedError<LayoutRefused>()("LayoutRefused", {
-  status: Schema.Number,
-  code: Schema.String,
-  message: Schema.String,
-}) {}
+class LayoutRefused extends Schema.TaggedError<LayoutRefused>()(
+  "@mori/gateway/LayoutRefused",
+  {
+    status: Schema.Number,
+    code: Schema.String,
+    message: Schema.String,
+  },
+) {}
 
 const decodeWrite = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Struct({ base: Schema.String, canvas: Canvas.Canvas })),
@@ -105,13 +108,13 @@ function failed(error: Failure): Connections.Answer {
   });
 
   switch (error._tag) {
-    case "LayoutRefused":
+    case "@mori/gateway/LayoutRefused":
       return answer(error.status, error.code);
-    case "LayoutUnreadable":
+    case "@mori/core/LayoutUnreadable":
       return answer(422, "layout-unreadable");
-    case "LayoutStale":
+    case "@mori/core/LayoutStale":
       return answer(412, "layout-stale");
-    case "LayoutUnwritable":
+    case "@mori/core/LayoutUnwritable":
       return answer(500, "layout-unwritable");
     default:
       return Connections.refused(error);
@@ -152,7 +155,7 @@ export const canvas = (
   locate(connections, target, "read").pipe(
     Effect.flatMap(({ root, path }) => LayoutFile.read(root, path)),
     Effect.map((layout) => layout.canvas),
-    Effect.catchTag("LayoutRefused", (refusal) =>
+    Effect.catchTag("@mori/gateway/LayoutRefused", (refusal) =>
       nowhere.has(refusal.code) ? Effect.succeed(null) : Effect.fail(refusal),
     ),
   );

@@ -12,13 +12,14 @@ import type { NotebookClient, NotebookStreamEvent } from "@mori/clients/Client";
 import * as CellEdit from "@mori/clients/Edit";
 import * as Events from "@mori/clients/Events";
 import * as Session from "@mori/clients/Session";
+import * as Trace from "@mori/core/Trace";
 import * as Canvas from "@mori/protocol/Canvas";
 import type * as Config from "@mori/protocol/Config";
 import * as Guide from "@mori/protocol/Guide";
 import type { NotebookOutput } from "@mori/protocol/Schemas";
 import type * as Sql from "@mori/protocol/Sql";
 import * as Values from "@mori/protocol/Values";
-import { Effect, Result, Schema } from "effect";
+import { Cause, Effect, Result, Schema } from "effect";
 import * as Digest from "./Digest.ts";
 import * as Failure from "./Failure.ts";
 import * as Files from "./Files.ts";
@@ -169,9 +170,14 @@ const catalog = (entry: Hosts.Host) => {
   };
 };
 
-/** What a read listed, or the problem that kept it from listing anything. */
+/** What a read listed, or why it listed nothing and what to do about it. */
 const listed = <A>(read: Effect.Effect<A, Failure.Failure>) =>
-  Effect.catch(read, ({ problem }) => Effect.succeed({ failure: problem }));
+  read.pipe(
+    Effect.tapError((failure) =>
+      Effect.logWarning("mori.agent.sources_unread", Cause.fail(failure)),
+    ),
+    Effect.catch(({ problem, next }) => Effect.succeed({ failure: problem, next })),
+  );
 
 /** {@link catalog} with what each project's notebook_create takes, or why it is unknown. */
 const withSources = (entry: Hosts.Host) =>
@@ -706,7 +712,9 @@ export const layer = Tools.toolkit.toLayer(
 
     /** Opens a notebook for one call, which reaches its host through `permit`. */
     const open = (target: { readonly host: string; readonly notebook: string }) =>
-      Effect.map(hosts.open(target), (notebook) => {
+      Effect.gen(function* () {
+        const notebook = yield* hosts.open(target);
+        yield* Effect.annotateCurrentSpan("notebook_id", notebook.record.id);
         const { session } = notebook;
         const opened: Hosts.Watched = notebook;
         const key = readKey(opened);
@@ -997,7 +1005,7 @@ export const layer = Tools.toolkit.toLayer(
               found.failure?.next ??
               "Call notebook_read with a host id and a notebook's id or path.",
           });
-        }),
+        }).pipe(Trace.span("catalog")),
 
       notebook_read: ({ host, notebook: name, view = { kind: "overview" } }) =>
         Effect.gen(function* () {
@@ -1130,7 +1138,7 @@ export const layer = Tools.toolkit.toLayer(
               });
             }
           }
-        }),
+        }).pipe(Trace.span("notebook_read")),
 
       data_query: ({ host, notebook: name, source }) =>
         Effect.gen(function* () {
@@ -1184,7 +1192,7 @@ export const layer = Tools.toolkit.toLayer(
               return json({ output: Digest.media(preview) });
             }
           }
-        }),
+        }).pipe(Trace.span("data_query")),
 
       notebook_render: ({ host, notebook: name, ...request }) =>
         Effect.gen(function* () {
@@ -1195,7 +1203,7 @@ export const layer = Tools.toolkit.toLayer(
             { name: hosts.name, identity: hosts.identity },
           );
           return json({ ...render, data });
-        }),
+        }).pipe(Trace.span("notebook_render")),
 
       notebook_edit: ({ host, notebook: name, edit }) =>
         Runs.within(
@@ -1300,7 +1308,7 @@ export const layer = Tools.toolkit.toLayer(
               }
             }
           }),
-        ),
+        ).pipe(Trace.span("notebook_edit")),
 
       notebook_interact: ({ host, notebook: name, action }) =>
         Runs.within(
@@ -1419,7 +1427,7 @@ export const layer = Tools.toolkit.toLayer(
               }
             }
           }),
-        ),
+        ).pipe(Trace.span("notebook_interact")),
 
       notebook_run: ({ host, notebook: name, cells }) =>
         Runs.within(
@@ -1445,7 +1453,7 @@ export const layer = Tools.toolkit.toLayer(
             const { id } = yield* operations["runtime.run"](requested);
             return json(yield* Runs.finished(opened, id));
           }),
-        ),
+        ).pipe(Trace.span("notebook_run")),
 
       notebook_execute: ({ host, notebook: name, code }) =>
         Runs.within(
@@ -1456,7 +1464,7 @@ export const layer = Tools.toolkit.toLayer(
             const { id } = yield* operations["runtime.execute"](code);
             return json(yield* Runs.finished(opened, id));
           }),
-        ),
+        ).pipe(Trace.span("notebook_execute")),
 
       runtime_control: ({ host, notebook: name, action }) =>
         Runs.within(
@@ -1512,7 +1520,7 @@ export const layer = Tools.toolkit.toLayer(
               }
             }
           }),
-        ),
+        ).pipe(Trace.span("runtime_control")),
 
       notebook_save: ({ host, notebook: name, decisions }) =>
         Effect.gen(function* () {
@@ -1523,7 +1531,7 @@ export const layer = Tools.toolkit.toLayer(
             decisions,
           );
           return json({ saved: document.saved_etag === document.etag });
-        }),
+        }).pipe(Trace.span("notebook_save")),
 
       notebook_create: ({ host: id, project: reference, from }) =>
         Effect.gen(function* () {
@@ -1548,16 +1556,28 @@ export const layer = Tools.toolkit.toLayer(
               : Effect.fail(unoffered);
           /** The reply for a new notebook, once the catalog lists it for the next call. */
           const listed = (notebook: NotebookOutput) =>
-            Effect.as(
-              Effect.ignore(
-                Effect.tryPromise(() =>
-                  host.catalog.waitFor((state) => state.notebooks.has(notebook.id)),
-                ),
-              ),
-              json({
-                notebook: brief(notebook),
-                next: "Call notebook_read with its id to start working in it.",
+            Effect.tryPromise({
+              try: () =>
+                host.catalog.waitFor((state) => state.notebooks.has(notebook.id)),
+              catch: (error) => error,
+            }).pipe(
+              // A page reads the catalog again on its next call, so it follows none here.
+              Effect.catchIf(Schema.is(Session.SessionClosed), () => Effect.void),
+              Effect.matchEffect({
+                onSuccess: () =>
+                  Effect.succeed(
+                    "Call notebook_read with its id to start working in it.",
+                  ),
+                onFailure: (error) =>
+                  Effect.as(
+                    Effect.logWarning(
+                      "mori.agent.notebook_unlisted",
+                      Cause.fail(error),
+                    ),
+                    "The host made it and does not list it yet. Call catalog until it does, then notebook_read with its id.",
+                  ),
               }),
+              Effect.map((next) => json({ notebook: brief(notebook), next })),
             );
           switch (from.kind) {
             case "blank": {
@@ -1602,7 +1622,7 @@ export const layer = Tools.toolkit.toLayer(
               return yield* listed(notebook);
             }
           }
-        }),
+        }).pipe(Trace.span("notebook_create")),
 
       notebook_manage: ({ host, notebook: name, action }) =>
         Effect.gen(function* () {
@@ -1631,7 +1651,7 @@ export const layer = Tools.toolkit.toLayer(
               return json(yield* operations["notebook.open"]());
             }
           }
-        }),
+        }).pipe(Trace.span("notebook_manage")),
 
       data_export: ({ host, notebook: name, path, overwrite = false, ...table }) =>
         Effect.gen(function* () {
@@ -1650,7 +1670,7 @@ export const layer = Tools.toolkit.toLayer(
             path: yield* files.write(path, new Uint8Array(bytes), { overwrite }),
             bytes: bytes.byteLength,
           });
-        }),
+        }).pipe(Trace.span("data_export")),
 
       notebook_delete: ({ host, notebook: name }) =>
         Effect.gen(function* () {
@@ -1658,7 +1678,7 @@ export const layer = Tools.toolkit.toLayer(
           const operations = yield* permit(Tools.single.deleting);
           yield* operations["notebook.delete"]();
           return json({ deleted: opened.record.id });
-        }),
+        }).pipe(Trace.span("notebook_delete")),
     });
   }),
 );

@@ -176,6 +176,14 @@ describe("McpServer registrations", () => {
           templates.resourceTemplates.map((template) => template.uriTemplate),
         ).toContain("mori://hosts/{host}/notebooks/{notebook}/guide");
 
+        // The stub's host answers no notebook, and the resource says what to do about it.
+        const guide = yield* client.readResource({
+          uri: "mori://hosts/lab/notebooks/n1/guide",
+        });
+        expect(guide.contents[0]).toMatchObject({
+          text: expect.stringContaining("Call catalog to list"),
+        });
+
         const prompts = yield* client.listPrompts();
         expect(prompts.prompts.map((prompt) => prompt.name)).toEqual([
           "explore_notebook",

@@ -4,6 +4,7 @@ import * as NodeFs from "node:fs/promises";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { expect, it } from "@effect/vitest";
+import * as Observed from "@mori/core/testing/Observed";
 import { Effect } from "effect";
 import * as Files from "../src/Files.ts";
 import * as Local from "../src/Local.ts";
@@ -49,7 +50,8 @@ it.effect("leaves the file as it was when an export fails half way", () =>
     yield* Effect.promise(() => NodeFs.writeFile(path, "first"));
     // A process that may write files of 1 KiB at most runs out while it writes this one.
     const script = `
-      import { Effect } from "effect";
+      import * as Observed from "@mori/core/testing/Observed";
+import { Effect } from "effect";
       import * as Files from "./src/Files.ts";
       import * as Local from "@mori/agent/Local";
       process.on("SIGXFSZ", () => {});
@@ -112,7 +114,8 @@ it.live("keeps what processes that write at once read", () =>
   Effect.gen(function* () {
     const path = NodePath.join(yield* directory, "reads", "agent.json");
     const script = (cell: number) => `
-      import { Effect } from "effect";
+      import * as Observed from "@mori/core/testing/Observed";
+import { Effect } from "effect";
       import * as Local from "@mori/agent/Local";
       import * as Reads from "@mori/agent/Reads";
       const record = Effect.flatMap(Reads.Service, (reads) =>
@@ -158,3 +161,17 @@ it.effect("goes on when it cannot record a read, and says why an edit is refused
     expect(yield* reads.unkept).toContain(path);
   }).pipe(Effect.scoped),
 );
+
+it.effect("logs a reads file that does not read, and starts again", () => {
+  const observed = Observed.make();
+  return Effect.gen(function* () {
+    const path = NodePath.join(yield* directory, "agent.json");
+    yield* Effect.promise(() => NodeFs.writeFile(path, "{ half"));
+    const reads = yield* Reads.Service.pipe(Effect.provide(Local.reads(path)));
+
+    expect((yield* reads.get("sql")).cells).toEqual({});
+    expect(observed.logged("mori.agent.reads_unreadable")).toHaveLength(1);
+    yield* reads.update("sql", saw("since"));
+    expect((yield* reads.get("sql")).cells).toEqual({ since: "e1" });
+  }).pipe(Effect.scoped, observed.provide);
+});

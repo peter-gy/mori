@@ -31,6 +31,7 @@
  */
 import * as Edit from "@mori/clients/Edit";
 import {
+  Cause,
   Context,
   Deferred,
   Effect,
@@ -548,7 +549,11 @@ export const register = Effect.fnUntraced(function* <
     };
     const refused = (error: unknown) => {
       if (!controller.signal.aborted) {
-        void run(Effect.logWarning(`WebMCP refused ${name}`, error));
+        void run(
+          Effect.logWarning("mori.webmcp.tool_refused", Cause.fail(error)).pipe(
+            Effect.annotateLogs({ tool: name }),
+          ),
+        );
       }
     };
     try {

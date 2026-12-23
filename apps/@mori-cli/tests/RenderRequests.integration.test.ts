@@ -6,6 +6,7 @@
 import * as Host from "@mori/core/Host";
 import * as Protocol from "@mori/core/Protocol";
 import * as MockBackend from "@mori/core/testing/MockBackend";
+import * as Observed from "@mori/core/testing/Observed";
 import * as Gateway from "@mori/gateway/Gateway";
 import * as Cache from "@mori/render/Cache";
 import * as Endpoint from "@mori/render/Endpoint";
@@ -75,6 +76,7 @@ const image: Raster.Image = {
  * the test lets it.
  */
 async function serve() {
+  const observed = Observed.make();
   const scope = await Effect.runPromise(Scope.make());
   cleanup.push(() => Effect.runPromise(Scope.close(scope, Exit.void)));
   return Effect.runPromise(
@@ -111,7 +113,7 @@ async function serve() {
         port: 0,
         discover: false,
         hosts: [{ id: "lab", name: "Lab", url: served.api, token: served.token }],
-        render: yield* Endpoint.make.pipe(Effect.provide(renderer)),
+        render: yield* Endpoint.make.pipe(Effect.provide(renderer), observed.provide),
       });
       const session = yield* Effect.promise(async () => {
         const response = await fetch(`${gateway.origin}/api/session`, {
@@ -142,6 +144,8 @@ async function serve() {
         next: () => Effect.runPromise(Queue.take(pages)),
         seen: () => Effect.runPromise(Queue.size(pages)),
         draw: () => Effect.runPromise(Deferred.succeed(gate, undefined)),
+        crash: (error: Error) => Effect.runPromise(Deferred.die(gate, error)),
+        logged: observed.logged,
         render: (signal?: AbortSignal, format: "png" | "html" = "png") =>
           fetch(`${gateway.origin}/api/hosts/lab/render`, {
             method: "POST",
@@ -158,6 +162,20 @@ async function serve() {
 }
 
 describe("a render request", () => {
+  it("logs why a render died and answers without the stack", async () => {
+    const served = await serve();
+    const response = served.render();
+    expect(await served.next()).toBe("started");
+    await served.crash(new Error("The page is gone"));
+
+    const answer = await response;
+    expect(answer.status).toBe(500);
+    const text = await answer.text();
+    expect(text).toContain("The page is gone");
+    expect(text).not.toContain("    at ");
+    expect(served.logged("mori.render.failed")[0]?.cause).toContain("    at ");
+  }, 30_000);
+
   it("stops drawing when its only caller disconnects", async () => {
     const served = await serve();
     const caller = new AbortController();

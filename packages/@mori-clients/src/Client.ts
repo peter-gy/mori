@@ -95,7 +95,7 @@ const decodeUnknownData = (raw: string): Schema.Json => {
 
 /** A host refused a stream request or answered it with another media type. */
 export class StreamRefused extends Schema.TaggedError<StreamRefused>()(
-  "StreamRefused",
+  "@mori/clients/StreamRefused",
   {
     status: Schema.Number,
     /**
@@ -124,7 +124,7 @@ const decodeRefusal = Schema.decodeUnknownOption(
  * it would leave the records behind it wrong.
  */
 export class EventUnreadable extends Schema.TaggedError<EventUnreadable>()(
-  "EventUnreadable",
+  "@mori/clients/EventUnreadable",
   {
     /** The event's name, such as `run`. */
     event: Schema.String,
@@ -134,12 +134,12 @@ export class EventUnreadable extends Schema.TaggedError<EventUnreadable>()(
 
 /** The host removed the notebook and ended its stream. */
 export class NotebookRemoved extends Schema.TaggedError<NotebookRemoved>()(
-  "NotebookRemoved",
+  "@mori/clients/NotebookRemoved",
   { message: Schema.String },
 ) {}
 
 /** The connection failed or the host closed it, which a reconnect may mend. */
-class Dropped extends Schema.TaggedError<Dropped>()("Dropped", {}) {}
+class Dropped extends Schema.TaggedError<Dropped>()("@mori/clients/Dropped", {}) {}
 
 type StreamEnd =
   | StreamRefused
@@ -338,7 +338,7 @@ function follow<A, E>(
       }
       options.onStatus?.("connecting");
       if (
-        end._tag === "Dropped" &&
+        end._tag === "@mori/clients/Dropped" &&
         (yield* Clock.currentTimeMillis) - opened >= steady
       ) {
         return;
@@ -365,9 +365,9 @@ function follow<A, E>(
         Effect.retry({
           schedule: backoff,
           while: (end) =>
-            end._tag === "StreamRefused"
+            end._tag === "@mori/clients/StreamRefused"
               ? unreached(end) || (failing.has(end.status) && failures <= patience)
-              : end._tag === "Dropped" || end._tag === "Retry",
+              : end._tag === "@mori/clients/Dropped" || end._tag === "Retry",
         }),
         Effect.repeat(Schedule.spaced("250 millis")),
         Effect.provideService(Clock.Clock, clock),

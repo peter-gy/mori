@@ -132,7 +132,7 @@ export type Reason = typeof Reason.Type;
 
 /** A change could not be planned against the state and read the caller holds. */
 export class InvalidEditError extends Schema.TaggedError<InvalidEditError>()(
-  "InvalidEditError",
+  "@mori/clients/InvalidEditError",
   {
     reason: Reason,
     /** The cell id or parameter name the reason concerns, or null for the order. */

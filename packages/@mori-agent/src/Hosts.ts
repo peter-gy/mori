@@ -13,7 +13,7 @@
 import type { Client } from "@mori/clients/Client";
 import * as Session from "@mori/clients/Session";
 import type { NotebookOutput } from "@mori/protocol/Schemas";
-import { Context, Effect, Fiber, FiberMap, Option } from "effect";
+import { Cause, Context, Effect, Fiber, FiberMap, Option } from "effect";
 import * as Failure from "./Failure.ts";
 
 /** One host's catalog, followed while the service lives. */
@@ -168,6 +168,8 @@ export const make = Effect.fnUntraced(function* (
   const connected = new Map<string, Host>();
   /** The hosts the last look that worked listed. */
   let listed: ReadonlyArray<Found> = [];
+  /** Why the last look failed, so one that keeps failing is logged once. */
+  let failing: string | null = null;
   const sessions = new Map<string, Session.NotebookSession>();
   /** The catalog read in flight for each host, which every look at it shares. */
   const reads = yield* FiberMap.make<string, Host | Unreachable, never>();
@@ -261,6 +263,11 @@ export const make = Effect.fnUntraced(function* (
         onFailure: (error) => error,
       }),
     );
+    const why = failure === null ? null : failure.problem.detail;
+    if (failure !== null && why !== failing) {
+      yield* Effect.logWarning("mori.agent.discovery_failed", Cause.fail(failure));
+    }
+    failing = why;
     const named = listed;
     const urls = new Set(named.map((host) => host.url));
     for (const [url, host] of connected) {

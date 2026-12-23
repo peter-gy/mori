@@ -69,18 +69,24 @@ class DiscoveryFailed extends Schema.TaggedError<DiscoveryFailed>()(
 ) {}
 
 /** No host has the id, or the one that had it stopped. */
-class HostUnavailable extends Schema.TaggedError<HostUnavailable>()("HostUnavailable", {
-  message: Schema.String,
-}) {}
+class HostUnavailable extends Schema.TaggedError<HostUnavailable>()(
+  "@mori/gateway/HostUnavailable",
+  {
+    message: Schema.String,
+  },
+) {}
 
 /** Two discovery records claim the host's URL. */
-class HostAmbiguous extends Schema.TaggedError<HostAmbiguous>()("HostAmbiguous", {
-  message: Schema.String,
-}) {}
+class HostAmbiguous extends Schema.TaggedError<HostAmbiguous>()(
+  "@mori/gateway/HostAmbiguous",
+  {
+    message: Schema.String,
+  },
+) {}
 
 /** The host did not show its catalog in time, or refused to. */
 export class CatalogUnavailable extends Schema.TaggedError<CatalogUnavailable>()(
-  "CatalogUnavailable",
+  "@mori/gateway/CatalogUnavailable",
   { message: Schema.String },
 ) {}
 
@@ -100,11 +106,11 @@ export function refused(error: Refusal | CatalogUnavailable): Answer {
   switch (error._tag) {
     case "@mori/gateway/DiscoveryFailed":
       return { status: 503, body: { code: "discovery-failed", error: message } };
-    case "HostUnavailable":
+    case "@mori/gateway/HostUnavailable":
       return { status: 404, body: { code: "host-unavailable", error: message } };
-    case "HostAmbiguous":
+    case "@mori/gateway/HostAmbiguous":
       return { status: 409, body: { code: "host-ambiguous", error: message } };
-    case "CatalogUnavailable":
+    case "@mori/gateway/CatalogUnavailable":
       return {
         status: 503,
         body: { code: "host-catalog-unavailable", error: message },

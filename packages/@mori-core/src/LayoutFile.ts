@@ -47,19 +47,22 @@ export interface Layout {
 
 /** The file is there and holds no canvas this version of mori can read. */
 export class LayoutUnreadable extends Schema.TaggedError<LayoutUnreadable>()(
-  "LayoutUnreadable",
+  "@mori/core/LayoutUnreadable",
   { path: Schema.String, message: Schema.String },
 ) {}
 
 /** The file changed since the revision a write was based on. */
-export class LayoutStale extends Schema.TaggedError<LayoutStale>()("LayoutStale", {
-  path: Schema.String,
-  message: Schema.String,
-}) {}
+export class LayoutStale extends Schema.TaggedError<LayoutStale>()(
+  "@mori/core/LayoutStale",
+  {
+    path: Schema.String,
+    message: Schema.String,
+  },
+) {}
 
 /** The file system refused the write, which changed nothing. */
 export class LayoutUnwritable extends Schema.TaggedError<LayoutUnwritable>()(
-  "LayoutUnwritable",
+  "@mori/core/LayoutUnwritable",
   { path: Schema.String, message: Schema.String },
 ) {}
 
@@ -239,6 +242,6 @@ export const edit = Effect.fnUntraced(
   },
   Effect.retry({
     schedule: contention,
-    while: (error) => error._tag === "LayoutStale",
+    while: (error) => error._tag === "@mori/core/LayoutStale",
   }),
 );

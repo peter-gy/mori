@@ -102,6 +102,7 @@ export const finished = (
   options: Digest.RunsOptions = {},
 ) =>
   Effect.gen(function* () {
+    yield* Effect.annotateCurrentSpan("run_id", runId);
     yield* until(opened, (state) => settled(state, runId));
     const { state, cursor } = opened.session;
     const record = state.runs.get(runId);

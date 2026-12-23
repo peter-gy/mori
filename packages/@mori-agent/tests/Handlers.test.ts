@@ -9,6 +9,7 @@ import * as Host from "@mori/core/Host";
 import * as Http from "@mori/core/Http";
 import * as Protocol from "@mori/core/Protocol";
 import * as MockBackend from "@mori/core/testing/MockBackend";
+import * as Observed from "@mori/core/testing/Observed";
 import * as Canvas from "@mori/protocol/Canvas";
 import * as Guide from "@mori/protocol/Guide";
 import { Deferred, Effect, Fiber, Layer, Schema } from "effect";
@@ -212,25 +213,24 @@ const open = (options: Options = {}) =>
         cells: [],
         backend,
       }) ?? Effect.die("The host is not running.");
-    const making = (input: Input) =>
+    const making = (input: Input, name: "notebook_create" | "catalog") =>
       Tools.settle(
-        "notebook_create",
-        toolkit.handle(
-          "notebook_create",
-          { host: target.host, ...input },
-          undefined,
-          Tools.strict,
-        ),
+        name,
+        toolkit.handle(name, { host: target.host, ...input }, undefined, Tools.strict),
       ).pipe(Effect.provide(context));
-    /** Creates a notebook, which takes no notebook to work on. */
-    const create = <A, I>(schema: Schema.Codec<A, I>, input: Input) =>
-      Effect.flatMap(making(input), ({ result, failed }) => {
+    /** Creates a notebook, or calls catalog, which take no notebook to work on. */
+    const create = <A, I>(
+      schema: Schema.Codec<A, I>,
+      input: Input,
+      name: "notebook_create" | "catalog" = "notebook_create",
+    ) =>
+      Effect.flatMap(making(input, name), ({ result, failed }) => {
         expect(failed, JSON.stringify(result)).toBe(false);
         return Schema.decodeUnknownEffect(schema)(result);
       });
     /** Fails to create a notebook and decodes why. */
     const uncreated = (input: Input) =>
-      Effect.flatMap(making(input), ({ result, failed }) => {
+      Effect.flatMap(making(input, "notebook_create"), ({ result, failed }) => {
         expect(failed, JSON.stringify(result)).toBe(true);
         return Schema.decodeUnknownEffect(Failure.Failure)(result);
       });
@@ -759,6 +759,56 @@ describe("a canvas edit", () => {
       }
     }).pipe(Effect.scoped),
   );
+});
+
+describe("a call's trace", () => {
+  it.live("is a span named after the tool, with ids and no input", () => {
+    const observed = Observed.make();
+    return Effect.gen(function* () {
+      const { call } = yield* open();
+      yield* call(Any, "notebook_read", everything);
+      const { edit } = cells(replace("tax", "let tax = 987654"));
+      const { run } = yield* call(Edited, "notebook_edit", {
+        edit: { ...edit, run: true },
+      });
+
+      const [span] = observed.named("notebook_edit");
+      expect(Object.fromEntries(span?.attributes ?? [])).toMatchObject({
+        notebook_id: "n1",
+        run_id: run?.id,
+      });
+      expect(observed.named("notebook_read")).toHaveLength(1);
+      expect(observed.text()).not.toContain("987654");
+    }).pipe(Effect.scoped, observed.provide);
+  });
+
+  it.live("says why a project's sources could not be read", () => {
+    const observed = Observed.make();
+    return Effect.gen(function* () {
+      const { create } = yield* open({ projectOperations: ["mori.files.formats"] });
+      const Listed = Schema.Struct({
+        hosts: Schema.Array(
+          Schema.Struct({
+            projects: Schema.Array(
+              Schema.Struct({
+                import_formats: Schema.Struct({
+                  failure: Schema.Struct({ title: Schema.String }),
+                  next: Schema.String,
+                }),
+              }),
+            ),
+          }),
+        ),
+      });
+      const listed = yield* create(
+        Listed,
+        { show: { kind: "hosts", include_sources: true } },
+        "catalog",
+      );
+      expect(listed.hosts[0]?.projects[0]?.import_formats.next).not.toBe("");
+      expect(observed.logged("mori.agent.sources_unread")).toHaveLength(1);
+    }).pipe(Effect.scoped, observed.provide);
+  });
 });
 
 describe("a call that waits", () => {

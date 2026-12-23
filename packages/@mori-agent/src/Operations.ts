@@ -81,7 +81,7 @@ const unread = (error: unknown) => refusal(error) ?? Failure.unreachable(error);
 type Send<A, P> = (signal: AbortSignal) => Promise<Reply<A, P>>;
 
 /** The client refused to build a request, so none went out. */
-class Unsendable extends Schema.TaggedError<Unsendable>()("Unsendable", {
+class Unsendable extends Schema.TaggedError<Unsendable>()("@mori/agent/Unsendable", {
   message: Schema.String,
 }) {}
 

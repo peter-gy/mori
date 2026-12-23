@@ -22,7 +22,7 @@ import * as Edit from "@mori/clients/Edit";
 import type { NotebookState } from "@mori/clients/Session";
 import * as Canvas from "@mori/protocol/Canvas";
 import type { Change, DocumentOutput } from "@mori/protocol/Schemas";
-import { Context, Effect, Hash, Layer, Schema } from "effect";
+import { Cause, Context, Effect, Hash, Layer, Schema } from "effect";
 
 /** What the agent read of one notebook. */
 export const Read = Schema.Struct({
@@ -260,9 +260,15 @@ export function after(read: Read, { state, changes, sent, response }: Accepted):
   };
 }
 
+/** Nothing read yet. */
+export const nothing: Stored = { notebooks: {}, guides: [] };
+
 /** Where reads are kept. */
 interface Store {
-  /** What is kept now, which another process may have changed since the last load. */
+  /**
+   * What is kept now, which another process may have changed since the last load. Throws
+   * when it does not read, and `change` then starts from {@link nothing}.
+   */
   readonly load: () => Stored;
   /** Puts what `change` makes of what is kept in its place, as one step. */
   readonly change: (change: (all: Stored) => Stored) => void;
@@ -273,43 +279,48 @@ interface Store {
 /** Builds the service over a store it loads before every use. */
 export const make = ({ load, change, explain }: Store) => {
   const attempt = (step: (all: Stored) => Stored) =>
-    Effect.try({ try: () => change(step), catch: explain });
+    Effect.try({ try: () => change(step), catch: (error) => error });
+  /** Records what `step` adds, and logs a failure, which {@link Interface.unkept} explains. */
+  const record = (step: (all: Stored) => Stored) =>
+    Effect.catch(attempt(step), (error) =>
+      Effect.logWarning("mori.agent.read_unrecorded", Cause.fail(error)),
+    );
+  /** What is kept, which is nothing when it does not read. */
+  const kept = Effect.catch(
+    Effect.try({ try: load, catch: (error) => error }),
+    (error) =>
+      Effect.as(
+        Effect.logWarning("mori.agent.reads_unreadable", Cause.fail(error)),
+        nothing,
+      ),
+  );
   return Service.of({
-    get: (notebook) => Effect.sync(() => load().notebooks[notebook] ?? empty),
+    get: (notebook) => Effect.map(kept, (all) => all.notebooks[notebook] ?? empty),
     update: (notebook, next) =>
-      Effect.ignore(
-        attempt((all) => ({
-          ...all,
-          notebooks: {
-            ...all.notebooks,
-            [notebook]: next(all.notebooks[notebook] ?? empty),
-          },
-        })),
-      ),
+      record((all) => ({
+        ...all,
+        notebooks: {
+          ...all.notebooks,
+          [notebook]: next(all.notebooks[notebook] ?? empty),
+        },
+      })),
     forget: (notebook) =>
-      Effect.ignore(
-        attempt((all) => {
-          const { [notebook]: _, ...notebooks } = all.notebooks;
-          return { ...all, notebooks };
-        }),
-      ),
-    seen: Effect.sync(() => new Set(load().guides)),
+      record((all) => {
+        const { [notebook]: _, ...notebooks } = all.notebooks;
+        return { ...all, notebooks };
+      }),
+    seen: Effect.map(kept, (all) => new Set(all.guides)),
     see: (sections) =>
-      Effect.ignore(
-        attempt((all) => ({
-          ...all,
-          guides: [...new Set([...all.guides, ...sections])],
-        })),
-      ),
+      record((all) => ({
+        ...all,
+        guides: [...new Set([...all.guides, ...sections])],
+      })),
     unkept: Effect.match(
       attempt((all) => all),
-      { onSuccess: () => null, onFailure: (why) => why },
+      { onSuccess: () => null, onFailure: explain },
     ),
   });
 };
-
-/** Nothing read yet. */
-export const nothing: Stored = { notebooks: {}, guides: [] };
 
 /** Reads kept for the life of the process, as one MCP session keeps them. */
 export const memory = Layer.sync(Service, () => {

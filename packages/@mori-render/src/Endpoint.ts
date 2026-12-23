@@ -98,6 +98,9 @@ const stale = () =>
     status: 503,
   });
 
+const reasonOf = (error: unknown) =>
+  error instanceof Error ? error.message : String(error);
+
 interface Opened {
   readonly client: ReturnType<typeof Session.connect>;
   readonly session: Session.NotebookSession;
@@ -322,9 +325,19 @@ export const make: Effect.Effect<Handler, never, Render.Service | Scope.Scope> =
     });
 
     return (host, body, attachment, signal) =>
-      Effect.runPromiseExitWith(context)(answer(host, body, attachment), {
-        signal,
-      }).then((exit) => {
+      Effect.runPromiseExitWith(context)(
+        answer(host, body, attachment).pipe(
+          // The answer says only that the render died, so the log says where.
+          Effect.tapCause((cause) =>
+            Cause.hasDies(cause)
+              ? Effect.logError("mori.render.failed", cause).pipe(
+                  Effect.annotateLogs({ host: host.id }),
+                )
+              : Effect.void,
+          ),
+        ),
+        { signal },
+      ).then((exit) => {
         if (Exit.isSuccess(exit)) {
           return exit.value;
         }
@@ -334,7 +347,7 @@ export const make: Effect.Effect<Handler, never, Render.Service | Scope.Scope> =
               500,
               new RenderProblem({
                 title: "The render failed",
-                detail: Cause.pretty(exit.cause),
+                detail: reasonOf(Cause.squash(exit.cause)),
                 next: "Try again, or read the output with notebook_read (`output`).",
               }),
             )

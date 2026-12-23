@@ -76,7 +76,7 @@ describe("LayoutFile", () => {
           assert.strictEqual(landed.length, 1);
           assert.deepStrictEqual(
             refused.map(({ failure }) => failure._tag),
-            ["LayoutStale"],
+            ["@mori/core/LayoutStale"],
           );
           assert.deepStrictEqual(
             yield* LayoutFile.read(project, "budget.py"),
@@ -117,7 +117,7 @@ describe("LayoutFile", () => {
           LayoutFile.edit(project, "budget.py", () => arranged("across")),
         ]) {
           const error = yield* Effect.flip(attempt);
-          assert.strictEqual(error._tag, "LayoutUnreadable");
+          assert.strictEqual(error._tag, "@mori/core/LayoutUnreadable");
           assert.include(error.message, file);
         }
         assert.strictEqual(yield* stored, text);
@@ -135,11 +135,11 @@ describe("LayoutFile", () => {
       const linked = yield* Effect.flip(
         LayoutFile.write(project, "budget.py", "none", arranged("across")),
       );
-      assert.strictEqual(linked._tag, "LayoutUnreadable");
+      assert.strictEqual(linked._tag, "@mori/core/LayoutUnreadable");
       assert.deepStrictEqual(yield* Effect.promise(() => NodeFs.readdir(outside)), []);
 
       const escaping = yield* Effect.flip(LayoutFile.read(project, "../budget.py"));
-      assert.strictEqual(escaping._tag, "LayoutUnreadable");
+      assert.strictEqual(escaping._tag, "@mori/core/LayoutUnreadable");
     }),
   );
 });

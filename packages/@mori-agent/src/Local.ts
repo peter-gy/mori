@@ -235,7 +235,7 @@ const layoutFailure = (
   Failure.local(
     title,
     error.message,
-    error._tag === "LayoutUnreadable"
+    error._tag === "@mori/core/LayoutUnreadable"
       ? "Tell the person which file it is. Nothing overwrites it, so they can repair it or move it away."
       : "Call notebook_read, then try again.",
   );
@@ -500,14 +500,19 @@ const exclusively = (path: string, work: () => void) => {
   }
 };
 
-/** What the reads file at `path` holds. */
-const recorded = (path: string) => {
+const decodeReads = Schema.decodeUnknownSync(Reads.StoredJson);
+
+/** What the reads file at `path` holds, which is nothing before the first read. */
+const recorded = (path: string) =>
+  NodeFs.existsSync(path)
+    ? decodeReads(NodeFs.readFileSync(path, "utf8"))
+    : Reads.nothing;
+
+/** {@link recorded}, or nothing for a file that does not read, which a write replaces. */
+const replaceable = (path: string) => {
   try {
-    return Schema.decodeUnknownSync(Reads.StoredJson)(
-      NodeFs.readFileSync(path, "utf8"),
-    );
+    return recorded(path);
   } catch {
-    // A missing or unreadable file starts with nothing read.
     return Reads.nothing;
   }
 };
@@ -528,7 +533,7 @@ export const reads = (path: string) =>
         exclusively(path, () => {
           // Another call never reads a file that is half written.
           const draft = `${path}.${process.pid}`;
-          NodeFs.writeFileSync(draft, JSON.stringify(step(recorded(path))), {
+          NodeFs.writeFileSync(draft, JSON.stringify(step(replaceable(path))), {
             mode: 0o600,
           });
           NodeFs.renameSync(draft, path);
