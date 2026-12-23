@@ -54,7 +54,10 @@ const styles = stylex.create({
       ":focus-visible": "-1px",
     },
   },
+  // The group's border is a line inside its box, so the field stops short of it.
   nudge: {
+    height: "26px",
+    paddingBlock: 0,
     borderColor: "transparent",
   },
   binding: {
