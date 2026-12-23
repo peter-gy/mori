@@ -110,6 +110,44 @@ it("reads the project's models and data from %%malloy cells", async () => {
   }
 }, 60_000);
 
+it("drops a table from another engine once no cell reads it", async () => {
+  const source = await open(
+    {
+      "rows.mori": document({
+        rows: "%%js\nconst rows = [{ a: 1 }, { a: 2 }];",
+        count: "%%malloy\nrun: rows -> { aggregate: n is count() }",
+      }),
+    },
+    { engines },
+  );
+  const notebook = await source.notebook("rows.mori");
+  const stream = follow(notebook.client);
+
+  try {
+    await until(() => stream.state.ready);
+    await notebook.start();
+    expect((await notebook.run("rows", "count")).state).toMatchObject({
+      outcome: { kind: "succeeded" },
+    });
+
+    await notebook.replace("rows", "%%js\nconst others = 1;");
+    await notebook.replace(
+      "count",
+      "%%malloy\nrun: duckdb.table('rows') -> { aggregate: n is count() }",
+    );
+    const run = await notebook.run("rows", "count");
+
+    await until(() => stream.state.runs.get(run.id)?.state.status === "completed");
+    expect(latest(stream.state, "count").outcome).toMatchObject({
+      kind: "failed",
+      error: { message: expect.stringMatching(/rows/) },
+    });
+  } finally {
+    stream.close();
+    await source.close();
+  }
+}, 60_000);
+
 it("links a query result from a Malloy notebook", async () => {
   const malloy = await serve(Malloy.implementation, {
     "data/orders.csv": ordersCsv,

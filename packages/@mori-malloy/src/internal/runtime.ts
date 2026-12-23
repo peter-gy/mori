@@ -308,6 +308,8 @@ export const make = (options: Options): Backend.Make =>
     const held = new Map<string, Held>();
     /** The Malloy fragment each load form's last run bound, by cell. */
     const loads = new Map<string, string>();
+    /** The DuckDB table each load form's last run staged, by cell. */
+    const staged = new Map<string, string>();
     const relations = new Map<
       string,
       { readonly runId: string; readonly relation: Relations.Descriptor }
@@ -379,9 +381,32 @@ export const make = (options: Options): Backend.Make =>
           report(Backend.Event.VariableUnbound({ runtimeId: current, name }));
         }
       }
-      for (const id of loads.keys()) {
-        if (!document.cells.has(id)) {
-          loads.delete(id);
+    };
+
+    /** Drops what the last run of the load form in cell `id` staged. */
+    const unload = async (id: string, connection: DuckDBConnection) => {
+      const table = staged.get(id);
+
+      loads.delete(id);
+      staged.delete(id);
+      if (table !== undefined) {
+        await connection.run("DROP TABLE IF EXISTS " + identifier(table));
+      }
+    };
+
+    /** Drops what load forms staged that the document no longer holds. */
+    const unloadGone = async (graph: Graph.Graph<Analysis.Cell>) => {
+      const open = database;
+
+      for (const id of open === null ? [] : [...loads.keys()]) {
+        const form = graph.sources.get(id)?.form;
+        const table = staged.get(id);
+
+        if (
+          open !== null &&
+          (form?.kind !== "load" || (table !== undefined && table !== form.name))
+        ) {
+          await unload(id, open.connection);
         }
       }
     };
@@ -564,6 +589,7 @@ export const make = (options: Options): Backend.Make =>
             cell.id,
             `source: ${form.name} is duckdb.table(${sqlString(identifier(form.name))})`,
           );
+          staged.set(cell.id, form.name);
           return { media: { mimetype: "text/plain", data: table.count + " rows" } };
         }
         const decoded = Transfer.decode(
@@ -577,6 +603,7 @@ export const make = (options: Options): Backend.Make =>
         }
         const given = givenFragment(form.name, decoded.success);
 
+        await unload(cell.id, connection);
         loads.set(cell.id, given.fragment);
         return {
           media: { mimetype: "text/plain", data: JSON.stringify(given.value) },
@@ -731,6 +758,7 @@ export const make = (options: Options): Backend.Make =>
       const graph = analyze(run.document);
 
       prune(run.document, graph);
+      yield* Effect.promise(() => unloadGone(graph));
       const cells = Graph.plan(run, graph, cellResults, options.onCellChange);
       const executions = cells.map((cell) => ({
         id: Ids.execution(),
@@ -953,6 +981,7 @@ export const make = (options: Options): Backend.Make =>
       cellResults.clear();
       held.clear();
       loads.clear();
+      staged.clear();
     });
 
     yield* Effect.addFinalizer(() => close);
