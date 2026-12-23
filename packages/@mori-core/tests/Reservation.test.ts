@@ -7,11 +7,12 @@
  */
 import { describe as group, expect, it } from "@effect/vitest";
 import { Deferred, Effect, Exit, Fiber } from "effect";
+import type { Semaphore } from "effect";
 import type * as Backend from "../src/Backend.ts";
 import * as Host from "../src/Host.ts";
 import * as Problems from "../src/Protocol.ts";
 import { Schemas } from "../src/Protocol.ts";
-import { cell, project, projectId } from "./fixtures.ts";
+import { cell, lockOf, project, projectId } from "./fixtures.ts";
 import * as MockBackend from "./MockBackend.ts";
 
 const n1 = Schemas.NotebookId.make("n1");
@@ -82,18 +83,18 @@ const world = Effect.fnUntraced(function* (store: Store = "deletes") {
 
 type World = Effect.Success<ReturnType<typeof world>>;
 
-/** Interrupts `effect` after `turns` scheduler turns, or while it waits for the host lock. */
+/** Interrupts `effect` after `turns` turns, or while it waits for the notebook's lock. */
 const interrupted = Effect.fnUntraced(function* (
-  w: World,
   effect: Effect.Effect<unknown, unknown>,
+  semaphore: Semaphore.Semaphore | null,
   lock: "free" | "held" | "released",
   turns: number,
 ) {
   const unlock = yield* Deferred.make<void>();
   const holding =
-    lock === "free"
+    semaphore === null || lock === "free"
       ? undefined
-      : yield* Effect.forkChild(w.host.lock.withPermits(1)(Deferred.await(unlock)));
+      : yield* Effect.forkChild(semaphore.withPermits(1)(Deferred.await(unlock)));
 
   yield* Effect.yieldNow;
 
@@ -154,18 +155,17 @@ const steps = (lock: "free" | "held" | "released", most: number) =>
   }));
 
 group("an interrupted registration", () => {
-  it.live.each([...steps("free", 30), ...steps("held", 0), ...steps("released", 6)])(
+  // A registration waits for no lock that anything else could hold.
+  it.live.each(steps("free", 30))(
     "leaves the notebook listed with its backend, or its id free and no backend, $name",
     ({ lock, turns }) =>
       Effect.gen(function* () {
         const w = yield* world();
-        const exit = yield* interrupted(w, w.register, lock, turns);
+        const exit = yield* interrupted(w.register, null, lock, turns);
         const listed = w.host.record(n1) !== undefined;
 
-        // A registration interrupted once it built the notebook still lists it, and one
-        // interrupted while it waited for the lock left nothing behind.
+        // A registration interrupted once it built the notebook still lists it.
         expect(!Exit.isSuccess(exit) || listed).toBe(true);
-        expect(lock === "held" && listed).toBe(false);
         expect(w.live()).toBe(listed ? 1 : 0);
 
         if (!listed) {
@@ -184,9 +184,13 @@ group("an interrupted deletion", () => {
       Effect.gen(function* () {
         const w = yield* world();
 
-        yield* w.register;
-
-        const exit = yield* interrupted(w, w.host.delete(call), lock, turns);
+        const notebook = yield* w.register;
+        const exit = yield* interrupted(
+          w.host.delete(call),
+          lockOf(notebook),
+          lock,
+          turns,
+        );
         const listed = w.host.record(n1) !== undefined;
 
         // A deletion the store made never leaves the notebook listed, and one interrupted

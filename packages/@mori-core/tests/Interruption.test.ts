@@ -1,6 +1,6 @@
 /**
  * Interrupting a notebook command at each step it takes: while it waits for control,
- * while it waits for the host lock, as the lock is handed to it, as its decision is
+ * while it waits for the notebook's lock, as the lock is handed to it, as its decision is
  * published, as its backend call begins and returns, while it forms its answer, and at
  * each early scheduler turn. Whatever step the interruption lands on, every runtime the
  * stream shows reached the backend's `start` exactly once, every runtime it shows
@@ -14,8 +14,17 @@ import * as Backend from "../src/Backend.ts";
 import * as Host from "../src/Host.ts";
 import type * as Protocol from "../src/Protocol.ts";
 import { Schemas } from "../src/Protocol.ts";
-import type * as StreamLog from "../src/StreamLog.ts";
-import { body, cell, cellId, describe, project, projectId, watch } from "./fixtures.ts";
+import type * as Records from "../src/Records.ts";
+import {
+  body,
+  cell,
+  cellId,
+  describe,
+  lockOf,
+  project,
+  projectId,
+  watch,
+} from "./fixtures.ts";
 import * as MockBackend from "./MockBackend.ts";
 
 const n1 = "n1";
@@ -72,13 +81,13 @@ interface Gate {
 }
 
 /**
- * Interrupts the fiber issuing a command once, as the log publishes an event `event`
+ * Interrupts the fiber issuing a command once, as the notebook publishes an event `event`
  * accepts, or as the backend call `call` begins or returns.
  */
 interface Probe {
   at: Phase | null;
   call: string | null;
-  event: ((entry: StreamLog.Entry) => boolean) | null;
+  event: ((entry: Records.Entry) => boolean) | null;
   fiber: Fiber.Fiber<unknown, unknown> | null;
   /** How many times it interrupted, so a case shows that its step was reached. */
   hits: number;
@@ -184,7 +193,7 @@ const world = Effect.fnUntraced(function* () {
     backend,
   });
 
-  const entries: Array<StreamLog.Entry> = [];
+  const entries: Array<Records.Entry> = [];
 
   yield* host.follow(n1, (entry) => {
     entries.push(entry);
@@ -329,7 +338,7 @@ const prepare = Effect.fnUntraced(function* (
     }
     case "owed start": {
       // The restart's stop returns without stopping, so the test ends the old runtime
-      // while the host lock is held: its end queues first, then a command that holds
+      // while the notebook's lock is held: its end queues first, then a command that holds
       // control, which finds the replacement's start owed once the lock is free.
       w.gate.swallow = true;
       yield* w.host.restart(call);
@@ -340,7 +349,7 @@ const prepare = Effect.fnUntraced(function* (
 });
 
 /**
- * Ends the runtime whose restart's stop returned without stopping, under the host lock,
+ * Ends the runtime whose restart's stop returned without stopping, under the notebook's lock,
  * and issues `issued` while the lock is still held, so it holds control as the
  * replacement's start becomes owed.
  */
@@ -359,7 +368,7 @@ const owing = Effect.fnUntraced(function* (
     return yield* Effect.die(new Error("No runtime is stopping"));
   }
 
-  return yield* w.host.lock.withPermits(1)(
+  return yield* lockOf(w.handle).withPermits(1)(
     Effect.gen(function* () {
       yield* instance.report(Backend.Event.Stopped({ runtimeId: runtime.id }));
       yield* Effect.sleep(20);
@@ -418,7 +427,7 @@ const interruptAt = Effect.fnUntraced(function* (
       return;
     }
     case "lock":
-      yield* w.host.lock.withPermits(1)(
+      yield* lockOf(w.handle).withPermits(1)(
         Effect.gen(function* () {
           const fiber = yield* Effect.forkChild(issued);
 
@@ -451,12 +460,12 @@ const interruptAt = Effect.fnUntraced(function* (
         return;
       }
 
-      // The test takes the host lock during the call, so once the call returns the
+      // The test takes the notebook's lock during the call, so once the call returns the
       // command waits for the lock to form its answer.
       const taken = yield* Deferred.make<void>();
       const unlock = yield* Deferred.make<void>();
       const holding = yield* Effect.forkChild(
-        w.host.lock.withPermits(1)(
+        lockOf(w.handle).withPermits(1)(
           Deferred.succeed(taken, undefined).pipe(
             Effect.andThen(Deferred.await(unlock)),
           ),
@@ -489,7 +498,7 @@ const interruptAt = Effect.fnUntraced(function* (
     case "grant": {
       // The command waits for the lock the test holds, and is interrupted as the test
       // hands the lock over.
-      const fiber = yield* w.host.lock.withPermits(1)(
+      const fiber = yield* lockOf(w.handle).withPermits(1)(
         Effect.gen(function* () {
           const fiber = yield* Effect.forkChild(issued);
 
@@ -512,7 +521,7 @@ const interruptAt = Effect.fnUntraced(function* (
       // A fiber waits for the lock behind the command, so it runs as the command
       // releases the lock it claimed the owed start under, and interrupts it then.
       const fiber = yield* owing(w, issued, (claimer) =>
-        w.host.lock.withPermits(1)(
+        lockOf(w.handle).withPermits(1)(
           Effect.sync(() => {
             if (claimer.pollUnsafe() === undefined) {
               w.probe.hits += 1;
@@ -668,7 +677,7 @@ const cases: ReadonlyArray<Case> = steps.flatMap(([command, each]) =>
 );
 
 /** The event each command's decision publishes, which the decision probe waits for. */
-const decisions: Record<Command, (entry: StreamLog.Entry) => boolean> = {
+const decisions: Record<Command, (entry: Records.Entry) => boolean> = {
   start: (entry) => describe(entry) === "runtime:starting",
   stop: (entry) => describe(entry) === "runtime:stopping",
   restart: (entry) => describe(entry) === "runtime:stopping",

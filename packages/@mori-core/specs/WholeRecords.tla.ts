@@ -25,8 +25,8 @@
  * group's syntax and cell in either order, the cell reruns once, and the rerun displays
  * tables and media before the first execution retires.
  *
- * @covers packages/@mori-core/src/internal/executions.ts 94eb3085ff0514fd
- * @covers packages/@mori-core/src/Notebook.ts 59d729b9694524d3
+ * @covers packages/@mori-core/src/internal/executions.ts 21cc93de7de9355e
+ * @covers packages/@mori-core/src/Notebook.ts c69a5051810e574b
  * @covers packages/@mori-clients/src/Session.ts b4fafd342bfb9959
  * @covers packages/@mori-view/src/Snapshot.ts 8412b838cc469177
  * @bounds one edit in either order, one rerun that displays tables r2 and r3 and media at most once each, then retires the first execution

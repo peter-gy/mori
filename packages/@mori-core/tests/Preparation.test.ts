@@ -4,14 +4,14 @@ import * as Backend from "../src/Backend.ts";
 import * as Host from "../src/Host.ts";
 import { Problems, Schemas } from "../src/Protocol.ts";
 import type * as Protocol from "../src/Protocol.ts";
-import type * as StreamLog from "../src/StreamLog.ts";
+import type * as Records from "../src/Records.ts";
 import * as MockBackend from "./MockBackend.ts";
 import { body, cell, cellId, describe, project, projectId, watch } from "./fixtures.ts";
 
 const n1 = Schemas.NotebookId.make("n1");
 
 /** The body of the last entry, which the test waited for. */
-const last = <A>(entries: ReadonlyArray<StreamLog.Entry>): A => {
+const last = <A>(entries: ReadonlyArray<Records.Entry>): A => {
   const entry = entries.at(-1);
 
   if (entry === undefined) {

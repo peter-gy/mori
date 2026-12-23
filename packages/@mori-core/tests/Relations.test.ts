@@ -9,7 +9,7 @@ import * as Host from "../src/Host.ts";
 import * as Http from "../src/Http.ts";
 import * as Ids from "../src/Ids.ts";
 import { Schemas } from "../src/Protocol.ts";
-import type * as StreamLog from "../src/StreamLog.ts";
+import type * as Records from "../src/Records.ts";
 import { cell, cellId, project, projectId } from "./fixtures.ts";
 import * as MockBackend from "./MockBackend.ts";
 
@@ -37,11 +37,11 @@ const profile = {
 } satisfies Relations.Result;
 
 /** The output record an event carries. */
-const tableOutput = (entry: StreamLog.Entry | undefined) =>
+const tableOutput = (entry: Records.Entry | undefined) =>
   Schema.decodeUnknownSync(Schemas.Output)(entry?.data["output"]);
 
 /** The table an output event's record describes, addressed by its output. */
-const tableOf = (entry: StreamLog.Entry | undefined) => {
+const tableOf = (entry: Records.Entry | undefined) => {
   const output = Schema.decodeUnknownSync(Schemas.Output)(entry?.data["output"]);
   const { descriptor } = Relations.detach(output.media);
   return Schema.decodeUnknownSync(Relations.Relation)({

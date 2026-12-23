@@ -1,8 +1,10 @@
 import { Effect, Queue, Stream } from "effect";
+import type { Semaphore } from "effect";
 import * as Host from "../src/Host.ts";
+import type * as Notebook from "../src/Notebook.ts";
 import type * as Protocol from "../src/Protocol.ts";
 import { Schemas } from "../src/Protocol.ts";
-import type * as StreamLog from "../src/StreamLog.ts";
+import type * as Records from "../src/Records.ts";
 import * as MockBackend from "./MockBackend.ts";
 
 export const projectId = Schemas.ProjectId.make("p1");
@@ -25,16 +27,16 @@ export const cell = (id: string, code: string): Protocol.CellInput => ({
 
 /** Reads a stream incrementally for the lifetime of the scope. */
 export const watch = Effect.fnUntraced(function* (
-  stream: Stream.Stream<StreamLog.Entry>,
+  stream: Stream.Stream<Records.Entry>,
 ) {
-  const queue = yield* Queue.unbounded<StreamLog.Entry>();
+  const queue = yield* Queue.unbounded<Records.Entry>();
   yield* Stream.runForEach(stream, (entry) => Queue.offer(queue, entry)).pipe(
     Effect.forkScoped,
   );
 
-  const until = (predicate: (entry: StreamLog.Entry) => boolean) =>
+  const until = (predicate: (entry: Records.Entry) => boolean) =>
     Effect.gen(function* () {
-      const seen: Array<StreamLog.Entry> = [];
+      const seen: Array<Records.Entry> = [];
 
       for (;;) {
         const entry = yield* Queue.take(queue);
@@ -60,7 +62,7 @@ export const watch = Effect.fnUntraced(function* (
 });
 
 /** Describes an event as its name and, for records with a status, that status. */
-export function describe(entry: StreamLog.Entry): string {
+export function describe(entry: Records.Entry): string {
   const body = entry.data[entry.event];
 
   if (body && typeof body === "object") {
@@ -81,10 +83,19 @@ export function describe(entry: StreamLog.Entry): string {
   return entry.event;
 }
 
+/** The lock of a notebook a host answered, for a test that holds it. */
+export const lockOf = (notebook: Notebook.Interface): Semaphore.Semaphore => {
+  // SAFETY: a host answers each notebook's own `Notebook.Handle`, which has its lock.
+  // @ts-expect-error The interface a host answers leaves the lock out.
+  const handle: Notebook.Handle = notebook;
+
+  return handle.lock;
+};
+
 /** The record an event carries, for a known kind. */
-export const body = <A>(entry: StreamLog.Entry): A => {
+export const body = <A>(entry: Records.Entry): A => {
   // SAFETY: tests read the body of an event whose name they just checked.
-  // @ts-expect-error The log stores data without per-kind types.
+  // @ts-expect-error An entry holds its data without per-kind types.
   const value: A = entry.data[entry.event];
 
   return value;

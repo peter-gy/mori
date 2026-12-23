@@ -3,7 +3,6 @@ import * as NodePath from "node:path";
 import * as NodeTimers from "node:timers/promises";
 import type { NotebookClient } from "@marimo-team/client";
 import * as Protocol from "@mori/core/Protocol";
-import type * as StreamLog from "@mori/core/StreamLog";
 import { Effect, Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { Engines } from "../src/index.ts";
@@ -188,7 +187,7 @@ async function completion({ seen }: Setup, runId: string) {
 
 /** Holds the execution child's records from now on, for a test that delays them. */
 const hold = (engine: Controlled) =>
-  engine.hold((entry: StreamLog.Entry) => entry.notebookId === engine.execution());
+  engine.hold((_entry, notebookId) => notebookId === engine.execution());
 
 const decodeNotebook = Schema.decodeUnknownSync(Protocol.Schemas.Notebook);
 
@@ -810,13 +809,7 @@ describe("direct child control", () => {
   it("faults a runtime whose child outgrew its record budget, and runs afresh", async () => {
     const s = await setup(
       document({
-        loud: [
-          "%%js",
-          "for (let line = 0; line < 40; line++) {",
-          '  console.log("x".repeat(512 * 1024));',
-          "  await new Promise((resolve) => setTimeout(resolve, 1));",
-          "}",
-        ].join("\n"),
+        loud: '%%js\nhtml`<p>${"x".repeat(17 * 1024 * 1024)}</p>`;',
         quiet: "%%js\nconst quiet = 1;",
       }),
     );
@@ -836,8 +829,8 @@ describe("direct child control", () => {
         throw new Error("The run was not admitted");
       }
 
-      // The child writes 20 MiB of console lines while the coordinator still waits for
-      // the admission's answer, so they wait in the child's buffer.
+      // The child shows 17 MiB of HTML while the coordinator still waits for the
+      // admission's answer, which is more than the child's buffer holds.
       await until(
         async () =>
           (await childRun(s.js, found.notebookId, found.run.id))?.state.status ===

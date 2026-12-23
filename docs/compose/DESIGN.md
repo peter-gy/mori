@@ -813,8 +813,8 @@ run admitted after it.
 
 **One notebook at a time.** `@mori/core` orders a notebook's dispatch, start, stop, restart,
 interrupt, cancel, and input replies under a lock of that notebook, its control, and makes
-no backend call under the host lock. A command decides under the host lock, makes its
-backend call under control alone, and takes the host lock again to apply what the backend
+no backend call under the lock that guards its records. A command decides under that lock,
+makes its backend call under control alone, and takes the lock again to apply what the backend
 reported and to form its answer. A run accepted while an interrupt waits is handed over
 after it. A stop, an interrupt, and a cancellation answer with the record as the stream last
 published it when the backend's call returned. A restart's replacement takes over as soon as
@@ -822,8 +822,8 @@ the old runtime has ended, and the stream publishes it `starting` then. Its `sta
 the backend under control, from a fiber of its own, and a command that takes control first
 sends it before its own call. So the start waits for every call the old runtime's commands
 still have out, no backend command of one runtime overlaps one of the next, and none reaches
-a runtime before its start. Waiting for control or for the host lock can be interrupted.
-Once a command holds the host lock, its decision, the lock's release, and its backend call
+a runtime before its start. Waiting for control or for the lock can be interrupted.
+Once a command holds the lock, its decision, the lock's release, and its backend call
 run to their end, and an owed start is claimed and sent the same way, so a decision the
 stream shows always reaches the backend. `forget` goes out in release order from a fiber of
 the notebook's own, and a released run leaves its list only as its `forget` goes out. A
@@ -839,9 +839,9 @@ a replacement a restart reserved takes over. A notebook's teardown retires its e
 waits for the calls in flight, whichever fiber made them, before the backend's resources go,
 so a removal and the host's shutdown wait for a command the backend has taken. A
 registration's claim of its id and a deletion's reservation of its notebook are each one
-region with their release or commit, in which only the wait for the host lock and the
+region with their release or commit, in which only the wait for the lock and the
 building of the notebook can be interrupted. A stream acquires its attachment outside the
-host lock, which the attachment takes itself.
+lock, which the attachment takes itself.
 
 **Markdown.** The coordinator starts a Markdown cell itself, and reads the run's fence under
 its lock, in the step that starts the cell. A cancellation that queued for the lock while

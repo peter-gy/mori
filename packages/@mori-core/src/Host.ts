@@ -1,8 +1,10 @@
 /**
  * A host's catalog of projects and notebooks, and the protocol operations on them.
  *
- * {@link Service} owns the shared event log, the lock every change takes, and the
- * receipts that make mutations safe to retry. The HTTP transport decodes requests
+ * {@link Service} owns the records of the catalog stream and the receipts that make
+ * mutations safe to retry. Each notebook owns its records and its lock, so work in one
+ * delays no other, and the catalog takes a copy of what its stream carries of them.
+ * A catalog record is written in one step, so the catalog needs no lock. The HTTP transport decodes requests
  * and encodes replies for these operations. Notebooks can be registered and forked
  * at any time, so a custom host can expose ephemeral notebooks beside stored ones.
  *
@@ -28,10 +30,9 @@
  *
  * @module
  */
-import type { Duration, Stream } from "effect";
-import { Context, Effect, Exit, Layer, Option, Scope, Semaphore } from "effect";
-import * as NodeFs from "node:fs";
-import * as NodePath from "node:path";
+import type { Duration } from "effect";
+import { Context, Effect, Exit, FiberMap, Layer, Option, Scope, Stream } from "effect";
+import { objectDefinitions } from "@mori/protocol";
 import type * as Bindings from "@mori/protocol/Bindings";
 import type * as Config from "@mori/protocol/Config";
 import type * as Guide from "@mori/protocol/Guide";
@@ -41,11 +42,12 @@ import type * as Feature from "./Feature.ts";
 import * as Document from "./Document.ts";
 import * as Idempotency from "./Idempotency.ts";
 import * as Ids from "./Ids.ts";
+import * as Guides from "./internal/guides.ts";
 import * as Notebook from "./Notebook.ts";
 import type { Schemas } from "./Protocol.ts";
 import { Problems } from "./Protocol.ts";
 import * as Protocol from "./Protocol.ts";
-import * as StreamLog from "./StreamLog.ts";
+import * as Records from "./Records.ts";
 
 /** Every operation this version of the protocol defines, in the order hosts list them. */
 export const operations = [
@@ -189,9 +191,6 @@ export interface Interface {
   readonly operations: ReadonlyArray<string>;
   /** The features the host serves beside the core routes. */
   readonly features: ReadonlyArray<Feature.Feature>;
-  /** The lock every change to the log takes. */
-  readonly lock: Semaphore.Semaphore;
-  readonly log: StreamLog.Log;
   /** Adds a project, or replaces its record, and publishes it. */
   readonly addProject: (
     project: Protocol.Project,
@@ -259,20 +258,20 @@ export interface Interface {
   readonly events: (
     request: EventsRequest,
   ) => Effect.Effect<
-    Stream.Stream<StreamLog.Entry>,
+    Stream.Stream<Records.Entry>,
     Protocol.Problems.InvalidRequestProblem | Protocol.Problems.NotFoundProblem
   >;
   /**
-   * Hands `deliver` every later event of a notebook's stream as the log appends it,
-   * until the scope closes.
+   * Hands `deliver` every later event of a notebook's stream as it is written, until the
+   * scope closes.
    *
    * It is the in-process form of a notebook stream without its snapshot: code that
-   * holds the service sees each change in log order, at once, and none is ever dropped.
-   * `deliver` runs under the host lock, so it must only record the event.
+   * holds the service sees each change in order, at once, and none is ever dropped.
+   * `deliver` runs under the notebook's lock, so it must only record the event.
    */
   readonly follow: (
     notebookId: string,
-    deliver: (entry: StreamLog.Entry) => void,
+    deliver: (written: Records.Written) => void,
   ) => Effect.Effect<void, Protocol.Problems.NotFoundProblem, Scope.Scope>;
   /**
    * Answers the service under `key` of a project whose record lists `operation`.
@@ -383,7 +382,12 @@ export interface Options {
    * which follows the file as it changes.
    */
   readonly guides?: ReadonlyArray<Guide.Guide> | undefined;
-  /** How many events replay retains. Defaults to 1000. */
+  /**
+   * How many removals and custom events each stream can replay. Defaults to 1000.
+   *
+   * A client that resumes from before the oldest is sent `reset` and a snapshot. The
+   * current records are always kept, so they never expire a cursor.
+   */
   readonly history?: number | undefined;
   /**
    * How many undelivered events a stream may hold before it closes. Defaults to 1000.
@@ -398,12 +402,18 @@ export interface Options {
 }
 
 interface Entry {
-  record: Protocol.NotebookRecord;
   readonly handle: Notebook.Handle;
   readonly scope: Scope.Closeable;
   readonly backend: Backend.Make;
   readonly fingerprint: Document.Fingerprint | undefined;
 }
+
+/** The kinds of a notebook's records that the catalog stream carries too. */
+const catalogKinds = new Set<string>(
+  objectDefinitions
+    .filter(({ streams }) => streams.some((stream) => stream === "catalog"))
+    .map(({ kind }) => kind),
+);
 
 const kindNames = new Set<string>(Protocol.events.ObjectKind.literals);
 
@@ -431,36 +441,33 @@ const guarded = (options: ProjectOptions): ProjectOptions => ({
   open: suspended(options.open),
 });
 
-/** How much of a project's `AGENTS.md` a guide carries. */
-const agentsLimit = 16_000;
+/**
+ * Runs `effect` under a notebook's lock. Waiting for the lock can be interrupted, but a
+ * section that holds it runs to its end, so the stream never shows half a change.
+ */
+const locked = <A, E, R>({ lock }: Notebook.Handle, effect: Effect.Effect<A, E, R>) =>
+  lock.withPermits(1)(Effect.uninterruptible(effect));
 
 /**
- * The text of the `AGENTS.md` at a project's root, and its size and time to tell a later
- * read whether it changed, or null when there is none.
+ * Runs `effect` under a notebook's lock from inside an uninterruptible region, whose
+ * `restore` lets the wait for the lock be interrupted. What follows in the region,
+ * such as installing the release of a reservation `effect` made, runs with no
+ * interruption point between.
  */
-const readAgents = (root: string) => {
-  const path = NodePath.join(root, "AGENTS.md");
-  try {
-    const stat = NodeFs.statSync(path);
-    if (!stat.isFile()) {
-      return null;
-    }
-    const text = NodeFs.readFileSync(path, "utf8").slice(0, agentsLimit).trim();
-    return text === "" ? null : { text, read: `${stat.size}:${stat.mtimeMs}` };
-  } catch {
-    return null;
-  }
-};
+const holding = <A, E>(
+  { lock }: Notebook.Handle,
+  restore: <AX, EX, RX>(effect: Effect.Effect<AX, EX, RX>) => Effect.Effect<AX, EX, RX>,
+  effect: Effect.Effect<A, E>,
+) => Effect.scoped(Effect.andThen(restore(lock.takeScoped(1)), effect));
 
 /** Builds a host whose notebooks live in the current scope. */
 export const make = Effect.fnUntraced(function* (options: Options = {}) {
   const scope = yield* Scope.Scope;
-  const lock = yield* Semaphore.make(1);
-
-  const log = yield* StreamLog.make({
+  const stream: Records.Options = {
     history: options.history,
     backlog: options.backlog,
-  });
+  };
+  const catalog = yield* Records.make(stream);
 
   const offered: ReadonlyArray<string> = options.operations ?? operations;
   const features = options.features ?? [];
@@ -472,81 +479,46 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         route.path.includes("/:notebook_id") ? [] : [route.operation],
       ),
   );
-  const hostObject: Protocol.HostObject = { operations: [...offered] };
-  const declared = options.guides ?? [];
-  /** Each project's `AGENTS.md` guide, and the file's size and time it was read at. */
-  const projectGuides = new Map<string, { guide: Guide.Guide; read: string }>();
+  /** Follows the `AGENTS.md` of each project that has a root. */
+  const guides = yield* FiberMap.make<string>();
+  const projects = new Map<string, ProjectOptions>();
 
-  const projects = new Map<
-    string,
-    { project: Protocol.Project; options: ProjectOptions }
-  >();
+  catalog.put("host", { operations: [...offered] });
+
+  for (const guide of options.guides ?? []) {
+    catalog.put("mori.guide", guide);
+  }
 
   const notebooks = new Map<string, Entry>();
   /** Ids claimed by registrations whose notebooks are still being built. */
   const reserved = new Set<string>();
-  /**
-   * Runs `effect` under the host lock. Waiting for the lock can be interrupted, but a
-   * section that holds it runs to its end, so the catalog never shows half a change.
-   */
-  const locked = <A, E>(effect: Effect.Effect<A, E>) =>
-    lock.withPermits(1)(Effect.uninterruptible(effect));
-  /**
-   * Runs `effect` under the host lock from inside an uninterruptible region, whose
-   * `restore` lets the wait for the lock be interrupted. What follows in the region,
-   * such as installing the release of a reservation `effect` made, runs with no
-   * interruption point between.
-   */
-  const holding = <A, E>(
-    restore: <AX, EX, RX>(
-      effect: Effect.Effect<AX, EX, RX>,
-    ) => Effect.Effect<AX, EX, RX>,
-    effect: Effect.Effect<A, E>,
-  ) => Effect.scoped(Effect.andThen(restore(lock.takeScoped(1)), effect));
-
+  const recordOf = (id: string) =>
+    notebooks.get(id)?.handle.records.get("notebook", id);
   const receipts = yield* Idempotency.make({
     operations: () => offered,
-    permits: (id) => notebooks.get(id)?.record.operations,
+    permits: (id) => recordOf(id)?.operations,
     window: options.window,
   });
 
-  const publish = (
-    kind: "project" | "notebook",
-    body: Protocol.Project | Protocol.NotebookRecord,
-    requestId: string | null,
-    notebookId: string | null,
-  ) =>
-    log.append({
-      event: kind,
-      data:
-        requestId === null ? { [kind]: body } : { [kind]: body, request_id: requestId },
-      notebookId,
-      runId: null,
-    });
+  /** Writes what the catalog stream carries of a notebook's change. */
+  const mirror = ({ change, requestId }: Records.Written) => {
+    if (!catalogKinds.has(change.kind)) {
+      return;
+    }
+    if (change._tag === "Put") {
+      catalog.put(change.kind, change.record, requestId);
+    } else if (change._tag === "Removed") {
+      catalog.remove(change.kind, change.id, requestId);
+    }
+  };
 
-  /**
-   * Reads each project's `AGENTS.md` and publishes what changed: a new or edited file as
-   * its `project` guide, and a removed one as `mori.guide.removed`. Runs under the lock.
-   */
-  const refreshGuides = () => {
-    for (const { project: listed } of projects.values()) {
+  /** Publishes the text of the `AGENTS.md` at a project's root as the project's guide. */
+  const publishGuide = (listed: Protocol.Project) => (text: string | null) =>
+    Effect.sync(() => {
       const id = `project:${listed.id}`;
-      const found = listed.root === null ? null : readAgents(listed.root);
-      const known = projectGuides.get(listed.id);
-      if (found === null) {
-        if (known !== undefined) {
-          projectGuides.delete(listed.id);
-          log.append({
-            event: "mori.guide.removed",
-            data: { id },
-            notebookId: null,
-            runId: null,
-          });
-        }
-        continue;
-      }
-      if (known?.read === found.read) {
-        continue;
+
+      if (text === null) {
+        return catalog.remove("mori.guide", id);
       }
       const guide: Guide.Guide = {
         id,
@@ -554,25 +526,13 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         project_id: listed.id,
         source: "AGENTS.md",
         title: `Project ${listed.name}`,
-        body: found.text,
+        body: text,
       };
-      projectGuides.set(listed.id, { guide, read: found.read });
-      log.append({
-        event: "mori.guide",
-        data: { "mori.guide": guide },
-        notebookId: null,
-        runId: null,
-      });
-    }
-  };
 
-  // The file can change at any time, so the host looks at it every second.
-  yield* Effect.forkIn(
-    Effect.forever(
-      Effect.andThen(Effect.sleep("1 second"), locked(Effect.sync(refreshGuides))),
-    ),
-    scope,
-  );
+      if (JSON.stringify(catalog.get("mori.guide", id)) !== JSON.stringify(guide)) {
+        catalog.put("mori.guide", guide);
+      }
+    });
 
   const entry = Effect.fnUntraced(function* (id: string) {
     const found = notebooks.get(id);
@@ -584,14 +544,23 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
     return found;
   });
 
-  const project = Effect.fnUntraced(function* (id: string) {
-    const found = projects.get(id);
+  /** The catalog record of a notebook. */
+  const listing = (id: string) =>
+    Effect.suspend(() => {
+      const record = recordOf(id);
 
-    if (!found) {
+      return record ? Effect.succeed(record) : Effect.fail(notFound(id));
+    });
+
+  const project = Effect.fnUntraced(function* (id: string) {
+    const listed = catalog.get("project", id);
+    const projectOptions = projects.get(id);
+
+    if (!listed || !projectOptions) {
       return yield* new Problems.NotFoundProblem({ detail: `No project ${id}` });
     }
 
-    return found;
+    return { project: listed, options: projectOptions };
   });
 
   const register = Effect.fnUntraced(function* (
@@ -600,17 +569,9 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
   ) {
     yield* project(registration.projectId);
     const id = registration.id ?? Ids.notebook();
-    let record: Protocol.NotebookRecord = {
-      id,
-      project_id: registration.projectId,
-      path: registration.path ?? null,
-      name: registration.name,
-      operations: [
-        ...(registration.operations ??
-          offered.filter((operation) => !projectOperations.has(operation))),
-      ],
-      modified_at: registration.modifiedAt ?? null,
-    };
+    const requested =
+      registration.operations ??
+      offered.filter((operation) => !projectOperations.has(operation));
 
     // The id is claimed before the backend is built, so a concurrent registration of
     // the same id is refused instead of building a second backend. The claim and the
@@ -619,22 +580,13 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
     // either listed or released.
     return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
-        yield* holding(
-          restore,
-          Effect.suspend(() => {
-            if (notebooks.has(id) || reserved.has(id)) {
-              return Effect.fail(
-                new Problems.ConflictProblem({
-                  detail: `Document ${id} is already in the catalog`,
-                }),
-              );
-            }
+        if (notebooks.has(id) || reserved.has(id)) {
+          return yield* new Problems.ConflictProblem({
+            detail: `Document ${id} is already in the catalog`,
+          });
+        }
 
-            reserved.add(id);
-
-            return Effect.void;
-          }),
-        );
+        reserved.add(id);
 
         return yield* Effect.gen(function* () {
           const notebookScope = yield* Scope.fork(scope);
@@ -649,49 +601,54 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
                 fingerprint: registration.fingerprint,
               }),
               backend: registration.backend,
-              log,
-              lock,
+              stream,
               retention: options.retention,
               previewOutputs:
                 offered.includes("mori.output.read") &&
-                record.operations.includes("mori.output.read"),
+                requested.includes("mori.output.read"),
               exportRelations:
                 offered.includes("mori.relation.export") &&
-                record.operations.includes("mori.relation.export"),
+                requested.includes("mori.relation.export"),
             }).pipe(Scope.provide(notebookScope)),
           ).pipe(Effect.onError(() => Scope.close(notebookScope, Exit.void)));
 
           // An operation the engine cannot serve leaves the record, as does one the
           // host does not offer among those that depend on the engine.
           const served = new Map([
-            ["mori.relation.query", handle.acceptsRelationQueries],
-            ["mori.relation.export", handle.acceptsRelationExports],
-            ["mori.binding.commit", handle.acceptsBindings],
+            ...Object.entries(handle.serves),
             ...features.flatMap((feature) =>
               Object.entries(feature.operations).map(
                 ([operation, serves]) => [operation, serves(handle.services)] as const,
               ),
             ),
           ]);
-          record = {
-            ...record,
-            operations: record.operations.filter(
+          const record: Protocol.NotebookRecord = {
+            id,
+            project_id: registration.projectId,
+            path: registration.path ?? null,
+            name: registration.name,
+            operations: requested.filter(
               (operation) =>
                 (served.get(operation) ?? true) &&
                 (!served.has(operation) || offered.includes(operation)),
             ),
+            modified_at: registration.modifiedAt ?? null,
           };
 
+          // The catalog lists the notebook before what the notebook already holds, such
+          // as its engines' status, and from then on every change as it is made.
           yield* locked(
-            Effect.sync(() => {
+            handle,
+            Effect.gen(function* () {
+              handle.records.put("notebook", record, requestId);
+              handle.records.current().forEach(mirror);
+              yield* handle.records.follow(mirror).pipe(Scope.provide(notebookScope));
               notebooks.set(id, {
-                record,
                 handle,
                 scope: notebookScope,
                 backend: registration.backend,
                 fingerprint: registration.fingerprint,
               });
-              publish("notebook", record, requestId, id);
             }),
           );
 
@@ -715,52 +672,44 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
   ) =>
     Effect.uninterruptible(
       Effect.gen(function* () {
-        const owner =
-          listed === undefined
-            ? undefined
-            : projects.get(listed.record.project_id)?.options;
+        const record = listed?.handle.records.get("notebook", id);
+
+        if (listed === undefined || record === undefined) {
+          return;
+        }
+        const { handle } = listed;
+        const remove = projects.get(record.project_id)?.delete;
         // The store deletes what holds the notebook while the catalog still lists it, as for
         // `notebook.delete`, and the notebook leaves the catalog whether or not it could.
         const deleted =
-          store && listed !== undefined && owner?.delete !== undefined
-            ? yield* Effect.exit(owner.delete(listed.record))
+          store && remove !== undefined
+            ? yield* Effect.exit(remove(record))
             : Exit.void;
 
         const removed = yield* locked(
+          handle,
           Effect.gen(function* () {
-            const found = notebooks.get(id);
-
-            // A notebook registered under the id while the store worked is another one.
-            if (found === undefined || found !== listed) {
-              return undefined;
+            // Another removal may have taken it while the store worked, and a notebook
+            // registered under the id since is another one.
+            if (notebooks.get(id) !== listed) {
+              return false;
             }
-            yield* found.handle.dispose(requestId);
+            yield* handle.dispose(requestId);
             notebooks.delete(id);
-            log.append({
-              event: "notebook.removed",
-              data: requestId === null ? { id } : { id, request_id: requestId },
-              notebookId: id,
-              runId: null,
-            });
+            handle.records.remove("notebook", id, requestId);
+            handle.records.end();
 
-            return found;
+            return true;
           }),
         );
 
         if (removed) {
-          yield* Scope.close(removed.scope, Exit.void);
+          yield* Scope.close(listed.scope, Exit.void);
         }
 
         // A deletion the store refused stays owed: it goes again, further apart each time,
         // until the store takes it or the host closes.
-        if (
-          Exit.isFailure(deleted) &&
-          listed !== undefined &&
-          owner?.delete !== undefined
-        ) {
-          const remove = owner.delete;
-          const record = listed.record;
-
+        if (Exit.isFailure(deleted) && remove !== undefined) {
           yield* Effect.gen(function* () {
             for (let round = 0; ; round++) {
               yield* Effect.sleep(Math.min(5000, 100 * 2 ** round));
@@ -774,50 +723,6 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
       }),
     );
 
-  const catalogSnapshot = (): Array<StreamLog.Entry> => {
-    const entries = [
-      StreamLog.snapshot("host", { host: hostObject }, { notebookId: null }),
-    ];
-
-    for (const guide of [
-      ...declared,
-      ...[...projectGuides.values()].map(({ guide }) => guide),
-    ]) {
-      entries.push(
-        StreamLog.snapshot("mori.guide", { "mori.guide": guide }, { notebookId: null }),
-      );
-    }
-
-    for (const { project } of projects.values()) {
-      entries.push(StreamLog.snapshot("project", { project }, { notebookId: null }));
-    }
-
-    for (const { record, handle } of notebooks.values()) {
-      entries.push(
-        StreamLog.snapshot("notebook", { notebook: record }, { notebookId: record.id }),
-      );
-
-      for (const item of handle.snapshot("catalog")) {
-        entries.push(item);
-      }
-    }
-
-    return entries;
-  };
-
-  const notebookSnapshot = (id: string): Array<StreamLog.Entry> => {
-    const found = notebooks.get(id);
-
-    if (!found) {
-      return [];
-    }
-
-    return [
-      StreamLog.snapshot("notebook", { notebook: found.record }, { notebookId: id }),
-      ...found.handle.snapshot(),
-    ];
-  };
-
   const events = Effect.fnUntraced(function* (request: EventsRequest) {
     if (request.cursor === "") {
       return yield* new Problems.InvalidRequestProblem({
@@ -829,7 +734,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
       return yield* new Problems.InvalidRequestProblem({ detail: "run_id is empty" });
     }
 
-    let kinds: Set<string> | null = null;
+    let kinds: Set<string> | undefined;
 
     if (request.kinds) {
       kinds = new Set(request.kinds.split(",").filter((kind) => kind !== ""));
@@ -845,32 +750,27 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
     const notebookId = request.notebookId;
 
     if (notebookId === undefined) {
-      return StreamLog.open(log, {
-        lock,
-        cursor: request.cursor,
-        filter: StreamLog.catalog(kinds),
-        snapshot: catalogSnapshot,
-      });
+      return Stream.unwrap(catalog.open({ cursor: request.cursor, kinds }));
     }
 
-    yield* entry(notebookId);
+    const { handle } = yield* entry(notebookId);
 
-    return StreamLog.open(log, {
-      lock,
-      cursor: request.cursor,
-      filter: { notebookId, kinds, runId: request.runId ?? null },
-      snapshot: () => notebookSnapshot(notebookId),
-      acquire: Effect.suspend(() => {
-        const found = notebooks.get(notebookId);
-
-        return found ? found.handle.attach(request.attachment ?? {}) : Effect.void;
-      }),
-    });
+    // The attachment appears in the stream's own snapshot and is removed when the
+    // stream closes, whose scope it lives in. It takes the lock itself, so it comes first.
+    return Stream.unwrap(
+      Effect.andThen(
+        handle.attach(request.attachment ?? {}),
+        locked(
+          handle,
+          handle.records.open({ cursor: request.cursor, kinds, runId: request.runId }),
+        ),
+      ),
+    );
   });
 
   const capabilities = {
     operations: () => offered,
-    permits: (id: string) => notebooks.get(id)?.record.operations,
+    permits: (id: string) => recordOf(id)?.operations,
   };
 
   const mutate = <A, E>(
@@ -929,33 +829,49 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
   const host: Interface = {
     operations: offered,
     features,
-    lock,
-    log,
     addProject: (added, projectOptions) =>
-      locked(
-        Effect.sync(() => {
-          const previous = projects.get(added.id)?.project;
-          projects.set(added.id, { project: added, options: guarded(projectOptions) });
+      Effect.gen(function* () {
+        projects.set(added.id, guarded(projectOptions));
 
-          if (JSON.stringify(previous) !== JSON.stringify(added)) {
-            publish("project", added, null, null);
-          }
-          refreshGuides();
-        }),
-      ),
+        if (
+          JSON.stringify(catalog.get("project", added.id)) !== JSON.stringify(added)
+        ) {
+          catalog.put("project", added);
+        }
+
+        // The project is listed with the guide its root holds, which then follows the
+        // file. Adding the project again follows the root it has now.
+        const publish = publishGuide(added);
+
+        if (added.root === null) {
+          yield* FiberMap.remove(guides, added.id);
+          yield* publish(null);
+        } else {
+          yield* FiberMap.run(
+            guides,
+            added.id,
+            yield* Guides.follow(added.root, publish),
+          );
+        }
+      }),
     registerNotebook: (registration) =>
       register(registration, registration.requestId ?? null),
     forkNotebook: (sourceId, forkOptions = {}) =>
       Effect.gen(function* () {
         const source = yield* entry(sourceId);
+        const listed = source.handle.records.get("notebook", sourceId);
         const state = yield* source.handle.document;
+
+        if (listed === undefined) {
+          return yield* notFound(sourceId);
+        }
 
         return yield* register(
           {
-            projectId: forkOptions.projectId ?? source.record.project_id,
-            name: forkOptions.name ?? `${source.record.name} (fork)`,
+            projectId: forkOptions.projectId ?? listed.project_id,
+            name: forkOptions.name ?? `${listed.name} (fork)`,
             path: null,
-            operations: source.record.operations,
+            operations: listed.operations,
             cells: [...state.cells.values()].map(Document.cellInput),
             appConfig: state.appConfig,
             fingerprint: source.fingerprint,
@@ -976,29 +892,16 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         Effect.tap(({ handle }) => handle.markUsed),
         Effect.map(({ handle }) => handle),
       ),
-    record: (id) => notebooks.get(id)?.record,
+    record: recordOf,
     events,
     follow: (notebookId, deliver) =>
       Effect.gen(function* () {
-        const scope = yield* Scope.Scope;
-        const filter: StreamLog.Filter = { notebookId, kinds: null, runId: null };
+        const { handle } = yield* entry(notebookId);
 
-        // Following under the lock means no change lands between the check and the
-        // first event the follower sees.
-        yield* locked(
-          Effect.gen(function* () {
-            const { handle } = yield* entry(notebookId);
-            yield* Scope.provide(
-              log.follow((appended) => {
-                if (StreamLog.matches(appended, filter)) {
-                  deliver(appended);
-                }
-              }),
-              scope,
-            );
-            yield* handle.markUsed;
-          }),
-        );
+        // Following under the lock means the first event the follower sees begins a
+        // change, never lands inside one.
+        yield* locked(handle, handle.records.follow(deliver));
+        yield* handle.markUsed;
       }),
     check: (operation, notebookId) =>
       Idempotency.check(capabilities, { operation, notebookId }),
@@ -1096,7 +999,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
             ),
           );
 
-          const record = notebooks.get(created.id)?.record;
+          const record = recordOf(created.id);
 
           if (!record) {
             return yield* notFound(created.id);
@@ -1114,7 +1017,8 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         { notebookId },
         Effect.gen(function* () {
           const found = yield* entry(notebookId);
-          const owner = projects.get(found.record.project_id)?.options;
+          const record = yield* listing(notebookId);
+          const remove = projects.get(record.project_id)?.delete;
 
           // The reservation refuses starts while the store removes the notebook, and
           // is released when the store fails, so the notebook stays usable. From the
@@ -1122,16 +1026,17 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
           // the catalog unless the store refused, and only the entry found here leaves.
           yield* Effect.uninterruptibleMask((restore) =>
             Effect.gen(function* () {
-              yield* holding(restore, found.handle.reserveDeletion());
+              yield* holding(found.handle, restore, found.handle.reserveDeletion());
 
-              if (owner?.delete) {
-                yield* owner
-                  .delete(found.record)
-                  .pipe(
-                    Effect.onError(() =>
-                      locked(Effect.sync(() => found.handle.releaseDeletion())),
+              if (remove) {
+                yield* remove(record).pipe(
+                  Effect.onError(() =>
+                    locked(
+                      found.handle,
+                      Effect.sync(() => found.handle.releaseDeletion()),
                     ),
-                  );
+                  ),
+                );
               }
 
               yield* removeEntry(found, notebookId, key, false);
@@ -1147,34 +1052,42 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         key,
         { notebookId, body },
         Effect.gen(function* () {
-          const found = yield* entry(notebookId);
-          const owner = projects.get(found.record.project_id);
+          const { handle } = yield* entry(notebookId);
+          const listed = yield* listing(notebookId);
+          const move = projects.get(listed.project_id)?.update;
           let next: Pick<Seed, "path" | "name">;
 
-          if (owner?.options.update) {
-            next = yield* owner.options.update(found.record, body);
+          if (move) {
+            next = yield* move(listed, body);
           } else if (body.path !== undefined) {
-            return yield* (owner?.project.root ?? null) === null
+            return yield* (catalog.get("project", listed.project_id)?.root ?? null) ===
+            null
               ? new Problems.InvalidRequestProblem({
                   detail: "A project without a root has no paths",
                 })
               : new Problems.ConflictProblem({
-                  detail: `Project ${found.record.project_id} does not move files`,
+                  detail: `Project ${listed.project_id} does not move files`,
                 });
           } else {
-            next = { path: found.record.path, name: body.name ?? found.record.name };
+            next = { path: listed.path, name: body.name ?? listed.name };
           }
 
           return yield* locked(
-            Effect.sync(() => {
-              const record = { ...found.record, path: next.path, name: next.name };
+            handle,
+            Effect.gen(function* () {
+              const current = handle.records.get("notebook", notebookId);
 
-              if (JSON.stringify(record) !== JSON.stringify(found.record)) {
-                found.record = record;
-                publish("notebook", record, key, notebookId);
+              // The notebook may have left the catalog while the store worked.
+              if (current === undefined) {
+                return yield* notFound(notebookId);
+              }
+              const record = { ...current, path: next.path, name: next.name };
+
+              if (JSON.stringify(record) !== JSON.stringify(current)) {
+                handle.records.put("notebook", record, key);
               }
 
-              return found.record;
+              return record;
             }),
           );
         }),
@@ -1187,16 +1100,16 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         key,
         { notebookId },
         Effect.gen(function* () {
-          const found = yield* entry(notebookId);
-          const owner = projects.get(found.record.project_id)?.options;
+          const record = yield* listing(notebookId);
+          const show = projects.get(record.project_id)?.open;
 
-          if (!owner?.open) {
+          if (!show) {
             return yield* new Problems.ConflictProblem({
               detail: "This host has no interface to show documents in",
             });
           }
 
-          return { url: yield* owner.open(found.record) };
+          return { url: yield* show(record) };
         }),
       ),
 

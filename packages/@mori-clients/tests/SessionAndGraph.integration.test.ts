@@ -528,12 +528,13 @@ describe("NotebookSession", () => {
   });
 
   it("discards its state on reset and rebuilds it from the fresh snapshot", async () => {
-    const served = await host([["a", "let x = 1"]], { host: { history: 3 } });
+    const served = await host([["a", "let x = 1"]], { host: { history: 0 } });
     let gate: (() => void) | undefined;
     let streams = 0;
 
-    // The first stream connects at once. Reconnects wait until the history the
-    // stream needs has expired, so the host must ask for a reset.
+    // The first stream connects at once. Reconnects wait until the document changed.
+    // The host keeps no removals, and the attachment the stream lost was one, so it
+    // must ask for a reset.
     const held: typeof fetch = async (input, init) => {
       if (
         new Headers(init?.headers).get("accept") === "text/event-stream" &&

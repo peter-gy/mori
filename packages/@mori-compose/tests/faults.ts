@@ -1,6 +1,6 @@
 import * as Host from "@mori/core/Host";
 import * as Protocol from "@mori/core/Protocol";
-import type * as StreamLog from "@mori/core/StreamLog";
+import type * as Records from "@mori/core/Records";
 import { Effect, Exit, Layer } from "effect";
 import type * as Engine from "@mori/core/Engine";
 
@@ -45,7 +45,7 @@ interface Fault {
 }
 
 /** Turns one entry of a child's log into the entries the coordinator receives instead. */
-type Rewrite = (entry: StreamLog.Entry) => ReadonlyArray<StreamLog.Entry>;
+type Rewrite = (entry: Records.Written) => ReadonlyArray<Records.Written>;
 
 /** An engine whose host calls and log the test controls. */
 export interface Controlled {
@@ -57,7 +57,9 @@ export interface Controlled {
    * Holds the entries `held` selects from those the host delivers from now on, and
    * answers a function that delivers them in order and stops holding.
    */
-  readonly hold: (held?: (entry: StreamLog.Entry) => boolean) => () => void;
+  readonly hold: (
+    held?: (entry: Records.Written, notebookId: string) => boolean,
+  ) => () => void;
   /** Rewrites every entry the host delivers from now on, until called with undefined. */
   readonly rewrite: (rewrite: Rewrite | undefined) => void;
   /** The engine's own host, which no fault reaches. */
@@ -86,14 +88,14 @@ export const cancelled = (call: Call) => call.operation === "cancel";
 export const admissions = (calls: ReadonlyArray<Call>) =>
   calls.filter((call) => call.operation === "run" && call.reached !== null);
 
-const isRecord = (value: unknown): value is StreamLog.Entry["data"] =>
+const isRecord = (value: unknown): value is Records.Written["data"] =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** Rewrites an entry's data through its JSON text. */
 export const edited = (
-  entry: StreamLog.Entry,
+  entry: Records.Written,
   change: (text: string) => string,
-): StreamLog.Entry => {
+): Records.Written => {
   const data: unknown = JSON.parse(change(JSON.stringify(entry.data)));
 
   if (!isRecord(data)) {
@@ -111,7 +113,7 @@ export function controlled(base: Engine.Engine, time: Clock): Controlled {
   const calls: Array<Call> = [];
   const faults: Array<Fault> = [];
   let holding: {
-    readonly test: (entry: StreamLog.Entry) => boolean;
+    readonly test: (entry: Records.Written, notebookId: string) => boolean;
     readonly pending: Array<() => void>;
   } | null = null;
   let rewriting: Rewrite | undefined;
@@ -199,7 +201,7 @@ export function controlled(base: Engine.Engine, time: Clock): Controlled {
     follow: (notebookId, deliver) =>
       host.follow(notebookId, (appended) => {
         for (const entry of rewriting?.(appended) ?? [appended]) {
-          if (holding?.test(entry) === true) {
+          if (holding?.test(entry, notebookId) === true) {
             holding.pending.push(() => deliver(entry));
           } else {
             deliver(entry);

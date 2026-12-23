@@ -9,7 +9,7 @@ import * as Host from "../src/Host.ts";
 import * as Ids from "../src/Ids.ts";
 import type * as Protocol from "../src/Protocol.ts";
 import { Schemas } from "../src/Protocol.ts";
-import type * as StreamLog from "../src/StreamLog.ts";
+import type * as Records from "../src/Records.ts";
 import { body, cell, cellId, describe, project, projectId } from "./fixtures.ts";
 
 const n1 = "n1";
@@ -158,7 +158,7 @@ const ready = Effect.fnUntraced(function* (backend: Backend.Make) {
     backend,
   });
 
-  const entries: Array<StreamLog.Entry> = [];
+  const entries: Array<Records.Entry> = [];
   yield* host.follow(n1, (entry) => {
     entries.push(entry);
   });
@@ -169,7 +169,7 @@ const ready = Effect.fnUntraced(function* (backend: Backend.Make) {
 });
 
 /** The status the log last published for each run. */
-const statuses = (entries: ReadonlyArray<StreamLog.Entry>) => {
+const statuses = (entries: ReadonlyArray<Records.Entry>) => {
   const latest = new Map<string, Protocol.Run["state"]["status"]>();
 
   for (const entry of entries) {

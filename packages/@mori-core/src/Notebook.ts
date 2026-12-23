@@ -1,8 +1,8 @@
 /**
  * One notebook: its document, its runtime, the runs against it, and their results.
  *
- * A notebook applies commands and backend reports under the host lock and publishes
- * what changed on the host's {@link StreamLog.Log}, so every attached client sees the
+ * A notebook applies commands and backend reports under its lock and writes what
+ * changed to its {@link Records.Records}, from which every attached client is sent the
  * same sequence. Runs start one at a time in acceptance order. The document and
  * retained results stay when the runtime stops.
  *
@@ -42,7 +42,7 @@ import { Executions } from "./internal/executions.ts";
 import type { Change } from "./internal/executions.ts";
 import { Problems, Schemas } from "./Protocol.ts";
 import type * as Protocol from "./Protocol.ts";
-import * as StreamLog from "./StreamLog.ts";
+import * as Records from "./Records.ts";
 
 /** A failure a notebook command answers with. */
 export type Problem =
@@ -272,32 +272,32 @@ export interface Interface {
 }
 
 /**
- * The parts of a notebook its host drives while holding the lock.
+ * The parts of a notebook its host drives.
  *
- * Calling these without the lock breaks the ordering guarantees of the stream.
+ * A change to the notebook holds {@link Handle.lock}, and so does opening its stream, so
+ * a reader never sees half a change. A lock is held for one notebook at a time, by code
+ * that waits for nothing else meanwhile. A command that also takes the notebook's
+ * control takes that first.
  */
 export interface Handle extends Interface {
-  /** Whether the engine serves queries of its retained display tables. */
-  readonly acceptsRelationQueries: boolean;
-  /** Whether the engine exports its retained tables as Parquet. */
-  readonly acceptsRelationExports: boolean;
-  /** Whether this notebook has an engine that accepts commits to live bindings. */
-  readonly acceptsBindings: boolean;
+  /** The lock every change to the notebook takes. */
+  readonly lock: Semaphore.Semaphore;
+  /** The notebook's stream, which its host adds the notebook's own record to. */
+  readonly records: Records.Records;
+  /**
+   * The operations that need something of the engine, each with whether it has it. A
+   * notebook lists none its engine cannot serve.
+   */
+  readonly serves: Engine.Engine["serves"];
   /** The services the engine offers to host features. */
   readonly services: Context.Context<never>;
-  /** The notebook snapshot in protocol order, or its runtime and attachments for the catalog. */
-  readonly snapshot: (scope?: "catalog" | "notebook") => ReadonlyArray<StreamLog.Entry>;
-  /**
-   * Adds an attachment for the scope's lifetime. It takes the host lock itself to
-   * publish the attachment and to remove it, so it runs without the lock held.
-   */
+  /** Adds an attachment for the scope's lifetime, taking the lock itself. */
   readonly attach: (input: AttachmentInput) => Effect.Effect<void, never, Scope.Scope>;
   /** Lets a backend begin work deferred until a client uses the notebook. */
   readonly markUsed: Effect.Effect<void>;
-  /** Whether the runtime has not ended. */
-  readonly live: () => boolean;
   /**
-   * Marks the notebook as being deleted, so it refuses to start a runtime.
+   * Marks the notebook as being deleted, so it refuses to start a runtime. Runs under
+   * the lock.
    *
    * Fails with a conflict while a runtime is live or another deletion holds it.
    */
@@ -307,7 +307,10 @@ export interface Handle extends Interface {
   >;
   /** Lets the notebook start runtimes again after a deletion failed. */
   readonly releaseDeletion: () => void;
-  /** Removes the notebook's state, children first, before the host removes the notebook. */
+  /**
+   * Removes the notebook's state, children first, before the host removes the notebook.
+   * Runs under the lock.
+   */
   readonly dispose: (requestId: string | null) => Effect.Effect<void>;
 }
 
@@ -315,8 +318,6 @@ export interface Handle extends Interface {
 export interface Options {
   readonly document: Document.State;
   readonly backend: Backend.Make;
-  readonly log: StreamLog.Log;
-  readonly lock: Semaphore.Semaphore;
   /** Caps inline text when the notebook offers full output reads. */
   readonly previewOutputs?: boolean | undefined;
   /** Lists export formats in table descriptors when the notebook offers relation exports. */
@@ -327,6 +328,8 @@ export interface Options {
    * Defaults to 60 seconds.
    */
   readonly retention?: Duration.Input | undefined;
+  /** What the notebook's stream keeps for replay and for slow readers. */
+  readonly stream?: Records.Options | undefined;
 }
 
 type QueuedRun =
@@ -348,24 +351,12 @@ interface Runner {
 
 /** How many analyzed sources a notebook remembers the references of. */
 const rememberedSources = 512;
+/** How many reports a notebook applies before it lets another change take the lock. */
+const reportsPerTurn = 256;
 const isRelationQuery = Schema.is(Relations.Query);
 const internal = (fault: Engine.Fault) =>
   new Problems.InternalProblem({ detail: fault.message });
 const isExportSelection = Schema.is(Relations.ExportSelection);
-
-type RecordKind =
-  | "cell"
-  | "document"
-  | "analysis"
-  | "runtime"
-  | "attachment"
-  | "mori.binding"
-  | "run"
-  | "execution"
-  | "output"
-  | "console"
-  | "variable"
-  | "input";
 
 /** The lifecycle of a runtime preparation: pending, adopted by one runtime, or discarded. */
 type PreparationState =
@@ -392,13 +383,6 @@ type Decided<A> =
   | { readonly _tag: "Ran"; readonly value: A }
   | { readonly _tag: "Owed"; readonly runtime: Protocol.Runtime };
 
-const message = (
-  kind: string,
-  body: Protocol.Json,
-  requestId: string | null,
-): StreamLog.Entry["data"] =>
-  requestId === null ? { [kind]: body } : { [kind]: body, request_id: requestId };
-
 /**
  * Creates a notebook and its backend in the current scope.
  *
@@ -406,7 +390,9 @@ const message = (
  * calls {@link Handle.dispose} first to publish removals.
  */
 export const make = Effect.fnUntraced(function* (options: Options) {
-  const { log, lock } = options;
+  /** Taken by every change and by opening the stream. See {@link Handle.lock}. */
+  const lock = yield* Semaphore.make(1);
+  const records = yield* Records.make(options.stream);
   const notebookId = options.document.notebookId;
   const clock = yield* Clock.Clock;
   const scope = yield* Scope.Scope;
@@ -419,9 +405,13 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   const elapsed = () => Number(clock.monotonicTimeNanosUnsafe() / 1_000_000n);
 
   const document = yield* Ref.make(options.document);
-  let published = Document.record(options.document);
+
+  for (const cell of options.document.cells.values()) {
+    records.put("cell", Document.cellRecord(options.document, cell));
+  }
+  records.put("document", Document.record(options.document));
+
   let runtime: Protocol.Runtime | null = null;
-  let bindings = new Map<string, Bindings.Binding>();
   /** The runtime a restart reserved to replace the live one, with the restart's request. */
   let replacement: {
     readonly runtime: Protocol.Runtime;
@@ -448,13 +438,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   /** The latest published state of each run a cancellation is answering for. */
   const answering = new Map<string, Protocol.Run>();
   let runtimeRequest: string | null = null;
-  let composite: Protocol.Composite | null = null;
-  let links: Protocol.Links | null = null;
-  /** The segments the backend reported for each run it still holds, by run id. */
-  const segments = new Map<string, Map<string, Protocol.Segment>>();
-  let analysis: Protocol.Analysis | null = null;
-  /** The syntax of the current document, once the backend describes its cells. */
-  let syntax: Syntax.Syntax | null = null;
   /** The description of each cell code the current document holds. */
   let described = new Map<string, Syntax.Description>();
   let runner: Runner | null = null;
@@ -469,7 +452,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   /** The names each analyzed source reads, by code fingerprint, newest last. */
   const sources = new Map<string, ReadonlyArray<string>>();
   const executions = new Executions();
-  const attachments = new Map<string, Protocol.Attachment>();
   /** Runs accepted by the notebook that the backend has not received yet. */
   const pending = new Set<string>();
   const runWaiters = new Map<string, Deferred.Deferred<Protocol.Run | undefined>>();
@@ -478,22 +460,29 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   /**
    * Orders the commands that hand work to the backend or take it back: dispatch,
    * start, stop, restart, interrupt, cancel, and input replies. A command holds it
-   * across its backend call, which runs without the host lock, and takes the host lock
-   * only to change state, so a backend that waits delays this notebook alone and may
-   * call its host about other notebooks. It is never taken while the host lock is held.
+   * across its backend call, which runs without the lock, and takes the lock only to
+   * change state, so a backend that waits delays no reader and no edit. Control comes
+   * first: it is never taken while the lock is held.
    */
   const control = yield* Semaphore.make(1);
   const controlled = <A, E>(effect: Effect.Effect<A, E>) =>
     control.withPermits(1)(effect);
   /**
-   * Runs `effect` under the host lock. Waiting for the lock can be interrupted, but a
+   * Runs `effect` under the lock. Waiting for the lock can be interrupted, but a
    * section that holds it runs to its end, so the stream never shows half a change.
    */
   const locked = <A, E>(effect: Effect.Effect<A, E>) =>
     lock.withPermits(1)(Effect.uninterruptible(effect));
   /** Reports the backend made that the notebook has not applied yet, oldest first. */
   const inbox: Array<Backend.Event> = [];
+  /** How many reports the backend has made, applied or not. */
+  let reported = 0;
   const arrived = yield* Queue.sliding<void>(1);
+  /** Completed runs, each with when what only its retention keeps leaves. */
+  const expiring = yield* Queue.unbounded<{
+    readonly runId: string;
+    readonly at: number;
+  }>();
   const analyses = yield* Queue.sliding<string | null>(1);
   const used = Deferred.makeUnsafe<void>();
   const markUsed = Deferred.succeed(used, undefined).pipe(Effect.asVoid);
@@ -560,6 +549,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     report: (event) =>
       Effect.sync(() => {
         inbox.push(event);
+        reported += 1;
         Queue.offerUnsafe(arrived, undefined);
       }),
   });
@@ -580,7 +570,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   /** Runs the notebook released that the backend has yet to forget, oldest first. */
   const released: Array<Protocol.RunId> = [];
   const forgetting = yield* Queue.sliding<void>(1);
-  // A run leaves the list only as its `forget` goes out, outside the host lock, so an
+  // A run leaves the list only as its `forget` goes out, outside the lock, so an
   // interruption forgets no run twice and loses none.
   const forget: Effect.Effect<void> = Effect.suspend(() => {
     const runId = released.shift();
@@ -606,40 +596,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   );
 
   // ---- publication ----------------------------------------------------
-
-  const publish = (
-    kind:
-      | RecordKind
-      | "custom"
-      | "mori.composite"
-      | "mori.links"
-      | "mori.syntax"
-      | "mori.segment",
-    body: Protocol.Json,
-    requestId: string | null,
-    runId: string | null = null,
-  ) =>
-    log.append({
-      event: kind,
-      data: message(kind, body, requestId),
-      notebookId,
-      runId,
-    });
-
-  const remove = (
-    kind:
-      | Exclude<RecordKind, "document" | "analysis" | "input" | "output">
-      | "mori.segment",
-    id: string,
-    requestId: string | null,
-    runId: string | null = null,
-  ) =>
-    log.append({
-      event: `${kind}.removed`,
-      data: requestId === null ? { id } : { id, request_id: requestId },
-      notebookId,
-      runId,
-    });
 
   const settleRun = (runId: string, run: Protocol.Run | undefined) => {
     const waiter = runWaiters.get(runId);
@@ -698,7 +654,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       for (const change of changes) {
         switch (change._tag) {
           case "Run":
-            publish("run", change.run, change.requestId, change.run.id);
+            records.put("run", change.run, change.requestId);
 
             if (answering.has(change.run.id)) {
               answering.set(change.run.id, change.run);
@@ -708,28 +664,30 @@ export const make = Effect.fnUntraced(function* (options: Options) {
               pending.delete(change.run.id);
               landed(change.run.id);
               settleRun(change.run.id, change.run);
+              Queue.offerUnsafe(expiring, {
+                runId: change.run.id,
+                at: elapsed() + retention,
+              });
             }
 
             break;
           case "Execution":
-            publish(
-              "execution",
-              change.execution,
-              change.requestId,
-              change.execution.run_id,
-            );
+            records.put("execution", change.execution, change.requestId);
             break;
           case "Item":
-            publish(change.kind, change.item, change.requestId, change.runId);
+            records.put(change.kind, change.item, change.requestId);
             break;
           case "Removed":
-            remove(change.kind, change.id, change.requestId, change.runId);
+            if (change.kind === "run") {
+              for (const segment of records.all("mori.segment")) {
+                if (segment.run_id === change.id) {
+                  records.remove("mori.segment", segment.id);
+                }
+              }
+            }
+            records.remove(change.kind, change.id, change.requestId);
             break;
           case "Released":
-            for (const id of segments.get(change.runId)?.keys() ?? []) {
-              remove("mori.segment", id, null, change.runId);
-            }
-            segments.delete(change.runId);
             pending.delete(change.runId);
             landed(change.runId);
             settleRun(change.runId, undefined);
@@ -774,8 +732,11 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
   // ---- document -------------------------------------------------------
 
-  /** Describes the syntax of `state`, reusing the description of code that did not change. */
-  const describe = Effect.fnUntraced(function* (state: Document.State) {
+  /** Publishes the syntax of `state`, reusing the description of code that did not change. */
+  const describe = Effect.fnUntraced(function* (
+    state: Document.State,
+    requestId: string | null,
+  ) {
     const parser = engine.syntax;
 
     if (parser === undefined) {
@@ -800,22 +761,26 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       cells[cell.id] = { etag: cell.etag, ...description };
     }
     described = next;
-    syntax = {
-      notebook_id: notebookId,
-      document_etag: state.etag,
-      language: parser.language,
-      cells,
-    };
+    records.put(
+      "mori.syntax",
+      {
+        notebook_id: notebookId,
+        document_etag: state.etag,
+        language: parser.language,
+        cells,
+      },
+      requestId,
+    );
   });
 
   const refresh = (requestId: string | null) => {
     const record = Document.record(Ref.getUnsafe(document));
 
-    if (JSON.stringify(record) === JSON.stringify(published)) {
-      return;
+    if (
+      JSON.stringify(record) !== JSON.stringify(records.get("document", notebookId))
+    ) {
+      records.put("document", record, requestId);
     }
-    published = record;
-    publish("document", record, requestId);
   };
 
   const publishChanged = Effect.fnUntraced(function* (
@@ -830,19 +795,16 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     // A client draws between any two events and reads a cell by the description at its
     // etag, so the description of a revision arrives before the cells it describes.
     if (revised) {
-      yield* describe(state);
-      if (syntax !== null) {
-        publish("mori.syntax", syntax, requestId);
-      }
+      yield* describe(state, requestId);
     }
 
     for (const cell of applied.changed) {
-      publish("cell", Document.cellRecord(state, cell), requestId);
+      records.put("cell", Document.cellRecord(state, cell), requestId);
     }
 
     for (const id of applied.removed) {
       yield* apply(executions.removeCell(id));
-      remove("cell", id, requestId);
+      records.remove("cell", id, requestId);
     }
 
     refresh(requestId);
@@ -882,18 +844,28 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   };
 
   const clearBindings = (requestId: string | null) => {
-    for (const id of bindings.keys()) {
-      remove("mori.binding", id, requestId);
+    for (const { id } of records.all("mori.binding")) {
+      records.remove("mori.binding", id, requestId);
     }
-    bindings.clear();
   };
 
-  const setRuntime = (next: Protocol.Runtime) => {
+  /**
+   * Publishes the runtime with the bindings it declares, then tells who waits for it.
+   * A waiter resumes at once, so everything it may read is in place by then.
+   */
+  const setRuntime = (
+    next: Protocol.Runtime,
+    declared: Iterable<Bindings.Binding> = [],
+  ) => {
     if (next.state.status !== "ready") {
       clearBindings(runtimeRequest);
     }
     runtime = next;
-    publish("runtime", next, runtimeRequest);
+    records.put("runtime", next, runtimeRequest);
+
+    for (const binding of declared) {
+      records.put("mori.binding", binding, runtimeRequest);
+    }
 
     if (next.state.status === "ready" || next.state.status === "ended") {
       runtimeRequest = null;
@@ -912,13 +884,13 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     clearBindings(requestId);
     const removed = runtime;
     runtime = null;
-    remove("runtime", removed.id, requestId);
+    records.remove("runtime", removed.id, requestId);
     settleRuntime(removed.id);
     settleEnded(removed.id);
   };
 
   /**
-   * Reserves a queued run for the backend under the host lock. Answers `send` once the
+   * Reserves a queued run for the backend under the lock. Answers `send` once the
    * run is in flight, `drop` when it can no longer run, and `wait` while the backend is
    * busy with another run, including one the runtime scheduled itself.
    */
@@ -992,7 +964,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     const at = now();
 
     for (const runId of pending) {
-      yield* apply(executions.finish(runId, "cancelled", null, at, elapsed()));
+      yield* apply(executions.finish(runId, "cancelled", null, at));
     }
   });
 
@@ -1008,7 +980,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     for (const runId of inFlight) {
       landed(runId);
     }
-    // The runner may be in a backend call, which no one waits for under the host lock,
+    // The runner may be in a backend call, which no one waits for under the lock,
     // so its scope closes in a fiber of its own.
     yield* Scope.close(closing.scope, Exit.void).pipe(Effect.forkIn(scope));
   });
@@ -1022,7 +994,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     const failure =
       outcome.kind === "failed" ? (outcome.message ?? "The runtime exited") : null;
 
-    yield* apply(executions.interrupt(failure, now(), elapsed()));
+    yield* apply(executions.interrupt(failure, now()));
     // The runtime's namespace is gone, so later results never depend on its bindings.
     executions.forgetBindings();
     setRuntime({
@@ -1097,30 +1069,30 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         return;
       case "Running":
         if (current.state.status === "starting" || current.state.status === "ready") {
-          const requestId = runtimeRequest;
-          if (current.state.status === "starting" && event.bindings?.length) {
-            const declared = RuntimeBindings.initial(current.id, event.bindings);
-            if (typeof declared === "string" || !engine.commitBinding) {
-              return yield* endRuntime(current, {
-                kind: "failed",
-                message:
-                  typeof declared === "string"
-                    ? declared
-                    : "Writable bindings require a commitBinding handler",
-              });
-            }
-            bindings = declared;
+          const declared = RuntimeBindings.initial(
+            current.id,
+            (current.state.status === "starting" && event.bindings) || [],
+          );
+          if (
+            typeof declared === "string" ||
+            (declared.size > 0 && !engine.commitBinding)
+          ) {
+            return yield* endRuntime(current, {
+              kind: "failed",
+              message:
+                typeof declared === "string"
+                  ? declared
+                  : "Writable bindings require a commitBinding handler",
+            });
           }
-          setRuntime({
-            ...current,
-            marimo_version: event.version ?? null,
-            state: { status: "ready" },
-          });
-          if (current.state.status === "starting") {
-            for (const binding of bindings.values()) {
-              publish("mori.binding", binding, requestId);
-            }
-          }
+          setRuntime(
+            {
+              ...current,
+              marimo_version: event.version ?? null,
+              state: { status: "ready" },
+            },
+            declared.values(),
+          );
         }
 
         return;
@@ -1166,30 +1138,19 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     switch (event._tag) {
       case "Composite":
         if (event.composite.document_etag === Ref.getUnsafe(document).etag) {
-          composite = event.composite;
-          publish("mori.composite", composite, null);
+          records.put("mori.composite", event.composite);
         }
         return;
       case "Links":
         if (event.links.document_etag === Ref.getUnsafe(document).etag) {
-          links = event.links;
-          publish("mori.links", links, null);
+          records.put("mori.links", event.links);
         }
         return;
-      case "Segment": {
-        const runId = event.segment.run_id;
-
-        if (executions.run(runId) === undefined) {
-          return;
+      case "Segment":
+        if (executions.run(event.segment.run_id) !== undefined) {
+          records.put("mori.segment", event.segment);
         }
-
-        const held = segments.get(runId) ?? new Map<string, Protocol.Segment>();
-
-        segments.set(runId, held.set(event.segment.id, event.segment));
-        publish("mori.segment", event.segment, null, runId);
-
         return;
-      }
       case "Starting":
       case "Running":
       case "Stopped":
@@ -1293,12 +1254,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           ? undefined
           : yield* apply(executions.unbind(event.name));
       case "BindingRemoved":
-        if (
-          runtime?.id === event.runtimeId &&
-          runtime.state.status !== "ended" &&
-          bindings.delete(event.id)
-        ) {
-          remove("mori.binding", event.id, null);
+        if (runtime?.id === event.runtimeId && runtime.state.status !== "ended") {
+          records.remove("mori.binding", event.id);
         }
 
         return;
@@ -1313,13 +1270,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         );
       case "RunDone":
         return yield* apply(
-          executions.finish(
-            event.runId,
-            event.outcome,
-            event.message ?? null,
-            now(),
-            elapsed(),
-          ),
+          executions.finish(event.runId, event.outcome, event.message ?? null, now()),
         );
       case "DocumentChanged": {
         const previous = yield* Ref.get(document);
@@ -1344,23 +1295,34 @@ export const make = Effect.fnUntraced(function* (options: Options) {
    */
   let delivering = false;
 
+  /** Applies the oldest reports, at most {@link reportsPerTurn}, unless they are held. */
+  const applyReports = locked(
+    Effect.suspend(() =>
+      Effect.forEach(delivering ? [] : inbox.splice(0, reportsPerTurn), observe, {
+        discard: true,
+      }),
+    ),
+  );
+
   /**
-   * Applies every report the backend has made, in order, unless an answer is being
-   * delivered. Runs under the lock.
+   * Applies the reports the backend had made when this began, in order, unless an
+   * answer is being delivered.
    *
-   * The applier and a command that must answer with what the backend reported both
-   * take reports from the one inbox, so no report is applied twice or out of order.
+   * The lock is free between turns, so a cell that reports without end delays an edit by
+   * one turn, and a command that must see what the backend reported before it waits for
+   * no later report. Such a command takes the lock after this, which waits for a turn
+   * another fiber took.
    */
-  const absorb = Effect.gen(function* () {
-    while (!delivering) {
-      const event = inbox.shift();
+  const caughtUp = Effect.suspend(() => {
+    const made = reported;
+    const behind = () => !delivering && reported - inbox.length < made;
 
-      if (event === undefined) {
-        return;
+    return Effect.gen(function* () {
+      while (behind()) {
+        yield* applyReports;
+        yield* Effect.yieldNow;
       }
-
-      yield* observe(event);
-    }
+    });
   });
 
   /**
@@ -1368,16 +1330,13 @@ export const make = Effect.fnUntraced(function* (options: Options) {
    * backend made is applied, so a command's answer is never older than the stream.
    */
   const answered = (answer: Protocol.Runtime) =>
-    locked(
-      Effect.gen(function* () {
-        yield* absorb;
-
-        return runtime?.id === answer.id ? runtime : answer;
-      }),
+    Effect.andThen(
+      caughtUp,
+      locked(Effect.sync(() => (runtime?.id === answer.id ? runtime : answer))),
     );
 
   /**
-   * Runs a command's `step` under the host lock, then its backend `call` without it.
+   * Runs a command's `step` under the lock, then its backend `call` without it.
    *
    * Waiting for the lock can be interrupted. Once the lock is held, the step, the lock's
    * release, and the call run to their end, so the stream never shows a decision whose
@@ -1573,8 +1532,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     });
 
   /**
-   * Publishes an input `answered`, once the backend arranged its delivery, then applies
-   * the reports the backend made since the delivery began.
+   * Publishes an input `answered`, once the backend arranged its delivery, then lets the
+   * reports the backend made since the delivery began follow it.
    */
   const publishAnswer = (input: Protocol.Input, requestId: string | null) =>
     locked(
@@ -1587,11 +1546,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       }),
     );
 
-  /** Ends a delivery, applying the reports it held. Runs under the lock. */
-  const delivered = Effect.suspend(() => {
+  /** Ends a delivery and has the reports it held applied. */
+  const delivered = Effect.sync(() => {
     delivering = false;
-
-    return absorb;
+    Queue.offerUnsafe(arrived, undefined);
   });
 
   /**
@@ -1601,6 +1559,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
    */
   const undelivered = (input: Protocol.Input, fault: Engine.Fault) =>
     Effect.gen(function* () {
+      yield* caughtUp;
       const run = yield* locked(
         Effect.gen(function* () {
           const runId = executions.runOf(input.execution_id);
@@ -1613,7 +1572,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
                 "failed",
                 `The answer to input ${input.id} did not reach the runtime: ${fault.message}`,
                 now(),
-                elapsed(),
               ),
             );
           }
@@ -1634,28 +1592,29 @@ export const make = Effect.fnUntraced(function* (options: Options) {
    * state is unknown after that. A replacement a restart reserved takes over as usual.
    */
   const faulted = (runtimeId: string, fault: Engine.Fault) =>
-    locked(
-      Effect.gen(function* () {
-        yield* absorb;
+    Effect.andThen(
+      caughtUp,
+      locked(
+        Effect.gen(function* () {
+          if (
+            runtime === null ||
+            runtime.id !== runtimeId ||
+            runtime.state.status === "ended"
+          ) {
+            return;
+          }
 
-        if (
-          runtime === null ||
-          runtime.id !== runtimeId ||
-          runtime.state.status === "ended"
-        ) {
-          return;
-        }
-
-        yield* endRuntime(runtime, {
-          kind: "failed",
-          message: `The engine's ${fault.operation} failed: ${fault.message}`,
-        });
-        yield* takeOver();
-      }),
+          yield* endRuntime(runtime, {
+            kind: "failed",
+            message: `The engine's ${fault.operation} failed: ${fault.message}`,
+          });
+          yield* takeOver();
+        }),
+      ),
     );
 
   yield* Queue.take(arrived).pipe(
-    Effect.andThen(locked(absorb)),
+    Effect.andThen(caughtUp),
     Effect.forever,
     Effect.forkScoped,
   );
@@ -1664,7 +1623,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   // after the analysis worker has stopped and before the notebook's other fibers do.
   yield* Effect.addFinalizer(() => engine.retire);
 
-  yield* describe(options.document);
+  yield* locked(Effect.flatMap(Ref.get(document), (state) => describe(state, null)));
 
   if (engine.analyze) {
     const analyze = engine.analyze;
@@ -1703,27 +1662,31 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             sources.delete(fingerprint);
           }
 
-          analysis = {
-            notebook_id: notebookId,
-            document_etag: analyzed.etag,
-            cells: cells.value,
-          };
-          publish("analysis", analysis, requestId);
+          records.put(
+            "analysis",
+            {
+              notebook_id: notebookId,
+              document_etag: analyzed.etag,
+              cells: cells.value,
+            },
+            requestId,
+          );
         }),
       );
     }).pipe(Effect.forever, Effect.forkScoped);
     yield* Queue.offer(analyses, null);
   }
 
-  yield* locked(
-    Effect.suspend(() =>
-      closed ? Effect.void : apply(executions.expire(elapsed(), retention)),
-    ),
-  ).pipe(
-    Effect.delay(Duration.millis(Math.max(10, Math.min(retention, 1000)))),
-    Effect.forever,
-    Effect.forkScoped,
-  );
+  // Runs complete in the order they are queued here, and each is kept as long, so one
+  // fiber waits for them in turn.
+  yield* Effect.gen(function* () {
+    const { runId, at } = yield* Queue.take(expiring);
+
+    yield* Effect.sleep(at - elapsed());
+    yield* locked(
+      Effect.suspend(() => (closed ? Effect.void : apply(executions.expire(runId)))),
+    );
+  }).pipe(Effect.forever, Effect.forkScoped);
 
   // ---- commands -------------------------------------------------------
 
@@ -1761,21 +1724,23 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     const missing = new Problems.NotFoundProblem({
       detail: `Execution ${executionId} has no retained table`,
     });
-    const current = locked(
-      Effect.gen(function* () {
-        yield* absorb;
-        yield* require();
-        const retained = executions.relation(executionId);
-        if (retained === null) {
-          return yield* missing;
-        }
-        if (retained.revision !== revision) {
-          return yield* new Relations.StaleRelationProblem({
-            revision: retained.revision,
-          });
-        }
-        return retained;
-      }),
+    const current = Effect.andThen(
+      caughtUp,
+      locked(
+        Effect.gen(function* () {
+          yield* require();
+          const retained = executions.relation(executionId);
+          if (retained === null) {
+            return yield* missing;
+          }
+          if (retained.revision !== revision) {
+            return yield* new Relations.StaleRelationProblem({
+              revision: retained.revision,
+            });
+          }
+          return retained;
+        }),
+      ),
     );
     const result = yield* Effect.result(read(yield* current));
     yield* current;
@@ -1863,24 +1828,26 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           detail: "This engine cannot read values",
         });
       }
-      const check = locked(
-        Effect.gen(function* () {
-          yield* absorb;
-          yield* require();
-          if (!runtime || runtime.state.status === "ended") {
-            return false;
-          }
-          const variable = executions.variable(name);
-          if (
-            variable?.revision.execution_id !== revision.execution_id ||
-            variable.revision.update !== revision.update
-          ) {
-            return yield* new Values.StaleRevisionProblem({
-              variable: variable ?? null,
-            });
-          }
-          return true;
-        }),
+      const check = Effect.andThen(
+        caughtUp,
+        locked(
+          Effect.gen(function* () {
+            yield* require();
+            if (!runtime || runtime.state.status === "ended") {
+              return false;
+            }
+            const variable = executions.variable(name);
+            if (
+              variable?.revision.execution_id !== revision.execution_id ||
+              variable.revision.update !== revision.update
+            ) {
+              return yield* new Values.StaleRevisionProblem({
+                variable: variable ?? null,
+              });
+            }
+            return true;
+          }),
+        ),
       );
       const live = yield* check;
       const result = yield* Effect.result(read(name, revision, accept));
@@ -1914,12 +1881,12 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   );
 
   const handle: Handle = {
-    acceptsRelationQueries: engine.queryRelation !== undefined,
-    queryRelation,
-    acceptsRelationExports: engine.exportRelation !== undefined,
-    exportRelation,
-    acceptsBindings: engine.commitBinding !== undefined,
+    lock,
+    records,
+    serves: engine.serves,
     services: engine.services,
+    queryRelation,
+    exportRelation,
     relation,
     use,
 
@@ -1939,8 +1906,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     id: notebookId,
     document: Ref.get(document),
     runtime: Effect.sync(() => runtime),
-    analysis: Effect.sync(() => analysis),
-    bindings: Effect.sync(() => [...bindings.values()]),
+    analysis: Effect.sync(() => records.get("analysis", notebookId) ?? null),
+    bindings: Effect.sync(() => records.all("mori.binding")),
     run: (runId) => Effect.sync(() => executions.run(runId)),
 
     edit: (changes, requestId) =>
@@ -2299,7 +2266,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             const at = now();
 
             for (const runId of pending) {
-              yield* apply(executions.finish(runId, "cancelled", null, at, elapsed()));
+              yield* apply(executions.finish(runId, "cancelled", null, at));
             }
 
             return live;
@@ -2334,9 +2301,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             yield* apply(executions.cancelInputs(runId, requestId));
 
             if (pending.has(runId)) {
-              yield* apply(
-                executions.finish(runId, "cancelled", null, now(), elapsed()),
-              );
+              yield* apply(executions.finish(runId, "cancelled", null, now()));
 
               return { run: answering.get(runId) ?? run, held: false };
             }
@@ -2356,12 +2321,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           // starts.
           Effect.flatMap(([found]) =>
             found.held
-              ? locked(
-                  Effect.gen(function* () {
-                    yield* absorb;
-
-                    return answering.get(runId) ?? found.run;
-                  }),
+              ? Effect.andThen(
+                  caughtUp,
+                  locked(Effect.sync(() => answering.get(runId) ?? found.run)),
                 )
               : Effect.succeed(found.run),
           ),
@@ -2371,65 +2333,67 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
     commitBinding: (id, commit, requestId) =>
       controlled(
-        decide(
-          Effect.gen(function* () {
-            yield* absorb;
-            const live = yield* requireReady();
-            return yield* RuntimeBindings.prepare(
-              live.id,
-              bindings.get(id),
-              id,
-              commit,
-            );
-          }),
-          (before) =>
+        Effect.andThen(
+          caughtUp,
+          decide(
             Effect.gen(function* () {
-              if (RuntimeBindings.sameValue(before.value, commit.value)) {
-                return before;
-              }
-              const write = engine.commitBinding;
-              if (!write) {
-                return yield* new Problems.UnsupportedOperationProblem({
-                  detail: "The engine does not accept binding commits",
-                });
-              }
-              const value = structuredClone(commit.value);
-              yield* write(id, structuredClone(value)).pipe(
-                Effect.catchTag("Fault", (fault) =>
-                  faulted(before.runtime_id, fault).pipe(
-                    Effect.andThen(
-                      Effect.fail(
-                        new Problems.InternalProblem({ detail: fault.message }),
+              const live = yield* requireReady();
+              return yield* RuntimeBindings.prepare(
+                live.id,
+                records.get("mori.binding", id),
+                id,
+                commit,
+              );
+            }),
+            (before) =>
+              Effect.gen(function* () {
+                if (RuntimeBindings.sameValue(before.value, commit.value)) {
+                  return before;
+                }
+                const write = engine.commitBinding;
+                if (!write) {
+                  return yield* new Problems.UnsupportedOperationProblem({
+                    detail: "The engine does not accept binding commits",
+                  });
+                }
+                const value = structuredClone(commit.value);
+                yield* write(id, structuredClone(value)).pipe(
+                  Effect.catchTag("Fault", (fault) =>
+                    faulted(before.runtime_id, fault).pipe(
+                      Effect.andThen(
+                        Effect.fail(
+                          new Problems.InternalProblem({ detail: fault.message }),
+                        ),
                       ),
                     ),
                   ),
-                ),
-              );
-              return yield* locked(
-                Effect.gen(function* () {
-                  yield* absorb;
-                  yield* requireReady();
-                  if (bindings.get(id) !== before) {
-                    return yield* new Bindings.StaleBindingProblem({
-                      binding: bindings.get(id) ?? null,
-                    });
-                  }
-                  const next = { ...before, revision: before.revision + 1, value };
-                  bindings.set(id, next);
-                  publish("mori.binding", next, requestId);
-                  yield* apply(
-                    executions.update(
-                      id,
-                      undefined,
-                      typeof value === "string" ? value : JSON.stringify(value),
-                      undefined,
-                      requestId,
-                    ),
-                  );
-                  return next;
-                }),
-              );
-            }),
+                );
+                yield* caughtUp;
+                return yield* locked(
+                  Effect.gen(function* () {
+                    yield* requireReady();
+                    const current = records.get("mori.binding", id);
+                    if (current !== before) {
+                      return yield* new Bindings.StaleBindingProblem({
+                        binding: current ?? null,
+                      });
+                    }
+                    const next = { ...before, revision: before.revision + 1, value };
+                    records.put("mori.binding", next, requestId);
+                    yield* apply(
+                      executions.update(
+                        id,
+                        undefined,
+                        typeof value === "string" ? value : JSON.stringify(value),
+                        undefined,
+                        requestId,
+                      ),
+                    );
+                    return next;
+                  }),
+                );
+              }),
+          ),
         ),
       ).pipe(Effect.map(([, binding]) => binding)),
     replyInput: (inputId, value, requestId) =>
@@ -2471,10 +2435,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
                         Effect.andThen(undelivered(input, error)),
                         Effect.as(null),
                       )
-                    : Effect.as(locked(delivered), error),
+                    : Effect.as(delivered, error),
               }),
               Effect.ensuring(
-                Effect.suspend(() => (delivering ? locked(delivered) : Effect.void)),
+                Effect.suspend(() => (delivering ? delivered : Effect.void)),
               ),
             ),
         ),
@@ -2490,7 +2454,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       locked(
         Effect.gen(function* () {
           yield* require();
-          publish("custom", { type: custom.type, data: custom.data }, requestId);
+          records.emit(custom, requestId);
         }),
       ),
 
@@ -2519,120 +2483,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         return Deferred.await(waiter);
       }),
 
-    snapshot: (scope = "notebook") => {
-      const routing = { notebookId };
-      const entries: Array<StreamLog.Entry> = [];
-
-      if (scope === "notebook") {
-        const state = Ref.getUnsafe(document);
-        for (const cell of state.cells.values()) {
-          entries.push(
-            StreamLog.snapshot(
-              "cell",
-              { cell: Document.cellRecord(state, cell) },
-              routing,
-            ),
-          );
-        }
-
-        entries.push(
-          StreamLog.snapshot("document", { document: Document.record(state) }, routing),
-        );
-
-        if (analysis !== null) {
-          entries.push(StreamLog.snapshot("analysis", { analysis }, routing));
-        }
-
-        if (syntax !== null) {
-          entries.push(
-            StreamLog.snapshot("mori.syntax", { "mori.syntax": syntax }, routing),
-          );
-        }
-      }
-      if (
-        composite !== null &&
-        composite.document_etag === Ref.getUnsafe(document).etag
-      ) {
-        entries.push(
-          StreamLog.snapshot(
-            "mori.composite",
-            { "mori.composite": composite },
-            routing,
-          ),
-        );
-      }
-      if (runtime !== null) {
-        entries.push(StreamLog.snapshot("runtime", { runtime }, routing));
-      }
-
-      for (const attachment of attachments.values()) {
-        entries.push(StreamLog.snapshot("attachment", { attachment }, routing));
-      }
-
-      if (scope === "catalog") {
-        return entries;
-      }
-
-      if (links !== null && links.document_etag === Ref.getUnsafe(document).etag) {
-        entries.push(
-          StreamLog.snapshot("mori.links", { "mori.links": links }, routing),
-        );
-      }
-
-      for (const binding of bindings.values()) {
-        entries.push(
-          StreamLog.snapshot("mori.binding", { "mori.binding": binding }, routing),
-        );
-      }
-
-      for (const change of executions.records()) {
-        if (change._tag === "Run") {
-          const requestId = executions.snapshotRequest(change.run.id);
-          entries.push(
-            StreamLog.snapshot("run", message("run", change.run, requestId), {
-              notebookId,
-              runId: change.run.id,
-            }),
-          );
-        } else if (change._tag === "Execution") {
-          const runId = change.execution.run_id;
-          entries.push(
-            StreamLog.snapshot(
-              "execution",
-              message("execution", change.execution, executions.snapshotRequest(runId)),
-              { notebookId, runId },
-            ),
-          );
-        } else if (change._tag === "Item") {
-          entries.push(
-            StreamLog.snapshot(
-              change.kind,
-              message(
-                change.kind,
-                change.item,
-                executions.snapshotRequest(change.runId),
-              ),
-              { notebookId, runId: change.runId },
-            ),
-          );
-        }
-      }
-
-      for (const [runId, held] of segments) {
-        for (const segment of held.values()) {
-          entries.push(
-            StreamLog.snapshot(
-              "mori.segment",
-              { "mori.segment": segment },
-              { notebookId, runId },
-            ),
-          );
-        }
-      }
-
-      return entries;
-    },
-
     attach: (input) =>
       Effect.acquireRelease(
         locked(
@@ -2646,8 +2496,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
               created_at: now(),
             };
 
-            attachments.set(attachment.id, attachment);
-            publish("attachment", attachment, null);
+            // A stream that opens as the notebook goes attaches to nothing.
+            if (!closed) {
+              records.put("attachment", attachment);
+            }
 
             return attachment.id;
           }),
@@ -2655,15 +2507,12 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         (id) =>
           locked(
             Effect.sync(() => {
-              if (attachments.delete(id)) {
-                remove("attachment", id, null);
-              }
+              records.remove("attachment", id);
             }),
           ),
       ).pipe(Effect.andThen(markUsed)),
 
     markUsed,
-    live: () => runtime !== null && runtime.state.status !== "ended",
 
     reserveDeletion: () =>
       Effect.suspend(() => {
@@ -2693,13 +2542,12 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         if (closed) {
           return;
         }
-        yield* apply(executions.interrupt(null, now(), elapsed()));
+        yield* apply(executions.interrupt(null, now()));
         yield* apply(executions.clear());
 
-        for (const id of attachments.keys()) {
-          remove("attachment", id, null);
+        for (const { id } of records.all("attachment")) {
+          records.remove("attachment", id);
         }
-        attachments.clear();
         removeRuntime(requestId);
 
         if (replacement !== null) {

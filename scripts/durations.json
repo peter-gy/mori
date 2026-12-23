@@ -87,7 +87,7 @@
   "packages/@mori-core/tests/Reservation.test.ts": 1,
   "packages/@mori-core/tests/RunDispatch.test.ts": 0.4,
   "packages/@mori-core/tests/SaveReceipts.test.ts": 0.1,
-  "packages/@mori-core/tests/StreamLog.test.ts": 0,
+  "packages/@mori-core/tests/Records.test.ts": 0,
   "packages/@mori-core/tests/SystemCalls.test.ts": 0.3,
   "packages/@mori-core/tests/Table.test.ts": 0,
   "packages/@mori-core/tests/Transfer.test.ts": 0,

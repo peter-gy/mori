@@ -10,8 +10,17 @@ import * as Host from "../src/Host.ts";
 import * as Ids from "../src/Ids.ts";
 import type * as Protocol from "../src/Protocol.ts";
 import { Schemas } from "../src/Protocol.ts";
-import type * as StreamLog from "../src/StreamLog.ts";
-import { body, cell, cellId, describe, project, projectId, watch } from "./fixtures.ts";
+import type * as Records from "../src/Records.ts";
+import {
+  body,
+  cell,
+  cellId,
+  describe,
+  lockOf,
+  project,
+  projectId,
+  watch,
+} from "./fixtures.ts";
 import * as MockBackend from "./MockBackend.ts";
 
 const n1 = "n1";
@@ -32,9 +41,9 @@ const startReady = (host: Host.Interface, notebookId = n1) =>
     return { stream, runtime };
   });
 
-/** Every entry the notebook's log appends, recorded as the log appends it. */
+/** Every entry the notebook's log appends, recorded as it is written. */
 const recorded = Effect.fnUntraced(function* (host: Host.Interface, notebookId = n1) {
-  const entries: Array<StreamLog.Entry> = [];
+  const entries: Array<Records.Entry> = [];
 
   yield* host.follow(notebookId, (entry) => {
     entries.push(entry);
@@ -45,7 +54,7 @@ const recorded = Effect.fnUntraced(function* (host: Host.Interface, notebookId =
 
 /** A run or runtime as the log last published it. */
 const latest = <A extends { readonly id: string }>(
-  entries: ReadonlyArray<StreamLog.Entry>,
+  entries: ReadonlyArray<Records.Entry>,
   kind: "run" | "runtime",
   id: string,
 ): A | undefined => {
@@ -336,7 +345,9 @@ group("a cancellation answers as the stream published the run", () => {
           origin: { kind: "runtime" },
         }),
       );
-      yield* stream.until((entry) => entry.event === "run" && entry.runId === runId);
+      yield* stream.until(
+        (entry) => entry.event === "run" && body<Protocol.Run>(entry).id === runId,
+      );
 
       const answer = yield* host.cancel({ key: null, notebookId: n1, body: { runId } });
 
@@ -444,7 +455,9 @@ group("a run its runtime scheduled", () => {
           origin: { kind: "runtime" },
         }),
       );
-      yield* stream.until((entry) => entry.event === "run" && entry.runId === own);
+      yield* stream.until(
+        (entry) => entry.event === "run" && body<Protocol.Run>(entry).id === own,
+      );
 
       expect(latest<Protocol.Run>(entries, "run", late)).toBeUndefined();
       expect(latest<Protocol.Run>(entries, "run", own)?.runtime_id).toBe(
@@ -632,7 +645,7 @@ group("no backend command of one runtime overlaps one of the next", () => {
         yield* Deferred.await(entered);
         yield* engine.report(Backend.Event.Stopped({ runtimeId: runtime.id }));
         yield* stream.until((entry) => describe(entry) === "runtime:ended:stopped");
-        // The notebook applies the end under the host lock, so it is done once this
+        // The notebook applies the end under its lock, so it is done once this
         // emit holds the lock.
         yield* host.emit({
           key: null,
@@ -689,10 +702,10 @@ group("no backend command of one runtime overlaps one of the next", () => {
         const handle = yield* host.notebook(n1);
         const replacement = yield* handle.restart(null);
 
-        // With the host lock held, the old runtime's end queues for it first, then a stop
+        // With the notebook's lock held, the old runtime's end queues for it first, then a stop
         // that holds control. So the notebook publishes the replacement while the stop
         // waits, and the stop finds the replacement's start owed.
-        const stopping = yield* host.lock.withPermits(1)(
+        const stopping = yield* lockOf(handle).withPermits(1)(
           Effect.gen(function* () {
             yield* engine.report(Backend.Event.Stopped({ runtimeId: runtime.id }));
             yield* Effect.sleep(50);
@@ -1108,127 +1121,125 @@ group("no deadlock across the host, notebook and coordinator locks", () => {
       }).pipe(Effect.scoped),
   );
 
-  it.live(
-    "calls its backend outside the host lock, so the backend may call its host",
-    () =>
-      Effect.gen(function* () {
-        const host = yield* Host.make({ retention: "50 millis" });
-        const mock = MockBackend.make();
-        const answered = new Set<string>();
-        const missed = new Set<string>();
-        const callback = <A, E>(name: string, effect: Effect.Effect<A, E>) =>
-          host
-            .emit({ key: null, notebookId: "n2", body: { type: name, data: null } })
-            .pipe(
-              Effect.timeoutOption("1 second"),
-              Effect.orDie,
-              Effect.tap((done) =>
-                Effect.sync(() => (Option.isSome(done) ? answered : missed).add(name)),
-              ),
-              Effect.andThen(effect),
-            );
-        // Each command first publishes on another notebook of the same host and waits
-        // until the host has it, which needs the host lock.
-        const calling: Backend.Make = (context) =>
-          Effect.map(mock.backend(context), (backend) => {
-            const execute = backend.execute;
+  it.live("calls its backend outside the lock, so the backend may call its host", () =>
+    Effect.gen(function* () {
+      const host = yield* Host.make({ retention: "50 millis" });
+      const mock = MockBackend.make();
+      const answered = new Set<string>();
+      const missed = new Set<string>();
+      const callback = <A, E>(name: string, effect: Effect.Effect<A, E>) =>
+        host
+          .emit({ key: null, notebookId: "n2", body: { type: name, data: null } })
+          .pipe(
+            Effect.timeoutOption("1 second"),
+            Effect.orDie,
+            Effect.tap((done) =>
+              Effect.sync(() => (Option.isSome(done) ? answered : missed).add(name)),
+            ),
+            Effect.andThen(effect),
+          );
+      // Each command first publishes on another notebook of the same host and waits
+      // until the host has it, which needs the lock.
+      const calling: Backend.Make = (context) =>
+        Effect.map(mock.backend(context), (backend) => {
+          const execute = backend.execute;
 
-            return {
-              ...backend,
-              start: (runtimeId, decisions) =>
-                callback("start", backend.start(runtimeId, decisions)),
-              runCells: (run) => callback("run", backend.runCells(run)),
-              execute:
-                execute === undefined
-                  ? undefined
-                  : (run) => callback("execute", execute(run)),
-              replyInput: (inputId, value) =>
-                callback("reply", backend.replyInput(inputId, value)),
-              cancel: (runId) => callback("cancel", backend.cancel(runId)),
-              interrupt: callback("interrupt", backend.interrupt),
-              stop: (runtimeId) => callback("stop", backend.stop(runtimeId)),
-              forget: (runId) => callback("forget", backend.forget(runId)),
-            };
-          });
-
-        yield* host.addProject(project, { backend: mock.backend });
-        yield* host.registerNotebook({
-          projectId,
-          id: Schemas.NotebookId.make(n1),
-          name: "Calling",
-          cells: [
-            cell("quick", "let x = 1"),
-            cell("slow", "sleep 5000"),
-            cell("ask", "ask name?"),
-          ],
-          backend: calling,
-        });
-        yield* host.registerNotebook({
-          projectId,
-          id: Schemas.NotebookId.make("n2"),
-          name: "Other",
-          cells: [],
-          backend: mock.backend,
+          return {
+            ...backend,
+            start: (runtimeId, decisions) =>
+              callback("start", backend.start(runtimeId, decisions)),
+            runCells: (run) => callback("run", backend.runCells(run)),
+            execute:
+              execute === undefined
+                ? undefined
+                : (run) => callback("execute", execute(run)),
+            replyInput: (inputId, value) =>
+              callback("reply", backend.replyInput(inputId, value)),
+            cancel: (runId) => callback("cancel", backend.cancel(runId)),
+            interrupt: callback("interrupt", backend.interrupt),
+            stop: (runtimeId) => callback("stop", backend.stop(runtimeId)),
+            forget: (runId) => callback("forget", backend.forget(runId)),
+          };
         });
 
-        const call = { key: null, notebookId: n1, body: {} };
-        const runCell = (id: string) =>
-          host.run({ ...call, body: { cells: [{ id: cellId(id) }] } });
-        const { stream } = yield* startReady(host);
-        const handle = yield* host.notebook(n1);
+      yield* host.addProject(project, { backend: mock.backend });
+      yield* host.registerNotebook({
+        projectId,
+        id: Schemas.NotebookId.make(n1),
+        name: "Calling",
+        cells: [
+          cell("quick", "let x = 1"),
+          cell("slow", "sleep 5000"),
+          cell("ask", "ask name?"),
+        ],
+        backend: calling,
+      });
+      yield* host.registerNotebook({
+        projectId,
+        id: Schemas.NotebookId.make("n2"),
+        name: "Other",
+        cells: [],
+        backend: mock.backend,
+      });
 
-        yield* handle.awaitRun((yield* runCell("quick")).id);
-        yield* handle.awaitRun(
-          (yield* host.execute({ ...call, body: { code: "let y = 2" } })).id,
-        );
+      const call = { key: null, notebookId: n1, body: {} };
+      const runCell = (id: string) =>
+        host.run({ ...call, body: { cells: [{ id: cellId(id) }] } });
+      const { stream } = yield* startReady(host);
+      const handle = yield* host.notebook(n1);
 
-        const asking = yield* runCell("ask");
-        const [asked] = (yield* stream.until(
-          (entry) => describe(entry) === "input:pending",
-        )).slice(-1);
+      yield* handle.awaitRun((yield* runCell("quick")).id);
+      yield* handle.awaitRun(
+        (yield* host.execute({ ...call, body: { code: "let y = 2" } })).id,
+      );
 
-        if (asked !== undefined) {
-          yield* host.reply({
-            ...call,
-            body: { inputId: body<Protocol.Input>(asked).id, value: "Ada" },
-          });
-        }
-        yield* handle.awaitRun(asking.id);
+      const asking = yield* runCell("ask");
+      const [asked] = (yield* stream.until(
+        (entry) => describe(entry) === "input:pending",
+      )).slice(-1);
 
-        const cancelled = yield* runCell("slow");
+      if (asked !== undefined) {
+        yield* host.reply({
+          ...call,
+          body: { inputId: body<Protocol.Input>(asked).id, value: "Ada" },
+        });
+      }
+      yield* handle.awaitRun(asking.id);
 
-        yield* stream.until((entry) => describe(entry) === "execution:running");
-        yield* host.cancel({ ...call, body: { runId: cancelled.id } });
-        yield* runCell("slow");
-        yield* stream.until((entry) => describe(entry) === "execution:running");
-        yield* host.interrupt(call);
-        // Completed runs leave once their retention passes, and the backend forgets them.
-        yield* Effect.sleep(300);
+      const cancelled = yield* runCell("slow");
 
-        // The replacement's start goes out as the old runtime's stop call returns.
-        const replacement = yield* host.restart(call);
+      yield* stream.until((entry) => describe(entry) === "execution:running");
+      yield* host.cancel({ ...call, body: { runId: cancelled.id } });
+      yield* runCell("slow");
+      yield* stream.until((entry) => describe(entry) === "execution:running");
+      yield* host.interrupt(call);
+      // Completed runs leave once their retention passes, and the backend forgets them.
+      yield* Effect.sleep(300);
 
-        yield* stream.until(
-          (entry) =>
-            describe(entry) === "runtime:ready" &&
-            body<Protocol.Runtime>(entry).id === replacement.id,
-        );
-        yield* host.stop(call);
+      // The replacement's start goes out as the old runtime's stop call returns.
+      const replacement = yield* host.restart(call);
 
-        expect([...missed]).toEqual([]);
-        expect([...answered].sort()).toEqual(
-          [
-            "cancel",
-            "execute",
-            "forget",
-            "interrupt",
-            "reply",
-            "run",
-            "start",
-            "stop",
-          ].sort(),
-        );
-      }).pipe(Effect.scoped),
+      yield* stream.until(
+        (entry) =>
+          describe(entry) === "runtime:ready" &&
+          body<Protocol.Runtime>(entry).id === replacement.id,
+      );
+      yield* host.stop(call);
+
+      expect([...missed]).toEqual([]);
+      expect([...answered].sort()).toEqual(
+        [
+          "cancel",
+          "execute",
+          "forget",
+          "interrupt",
+          "reply",
+          "run",
+          "start",
+          "stop",
+        ].sort(),
+      );
+    }).pipe(Effect.scoped),
   );
 
   it.live(

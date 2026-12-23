@@ -7,7 +7,7 @@ import * as Ids from "../src/Ids.ts";
 import type * as Protocol from "../src/Protocol.ts";
 import type * as Syntax from "@mori/protocol/Syntax";
 import { Problems, Schemas } from "../src/Protocol.ts";
-import type * as StreamLog from "../src/StreamLog.ts";
+import type * as Records from "../src/Records.ts";
 import {
   body,
   cell,
@@ -25,13 +25,13 @@ const n1 = "n1";
 const open = (host: Host.Interface, request: Host.EventsRequest = { notebookId: n1 }) =>
   Effect.flatMap(host.events(request), watch);
 
-const names = (entries: ReadonlyArray<StreamLog.Entry>) => entries.map(describe);
+const names = (entries: ReadonlyArray<Records.Entry>) => entries.map(describe);
 
-const executionIds = (events: ReadonlyArray<StreamLog.Entry>) =>
+const executionIds = (events: ReadonlyArray<Records.Entry>) =>
   events.flatMap((entry) =>
     entry.event === "execution" ? [body<Protocol.Execution>(entry).id] : [],
   );
-const outputs = (events: ReadonlyArray<StreamLog.Entry>) =>
+const outputs = (events: ReadonlyArray<Records.Entry>) =>
   events.flatMap((entry) =>
     entry.event === "output" ? [body<Protocol.Output>(entry)] : [],
   );
@@ -1196,8 +1196,8 @@ group("streams", () => {
         "run",
         "execution",
         "execution",
-        "variable",
         "output",
+        "variable",
         "ready",
       ]);
       expect(
@@ -1290,40 +1290,38 @@ group("streams", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.live(
-    "hands a follower each later event of its notebook as the log appends it",
-    () =>
-      Effect.gen(function* () {
-        const { host } = yield* setup();
-        const seen: Array<StreamLog.Entry> = [];
-        const following = yield* Scope.make();
+  it.live("hands a follower each later event of its notebook as it is written", () =>
+    Effect.gen(function* () {
+      const { host } = yield* setup();
+      const seen: Array<Records.Entry> = [];
+      const following = yield* Scope.make();
 
-        yield* host
-          .follow(n1, (entry) => seen.push(entry))
-          .pipe(Scope.provide(following));
-        yield* host.emit({ key: null, notebookId: n1, body: { type: "t", data: 1 } });
-        expect(seen.map((entry) => entry.event)).toEqual(["custom"]);
+      yield* host
+        .follow(n1, (entry) => seen.push(entry))
+        .pipe(Scope.provide(following));
+      yield* host.emit({ key: null, notebookId: n1, body: { type: "t", data: 1 } });
+      expect(seen.map((entry) => entry.event)).toEqual(["custom"]);
 
-        yield* host.addProject(
-          { ...project, name: "Renamed" },
-          { backend: MockBackend.make().backend },
-        );
-        yield* host.emit({ key: null, notebookId: n1, body: { type: "t", data: 2 } });
-        expect(seen.map((entry) => entry.data["custom"])).toEqual([
-          { type: "t", data: 1 },
-          { type: "t", data: 2 },
-        ]);
+      yield* host.addProject(
+        { ...project, name: "Renamed" },
+        { backend: MockBackend.make().backend },
+      );
+      yield* host.emit({ key: null, notebookId: n1, body: { type: "t", data: 2 } });
+      expect(seen.map((entry) => entry.data["custom"])).toEqual([
+        { type: "t", data: 1 },
+        { type: "t", data: 2 },
+      ]);
 
-        yield* Scope.close(following, Exit.void);
-        yield* host.emit({ key: null, notebookId: n1, body: { type: "t", data: 3 } });
-        expect(seen).toHaveLength(2);
+      yield* Scope.close(following, Exit.void);
+      yield* host.emit({ key: null, notebookId: n1, body: { type: "t", data: 3 } });
+      expect(seen).toHaveLength(2);
 
-        const missing = yield* host
-          .follow("n-missing", () => {})
-          .pipe(Effect.scoped, Effect.flip);
+      const missing = yield* host
+        .follow("n-missing", () => {})
+        .pipe(Effect.scoped, Effect.flip);
 
-        expect(missing._tag).toBe("NotFoundProblem");
-      }).pipe(Effect.scoped),
+      expect(missing._tag).toBe("NotFoundProblem");
+    }).pipe(Effect.scoped),
   );
 
   it.live("runs a mutation without a key on each call, keeping no receipt", () =>
@@ -1480,7 +1478,7 @@ const fingerprintOf = (notebook: Host.Interface, id: string) =>
   });
 
 /** The latest completed execution of a cell among the events seen so far. */
-const completedOf = (events: ReadonlyArray<StreamLog.Entry>, id: string) =>
+const completedOf = (events: ReadonlyArray<Records.Entry>, id: string) =>
   events
     .values()
     .filter((entry) => describe(entry).startsWith("execution:completed"))
@@ -1670,7 +1668,7 @@ group("dispatch", () => {
         const running = new Set<string>();
         let overlap = 0;
 
-        const track = (entries: ReadonlyArray<StreamLog.Entry>) => {
+        const track = (entries: ReadonlyArray<Records.Entry>) => {
           for (const entry of entries) {
             if (entry.event !== "run") {
               continue;

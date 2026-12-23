@@ -52,7 +52,7 @@ import * as Value from "./Value.ts";
 import * as Host from "./Host.ts";
 import * as Protocol from "./Protocol.ts";
 import { Problems } from "./Protocol.ts";
-import * as StreamLog from "./StreamLog.ts";
+import * as Records from "./Records.ts";
 
 /** The connection a request arrived on, for transports that do not report it. */
 export type Connection = Access.Connection;
@@ -337,9 +337,9 @@ function ifMatch(header: string | undefined): ReadonlyArray<string> | undefined 
     .map((part) => part.replaceAll(/^"|"$/g, ""));
 }
 
-const events = (stream: Stream.Stream<StreamLog.Entry>, options: Options) =>
+const events = (stream: Stream.Stream<Records.Entry>, options: Options) =>
   HttpServerResponse.stream(
-    StreamLog.sse(stream, { pingInterval: options.pingInterval }),
+    Records.sse(stream, { pingInterval: options.pingInterval }),
     {
       contentType: "text/event-stream",
       headers: { "cache-control": "no-cache" },

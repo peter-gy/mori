@@ -70,17 +70,9 @@ const catalog = Layer.effectDiscard(
   }),
 );
 
-const app = Http.toWebHandler(
-  Layer.provideMerge(
-    catalog,
-    Host.layer({
-      operations: Host.operations.filter(
-        (operation) => operation !== "runtime.execute",
-      ),
-    }),
-  ),
-  { token: "secret" },
-);
+const app = Http.toWebHandler(Layer.provideMerge(catalog, Host.layer()), {
+  token: "secret",
+});
 
 Bun.serve({
   hostname: "127.0.0.1",
@@ -153,8 +145,9 @@ without a `stop`.
 Omit `execute` and leave `runtime.execute` out of the host's operations when the
 engine has no scratch execution. Add `analyze` to publish each cell's definitions,
 references, and parents, `syntax` to declare each cell's language, source
-parameters, and SQL span as `mori.syntax`, and `save` to write revisions to a store. A backend
-reports `DocumentChanged` when the store changes outside the host, and
+parameters, and SQL span as `mori.syntax`, and `save` to write revisions to a store.
+
+A backend reports `DocumentChanged` when the store changes outside the host, and
 `VariableUpdated` when a value changes without a run, which outdates the results
 that read it.
 
@@ -164,7 +157,9 @@ reply that cannot be delivered ends its input's run. `replyInput` fails with a
 problem when the engine refuses the answer, which answers the reply and leaves the
 input pending. Variable updates and unbinds name their runtime, and the notebook
 drops one whose runtime has ended. Report each variable change before the end of
-the runtime whose namespace changed. An
+the runtime whose namespace changed. A backend may report as fast as it can: the notebook
+applies reports in turns, between which edits and other commands go ahead. A cell keeps
+the first 1 MiB of its console text, and one last entry says that later text was dropped. An
 engine's tests check that with `EngineContract.suite` from
 `@mori/core/testing/EngineContract`. Removing a notebook, or closing its host, waits
 for the backend calls in flight before the backend's scope closes.
@@ -185,6 +180,26 @@ A host that offers `mori.value.read` supplies `Backend.readValue`. The host
 checks the notebook's permission before resolving the name. Core checks its
 revision before sampling and again before returning the bytes. Backends also
 check the requested revision at the point where they read the binding.
+
+## Follow the streams
+
+`host.events` opens the catalog stream or a notebook's stream. Each stream keeps the
+current record of every object it carries, and a snapshot is those records. A client that
+reconnects with its last cursor is sent the records written since, each once, with the
+removals and custom events in between, so the view it resumes is the view a new client
+gets. A stream keeps its last 1,000 removals and custom events, which `history` changes.
+A cursor from before the oldest of them is answered with `reset` and a snapshot. Work in
+one notebook expires no cursor of another.
+
+The stream of a removed notebook sends `notebook.removed` and ends. A reader that falls
+1,000 events behind, or `backlog`, is ended too and resumes from its last cursor.
+
+Code in the host's process follows a notebook with `host.follow(notebookId, deliver)`,
+which calls `deliver` with each event as it is written.
+
+A project whose root holds an `AGENTS.md` publishes its text as a guide on the catalog
+stream and follows the file. When the file cannot be read, the last guide stays and the
+host logs why.
 
 ## Display an executing cell
 
@@ -224,12 +239,10 @@ implements `commitBinding(id, value)` to apply a change. Returning success
 acknowledges the submitted value. Reject an inadmissible change with
 `InvalidRequestProblem` before modifying engine state.
 
-Include `"mori.binding.commit"` in the host's operations and permit it in the
-notebook's operations. Core checks the generation, revision and control domain and
-serializes commits with other backend commands. Report
-`Backend.Event.BindingRemoved({ runtimeId, id })` when a value stops being writable
-while its runtime goes on, as when its cell was deleted. Core then withdraws the
-binding, and a commit to it answers `404`. Core publishes the accepted value,
+Core checks the generation, revision and control domain and serializes commits with
+other backend commands. Report `Backend.Event.BindingRemoved({ runtimeId, id })` when a
+value stops being writable while its runtime goes on, as when its cell was deleted. Core
+then withdraws the binding, and a commit to it answers `404`. Core publishes the accepted value,
 increments the revision of a same-named variable, and answers retries. A backend
 can use `schedule` to request a dependent evaluation. The
 [wire contract](../@mori-protocol/extensions/bindings/spec.md) describes the

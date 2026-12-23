@@ -39,6 +39,11 @@ export const isFault = (error: unknown): error is Fault =>
 
 /** A backend's commands, each answering what went wrong as a {@link Fault}. */
 export interface Engine {
+  /**
+   * The operations that need an optional command of the backend, each with whether the
+   * backend has it. This is the one place that ties the two together.
+   */
+  readonly serves: Readonly<Record<string, boolean>>;
   readonly queryRelation?:
     | ((
         executionId: Protocol.ExecutionId,
@@ -227,6 +232,11 @@ export const make = (
     const services = backend.services ?? Services.empty();
 
     return {
+      serves: {
+        "mori.binding.commit": commitBinding !== undefined,
+        "mori.relation.export": exportRelation !== undefined,
+        "mori.relation.query": queryRelation !== undefined,
+      },
       syntax: backend.syntax,
       services,
       use: <I, S, A, E>(

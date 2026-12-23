@@ -52,14 +52,14 @@ const setup = Effect.fnUntraced(function* (
         forget: () => Effect.void,
       } satisfies Backend.Backend;
     });
-  const operations = [...Host.operations, "mori.binding.commit"];
-  const host = yield* Host.make({ operations });
+  const host = yield* Host.make({
+    operations: [...Host.operations, "mori.binding.commit"],
+  });
   yield* host.addProject(project, { backend: engine });
   const book = yield* host.registerNotebook({
     projectId,
     name: "Physics",
     backend: engine,
-    operations,
     cells: [cell("scene", "draw(gravity)")],
   });
   const request = { key: "start", notebookId: book.id, body: {} };
@@ -97,6 +97,22 @@ const setup = Effect.fnUntraced(function* (
     bindingEvents,
   };
 });
+
+it.live("has a runtime's bindings in place as a wait for the runtime ends", () =>
+  Effect.gen(function* () {
+    const { book, host } = yield* setup();
+    const replacement = yield* host.restart({
+      key: null,
+      notebookId: book.id,
+      body: {},
+    });
+
+    yield* book.awaitRuntime(replacement.id);
+    expect(yield* book.bindings).toMatchObject([
+      { id: "gravity", runtime_id: replacement.id, revision: 0 },
+    ]);
+  }).pipe(Effect.scoped),
+);
 
 const gestures = Arbitrary.array(
   Arbitrary.schema(

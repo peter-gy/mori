@@ -23,6 +23,6 @@ export * as Notebook from "./Notebook.ts";
 
 export * as Protocol from "./Protocol.ts";
 
-export * as StreamLog from "./StreamLog.ts";
+export * as Records from "./Records.ts";
 
 export * as Transfer from "./Transfer.ts";

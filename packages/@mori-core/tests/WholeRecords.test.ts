@@ -13,7 +13,7 @@ import * as Ids from "../src/Ids.ts";
 import type * as Protocol from "../src/Protocol.ts";
 import { Schemas } from "../src/Protocol.ts";
 import * as Relations from "@mori/protocol/Relations";
-import type * as StreamLog from "../src/StreamLog.ts";
+import type * as Records from "../src/Records.ts";
 import { body, cell, cellId, project, projectId } from "./fixtures.ts";
 
 const n1 = "n1";
@@ -144,7 +144,7 @@ const named = (map: Map<string, string>, id: string, next: string) => {
 };
 
 /** The id a removal event names. */
-const removed = (entry: StreamLog.Entry) => String(entry.data["id"]);
+const removed = (entry: Records.Entry) => String(entry.data["id"]);
 
 /** Lets the notebook's fibers run until `done` holds, or for at most `turns` turns. */
 const until = (done: () => boolean, turns = 500) =>
@@ -159,7 +159,7 @@ const until = (done: () => boolean, turns = 500) =>
  * names them: the first execution `x1`, the rerun `x2`, and the edited revision `e2`.
  */
 const records = (
-  entries: ReadonlyArray<StreamLog.Entry>,
+  entries: ReadonlyArray<Records.Entry>,
   first: string,
   from: number,
 ) => {
@@ -233,7 +233,7 @@ const ready = Effect.fnUntraced(function* (backend: Backend.Make) {
     backend,
   });
 
-  const entries: Array<StreamLog.Entry> = [];
+  const entries: Array<Records.Entry> = [];
   yield* host.follow(n1, (entry) => {
     entries.push(entry);
   });

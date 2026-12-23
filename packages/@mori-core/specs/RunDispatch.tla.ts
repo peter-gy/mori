@@ -4,14 +4,14 @@
  * back.
  *
  * Each exported action is one indivisible step of `Notebook.ts`. The runner's hand-off
- * is two steps: `reserve` runs under the host lock and `send` calls the backend after
+ * is two steps: `reserve` runs under the notebook's lock and `send` calls the backend after
  * the lock is released, still holding `control`. Commands that take `control` (cancel,
  * interrupt, stop) cannot run between them, while backend reports and new runs can.
  * The backend's `Exited` report is one of them: it closes the runner from a fiber of
  * its own, so a run reserved just before can still go to the exited backend.
  *
- * @covers packages/@mori-core/src/Notebook.ts 59d729b9694524d3
- * @covers packages/@mori-core/src/internal/executions.ts 94eb3085ff0514fd
+ * @covers packages/@mori-core/src/Notebook.ts c69a5051810e574b
+ * @covers packages/@mori-core/src/internal/executions.ts 21cc93de7de9355e
  * @bounds two runs, one runtime, each run accepted at most once
  * @module
  */
@@ -66,7 +66,7 @@ export const accept = (run: Run) => {
   queue.push(run);
 };
 
-// handOver() waits for whenIdle, then decide() runs reserve() under the host lock.
+// handOver() waits for whenIdle, then decide() runs reserve() under the lock.
 export const reserve = () => {
   if (control !== "free" || queue.length === 0 || inFlight.size > 0) {
     return;
@@ -85,7 +85,7 @@ export const reserve = () => {
   control = "dispatch";
 };
 
-// send(): engine.runCells, without the host lock, still holding control.
+// send(): engine.runCells, without the lock, still holding control.
 export const send = () => {
   if (control !== "dispatch" || reserved === "none") {
     return;

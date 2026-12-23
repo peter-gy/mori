@@ -1,5 +1,5 @@
 import * as NodeTimers from "node:timers/promises";
-import type * as StreamLog from "@mori/core/StreamLog";
+import type * as Records from "@mori/core/Records";
 import { Effect } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 import { Engines } from "../src/index.ts";
@@ -57,7 +57,7 @@ const projected = (engine: Controlled) => (call: Call) =>
   call.operation === "edit" && call.notebookId === engine.execution();
 
 /** The id of the first execution an entry names, or undefined. */
-const executionId = (entry: StreamLog.Entry) =>
+const executionId = (entry: Records.Written) =>
   /"id":"(exec-[0-9a-z]{16})"/.exec(JSON.stringify(entry.data))?.[1];
 
 /**
@@ -67,7 +67,7 @@ const executionId = (entry: StreamLog.Entry) =>
 const renumbered = () => {
   const ids = new Map<string, string>();
 
-  return (entry: StreamLog.Entry): ReadonlyArray<StreamLog.Entry> => [
+  return (entry: Records.Written): ReadonlyArray<Records.Written> => [
     edited(entry, (text) =>
       text.replaceAll(/"(exec|item)-[0-9a-z]{16}"/g, (quoted, prefix: string) => {
         const known = ids.get(quoted);

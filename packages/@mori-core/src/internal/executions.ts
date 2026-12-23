@@ -2,7 +2,7 @@
  * Runs, executions, and their items for one notebook.
  *
  * Every transition returns the records to publish in order. The notebook publishes
- * them under the host lock, so clients see a cell's bindings leave before the next
+ * them under its lock, so clients see a cell's bindings leave before the next
  * execution is queued and its displayed result survive until the replacement settles.
  */
 import * as Bundle from "@mori/protocol/Bundle";
@@ -11,7 +11,7 @@ import * as Relations from "@mori/protocol/Relations";
 import * as Ids from "../Ids.ts";
 import type * as Protocol from "../Protocol.ts";
 
-/** A record to publish, or a removal, routed to its run. */
+/** A record to publish, or a removal. */
 export type Change =
   | {
       readonly _tag: "Run";
@@ -31,7 +31,6 @@ export type Change =
         | Protocol.Console
         | Protocol.Variable
         | Protocol.Input;
-      readonly runId: Protocol.RunId | null;
       /** The run's request, or the request that answered or cancelled an input. */
       readonly requestId: string | null;
     }
@@ -39,7 +38,6 @@ export type Change =
       readonly _tag: "Removed";
       readonly kind: "run" | "execution" | "console" | "variable";
       readonly id: string;
-      readonly runId: Protocol.RunId | null;
       readonly requestId: string | null;
     }
   | { readonly _tag: "Released"; readonly runId: Protocol.RunId };
@@ -49,7 +47,6 @@ interface TrackedRun {
   readonly requestId: string | null;
   readonly executions: Set<string>;
   readonly retired: Set<string>;
-  completedAt: number | null;
   /** The worst ending of any member, including members since removed. */
   worst: "failed" | "cancelled" | null;
 }
@@ -67,11 +64,22 @@ interface Result {
   relation: Relations.Relation | null;
   /** The full text behind a capped text output, which output reads return. */
   fullOutput: { readonly preview: Protocol.Preview; readonly text: string } | null;
-  readonly consoles: Map<string, Protocol.Console>;
+  console: Console;
   readonly variables: Map<string, Protocol.Variable>;
   readonly inputs: Map<string, Protocol.Input>;
   seq: number;
 }
+
+/** An execution's console: its entries by id, and what counts against {@link consoleLimit}. */
+interface Console {
+  readonly entries: Map<string, { readonly seq: number; readonly bytes: number }>;
+  /** The UTF-8 bytes of the text the entries hold, without the notice of a full console. */
+  bytes: number;
+  /** Whether text was dropped, so no entry of text is added any more. */
+  full: boolean;
+}
+
+const emptyConsole = (): Console => ({ entries: new Map(), bytes: 0, full: false });
 
 type Ending = "succeeded" | "failed" | "cancelled";
 
@@ -136,9 +144,27 @@ const internalFailure = (message: string): Protocol.ExecutionOutcome => ({
   },
 });
 
+/** How much console text an execution keeps, in UTF-8 bytes. */
+const consoleLimit = 1024 * 1024;
+
+const consoleNotice: Protocol.ConsoleContent = {
+  kind: "text",
+  stream: "stderr",
+  text: "\nThe cell printed more than 1 MiB of text. The text after this was dropped.\n",
+};
+
 const previewBytes = 16 * 1024;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
+
+/** The start of `text` that fits in `bytes` as UTF-8, cut between two characters. */
+const startOf = (text: string, bytes: number) => {
+  const buffer = new Uint8Array(bytes);
+  const { written } = encoder.encodeInto(text, buffer);
+
+  return decoder.decode(buffer.subarray(0, written));
+};
+
 const suffix = "\n…";
 
 /** The bookkeeping for one notebook's runs and results. */
@@ -174,15 +200,6 @@ export class Executions {
     return undefined;
   }
 
-  /** The request behind a run that is still in progress, for snapshots. */
-  snapshotRequest(runId: string | null): string | null {
-    const tracked = runId === null ? undefined : this.#runs.get(runId);
-
-    return tracked && tracked.run.state.status !== "completed"
-      ? tracked.requestId
-      : null;
-  }
-
   /** The current binding reported by the live runtime. */
   variable(name: string) {
     const bound = this.#names.get(name);
@@ -209,40 +226,6 @@ export class Executions {
    */
   forgetBindings(): void {
     this.#names.clear();
-  }
-
-  /** Every record in dependency order: runs, executions, then their items. */
-  records(): Array<Change> {
-    const changes: Array<Change> = [];
-
-    for (const { run, requestId } of this.#runs.values()) {
-      changes.push({ _tag: "Run", run, requestId });
-    }
-
-    for (const result of this.#results.values()) {
-      changes.push(this.#execution(result));
-    }
-
-    for (const result of this.#results.values()) {
-      const runId = result.execution.run_id;
-      const requestId = this.#request(runId);
-
-      changes.push(...this.#outputItems(result));
-
-      for (const item of result.consoles.values()) {
-        changes.push({ _tag: "Item", kind: "console", item, runId, requestId });
-      }
-
-      for (const item of result.variables.values()) {
-        changes.push({ _tag: "Item", kind: "variable", item, runId, requestId });
-      }
-
-      for (const item of result.inputs.values()) {
-        changes.push({ _tag: "Item", kind: "input", item, runId, requestId });
-      }
-    }
-
-    return changes;
   }
 
   /** The run an execution belongs to, or undefined once the execution is removed. */
@@ -272,7 +255,6 @@ export class Executions {
       requestId,
       executions: new Set(),
       retired: new Set(),
-      completedAt: null,
       worst: null,
     });
 
@@ -351,7 +333,7 @@ export class Executions {
         output: null,
         relation: null,
         fullOutput: null,
-        consoles: new Map(),
+        console: emptyConsole(),
         variables: new Map(),
         inputs: new Map(),
         seq: 0,
@@ -476,11 +458,9 @@ export class Executions {
       const bytes = Buffer.byteLength(text, "utf8");
 
       if (bytes > previewBytes) {
-        const buffer = new Uint8Array(previewBytes - Buffer.byteLength(suffix, "utf8"));
-        const { written } = encoder.encodeInto(text, buffer);
         shown = Bundle.withPlainText(
           media,
-          decoder.decode(buffer.subarray(0, written)) + suffix,
+          startOf(text, previewBytes - Buffer.byteLength(suffix, "utf8")) + suffix,
         );
         result.fullOutput = {
           preview: { id, revision: Output.Revision.make(Ids.item()), bytes },
@@ -518,28 +498,82 @@ export class Executions {
     return result.output === null ? [] : [this.#item("output", result, result.output)];
   }
 
+  /**
+   * Appends a console entry, or replaces the one with the same id.
+   *
+   * The console keeps the first {@link consoleLimit} bytes of its text. The entry that
+   * goes past them is cut, and one last entry says that later text was dropped.
+   */
   appendConsole(
     executionId: string,
     content: Protocol.ConsoleContent,
-    id: Protocol.ItemId | undefined,
+    id: Protocol.ItemId = Ids.item(),
   ): Array<Change> {
     const result = this.#results.get(executionId);
 
     if (!result || result.execution.state.status === "queued") {
       return [];
     }
-    const previous = id === undefined ? undefined : result.consoles.get(id);
+    const { console } = result;
+    const previous = console.entries.get(id);
 
-    const item: Protocol.Console = {
-      id: id ?? Ids.item(),
+    if (content.kind !== "text") {
+      return [this.#entry(result, id, content, 0)];
+    }
+
+    if (previous === undefined && (console.full || content.text === "")) {
+      return [];
+    }
+    const bytes = Buffer.byteLength(content.text, "utf8");
+    const room = consoleLimit - console.bytes + (previous?.bytes ?? 0);
+
+    if (bytes <= room) {
+      return [this.#entry(result, id, content, bytes)];
+    }
+
+    // A cut can leave up to three bytes no character fits in. Nothing goes there, so a
+    // console that mirrors a full one, notice included, ends the same way.
+    const text = room < 4 ? "" : startOf(content.text, room);
+    const changes =
+      text === "" && previous === undefined
+        ? []
+        : [
+            this.#entry(
+              result,
+              id,
+              { ...content, text },
+              Buffer.byteLength(text, "utf8"),
+            ),
+          ];
+
+    if (!console.full) {
+      console.full = true;
+      changes.push(this.#entry(result, Ids.item(), consoleNotice, 0));
+    }
+
+    return changes;
+  }
+
+  /** Records a console entry whose text counts `bytes` against the limit. */
+  #entry(
+    result: Result,
+    id: Protocol.ItemId,
+    content: Protocol.ConsoleContent,
+    bytes: number,
+  ): Change {
+    const { console } = result;
+    const previous = console.entries.get(id);
+    const seq = previous?.seq ?? result.seq++;
+
+    console.bytes += bytes - (previous?.bytes ?? 0);
+    console.entries.set(id, { seq, bytes });
+
+    return this.#item("console", result, {
+      id,
       execution_id: result.execution.id,
-      seq: previous?.seq ?? result.seq++,
+      seq,
       content,
-    };
-
-    result.consoles.set(item.id, item);
-
-    return [this.#item("console", result, item)];
+    });
   }
 
   clearConsole(executionId: string): Array<Change> {
@@ -548,18 +582,15 @@ export class Executions {
     if (!result) {
       return [];
     }
-    const runId = result.execution.run_id;
-    const requestId = this.#request(runId);
-
-    const changes: Array<Change> = [...result.consoles.keys()].map((id) => ({
+    const requestId = this.#request(result.execution.run_id);
+    const changes: Array<Change> = [...result.console.entries.keys()].map((id) => ({
       _tag: "Removed",
       kind: "console",
       id,
-      runId,
       requestId,
     }));
 
-    result.consoles.clear();
+    result.console = emptyConsole();
 
     return changes;
   }
@@ -677,7 +708,6 @@ export class Executions {
         _tag: "Removed",
         kind: "variable",
         id: bound.itemId,
-        runId,
         requestId: this.#request(runId),
       },
     ];
@@ -750,7 +780,6 @@ export class Executions {
     ending: Ending,
     message: string | null,
     now: Protocol.Timestamp,
-    clock: number,
   ): Array<Change> {
     const tracked = this.#runs.get(runId);
 
@@ -773,7 +802,6 @@ export class Executions {
 
     const outcome = ending === "succeeded" ? (tracked.worst ?? ending) : ending;
     tracked.run = completedRun(tracked.run, outcome, now, message);
-    tracked.completedAt = clock;
     changes.push(
       { _tag: "Run", run: tracked.run, requestId: tracked.requestId },
       ...this.#settle(tracked),
@@ -788,11 +816,7 @@ export class Executions {
    * With `failure`, the running execution fails with it, queued executions are
    * cancelled, and runs fail with the same message. Otherwise everything is cancelled.
    */
-  interrupt(
-    failure: string | null,
-    now: Protocol.Timestamp,
-    clock: number,
-  ): Array<Change> {
+  interrupt(failure: string | null, now: Protocol.Timestamp): Array<Change> {
     const changes: Array<Change> = [];
 
     for (const result of this.#results.values()) {
@@ -818,7 +842,6 @@ export class Executions {
         now,
         failure,
       );
-      tracked.completedAt = clock;
       changes.push(
         { _tag: "Run", run: tracked.run, requestId: tracked.requestId },
         ...this.#settle(tracked),
@@ -843,29 +866,25 @@ export class Executions {
   }
 
   /**
-   * Removes scratch results and empty runs whose retention has ended.
-   *
-   * `clock` and `retention` are milliseconds.
+   * Removes a completed run's scratch results, and the run once nothing is left of it.
+   * Results of cells stay until their cells replace them.
    */
-  expire(clock: number, retention: number): Array<Change> {
+  expire(runId: string): Array<Change> {
+    const tracked = this.#runs.get(runId);
+
+    if (!tracked || tracked.run.state.status !== "completed") {
+      return [];
+    }
     const changes: Array<Change> = [];
 
-    for (const tracked of this.#runs.values()) {
-      if (tracked.completedAt === null || clock < tracked.completedAt + retention) {
-        continue;
+    for (const id of tracked.executions) {
+      if (this.#results.get(id)?.execution.cell_id === null) {
+        changes.push(...this.#remove(id));
       }
+    }
 
-      for (const id of tracked.executions) {
-        const result = this.#results.get(id);
-
-        if (result && result.execution.cell_id === null) {
-          changes.push(...this.#remove(id));
-        }
-      }
-
-      if (tracked.executions.size === 0) {
-        changes.push(...this.#release(tracked));
-      }
+    if (tracked.executions.size === 0) {
+      changes.push(...this.#release(tracked));
     }
 
     return changes;
@@ -928,7 +947,7 @@ export class Executions {
   ): Extract<Change, { _tag: "Item" }> {
     const runId = result.execution.run_id;
 
-    return { _tag: "Item", kind, item, runId, requestId: this.#request(runId) };
+    return { _tag: "Item", kind, item, requestId: this.#request(runId) };
   }
 
   #cancelInputs(result: Result, requestId: string | null | undefined): Array<Change> {
@@ -1000,7 +1019,6 @@ export class Executions {
         _tag: "Removed",
         kind: "variable",
         id: item.id,
-        runId,
         requestId: this.#request(runId),
       });
     }
@@ -1067,7 +1085,7 @@ export class Executions {
     const runId = tracked.run.id;
 
     return [
-      { _tag: "Removed", kind: "run", id: runId, runId, requestId: tracked.requestId },
+      { _tag: "Removed", kind: "run", id: runId, requestId: tracked.requestId },
       { _tag: "Released", runId },
     ];
   }
@@ -1102,7 +1120,6 @@ export class Executions {
         _tag: "Removed",
         kind: "execution",
         id: executionId,
-        runId,
         requestId: this.#request(runId),
       },
     ];

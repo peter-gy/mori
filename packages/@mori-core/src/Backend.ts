@@ -318,8 +318,8 @@ export interface Saved {
  *
  * The notebook sends `start`, `stop`, `interrupt`, `cancel`, `replyInput`, and each run
  * it hands over one at a time, never two at once, and a restart's replacement starts
- * only after every call of the old runtime returned. It makes no call while holding the
- * host lock, so a backend that waits on its engine delays only its own notebook, and
+ * only after every call of the old runtime returned. It makes no call while holding its
+ * lock, so a backend that waits on its engine delays only its own notebook, and
  * may call its host about other notebooks. It sends `forget` in release order from a
  * fiber of its own, and `analyze` and `save` may come at any time.
  *
@@ -439,8 +439,8 @@ export interface Backend<Prepared = void> {
   /**
    * Evaluates scratch code against the runtime's values, ending with `RunDone`.
    *
-   * Omit it when the engine has no scratch execution, and leave `runtime.execute` out
-   * of the host's operations.
+   * Omit it when the engine has no scratch execution. Leave `runtime.execute` out
+   * of the host's operations then.
    */
   readonly execute?: ((run: CodeRun) => Effect.Effect<void>) | undefined;
   /**

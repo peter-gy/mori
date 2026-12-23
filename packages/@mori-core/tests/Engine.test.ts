@@ -11,7 +11,7 @@ import * as Backend from "../src/Backend.ts";
 import * as Host from "../src/Host.ts";
 import type * as Protocol from "../src/Protocol.ts";
 import { Schemas } from "../src/Protocol.ts";
-import type * as StreamLog from "../src/StreamLog.ts";
+import type * as Records from "../src/Records.ts";
 import { body, cell, cellId, describe, project, projectId, watch } from "./fixtures.ts";
 import * as MockBackend from "./MockBackend.ts";
 
@@ -147,7 +147,7 @@ const world = Effect.fnUntraced(function* () {
     backend,
   });
 
-  const entries: Array<StreamLog.Entry> = [];
+  const entries: Array<Records.Entry> = [];
 
   yield* host.follow(n1, (entry) => {
     entries.push(entry);
