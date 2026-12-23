@@ -311,7 +311,7 @@ export const registrations = (
         Effect.succeed(
           [
             `Audit notebook \`${notebook}\` on host \`${host}\`:`,
-            "1. Call `notebook_read` to inspect every cell's status, dependencies (`defs`/`refs`), and `waits_for` chains.",
+            "1. Call `notebook_read` to inspect every cell's status, dependencies (`defines` and `reads`), and `waits_for` chains.",
             "2. Report stale, failed, unexecuted, and manual-held cells without running manual cells unless explicitly asked.",
             "3. For non-manual stale cells, run them with `notebook_run` and verify outputs with `data_query` or `notebook_render`.",
             "4. Report any broken assumptions, stale dependencies, or unsaved changes.",

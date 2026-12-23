@@ -92,7 +92,9 @@ const change = <A, P>(send: Send<A, P>) =>
       try {
         return send(signal);
       } catch (error) {
-        throw new Unsendable({ message: String(error) });
+        throw new Unsendable({
+          message: error instanceof Error ? error.message : String(error),
+        });
       }
     },
     catch: (error) =>
@@ -232,10 +234,32 @@ export type NotebookOperations = ReturnType<typeof onNotebook>;
 /** The id of an operation a tool can ask for. */
 export type Id = keyof HostOperations | keyof NotebookOperations;
 
-/** Refuses an operation that what it is asked of does not permit, before asking. */
-export const refused = (what: string, operations: ReadonlyArray<Id>): Failure.Failure =>
+const scratch = "Add a cell that does it, run it, and delete it when you are done.";
+
+/** Another way to the same end, for the operations that have one. */
+const instead: Partial<Record<Id, string>> = {
+  "runtime.execute": scratch,
+  "mori.sql.catalog": scratch,
+  "mori.sql.catalog.query": scratch,
+  "mori.sql.preview": scratch,
+  "mori.value.read":
+    "Read what the cell that binds it shows with notebook_read (`cells`).",
+  "mori.relation.query":
+    "Read the rows the cell shows with notebook_read (`cells`), or select fewer in a new cell.",
+  "mori.relation.export": "Page the rows with data_query (`table`).",
+  "mori.binding.commit": "Change the value in the cell's code with notebook_edit.",
+};
+
+/** Refuses an operation a notebook does not permit, before asking. */
+export const refused = (
+  notebook: string,
+  operations: ReadonlyArray<Id>,
+): Failure.Failure =>
   Failure.local(
     "Not permitted",
-    `${what} does not permit ${operations.join(" or ")}.`,
-    "Use another way, or a notebook that permits it. catalog lists what each host permits and what a notebook goes `without`.",
+    `${notebook} does not permit ${operations.join(" or ")}.`,
+    [
+      ...operations.flatMap((id) => instead[id] ?? []).slice(0, 1),
+      "notebook_read lists every job this notebook goes `without`.",
+    ].join(" "),
   );

@@ -40,7 +40,7 @@ With `--http`, a client sends the server's token as `Authorization: Bearer <toke
 mori agent --name rates-k3xq catalog '{"host": "mori-sql"}'
 ```
 
-prints the SQL host's projects and documents, each with its runtime, who is attached, and the operations it permits, and the guides the host declares. `mori agent notebook_render` writes what a person sees of a cell, a frame, or the canvas to a PNG in `~/.cache/mori/renders` and prints its path, drawing in a headless Chromium it installs on first use when the output needs a browser. [Connecting an agent](../../README.md#connect-an-agent) shows how to register `mori mcp` with a harness.
+prints the SQL host's projects and documents, each with its runtime and who is attached, and the guides the host declares. `notebook_read` lists the jobs a notebook goes `without`. `mori agent notebook_render` writes what a person sees of a cell, a frame, or the canvas to a PNG in `~/.cache/mori/renders` and prints its path, drawing in a headless Chromium it installs on first use when the output needs a browser. [Connecting an agent](../../README.md#connect-an-agent) shows how to register `mori mcp` with a harness.
 
 ## Open data
 

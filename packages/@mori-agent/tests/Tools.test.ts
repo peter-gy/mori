@@ -68,6 +68,28 @@ const reads = new Set([
 ]);
 /** These let notebook code go on, which can reach anything. */
 const runs = new Set(["runtime.run", "runtime.execute", "input.reply"]);
+/** These replace something, and the reply's `undo` puts it back. */
+const undone = new Set([
+  "notebook.edit",
+  "notebook.update",
+  "notebook.extensions.breakpoints.replace",
+  "notebook.extensions.configuration.set",
+  "mori.notebook.configure",
+  "mori.binding.commit",
+]);
+/** These add something, or end what another run or start brings back. */
+const harmless = new Set([
+  "notebook.create",
+  "notebook.open",
+  "notebook.emit",
+  "mori.sql.join",
+  "mori.files.import",
+  "runtime.start",
+  "runtime.stop",
+  "runtime.restart",
+  "runtime.interrupt",
+  "runtime.cancel",
+]);
 /** These replace or remove what neither the reply nor a rerun gives back. */
 const losses = new Set(["notebook.save", "mori.relation.export", "notebook.delete"]);
 
@@ -133,6 +155,11 @@ describe("a tool's input", () => {
 });
 
 describe("a tool's hints", () => {
+  it("rest on what each operation of the contract does", () => {
+    const sorted = [reads, runs, undone, harmless, losses].flatMap((ids) => [...ids]);
+    expect(sorted.toSorted()).toEqual([...Tools.contract].toSorted());
+  });
+
   for (const { tool: name, kind, operations } of asked) {
     it(`hold for ${name}${kind === "" ? "" : ` (${kind})`}`, () => {
       const tool = new Map(Object.entries(Tools.toolkit.tools)).get(name);

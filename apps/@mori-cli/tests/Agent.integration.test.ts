@@ -981,6 +981,7 @@ const Execution = Schema.Struct({
   cell: Schema.optionalKey(Schema.NullOr(Schema.String)),
   outcome: Schema.optionalKey(Schema.String),
   output: Schema.optionalKey(Schema.Struct({ text: Schema.NullOr(Schema.String) })),
+  line: Schema.optionalKey(Schema.String),
   console: Schema.optionalKey(Schema.String),
   table: Schema.optionalKey(Schema.Struct({ rows: Schema.Number })),
   pending_inputs: Schema.optionalKey(
@@ -1009,6 +1010,7 @@ const Committed = Schema.Struct({
     value: Schema.Json,
     revision: Schema.Number,
   }),
+  undo: Schema.Struct({ kind: Schema.String, id: Schema.String, value: Schema.Json }),
   run: Schema.NullOr(Run),
 });
 
@@ -1488,7 +1490,7 @@ describe("mori mcp drives every host type", () => {
         "simulate",
       );
 
-      // A commit answers with the value it set and the results of the cells it reran.
+      // A commit answers with the value it set and a line for each cell it reran.
       const again = await session.call(Committed, "notebook_interact", {
         ...target,
         action: { kind: "binding", id: "gravity", value: 60 },
@@ -1501,7 +1503,19 @@ describe("mori mcp drives every host type", () => {
       expect(again.run?.outcome).toBe("succeeded");
       const summary = again.run === null ? undefined : ran(again.run, "summary");
       expect(summary?.outcome).toBe("succeeded");
-      expect(summary?.output?.text).toContain("bounces");
+      expect(summary?.line).toMatch(/^table: 7 rows .*bounces/);
+      expect(Buffer.byteLength(JSON.stringify(again))).toBeLessThan(2000);
+      expect(again.undo).toEqual({ kind: "binding", id: "gravity", value: 120 });
+      const back = await session.call(Committed, "notebook_interact", {
+        ...target,
+        action: again.undo,
+      });
+      expect(back.binding.value).toBe(120);
+      expect(back.undo.value).toBe(60);
+      await session.call(Committed, "notebook_interact", {
+        ...target,
+        action: back.undo,
+      });
 
       const read = await session.call(Cells, "notebook_read", {
         ...target,

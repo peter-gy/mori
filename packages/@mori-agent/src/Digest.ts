@@ -590,6 +590,12 @@ export function cells(state: State, ids?: ReadonlyArray<string>) {
   };
 }
 
+/** How much {@link runs} says of each result. */
+export interface RunsOptions {
+  /** Shows a result that did not fail as its line and the values it bound. */
+  readonly brief?: boolean;
+}
+
 const failed = (execution: Events.Execution | undefined) =>
   execution?.state.status === "completed" &&
   Events.kindOf(execution.state.outcome) === "failed";
@@ -602,7 +608,11 @@ const failed = (execution: Events.Execution | undefined) =>
  * The id is the first run still going, or the last run once all completed, so
  * notebook_read (`changes`) can wait on it. Null for no runs.
  */
-export function runs(state: State, records: ReadonlyArray<Events.Run>) {
+export function runs(
+  state: State,
+  records: ReadonlyArray<Events.Run>,
+  { brief = false }: RunsOptions = {},
+) {
   const going = records.find((record) => record.state.status !== "completed");
   const last = records.at(-1);
   if (last === undefined) {
@@ -615,13 +625,28 @@ export function runs(state: State, records: ReadonlyArray<Events.Run>) {
   const executions = [...state.executions.values()].filter(({ run_id }) =>
     ids.has(run_id ?? ""),
   );
-  const entries = executions.map((execution) => ({
-    ...(execution.cell_id !== null && {
-      cell_id: execution.cell_id,
-      cell: state.cells.get(execution.cell_id)?.name ?? null,
-    }),
-    ...results(state, execution),
-  }));
+  const entries = executions.map((execution) => {
+    const named =
+      execution.cell_id === null
+        ? {}
+        : {
+            cell_id: execution.cell_id,
+            cell: state.cells.get(execution.cell_id)?.name ?? null,
+          };
+    const result = results(state, execution);
+    return brief && result.outcome === "succeeded"
+      ? {
+          ...named,
+          ...said({
+            outcome: result.outcome,
+            line: summary(state, execution),
+            binds: result.binds?.map(({ name, preview }) =>
+              said({ name, preview: preview ? line(preview, 80) : null }),
+            ),
+          }),
+        }
+      : { ...named, ...result };
+  });
   const isFailed = new Set(entries.filter((_, index) => failed(executions[index])));
   const { rest } = page([
     ...isFailed,

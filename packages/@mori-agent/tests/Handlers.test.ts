@@ -11,7 +11,7 @@ import * as Protocol from "@mori/core/Protocol";
 import * as MockBackend from "@mori/core/testing/MockBackend";
 import * as Canvas from "@mori/protocol/Canvas";
 import * as Guide from "@mori/protocol/Guide";
-import { Effect, Fiber, Layer, Schema } from "effect";
+import { Deferred, Effect, Fiber, Layer, Schema } from "effect";
 import * as Failure from "../src/Failure.ts";
 import * as Files from "../src/Files.ts";
 import * as Handlers from "../src/Handlers.ts";
@@ -19,6 +19,7 @@ import * as Hosts from "../src/Hosts.ts";
 import * as Layouts from "../src/Layouts.ts";
 import * as Reads from "../src/Reads.ts";
 import * as Renders from "../src/Renders.ts";
+import * as Runs from "../src/Runs.ts";
 import * as Tools from "../src/Tools.ts";
 
 const token = "handlers";
@@ -36,6 +37,10 @@ type Input = Parameters<typeof JSON.stringify>[0];
 interface Options {
   readonly backend?: MockBackend.Options;
   readonly operations?: ReadonlyArray<string>;
+  /** What the project permits besides its notebooks' operations. */
+  readonly projectOperations?: ReadonlyArray<string>;
+  /** How long one call waits in all, in milliseconds. */
+  readonly patience?: number;
   /** Where the agent's reads are kept. Defaults to memory. */
   readonly reads?: Layer.Layer<Reads.Service>;
   /** Answers one of the agent's requests in place of the host. */
@@ -53,6 +58,7 @@ const open = (options: Options = {}) =>
   Effect.gen(function* () {
     const { backend } = MockBackend.make(options.backend);
     const projectId = Protocol.Schemas.ProjectId.make("p1");
+    let running: Host.Interface | undefined;
     const seeded = Layer.effectDiscard(
       Effect.gen(function* () {
         const host = yield* Host.Service;
@@ -63,10 +69,11 @@ const open = (options: Options = {}) =>
             root: null,
             status: "indexed",
             message: null,
-            operations: [],
+            operations: [...(options.projectOperations ?? [])],
           },
           { backend },
         );
+        running = host;
         yield* host.registerNotebook({
           projectId,
           id: Protocol.Schemas.NotebookId.make("n1"),
@@ -109,6 +116,9 @@ const open = (options: Options = {}) =>
       });
 
     const services = Layer.mergeAll(
+      options.patience === undefined
+        ? Layer.empty
+        : Layer.succeed(Runs.Patience, options.patience),
       options.reads ?? Reads.memory,
       Layer.effect(
         Hosts.Service,
@@ -128,7 +138,13 @@ const open = (options: Options = {}) =>
       ),
       Layer.succeed(
         Files.Service,
-        Files.Service.of({ read: () => absent("file"), write: () => absent("file") }),
+        Files.Service.of({
+          read: (path) =>
+            path === "rates.csv"
+              ? Effect.succeed({ name: path, bytes: new Uint8Array([1]) })
+              : absent("file"),
+          write: () => absent("file"),
+        }),
       ),
       Layer.succeed(
         Layouts.Service,
@@ -187,7 +203,47 @@ const open = (options: Options = {}) =>
         ),
         Effect.provide(context),
       );
-    return { call: ok, refused, person, reaches, sent };
+    /** Adds a notebook to the host, as an import or a join does. */
+    const register = (id: string) =>
+      running?.registerNotebook({
+        projectId,
+        id: Protocol.Schemas.NotebookId.make(id),
+        name: id,
+        cells: [],
+        backend,
+      }) ?? Effect.die("The host is not running.");
+    const making = (input: Input) =>
+      Tools.settle(
+        "notebook_create",
+        toolkit.handle(
+          "notebook_create",
+          { host: target.host, ...input },
+          undefined,
+          Tools.strict,
+        ),
+      ).pipe(Effect.provide(context));
+    /** Creates a notebook, which takes no notebook to work on. */
+    const create = <A, I>(schema: Schema.Codec<A, I>, input: Input) =>
+      Effect.flatMap(making(input), ({ result, failed }) => {
+        expect(failed, JSON.stringify(result)).toBe(false);
+        return Schema.decodeUnknownEffect(schema)(result);
+      });
+    /** Fails to create a notebook and decodes why. */
+    const uncreated = (input: Input) =>
+      Effect.flatMap(making(input), ({ result, failed }) => {
+        expect(failed, JSON.stringify(result)).toBe(true);
+        return Schema.decodeUnknownEffect(Failure.Failure)(result);
+      });
+    return {
+      call: ok,
+      refused,
+      create,
+      uncreated,
+      person,
+      reaches,
+      register,
+      sent,
+    };
   });
 
 const Any = Schema.Record(Schema.String, Schema.Json);
@@ -367,6 +423,22 @@ describe("an edit", () => {
     }).pipe(Effect.scoped),
   );
 
+  it.live("of the notebook's name answers the one that puts it back", () =>
+    Effect.gen(function* () {
+      const { call } = yield* open();
+      const Renamed = Schema.Struct({
+        notebook: Schema.Struct({ name: Schema.String }),
+        undo: Any,
+      });
+      const renamed = yield* call(Renamed, "notebook_manage", {
+        action: { kind: "rename", name: "Costs" },
+      });
+      expect(renamed.notebook.name).toBe("Costs");
+      const back = yield* call(Renamed, "notebook_manage", { action: renamed.undo });
+      expect(back.notebook.name).toBe("Prices");
+    }).pipe(Effect.scoped),
+  );
+
   it.live("of the canvas touches only what the agent saw", () =>
     Effect.gen(function* () {
       const { call, refused, person, reaches } = yield* open();
@@ -514,6 +586,197 @@ describe("a call the notebook does not permit", () => {
         expect(failure.problem.detail).toContain(operation);
       }
       expect(sent).toEqual([]);
+    }).pipe(Effect.scoped),
+  );
+});
+
+/** The host's answer to an import or a join. */
+const created = (id: string) =>
+  Response.json(
+    {
+      id,
+      project_id: "p1",
+      name: id,
+      path: null,
+      modified_at: null,
+      operations: ["notebook.edit"],
+    },
+    { status: 201 },
+  );
+
+const problem = (status: number, kind: string, detail: string) =>
+  Response.json(
+    { type: `urn:marimo:problem:${kind}`, title: kind, status, detail },
+    { status, headers: { "content-type": "application/problem+json" } },
+  );
+
+describe("notebook_create", () => {
+  const origins = {
+    file: { kind: "file", path: "rates.csv" },
+    join: { kind: "join", left: "n1", right: "n1" },
+  };
+  const Made = Schema.Struct({ notebook: Schema.Struct({ id: Schema.String }) });
+
+  for (const [kind, from] of Object.entries(origins)) {
+    it.live(`(${kind}) answers once the notebook can be read`, () =>
+      Effect.gen(function* () {
+        const accepted = yield* Deferred.make<void>();
+        const opened = yield* open({
+          projectOperations: ["mori.files.import", "mori.sql.join"],
+          intercept: () => {
+            Effect.runSync(Deferred.succeed(accepted, undefined));
+            return created("made");
+          },
+        });
+        // The catalog hears of the notebook a moment after the host answered.
+        yield* Effect.forkChild(
+          Deferred.await(accepted).pipe(
+            Effect.andThen(Effect.sleep(200)),
+            Effect.andThen(opened.register("made")),
+          ),
+        );
+
+        // The target's notebook is no field of this tool.
+        const made = yield* opened.create(Made, { from });
+        yield* opened.call(Any, "notebook_read", { notebook: made.notebook.id });
+      }).pipe(Effect.scoped),
+    );
+
+    it.live(`(${kind}) says what to do about a refusal`, () =>
+      Effect.gen(function* () {
+        const [plain, taken] = yield* Effect.all([
+          open(),
+          open({
+            projectOperations: ["mori.files.import", "mori.sql.join"],
+            intercept: (path) =>
+              path.endsWith("/join")
+                ? problem(403, "forbidden", "Choose one of this project's sources.")
+                : problem(409, "conflict", "A file named rates.csv already exists."),
+          }),
+        ]);
+
+        const unoffered = yield* plain.uncreated({ from });
+        expect(unoffered.outcome).toBe("refused");
+        expect(unoffered.next).toContain("include_sources");
+        const refusal = yield* taken.uncreated({ from });
+        expect(refusal.outcome).toBe("refused");
+        expect(refusal.next).toContain(kind === "join" ? "include_sources" : "path");
+        expect(refusal.next).not.toContain("notebook_read to see");
+      }).pipe(Effect.scoped),
+    );
+  }
+});
+
+describe("notebook_read", () => {
+  const Changes = Schema.Struct({
+    events: Schema.Array(Schema.Struct({ event: Schema.String, data: Schema.Json })),
+    cursor: Schema.String,
+    next: Schema.optionalKey(Schema.String),
+  });
+
+  it.live("(changes) leaves out what says nothing and pages the rest", () =>
+    Effect.gen(function* () {
+      const { call, person } = yield* open();
+      const { cursor } = yield* call(
+        Schema.Struct({ cursor: Schema.String }),
+        "notebook_read",
+        {},
+      );
+      const sent = Array.from({ length: 150 }, (_, index) => `note ${index}`);
+      yield* Effect.promise(async () => {
+        for (const note of sent) {
+          await person.client.emit({ type: "test.note", data: note.padEnd(200) });
+        }
+        await person.client.run({ cells: [{ id: "price" }] });
+      });
+
+      const seen: Array<string> = [];
+      let from = cursor;
+      let pages = 0;
+      for (let more = true; more; pages++) {
+        const page = yield* call(Changes, "notebook_read", {
+          view: { kind: "changes", cursor: from, timeout_ms: 1000 },
+        });
+        expect(JSON.stringify(page).length).toBeLessThan(12_000);
+        expect(page.events.filter(({ data }) => data === null)).toEqual([]);
+        seen.push(...page.events.map(({ data }) => JSON.stringify(data)));
+        more = page.next !== undefined;
+        from = page.cursor;
+      }
+
+      expect(pages).toBeGreaterThan(2);
+      const notes = seen.flatMap((data) => /note \d+/.exec(data) ?? []);
+      expect(notes).toEqual(sent);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("lists the jobs the notebook goes without", () =>
+    Effect.gen(function* () {
+      const { call } = yield* open({
+        operations: ["notebook.edit", "runtime.run", "mori.sql.preview"],
+      });
+      const { without } = yield* call(
+        Schema.Struct({ without: Schema.Array(Schema.String) }),
+        "notebook_read",
+        {},
+      );
+      expect(without).toEqual(
+        expect.arrayContaining([
+          "notebook_execute",
+          "data_query (table, selection_sql, variable, schema, relation)",
+        ]),
+      );
+      expect(without).not.toContain("notebook_run");
+    }).pipe(Effect.scoped),
+  );
+});
+
+const framed = (layout: Input) => canvas({ frames: [{ id: "f", title: "F", layout }] });
+
+describe("a canvas edit", () => {
+  it.live("names in one line what is wrong with a frame", () =>
+    Effect.gen(function* () {
+      const { call, refused } = yield* open();
+      yield* call(Any, "notebook_read", {});
+      const shape = yield* refused(
+        "notebook_edit",
+        framed({ row: ["price", { stack: ["tax"] }] }),
+      );
+      expect(shape.problem.detail?.split("\n")).toHaveLength(2);
+      expect(shape.problem.detail).toContain('{"stack":["tax"]}');
+
+      const missing = yield* refused(
+        "notebook_edit",
+        framed({ row: ["price", "txa"] }),
+      );
+      expect(missing.problem.detail).toContain("`tax`");
+      for (const positions of [
+        { "frame:gone": { below: "cells" } },
+        { price: { right_of: "frame:gone" } },
+      ]) {
+        const nowhere = yield* refused("notebook_edit", canvas({ positions }));
+        expect(nowhere.problem.detail).toContain("gone");
+      }
+    }).pipe(Effect.scoped),
+  );
+});
+
+describe("a call that waits", () => {
+  it.live("spends one budget on the runtime and the run", () =>
+    Effect.gen(function* () {
+      const { call } = yield* open({
+        backend: { startDelay: 500 },
+        patience: 900,
+      });
+      yield* call(Any, "notebook_read", everything);
+      const { edit } = cells(replace("tax", "sleep 20000"));
+      const began = Date.now();
+      const { run } = yield* call(Edited, "notebook_edit", {
+        edit: { ...edit, run: true },
+      });
+
+      expect(run).toMatchObject({ status: "running" });
+      expect(Date.now() - began).toBeLessThan(1400);
     }).pipe(Effect.scoped),
   );
 });

@@ -10,7 +10,7 @@
 import * as Edit from "@mori/clients/Edit";
 import * as Canvas from "@mori/protocol/Canvas";
 import * as Relations from "@mori/protocol/Relations";
-import { Schema, SchemaTransformation } from "effect";
+import { Option, Schema, SchemaTransformation } from "effect";
 
 const optional = Schema.optionalKey;
 const text = (description: string) => Schema.String.annotate({ description });
@@ -68,17 +68,71 @@ export const Query = Schema.Union([
     limit: Schema.Finite,
     ...columns,
     ...rows,
-  }).annotate({ identifier: "page", description: "At most 1000 rows." }),
+  }).annotate({ description: "At most 1000 rows." }),
   Schema.Struct({
     kind: Schema.Literal("profile"),
     column: Schema.Finite,
     ...rows,
-  }).annotate({ identifier: "profile", description: "Summarizes one column." }),
+  }).annotate({ description: "Summarizes one column." }),
 ])
   .annotate({
+    identifier: "query",
     description: "Defaults to the first 50 rows. Columns are zero-based ordinals.",
   })
   .pipe(Schema.decodeTo(Relations.Query, SchemaTransformation.passthroughSupertype()));
+
+const closed = { onExcessProperty: "error" } as const;
+const decodeLayout = Schema.decodeUnknownOption(Canvas.Layout, closed);
+const decodePlace = Schema.decodeUnknownOption(Canvas.Place, closed);
+const Nested = Schema.Union([
+  Schema.Struct({ row: Schema.Array(Schema.Json) }),
+  Schema.Struct({ column: Schema.Array(Schema.Json) }),
+  Schema.Struct({ grid: Schema.Array(Schema.Json) }),
+]);
+const isNested = Schema.is(Nested);
+
+/** The innermost part of `layout` that is no layout, or undefined when all of it is. */
+const wrongPart = (layout: Schema.Json): Schema.Json | undefined => {
+  if (Option.isSome(decodeLayout(layout))) {
+    return undefined;
+  }
+  const inner = isNested(layout)
+    ? Object.values(layout)
+        .flat()
+        .map(wrongPart)
+        .find((part) => part !== undefined)
+    : undefined;
+  return inner ?? layout;
+};
+
+const shown = (value: Schema.Json) => JSON.stringify(value).slice(0, 80);
+
+const layouts =
+  "a cell name, {cell, width?}, {row: layouts}, {column: layouts}, or {grid: layouts, columns?}";
+const places = "{x, y}, {right_of: node}, {below: node}, or null to forget";
+
+/**
+ * A frame's layout. The contract's union would answer one wrong key with a line for each
+ * of its members, so this names the part that is wrong.
+ */
+const Layout = Schema.Json.annotate({
+  description: `A${layouts.slice(1)}.`,
+}).check(
+  Schema.makeFilter((value) => {
+    const wrong = wrongPart(value);
+    return wrong === undefined || `${shown(wrong)} is no layout. One is ${layouts}`;
+  }),
+);
+
+/** A node's place, checked like {@link Layout}. */
+const Place = Schema.Json.check(
+  Schema.makeFilter(
+    (value) =>
+      value === null ||
+      Option.isSome(decodePlace(value)) ||
+      `${shown(value)} is no place. One is ${places}`,
+  ),
+);
 
 /** A change to the canvas. */
 export const Patch = Schema.Struct({
@@ -86,9 +140,8 @@ export const Patch = Schema.Struct({
     Schema.Literals(["down", "across", "engines", "document", "free"]),
   ),
   positions: optional(
-    Schema.Record(Schema.String, Schema.Json).annotate({
-      description:
-        "By cell name or `frame:<id>`: {x, y}, {right_of: node}, {below: node}, or null to forget. `cells` is the node around every cell.",
+    Schema.Record(Schema.String, Place).annotate({
+      description: `By cell name or \`frame:<id>\`: ${places}. \`cells\` is the node around every cell.`,
     }),
   ),
   frames: optional(
@@ -96,30 +149,21 @@ export const Patch = Schema.Struct({
       Schema.Struct({
         id: Schema.String,
         title: Schema.String,
-        layout: Schema.Json.annotate({
-          description:
-            "A cell name, {cell, width?}, or {row: layouts}, {column: layouts}, or {grid: layouts, columns?}.",
-        }),
-      }).annotate({ identifier: "frame" }),
+        layout: Layout,
+      }),
     ).annotate({ description: "Adds a frame, or replaces the one with its id." }),
   ),
   remove_frames: optional(Schema.Array(Schema.String)),
 })
-  .annotate({ identifier: "patch", description: "Applies to whatever is there now." })
+  .annotate({
+    identifier: "patch",
+    description: "Refused where it would change what you have not seen.",
+  })
   .pipe(
     Schema.decodeTo(Canvas.Patch, SchemaTransformation.passthrough({ strict: false })),
   );
 
-const config = optional(
-  Schema.Record(Schema.String, Schema.Json).annotate({
-    description: "column, disabled, hide_code, expand_output",
-  }),
-);
-const cell = {
-  code: optional(Schema.String),
-  name: optional(Schema.String),
-  config,
-};
+const config = Schema.Record(Schema.String, Schema.Json);
 
 /**
  * One change to the cells. The etags it depends on come from what the agent read, so
@@ -128,15 +172,26 @@ const cell = {
 export const Change = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("create_cell"),
-    cell: Schema.Struct({ id: optional(Schema.String), ...cell, code: Schema.String }),
+    cell: Schema.Struct({
+      id: optional(Schema.String),
+      code: Schema.String,
+      name: optional(Schema.String),
+      config: optional(
+        config.annotate({ description: "column, disabled, hide_code, expand_output" }),
+      ),
+    }),
     after: optional(text("A cell's id. Defaults to the last cell.")),
     before: optional(Schema.String),
-  }).annotate({ identifier: "create_cell" }),
+  }),
   Schema.Struct({
     kind: Schema.Literal("replace_cell"),
-    cell: Schema.Struct({ id: Schema.String, ...cell }),
+    cell: Schema.Struct({
+      id: Schema.String,
+      code: optional(Schema.String),
+      name: optional(Schema.String),
+      config: optional(config),
+    }),
   }).annotate({
-    identifier: "replace_cell",
     description: "Keeps what it leaves out.",
   }),
   Schema.Struct({
@@ -144,15 +199,15 @@ export const Change = Schema.Union([
     cell: text("The id of the cell that declares it."),
     name: text("From the cell's `parameters`."),
     value: Schema.Union([Schema.Finite, Schema.Boolean, Schema.String]),
-  }).annotate({ identifier: "set_parameter" }),
+  }),
   Schema.Struct({
     kind: Schema.Literal("delete_cell"),
     id: Schema.String,
-  }).annotate({ identifier: "delete_cell" }),
+  }),
   Schema.Struct({
     kind: Schema.Literal("set_order"),
     order: Schema.Array(Schema.String).annotate({
       description: "Every cell's id once.",
     }),
-  }).annotate({ identifier: "set_order" }),
+  }),
 ]).pipe(Schema.decodeTo(Edit.Change, SchemaTransformation.passthroughSupertype()));

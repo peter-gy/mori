@@ -145,7 +145,20 @@ export function appConfig(
 const isObject = (value: Schema.Json | undefined): value is Schema.JsonObject =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** Undoes setting and unsetting `paths` of the values one configuration source holds. */
+/** What marimo sends in place of a secret. */
+const mask = "********";
+
+const masked = (value: Schema.Json): boolean =>
+  value === mask ||
+  (Array.isArray(value)
+    ? value.some(masked)
+    : isObject(value) && Object.values(value).some(masked));
+
+/**
+ * Undoes setting and unsetting `paths` of the values one configuration source holds, and
+ * names the paths in `lost` that held a secret, which the host sends masked. Sending the
+ * mask back keeps the new secret, so the undo leaves those out.
+ */
 export function configuration(
   before: Readonly<Record<string, Schema.Json>>,
   paths: ReadonlyArray<ReadonlyArray<string>>,
@@ -157,9 +170,15 @@ export function configuration(
     }
     return { path, value };
   });
+  const lost = held.flatMap(({ path, value }) =>
+    value !== undefined && masked(value) ? [path.join(".")] : [],
+  );
   const set = held.flatMap(({ path, value }) =>
-    value === undefined ? [] : [{ path, value }],
+    value === undefined || masked(value) ? [] : [{ path, value }],
   );
   const unset = held.flatMap(({ path, value }) => (value === undefined ? [path] : []));
-  return { ...(set.length > 0 && { set }), ...(unset.length > 0 && { unset }) };
+  return {
+    undo: { ...(set.length > 0 && { set }), ...(unset.length > 0 && { unset }) },
+    lost,
+  };
 }

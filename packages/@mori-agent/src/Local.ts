@@ -272,7 +272,7 @@ export const layouts = Layer.succeed(
           Failure.local(
             "The canvas was not saved",
             "The notebook does not permit edits.",
-            "Check the notebook's `operations` in catalog.",
+            "Tell the person that the notebook is read-only.",
           ),
         );
       }

@@ -11,8 +11,9 @@
  *
  * - `Readonly`: no variant changes a notebook, a runtime, or a file.
  * - `Destructive`: a variant removes or replaces something that neither its reply nor
- *   another run gives back, such as a file's earlier content. An edit is not, because
- *   its reply holds the edit that undoes it.
+ *   another run gives back, such as a file's earlier content. An edit, a rename, and a
+ *   live value are not, because the reply holds the `undo` that puts back what was
+ *   there, or names the one thing it cannot, a secret its host masks.
  * - `Idempotent`: calling again with the same input changes nothing more.
  * - `OpenWorld`: a variant can run notebook code, which can reach anything.
  *
@@ -95,8 +96,11 @@ const missing = (members: Kinds) => ({
   messageMissingKey: `Missing key. It takes one \`kind\` of ${kinds(members)}`,
 });
 
-/** The jobs of a tool that does more than one, for {@link offers}. */
-const Jobs = Context.Reference<ReadonlyArray<Access>>("@mori/agent/Tools/Jobs", {
+/** One job of a tool, with its `kind` when the tool does several. */
+type Job = Access & Partial<Variant>;
+
+/** The jobs of a tool, for {@link offers} and {@link lacking}. */
+const Jobs = Context.Reference<ReadonlyArray<Job>>("@mori/agent/Tools/Jobs", {
   defaultValue: () => [],
 });
 
@@ -112,7 +116,7 @@ const defineTool = <const Name extends string, Fields extends Schema.Struct.Fiel
   name: Name,
   description: string,
   fields: Fields,
-  jobs: ReadonlyArray<Access>,
+  jobs: ReadonlyArray<Job>,
   hints: Hints,
 ) =>
   Tool.make(name, {
@@ -693,6 +697,25 @@ export const offers = (name: string, operations: ReadonlySet<string>): boolean =
   const jobs = tool === undefined ? [] : Context.get(tool.annotations, Jobs);
   return jobs.length === 0 || jobs.some((job) => permits(job, operations));
 };
+
+/**
+ * What a notebook that permits `operations` goes without: a tool, or the jobs of one, as
+ * `data_query (draft)`. A notebook is created in a project, so notebook_create is left
+ * out.
+ */
+export const lacking = (operations: ReadonlySet<string>): ReadonlyArray<string> =>
+  [...tools].flatMap(([name, tool]) => {
+    const jobs = Context.get(tool.annotations, Jobs);
+    const missing = jobs.filter((job) => !permits(job, operations));
+    if (missing.length === 0 || name === NotebookCreate.name) {
+      return [];
+    }
+    return missing.length === jobs.length
+      ? [name]
+      : [
+          `${name} (${missing.flatMap((job) => job.fields?.kind.literal ?? []).join(", ")})`,
+        ];
+  });
 
 /** The ids of the contract's operations, except the event streams agents follow. */
 export const contract: ReadonlySet<string> = (() => {

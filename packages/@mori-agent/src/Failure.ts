@@ -45,11 +45,11 @@ const steps = new Map([
   ],
   [
     "forbidden",
-    "This notebook does not permit the operation. Check its `operations` in catalog.",
+    "The host refuses this, as the detail says. notebook_read lists the jobs a notebook goes `without`.",
   ],
   [
     "unsupported-operation",
-    "This host does not offer the operation. Check the notebook's `operations` in catalog.",
+    "This host does not do that. notebook_read lists the jobs a notebook goes `without`.",
   ],
   [
     "precondition-failed",

@@ -40,7 +40,7 @@ export const instructions: Section = {
 
 A tool with several jobs takes one tagged field, written here as tool (\`kind\`): notebook_read (\`cells\`) is \`"view": {"kind": "cells", "cells": ["price"]}\`. A call does one job.
 
-**Read before you write.** notebook_read gives an overview, and notebook_read (\`cells\`) the code and full results of the cells you name. notebook_edit (\`cells\`) names every cell by its \`id\` and refuses to replace or delete one whose code you have not read. After a precondition-failed problem, someone changed it: read again and reapply your change. A replaced cell keeps what you leave out. Name the cells you create, because cells, frames, and people refer to them by name. The reply's \`undo\` is the edit that puts back what yours replaced.
+**Read before you write.** notebook_read gives an overview, and notebook_read (\`cells\`) the code and full results of the cells you name. notebook_edit (\`cells\`) names every cell by its \`id\` and refuses to replace or delete one whose code you have not read. After a precondition-failed problem, someone changed it: read again and reapply your change. A replaced cell keeps what you leave out. Name the cells you create, because cells, frames, and people refer to them by name. The reply's \`undo\` is the edit that puts back what yours replaced. It is refused once someone else has changed the same thing.
 
 **Run.** notebook_run runs the cells you name, or every cell that needs a run. It waits for the results. A run that outlasts the wait returns a cursor to follow with notebook_read (\`changes\`), and one paused at input() returns its \`pending_inputs\` for notebook_interact (\`input\`). \`run: true\` on an edit runs the cells it changed. notebook_execute runs scratch code without adding a cell. After an edit, every cell that reads a changed name is outdated until it runs. A failed cell runs again only when you name it.
 
@@ -48,13 +48,15 @@ A cell marked \`manual\`, such as an HTTP POST, changes something outside the no
 
 A result stays current when its runtime stops, but its values are gone: \`current, ended\` and \`current, restored\` mean the cell has to run again before other cells or scratch code can use it. A restart always does this, and an interrupt does when it cannot stop a cell.
 
-**Change a value.** A source parameter is a literal in the code, listed under a cell's \`parameters\`: change it with a \`set_parameter\` change and \`run: true\`. A binding, declared with \`mori.live\` and listed under \`bindings\`, is live: notebook_interact (\`binding\`) sets it, reruns its readers, and leaves the source alone.
+**Change a value.** A source parameter is a literal in the code, listed under a cell's \`parameters\`: change it with a \`set_parameter\` change and \`run: true\`. A binding, declared with \`mori.live\` and listed under \`bindings\`, is live: notebook_interact (\`binding\`) sets it, reruns its readers, answers with a line for each, and leaves the source alone.
 
 **Save.** A notebook that is not \`saved\` keeps your edits in memory until notebook_save writes them. Save when your change is done unless told not to.
 
-**Arrange.** The canvas shows everyone the cells in an arrangement (down, across, engines, document, or free), with frames that lay chosen outputs out in rows, columns, and grids. Change it with notebook_edit (\`canvas\`). Places are keyed by cell name or \`frame:<id>\`. Place a frame with \`{"right_of": "cells"}\` or \`{"below": "frame:<id>"}\`, which holds in every arrangement. An \`{x, y}\` place holds only in the free one.
+**Arrange.** The canvas shows everyone the cells in an arrangement (down, across, engines, document, or free), with frames that lay chosen outputs out in rows, columns, and grids. Change it with notebook_edit (\`canvas\`). Places are keyed by cell name or \`frame:<id>\`. Place a frame with \`{"right_of": "cells"}\` or \`{"below": "frame:<id>"}\`, which holds in every arrangement. An \`{x, y}\` place holds only in the free one. An edit is refused where a frame, a place, or the arrangement is not as you last read it.
 
 **Look.** notebook_render draws a cell, a frame, or the canvas as a person sees it. Use it when the picture answers better than the data, and data_query for exact rows, variables, and schemas. Its \`status\` says when the picture shows an outdated result, and its \`notes\` what it leaves out. Render a frame or a cell when the canvas is too small to read.
+
+A notebook does not do everything these tools offer. notebook_read lists the tools and jobs it goes \`without\`.
 
 A failed call returns the host's problem, a \`next\` step, and an \`outcome\`: \`refused\` changed nothing, \`partial\` did what \`applied\` says, and \`unknown\` may have done it, so read before you retry.
 

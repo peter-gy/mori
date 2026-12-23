@@ -184,7 +184,7 @@ pixi run mori agent --name physics-k3xq notebook_interact '{"host": "mori-lua", 
 pixi run mori agent --name physics-k3xq notebook_render '{"host": "mori-compose", "notebook": "coffee.mori", "show": {"kind": "cell", "cell": "chart"}}'
 ```
 
-The first command starts the Lua runtime if needed, commits `gravity` at revision 1 with value `120`, and prints the JSON run results for every dependent cell (`simulate`, `scene`, `heights`, and `summary`) while leaving the cell's source unchanged. The second renders the `chart` cell to a PNG under `~/.cache/mori/renders` and prints its dimensions, alt text, and `path`. `notebook_render` also shows a `frame` or the whole `canvas`. See [@mori/agent](packages/@mori-agent/README.md) and [@mori/render](packages/@mori-render/README.md) for details.
+The first command starts the Lua runtime if needed, commits `gravity` at revision 1 with value `120`, and prints the `undo` that sets the earlier value and a line for every dependent cell (`simulate`, `scene`, `heights`, and `summary`) while leaving the cell's source unchanged. The second renders the `chart` cell to a PNG under `~/.cache/mori/renders` and prints its dimensions, alt text, and `path`. `notebook_render` also shows a `frame` or the whole `canvas`. See [@mori/agent](packages/@mori-agent/README.md) and [@mori/render](packages/@mori-render/README.md) for details.
 
 ### Use the tools in the browser
 

@@ -10,29 +10,54 @@
  * @module
  */
 import type { NotebookState } from "@mori/clients/Session";
-import { Effect } from "effect";
+import { Context, Effect } from "effect";
 import * as Digest from "./Digest.ts";
 import type * as Hosts from "./Hosts.ts";
 
 /**
- * How long a call waits for a run or a runtime. MCP clients give a call 60 seconds by
- * default, and the answer has to arrive within them.
+ * How long one call waits in all, for a runtime, a run, and whatever else, in
+ * milliseconds. MCP clients give a call 60 seconds by default, and the answer has to
+ * arrive within them.
  */
-export const patience = 50_000;
+export const Patience = Context.Reference<number>("@mori/agent/Runs/Patience", {
+  defaultValue: () => 48_000,
+});
+
+/** When the call that is running stops waiting, in milliseconds since the epoch. */
+const Deadline = Context.Reference<number>("@mori/agent/Runs/Deadline", {
+  defaultValue: () => Infinity,
+});
+
+/** Runs a call whose waits share one {@link Patience}. */
+export const within = <A, E, Req>(call: Effect.Effect<A, E, Req>) =>
+  Effect.flatMap(Patience, (patience) =>
+    Effect.provideService(call, Deadline, Date.now() + patience),
+  );
 
 /** How long a change waits for a run it may cause to appear. */
 const onset = 1500;
 
-/** Waits for `predicate` on the notebook's stream, answering whether it held in time. */
+/**
+ * Waits for `predicate` on the notebook's stream, answering whether it held in time: for
+ * `timeout` at most, and never past the deadline of the call.
+ */
 export const until = (
   opened: Hosts.Watched,
   predicate: (state: NotebookState) => boolean,
-  timeout: number,
+  timeout = 48_000,
 ) =>
-  Effect.promise((signal) =>
-    opened.session.waitFor(predicate, timeout, signal).then(
-      () => true,
-      () => false,
+  Effect.flatMap(Deadline, (deadline) =>
+    Effect.promise((signal) =>
+      opened.session
+        .waitFor(
+          predicate,
+          Math.max(0, Math.min(timeout, deadline - Date.now())),
+          signal,
+        )
+        .then(
+          () => true,
+          () => false,
+        ),
     ),
   );
 
@@ -59,15 +84,25 @@ const next = (state: NotebookState, run: ReturnType<typeof Digest.runs>) => {
       ? "The run waits for input. Answer it with notebook_interact (`input`) and an id from `pending_inputs`."
       : "The run is still going. Call notebook_read (`changes`) with this cursor and run to wait for it.";
   }
-  return run.more === undefined
-    ? null
-    : "Call notebook_read (`cells`) with `more` for the results shown as one `line`.";
+  if (run.more !== undefined) {
+    return "Call notebook_read (`cells`) with `more` for the results shown as one `line`.";
+  }
+  return run.executions.some((execution) => "line" in execution)
+    ? "Call notebook_read (`cells`) for a whole result."
+    : null;
 };
 
-/** The run's results once it completes or asks for input, or how to follow it. */
-export const finished = (opened: Hosts.Watched, runId: string) =>
+/**
+ * The run's results once it completes or asks for input, or how to follow it. With
+ * `brief`, each result is a line and the values it bound.
+ */
+export const finished = (
+  opened: Hosts.Watched,
+  runId: string,
+  options: Digest.RunsOptions = {},
+) =>
   Effect.gen(function* () {
-    yield* until(opened, (state) => settled(state, runId), patience);
+    yield* until(opened, (state) => settled(state, runId));
     const { state, cursor } = opened.session;
     const record = state.runs.get(runId);
     if (record === undefined) {
@@ -77,7 +112,7 @@ export const finished = (opened: Hosts.Watched, runId: string) =>
         next: "The host no longer keeps the run. Call notebook_read for the cells' results.",
       };
     }
-    const run = Digest.runs(state, [record]);
+    const run = Digest.runs(state, [record], options);
     return { run, cursor, next: next(state, run) };
   });
 
@@ -113,20 +148,22 @@ export const caused = (
   });
 
 /** The runs `change` causes on a host that reruns cells itself, as one run, or null. */
-export const followups = (opened: Hosts.Watched, change: Change) =>
+export const followups = (
+  opened: Hosts.Watched,
+  change: Change,
+  options: Digest.RunsOptions = {},
+) =>
   Effect.gen(function* () {
     const { session } = opened;
     const started =
       session.state.runtime?.state.status === "ready" &&
       (yield* until(opened, (state) => caused(state, change).length > 0, onset));
     if (started) {
-      yield* until(
-        opened,
-        (state) => caused(state, change).every((run) => settled(state, run.id)),
-        patience,
+      yield* until(opened, (state) =>
+        caused(state, change).every((run) => settled(state, run.id)),
       );
     }
     const { state, cursor } = session;
-    const run = Digest.runs(state, caused(state, change));
+    const run = Digest.runs(state, caused(state, change), options);
     return { run, cursor, next: next(state, run) };
   });
