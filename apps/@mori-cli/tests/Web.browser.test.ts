@@ -1839,10 +1839,12 @@ it("runs one cell that needs a run from Runs and cancels a run in progress", asy
       .poll(() => never.getByRole("button", { name: /^Run / }).count())
       .toBe(3);
 
-    // The host runs doubled with rate, which it reads.
+    // The host starts a runtime, then runs doubled with rate, which it reads.
     await never.getByRole("button", { name: "Run rate", exact: true }).click();
     await expect
-      .poll(() => never.getByRole("button", { name: /^Run / }).allTextContents())
+      .poll(() => never.getByRole("button", { name: /^Run / }).allTextContents(), {
+        timeout: 30_000,
+      })
       .toHaveLength(1);
     expect(await never.getByRole("button", { name: "Run wait" }).count()).toBe(1);
     const history = runs.getByRole("region", { name: "Recent runs" });
