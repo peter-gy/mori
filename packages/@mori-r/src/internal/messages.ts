@@ -39,7 +39,47 @@ export type Result =
       readonly status: "cancelled";
     };
 
-/** Wire reply sent by `prelude.R` over its control channel. */
+/** A request `prelude.R` reads, one JSON line each. Only those with an `id` are answered. */
+export const Command = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("run"),
+    id: Schema.Number,
+    source: Schema.String,
+    inputs: Schema.Array(Schema.String),
+    outputs: Schema.Array(Schema.String),
+    track: Schema.Array(Schema.String),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("load"),
+    id: Schema.Number,
+    name: Schema.String,
+    text: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literals(["export", "read"]),
+    id: Schema.Number,
+    name: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("assign"),
+    name: Schema.String,
+    text: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("forget"),
+    names: Schema.Array(Schema.String),
+  }),
+]);
+
+export type Command = typeof Command.Type;
+
+/** What every answer to a request carries. */
+const answer = { kind: Schema.Literal("done"), id: Schema.Number };
+
+/**
+ * An event `prelude.R` sends over its control channel, one JSON line each. What cells
+ * print arrives over the process's stdout and stderr instead.
+ */
 export const WireEvent = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("ready"),
@@ -50,15 +90,8 @@ export const WireEvent = Schema.Union([
     id: Schema.Number,
   }),
   Schema.Struct({
-    kind: Schema.Literal("console"),
-    executionId: Schema.String,
-    stream: Schema.Literals(["stdout", "stderr"]),
-    text: Schema.String,
-  }),
-  Schema.Struct({
-    kind: Schema.Literal("done"),
-    id: Schema.Number,
-    status: Schema.Literals(["succeeded", "failed", "cancelled"]),
+    ...answer,
+    status: Schema.Literal("succeeded"),
     output: Schema.optionalKey(Schema.NullOr(Media)),
     svg: Schema.optionalKey(Schema.NullOr(Schema.String)),
     alt: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -74,10 +107,21 @@ export const WireEvent = Schema.Union([
     updated: Schema.optionalKey(Schema.Array(Variable)),
     json: Schema.optionalKey(Schema.NullOr(Schema.String)),
     isDataFrame: Schema.optionalKey(Schema.Boolean),
-    name: Schema.optionalKey(Schema.NullOr(Schema.String)),
-    message: Schema.optionalKey(Schema.String),
-    traceback: Schema.optionalKey(Schema.String),
-    line: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+  }),
+  Schema.Struct({
+    ...answer,
+    status: Schema.Literal("failed"),
+    name: Schema.NullOr(Schema.String),
+    message: Schema.String,
+    traceback: Schema.String,
+    /** The line of the cell's running statement, or null outside one. */
+    line: Schema.NullOr(Schema.Number),
+    updated: Schema.optionalKey(Schema.Array(Variable)),
+  }),
+  Schema.Struct({
+    ...answer,
+    status: Schema.Literal("cancelled"),
+    updated: Schema.optionalKey(Schema.Array(Variable)),
   }),
 ]);
 

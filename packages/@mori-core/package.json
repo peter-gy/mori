@@ -7,6 +7,7 @@
     "./Backend": "./src/Backend.ts",
     "./CellFile": "./src/CellFile.ts",
     "./Cells": "./src/Cells.ts",
+    "./Console": "./src/Console.ts",
     "./Discovery": "./src/Discovery.ts",
     "./Document": "./src/Document.ts",
     "./DocumentFile": "./src/DocumentFile.ts",

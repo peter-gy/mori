@@ -6,6 +6,9 @@
  * that asks {@link stopped} whether the execution was interrupted or cancelled, which
  * reads shared memory, so a busy loop ends without the worker reading a message.
  *
+ * Console text goes through shared memory that the host reads on its own clock, so it
+ * arrives while Lua code keeps this thread.
+ *
  * Shared memory holds an interrupt counter and the last cancelled run. An execution
  * stops once the counter passes the count it was sent at or its run is cancelled.
  * Values a successful execution returns are bound in the prelude's namespace by name,
@@ -16,6 +19,7 @@
 import * as NodeFs from "node:fs";
 import * as NodeWorker from "node:worker_threads";
 import * as Rows from "@mori/relations";
+import * as Console from "@mori/core/Console";
 import * as Table from "@mori/core/Table";
 import * as Transfer from "@mori/core/Transfer";
 import { Result, Schema } from "effect";
@@ -26,27 +30,25 @@ import * as Messages from "@mori/core/WorkerMessages";
 
 const port = NodeWorker.parentPort;
 
-const { flag } = Schema.decodeUnknownSync(
-  Schema.Struct({ flag: Schema.instanceOf(SharedArrayBuffer) }),
-)(NodeWorker.workerData);
+const shared = Schema.decodeUnknownSync(Messages.WorkerData)(NodeWorker.workerData);
 /** The interrupt counter, then the last cancelled run. */
-const signals = new Int32Array(flag);
+const signals = new Int32Array(shared.signals);
 const revisions = new Map<string, { executionId: string; update: number }>();
 /** Runs cancelled so far, which the shared slot only remembers one of. */
 const cancelled = new Set<number>();
 
 const post = (reply: Messages.Reply) => port?.postMessage(reply);
+const append = Console.writer(shared.console, () => post({ kind: "console" }));
 
 /** The execution Lua code runs for, and the generation it stops at. */
-interface Context {
-  readonly executionId: string;
+interface Context extends Console.Execution {
   readonly run: number;
   readonly epoch: number;
 }
 
 let current: Context | null = null;
 
-const halted = (context: Context) =>
+const halted = (context: Pick<Context, "run" | "epoch">) =>
   Atomics.load(signals, 0) !== context.epoch ||
   Atomics.load(signals, 1) === context.run ||
   cancelled.has(context.run);
@@ -56,12 +58,7 @@ const stopped = () => current !== null && halted(current);
 
 const write = (stream: string, text: string) => {
   if (current !== null) {
-    post({
-      kind: "console",
-      executionId: current.executionId,
-      stream: stream === "stderr" ? "stderr" : "stdout",
-      text,
-    });
+    append(current, stream === "stderr" ? "stderr" : "stdout", text);
   }
 };
 
@@ -177,6 +174,7 @@ function records(
 function evaluate(request: typeof Messages.Run.Type) {
   const context: Context = {
     executionId: request.executionId,
+    budget: new Console.Budget(),
     run: request.run,
     epoch: request.epoch,
   };

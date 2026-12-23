@@ -22,7 +22,7 @@
  * @covers packages/@mori-clients/src/Freshness.ts 116efe58e6b76b64
  * @covers packages/@mori-core/src/Notebook.ts 88e72703ce29316d
  * @covers packages/@mori-core/src/internal/executions.ts 133ea05cab3fa4e6
- * @covers packages/@mori-core/src/Worker.ts 904685d3cca6c082
+ * @covers packages/@mori-core/src/Worker.ts a58f2b1803f6f0e6
  * @bounds two cells, two runtimes, three executions, one edit of `a`
  * @module
  */

@@ -6,6 +6,11 @@
  * worker reads commands and writes events through two `cat` processes that inherit
  * it. The worker's stdin is empty, so cell code that reads stdin never sees a command.
  *
+ * What a cell prints arrives over the process's stdout and stderr while it runs. The
+ * engine joins it into console entries, reads on once the execution printed more than
+ * `Console.limit` but drops the text, and settles an execution only after both streams
+ * carried the mark that `prelude.R` writes behind the execution's output.
+ *
  * An interrupt or cancellation sends `SIGINT` to the R process once the worker
  * reports that the execution started, so the signal lands inside the execution and
  * R's `tryCatch(..., interrupt = ...)` unwinds it while the process and its namespace
@@ -16,9 +21,12 @@
  * @module
  */
 import * as NodeChildProcess from "node:child_process";
+import * as NodeCrypto from "node:crypto";
 import type * as NodeNet from "node:net";
+import type * as NodeStream from "node:stream";
 import * as NodeUrl from "node:url";
 import * as Chart from "@mori/design/Chart";
+import * as Console from "@mori/core/Console";
 import * as Table from "@mori/core/Table";
 import type { ReadResult } from "@mori/core/Value";
 import type * as Rows from "@mori/relations";
@@ -26,6 +34,9 @@ import { Predicate, Result, Schema } from "effect";
 import * as R from "../R.ts";
 import * as Media from "./media.ts";
 import * as Messages from "./messages.ts";
+
+/** How long the output of a worker that exited has to arrive, in milliseconds. */
+const drainage = 200;
 
 /** How long an interrupted R execution has to finish before SIGKILL and runtime reset. */
 const grace = 1500;
@@ -64,11 +75,7 @@ type RunRequest =
 
 /** Events the engine reports to its runtime. */
 export interface Handlers {
-  readonly console: (
-    executionId: string,
-    stream: "stdout" | "stderr",
-    text: string,
-  ) => void;
+  readonly console: Console.Report;
   readonly reset: () => void;
   readonly exit: (reason: string) => void;
 }
@@ -92,6 +99,7 @@ export interface Engine {
 
 const preludePath = NodeUrl.fileURLToPath(new URL("prelude.R", import.meta.url));
 const decodeEvent = Schema.decodeUnknownSync(Schema.fromJsonString(Messages.WireEvent));
+const encodeCommand = Schema.encodeSync(Schema.fromJsonString(Messages.Command));
 const decodeJson = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Json));
 
 const refused = (message: string): Messages.Result => ({
@@ -109,10 +117,57 @@ const isSocket = (stream: unknown): stream is NodeNet.Socket =>
   Predicate.hasProperty(stream, "write") &&
   Predicate.hasProperty(stream, "setEncoding");
 
+/**
+ * Splits what a process prints at the marks `prelude.R` writes, each `mark`, a request's
+ * id, and a line break, and passes on the text between them.
+ */
+export function splitter(
+  mark: string,
+  text: (text: string) => void,
+  marked: (id: number) => void,
+) {
+  let held = "";
+
+  const pass = (length: number) => {
+    if (length > 0) {
+      text(held.slice(0, length));
+    }
+    held = held.slice(length);
+  };
+
+  return {
+    write: (chunk: string) => {
+      held += chunk;
+
+      for (let at = held.indexOf(mark); at !== -1; at = held.indexOf(mark)) {
+        pass(at);
+        const end = held.indexOf("\n");
+
+        if (end === -1) {
+          return;
+        }
+        marked(Number(held.slice(mark.length, end)));
+        held = held.slice(end + 1);
+      }
+      // The text may end inside a mark, whose rest comes with the next chunk.
+      let partial = Math.min(held.length, mark.length - 1);
+
+      while (partial > 0 && !mark.startsWith(held.slice(-partial))) {
+        partial--;
+      }
+      pass(held.length - partial);
+    },
+    /** Passes on text that turned out not to begin a mark, once the stream ended. */
+    end: () => pass(held.startsWith(mark) ? 0 : held.length),
+  };
+}
+
 type QueuedTask =
   | {
       readonly id: number;
       readonly kind: "exec";
+      /** Counts what the execution prints. */
+      readonly budget: Console.Budget;
       readonly run: number;
       readonly epoch: number;
       readonly request: RunRequest;
@@ -144,6 +199,7 @@ export function spawn(
   }
 
   return new Promise<Engine>((resolveReady, rejectReady) => {
+    const mark = `mori-end-${NodeCrypto.randomUUID()}:`;
     const child = NodeChildProcess.spawn(
       executable,
       ["--vanilla", "--no-echo", preludePath],
@@ -153,6 +209,7 @@ export function spawn(
           ...process.env,
           MORI_CHART_THEME: JSON.stringify(Chart.light),
           MORI_R_ATTACH: packages.join("\n"),
+          MORI_R_MARK: mark,
           // R translates its messages, and documents show them, so they read the same
           // on every machine.
           LANGUAGE: "en",
@@ -187,6 +244,11 @@ export function spawn(
     let interrupting = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let stderrTail = "";
+    /** The latest request whose output each stream carried whole. */
+    const marks = { stdout: 0, stderr: 0 };
+    /** An answer that waits for its request's output. */
+    let answer: Extract<Messages.WireEvent, { kind: "done" }> | null = null;
+    const entries = Console.merge(handlers.console);
     let lineBuf = "";
 
     const clearTimer = () => {
@@ -197,32 +259,11 @@ export function spawn(
       }
     };
 
-    type WireCommand =
-      | { readonly kind: "read"; readonly id: number; readonly name: string }
-      | {
-          readonly kind: "run";
-          readonly id: number;
-          readonly executionId: string;
-          readonly source: string;
-          readonly inputs: ReadonlyArray<string>;
-          readonly outputs: ReadonlyArray<string>;
-          readonly track: ReadonlyArray<string>;
-        }
-      | {
-          readonly kind: "load";
-          readonly id: number;
-          readonly name: string;
-          readonly text: string;
-        }
-      | { readonly kind: "export"; readonly id: number; readonly name: string }
-      | { readonly kind: "assign"; readonly name: string; readonly text: string }
-      | { readonly kind: "forget"; readonly names: ReadonlyArray<string> };
-
-    const sendLine = (payload: WireCommand) => {
+    const sendLine = (command: Messages.Command) => {
       if (!alive || ctrl.destroyed) {
         return;
       }
-      ctrl.write(JSON.stringify(payload) + "\n");
+      ctrl.write(encodeCommand(command) + "\n");
     };
 
     const halted = (task: Extract<QueuedTask, { kind: "exec" }>) =>
@@ -231,6 +272,7 @@ export function spawn(
     const failAll = (asReset: boolean, reason: string) => {
       clearTimer();
       alive = false;
+      entries.flush();
       const active = inflight;
 
       inflight = null;
@@ -283,7 +325,6 @@ export function spawn(
           sendLine({
             kind: "run",
             id: next.id,
-            executionId: next.request.executionId,
             source: next.request.source,
             inputs: next.request.inputs,
             outputs: next.request.outputs,
@@ -333,17 +374,21 @@ export function spawn(
         return;
       }
       clearTimer();
+      entries.flush();
       inflight = null;
 
       // Only data frames are tables. A list of named lists can encode to the same rows.
-      const format = event.isDataFrame ? "auto" : "json";
+      const format =
+        event.status === "succeeded" && event.isDataFrame === true ? "auto" : "json";
       if (task.kind === "read") {
-        if (
-          event.status !== "succeeded" ||
-          event.json === null ||
-          event.json === undefined
-        ) {
-          task.reject(new Error(event.message ?? "Failed to read value"));
+        if (event.status !== "succeeded") {
+          task.reject(
+            new Error(
+              event.status === "failed" ? event.message : "The read was interrupted",
+            ),
+          );
+        } else if (event.json === null || event.json === undefined) {
+          task.reject(new Error("The read produced no data"));
         } else {
           try {
             task.resolve(Table.sample(decodeJson(event.json), task.accept, format));
@@ -375,10 +420,10 @@ export function spawn(
         task.resolve({
           result: {
             status: "failed",
-            name: event.name ?? "Error",
-            message: event.message ?? "R execution failed",
-            traceback: event.traceback ?? event.message ?? "R execution failed",
-            line: event.line ?? null,
+            name: event.name,
+            message: event.message,
+            traceback: event.traceback,
+            line: event.line,
           },
           updated,
         });
@@ -455,8 +500,19 @@ export function spawn(
       pump();
     };
 
+    /** Settles the answered request once both streams carried its whole output. */
+    const settle = () => {
+      if (answer !== null && marks.stdout >= answer.id && marks.stderr >= answer.id) {
+        const settled = answer;
+
+        answer = null;
+        handleDone(settled);
+      }
+    };
+
     const handleLine = (line: string) => {
-      if (line.trim() === "") {
+      // A worker that was killed or stopped has nothing to say to a later runtime.
+      if (!alive || line.trim() === "") {
         return;
       }
       let event: Messages.WireEvent;
@@ -488,6 +544,7 @@ export function spawn(
                 queue.push({
                   id: nextId++,
                   kind: "exec",
+                  budget: new Console.Budget(),
                   run: request.run,
                   epoch: currentEpoch,
                   request,
@@ -567,11 +624,14 @@ export function spawn(
             },
             stop: () => {
               stopping = true;
-              clearTimer();
               if (!alive) {
                 return Promise.resolve();
               }
-              alive = false;
+              failAll(false, "The runtime stopped");
+
+              if (child.exitCode !== null || child.signalCode !== null) {
+                return Promise.resolve();
+              }
 
               return new Promise<void>((resolve) => {
                 const done = () => {
@@ -598,11 +658,9 @@ export function spawn(
             }
           }
           break;
-        case "console":
-          handlers.console(event.executionId, event.stream, event.text);
-          break;
         case "done":
-          handleDone(event);
+          answer = event;
+          settle();
           break;
       }
     };
@@ -621,28 +679,38 @@ export function spawn(
       }
     });
 
-    stdout.setEncoding("utf8");
-    stdout.on("data", (chunk: string) => {
-      if (
-        inflight !== null &&
-        inflight.kind === "exec" &&
-        inflight.request.kind === "run"
-      ) {
-        handlers.console(inflight.request.executionId, "stdout", chunk);
-      }
-    });
+    const listen = (stream: Console.Stream, source: NodeStream.Readable) => {
+      const output = splitter(
+        mark,
+        (text) => {
+          if (stream === "stderr") {
+            stderrTail = (stderrTail + text).slice(-2000);
+          }
+          if (inflight?.kind === "exec" && inflight.request.kind === "run") {
+            entries.write(
+              inflight.request.executionId,
+              stream,
+              inflight.budget.take(text),
+            );
+          }
+        },
+        (id) => {
+          marks[stream] = id;
+          settle();
+        },
+      );
 
-    stderr.setEncoding("utf8");
-    stderr.on("data", (chunk: string) => {
-      stderrTail = (stderrTail + chunk).slice(-2000);
-      if (
-        inflight !== null &&
-        inflight.kind === "exec" &&
-        inflight.request.kind === "run"
-      ) {
-        handlers.console(inflight.request.executionId, "stderr", chunk);
-      }
-    });
+      source.setEncoding("utf8");
+      source.on("data", output.write);
+      source.on("end", () => {
+        output.end();
+        marks[stream] = Number.POSITIVE_INFINITY;
+        settle();
+      });
+    };
+
+    listen("stdout", stdout);
+    listen("stderr", stderr);
 
     child.on("error", (error) => {
       failAll(false, `Failed to start Rscript: ${error.message}`);
@@ -654,12 +722,25 @@ export function spawn(
       if (!alive) {
         return;
       }
-      const detail =
-        stderrTail.trim() !== ""
-          ? stderrTail.trim()
-          : `R worker exited (${signal ?? `code ${String(code)}`})`;
+      const ended = () => {
+        clearTimeout(waiting);
 
-      failAll(false, detail);
+        if (alive) {
+          const said = stderrTail.trim();
+
+          failAll(
+            false,
+            said === ""
+              ? `R worker exited (${signal ?? `code ${String(code)}`})`
+              : said,
+          );
+        }
+      };
+      // The streams close once their last text arrived, unless a process the cell
+      // started keeps them open.
+      const waiting = setTimeout(ended, drainage);
+
+      child.once("close", ended);
     });
   });
 }

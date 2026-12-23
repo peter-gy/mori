@@ -7,6 +7,16 @@
 import * as Rows from "@mori/relations";
 import { Schema } from "effect";
 
+/** The memory a worker starts with and shares with its supervisor. */
+export const WorkerData = Schema.Struct({
+  /** The interrupt counter, then the last cancelled run. */
+  signals: Schema.instanceOf(SharedArrayBuffer),
+  /** The console text on its way to the host, as `@mori/core/Console` lays it out. */
+  console: Schema.instanceOf(SharedArrayBuffer),
+});
+
+export type WorkerData = typeof WorkerData.Type;
+
 /** Protocol media, as the worker renders it. */
 export const Media = Schema.Struct({ mimetype: Schema.String, data: Schema.String });
 
@@ -169,12 +179,8 @@ export const Reply = Schema.Union([
     kind: Schema.Literal("ready"),
     version: Schema.optional(Schema.String),
   }),
-  Schema.Struct({
-    kind: Schema.Literal("console"),
-    executionId: Schema.String,
-    stream: Schema.Literals(["stdout", "stderr"]),
-    text: Schema.String,
-  }),
+  /** The shared console memory holds text the host has not read, or is full. */
+  Schema.Struct({ kind: Schema.Literal("console") }),
   Schema.Struct({
     kind: Schema.Literal("done"),
     executionId: Schema.String,

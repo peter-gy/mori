@@ -7,6 +7,9 @@
  * execution whose context they happen in, so a function a cell defines writes to the
  * console of the execution that calls it.
  *
+ * Console text goes through shared memory that the host reads on its own clock, so it
+ * arrives while a loop or a library call keeps this thread.
+ *
  * Shared memory holds an interrupt counter and the last cancelled run. The checks
  * compiled into every loop and function compare them with the context's own
  * generation, even while synchronous code runs, so an interrupt stops every
@@ -35,6 +38,7 @@ import * as NodeStream from "node:stream";
 import * as NodeUtil from "node:util";
 import * as NodeVm from "node:vm";
 import * as NodeWorker from "node:worker_threads";
+import * as Console from "@mori/core/Console";
 import * as Table from "@mori/core/Table";
 import * as Transfer from "@mori/core/Transfer";
 import * as Arrow from "apache-arrow";
@@ -47,19 +51,17 @@ import * as Render from "./render.ts";
 
 const port = NodeWorker.parentPort;
 
-const { flag } = Schema.decodeUnknownSync(
-  Schema.Struct({ flag: Schema.instanceOf(SharedArrayBuffer) }),
-)(NodeWorker.workerData);
+const shared = Schema.decodeUnknownSync(Messages.WorkerData)(NodeWorker.workerData);
 /** The interrupt counter, then the last cancelled run. */
-const signals = new Int32Array(flag);
+const signals = new Int32Array(shared.signals);
 const revisions = new Map<string, { executionId: string; update: number }>();
 const namespace = new Map<string, unknown>();
 
 const post = (reply: Messages.Reply) => port?.postMessage(reply);
+const write = Console.writer(shared.console, () => post({ kind: "console" }));
 
 /** The execution code runs for, and the generation it stops at. */
-interface Context {
-  readonly executionId: string;
+interface Context extends Console.Execution {
   readonly run: number;
   readonly epoch: number;
 }
@@ -70,7 +72,7 @@ const storage = new NodeAsyncHooks.AsyncLocalStorage<Context>();
 const cancelled = new Set<number>();
 
 /** The latest execution of each cell, by script name, for errors without a context. */
-const latest = new Map<string, string>();
+const latest = new Map<string, Context>();
 
 /** The awaiting execution, and how to abandon it. */
 let current: { readonly context: Context; readonly abandon: () => void } | null = null;
@@ -86,7 +88,7 @@ class Interrupted extends Error {
   }
 }
 
-const stopped = (context: Context) =>
+const stopped = (context: Pick<Context, "run" | "epoch">) =>
   Atomics.load(signals, 0) !== context.epoch ||
   Atomics.load(signals, 1) === context.run ||
   cancelled.has(context.run);
@@ -199,12 +201,7 @@ const stream = (name: "stdout" | "stderr") =>
       const context = storage.getStore();
 
       if (context !== undefined) {
-        post({
-          kind: "console",
-          executionId: context.executionId,
-          stream: name,
-          text: String(chunk),
-        });
+        write(context, name, String(chunk));
       }
 
       done();
@@ -332,6 +329,7 @@ async function evaluate(
 async function run(request: typeof Messages.Run.Type) {
   const context: Context = {
     executionId: request.executionId,
+    budget: new Console.Budget(),
     run: request.run,
     epoch: request.epoch,
   };
@@ -341,7 +339,7 @@ async function run(request: typeof Messages.Run.Type) {
   // The race keeps the rejection handled when the execution ends first.
   abandoned.catch(() => undefined);
   current = { context, abandon: () => reject(new Interrupted()) };
-  latest.set(filenameOf(request), request.executionId);
+  latest.set(filenameOf(request), context);
 
   try {
     const result = await storage.run(context, () =>
@@ -372,7 +370,7 @@ function owner(error: unknown) {
   const context = storage.getStore();
 
   if (context !== undefined) {
-    return context.executionId;
+    return context;
   }
 
   // Bun runs rejection handlers outside the context of the rejected promise, so the
@@ -386,18 +384,13 @@ function owner(error: unknown) {
 
 /** Reports an error from background work to the console of the execution it belongs to. */
 function background(error: unknown) {
-  const executionId = owner(error);
+  const context = owner(error);
 
-  if (Predicate.hasProperty(error, interruption) || executionId === undefined) {
+  if (Predicate.hasProperty(error, interruption) || context === undefined) {
     return;
   }
 
-  post({
-    kind: "console",
-    executionId,
-    stream: "stderr",
-    text: NodeUtil.format("Uncaught %s\n", error),
-  });
+  write(context, "stderr", NodeUtil.format("Uncaught %s\n", error));
 }
 
 process.on("uncaughtException", background);

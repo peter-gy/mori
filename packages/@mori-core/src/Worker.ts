@@ -16,6 +16,10 @@
  * A worker that sends a message outside {@link Reply} is terminated, which ends the
  * runtime as if the worker had exited.
  *
+ * Console text travels in shared memory, which `@mori/core/Console` describes. The
+ * supervisor reads it before it handles any other message and before it reports the
+ * worker's end, so text an execution printed always comes before its result.
+ *
  * @example
  * ```ts
  * import * as Worker from "@mori/core/Worker";
@@ -35,6 +39,7 @@ import { Effect, Schema } from "effect";
 import type { Scope } from "effect";
 import * as Backend from "./Backend.ts";
 import * as Cells from "./Cells.ts";
+import * as Console from "./Console.ts";
 import type { ReadResult } from "./Value.ts";
 import { Reply } from "./WorkerMessages.ts";
 import type {
@@ -45,6 +50,7 @@ import type {
   Run,
   Sample,
   Variable,
+  WorkerData,
 } from "./WorkerMessages.ts";
 
 /** How long an interrupted execution has to end before its worker is replaced. */
@@ -52,11 +58,7 @@ const grace = 1000;
 
 /** What the supervisor tells its runtime about. */
 interface Handlers {
-  readonly console: (
-    executionId: string,
-    stream: "stdout" | "stderr",
-    text: string,
-  ) => void;
+  readonly console: Console.Report;
   /**
    * The supervisor terminated a worker that ignored an interrupt, so the runtime lost
    * its namespace and the supervisor has no worker left.
@@ -116,6 +118,8 @@ interface Launched {
   readonly version: string | undefined;
   /** The interrupt counter, then the last cancelled run. */
   readonly signals: Int32Array;
+  /** The console text the worker wrote. */
+  readonly console: Console.Reader;
 }
 
 /** Starts the worker at `url` and resolves once it is ready to evaluate. */
@@ -147,17 +151,25 @@ async function spawn(url: URL, handlers: Handlers): Promise<Supervisor> {
 
   const launch = () =>
     new Promise<Launched>((resolve, reject) => {
-      const flag = new SharedArrayBuffer(8);
-      const worker = new NodeWorker.Worker(url, { workerData: { flag } });
+      const shared: WorkerData = {
+        signals: new SharedArrayBuffer(2 * Int32Array.BYTES_PER_ELEMENT),
+        console: Console.allocate(),
+      };
+      const worker = new NodeWorker.Worker(url, { workerData: shared });
       let ready = false;
       let reason: string | null = null;
+      /** Terminates a worker that broke the protocol, which its exit then reports. */
+      const refuse = (cause: string) => {
+        reason ??= cause;
+        void worker.terminate();
+      };
+      const text = Console.reader(shared.console, handlers.console, refuse);
 
       worker.on("message", (message: unknown) => {
         const decoded = decodeReply(message);
 
         if (decoded._tag === "Failure") {
-          reason ??= "The worker sent an invalid message: " + decoded.failure.message;
-          void worker.terminate();
+          refuse("The worker sent an invalid message: " + decoded.failure.message);
           return;
         }
 
@@ -167,6 +179,12 @@ async function spawn(url: URL, handlers: Handlers): Promise<Supervisor> {
           return;
         }
 
+        if (reply.kind === "console") {
+          text.signal();
+          return;
+        }
+        text.drain();
+
         switch (reply.kind) {
           case "sample":
             readers.get(reply.id)?.(reply.result);
@@ -174,10 +192,12 @@ async function spawn(url: URL, handlers: Handlers): Promise<Supervisor> {
             break;
           case "ready":
             ready = true;
-            resolve({ worker, version: reply.version, signals: new Int32Array(flag) });
-            break;
-          case "console":
-            handlers.console(reply.executionId, reply.stream, reply.text);
+            resolve({
+              worker,
+              version: reply.version,
+              signals: new Int32Array(shared.signals),
+              console: text,
+            });
             break;
           case "done":
             if (
@@ -203,6 +223,7 @@ async function spawn(url: URL, handlers: Handlers): Promise<Supervisor> {
         }
 
         current = null;
+        text.drain();
         closeReaders();
         settle(cancelled);
         handlers.exit(reason ?? "The worker exited with code " + code);
@@ -225,6 +246,7 @@ async function spawn(url: URL, handlers: Handlers): Promise<Supervisor> {
     current = null;
     closeReaders();
     void stuck.worker.terminate();
+    stuck.console.drain();
     handlers.reset();
     settle(cancelled);
   };
@@ -328,6 +350,7 @@ async function spawn(url: URL, handlers: Handlers): Promise<Supervisor> {
       const launched = current;
 
       current = null;
+      launched?.console.drain();
       settle(cancelled);
       await launched?.worker.terminate();
     },

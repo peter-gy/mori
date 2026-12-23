@@ -1,0 +1,119 @@
+import { expect, it } from "@effect/vitest";
+import { Effect } from "effect";
+import type * as Cells from "../src/Cells.ts";
+import * as Ids from "../src/Ids.ts";
+import * as Worker from "../src/Worker.ts";
+import { until } from "./Served.ts";
+
+const cell: Cells.Cell = { defs: [], reads: [], error: null, form: null };
+
+/** A worker whose module runs `source` for each run, with the console memory at hand. */
+const module = (source: string) =>
+  new URL(
+    "data:text/javascript," +
+      encodeURIComponent(`
+        import { parentPort, workerData } from "node:worker_threads";
+        import * as Console from ${JSON.stringify(new URL("../src/Console.ts", import.meta.url).href)};
+        const post = (message) => parentPort.postMessage(message);
+        const write = Console.writer(workerData.console, () => post({ kind: "console" }));
+        parentPort.on("message", (request) => {
+          if (request.kind !== "run") return;
+          const print = (text) =>
+            write({ executionId: request.executionId, budget: new Console.Budget() }, "stdout", text);
+          const done = () =>
+            post({ kind: "done", executionId: request.executionId, updated: [], result: { status: "cancelled" } });
+          ${source}
+        });
+        post({ kind: "ready" });
+      `),
+  );
+
+/**
+ * What a runtime was told, with neighboring console entries joined, since a pause of the
+ * worker may split its text into more of them.
+ */
+const joined = (told: ReadonlyArray<string>) =>
+  told
+    .join("|")
+    .replaceAll(/(stdout [^|]*)(?:\|stdout ([^|]*))+/g, (entries) =>
+      entries.replaceAll("|stdout ", ""),
+    );
+
+/** Runs one execution in a worker of `source`, with everything its runtime was told. */
+const run = Effect.fnUntraced(function* (source: string) {
+  const told: Array<string> = [];
+  const session = yield* Worker.session({
+    url: module(source),
+    context: {
+      cells: new Map(),
+      console: (_id, stream, text) => {
+        told.push(`${stream} ${text}`);
+      },
+      reset: () => {
+        told.push("reset");
+      },
+      exit: (reason) => {
+        told.push(`exit ${reason}`);
+      },
+    },
+    compile: () => ({ source: "" }),
+  });
+  const ended = yield* Effect.forkChild(
+    session
+      .run({
+        executionId: Ids.execution(),
+        token: 1,
+        code: "",
+        cell,
+        label: "a",
+        inputs: [],
+        outputs: [],
+        track: [],
+      })
+      .pipe(Effect.tap(() => Effect.sync(() => told.push("done")))),
+  );
+
+  return { told, session, ended };
+});
+
+it.live("reports what an execution printed before its end", () =>
+  Effect.gen(function* () {
+    const { told } = yield* run(`print("a"); print("b"); done();`);
+
+    yield* Effect.promise(() => until(() => told.includes("done")));
+    expect(joined(told)).toBe("stdout ab|done");
+  }).pipe(Effect.scoped),
+);
+
+it.live("delivers the text of a worker it terminates, and nothing afterwards", () =>
+  Effect.gen(function* () {
+    const { told, session } = yield* run(
+      `print("a"); print("b"); for (;;) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);`,
+    );
+
+    // The worker blocks at once, so only the host's own clock delivers the text.
+    yield* Effect.promise(() => until(() => joined(told) === "stdout ab"));
+    yield* session.interrupt ?? Effect.void;
+    yield* Effect.promise(() => until(() => told.includes("done")));
+    yield* Effect.sleep(100);
+    expect(joined(told)).toBe("stdout ab|reset|done");
+  }).pipe(Effect.scoped),
+);
+
+it.live.each([
+  ["a message outside the protocol", `print("a"); post({ kind: "done" });`],
+  [
+    "console memory no writer wrote",
+    `const memory = new Int32Array(workerData.console); memory[3] = -1; memory[0] = 64; post({ kind: "console" });`,
+  ],
+])("ends a worker that sends %s", ([, source]) =>
+  Effect.gen(function* () {
+    const { told } = yield* run(source ?? "");
+
+    yield* Effect.promise(() =>
+      until(() => told.some((text) => text.startsWith("exit"))),
+    );
+    expect(told.find((text) => text.startsWith("exit"))).toMatch(/^exit The worker/);
+    expect(told).toContain("done");
+  }).pipe(Effect.scoped),
+);

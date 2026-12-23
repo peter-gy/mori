@@ -6,6 +6,10 @@
 # processes that inherit it relay each direction. Each cell executes in a fresh environment populated from the runtime
 # namespace `NS`, so private variables stay local while bound outputs persist across
 # cells. SIGINT interrupts the running cell without terminating the R process.
+#
+# What a cell prints and the messages it writes go straight to stdout and stderr, which
+# the host reads while the cell runs, so R holds none of it. Both streams carry a mark
+# before each reply, which tells the host that it read everything the request wrote.
 
 suppressPackageStartupMessages({
   library(jsonlite)
@@ -25,6 +29,9 @@ options(
 .mori_default_width <- 7.5
 .mori_default_height <- 4.5
 
+.mori_mark <- Sys.getenv("MORI_R_MARK")
+Sys.unsetenv("MORI_R_MARK")
+
 .mori_send <- function(payload) {
   line <- jsonlite::toJSON(
     payload,
@@ -36,6 +43,29 @@ options(
   )
   writeLines(line, con = .mori_ctrl, useBytes = TRUE)
   flush(.mori_ctrl)
+}
+
+# Ends any sink a cell left open, so later output reaches the process streams.
+.mori_unsink <- function() {
+  if (sink.number(type = "message") != 2L) {
+    sink(type = "message")
+  }
+  while (sink.number(type = "output") > 0L) {
+    sink(type = "output")
+  }
+}
+
+# Answers a request once both output streams carry the mark that ends its output.
+.mori_reply <- function(id, reply) {
+  .mori_unsink()
+  mark <- paste0(.mori_mark, id, "\n")
+  cat(mark, file = stdout())
+  flush(stdout())
+  cat(mark, file = stderr())
+  flush(stderr())
+  reply$kind <- "done"
+  reply$id <- id
+  .mori_send(reply)
 }
 
 .mori_load_theme <- function() {
@@ -418,7 +448,6 @@ scale_fill_mori <- function(...) {
 }
 
 .mori_run_cell <- function(req) {
-  execution_id <- req$executionId
   code <- req$source
   inputs <- as.character(req$inputs %||% character())
   outputs <- as.character(req$outputs %||% character())
@@ -436,11 +465,6 @@ scale_fill_mori <- function(...) {
     }
   }
 
-  # Set up stdout/stderr capture connections.
-  out_buf <- character()
-  err_buf <- character()
-  out_con <- NULL
-  err_con <- NULL
   base_svg_file <- NULL
   base_dev <- NULL
   cleaned <- FALSE
@@ -450,18 +474,7 @@ scale_fill_mori <- function(...) {
       return(invisible(NULL))
     }
     cleaned <<- TRUE
-    while (sink.number(type = "message") > 2L) {
-      sink(type = "message")
-    }
-    if (sink.number(type = "output") > 0L) {
-      sink(type = "output")
-    }
-    if (!is.null(out_con)) {
-      try(close(out_con), silent = TRUE)
-    }
-    if (!is.null(err_con)) {
-      try(close(err_con), silent = TRUE)
-    }
+    .mori_unsink()
     if (!is.null(base_dev) && base_dev %in% grDevices::dev.list()) {
       try(invisible(grDevices::dev.off(base_dev)), silent = TRUE)
     }
@@ -473,11 +486,6 @@ scale_fill_mori <- function(...) {
       unlink(base_svg_file)
     }
   }, add = TRUE)
-
-  out_con <- textConnection("out_buf", open = "w", local = TRUE)
-  err_con <- textConnection("err_buf", open = "w", local = TRUE)
-  sink(out_con, type = "output")
-  sink(err_con, type = "message")
 
   # Open a passive svglite device to catch base R graphics calls if svglite is installed.
   if (isTRUE(.mori_has_svglite)) {
@@ -495,7 +503,7 @@ scale_fill_mori <- function(...) {
   current <- NULL
 
   failure <- function(e) {
-    msg <- conditionMessage(e)
+    msg <- paste(conditionMessage(e), collapse = "\n")
     call <- conditionCall(e)
     list(
       name = class(e)[1],
@@ -535,25 +543,8 @@ scale_fill_mori <- function(...) {
     }
   )
 
-  # Close sinks and base graphics device before reading captured output.
+  # Close sinks and the base graphics device before reading what it drew.
   cleanup()
-
-  if (length(out_buf) > 0L) {
-    .mori_send(list(
-      kind = "console",
-      executionId = execution_id,
-      stream = "stdout",
-      text = paste0(paste(out_buf, collapse = "\n"), "\n")
-    ))
-  }
-  if (length(err_buf) > 0L) {
-    .mori_send(list(
-      kind = "console",
-      executionId = execution_id,
-      stream = "stderr",
-      text = paste0(paste(err_buf, collapse = "\n"), "\n")
-    ))
-  }
 
   base_svg <- NULL
   if (!is.null(base_svg_file)) {
@@ -714,13 +705,6 @@ local({
 .mori_req_id <- NULL
 
 .mori_handle_interrupt <- function(e) {
-  # Ensure no stray sinks survive if SIGINT arrived during setup or teardown.
-  while (sink.number(type = "message") > 2L) {
-    sink(type = "message")
-  }
-  while (sink.number(type = "output") > 0L) {
-    sink(type = "output")
-  }
   active_id <- .mori_req_id
   if (is.null(active_id) && !is.null(.mori_line)) {
     active_id <- .mori_extract_id(.mori_line)
@@ -728,12 +712,7 @@ local({
   if (!is.null(active_id)) {
     .mori_req_id <<- NULL
     try(
-      .mori_send(list(
-        kind = "done",
-        id = active_id,
-        status = "cancelled",
-        updated = list()
-      )),
+      .mori_reply(active_id, list(status = "cancelled", updated = list())),
       silent = TRUE
     )
   }
@@ -794,10 +773,8 @@ local({
     list(status = "failed", name = "Error", message = paste0("Unknown request kind: ", kind), traceback = "", line = NULL)
   }
 
-  reply$kind <- "done"
-  reply$id <- req_id
+  .mori_reply(req_id, reply)
   .mori_req_id <<- NULL
-  .mori_send(reply)
 }
 
 .mori_run_loop <- function() {
