@@ -356,7 +356,8 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
         lose(processLost);
       }
 
-      return Effect.logWarning("Retiring the composite Python process", reason).pipe(
+      return Effect.logWarning("mori.python.retired").pipe(
+        Effect.annotateLogs({ reason }),
         Effect.andThen(Scope.close(generation.scope, Exit.void)),
         Effect.ensuring(
           Effect.sync(() => {

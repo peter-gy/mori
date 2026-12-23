@@ -8,7 +8,7 @@
  */
 import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
-import { Data, Effect, Predicate } from "effect";
+import { Cause, Data, Effect, Predicate } from "effect";
 
 /** How much of the file a guide carries, in UTF-16 code units. */
 const limit = 16_000;
@@ -92,7 +92,9 @@ export const follow = Effect.fnUntraced(function* (
         }
         logged = true;
 
-        return Effect.logWarning(`The host could not read ${path}`, cause);
+        return Effect.logWarning("mori.guide.unreadable", Cause.fail(cause)).pipe(
+          Effect.annotateLogs({ path }),
+        );
       },
     }),
   );

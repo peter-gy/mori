@@ -207,7 +207,9 @@ export const open = Effect.fnUntraced(function* (
           }),
         ),
         Effect.tap((result) => (result.relation ? Effect.void : release)),
-        Effect.onError(() => Effect.ignore(release)),
+        Effect.onError(() =>
+          Effect.ignore(release, { log: "Warn", message: "mori.sql.release_failed" }),
+        ),
       );
     },
     queryCatalog: (relation, query) =>

@@ -24,6 +24,7 @@ import type * as Relations from "@mori/protocol/Relations";
 import type * as Sql from "@mori/protocol/Sql";
 import { Features } from "@mori/sql/host";
 import { Deferred, Effect, Exit, Queue, Result, Schema } from "effect";
+import * as Trace from "@mori/core/Trace";
 import type * as Engines from "./internal/engines.ts";
 
 /** A request the child's host refused, or a child the owner can no longer use. */
@@ -628,6 +629,7 @@ const embedded = Effect.fnUntraced(function* (
         .run({ key: null, notebookId, body: { cells: cells.map(cellRef) } })
         .pipe(Effect.mapError(refused)),
     cancel: (runId) =>
+      // A host refuses only to cancel a run that ended or is gone.
       host.cancel({ key: null, notebookId, body: { runId } }).pipe(Effect.ignore),
     reply: (inputId, value) =>
       host.reply({ key: null, notebookId, body: { inputId, value } }).pipe(
@@ -649,6 +651,66 @@ const embedded = Effect.fnUntraced(function* (
 /** Creates a child notebook on an engine, follows its records, and deletes it when the scope closes. */
 export const open = (connection: Engines.Connection, options: Options) =>
   "open" in connection ? connection.open(options) : embedded(connection, options);
+
+/**
+ * `child` with a span on every call its owner makes, which names the call, its `engine`,
+ * and the child notebook.
+ */
+export const traced = (child: Child, engine: string): Child => {
+  const span = (name: string, ids: Trace.Ids = {}) =>
+    Trace.span(`Child.${name}`, { ...ids, engine, child_id: child.id });
+  const {
+    queryRelation,
+    readOutput,
+    exportRelation,
+    sqlSelectionQuery,
+    readValue,
+    commitBinding,
+  } = child;
+
+  return {
+    ...child,
+    ...(queryRelation && {
+      queryRelation: (id, revision, query) =>
+        queryRelation(id, revision, query).pipe(
+          span("queryRelation", { execution_id: id }),
+        ),
+    }),
+    ...(readOutput && {
+      readOutput: (id, revision) => readOutput(id, revision).pipe(span("readOutput")),
+    }),
+    ...(exportRelation && {
+      exportRelation: (id, revision, selection, destination) =>
+        exportRelation(id, revision, selection, destination).pipe(
+          span("exportRelation", { execution_id: id }),
+        ),
+    }),
+    ...(sqlSelectionQuery && {
+      sqlSelectionQuery: (id, revision, selection) =>
+        sqlSelectionQuery(id, revision, selection).pipe(
+          span("sqlSelectionQuery", { execution_id: id }),
+        ),
+    }),
+    ...(readValue && {
+      readValue: (name, revision, accept) =>
+        readValue(name, revision, accept).pipe(
+          span("readValue", { execution_id: revision.execution_id }),
+        ),
+    }),
+    ...(commitBinding && {
+      commitBinding: (id, commit) =>
+        commitBinding(id, commit).pipe(span("commitBinding", { binding_id: id })),
+    }),
+    edit: (changes) => child.edit(changes).pipe(span("edit")),
+    start: child.start.pipe(span("start")),
+    stop: child.stop.pipe(span("stop")),
+    run: (cells) => child.run(cells).pipe(span("run")),
+    cancel: (runId) => child.cancel(runId).pipe(span("cancel", { run_id: runId })),
+    reply: (inputId, value) =>
+      child.reply(inputId, value).pipe(span("reply", { input_id: inputId })),
+    analysis: (etag) => child.analysis(etag).pipe(span("analysis")),
+  };
+};
 
 /** A cell a run names, with the etag its host checks. */
 const cellRef = (cell: { readonly id: string; readonly etag: string }) => ({

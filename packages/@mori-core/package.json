@@ -29,6 +29,7 @@
     "./Runner": "./src/Runner.ts",
     "./SaveReceipts": "./src/SaveReceipts.ts",
     "./Table": "./src/Table.ts",
+    "./Trace": "./src/Trace.ts",
     "./Transfer": "./src/Transfer.ts",
     "./Value": "./src/Value.ts",
     "./Worker": "./src/Worker.ts",
@@ -36,6 +37,7 @@
     "./testing/CellsContract": "./tests/CellsContract.ts",
     "./testing/EngineContract": "./tests/EngineContract.ts",
     "./testing/MockBackend": "./tests/MockBackend.ts",
+    "./testing/Observed": "./tests/Observed.ts",
     "./testing/Served": "./tests/Served.ts",
     "./testing/ValueContract": "./tests/ValueContract.ts"
   },

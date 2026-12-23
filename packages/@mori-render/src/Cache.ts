@@ -161,7 +161,10 @@ export const make = Effect.fnUntraced(function* (
           data: NodePath.join(directory, `${key}.${extension(mimeType)}`),
         };
 
-  /** The picture kept on disk under `key`, marked as used now, or undefined. */
+  /**
+   * The picture kept on disk under `key`, marked as used now, or undefined for one the
+   * disk lacks or cannot read, which is drawn again.
+   */
   const read = (key: string) =>
     Effect.gen(function* () {
       if (directory === undefined) {

@@ -335,6 +335,7 @@ export function implement<C extends Cell>(
 ): Engine.Implementation {
   const { fingerprint, describe } = settle(engine, spec);
   const format = CellFile.make(spec.comment);
+  /** The form of a cell, or null for one that does not parse, which its analysis reports. */
   const formOf = (code: string) => {
     try {
       return spec.parse(code).form;

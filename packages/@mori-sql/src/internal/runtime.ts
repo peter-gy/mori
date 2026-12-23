@@ -11,7 +11,7 @@ import * as Relations from "@mori/protocol/Relations";
 import type * as Sql from "@mori/protocol/Sql";
 import * as SelectionSource from "./selectionSource.ts";
 import { selectionSql } from "./relationQuery.ts";
-import { Context, Effect, Exit, Fiber, Result, Scope, Semaphore } from "effect";
+import { Cause, Context, Effect, Exit, Fiber, Result, Scope, Semaphore } from "effect";
 import * as Analysis from "../SqlAnalysis.ts";
 import * as Cell from "../SqlCell.ts";
 import * as Render from "../Render.ts";
@@ -266,10 +266,33 @@ export const makeRuntime = Effect.fnUntraced(function* (
 
   const refresh = (cell?: Protocol.CellId) => watcher.withPermits(1)(readChanges(cell));
   const checkExternalChanges = () => refresh();
+  let unread = false;
+  /**
+   * Looks for what another program changed. A look that fails leaves results current that
+   * may not be, so it is logged, once until a look succeeds again.
+   */
+  const look = (cell?: Protocol.CellId) =>
+    refresh(cell).pipe(
+      Effect.tap(() =>
+        Effect.sync(() => {
+          unread = false;
+        }),
+      ),
+      Effect.catch((error) => {
+        if (unread) {
+          return Effect.void;
+        }
+        unread = true;
+
+        return Effect.logWarning("mori.sql.changes_unread", Cause.fail(error)).pipe(
+          Effect.annotateLogs({ notebook_id: ctx.notebookId }),
+        );
+      }),
+    );
 
   if (driver.external && (options.pollIntervalMs ?? 1000) > 0) {
     yield* Effect.sleep(options.pollIntervalMs ?? 1000).pipe(
-      Effect.andThen(checkExternalChanges().pipe(Effect.catch(() => Effect.void))),
+      Effect.andThen(look()),
       Effect.forever,
       Effect.forkIn(scope),
     );
@@ -312,7 +335,9 @@ export const makeRuntime = Effect.fnUntraced(function* (
     return graph;
   };
 
-  const inTransaction = Effect.orElseSucceed(driver.transaction, () => false);
+  /** Whether the session holds an open transaction, failing as `fail` says when unknown. */
+  const inTransaction = (fail: (message: string) => SqlFailure) =>
+    Effect.mapError(driver.transaction, (error) => fail(error.message));
 
   /** Binds an import's staged scalar as a parameter view of the literal's type. */
   const load = Effect.fnUntraced(function* (
@@ -341,7 +366,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
         media: { mimetype: "text/plain", data: rel.count + " rows" },
         count: rel.count,
         views: [parsed.name],
-        open: yield* inTransaction,
+        open: yield* inTransaction(fail),
       };
     }
     const json = yield* spool
@@ -369,7 +394,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
       media: { mimetype: "text/plain", data: literal.preview },
       count: 1,
       views: [parsed.name],
-      open: yield* inTransaction,
+      open: yield* inTransaction(fail),
       literal,
     };
   });
@@ -392,7 +417,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
         const media = yield* spool
           .captureTable({ notebookId: ctx.notebookId, name, chunks: table.chunks })
           .pipe(Effect.mapError((error) => fail(error.message)));
-        return { media, count: 0, views: [], open: yield* inTransaction };
+        return { media, count: 0, views: [], open: yield* inTransaction(fail) };
       }
       return yield* fail(
         bindings.views.has(name)
@@ -411,7 +436,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
       .capture({ notebookId: ctx.notebookId, name, json: json.success })
       .pipe(Effect.mapError((error) => fail(error.message)));
 
-    return { media, count: 0, views: [], open: yield* inTransaction };
+    return { media, count: 0, views: [], open: yield* inTransaction(fail) };
   });
 
   const analyze = Effect.fnUntraced(function* (doc: Document.State) {
@@ -723,7 +748,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
 
       if (!relation && info.mutating) {
         if (driver.external) {
-          yield* refresh(cell.id).pipe(Effect.catch(() => Effect.void));
+          yield* look(cell.id);
         } else {
           for (const parent of node.parents ?? []) {
             const source = relations.get(parent);
@@ -842,7 +867,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
     yield* display(run.runId, executionId, result.success);
     if (info.mutating) {
       if (driver.external) {
-        yield* refresh().pipe(Effect.catch(() => Effect.void));
+        yield* look();
       } else {
         for (const name of bindings.names()) {
           if (

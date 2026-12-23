@@ -94,6 +94,7 @@ async function lookOnce(full: string, key: string, stateDir: string) {
       await file.close();
     }
   } catch {
+    // A file nobody can open is not one the link can lead to.
     return undefined;
   }
 }

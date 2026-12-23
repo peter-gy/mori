@@ -8,7 +8,7 @@ import type { NotebookClient, Result } from "@marimo-team/client";
 import * as Host from "@mori/core/Host";
 import * as Http from "@mori/core/Http";
 import * as Protocol from "@mori/core/Protocol";
-import { Effect, Exit, Layer, Schema, Scope } from "effect";
+import { Context, Effect, Exit, Layer, Schema, Scope } from "effect";
 import { ComposeHost, Engines, Format } from "../src/index.ts";
 
 export function data<A, E>(reply: Result<A, E>): A {
@@ -329,6 +329,8 @@ export interface OpenOptions extends Partial<
   readonly state?: string;
   /** Serves this directory, which outlives the host, instead of a fresh one. */
   readonly root?: string;
+  /** The loggers and tracer the host reports to. Defaults to Effect's own. */
+  readonly observers?: Context.Context<never>;
 }
 
 /** Serves `files` from a fresh root through the HTTP API, for the stock client. */
@@ -372,10 +374,14 @@ export async function open(
         grants: options.grants,
         linkDepth: options.linkDepth,
         linkTimeout: options.linkTimeout,
-      }).pipe(Scope.provide(scope)),
+      }).pipe(
+        Scope.provide(scope),
+        Effect.provideContext(options.observers ?? Context.empty()),
+      ),
     );
     const app = Http.toWebHandler(Layer.succeed(Host.Service, host), {
       token: "compose",
+      context: options.observers,
     });
     const server = NodeHttp.createServer(Http.nodeListener(app));
 

@@ -5,7 +5,7 @@
  * it blocks every later one. {@link Runner.accept} makes that promise for every backend
  * that uses it: once it accepted a run, exactly one `RunDone` follows. The work answers
  * how the run ended. Work that is interrupted, even before its first step, ends the run
- * `cancelled`, and work that dies ends it `failed` with what went wrong.
+ * `cancelled`, and work that dies ends it `failed` with what went wrong and is logged.
  *
  * @example
  * ```ts
@@ -85,12 +85,17 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     }
     const defect = Cause.squash(exit.cause);
 
-    return options.report(
-      Backend.Event.RunDone({
-        runId,
-        outcome: "failed",
-        message: defect instanceof Error ? defect.message : String(defect),
-      }),
+    return Effect.andThen(
+      Effect.logError("mori.run.died", exit.cause).pipe(
+        Effect.annotateLogs({ run_id: runId }),
+      ),
+      options.report(
+        Backend.Event.RunDone({
+          runId,
+          outcome: "failed",
+          message: defect instanceof Error ? defect.message : String(defect),
+        }),
+      ),
     );
   };
 

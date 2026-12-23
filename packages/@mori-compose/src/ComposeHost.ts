@@ -231,7 +231,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   /** Names this host's cells in the ancestry of values that cross links. */
   const instanceId = Ids.make("host");
   const api = yield* Effect.acquireRelease(
-    Effect.sync(() => Http.toWebHandler(Layer.succeed(Host.Service, host), { token })),
+    Effect.map(Effect.context<never>(), (context) =>
+      Http.toWebHandler(Layer.succeed(Host.Service, host), { token, context }),
+    ),
     (handler) => Effect.promise(() => handler.dispose()),
   );
   const own: Sources.Own = {

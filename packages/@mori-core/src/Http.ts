@@ -38,7 +38,16 @@ import * as NodePath from "node:path";
 import { parquetMediaType } from "@mori/protocol/Relations";
 import type * as NodeHttp from "node:http";
 import type { Duration } from "effect";
-import { Context, Effect, Layer, Option, Redacted, Schema, Stream } from "effect";
+import {
+  Cause,
+  Context,
+  Effect,
+  Layer,
+  Option,
+  Redacted,
+  Schema,
+  Stream,
+} from "effect";
 import {
   HttpRouter,
   HttpServer,
@@ -52,6 +61,7 @@ import * as Host from "./Host.ts";
 import * as Protocol from "./Protocol.ts";
 import { Problems } from "./Protocol.ts";
 import * as Records from "./Records.ts";
+import * as Trace from "./Trace.ts";
 
 /** The connection a request arrived on, for transports that do not report it. */
 export type Connection = Access.Connection;
@@ -90,6 +100,19 @@ const problem = (
     contentType: "application/problem+json",
     headers,
   });
+
+const decodeDetail = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ detail: Schema.String })),
+);
+
+/** The detail of the problem a response carries, or its status when it carries none. */
+const detailOf = ({ body, status }: HttpServerResponse.HttpServerResponse) =>
+  Option.match(
+    body._tag === "Uint8Array"
+      ? decodeDetail(new TextDecoder().decode(body.body))
+      : Option.none(),
+    { onNone: () => `HTTP ${status}`, onSome: ({ detail }) => detail },
+  );
 
 // ---- routes -----------------------------------------------------------
 
@@ -268,13 +291,31 @@ const security = (options: Options) =>
             }
           }
 
+          const ids = {
+            operation: matched.operation,
+            ...(matched.params.notebook_id !== undefined && {
+              notebook_id: matched.params.notebook_id,
+            }),
+          };
+
+          yield* Effect.annotateCurrentSpan(ids);
+
           const response = yield* httpEffect.pipe(
+            // The problem of a typed failure says why, as it does to the client.
+            Effect.tap((answered) =>
+              answered.status === 500
+                ? Effect.logError("mori.http.failed").pipe(
+                    Effect.annotateLogs({ detail: detailOf(answered) }),
+                  )
+                : Effect.void,
+            ),
             Effect.catchDefect((defect) =>
               Effect.as(
-                Effect.logError("The host API failed", defect),
+                Effect.logError("mori.http.failed", Cause.die(defect)),
                 problem(new Problems.InternalProblem({ detail: "The host failed" })),
               ),
             ),
+            Effect.annotateLogs(ids),
           );
 
           return reply(response);
@@ -618,6 +659,11 @@ export interface WebHandler {
    * The handler still checks every request itself.
    */
   readonly admits?: ((headers: Headers, connection: Connection) => boolean) | undefined;
+  /**
+   * Logs why a transport closed a connection without an answer, as when the host could
+   * not be built or a response broke off.
+   */
+  readonly failed?: ((error: unknown) => void) | undefined;
 }
 
 const credentials = (headers: Headers): Access.Credentials => ({
@@ -628,15 +674,24 @@ const credentials = (headers: Headers): Access.Credentials => ({
 /**
  * Serves a host layer as a `fetch`-style handler.
  *
- * The host is built on the first request and shared by every request after it.
+ * The host is built on the first request and shared by every request after it. The
+ * handler runs apart from the program that makes it, so pass that program's `context`
+ * for the host to log and trace where the program does. Defaults to Effect's loggers,
+ * which write to standard output, and to no export of spans.
  */
 export function toWebHandler<E>(
   host: Layer.Layer<Host.Service, E>,
-  options: Options,
+  options: Options & { readonly context?: Context.Context<never> | undefined },
 ): WebHandler {
-  const app = HttpRouter.toWebHandler(layer(options).pipe(Layer.provideMerge(host)), {
-    disableLogger: true,
-  });
+  const observers = Trace.observers(options.context ?? Context.empty());
+  // Each request that fails is logged where it fails, and every request has a span.
+  const app = HttpRouter.toWebHandler(
+    layer(options).pipe(
+      Layer.provideMerge(host),
+      Layer.provideMerge(Layer.succeedContext(observers)),
+    ),
+    { disableLogger: true },
+  );
 
   const token = Redacted.isRedacted(options.token)
     ? Redacted.value(options.token)
@@ -648,6 +703,11 @@ export function toWebHandler<E>(
     dispose: app.dispose,
     admits: (headers, connection) =>
       Access.refuse(credentials(headers), connection, token) === null,
+    failed: (error) => {
+      Effect.runForkWith(observers)(
+        Effect.logError("mori.http.failed", Cause.die(error)),
+      );
+    },
   };
 }
 
@@ -658,10 +718,7 @@ export function toWebHandler<E>(
  * A refused request answers `403`, or `401` with `WWW-Authenticate: Bearer`, as a
  * problem.
  */
-export function guard(
-  web: Pick<WebHandler, "handler" | "dispose">,
-  token: string,
-): WebHandler {
+export function guard(web: Omit<WebHandler, "admits">, token: string): WebHandler {
   const refusal = (headers: Headers, connection: Connection) =>
     Access.refuse(credentials(headers), connection, token);
 
@@ -674,6 +731,7 @@ export function guard(
         : HttpServerResponse.toWeb(refused(found));
     },
     dispose: web.dispose,
+    failed: web.failed,
     admits: (headers, connection) => refusal(headers, connection) === null,
   };
 }
@@ -737,7 +795,8 @@ const drained = (outgoing: NodeHttp.ServerResponse) =>
  * Reads each admitted request body up to `maxBodyBytes` before routing it, and answers
  * `413` for a larger one. A request {@link WebHandler.admits} refuses reaches the
  * handler without its body, which answers it with the right problem. The listener
- * streams the response at the pace the socket drains, reports the socket's addresses
+ * streams the response at the pace the socket drains, hands a request it could not answer
+ * to {@link WebHandler.failed}, reports the socket's addresses
  * as the {@link Connection}, and cancels the response when the client disconnects.
  */
 export function nodeListener(
@@ -828,6 +887,12 @@ export function nodeListener(
 
         outgoing.end();
       })
-      .catch(() => outgoing.destroy());
+      .catch((error: unknown) => {
+        // A client that left took its request with it.
+        if (!controller.signal.aborted) {
+          web.failed?.(error);
+        }
+        outgoing.destroy();
+      });
   };
 }

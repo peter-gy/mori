@@ -51,8 +51,9 @@ import type * as Canvas from "@mori/protocol/Canvas";
 import { parquetMediaType } from "@mori/protocol/Relations";
 import * as Access from "@mori/core/Access";
 import { stateDir } from "@mori/core/Discovery";
-import type { Context } from "effect";
-import { Effect, Option, Schema } from "effect";
+import type { Context, Tracer } from "effect";
+import { Cause, Effect, Option, Schema } from "effect";
+import { HttpTraceContext } from "effect/http";
 import * as Connections from "./Connections.ts";
 import * as Layouts from "./Layouts.ts";
 import * as NotebookLinks from "./NotebookLinks.ts";
@@ -452,6 +453,7 @@ function createHandler(options: Serving) {
     path: string,
     search: string,
     signal: AbortSignal,
+    span: Tracer.Span,
   ) {
     const reads = request.method === "GET" || request.method === "HEAD";
     const body = reads ? undefined : await readBody(request, proxyLimit);
@@ -481,6 +483,11 @@ function createHandler(options: Serving) {
     }
 
     headers.set("authorization", `Bearer ${host.token}`);
+    // The host's spans for the request then belong to the gateway's. A host a person
+    // registered may be another machine, which learns nothing of them.
+    if (host.summary.source !== "manual") {
+      headers.set("traceparent", HttpTraceContext.toHeaders(span).traceparent ?? "");
+    }
     const stream = request.method === "GET" && path.endsWith("/events");
 
     if (stream) {
@@ -565,11 +572,16 @@ function createHandler(options: Serving) {
       }
 
       response.end();
-    } catch {
+    } catch (error) {
       if (signal.aborted) {
         return;
       }
       connections.doubt();
+      await run(
+        Effect.logWarning("mori.gateway.host_unreachable", Cause.fail(error)).pipe(
+          Effect.annotateLogs({ host_id: id }),
+        ),
+      );
 
       if (response.headersSent) {
         response.destroy();
@@ -666,6 +678,7 @@ function createHandler(options: Serving) {
     request: NodeHttp.IncomingMessage,
     response: NodeHttp.ServerResponse,
     signal: AbortSignal,
+    span: Tracer.Span,
   ) {
     if (closed) {
       json(response, 503, { error: "The gateway is shutting down." });
@@ -877,7 +890,7 @@ function createHandler(options: Serving) {
       return;
     }
 
-    await proxy(request, response, match[1], match[2], url.search, signal);
+    await proxy(request, response, match[1], match[2], url.search, signal, span);
   }
 
   return {
@@ -890,28 +903,42 @@ function createHandler(options: Serving) {
         inflight.delete(controller);
       });
 
-      void handle(request, response, controller.signal).catch(
-        async (error: unknown) => {
-          // A client that left, or a gateway that closes, interrupts the work itself.
-          if (controller.signal.aborted) {
-            return;
-          }
-          if (response.headersSent) {
-            response.destroy();
-          } else {
-            json(response, 500, { error: "The gateway failed to answer." });
-          }
-          await run(
-            Effect.logError("The gateway failed to answer", error).pipe(
-              Effect.annotateLogs({
-                method: request.method,
-                // The query can name a notebook's bookmark, so only the path is kept.
-                path: request.url?.split("?")[0],
-              }),
-            ),
-          );
-        },
+      const about = {
+        method: request.method,
+        // The query can name a notebook's bookmark, so only the path is kept.
+        path: request.url?.split("?")[0],
+      };
+      const answered = Effect.gen(function* () {
+        const span = yield* Effect.orDie(Effect.currentSpan);
+
+        yield* Effect.tryPromise({
+          try: () => handle(request, response, controller.signal, span),
+          catch: (error) => error,
+        }).pipe(
+          Effect.catch((error) => {
+            // A client that left, or a gateway that closes, interrupts the work itself.
+            if (controller.signal.aborted) {
+              return Effect.void;
+            }
+            if (response.headersSent) {
+              response.destroy();
+            } else {
+              json(response, 500, { error: "The gateway failed to answer." });
+            }
+
+            return Effect.logError("mori.gateway.failed", Cause.die(error)).pipe(
+              Effect.annotateLogs(about),
+            );
+          }),
+          Effect.ensuring(
+            Effect.sync(() => span.attribute("status", response.statusCode)),
+          ),
+        );
+      }).pipe(
+        Effect.withSpan("Gateway.request", { attributes: about, kind: "server" }),
       );
+
+      void run(answered);
     },
     close: () => {
       closed = true;

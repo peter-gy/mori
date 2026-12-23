@@ -19,6 +19,7 @@
  */
 import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
+import * as Trace from "@mori/core/Trace";
 import { Effect, Exit, Scope, Semaphore } from "effect";
 import * as Child from "./Child.ts";
 import type * as Engines from "./internal/engines.ts";
@@ -75,6 +76,8 @@ export interface Projection {
 
 /** How a projection opens its children. */
 export interface Options {
+  /** The composite notebook whose cells the children run. */
+  readonly notebookId: string;
   readonly engine: Engines.Engine;
   readonly connection: Engines.Connection;
   /** Receives the execution child's records, under `locked`. */
@@ -213,14 +216,18 @@ export const make = Effect.fnUntraced(function* (options: Options) {
               }
 
               const own = yield* Scope.fork(scope);
-              const child = yield* Child.open(options.connection, {
+              const opened = yield* Child.open(options.connection, {
                 name: Ids.make(`compose-${kind}`),
                 observe,
                 locked,
               }).pipe(
                 Scope.provide(own),
                 Effect.onError(() => Scope.close(own, Exit.void)),
+                // The child serves later runs too, so what follows it belongs to none.
+                Trace.under(Trace.nobody, { notebook_id: options.notebookId }),
+                Trace.span("Child.open", { engine: kind }),
               );
+              const child = Child.traced(opened, kind);
 
               held = { child, scope: own };
 

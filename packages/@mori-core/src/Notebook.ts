@@ -14,6 +14,7 @@
 import type * as Syntax from "@mori/protocol/Syntax";
 import type { Context } from "effect";
 import {
+  Cause,
   Clock,
   Deferred,
   Duration,
@@ -44,6 +45,7 @@ import * as Reads from "./internal/reads.ts";
 import { Problems, Schemas } from "./Protocol.ts";
 import type * as Protocol from "./Protocol.ts";
 import * as Records from "./Records.ts";
+import * as Trace from "./Trace.ts";
 
 /** The notebook is gone, or it has no runtime. */
 export type Absent = Problems.NotFoundProblem | Problems.NoRuntimeProblem;
@@ -369,10 +371,16 @@ type QueuedRun =
     }
   | { readonly kind: "code"; readonly runId: Protocol.RunId; readonly code: string };
 
+/** A run on its way to the backend, with whoever asked for it. */
+interface Accepted {
+  readonly run: QueuedRun;
+  readonly caller: Trace.Caller;
+}
+
 /** Hands one runtime's runs to the backend, one at a time. */
 interface Runner {
   readonly scope: Scope.Closeable;
-  readonly queue: Queue.Queue<QueuedRun>;
+  readonly queue: Queue.Queue<Accepted>;
   /** Runs accepted by the notebook that the backend has not received yet. */
   readonly pending: Set<string>;
   /**
@@ -626,13 +634,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     return runId === undefined
       ? Effect.void
       : Effect.andThen(
-          engine
-            .forget(runId)
-            .pipe(
-              Effect.catch((error) =>
-                Effect.logWarning("The engine could not forget a run", error.message),
-              ),
-            ),
+          // The engine logged a `forget` that failed, and nothing else waits for it.
+          Effect.ignore(engine.forget(runId)),
           forget,
         );
   });
@@ -779,7 +782,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           description = parser.describe(cell.code);
         } catch (error) {
           // A cell the parser cannot describe reads as code in the notebook's language.
-          yield* Effect.logWarning("Syntax description failed", String(error));
+          yield* Effect.logWarning("mori.syntax.failed", Cause.die(error)).pipe(
+            Effect.annotateLogs({ notebook_id: notebookId, cell_id: cell.id }),
+          );
           continue;
         }
       }
@@ -953,7 +958,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     const runtime = newRuntime();
     const owner: Runner = {
       scope: yield* Scope.fork(scope),
-      queue: yield* Queue.unbounded<QueuedRun>(),
+      queue: yield* Queue.unbounded<Accepted>(),
       pending: new Set(),
       inFlight: new Set(),
       idle: null,
@@ -978,7 +983,14 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       );
 
     yield* Queue.take(owner.queue).pipe(
-      Effect.flatMap(handOver),
+      Effect.flatMap(({ run, caller }) =>
+        handOver(run).pipe(
+          Trace.under(caller, {
+            notebook_id: notebookId,
+            runtime_id: runtime.id,
+          }),
+        ),
+      ),
       Effect.forever,
       Effect.forkIn(owner.scope),
     );
@@ -1566,10 +1578,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       const requestId = yield* Queue.take(analyses);
       const analyzed = yield* Ref.get(document);
 
-      const cells = yield* analyze(analyzed).pipe(
-        Effect.tapError((error) => Effect.logWarning("Analysis failed", error.message)),
-        Effect.option,
-      );
+      // The engine logged an analysis that failed. The record of the last one stays, whose
+      // `document_etag` tells readers that it describes an earlier document.
+      const cells = yield* Effect.option(analyze(analyzed));
 
       if (cells._tag === "None") {
         return;
@@ -1647,7 +1658,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
     resources.runner.pending.add(run.id);
     yield* apply(executions.begin(run, requestId));
-    yield* Queue.offer(resources.runner.queue, queued(run.id));
+    yield* Queue.offer(resources.runner.queue, {
+      run: queued(run.id),
+      caller: yield* Trace.caller,
+    });
 
     return run;
   });

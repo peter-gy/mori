@@ -12,7 +12,16 @@ import * as Engine from "@mori/core/Engine";
 import { engine } from "./index.ts";
 import * as Protocol from "@mori/core/Protocol";
 import type * as Sql from "@mori/protocol/Sql";
-import { Context, Effect, Exit, Layer, Predicate, Scope, Semaphore } from "effect";
+import {
+  Cause,
+  Context,
+  Effect,
+  Exit,
+  Layer,
+  Predicate,
+  Scope,
+  Semaphore,
+} from "effect";
 import * as DuckDb from "./DuckDbBackend.ts";
 import * as Features from "./Features.ts";
 import * as Sqlite from "./SqliteBackend.ts";
@@ -81,7 +90,13 @@ const storageError = () =>
     detail: "Could not store the file in the SQL project.",
   });
 const writeUpload = <A>(work: () => Promise<A>) =>
-  Effect.tryPromise({ try: work, catch: storageError });
+  Effect.tryPromise({ try: work, catch: (error) => error }).pipe(
+    // The client learns that the upload was not stored, and the log says why.
+    Effect.tapError((error) =>
+      Effect.logWarning("mori.sql.upload_failed", Cause.fail(error)),
+    ),
+    Effect.mapError(() => storageError()),
+  );
 
 async function uploadDirectory(root: string, create: boolean) {
   const path = Path.join(root, uploads);
@@ -661,8 +676,15 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
 
             let engine = dataEngine;
             if (format === undefined) {
-              const kind = yield* attempt(() => fileKind(staged)).pipe(
-                Effect.orElseSucceed(() => undefined),
+              // A header nobody recognizes is the client's to correct, and a file the
+              // disk could not read back is not.
+              const kind = yield* writeUpload(() =>
+                fileKind(staged).catch((error: unknown) => {
+                  if (codeOf(error) !== undefined) {
+                    throw error;
+                  }
+                  return undefined;
+                }),
               );
               if (
                 (kind !== "duckdb" && kind !== "sqlite") ||
@@ -699,7 +721,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
               Effect.onError(() =>
                 writeUpload(() =>
                   Files.remove(root, Path.relative(root, path), identity),
-                ).pipe(Effect.catch((error) => Effect.logWarning(error.detail))),
+                ).pipe(Effect.ignore),
               ),
               Effect.catchTag("@mori/core/BackendError", (error) =>
                 Effect.fail(
@@ -717,7 +739,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
           }),
         (stage) =>
           writeUpload(() => Fs.rm(stage, { recursive: true, force: true })).pipe(
-            Effect.catch((error) => Effect.logWarning(error.detail)),
+            Effect.ignore,
           ),
       );
     },

@@ -24,8 +24,8 @@
  *
  * @module
  */
-import { Clock, Duration, Effect, Queue, Stream } from "effect";
-import type { Cause, Scope } from "effect";
+import { Cause, Clock, Deferred, Duration, Effect, Exit, Queue, Stream } from "effect";
+import type { Scope } from "effect";
 import type * as Bindings from "@mori/protocol/Bindings";
 import type * as Guide from "@mori/protocol/Guide";
 import type * as Syntax from "@mori/protocol/Syntax";
@@ -191,7 +191,8 @@ export interface Records {
    * while the run it caused is unfinished.
    *
    * The stream ends after {@link Records.end}, and for a reader that falls behind,
-   * after the events it already holds, so that client resumes from its last cursor.
+   * after the events it already holds, so that client resumes from its last cursor. A
+   * reader that fell behind is logged when it is cut off.
    */
   readonly open: (
     options?: OpenOptions,
@@ -200,7 +201,8 @@ export interface Records {
    * Hands every later write to `deliver`, inside the write, until the scope closes.
    *
    * A follower sees each event at once, in order, with no queue that could fall behind,
-   * so `deliver` must only record the event. A follower that throws is detached.
+   * so `deliver` must only record the event. A follower that throws is detached and
+   * logged.
    */
   readonly follow: (
     deliver: (written: Written) => void,
@@ -271,8 +273,13 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
   /** The newest position no longer in `passed`, before which no cursor resumes. */
   let floor = 0;
 
-  const readers = new Map<Queue.Queue<Entry, Cause.Done>, Filter>();
-  const followers = new Set<(written: Written) => void>();
+  /** Each reader with what it selects, and `behind`, done when it is cut off. */
+  const readers = new Map<
+    Queue.Queue<Entry, Cause.Done>,
+    { readonly filter: Filter; readonly behind: Deferred.Deferred<void> }
+  >();
+  /** Each follower with what fails when it throws. */
+  const followers = new Map<(written: Written) => void, Deferred.Deferred<void>>();
 
   /** Stamps a write and sends its event to followers and readers. */
   const write = (
@@ -292,23 +299,25 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
           : { ...body, request_id: about.requestId, time },
     };
 
-    for (const deliver of followers) {
+    for (const [deliver, thrown] of followers) {
       // A follower that throws loses its place, and the others and the readers still
       // receive the event.
       try {
         deliver(written);
-      } catch {
+      } catch (error) {
         followers.delete(deliver);
+        Deferred.doneUnsafe(thrown, Exit.die(error));
       }
     }
 
-    for (const [queue, filter] of readers) {
+    for (const [queue, { filter, behind }] of readers) {
       if (!selects(filter, written)) {
         continue;
       }
       if (Queue.sizeUnsafe(queue) >= backlog) {
         readers.delete(queue);
         Queue.endUnsafe(queue);
+        Deferred.doneUnsafe(behind, Exit.void);
       } else {
         Queue.offerUnsafe(queue, written);
       }
@@ -452,6 +461,13 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
     current,
     open: Effect.fnUntraced(function* ({ cursor, ...filter }: OpenOptions = {}) {
       const queue = yield* Queue.unbounded<Entry, Cause.Done>();
+      const behind = Deferred.makeUnsafe<void>();
+
+      yield* Deferred.await(behind).pipe(
+        Effect.andThen(Effect.logWarning("mori.stream.reader_behind")),
+        Effect.annotateLogs({ backlog }),
+        Effect.forkScoped,
+      );
 
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
@@ -475,17 +491,28 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
         if (ended) {
           Queue.endUnsafe(queue);
         } else {
-          readers.set(queue, filter);
+          readers.set(queue, { filter, behind });
         }
 
         return Stream.concat(Stream.fromIterable(opening), Stream.fromQueue(queue));
       });
     }),
-    follow: (deliver) =>
-      Effect.acquireRelease(
-        Effect.sync(() => followers.add(deliver)),
+    follow: Effect.fnUntraced(function* (deliver) {
+      const thrown = Deferred.makeUnsafe<void>();
+
+      yield* Deferred.await(thrown).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.void
+            : Effect.logError("mori.stream.follower_failed", cause),
+        ),
+        Effect.forkScoped,
+      );
+      yield* Effect.acquireRelease(
+        Effect.sync(() => followers.set(deliver, thrown)),
         () => Effect.sync(() => followers.delete(deliver)),
-      ).pipe(Effect.asVoid),
+      );
+    }),
     end: () => {
       ended = true;
 

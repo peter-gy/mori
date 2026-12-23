@@ -19,7 +19,7 @@ import { EventUnreadable, StreamRefused } from "@mori/clients/Client";
 import * as Session from "@mori/clients/Session";
 import type { HostRecordOutput } from "@mori/protocol/Schemas";
 import { discoverHosts } from "@marimo-team/client/node";
-import { Effect, Schema } from "effect";
+import { Cause, Effect, Schema } from "effect";
 
 /** Where a host came from. */
 type Source = "managed" | "local" | "manual";
@@ -224,8 +224,16 @@ const catalog = ({ summary, token }: Connection) =>
         session.close();
       }
     },
-    catch: catalogReason(summary.name),
-  });
+    catch: (error) => error,
+  }).pipe(
+    // The answer says what a person can do, and the log says what went wrong.
+    Effect.tapError((error) =>
+      Effect.logWarning("mori.gateway.catalog_unavailable", Cause.fail(error)).pipe(
+        Effect.annotateLogs({ host_id: summary.id }),
+      ),
+    ),
+    Effect.mapError(catalogReason(summary.name)),
+  );
 
 /** One look at the discovery records. */
 interface Scan {
@@ -314,7 +322,11 @@ export function make(options: Options): Interface {
           "Could not look for hosts on this machine, because its discovery records did not scan.",
         cause,
       }),
-  });
+  }).pipe(
+    Effect.tapError(({ cause }) =>
+      Effect.logWarning("mori.gateway.discovery_failed", Cause.fail(cause)),
+    ),
+  );
 
   const trusted = (
     { contested }: Scan,

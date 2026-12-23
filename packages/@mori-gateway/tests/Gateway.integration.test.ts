@@ -4,8 +4,9 @@ import * as NodeHttp from "node:http";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import * as SaveReceipts from "@mori/core/SaveReceipts";
+import * as Observed from "@mori/core/testing/Observed";
 import * as Canvas from "@mori/protocol/Canvas";
-import { Effect, Exit, Logger, References, Schema, Scope } from "effect";
+import { Cause, Effect, Exit, Logger, References, Schema, Scope } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import * as Gateway from "../src/Gateway.ts";
 
@@ -762,11 +763,60 @@ describe("Gateway.serve", () => {
     }
   });
 
+  it("traces a request through to its host, and keeps every credential to itself", async () => {
+    const observed = Observed.make();
+    const host = await upstream();
+    const scope = await Effect.runPromise(Scope.make());
+    scopes.push(scope);
+    const served = await Effect.runPromise(
+      Gateway.serve({
+        web: null,
+        port: 0,
+        discover: false,
+        launchKey: "launch-key-to-keep",
+        hosts: [
+          { id: "lab", name: "Lab", url: host.url, token: "host-token-to-keep" },
+          { id: "gone", name: "Gone", url: "http://127.0.0.1:9/api", token: "unused" },
+        ],
+      }).pipe(Scope.provide(scope), observed.provide),
+    );
+    const headers = await session(served);
+    const run = await fetch(
+      `${served.origin}/api/hosts/lab/marimo/notebooks/n1/runtime/runs`,
+      { method: "POST", headers, body: "{}" },
+    );
+    expect(run.status).toBe(202);
+    await run.text();
+    const gone = await fetch(`${served.origin}/api/hosts/gone/marimo/events`, {
+      headers,
+    });
+    expect(gone.status).toBe(502);
+
+    const about = (path: string) =>
+      observed
+        .named("Gateway.request")
+        .find((span) => span.attributes.get("path") === path);
+    const traced = about("/api/hosts/lab/marimo/notebooks/n1/runtime/runs");
+    expect(traced?.attributes.get("status")).toBe(202);
+    expect(host.seen.at(-1)?.headers.traceparent).toContain(
+      `${traced?.traceId}-${traced?.spanId}`,
+    );
+    expect(observed.logged("mori.gateway.host_unreachable")).toMatchObject([
+      { level: "Warn", fields: { host_id: "gone" } },
+    ]);
+
+    const token = headers.authorization.replace("Bearer ", "");
+    for (const hidden of ["launch-key-to-keep", "host-token-to-keep", token]) {
+      expect(observed.text()).not.toContain(hidden);
+    }
+  });
+
   it("answers 500 for its own failure and logs the request without its query", async () => {
     const logged: Array<unknown> = [];
     const logger = Logger.make((entry) => {
       logged.push({
         message: entry.message,
+        cause: Cause.pretty(entry.cause),
         level: entry.logLevel,
         fields: entry.fiber.getRef(References.CurrentLogAnnotations),
       });
@@ -794,7 +844,8 @@ describe("Gateway.serve", () => {
     await expect.poll(() => logged).toHaveLength(1);
     expect(logged).toMatchObject([
       {
-        message: ["The gateway failed to answer", expect.any(Error)],
+        message: ["mori.gateway.failed"],
+        cause: expect.stringContaining("The renderer broke"),
         level: "Error",
         fields: { method: "POST", path: "/api/hosts/lab/render" },
       },

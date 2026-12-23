@@ -4,7 +4,9 @@
  * The engine owns the backend a notebook makes, and nothing else holds it. Every call
  * is suspended, so a backend that throws while it builds an effect, dies, or fails
  * reaches the notebook as a {@link Fault}, which the notebook handles the same way
- * whatever happened. The engine counts the calls in flight, refuses calls once it
+ * whatever happened. Each call has a span named after it, a call that went wrong is
+ * logged with its cause, and one that has not returned after {@link slowAfter} is logged
+ * while it is still out. The engine counts the calls in flight, refuses calls once it
  * retired, and its {@link Engine.retire} waits for the calls in flight, so a notebook's
  * teardown releases the backend's resources only after its last call returned.
  *
@@ -26,6 +28,10 @@ import type * as Scope from "effect/Scope";
 import * as Backend from "../Backend.ts";
 import type * as Document from "../Document.ts";
 import type * as Protocol from "../Protocol.ts";
+import * as Trace from "../Trace.ts";
+
+/** How long a backend call may take before the log names it. */
+const slowAfter = "10 seconds";
 
 /** A backend call that threw, died, or failed, or that came after the engine retired. */
 export class Fault extends Data.TaggedError("@mori/core/Fault")<{
@@ -152,6 +158,32 @@ const describe = (cause: Cause.Cause<unknown>): string => {
   return failure instanceof Error ? failure.message : String(failure);
 };
 
+/** Logs what a backend call died of, or the failure its notebook did not expect. */
+const logFailure = (operation: string, cause: Cause.Cause<unknown>) =>
+  (Cause.hasDies(cause) ? Effect.logError : Effect.logWarning)(
+    "mori.backend.call_failed",
+    cause,
+  ).pipe(Effect.annotateLogs({ operation }));
+
+/**
+ * Runs a backend call in a span. A span is exported only when it ends, so a call that is
+ * still out after {@link slowAfter} is logged once with the ids it works for.
+ */
+const watched = <A, E, R>(
+  operation: string,
+  ids: Trace.Ids,
+  effect: Effect.Effect<A, E, R>,
+) =>
+  Effect.acquireUseRelease(
+    Effect.logWarning("mori.backend.call_slow").pipe(
+      Effect.annotateLogs({ operation, after: slowAfter }),
+      Effect.delay(slowAfter),
+      Effect.forkDetach,
+    ),
+    () => effect,
+    (timer) => Effect.sync(() => timer.interruptUnsafe()),
+  ).pipe(Trace.span(`Backend.${operation}`, ids));
+
 /**
  * Makes a notebook's backend with `make` and answers its engine.
  *
@@ -163,16 +195,24 @@ export const make = (
   context: Backend.Context,
 ): Effect.Effect<Engine, Backend.BackendError, Scope.Scope> =>
   Effect.gen(function* () {
-    const backend = yield* Effect.suspend(() => make(context)).pipe(
-      Effect.catchCause((cause) =>
-        Cause.hasInterruptsOnly(cause)
-          ? Effect.failCause(cause)
-          : Effect.fail(
-              Option.getOrElse(
-                Cause.findErrorOption(cause),
-                () => new Backend.BackendError({ message: describe(cause) }),
+    const notebook = { notebook_id: context.notebookId };
+    const backend = yield* watched(
+      "make",
+      notebook,
+      Effect.suspend(() => make(context)).pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.failCause(cause)
+            : Effect.andThen(
+                logFailure("make", cause),
+                Effect.fail(
+                  Option.getOrElse(
+                    Cause.findErrorOption(cause),
+                    () => new Backend.BackendError({ message: describe(cause) }),
+                  ),
+                ),
               ),
-            ),
+        ),
       ),
     );
     let retired = false;
@@ -180,12 +220,13 @@ export const make = (
     let idle: Deferred.Deferred<void> | null = null;
 
     /**
-     * Runs one backend call. `kept` lets an expected error through as it is, and every
-     * other failure, a defect, or an exception becomes a `Fault`. An interruption stays
-     * an interruption.
+     * Runs one backend call for `ids`. `kept` lets an expected error through as it is,
+     * and every other failure, a defect, or an exception becomes a `Fault`. An
+     * interruption stays an interruption.
      */
     const call = <A, E, K = never, R = never>(
       operation: string,
+      ids: Trace.Ids,
       invoke: () => Effect.Effect<A, E, R>,
       kept: (error: E) => error is E & K = (error): error is E & K => false,
     ): Effect.Effect<A, Fault | K, R> =>
@@ -197,7 +238,7 @@ export const make = (
         }
         active += 1;
 
-        return Effect.suspend(invoke).pipe(
+        const answered = Effect.suspend(invoke).pipe(
           Effect.catchCause((cause): Effect.Effect<never, Fault | K, R> => {
             if (Cause.hasInterruptsOnly(cause)) {
               return Effect.interrupt;
@@ -206,8 +247,14 @@ export const make = (
 
             return Option.isSome(error) && kept(error.value)
               ? Effect.fail(error.value)
-              : Effect.fail(new Fault({ operation, message: describe(cause) }));
+              : Effect.andThen(
+                  logFailure(operation, cause),
+                  Effect.fail(new Fault({ operation, message: describe(cause) })),
+                );
           }),
+        );
+
+        return watched(operation, { ...notebook, ...ids }, answered).pipe(
           Effect.ensuring(
             Effect.sync(() => {
               active -= 1;
@@ -250,6 +297,7 @@ export const make = (
           onSome: (service) =>
             call<A, E, E>(
               key.key,
+              {},
               () => f(service),
               (_error): _error is E => true,
             ),
@@ -257,12 +305,15 @@ export const make = (
       queryRelation:
         queryRelation &&
         ((executionId, revision, query) =>
-          call("queryRelation", () => queryRelation(executionId, revision, query))),
+          call("queryRelation", { execution_id: executionId }, () =>
+            queryRelation(executionId, revision, query),
+          )),
       exportRelation:
         exportRelation &&
         ((executionId, revision, selection, destination) =>
           call(
             "exportRelation",
+            { execution_id: executionId },
             () => exportRelation(executionId, revision, selection, destination),
             (error): error is Protocol.Problems.UnsupportedOperationProblem =>
               Predicate.isTagged(error, "UnsupportedOperationProblem"),
@@ -272,6 +323,7 @@ export const make = (
         ((id, value) =>
           call(
             "commitBinding",
+            { binding_id: id },
             () => commitBinding(id, value),
             (
               error,
@@ -284,28 +336,36 @@ export const make = (
       readValue:
         readValue &&
         ((name, revision, accept) =>
-          call("readValue", () => readValue(name, revision, accept))),
+          call("readValue", { execution_id: revision.execution_id }, () =>
+            readValue(name, revision, accept),
+          )),
       prepare: (decisions) =>
         call(
           "prepare",
+          {},
           () =>
             Effect.map(backend.prepare(decisions), (value): Prepared => ({ value })),
           (error): error is Protocol.Problems.DecisionRequiredProblem =>
             Predicate.isTagged(error, "DecisionRequiredProblem"),
         ),
       start: (runtimeId, prepared) =>
-        call("start", () => backend.start(runtimeId, prepared.value)),
-      stop: (runtimeId) => call("stop", () => backend.stop(runtimeId)),
-      runCells: (run) => call("runCells", () => backend.runCells(run)),
+        call("start", { runtime_id: runtimeId }, () =>
+          backend.start(runtimeId, prepared.value),
+        ),
+      stop: (runtimeId) =>
+        call("stop", { runtime_id: runtimeId }, () => backend.stop(runtimeId)),
+      runCells: (run) =>
+        call("runCells", { run_id: run.runId }, () => backend.runCells(run)),
       execute:
         execute === undefined
           ? undefined
-          : (run) => call("execute", () => execute(run)),
-      interrupt: call("interrupt", () => backend.interrupt),
-      cancel: (runId) => call("cancel", () => backend.cancel(runId)),
+          : (run) => call("execute", { run_id: run.runId }, () => execute(run)),
+      interrupt: call("interrupt", {}, () => backend.interrupt),
+      cancel: (runId) => call("cancel", { run_id: runId }, () => backend.cancel(runId)),
       replyInput: (inputId, value) =>
         call(
           "replyInput",
+          { input_id: inputId },
           () => backend.replyInput(inputId, value),
           (
             error,
@@ -315,17 +375,18 @@ export const make = (
             Predicate.isTagged(error, "ConflictProblem") ||
             Predicate.isTagged(error, "NotFoundProblem"),
         ),
-      forget: (runId) => call("forget", () => backend.forget(runId)),
+      forget: (runId) => call("forget", { run_id: runId }, () => backend.forget(runId)),
       analyze:
         analyze === undefined
           ? undefined
-          : (document) => call("analyze", () => analyze(document)),
+          : (document) => call("analyze", {}, () => analyze(document)),
       save:
         save === undefined
           ? undefined
           : (document, decisions) =>
               call(
                 "save",
+                {},
                 () => save(document, decisions),
                 (error): error is Protocol.Problems.DecisionRequiredProblem =>
                   Predicate.isTagged(error, "DecisionRequiredProblem"),

@@ -11,7 +11,7 @@
  * state without a next action, other than {@link settled}, shows that every link ends.
  *
  * @covers packages/@mori-compose/src/internal/waits.ts 977d645c90e79872
- * @covers packages/@mori-compose/src/Sources.ts 1b246da21f9034fe
+ * @covers packages/@mori-compose/src/Sources.ts 10b72d1fc7aee80d
  * @bounds three notebooks, one link each, any source per link
  * @module
  */

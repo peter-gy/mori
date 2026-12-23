@@ -253,6 +253,8 @@ export const evaluate = (
       ),
     );
 
+    // A table whose source no longer resolves stays as the rows it holds, without the
+    // selection queries a source offers.
     const replay =
       source &&
       result.relation &&
@@ -274,7 +276,12 @@ export const evaluate = (
   });
 
   return work.pipe(
-    Effect.onError(() => Effect.ignore(driver.releaseRelation(revision))),
+    Effect.onError(() =>
+      Effect.ignore(driver.releaseRelation(revision), {
+        log: "Warn",
+        message: "mori.sql.release_failed",
+      }),
+    ),
     Effect.mapError(({ message }) => {
       const refused = !cell.readWrite && /read.?only/i.test(message);
       return new SqlFailure({

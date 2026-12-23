@@ -3,11 +3,12 @@ import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import { describe, expect, it } from "@effect/vitest";
 import type * as Guide from "@mori/protocol/Guide";
-import { Effect, Logger } from "effect";
+import { Effect } from "effect";
 import * as Host from "../src/Host.ts";
 import type * as Records from "../src/Records.ts";
 import { project, watch } from "./fixtures.ts";
 import * as MockBackend from "./MockBackend.ts";
+import * as Observed from "./Observed.ts";
 
 const declared: Guide.Guide = {
   id: "example",
@@ -20,7 +21,7 @@ const declared: Guide.Guide = {
 
 const guideOf = (entry: Records.Entry | undefined) => entry?.data["mori.guide"];
 
-const logged: Array<string> = [];
+const observed = Observed.make();
 
 describe("guides on the catalog stream", () => {
   it.live(
@@ -105,20 +106,17 @@ describe("guides on the catalog stream", () => {
       yield* place((path) => NodeFs.symlink("AGENTS.md", path));
       yield* Effect.sleep("2500 millis");
       expect(yield* stream.drain).toEqual([]);
-      expect(logged).toEqual([`The host could not read ${agents}`]);
+      expect(observed.logged("mori.guide.unreadable")).toMatchObject([
+        {
+          level: "Warn",
+          fields: { path: agents },
+          cause: expect.stringContaining("ELOOP"),
+        },
+      ]);
 
       yield* place((path) => NodeFs.writeFile(path, "Second."));
       const [changed] = yield* stream.until(() => true);
       expect(guideOf(changed)).toMatchObject({ body: "Second." });
-    }).pipe(
-      Effect.scoped,
-      Effect.provide(
-        Logger.layer([
-          Logger.make(({ message }) => {
-            logged.push(String(Array.isArray(message) ? message[0] : message));
-          }),
-        ]),
-      ),
-    ),
+    }).pipe(Effect.scoped, observed.provide),
   );
 });

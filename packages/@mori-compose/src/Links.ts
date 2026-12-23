@@ -24,6 +24,7 @@
 import type * as Backend from "@mori/core/Backend";
 import type * as Document from "@mori/core/Document";
 import * as Protocol from "@mori/core/Protocol";
+import * as Trace from "@mori/core/Trace";
 import * as Freshness from "@mori/clients/Freshness";
 import * as Crypto from "node:crypto";
 import * as Session from "@mori/clients/Session";
@@ -541,6 +542,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       }),
     );
     yield* settle(link).pipe(
+      Trace.span("Link.run", { cell_id: cell.id, execution_id: execution.id }),
       Effect.onInterrupt(() =>
         Effect.andThen(
           Effect.sync(() => clear(link)),
@@ -565,6 +567,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       try: (signal) => options.sources.resolve(definition.locator, changed, signal),
       catch: (error) => error,
     }).pipe(
+      Trace.span("Source.resolve"),
       Effect.catch((error) =>
         Effect.succeed({
           status: "disconnected" as const,
@@ -705,7 +708,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           try: (signal) =>
             options.sources.resolve(link.definition.locator, changed, signal),
           catch: (cause) => problem(cause),
-        }),
+        }).pipe(Trace.span("Source.resolve", { cell_id: link.cell.id })),
       );
       if (Result.isSuccess(result) && result.success.status === "resolved") {
         const replacement = result.success.binding;

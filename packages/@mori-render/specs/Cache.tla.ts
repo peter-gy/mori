@@ -13,7 +13,7 @@
  * flight and interrupts it, and the computation lands later, once its page closed. A
  * request for the same key may have started another by then.
  *
- * @covers packages/@mori-render/src/Cache.ts 28a5398aad551e53
+ * @covers packages/@mori-render/src/Cache.ts 571f49e6e2481b17
  * @bounds two requests, one asks twice, two pictures, memory and disk hold one picture
  * @module
  */

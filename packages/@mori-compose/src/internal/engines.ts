@@ -20,7 +20,7 @@ import type * as Transfer from "@mori/core/Transfer";
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
 import type * as Guide from "@mori/protocol/Guide";
 import type * as Syntax from "@mori/protocol/Syntax";
-import { Effect, Predicate } from "effect";
+import { Cause, Effect, Predicate } from "effect";
 import type { Scope } from "effect";
 import type * as Child from "../Child.ts";
 import * as Marimo from "../Marimo.ts";
@@ -149,7 +149,14 @@ export const embed = (
               }),
             ),
           ).pipe(
-            Effect.catchDefect(Effect.fail),
+            Effect.catchDefect((defect) =>
+              Effect.andThen(
+                Effect.logError("mori.engine.launch_failed", Cause.die(defect)).pipe(
+                  Effect.annotateLogs({ engine: declaration.kind }),
+                ),
+                Effect.fail(defect),
+              ),
+            ),
             Effect.mapError((cause) => failed(declaration, "start", cause)),
           );
 

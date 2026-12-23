@@ -37,6 +37,7 @@
 import * as Backend from "@mori/core/Backend";
 import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
+import * as Trace from "@mori/core/Trace";
 import type * as Bindings from "@mori/protocol/Bindings";
 import { Features } from "@mori/sql/host";
 import {
@@ -625,6 +626,7 @@ export const make =
         projections.set(
           engine.kind,
           yield* Projection.make({
+            notebookId: ctx.notebookId,
             engine,
             connection,
             observe: (record) => observe(engine.kind, record),
@@ -1170,7 +1172,13 @@ export const make =
         }
 
         // The run goes on once its attempt ended, so an engine never holds two.
-        yield* Deferred.await(admitted.attempt.done);
+        yield* Deferred.await(admitted.attempt.done).pipe(
+          Trace.span("Child.completed", {
+            engine: kind,
+            child_id: child.id,
+            run_id: admitted.attempt.childRun,
+          }),
+        );
 
         // The child's runtime may report its end after the attempt's, so an abandoned
         // attempt faults the runtime here, with the reason the report would give.
@@ -1449,6 +1457,8 @@ export const make =
               return;
             }
             const document = ctx.currentDocument?.() ?? statusDocument;
+            // The analysis of this document reports its own failure, and without it
+            // nothing says which cells read the binding.
             const analysis = yield* Effect.option(analyzer.latest(document));
 
             if (analysis._tag === "None") {
@@ -1506,9 +1516,17 @@ export const make =
             yield* Effect.addFinalizer(() =>
               adopted
                 ? Effect.void
-                : Effect.forEach(children, ({ child }) => Effect.ignore(child.stop), {
-                    discard: true,
-                  }).pipe(
+                : Effect.forEach(
+                    children,
+                    ({ child }) =>
+                      Effect.ignore(child.stop, {
+                        log: "Warn",
+                        message: "mori.composite.stop_failed",
+                      }),
+                    {
+                      discard: true,
+                    },
+                  ).pipe(
                     Effect.andThen(
                       Effect.sync(() => {
                         // An engine that failed to start keeps its message.

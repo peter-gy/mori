@@ -97,6 +97,11 @@ open for changes. `idleTimeout: 0` keeps Bun from closing streams between the
 host's pings. The host builds when it receives its first request. Under Node, pass
 `Http.nodeListener(app)` to `http.createServer`.
 
+The handler runs apart from the program that makes it, so its logs go to standard
+output and its spans nowhere. Pass that program's context, from
+`yield* Effect.context<never>()`, as `context` for the host to log and trace where the
+program does.
+
 ## Write an engine
 
 An engine teaches mori a language, and its package declares it once as an `Engine`

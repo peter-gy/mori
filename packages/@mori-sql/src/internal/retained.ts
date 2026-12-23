@@ -2,7 +2,7 @@
 import type * as Backend from "@mori/core/Backend";
 import type * as Protocol from "@mori/core/Protocol";
 import type * as Relations from "@mori/protocol/Relations";
-import { Effect, Semaphore } from "effect";
+import { Cause, Effect, Semaphore } from "effect";
 import type { Evaluated } from "./session.ts";
 
 /** More concurrent reads of one retained result than any client issues. */
@@ -61,7 +61,9 @@ export const make = (
             entries.delete(executionId);
             yield* releaseFiles(relation.revision).pipe(
               Effect.catch((error) =>
-                Effect.logWarning("Could not release SQL result", error.message),
+                Effect.logWarning("mori.sql.release_failed", Cause.fail(error)).pipe(
+                  Effect.annotateLogs({ execution_id: executionId }),
+                ),
               ),
               reads.withPermits(sharedReads),
             );

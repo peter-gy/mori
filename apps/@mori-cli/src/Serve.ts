@@ -81,7 +81,9 @@ export const serveHost = Effect.fnUntraced(function* <E>(options: Options<E>) {
       : options.host.pipe(Layer.provide(Layer.succeed(BookmarkState, stateDir)));
 
   const app = yield* Effect.acquireRelease(
-    Effect.sync(() => Http.toWebHandler(host, { token, origins: options.origins })),
+    Effect.map(Effect.context<never>(), (context) =>
+      Http.toWebHandler(host, { token, origins: options.origins, context }),
+    ),
     (app) => Effect.promise(() => app.dispose()),
   );
 

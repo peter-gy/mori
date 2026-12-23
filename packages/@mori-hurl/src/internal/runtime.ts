@@ -857,7 +857,7 @@ export const make = (options: Options): Backend.Make =>
 
               yield* fs.remove(open.directory, { recursive: true, force: true });
             }),
-          ).pipe(Effect.ignore);
+          ).pipe(Effect.ignore({ log: "Warn", message: "mori.hurl.cleanup_failed" }));
     });
 
     yield* Effect.addFinalizer(() => Effect.andThen(runner.halt, close));

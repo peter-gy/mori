@@ -29,6 +29,7 @@ import * as Session from "@mori/clients/Session";
 import { Schemas } from "@mori/core/Protocol";
 import type * as Protocol from "@mori/core/Protocol";
 import type { VariableOutput } from "@mori/protocol/Schemas";
+import * as Trace from "@mori/core/Trace";
 import * as Value from "@mori/core/Value";
 import { Data, Duration, Effect, Predicate, Schema } from "effect";
 import * as Waits from "./internal/waits.ts";
@@ -588,7 +589,7 @@ const waiting = <A>(
   const waits = binding.own;
 
   if (waits === undefined) {
-    return bounded(binding, reader, owed, work);
+    return bounded(binding, "Source.wait", reader, owed, work);
   }
 
   return Effect.acquireUseRelease(
@@ -614,7 +615,7 @@ const waiting = <A>(
 
       return Effect.fail(unavailable(why));
     }),
-    () => bounded(binding, reader, owed, work),
+    () => bounded(binding, "Source.wait", reader, owed, work),
     () =>
       Effect.sync(() => {
         waits.current = Waits.leave(waits.current, reader.notebook);
@@ -622,9 +623,13 @@ const waiting = <A>(
   );
 };
 
-/** Bounds `work` on a source by the reader's patience, naming what the source owed. */
+/**
+ * Bounds `work` on a source by the reader's patience, in a span called `name`. Its error
+ * names what the source owed.
+ */
 const bounded = <A>(
   binding: Binding,
+  name: "Source.wait" | "Source.read",
   reader: Reader,
   owed: () => string,
   work: Effect.Effect<A, SourceError>,
@@ -637,7 +642,7 @@ const bounded = <A>(
           `${labelOf(binding)} did not ${owed()} within ${Duration.format(reader.patience)}`,
         ),
       ),
-  });
+  }).pipe(Trace.span(name, { source_id: binding.notebook.id }));
 
 /**
  * Runs the cells of a composite on the link's own host that bind any of `names` it does
@@ -820,6 +825,7 @@ export const take = (
 
   return bounded(
     binding,
+    "Source.read",
     reader,
     () => `answer the read of ${name}`,
     binding.read === "sampler"

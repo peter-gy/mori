@@ -31,7 +31,18 @@
  * @module
  */
 import type { Duration } from "effect";
-import { Context, Effect, Exit, FiberMap, Layer, Option, Scope, Stream } from "effect";
+import {
+  Cause,
+  Context,
+  Effect,
+  Exit,
+  FiberMap,
+  Layer,
+  Option,
+  Schedule,
+  Scope,
+  Stream,
+} from "effect";
 import { objectDefinitions } from "@mori/protocol";
 import type * as Bindings from "@mori/protocol/Bindings";
 import type * as Config from "@mori/protocol/Config";
@@ -48,6 +59,7 @@ import type { Schemas } from "./Protocol.ts";
 import { Problems } from "./Protocol.ts";
 import * as Protocol from "./Protocol.ts";
 import * as Records from "./Records.ts";
+import * as Trace from "./Trace.ts";
 
 /**
  * Every operation the core serves, in the order hosts list them.
@@ -131,8 +143,9 @@ export interface ProjectOptions {
    * Removes the stored notebook for `notebook.delete` and `removeNotebook` with `store`.
    *
    * A deletion the store refused is tried again after the notebook left the catalog,
-   * with the same record. The store then removes only what the notebook held when it
-   * was listed, so a notebook created at the same path since keeps its file.
+   * with the same record, for about a quarter of an hour. The store then removes only
+   * what the notebook held when it was listed, so a notebook created at the same path
+   * since keeps its file.
    */
   readonly delete?:
     | ((notebook: Protocol.NotebookRecord) => Effect.Effect<void, StoreProblem>)
@@ -247,9 +260,11 @@ export interface Interface {
    *
    * With `store`, the project's store also deletes what holds the notebook, as
    * `notebook.delete` does, so a notebook whose runtime never stopped leaves nothing
-   * behind. A deletion the store refuses is retried in the background until it
-   * succeeds or the host closes. Without `store` the store keeps the notebook, as for
-   * one that left the store.
+   * behind. A deletion the store refuses is retried in the background, at growing
+   * intervals up to a minute, for about a quarter of an hour. Each refusal is logged,
+   * and so is the end of the retries, after which the store keeps what it could not
+   * delete. Without `store` the store keeps the notebook, as for one that left the
+   * store.
    */
   readonly removeNotebook: (
     id: string,
@@ -439,6 +454,18 @@ interface Entry {
   readonly backend: Backend.Make;
   readonly fingerprint: Document.Fingerprint | undefined;
 }
+
+/**
+ * When a store is asked again for a deletion it keeps refusing: twice as long after each
+ * refusal, up to a minute, for about a quarter of an hour in all.
+ */
+const deletionRetries = Schedule.min([
+  Schedule.exponential("200 millis"),
+  Schedule.spaced("1 minute"),
+]).pipe(Schedule.upTo({ times: 22 }));
+
+const logRefusal = (cause: Cause.Cause<unknown>) =>
+  Effect.logWarning("mori.store.delete_refused", cause);
 
 /** The kinds of a notebook's records that the catalog stream carries too. */
 const catalogKinds = new Set<string>(
@@ -641,7 +668,11 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
               exportRelations:
                 offered.includes("mori.relation.export") &&
                 requested.includes("mori.relation.export"),
-            }).pipe(Scope.provide(notebookScope)),
+            }).pipe(
+              Scope.provide(notebookScope),
+              // The notebook outlives the request that created it.
+              Trace.under(Trace.nobody, { notebook_id: id }),
+            ),
           ).pipe(Effect.onError(() => Scope.close(notebookScope, Exit.void)));
 
           // An operation the engine cannot serve leaves the record, as does one the
@@ -674,7 +705,12 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
             Effect.gen(function* () {
               handle.records.put("notebook", record, requestId);
               handle.records.current().forEach(mirror);
-              yield* handle.records.follow(mirror).pipe(Scope.provide(notebookScope));
+              yield* handle.records
+                .follow(mirror)
+                .pipe(
+                  Scope.provide(notebookScope),
+                  Trace.under(Trace.nobody, { notebook_id: id }),
+                );
               notebooks.set(id, {
                 handle,
                 scope: notebookScope,
@@ -689,6 +725,35 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
       }),
     );
   });
+
+  /**
+   * Asks the store again for a deletion it answered with `refused`, on
+   * {@link deletionRetries}, until it takes it or the host closes.
+   *
+   * Every attempt names the notebook that left, and the store alone knows which file that
+   * notebook held, so an attempt never decides by path what to delete.
+   */
+  const retryDeletion = (
+    record: Protocol.NotebookRecord,
+    refused: Cause.Cause<unknown>,
+    remove: NonNullable<ProjectOptions["delete"]>,
+  ) => {
+    // A store that throws or dies is asked again like one that refuses.
+    const attempt = remove(record).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.andThen(logRefusal(cause), Effect.fail(cause)),
+      ),
+    );
+
+    return logRefusal(refused).pipe(
+      Effect.andThen(Effect.sleep("100 millis")),
+      Effect.andThen(Effect.retry(attempt, deletionRetries)),
+      Effect.catch((error) => Effect.logError("mori.store.delete_abandoned", error)),
+      Trace.under(Trace.nobody, { notebook_id: record.id }),
+    );
+  };
 
   /**
    * Removes `listed`, the entry the caller found under `id` before any store work, and
@@ -739,18 +804,10 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
           yield* Scope.close(listed.scope, Exit.void);
         }
 
-        // A deletion the store refused stays owed: it goes again, further apart each time,
-        // until the store takes it or the host closes.
         if (Exit.isFailure(deleted) && remove !== undefined) {
-          yield* Effect.gen(function* () {
-            for (let round = 0; ; round++) {
-              yield* Effect.sleep(Math.min(5000, 100 * 2 ** round));
-
-              if (Exit.isSuccess(yield* Effect.exit(remove(record)))) {
-                return;
-              }
-            }
-          }).pipe(Effect.forkIn(scope));
+          yield* retryDeletion(record, deleted.cause, remove).pipe(
+            Effect.forkIn(scope),
+          );
         }
       }),
     );
@@ -782,7 +839,9 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
     const notebookId = request.notebookId;
 
     if (notebookId === undefined) {
-      return Stream.unwrap(catalog.open({ cursor: request.cursor, kinds }));
+      return Stream.unwrap(
+        catalog.open({ cursor: request.cursor, kinds }).pipe(Trace.span("Host.events")),
+      );
     }
 
     const { handle } = yield* entry(notebookId);
@@ -796,6 +855,8 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
           handle,
           handle.records.open({ cursor: request.cursor, kinds, runId: request.runId }),
         ),
+      ).pipe(
+        Trace.span("Host.events", { notebook_id: notebookId, run_id: request.runId }),
       ),
     );
   });
@@ -813,15 +874,17 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
     work: Effect.Effect<A, E>,
     hooks?: Idempotency.Hooks<A>,
   ): Effect.Effect<A, E | Idempotency.Rejection> =>
-    key === null
+    (key === null
       ? Effect.andThen(Idempotency.check(capabilities, { operation, notebookId }), work)
-      : receipts.execute({ operation, notebookId, key, payload }, work, hooks);
+      : receipts.execute({ operation, notebookId, key, payload }, work, hooks)
+    ).pipe(Trace.span(operation, { notebook_id: notebookId, request_id: key }));
 
   const withNotebook = <A, E>(
     id: string,
     f: (handle: Notebook.Handle) => Effect.Effect<A, E>,
   ) => Effect.flatMap(entry(id), (found) => f(found.handle));
 
+  // A notebook that left while a hook waited has nothing left to settle.
   const lifecycle = (id: string) => ({
     settled: (runtime: Protocol.Runtime) =>
       Effect.flatMap(entry(id), (found) => found.handle.awaitRuntime(runtime.id)).pipe(

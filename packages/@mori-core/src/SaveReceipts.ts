@@ -69,7 +69,12 @@ export async function origin(stateDir: string, location: string, file: string) {
   return file;
 }
 
-/** Records the origin of a file prepared for atomic installation at the same path. */
+/**
+ * Records the origin of a file prepared for atomic installation at the same path.
+ *
+ * A save never fails for its receipt. Without one, a link that names an earlier file no
+ * longer finds the notebook, and its reader is told so.
+ */
 export async function prepare(
   stateDir: string,
   location: string,
@@ -93,7 +98,10 @@ export async function prepare(
   }
 }
 
-/** Discards a receipt once its file will no longer be installed at this path. */
+/**
+ * Discards a receipt once its file will no longer be installed at this path. One that
+ * cannot be removed names a file that is gone, so nothing reads it.
+ */
 export async function forget(stateDir: string, location: string, file: string) {
   try {
     const parent = await Fs.lstat(directory(stateDir));
