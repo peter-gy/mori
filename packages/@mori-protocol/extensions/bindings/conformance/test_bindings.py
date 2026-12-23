@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from uuid import uuid4
+
+from contract import ended, problem
 from mori_fixtures import extension_path, mori_problem, ran, validate
-from test_host import require
+from test_host import notebook_path, require
 
 
 async def binding(host, scratch, program):
@@ -16,15 +19,18 @@ async def binding(host, scratch, program):
     assert bindings, "the ready runtime declared no binding"
     for record in bindings:
         validate("MoriBinding", record)
+        if record["control"]["kind"] == "number":
+            assert record["control"]["min"] <= record["value"] <= record["control"]["max"]
     return next(record for record in bindings if record["id"] == "rate")
 
 
-def commit(host, scratch, record, value, **changes):
+def commit(host, scratch, record, value, key=None):
     body = {"runtime_id": record["runtime_id"], "revision": record["revision"], "value": value}
     return host.request(
         "POST",
         extension_path(scratch, "mori.binding") + f"/bindings/{record['id']}/commit",
-        json={**body, **changes},
+        key=key,
+        json=body,
     )
 
 
@@ -58,3 +64,70 @@ async def test_commit_refuses_a_value_outside_the_control(host, scratch, program
     response = await commit(host, scratch, record, 2)
 
     assert response.status_code == 400, response.text
+
+
+async def test_commit_publishes_the_binding_with_the_request_key(host, scratch, program):
+    require(scratch, "mori.binding.commit")
+    record = await binding(host, scratch, program)
+    key = uuid4().hex
+
+    async with host.watch(
+        notebook_path(scratch) + "/events", params={"kinds": "mori.binding"}
+    ) as watch:
+        await watch.ready()
+        committed = await commit(host, scratch, record, 0.7, key=key)
+        frames = await watch.until(lambda frame: frame.event == "mori.binding")
+
+    assert committed.status_code == 200, committed.text
+    assert frames[-1].message()["mori.binding"] == committed.json()
+    assert frames[-1].message()["request_id"] == key
+
+
+async def test_commit_of_the_current_value_keeps_the_revision(host, scratch, program):
+    require(scratch, "mori.binding.commit")
+    record = await binding(host, scratch, program)
+
+    response = await commit(host, scratch, record, record["value"])
+
+    assert response.status_code == 200, response.text
+    assert response.json() == record
+
+
+async def test_commit_retry_returns_the_first_answer(host, scratch, program):
+    require(scratch, "mori.binding.commit")
+    record = await binding(host, scratch, program)
+    key = uuid4().hex
+    first = await commit(host, scratch, record, 0.6, key=key)
+    assert first.status_code == 200, first.text
+    newer = await commit(host, scratch, first.json(), 0.8)
+    assert newer.status_code == 200, newer.text
+
+    again = await commit(host, scratch, record, 0.6, key=key)
+
+    assert (again.status_code, again.json()) == (200, first.json())
+    problem(await commit(host, scratch, record, 0.7, key=key), 409, "conflict")
+
+
+async def test_commit_names_an_unknown_binding(host, scratch, program):
+    require(scratch, "mori.binding.commit")
+    record = await binding(host, scratch, program)
+
+    problem(await commit(host, scratch, {**record, "id": "missing"}, 0.6), 404, "not-found")
+
+
+async def test_stop_removes_the_bindings_before_the_runtime_stops(host, scratch, program):
+    require(scratch, "mori.binding.commit", "runtime.stop")
+    record = await binding(host, scratch, program)
+    path = notebook_path(scratch)
+
+    async with host.watch(path + "/events") as watch:
+        await watch.ready()
+        response = await host.request("DELETE", path + "/runtime")
+        assert response.status_code == 202, response.text
+        frames = await watch.until(ended)
+
+    names = [frame.event for frame in frames if frame.event in ("runtime", "mori.binding.removed")]
+    assert names[0] == "mori.binding.removed", "the runtime changed before its bindings left"
+    removed = [f.message()["id"] for f in frames if f.event == "mori.binding.removed"]
+    assert record["id"] in removed
+    problem(await commit(host, scratch, record, 0.6), 409, "no-runtime")

@@ -42,10 +42,12 @@ own and resolving its Python dependencies afresh depends on the day. Configure t
 mori implements the marimo [host protocol](https://github.com/marimo-team/marimo/blob/main/protocols/host/spec.md).
 Read the spec and the endpoint descriptions in the vendored
 [host protocol package](vendor/host-protocol/) before changing observable behavior.
-The [mori protocol guide](docs/protocol/guide.md) covers what mori adds: protocol
-features, which any host may serve and which have their own specs and conformance
-tests under `packages/@mori-protocol/features`, and host API extensions, which only
-mori's hosts and clients use. Carry data that belongs to a core object inside that
+The [mori protocol guide](docs/protocol/guide.md) covers what mori adds, all of it as
+host API extensions with their specs and conformance tests under
+`packages/@mori-protocol/extensions`. State a requirement in a spec with MUST, SHOULD,
+or MAY, and give each MUST a test. A pure test compares the contract with
+`packages/@mori-protocol/openapi.json`, so record a deliberate change with the command
+the failure names and review the difference as part of the change. Carry data that belongs to a core object inside that
 object's record, as a table travels in its output's mimebundle, so no client depends
 on the order records arrive in.
 marimo's reference host lives in `marimo/_core` and `marimo/_server/host` of the

@@ -47,6 +47,12 @@ async def test_a_project_guide_follows_its_agents_file(host, catalog):
             assert record["layer"] == "project"
             assert record["project_id"] == project["id"]
             assert record["body"] == body
+            path.write_text(body + " And once more.")
+            changed = await watch.until(
+                lambda frame: frame.event == "mori.guide"
+                and frame.message()["mori.guide"]["id"] == guide
+            )
+            assert changed[-1].message()["mori.guide"]["body"] == body + " And once more."
         finally:
             path.unlink()
         await watch.until(

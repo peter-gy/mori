@@ -1,29 +1,43 @@
 # Notebook app config
 
-A notebook's document carries `app_config`, the settings that travel with the file. The host protocol publishes it on the `document` record and leaves changing it to features. `mori.notebook.configure` replaces top-level keys under the app config's own etag, so clients can keep shared values there, such as the notebook's guidance for agents under [`mori.guide`](../guide/spec.md) and mori's canvas under [`mori.canvas`](../../config/canvas/spec.md).
+A notebook's document carries `app_config`, the settings that travel with the file. The host protocol publishes it on the `document` record and offers no way to change it. The `mori.notebook` extension adds `mori.notebook.configure`, which sets and removes top-level keys under the app config's own etag. Clients keep values they share there, such as the notebook's guidance for agents under [`mori.guide`](../guide/spec.md) and mori's canvas under [`mori.canvas`](../../config/canvas/spec.md).
+
+Capitalized MUST, MUST NOT, SHOULD, and MAY follow [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119). The [Effect module](../../src/extensions/config.ts) defines the schemas.
+
+## Request
 
 ```http
 POST /extensions/mori.notebook/notebooks/n1/app-config
 Content-Type: application/json
 Idempotency-Key: arrange-1
 
-{"base_etag":"ac-7f31","set":{"mori.canvas":{"version":1,"arrangement":"engines","positions":{},"frames":[]}}}
+{"base_etag":"ac-7f31","set":{"width":null,"mori.guide":"Keep costs in euros."},"remove":["app_title"]}
 ```
 
-`set` replaces the named top-level keys and leaves the others as they are. A null value removes its key. `base_etag` is the document's `app_config_etag` as the client last read it, or `*` to skip the check. The app config has its own etag, so a configure never conflicts with an edit to cells or the order, and an edit never conflicts with a configure.
+`base_etag` is the document's `app_config_etag` as the client last read it, or `*` to change whatever is there. `set` maps keys to their new values, and null is a value like any other. `remove` lists keys to take out.
 
-The host answers `200` with the same edit response `notebook.edit` returns, and publishes the new `document` with the request key on the notebook stream. Every attached client sees the change in that event, so a canvas arranged in one browser or by an agent moves in every other browser at once. The change counts like any other: the document's `etag` and `version` advance, and a host that saves explicitly writes it with the next `notebook.save`.
+- A request MUST name `set`, `remove`, or both, and MUST NOT name a key in both. The host MUST answer `invalid-request` otherwise.
+- The host MUST replace the keys in `set`, remove those in `remove`, and leave every other key as it is. A key in `remove` that the app config lacks is ignored.
+- The host MUST answer `200` with the edit response `notebook.edit` returns, and MUST publish the new `document` with the request's key.
+- The host MUST answer a retry with the same key and body with the first answer, and MUST refuse the key with another body as a `conflict`.
 
-A stale `base_etag` answers `412 precondition-failed` with `index` 0, a null `cell`, and the document as it now is. A client that changed only some keys rebases by applying its change to the app config in that document and sending it again with the new `app_config_etag`.
+The change counts like any other: the document's `etag` and `version` advance, and a host that saves explicitly writes it with the next `notebook.save`.
+
+## Concurrent changes
+
+- The host MUST refuse a `base_etag` that is neither `*` nor the current one with `412 precondition-failed`. The problem carries `index` 0, a null `cell`, and the document as it now is.
+- The app config has an etag of its own. An edit to cells or the order MUST NOT change it, and a configure MUST NOT change a cell's etag or the order's.
+
+A client that receives `412` SHOULD apply its change to the app config in the problem's document and send it again with that document's `app_config_etag`.
 
 ## Keys the host checks
 
-| Key            | Value                                                                                                                          |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `mori.canvas`  | A canvas as the [canvas schema](../../config/canvas/spec.md) defines it, or null. Anything else answers `400 invalid-request`. |
-| `mori.guide`   | Markdown text, or null. Anything else answers `400 invalid-request`.                                                           |
-| other `mori.*` | Owned by the host, such as the link state a composite host keeps in `mori.links`. Answers `403`.                               |
+| Key            | Value                                                                                                                 |
+| -------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `mori.canvas`  | A canvas as the [canvas schema](../../config/canvas/spec.md) defines it. Anything else MUST answer `invalid-request`. |
+| `mori.guide`   | Markdown text. Anything else MUST answer `invalid-request`.                                                           |
+| other `mori.*` | Owned by the host, such as the link state in `mori.links`. Setting or removing one MUST answer `forbidden`.           |
 
 Other keys, such as marimo's `width` or `app_title`, take any JSON value.
 
-The [conformance tests](conformance/test_config.py) replace and remove a key, send a stale etag, and send a malformed and a reserved key.
+The [conformance tests](conformance/test_config.py) hold a host to these requirements.

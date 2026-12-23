@@ -1,6 +1,8 @@
 # File import
 
-A project that imports files accepts an upload and registers a notebook for it. The [Effect module](../../src/extensions/files.ts) defines the schemas. The host that imports files supplies these routes, so a host without them answers `404`. `@mori/sql` serves them for CSV, TSV, JSON, Parquet, DuckDB, and SQLite files.
+A project that imports files accepts an upload and registers a notebook for it. `@mori/sql` serves these routes for CSV, TSV, JSON, Parquet, DuckDB, and SQLite files, and a host without them answers `404`.
+
+Capitalized MUST, MUST NOT, SHOULD, and MAY follow [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119). The [Effect module](../../src/extensions/files.ts) defines the schemas.
 
 | Operation            | Route                                                       |
 | -------------------- | ----------------------------------------------------------- |
@@ -11,7 +13,7 @@ A project lists each operation it grants in its `operations`. The host checks `m
 
 ## Formats
 
-`mori.files.formats` answers the extensions the project imports, a name people know each format by, and `max_bytes`, the largest file it accepts, as in the [formats example](fixtures/formats.json). A client offers only those extensions and refuses a larger file before it uploads.
+`mori.files.formats` answers the extensions the project imports, a name people know each format by, and `max_bytes`, the largest file it accepts, as in the [formats example](fixtures/formats.json). A client SHOULD offer only those extensions and refuse a larger file before it uploads.
 
 ## Import
 
@@ -23,13 +25,13 @@ Idempotency-Key: import-orders-1
 <the file's bytes>
 ```
 
-The body is the file itself, between one byte and `max_bytes`. The reply is the new notebook's record with status `201`, which the catalog stream also publishes with the request's key. The host stores the upload beside the project's files without overwriting any, and opens it read-only.
+The body is the file itself, between one byte and `max_bytes`. The host MUST answer with the new notebook's record and status `201`, and MUST publish it on the catalog stream with the request's key. It MUST store the upload in the project without overwriting a file, and opens it read-only.
 
-A retry with the same key, filename, and bytes answers the same record within the host's retry window. The bytes are part of the request's identity, so reusing a key for other bytes is a conflict.
+The host MUST answer a retry with the same key, filename, and bytes with the same notebook. The bytes are part of the request's identity, so it MUST refuse the key with other bytes as a `conflict`.
 
 ## Who answers what
 
-The host checks the project's permission before it reads the body, so a refused upload is never read.
+The host checks the project's permission before it reads the body. A refused upload MUST NOT register a notebook.
 
 | Status | Condition                                                                                                                                                                               |
 | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -39,3 +41,5 @@ The host checks the project's permission before it reads the body, so a refused 
 | 409    | A file with that name already exists in the project, or an idempotency key was reused with another file.                                                                                |
 | 413    | The body is larger than `max_bytes`.                                                                                                                                                    |
 | 501    | The host does not offer the operation.                                                                                                                                                  |
+
+The [conformance tests](conformance/test_files.py) hold a host to these requirements.

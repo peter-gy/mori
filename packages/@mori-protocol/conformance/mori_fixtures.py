@@ -1,9 +1,9 @@
-"""Check mori's protocol features on a running host through its HTTP and SSE interface.
+"""Check mori's host extensions on a running host through its HTTP and SSE interface.
 
 The plugin extends marimo's host conformance suite, whose `host` and `scratch`
 fixtures it uses. It validates mori's records and problems against the OpenAPI
 document that `@mori/protocol` prints, and gives each test the programs that produce
-a value, a table, an exportable table, a long text output, or a runtime binding in the
+a value, a table of one shape or another, a long text output, or a runtime binding in the
 host's engine, which `--mori-engine` names. A test skips when the scratch notebook does
 not offer its operation, and fails when the notebook offers it but the engine has no
 program that exercises it.
@@ -19,7 +19,7 @@ from uuid import uuid4
 
 import pytest
 from jsonschema import Draft202012Validator, FormatChecker
-from contract import accepted
+from contract import accepted, objects
 from test_host import create_cell, edit, finish_run, notebook_path, require, start
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -33,22 +33,46 @@ HURL_READ = "\n\n".join((
     "Authorization: Bearer {{js_token}}\nHTTP 200",
 ))
 
+# Three rows whose order by number, by text, and with a null all differ, and six rows of
+# a mebibyte each, which take more than one page.
+SPARSE = "SELECT 2 AS a, 'Two' AS b UNION ALL SELECT NULL, 'None' UNION ALL SELECT 10, 'Ten'"
+WIDE = "SELECT n, repeat('x', 1048576) AS text FROM range(6) AS numbers(n)"
+
 PROGRAMS: dict[str, dict[str, str]] = {
     "js": {
         "value": "const price = 17;",
         "table": 'const rows = [{ a: 1, b: "x" }, { a: 2, b: "y" }];\nrows',
+        "sparse": (
+            'const sparse = [{ a: 2, b: "Two" }, { a: null, b: "None" }, { a: 10, b: "Ten" }];\n'
+            "sparse"
+        ),
+        "wide": (
+            'const wide = Array.from({ length: 6 }, (_, n) => ({ n, text: "x".repeat(2 ** 20) }));\n'
+            "wide"
+        ),
         "long": 'const long = "x".repeat(20000);\nlong',
         "binding": "const rate = mori.live(0.5, { min: 0, max: 1, step: 0.1 });",
     },
     "lua": {
         "value": "local price = 17",
         "table": 'local rows = { { a = 1, b = "x" }, { a = 2, b = "y" } }\nrows',
+        "sparse": (
+            'local sparse = { { a = 2, b = "Two" }, { b = "None" }, { a = 10, b = "Ten" } }\n'
+            "sparse"
+        ),
+        "wide": (
+            "local wide = {}\n"
+            'for n = 1, 6 do wide[n] = { n = n, text = string.rep("x", 2 ^ 20) } end\n'
+            "wide"
+        ),
         "long": 'local long = string.rep("x", 20000)\nlong',
         "binding": "local rate = mori.live(0.5, { min = 0, max = 1, step = 0.1 })",
     },
     "sql": {
         "value": "price = 17",
         "table": "SELECT 1 AS a, 'x' AS b UNION ALL SELECT 2, 'y' ORDER BY a",
+        "sparse": SPARSE,
+        "wide": WIDE,
         "long": "long = '" + "x" * 20000 + "'",
     },
     # The Hurl host under test reads `price` from a JavaScript notebook through the host
@@ -58,15 +82,23 @@ PROGRAMS: dict[str, dict[str, str]] = {
     "hurl": {
         "value": HURL_READ + '\n[Captures]\nprice: jsonpath "$"',
         "table": "GET {{files}}/rows.json\nHTTP 200",
+        "sparse": "GET {{files}}/sparse.json\nHTTP 200",
+        "wide": "GET {{files}}/wide.json\nHTTP 200",
         "long": "GET {{files}}/long.txt\nHTTP 200",
     },
     "malloy": {
         "value": "##! experimental.givens\ngiven: price :: number is 17",
         "table": 'run: duckdb.sql("SELECT 1 AS a, \'x\' AS b UNION ALL SELECT 2, \'y\' ORDER BY a")',
+        "sparse": f'run: duckdb.sql("{SPARSE}")',
+        "wide": f'run: duckdb.sql("{WIDE}")',
     },
     "r": {
         "value": "price <- 17",
         "table": 'rows <- data.frame(a = c(1L, 2L), b = c("x", "y"))\nrows',
+        "sparse": (
+            'sparse <- data.frame(a = c(2L, NA, 10L), b = c("Two", "None", "Ten"))\nsparse'
+        ),
+        "wide": 'wide <- data.frame(n = 1:6, text = strrep("x", 2^20))\nwide',
         "long": 'long <- strrep("x", 20000L)\nlong',
         "binding": "rate <- mori$live(0.5, min = 0, max = 1, step = 0.1)",
     },
@@ -166,7 +198,7 @@ def program(pytestconfig: pytest.Config):
 
 
 async def ran(host, notebook: dict[str, Any], code: str) -> dict[str, Any]:
-    """Runs `code` in a new cell of a started runtime, and returns what it produced.
+    """Runs `code` in a new cell, on a runtime it starts when none is ready, and returns what it produced.
 
     The result holds the cell id, its completed execution, the execution's output,
     and the variables it bound, as a fresh snapshot of the notebook stream shows them.
@@ -176,8 +208,10 @@ async def ran(host, notebook: dict[str, Any], code: str) -> dict[str, Any]:
     cell = "c" + uuid4().hex[:8]
     answer = accepted(await edit(host, path, [create_cell(cell, code)]), 200, "EditResponse")
     async with host.watch(path + "/events") as watch:
-        await watch.ready()
-        await start(host, path, watch)
+        opened = await watch.ready()
+        runtimes = objects(opened, "runtime")
+        if not any(runtime["state"]["status"] == "ready" for runtime in runtimes):
+            await start(host, path, watch)
         key = uuid4().hex
         run = accepted(
             await host.request(

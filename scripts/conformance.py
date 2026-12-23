@@ -1,7 +1,7 @@
-"""Run marimo's live conformance suite and mori's feature suites against a disposable mori host.
+"""Run marimo's live conformance suite and mori's extension suites against a disposable mori host.
 
 marimo's suite checks the host protocol and its experimental features. Each mori
-protocol feature keeps its own tests under `packages/@mori-protocol/features/<feature>/
+extension keeps its own tests under `packages/@mori-protocol/extensions/<name>/
 conformance`, which run against the same host with the programs `--mori-engine` picks.
 
 The Hurl host's programs read a value from a JavaScript host this script serves beside
@@ -104,7 +104,7 @@ def main():
         env = {**os.environ, "XDG_STATE_HOME": str(root / "state")}
         subprocess.run([*cli, "examples", str(root)], check=True, env=env)
         target = root / engine
-        options = ["--python", str(checkout)] if engine == "compose" else []
+        options = {"compose": ["--python", str(checkout)], "sql": ["--allow-import"]}.get(engine, [])
         processes = []
         try:
             if engine == "hurl":
@@ -112,6 +112,12 @@ def main():
                 _, js = wait_for_record(root, "mori-js", processes[-1])
                 (root / "files").mkdir()
                 (root / "files" / "rows.json").write_text('[{"a": 1, "b": "x"}, {"a": 2, "b": "y"}]')
+                (root / "files" / "sparse.json").write_text(
+                    '[{"a": 2, "b": "Two"}, {"a": null, "b": "None"}, {"a": 10, "b": "Ten"}]'
+                )
+                (root / "files" / "wide.json").write_text(
+                    json.dumps([{"n": n, "text": "x" * 2**20} for n in range(6)])
+                )
                 (root / "files" / "long.txt").write_text("x" * 20000)
                 env["js_token"] = js["token"]
                 options = [

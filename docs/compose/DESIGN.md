@@ -62,7 +62,7 @@ in a JavaScript worker.
 
 Later slices add owned Python, **link cells** that import sampled values from notebooks on
 other hosts under an explicit grant, Arrow tables, and two mori-defined experimental
-additions: the `values` feature, which reads a variable's value at a revision, and the
+additions: the `mori.value` extension, which reads a variable's value at a revision, and the
 `composite` extension, which publishes the state of a composite notebook's engines, links,
 and transfers.
 
@@ -76,7 +76,7 @@ and transfers.
 | Identity                             | Public ids minted by the composite. File path and variable name for anything durable, resolved per host session                                                                                                                | [2.7](#27-identity-and-addressing)                        |
 | Runs and freshness                   | A run plans against its accepted document and the matching analysis, executes as engine segments in a run-owned scope, and stamps `depends_on` with composite revisions                                                        | [3](#3-execution-and-freshness)                           |
 | Data plane                           | Export cells capture values inside the managed evaluation into a spool the composite process owns. Bridges materialize a fresh copy whenever the revision an engine reads changes. Links sample their sources                  | [4](#4-the-data-plane)                                    |
-| Protocol surface                     | The stable protocol unchanged. `values` and `composite` are mori features, needed from slice 3                                                                                                                                 | [5](#5-protocol-surface)                                  |
+| Protocol surface                     | The stable protocol unchanged. `mori.value` and `mori.composite` are mori extensions, needed from slice 3                                                                                                                      | [5](#5-protocol-surface)                                  |
 
 ## 1. Principles
 
@@ -86,7 +86,7 @@ here.
 
 | Principle                                                                                                                                                  | Source                                                                       | Consequence for composites                                                                                                                                                                      |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A small stable core. New surface goes behind `defineFeature` with its own spec, fixtures, and conformance, and CI fails on a change to the stable document | `protocols/host/README.md`, `experimental/README.md`, #11416, #12050, #11818 | Composite notebooks use the stable protocol unchanged. Value reads and composite state are mori features                                                                                        |
+| A small stable core. New surface goes behind `defineFeature` with its own spec, fixtures, and conformance, and CI fails on a change to the stable document | `protocols/host/README.md`, `experimental/README.md`, #11416, #12050, #11818 | Composite notebooks use the stable protocol unchanged. Value reads and composite state are mori extensions                                                                                      |
 | Objects have ids and lifecycles that belong to the host                                                                                                    | #11179                                                                       | Engine notebooks, transfers, and links belong to the composite host, and every one has an owner that releases it                                                                                |
 | At most one runtime per notebook. A fork with its own document or runtime is another notebook                                                              | spec, Runtimes and attachments                                               | One composite runtime made of private engine runtimes. A fork owns its own engine notebooks                                                                                                     |
 | Capabilities are permissions, independent of transient state                                                                                               | spec, Capabilities, #11783                                                   | Each mori operation has its own permission, checked whatever the HTTP method                                                                                                                    |
@@ -1366,7 +1366,7 @@ version, so a policy change never serves an old conversion.
 
 From slice 3, link cells read sources. A source on a mori host is read with `mori.value.read`
 under the grant's permission. The response's `Mori-Capture` header says how the bytes were
-taken ([5.2](#52-the-values-feature)), and a link records it with the digest, the capture time,
+taken ([5.2](#52-the-morivalue-extension)), and a link records it with the digest, the capture time,
 and the source revision.
 
 A source on stock marimo has no value endpoint. A grant that includes `runtime.execute`
@@ -1407,10 +1407,10 @@ private notebooks.
 
 Later slices add a feature and an extension of mori's own.
 
-| Addition              | Adds                                                                                        | Offered by                               | From    |
-| --------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------- | ------- |
-| `values` feature      | the notebook endpoint `mori.value.read`, the problems `stale-revision` and `not-acceptable` | `@mori/sql`, `@mori/js`, `@mori/compose` | slice 3 |
-| `composite` extension | the objects `mori.composite`, `mori.links`, and `mori.segment`                              | `@mori/compose`                          | slice 5 |
+| Addition               | Adds                                                                                        | Offered by                               | From    |
+| ---------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------- | ------- |
+| `mori.value` extension | the notebook endpoint `mori.value.read`, the problems `stale-revision` and `not-acceptable` | `@mori/sql`, `@mori/js`, `@mori/compose` | slice 3 |
+| `composite` extension  | the objects `mori.composite`, `mori.links`, and `mori.segment`                              | `@mori/compose`                          | slice 5 |
 
 mori names its additions inside its own namespace, extending the rule the spec gives for
 custom event types: operations `mori.<object>.<action>`, object kinds `mori.<object>`,
@@ -1418,91 +1418,11 @@ problem types `urn:mori:problem:<kind>`, and custom events `mori.<area>.<event>`
 auditor's `mori.audit.completed` already is. Errors and diagnostics keep the protocol's open
 `kind` and set `source: "mori"`.
 
-### 5.2 The `values` feature
+### 5.2 The `mori.value` extension
 
-`packages/@mori-protocol/src/features/values.ts`, from which `makeHostContract` derives the
-path, the query parameters, and both success media types:
-
-```ts
-import { Schema } from "effect";
-import { HttpApiEndpoint, HttpApiError, HttpApiSchema, OpenApi } from "effect/http-api";
-import { defineFeature } from "@marimo-team/host-protocol/experimental";
-import * as Problems from "@marimo-team/host-protocol/Problems";
-import { ExecutionId, NotebookId, Variable } from "@marimo-team/host-protocol/Schemas";
-
-export const Encoding = Schema.Literals(["arrow", "json"]).annotate({
-  identifier: "ValueEncoding",
-});
-
-export const mediaTypes = {
-  arrow: "application/vnd.apache.arrow.stream",
-  json: "application/json",
-} as const;
-
-export class StaleRevisionProblem extends HttpApiError.Problem<StaleRevisionProblem>()(
-  "StaleRevisionProblem",
-  { type: "urn:mori:problem:stale-revision", status: 412, title: "Stale revision" },
-  {
-    variable: Schema.NullOr(Variable).annotateKey({
-      description: "The variable bound to the name now, or null when no variable is.",
-    }),
-  },
-  { description: "The name does not hold the requested revision." },
-) {}
-
-export class NotAcceptableProblem extends HttpApiError.Problem<NotAcceptableProblem>()(
-  "NotAcceptableProblem",
-  { type: "urn:mori:problem:not-acceptable", status: 406, title: "Not acceptable" },
-  {
-    encodings: Schema.Array(Encoding).annotateKey({
-      description:
-        "The encodings the host can produce for this value. Empty when none.",
-    }),
-  },
-  {
-    description:
-      "The host cannot encode the value in a media type the request accepts.",
-  },
-) {}
-
-export const ReadValue = HttpApiEndpoint.get(
-  "readValue",
-  "/notebooks/:notebook_id/value",
-  {
-    params: Schema.Struct({ notebookId: NotebookId }).pipe(
-      Schema.encodeKeys({ notebookId: "notebook_id" }),
-    ),
-    query: Schema.Struct({
-      name: Schema.String,
-      executionId: ExecutionId,
-      update: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-    }).pipe(
-      Schema.encodeKeys({
-        name: "name",
-        executionId: "execution_id",
-        update: "update",
-      }),
-    ),
-    headers: Schema.Struct({ accept: Schema.optionalKey(Schema.String) }),
-    success: [
-      HttpApiSchema.StreamUint8Array({
-        contentType: [mediaTypes.arrow, mediaTypes.json],
-      }).pipe(HttpApiSchema.status(200)),
-    ],
-    error: [
-      ...Problems.Common.members,
-      Problems.UnsupportedOperationProblem,
-      Problems.NoRuntimeProblem,
-      StaleRevisionProblem,
-      NotAcceptableProblem,
-    ],
-  },
-)
-  .annotate(OpenApi.Identifier, "mori.value.read")
-  .annotate(OpenApi.Summary, "Read a variable's value at a revision");
-
-export default defineFeature({ notebook: { endpoints: [ReadValue] } });
-```
+[`values.ts`](../../packages/@mori-protocol/src/extensions/values.ts) declares
+`mori.value.read` at `GET /extensions/mori.value/notebooks/:notebook_id/value`, from which
+the contract derives the path, the query parameters, and both success media types.
 
 Behavior, in the spec's terms:
 
@@ -1530,7 +1450,7 @@ the encoding the backend chose, as its `events` route answers with `text/event-s
 
 ### 5.3 The `composite` extension
 
-The [feature spec](../../packages/@mori-protocol/extensions/composite/spec.md) defines each
+The [extension spec](../../packages/@mori-protocol/extensions/composite/spec.md) defines each
 object's identity, lifetime, and reset behavior, with a stream example its tests decode.
 
 `mori.composite` is one record per composite notebook on the catalog and notebook streams,
@@ -1609,14 +1529,14 @@ client that handles its removals.
 
 ### 5.4 Composing and shipping the contract
 
-The vendored package exports the contract builder, marimo's features, and `defineFeature`
-from its experimental entrypoint (#12074). Hosts compose them:
+The vendored package exports the contract builder and marimo's features from its
+experimental entrypoint (#12074). Hosts compose them with mori's extensions:
 
 ```ts
 // packages/@mori-protocol/src/Contract.ts
 import { features, makeHostContract } from "@marimo-team/host-protocol/experimental";
 import composite from "./extensions/composite.ts";
-import values from "./features/values.ts";
+import values from "./extensions/values.ts";
 
 export const { Api: HostApi, events } = makeHostContract([
   ...features,
@@ -1628,8 +1548,8 @@ export const Api = HostApi.prefix(basePath);
 ```
 
 - **Hosts** build their routes from `Api`. Routing metadata, which object kinds each stream
-  carries and which are removable, derives from the exported `/Objects` list plus each
-  feature's `objects`, since `events` exposes only the derived unions and `ObjectKind`.
+  carries and which events each has, derives from the exported `/Objects` list plus each
+  extension's `objects`, since `events` exposes only the derived unions and `ObjectKind`.
 - **Clients** decode with open unions. `makeHostContract` decodes SSE frames into the closed
   union of known events (`sseEvents` in `internal/http.ts`), so a client builds its own
   `HttpApi` from `Host.group` and `Notebook.group` with an `UnknownEvent` member that admits

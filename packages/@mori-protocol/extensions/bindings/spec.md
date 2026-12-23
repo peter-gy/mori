@@ -2,7 +2,9 @@
 
 A runtime binding exposes a value that a client can change while an engine runs. A game can publish its gravity as a number and apply the next value to the same world. The source document keeps the starting gravity.
 
-A client opens the notebook event stream. A ready runtime can publish this object under the event name `mori.binding` and the matching data key.
+Capitalized MUST, MUST NOT, SHOULD, and MAY follow [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119). The [Effect module](../../src/extensions/bindings.ts) defines the schemas.
+
+A ready runtime publishes each binding on the notebook stream as a `mori.binding` record.
 
 ```json
 {
@@ -14,20 +16,20 @@ A client opens the notebook event stream. A ready runtime can publish this objec
 }
 ```
 
-A binding id starts with an ASCII letter or underscore, followed by ASCII letters, digits, underscores, periods or hyphens. It identifies one input throughout a runtime generation. A runtime declares its bindings when it first becomes ready. A declaration fixes the control and sets revision zero.
+An id starts with an ASCII letter or underscore, followed by ASCII letters, digits, underscores, periods, or hyphens. It names one input for as long as its runtime lives. A runtime declares its bindings when it becomes ready, which fixes each `control` and sets `revision` to zero.
 
 | Control kind | Accepted value                                                                                                                                                                          |
 | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `number`     | A finite number between `min` and `max`, inclusive, on the grid `min + k × step` for a nonnegative integer `k`. The positive step and the value use their decimal JSON representations. |
 | `boolean`    | A JSON boolean.                                                                                                                                                                         |
 | `text`       | A JSON string.                                                                                                                                                                          |
-| `json`       | Any JSON value, including an object, array or null.                                                                                                                                     |
+| `json`       | Any JSON value, including an object, array, or null.                                                                                                                                    |
 
-Structured controls such as a matrix editor declare `kind: "json"` so a generic client can read and edit their value. A specialized client can present the same value with its own renderer. These four kinds are the closed set for this feature.
+A structured control such as a matrix editor declares `json`, so a generic client can read and edit its value and a specialized one can draw it. A published `value` MUST be one its `control` accepts.
 
 ## Commit
 
-A client checks for `mori.binding.commit` in the host and notebook operations. It captures the runtime id and revision when a gesture starts. Releasing the control sends the proposed value with a fresh request key.
+A client checks for `mori.binding.commit` in the notebook's operations. It captures the runtime id and revision when a gesture starts, and sends the new value when the gesture ends.
 
 ```http
 POST /extensions/mori.binding/notebooks/n1/bindings/gravity/commit
@@ -37,22 +39,29 @@ Idempotency-Key: adjust-gravity-1
 {"runtime_id":"rt-example","revision":0,"value":10.5}
 ```
 
-The host checks the binding and its declared domain, then asks the backend to apply the value. On success it publishes the new binding with the request key and responds with HTTP 200 and the same binding. A same-named bound variable advances its revision. The backend chooses whether it needs dependent evaluations, using the ordinary runtime-origin queue. A matching request for the current value returns it immediately and preserves its revision.
+- A client MUST send the runtime id and revision the gesture started from, and MUST reuse its key when it sends the same commit again.
+- The host MUST refuse a value the `control` does not accept, and MUST refuse a commit whose runtime or revision is no longer the binding's.
+- When the engine accepted the value, the host MUST publish the binding with the next revision and the request's key, and MUST answer `200` with that binding. A bound variable of the same name advances its revision too.
+- A commit of the value the binding already holds MUST answer with the binding at its current revision.
+- The host MUST answer a retry with the same key and body with the first answer, also after a newer revision was published. It MUST refuse the key with another body as a `conflict`.
 
-The host authorizes each call before validating the request or serving a receipt. Retrying the same request with its key within the host's retry window returns the original success, including after a newer revision is published. Reusing the key with different parameters is a conflict.
+The engine chooses which cells to evaluate again. The host queues them as a run of runtime origin.
 
-| Status | Condition                                                                                                                                                 |
-| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 400    | Invalid request or a value the control or engine rejects.                                                                                                 |
-| 403    | The host offers commits and this notebook does not permit them.                                                                                           |
-| 404    | Unknown notebook, or unknown binding in the requested ready runtime.                                                                                      |
-| 409    | Runtime unavailable, starting or stopping, or an idempotency key collision.                                                                               |
-| 412    | A different ready runtime or revision superseded the gesture. The problem includes the current binding, or null when the replacement has no such binding. |
-| 500    | An unexpected backend failure. The host ends that runtime because the outcome of its mutation is unknown.                                                 |
-| 501    | The host does not offer the operation.                                                                                                                    |
+| Status | Problem                 | Condition                                                                                                                  |
+| ------ | ----------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| 400    | `invalid-request`       | A malformed request, or a value the control or the engine refuses.                                                         |
+| 403    | `forbidden`             | The host offers commits and this notebook does not permit them.                                                            |
+| 404    | `not-found`             | No such notebook, or no such binding in the ready runtime.                                                                 |
+| 409    | `no-runtime`            | The runtime is starting, stopping, or ended, or the notebook has none.                                                     |
+| 409    | `conflict`              | The key was used with another commit.                                                                                      |
+| 412    | `mori:stale-binding`    | The binding has another runtime or revision. `binding` is the binding as it now is, or null when the new runtime has none. |
+| 500    | `internal`              | The engine failed without an answer. The host ends that runtime, because whether the value was applied is unknown.         |
+| 501    | `unsupported-operation` | The host does not offer the operation.                                                                                     |
 
-## Snapshot and reset
+## Lifetime
 
-Each notebook snapshot includes the current bindings of its ready runtime, including for readers with read access. Commits update the object in place. Each binding emits `mori.binding.removed` before its runtime stops accepting input or is removed. A new runtime can reuse an id at revision zero. Clients must match both generation and revision. Stream reset discards the client's prior objects and rebuilds them from the new snapshot.
+- A notebook snapshot MUST carry the current bindings of the ready runtime.
+- The host MUST send `mori.binding.removed` for each binding before it publishes the runtime as anything but `ready`.
+- A new runtime MAY declare the same id again at revision zero, so a client compares the runtime id and the revision.
 
-The [TLA+ model](Binding.tla) and its [finite configuration](Binding.cfg) exercise competing edits, delayed delivery, retry, and runtime replacement. The [core HTTP tests](../../../@mori-core/tests/Http.integration.test.ts) drive commits through the served API. The [conformance tests](conformance/test_bindings.py) commit a value, commit again from a superseded gesture, and commit a value outside the control on any host that advertises the operation.
+The [TLA+ model](Binding.tla) and its [configuration](Binding.cfg) check competing edits, delayed delivery, retries, and runtime replacement. The [conformance tests](conformance/test_bindings.py) hold a host to these requirements, and the [client tests](../../../@mori-view/tests/Bindings.test.ts) cover the captured revision and the reused key.

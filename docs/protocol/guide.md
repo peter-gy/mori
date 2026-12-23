@@ -2,7 +2,9 @@
 
 mori serves SQL, JavaScript, Lua, Malloy, HTTP, R, and composite notebooks over the [marimo host protocol](https://github.com/marimo-team/marimo/blob/0daeb3a54395f6cc4841ddf96460097daf1cbf15/protocols/host/guide.md), the contract between a program that owns reactive notebooks (the host) and the programs that work with them (clients). marimo's [guide](https://github.com/marimo-team/marimo/blob/0daeb3a54395f6cc4841ddf96460097daf1cbf15/protocols/host/guide.md) and [specification](https://github.com/marimo-team/marimo/blob/0daeb3a54395f6cc4841ddf96460097daf1cbf15/protocols/host/spec.md) define the core: records, streams, operations, etags, and the notebook model. This guide covers what mori adds on top and how each addition keeps the core's rules.
 
-A mori addition is either a **protocol feature** or a **host API extension**. A feature is a candidate shared contract that any host may serve and any client, agents included, may rely on. Each one has a spec and conformance tests that run against every host that advertises it. An extension is internal to mori's hosts and mori's own clients: the web app, the CLI, and the agent toolkit. The contract for both lives in [@mori/protocol](../../packages/@mori-protocol/README.md).
+Everything mori adds is a **host API extension**, named `mori.<name>`. An extension declares the records it publishes and the operations it serves, mounts its routes under `/extensions/mori.<name>/`, and has a spec and conformance tests that run against every mori host that serves it. The contract lives in [@mori/protocol](../../packages/@mori-protocol/README.md).
+
+An extension becomes a candidate for the host protocol itself when a host or a client outside mori needs to rely on the same behavior.
 
 ## Working with a mori host
 
@@ -51,18 +53,25 @@ after an edit:     growth   ✎ outdated (edited)
                    revenue  ✎ outdated (edited): growth comes from cell growth, which is outdated
 ```
 
-## Protocol features
+## The extensions
 
-Every feature lives in [`packages/@mori-protocol/src/features`](../../packages/@mori-protocol/src/features) with its spec and conformance tests under [`packages/@mori-protocol/features`](../../packages/@mori-protocol/features). `scripts/conformance.py` runs them after marimo's suite against every mori host, so a host that advertises an operation is held to its spec.
+Each extension's schemas are in [`src/extensions`](../../packages/@mori-protocol/src/extensions), and its spec, examples, and conformance tests in [`extensions/<name>`](../../packages/@mori-protocol/extensions). `scripts/conformance.py` runs the tests after marimo's suite, so a host that lists an operation is held to its spec.
 
-| Feature                             | Objects and their lifetime                                                   | Operations                                    | Why it is shared                                                                 |
-| ----------------------------------- | ---------------------------------------------------------------------------- | --------------------------------------------- | -------------------------------------------------------------------------------- |
-| [`mori.value`][values]              | none, a read addresses a variable revision the stream published              | `mori.value.read`                             | Links, agents, and any client read a value without parsing an output's HTML.     |
-| [`mori.relation`][rel]              | a table descriptor inside the `output` that shows it, as long as that output | `mori.relation.query`, `mori.relation.export` | Any client pages, filters, profiles, and exports a large result.                 |
-| [`mori.output`][output]             | a preview inside a capped text `output`, as long as that output              | `mori.output.read`                            | Any client reads the whole of a long log or query result.                        |
-| [`mori.binding`][binding]           | `mori.binding`, one per live value while its runtime is ready                | `mori.binding.commit`                         | A slider, an agent, or a test changes a running engine's value under a revision. |
-| [`mori.guide`][guide]               | `mori.guide` on the catalog stream, as long as its host declares it          | none, a notebook adds its own in `app_config` | Every agent client gives an agent the same rules for a host's notebooks.         |
-| [`mori.notebook.configure`][config] | none, it changes the `document`                                              | `mori.notebook.configure`                     | The core publishes `app_config` and offers no way to change it under an etag.    |
+An operation's id starts with its extension's name. Its route mounts under `/extensions/<extension>/notebooks/:notebook_id`, or under `/extensions/<extension>/projects/:project_id` when it works on a whole project.
+
+| Extension                     | Objects and their lifetime                                                                                        | Operations                                                                          | What it is for                                                                           |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| [`mori.value`][values]        | none, a read addresses a variable revision the stream published                                                   | `mori.value.read`                                                                   | Links and agents read a value without parsing an output's HTML.                          |
+| [`mori.relation`][rel]        | a table descriptor inside the `output` that shows it, as long as that output                                      | `mori.relation.query`, `mori.relation.export`                                       | Clients page, filter, profile, and export a large result.                                |
+| [`mori.output`][output]       | a preview inside a capped text `output`, as long as that output                                                   | `mori.output.read`                                                                  | Clients read the whole of a long log or query result.                                    |
+| [`mori.binding`][binding]     | `mori.binding`, one per live value while its runtime is ready                                                     | `mori.binding.commit`                                                               | A slider, an agent, or a test changes a running engine's value under a revision.         |
+| [`mori.notebook`][config]     | none, it changes the `document`                                                                                   | `mori.notebook.configure`                                                           | Clients change `app_config`, which the core publishes and offers no operation for.       |
+| [`mori.guide`][guide]         | `mori.guide` on the catalog stream, as long as its host declares it                                               | none, a notebook adds its own in `app_config`                                       | Every agent client gives an agent the same rules for a host's notebooks.                 |
+| [`mori.syntax`][syntax]       | `mori.syntax`, one per document revision, published inside that revision's change group                           | none                                                                                | Parameter controls and editors read a cell without guessing its language.                |
+| [`mori.composite`][composite] | `mori.composite` and `mori.links` per document revision, `mori.segment` per engine step of a run, removed with it | none                                                                                | Clients show how a composite host splits a run across engines and samples linked values. |
+| [`mori.sql`][sql]             | none                                                                                                              | `mori.sql.catalog`, `.catalog.query`, `.preview`, `.selection`, `.sources`, `.join` | The SQL editor, the catalog browser, and joins of a project's data notebooks.            |
+| [`mori.files`][files]         | none                                                                                                              | `mori.files.formats`, `mori.files.import`                                           | The web app imports a file dropped onto a SQL project.                                   |
+| [`mori.http`][http]           | an HTTP exchange inside the `output` that shows it, as long as that output                                        | none                                                                                | Clients show the request behind an output and when its response expires.                 |
 
 ### Reading a value
 
@@ -77,7 +86,7 @@ Accept: application/json
 HTTP/1.1 200 OK
 Content-Type: application/json
 Mori-Capture: sample
-Mori-Digest: 4ec9599fc203d176a301536c2e091a19bc852759b255bd6818810a42c5fed14a
+Mori-Digest: 4523540f1504cd17100c4835e85b7eefd49911580f8efff0599a8f283be6b9e3
 
 17
 ```
@@ -134,26 +143,14 @@ The host publishes the binding at revision 1 with the request key and reruns its
 POST /extensions/mori.notebook/notebooks/n1/app-config
 Idempotency-Key: arrange-1
 
-{"base_etag":"ac-7f31","set":{"mori.guide":"Read the orders table before you write SQL."}}
+{"base_etag":"ac-7f31","set":{"mori.guide":"Read the orders table before you write SQL."},"remove":["app_title"]}
 ```
 
-`set` replaces top-level keys and a null removes one. The app config has its own etag, so a configure never conflicts with a cell edit. A host checks the keys in namespaces it owns. [Spec](../../packages/@mori-protocol/extensions/config/spec.md)
-
-## Host API extensions
-
-Every extension lives in [`packages/@mori-protocol/src/extensions`](../../packages/@mori-protocol/src/extensions) and follows marimo's host extension conventions: it is named in mori's namespace, and its routes mount under `/extensions/<name>/notebooks/:notebook_id`, or `/extensions/<name>/projects/:project_id` for an operation on a whole project. mori's [`defineHostExtension`](../../packages/@mori-protocol/src/defineHostExtension.ts) declares them on top of marimo's `defineFeature`, because marimo's own helper takes the `marimo.` namespace and one notebook record.
-
-| Extension                     | Objects and their lifetime                                                                                        | Operations                                                                          | Why only mori's clients need it                                                             |
-| ----------------------------- | ----------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| [`mori.syntax`][syntax]       | `mori.syntax`, one per document revision, published inside that revision's change group                           | none                                                                                | It drives mori's parameter controls and editor languages. marimo reads Python itself.       |
-| [`mori.composite`][composite] | `mori.composite` and `mori.links` per document revision, `mori.segment` per engine step of a run, removed with it | none                                                                                | It exposes how mori's composite host splits a run across engines and samples linked values. |
-| [`mori.sql`][sql]             | none                                                                                                              | `mori.sql.catalog`, `.catalog.query`, `.preview`, `.selection`, `.sources`, `.join` | It serves mori's SQL editor, catalog browser, and joins of a project's data notebooks.      |
-| [`mori.files`][files]         | none                                                                                                              | `mori.files.formats`, `mori.files.import`                                           | It serves the web app's file drop onto a SQL project.                                       |
-| [`mori.http`][http]           | an HTTP exchange inside the `output` that shows it, as long as that output                                        | none                                                                                | It drives mori's output header and expiry label. Stock clients draw the output without it.  |
+`set` replaces top-level keys and `remove` takes keys out. The app config has its own etag, so a configure never conflicts with a cell edit. A host checks the keys in namespaces it owns. [Spec](../../packages/@mori-protocol/extensions/config/spec.md)
 
 ### Client configuration in the app config
 
-`mori.canvas` is a document configuration schema private to mori's clients, kept in `app_config["mori.canvas"]` and written with `mori.notebook.configure`. It has no endpoint or stream object of its own, so it is neither a feature nor an extension: the config feature carries it, and the [canvas spec][canvas] defines its shape for mori's web canvas and the agent's renders. A host that does not offer `mori.notebook.configure`, such as `marimo edit`, keeps none, and mori's clients keep the canvas of a notebook file beside it in `layouts/<notebook>.canvas.json`.
+`mori.canvas` is a document configuration schema private to mori's clients, kept in `app_config["mori.canvas"]` and written with `mori.notebook.configure`. It travels in the `document` record that `mori.notebook.configure` writes, and the [canvas spec][canvas] defines its shape for mori's web canvas and the agent's renders. A host that does not offer `mori.notebook.configure`, such as `marimo edit`, keeps none, and mori's clients keep the canvas of a notebook file beside it in `layouts/<notebook>.canvas.json`.
 
 ### Cell syntax and document groups
 
@@ -188,23 +185,28 @@ An output an HTTP cell made describes the request and response behind it under `
 
 ## Building on the contract
 
-The contract is Effect [`HttpApi`](https://effect.website/docs/v4/api/effect/http-api/HttpApi), the same way marimo declares `Host.Api`. [`Contract.ts`](../../packages/@mori-protocol/src/Contract.ts) composes marimo's experimental features with mori's features and extensions.
+The contract is Effect [`HttpApi`](https://effect.website/docs/v4/api/effect/http-api/HttpApi), the same way marimo declares `Host.Api`. [`Contract.ts`](../../packages/@mori-protocol/src/Contract.ts) composes marimo's experimental features with mori's extensions.
 
 - `Api` is what every mori host serves through `@mori/core`, which type-checks its handlers with `HttpApiBuilder`. A host package serves an extension's routes beside it with `Feature.make`, such as `@mori/sql` with `SqlApi` and `FilesApi`.
 - `ClientApi` adds every extension group, including stock marimo extensions (`marimo.breakpoints` and `marimo.configuration`), and admits unknown SSE event names alongside validated known records. `@mori/protocol/Client` builds an Effect client from it with `HttpApiClient`, decodes unrecognized `application/problem+json` types into `UnknownProblem`, and `proxyAllowlist` derives the gateway's forwarded request headers and response media types directly from `OpenApi.fromApi(ClientApi)`.
-- `bun run --cwd packages/@mori-protocol openapi` prints the OpenAPI document, which the conformance suites validate records and replies against.
+- `bun run --cwd packages/@mori-protocol openapi` prints the OpenAPI document, which the conformance suites validate records and replies against. With `--mori` it prints the part mori adds: the extension routes, the stream records, and every schema they are made of.
+- [`openapi.json`](../../packages/@mori-protocol/openapi.json) records that part. A test fails when the contract and the record differ, and names the command that records a deliberate change.
+- `eventNames` lists the events an object definition declares, from its `put`, `patch`, `post`, and `delete`, and `kindOf` reads the object's kind back from an event name.
 - The agent toolkit reflects `ClientApi` with `HttpApi.reflect`: every operation gets a tool named after its id, described by its summary, and targeted by its route, and the toolkit fails to load when an operation has none. [@mori/agent](../../packages/@mori-agent/README.md)
 
-### Adding a feature or an extension
+### Adding an extension
 
-Start from the notebook objects the addition touches, their lifetimes, and the operations a client requests. Choose a feature when independent hosts and clients, agents included, need the behavior: define it with `defineFeature` in `src/features`, add its spec and conformance tests under `features/<feature>`, and list it in `Contract.ts`. Choose an extension when only mori's hosts and clients need it: define it with `defineHostExtension` in `src/extensions` and its spec under `extensions/<name>`. Either way, data that belongs to a core object travels inside that object's record, such as metadata in an output's mimebundle, and a separate record names its owner and is removed with it.
+1. Start from the notebook objects the addition touches, their lifetimes, and the operations a client requests. Data that belongs to a core object travels inside that object's record, such as metadata in an output's mimebundle. A record of its own names its owner and is removed with it.
+2. Declare it with [`defineHostExtension`](../../packages/@mori-protocol/src/defineHostExtension.ts) in `src/extensions/<name>.ts`, and list it in `Contract.ts`. marimo's helper of the same name takes the `marimo.` namespace and one notebook record, so mori has its own on top of marimo's `defineFeature`.
+3. Give every schema an `identifier` and a description, and every property a description with `annotateKey`. Brand an opaque token by what it identifies.
+4. Write `extensions/<name>/spec.md` with MUST for a requirement, SHOULD for a recommendation, and MAY for an option. Put a conformance test beside it for each MUST on a host, and a TypeScript test for each one only a client can break.
+5. Record the contract with the command the failing test names.
 
 ## Glossary
 
 [README Terms](../../README.md#terms) defines the words the web app, the CLI, and these docs share, such as document, stale, and transfer. This list covers the protocol's own records.
 
-- A **protocol feature** is a mori addition that any host may serve and any client may rely on, with its own spec and conformance tests.
-- A **host API extension** is a mori addition internal to mori's hosts and clients, mounted under `/extensions/<name>/`.
+- A **host API extension** is something mori adds to the host protocol, named `mori.<name>`, with its routes under `/extensions/mori.<name>/` and its own spec and conformance tests.
 - A **mimebundle** is media of type `application/vnd.marimo+mimebundle` whose data maps media types to representations of one value, with metadata under `__metadata__` or, in marimo's tuple shape, in a second element. A client draws the representation it knows best.
 - A **table descriptor** is the `mori.relation` metadata in a table output's mimebundle: the table's revision, columns, row count, and export formats.
 - A **preview** is the `mori.preview` metadata in a capped text output's mimebundle, which names the full text's revision and size.

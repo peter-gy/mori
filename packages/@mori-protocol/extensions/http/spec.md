@@ -1,6 +1,8 @@
 # HTTP exchanges
 
-A host whose cells send HTTP requests describes the exchange an output shows under `mori.http` in the output's [mimebundle](../../src/Bundle.ts) metadata. The [Hurl host](../../../@mori-hurl/README.md) does this for every response it shows. The [Effect module](../../src/extensions/http.ts) defines the schema.
+A host whose cells send HTTP requests describes the exchange an output shows under `mori.http` in the output's [mimebundle](../../src/Bundle.ts) metadata. The [Hurl host](../../../@mori-hurl/README.md) does this for every response it shows.
+
+Capitalized MUST, MUST NOT, SHOULD, and MAY follow [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119). The [Effect module](../../src/extensions/http.ts) defines the schema.
 
 ```json
 {
@@ -44,12 +46,10 @@ A host whose cells send HTTP requests describes the exchange an output shows und
 
 ## Freshness and expiry
 
-The core decides whether a result is current: its code and inputs are the ones it ran with. `mori.http` answers a different question, whether the server's copy may have changed since the response arrived. A client shows an output whose `expires_at` has passed as expired, beside its core freshness, and never treats it as outdated. Run stale, the auditor, and links keep following the core's rules, so an expired response reruns only when someone runs its cell, which sends the request again and revalidates it with whatever conditional headers the cell writes.
+The core decides whether a result is current: its code and inputs are the ones it ran with. `expires_at` says when the server's copy may have changed. A client SHOULD show an output whose `expires_at` has passed as expired beside its core freshness, and SHOULD NOT treat it as outdated. Run stale, the auditor, and links keep following the core's rules, so an expired response reruns only when someone runs its cell, which sends the request again and revalidates it with whatever conditional headers the cell writes.
 
 ## Lifetime
 
-The exchange is part of the output record and lives exactly as long as that output. A client replaces the output whole, so it never pairs an exchange with another output. `Http.detach` splits an output into what it shows and the exchange it describes, and `Http.expired` tells whether the lifetime has passed at a given time.
+The exchange is part of the output record and lives exactly as long as that output. The output MUST carry HTML or text beside it, which a client that does not know `mori.http` draws. `Http.detach` splits an output into what it shows and the exchange it describes, and `Http.expired` tells whether the lifetime has passed at a given time.
 
-## Why an extension
-
-`mori.http` adds no records and no operations. It rides in an output's metadata for mori's own clients: the web app's output header and the agent toolkit's reads. A stock marimo client draws the output's representations unchanged and skips the metadata.
+The [conformance tests](conformance/test_http.py) hold a host to these requirements.
