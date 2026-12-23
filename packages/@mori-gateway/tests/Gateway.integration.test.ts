@@ -501,17 +501,18 @@ describe("Gateway.serve", () => {
       url: host.url,
       token: "t",
     });
-    const remote = await new Promise<{ status: number | undefined; body: string }>(
-      (resolve, reject) => {
+    /** Sends a request to the public address, as its proxy forwards one. */
+    const remote = (method: string, path: string, origin: string, sent = "") =>
+      new Promise<{ status: number | undefined; body: string }>((resolve, reject) => {
         const request = NodeHttp.request(
           {
             host: "127.0.0.1",
             port: served.port,
-            path: "/api/hosts",
-            method: "POST",
+            path,
+            method,
             headers: {
               host: new URL(publicOrigin).host,
-              origin: publicOrigin,
+              origin,
               authorization: headers.authorization,
             },
           },
@@ -526,12 +527,19 @@ describe("Gateway.serve", () => {
           },
         );
         request.on("error", reject);
-        request.end(body);
-      },
-    );
+        request.end(sent);
+      });
 
-    expect(remote.status).toBe(403);
-    expect(JSON.parse(remote.body)).toMatchObject({ code: "registration-local-only" });
+    // A client that is no browser can name any origin, such as the loopback one.
+    for (const origin of [publicOrigin, served.origin]) {
+      const refused = await remote("POST", "/api/hosts", origin, body);
+      expect(refused.status).toBe(403);
+      expect(JSON.parse(refused.body)).toMatchObject({
+        code: "registration-local-only",
+      });
+      const checked = await remote("GET", "/api/session", origin);
+      expect(JSON.parse(checked.body)).toEqual({ canRegisterHosts: false });
+    }
 
     const local = await fetch(`${served.origin}/api/hosts`, {
       method: "POST",

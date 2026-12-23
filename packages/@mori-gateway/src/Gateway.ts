@@ -699,6 +699,9 @@ function createHandler(options: Serving) {
     }
 
     const url = new URL(request.url ?? "/", self);
+    const { origin } = request.headers;
+    // Only a browser vouches for its origin, so the address the request came to counts too.
+    const local = isLoopback(self) && (origin === undefined || isLoopback(origin));
 
     if (!url.pathname.startsWith("/api/")) {
       await serveStatic(request, response, decodeURIComponent(url.pathname));
@@ -706,7 +709,6 @@ function createHandler(options: Serving) {
       return;
     }
 
-    const origin = request.headers.origin;
     const mutation = request.method !== "GET" && request.method !== "HEAD";
 
     if (
@@ -748,7 +750,7 @@ function createHandler(options: Serving) {
     }
 
     if (url.pathname === "/api/session") {
-      json(response, 200, { canRegisterHosts: isLoopback(origin ?? self) });
+      json(response, 200, { canRegisterHosts: local });
 
       return;
     }
@@ -769,7 +771,7 @@ function createHandler(options: Serving) {
     if (url.pathname === "/api/hosts" && request.method === "POST") {
       // A registration makes this machine connect to any URL with any token, so only
       // a page on the loopback origin, in the operator's own browser, may add one.
-      if (origin === undefined || !isLoopback(origin)) {
+      if (!local) {
         json(response, 403, {
           code: "registration-local-only",
           error: "Add hosts from the launch link on the machine that runs the gateway.",
