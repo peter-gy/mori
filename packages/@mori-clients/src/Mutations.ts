@@ -7,10 +7,13 @@
  * uncertain: no answer arrived, an answer broke off, or it was a 5xx other than 501. Any
  * other answer is definite and retires the key.
  *
- * A request the client gives up on, or the caller aborts, can leave its key to the next
- * request with the same method, address, precondition and body. {@link Repeats} says when
- * such a request asks for the same work, so a person who tries an edit again never
- * repeats it, and one who interrupts another run interrupts it.
+ * A request the client gives up on, or the caller aborts, leaves its key to the next
+ * request with the same method, address, precondition and body, so trying again never
+ * repeats work. That holds only while nothing shows that the notebook moved on. An etag
+ * names content, so once a change was made and taken back, the request that makes it
+ * again is the first one to the byte, and its old key would bring an old answer and no
+ * change. The key retires when a stream shows a record of the request, which says that
+ * it landed, or when the host accepts a later change of the same notebook.
  *
  * @module
  */
@@ -48,18 +51,18 @@ const retained = 64;
 const backoff = Schedule.exponential("500 millis").pipe(Schedule.jittered);
 
 /**
- * What an identical request asks for once the outcome of the first is uncertain.
+ * What a request does, which decides what an identical one asks for after it.
  *
- * - `same`: the work the first one asked for, as when someone sends an edit again.
- * - `unseen`: that work until the notebook's stream shows a record of it, and more of it
- *   afterwards, as when someone runs a cell again after watching its run.
- * - `new`: more work, as an interrupt acts on whatever runs now.
+ * - `work`: something the host does once, such as a run or a new notebook.
+ * - `change`: work that moves the notebook on: an edit, a save or a configuration. Once
+ *   the host accepts one, requests of that notebook from before it leave no key behind.
+ * - `act`: something done to whatever runs now, such as an interrupt. Each asks anew.
  */
-export type Repeat = "same" | "unseen" | "new";
+export type Intent = "work" | "change" | "act";
 
-/** The {@link Repeat} of the requests an effect sends. */
-export const Repeats = Context.Reference<Repeat>("@mori/clients/Mutations/Repeats", {
-  defaultValue: () => "same",
+/** The {@link Intent} of the requests an effect sends. */
+export const Intents = Context.Reference<Intent>("@mori/clients/Mutations/Intents", {
+  defaultValue: () => "work",
 });
 
 /** A request the host may have accepted. */
@@ -67,8 +70,11 @@ interface Uncertain {
   readonly request: HttpClientRequest.HttpClientRequest;
   readonly key: string;
   readonly since: number;
-  readonly repeat: Repeat;
 }
+
+/** The notebook a request's address names, or null for a request of the whole host. */
+const notebookOf = ({ url }: HttpClientRequest.HttpClientRequest) =>
+  /\/notebooks\/([^/]+)/.exec(url)?.[1] ?? null;
 
 /**
  * Whether a host that answered `status` may have done the work it was asked for.
@@ -138,21 +144,30 @@ export function make(http: HttpClient.HttpClient): Mutations {
   /** The requests still being sent, whose keys may outlive them. */
   const sending = new Set<Uncertain>();
 
+  /** Lets the keys of the requests `moved` accepts go, now or once they settle. */
+  const retire = (moved: (entry: Uncertain) => boolean) => {
+    uncertain = uncertain.filter((entry) => !moved(entry));
+    for (const entry of sending) {
+      if (moved(entry)) {
+        sending.delete(entry);
+      }
+    }
+  };
+
   const mutate = Effect.fnUntraced(function* (
     request: HttpClientRequest.HttpClientRequest,
     fresh: string,
   ) {
     const now = yield* Clock.currentTimeMillis;
-    const repeat = yield* Repeats;
+    const intent = yield* Intents;
     uncertain = uncertain.filter((entry) => now - entry.since < retryWindow);
     const entry = uncertain.find((candidate) => same(candidate.request, request)) ?? {
       request,
       key: fresh,
       since: now,
-      repeat,
     };
     const upload = uploading(request);
-    if (repeat !== "new") {
+    if (intent !== "act") {
       sending.add(entry);
     }
 
@@ -175,9 +190,17 @@ export function make(http: HttpClient.HttpClient): Mutations {
         within(Duration.sum(giveUpAfter, Duration.times(upload, 2)), request),
         Effect.onExit((exit) =>
           Effect.sync(() => {
-            const others = uncertain.filter((other) => other !== entry);
             const kept = sending.delete(entry) && !Exit.isSuccess(exit);
+            const others = uncertain.filter((other) => other !== entry);
             uncertain = kept ? [...others, entry].slice(-retained) : others;
+            if (
+              intent === "change" &&
+              Exit.isSuccess(exit) &&
+              exit.value.status < 300
+            ) {
+              const notebook = notebookOf(request);
+              retire((other) => notebookOf(other.request) === notebook);
+            }
           }),
         ),
         Effect.catchTag("ServerFailed", ({ response }) => Effect.succeed(response)),
@@ -189,15 +212,6 @@ export function make(http: HttpClient.HttpClient): Mutations {
       const key = request.headers[keyHeader];
       return key === undefined ? sent : mutate(request, key);
     }),
-    saw: (key) => {
-      const shown = (entry: Uncertain) =>
-        entry.repeat === "unseen" && entry.key === key;
-      uncertain = uncertain.filter((entry) => !shown(entry));
-      for (const entry of sending) {
-        if (shown(entry)) {
-          sending.delete(entry);
-        }
-      }
-    },
+    saw: (key) => retire((entry) => entry.key === key),
   };
 }

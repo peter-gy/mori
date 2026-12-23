@@ -191,8 +191,13 @@ describe("mutations", () => {
       (notebook: Notebook) => notebook.execute({ code: "1" }),
       { kind: "code", code: "1" },
     ],
+    [
+      "change",
+      (notebook: Notebook) => notebook.edit([]),
+      { kind: "cells", cell_ids: ["a"] },
+    ],
   ] as const)(
-    "starts a %s again once the stream showed the one whose answer was lost",
+    "takes a %s for a new one once the stream showed a record of the last",
     ([, request, origin]) =>
       Effect.gen(function* () {
         const keys: Array<string | null> = [];
@@ -229,6 +234,33 @@ describe("mutations", () => {
 
         assert.deepStrictEqual(keys, ["me-1", "me-1", "me-1", "me-1", "me-2"]);
       }),
+  );
+
+  it.effect.each([
+    ["accepts another change", accepted, "n1", "me-3"],
+    [
+      "refuses another change",
+      problem(412, "urn:marimo:problem:conflict"),
+      "n1",
+      "me-1",
+    ],
+    ["accepts a change of another notebook", accepted, "n2", "me-1"],
+  ] as const)("knows a run sent again after the host %s", ([, answer, notebook, key]) =>
+    Effect.gen(function* () {
+      const { client, keys } = yield* scripted(
+        lost,
+        lost,
+        lost,
+        lost,
+        answer,
+        accepted,
+      );
+      yield* during(8, runs(client, "a"));
+      yield* Effect.exit(Effect.tryPromise(() => client.notebook(notebook).edit([])));
+      yield* runs(client, "a");
+
+      assert.deepStrictEqual(keys.slice(4), ["me-2", key]);
+    }),
   );
 
   it.effect("keeps the key of a request its caller aborted", () =>

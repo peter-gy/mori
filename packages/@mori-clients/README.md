@@ -46,13 +46,15 @@ if (Result.isSuccess(planned)) {
 
 A `Client` makes the `Idempotency-Key` of every mutation. When no answer arrives within 20 seconds, the answer breaks off, or it is a 5xx other than 501, the host may or may not have done the work, so the client sends the request again with the same key, up to three times within a minute. After that the promise rejects, or answers the 5xx, and the outcome is unknown. The client keeps the key for four minutes and gives it to the next identical request, one with the same operation, target and payload, so trying again never does the work twice. Any other answer settles the request and retires its key. Share one `Client` for each host, since another one knows nothing of its keys.
 
-A repeat can also ask for more work. Each `interrupt`, `stop`, `restart` and `cancel` acts on what runs at that moment, so it always gets a key of its own. A `run`, `execute`, `start` or `emit` keeps the key only until a stream of the same client shows a record with it as `request_id`, so running a cell again after its run appeared runs it again.
+The key goes to an identical request only while nothing shows that the notebook moved on. It retires once a stream of the same client shows a record with it as `request_id`, and once the host accepts a later edit, save or configuration of that notebook from the same client. Changing a cell back and then making the change again therefore makes it, and running a cell again after its run appeared runs it again. An edit sent again after the stream showed it is answered with `412`, since it names the cell as it was before, and the stream already holds the change. Each `interrupt`, `stop`, `restart` and `cancel` acts on what runs at that moment, so it always gets a key of its own.
+
+If another client takes a change back while this client's stream is down, sending the change again within the four minutes can be answered as accepted without making it, so compare the cell with what you sent and use a new `Client` to send it when they differ.
 
 ```ts
 const run = () => client.notebook("n1").run({ cells: [{ id: "growth" }] });
 
 const first = await run().catch(() => undefined);
-// Joins the first run if the host accepted it, and starts it otherwise.
+// Joins the first run if the host accepted it and no stream showed it yet.
 const reply = first ?? (await run());
 ```
 

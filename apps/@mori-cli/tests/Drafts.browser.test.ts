@@ -29,7 +29,7 @@ beforeAll(async () => {
   directory = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-drafts-"));
   const web = inject("web");
   await Promise.all(
-    ["reset", "deleted"].map((name) =>
+    ["reset", "deleted", "unanswered"].map((name) =>
       NodeFs.writeFile(NodePath.join(directory, `${name}.js`), source),
     ),
   );
@@ -201,6 +201,57 @@ it("offers code typed into a cell that another client deleted", async () => {
     await page.close();
   }
 }, 60_000);
+
+it("settles a draft the host took when the answer to its edit is lost", async () => {
+  const page = await browser.newPage();
+  try {
+    const pane = await open(page, "unanswered");
+    const cell = pane.getByRole("article", { name: "Cell 2: beta" });
+    const editor = pane.getByRole("textbox", { name: "Code of beta" });
+    const toasts = page.locator(".md-toast");
+    let sent = 0;
+    // The host does the work, and the gateway loses its answer.
+    await page.route(/\/edits$/, async (route) => {
+      sent += 1;
+      await route.fetch();
+      await route.fulfill({ status: 502, contentType: "application/json", body: "{}" });
+    });
+    await editor.fill("const beta = 20;");
+    expect(await cell.getByText("edited here").count()).toBe(1);
+    await editor.press("Shift+Enter");
+
+    await expect
+      .poll(() => toasts.allTextContents(), { timeout: 15_000 })
+      .toEqual([expect.stringContaining("The host did not confirm this")]);
+    expect(sent).toBe(4);
+    expect(await editor.inputValue()).toBe("const beta = 20;");
+    expect(await cell.getByText("edited here").count()).toBe(0);
+    expect(await cell.getByText("changed elsewhere").count()).toBe(0);
+    await expect.poll(() => toasts.count(), { timeout: 15_000 }).toBe(0);
+
+    // Changing the cell back and making the change again reaches the host both times.
+    await page.unroute(/\/edits$/);
+    const file = () =>
+      NodeFs.readFile(NodePath.join(directory, "unanswered.js"), "utf8");
+    for (const code of ["const beta = 2;", "const beta = 20;"]) {
+      await editor.fill(code);
+      await editor.press("Shift+Enter");
+      await expect
+        .poll(
+          async () => ({
+            page: await page.locator(".save-state").textContent(),
+            saved: (await file()).includes(code),
+          }),
+          { timeout: 15_000 },
+        )
+        .toEqual({ page: "Saved", saved: true });
+      expect(await editor.inputValue()).toBe(code);
+    }
+    expect(await toasts.count()).toBe(0);
+  } finally {
+    await page.close();
+  }
+}, 90_000);
 
 /** Serves `root` from a process of its own, as `mori serve js` does, until `stop`. */
 const serveProcess = async (root: string, state: string, port: number) => {

@@ -380,11 +380,11 @@ function follow<A, E>(
   };
 }
 
-/** Sends a request whose repeat asks for more work once the stream showed the first. */
-const unseen = Effect.provideService(Mutations.Repeats, "unseen");
+/** Sends a request that moves its notebook on. */
+const changing = Effect.provideService(Mutations.Intents, "change");
 
-/** Sends a request whose repeat always asks for more work. */
-const anew = Effect.provideService(Mutations.Repeats, "new");
+/** Sends a request that acts on whatever runs now. */
+const acting = Effect.provideService(Mutations.Intents, "act");
 
 // crypto.randomUUID exists only in secure contexts, while mori's render page and
 // LAN sessions run over plain HTTP.
@@ -399,8 +399,8 @@ const randomSessionId = () =>
  * The client owns its requests' `Idempotency-Key`s. A mutation whose outcome is
  * uncertain is sent again with the same key. Its promise rejects, or answers a 5xx, only
  * when the outcome is still unknown after about a minute. The same request sent again
- * through the same client takes that key too, except where a repeat asks for new work, as
- * `Mutations.Repeats` describes.
+ * through the same client takes that key too while nothing shows that the notebook moved
+ * on, as `Mutations` describes.
  */
 export class Client {
   /** Session prefix carried by every generated `Idempotency-Key` from this client. */
@@ -631,30 +631,30 @@ export class Client {
         options: Mutation = {},
       ) =>
         this.#reply(
-          api.edit({
-            ...call(options),
-            payload: Schema.decodeUnknownSync(Schemas.EditRequest)({ changes }),
-          }),
-          options,
-        ),
-      run: ({ cells, ...options }: typeof Schemas.RunRequest.Encoded & Mutation) =>
-        this.#reply(
-          unseen(
-            api.run({
+          changing(
+            api.edit({
               ...call(options),
-              payload: Schema.decodeUnknownSync(Schemas.RunRequest)({ cells }),
+              payload: Schema.decodeUnknownSync(Schemas.EditRequest)({ changes }),
             }),
           ),
           options,
         ),
+      run: ({ cells, ...options }: typeof Schemas.RunRequest.Encoded & Mutation) =>
+        this.#reply(
+          api.run({
+            ...call(options),
+            payload: Schema.decodeUnknownSync(Schemas.RunRequest)({ cells }),
+          }),
+          options,
+        ),
       start: (options: Mutation & typeof Schemas.StartRuntimeRequest.Encoded = {}) =>
         this.#reply(
-          unseen(
-            api.start({
+          api
+            .start({
               ...call(options),
               payload: options.decisions ? { decisions: options.decisions } : {},
-            }),
-          ).pipe(Effect.map(([result, response]) => [result.body, response])),
+            })
+            .pipe(Effect.map(([result, response]) => [result.body, response])),
           options,
         ),
       delete: (options: Mutation = {}) =>
@@ -672,12 +672,12 @@ export class Client {
           options,
         ),
       stop: (options: Mutation = {}) =>
-        this.#reply(anew(api.stop(call(options))), options),
+        this.#reply(acting(api.stop(call(options))), options),
       restart: (options: Mutation = {}) =>
-        this.#reply(anew(api.restart(call(options))), options),
+        this.#reply(acting(api.restart(call(options))), options),
       cancel: (options: Mutation & { runId: string }) =>
         this.#reply(
-          anew(
+          acting(
             api.cancel({
               ...call(options),
               params: { ...params, runId: Schemas.RunId.make(options.runId) },
@@ -686,7 +686,7 @@ export class Client {
           options,
         ),
       interrupt: (options: Mutation = {}) =>
-        this.#reply(anew(api.interrupt(call(options))), options),
+        this.#reply(acting(api.interrupt(call(options))), options),
       input: (
         inputId: string,
         payload: typeof Schemas.InputReplyRequest.Type,
@@ -705,30 +705,31 @@ export class Client {
           typeof Schemas.SaveRequest.Encoded & { ifMatch?: string } = {},
       ) =>
         this.#reply(
-          api.save({
-            ...call(options),
-            headers: {
-              ...this.#headers(options),
-              expectedEtag: options.ifMatch ?? "*",
-            },
-            payload:
-              options.decisions === undefined ? {} : { decisions: options.decisions },
-          }),
+          changing(
+            api.save({
+              ...call(options),
+              headers: {
+                ...this.#headers(options),
+                expectedEtag: options.ifMatch ?? "*",
+              },
+              payload:
+                options.decisions === undefined ? {} : { decisions: options.decisions },
+            }),
+          ),
           options,
         ),
       emit: (payload: typeof Schemas.EmitRequest.Type, options: Mutation = {}) =>
-        this.#reply(unseen(api.emit({ ...call(options), payload })), options),
+        this.#reply(api.emit({ ...call(options), payload }), options),
       execute: ({ code, ...options }: Mutation & { code: string }) =>
-        this.#reply(
-          unseen(api.execute({ ...call(options), payload: { code } })),
-          options,
-        ),
+        this.#reply(api.execute({ ...call(options), payload: { code } }), options),
       configure: (payload: typeof Configure.Encoded, options: Mutation = {}) =>
         this.#reply(
-          this.#api["mori.notebook"].configure({
-            ...call(options),
-            payload: Schema.decodeUnknownSync(Configure)(payload),
-          }),
+          changing(
+            this.#api["mori.notebook"].configure({
+              ...call(options),
+              payload: Schema.decodeUnknownSync(Configure)(payload),
+            }),
+          ),
           options,
         ),
       replaceBreakpoints: (
@@ -751,10 +752,12 @@ export class Client {
         ),
       setConfiguration: (payload: SetConfigurationPayload, options: Mutation = {}) =>
         this.#reply(
-          this.#api["marimo.configuration"].setConfiguration({
-            ...call(options),
-            payload,
-          }),
+          changing(
+            this.#api["marimo.configuration"].setConfiguration({
+              ...call(options),
+              payload,
+            }),
+          ),
           options,
         ),
       commitBinding: (
