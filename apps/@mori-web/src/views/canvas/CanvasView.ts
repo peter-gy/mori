@@ -109,7 +109,8 @@ const CanvasViewMessage = UiSchema.TaggedEnum({
   ClickedSpec: {},
   ChangedSpecDraft: { text: Schema.String },
   SubmittedSpec: {},
-  SucceededConfigure: {},
+  /** The host took a canvas write and answered with the canvas's etag. */
+  SucceededConfigure: { etag: Schema.String },
   FailedConfigure: { stale: Schema.Boolean, reason: Schema.String },
   TouchedCells,
   AgentFramed: { key: Schema.String, cells: Schema.Array(Schema.String) },
@@ -127,7 +128,7 @@ const storage = () => {
 const cameraKey = (key: string) => `mori.camera:${key}`;
 
 /** Reads where this browser last looked at a notebook's canvas. */
-class ReadCamera extends Command.Service<ReadCamera>()("web/canvas/ReadCamera", {
+export class ReadCamera extends Command.Service<ReadCamera>()("web/canvas/ReadCamera", {
   args: { key: Schema.String },
   success: CanvasViewMessage,
 }) {
@@ -985,7 +986,7 @@ const stored = (queries: {
 
 /** The messages a canvas write answers with, whichever store took it. */
 const answered = Command.match({
-  onSuccess: () => CanvasViewMessage.SucceededConfigure(),
+  onSuccess: (etag: string) => CanvasViewMessage.SucceededConfigure({ etag }),
   onFailure: (error: Notebook.OperationFailed) =>
     CanvasViewMessage.FailedConfigure({
       stale: error.status === 412,
@@ -1233,12 +1234,15 @@ const CanvasViewNoDeps = CanvasViewDef.make({
       });
       return plan.command === null ? next : next.run(plan.command);
     },
-    SucceededConfigure: ($) => {
+    SucceededConfigure: ($, { etag }) => {
       const store = stored($.queries);
       const plan = flush(
         store,
         $.props,
-        CanvasWrites.succeeded($.model.writes, store?.snapshot.appConfigEtag ?? null),
+        CanvasWrites.succeeded($.model.writes, {
+          written: etag,
+          shown: store?.snapshot.appConfigEtag ?? null,
+        }),
       );
       const next = $.evolve({ refused: null, writes: plan.writes });
       return plan.command === null ? next : next.run(plan.command);

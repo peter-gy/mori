@@ -75,20 +75,27 @@ export function send(
 }
 
 /**
- * The host accepted the write in flight. `etag` is the app config etag the stream shows
- * now: when it has already moved past the write's base, the stream shows the write.
+ * The host accepted the write in flight. `written` is the etag it answered with and
+ * `shown` the one the stream shows now.
+ *
+ * The stream shows the write once it has moved past the write's base. An app config's
+ * etag names its content, so a write that changed nothing answers with its own base, and
+ * the stream shows it already.
  */
-export function succeeded(state: State, etag: string | null): State {
+export function succeeded(
+  state: State,
+  { written, shown }: { readonly written: string; readonly shown: string | null },
+): State {
   const sent = state.sending;
   if (sent === null) {
     return state;
   }
-  const shown = etag !== sent.base;
+  const reflected = shown !== sent.base || written === sent.base;
   return {
     ...state,
     sending: null,
     stale: null,
-    accepted: shown
+    accepted: reflected
       ? null
       : {
           patch:

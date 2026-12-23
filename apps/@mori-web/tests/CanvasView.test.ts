@@ -3,9 +3,10 @@ import { HtmlLocator, HtmlScene } from "effect/ui/html/testing";
 import { Locator } from "effect/ui/testing";
 import * as Canvas from "@mori/protocol/Canvas";
 import * as Layout from "@mori/view/Layout";
+import * as Notebook from "@mori/view/Notebook";
 import { assert, describe, it } from "@effect/vitest";
 import { Predicate } from "effect";
-import { CanvasView, Stage } from "../src/views/canvas/CanvasView.ts";
+import { CanvasView, ReadCamera, Stage } from "../src/views/canvas/CanvasView.ts";
 import { forecast } from "./notebooks.ts";
 
 const props = { host: "python", notebook: "n1", selected: null };
@@ -41,6 +42,35 @@ const writes = (
     Predicate.hasProperty(command.args, "base") ? [command.args] : [],
   );
 const across = HtmlLocator.role("radio", { name: "Across" });
+
+describe("CanvasView on a notebook that keeps its canvas", () => {
+  it("sends the next change after one that changed nothing", () => {
+    const shared = {
+      ...notebook,
+      operations: ["notebook.edit", "mori.notebook.configure"],
+      appConfigEtag: "config-1",
+    };
+    const scene = HtmlScene.start(CanvasView, props);
+
+    scene
+      .loaded("notebook", shared)
+      .loaded("layout", { _tag: "InNotebook" })
+      .mounted(Stage, { _tag: "Picked", ids: [] })
+      .keepPending(ReadCamera)
+      .click(HtmlLocator.role("button", { name: "Spec" }))
+      .click(HtmlLocator.role("button", { name: "Apply" }))
+      // The canvas is as it was, and so is the etag that names it.
+      .resolve(Notebook.Configure, "config-1")
+      .click(across);
+    assert.deepStrictEqual(writes(scene.pending), [
+      {
+        target: { host: "python", notebook: "n1" },
+        base: "config-1",
+        canvas: { ...Canvas.empty, arrangement: "across" },
+      },
+    ]);
+  });
+});
 
 describe("CanvasView on a notebook with a layout file", () => {
   it("writes a drag on top of the canvas it read", () => {

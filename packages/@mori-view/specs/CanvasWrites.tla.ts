@@ -15,11 +15,13 @@
  * in order, one `observe` at a time.
  *
  * A host that keeps the canvas in its app config checks the base and applies the write
- * at once, which is `send` and `commit` with nothing between them.
+ * at once, which is `send` and `commitByContent` with nothing between them. Its etag
+ * names the content, so a write that changes nothing keeps it, where every write of a
+ * file makes a new one. `reapply` is a person who applies a spec they did not change.
  *
- * @covers packages/@mori-view/src/CanvasWrites.ts c5b5e21c45daecef
+ * @covers packages/@mori-view/src/CanvasWrites.ts b9941383623e420f
  * @covers packages/@mori-core/src/LayoutFile.ts cac7b1bdc3638096
- * @bounds two browsers, one agent, two nodes, one change per writer, the first browser and the agent on one node
+ * @bounds two browsers, one agent, two nodes, one change per writer, which may change nothing in the first browser, the first browser and the agent on one node
  * @module
  */
 type Client = "a" | "b";
@@ -76,10 +78,12 @@ const staged = new Map<Client, Staged | null>([
   ["a", null],
   ["b", null],
 ]);
-const answer = new Map<Client, "none" | "ok" | "stale">([
+// `same` is an accepted write that kept the etag of its base.
+const answer = new Map<Client, "none" | "ok" | "same" | "stale">([
   ["a", "none"],
   ["b", "none"],
 ]);
+
 const changes = new Map<Client, number>([
   ["a", 0],
   ["b", 0],
@@ -106,6 +110,16 @@ export const change = (client: Client) => {
   changes.set(client, (changes.get(client) ?? 0) + 1);
   moved.get(node)?.add(client);
   pending.set(client, merge(pending.get(client) ?? null, new Map([[node, client]])));
+};
+
+// change() with a patch that leaves the canvas as it is, in place of the first browser's
+// drag.
+export const reapply = () => {
+  if ((changes.get("a") ?? 0) >= 1) {
+    return;
+  }
+  changes.set("a", 1);
+  pending.set("a", merge(pending.get("a") ?? null, new Map()));
 };
 
 // send() with the etag the view shows, then LayoutFile.write() in the gateway, whose
@@ -150,6 +164,21 @@ export const commit = (client: Client) => {
   answer.set(client, "ok");
 };
 
+// Notebook.configure(): the app config keeps its etag while its content stays the same.
+export const commitByContent = (client: Client) => {
+  const next = staged.get(client) ?? null;
+  if (
+    next === null ||
+    next.on !== etag ||
+    nodes.some((node) => next.canvas.get(node) !== canvas.get(node))
+  ) {
+    commit(client);
+    return;
+  }
+  staged.set(client, null);
+  answer.set(client, "same");
+};
+
 // LayoutFile.edit() in the agent's process: held() reads the file to move a node.
 export const agentRead = () => {
   if (agent !== "idle") {
@@ -187,12 +216,12 @@ export const respond = (client: Client) => {
   }
   answer.set(client, "none");
   sending.set(client, null);
-  if (reply === "ok") {
+  if (reply === "ok" || reply === "same") {
     stale.set(client, null);
     const previous = accepted.get(client) ?? null;
     accepted.set(
       client,
-      seen.get(client) !== sent.base
+      seen.get(client) !== sent.base || reply === "same"
         ? null
         : { patch: merge(previous?.patch ?? null, sent.patch), base: sent.base },
     );

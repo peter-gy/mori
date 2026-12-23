@@ -9,7 +9,7 @@ import * as Http from "@mori/core/Http";
 import { Schemas } from "@mori/core/Protocol";
 import * as MockBackend from "@mori/core/testing/MockBackend";
 import * as Canvas from "@mori/protocol/Canvas";
-import { Arbitrary, Effect, Layer, Schema } from "effect";
+import { Arbitrary, Effect, Equal, Layer, Schema } from "effect";
 import * as CanvasWrites from "../src/CanvasWrites.ts";
 
 type Client = "a" | "b";
@@ -84,7 +84,8 @@ describe("two clients writing one canvas through a host", () => {
         a: (await sessions.a.ready).document,
         b: (await sessions.b.ready).document,
       };
-      const answers: Partial<Record<Client, boolean>> = {};
+      /** The app config etag of each accepted write. */
+      const answers: Partial<Record<Client, string>> = {};
 
       const send = async (client: Client) => {
         const sent = CanvasWrites.send(
@@ -103,18 +104,20 @@ describe("two clients writing one canvas through a host", () => {
           base_etag: sent.write.base,
           set: { [Canvas.key]: Schema.decodeUnknownSync(Schema.Json)(canvas) },
         });
-        answers[client] = result.ok;
-        if (!result.ok) {
+        if (result.ok) {
+          answers[client] = result.data.document.app_config_etag;
+        } else {
+          delete answers[client];
           expect(result.status).toBe(412);
         }
       };
       const respond = (client: Client) => {
         state[client] =
-          answers[client] === true
-            ? CanvasWrites.succeeded(
-                state[client],
-                shown[client]?.app_config_etag ?? null,
-              )
+          answers[client] !== undefined
+            ? CanvasWrites.succeeded(state[client], {
+                written: answers[client],
+                shown: shown[client]?.app_config_etag ?? null,
+              })
             : CanvasWrites.failed(state[client], true);
       };
       const observe = async (client: Client) => {
@@ -153,9 +156,31 @@ describe("two clients writing one canvas through a host", () => {
   );
 });
 
+describe("a write that changes nothing", () => {
+  it("settles at once on a canvas named by its content, so the next one goes out", () => {
+    const across: Canvas.Patch = { arrangement: "across" };
+    const first = CanvasWrites.send(
+      CanvasWrites.change(CanvasWrites.initial, across),
+      "e1",
+    );
+    expect(first).not.toBeNull();
+    const settled = CanvasWrites.succeeded(first?.state ?? CanvasWrites.initial, {
+      written: "e1",
+      shown: "e1",
+    });
+    expect(CanvasWrites.settled(settled)).toBe(true);
+
+    const next = CanvasWrites.change(settled, { arrangement: "document" });
+    expect(CanvasWrites.send(next, "e1")?.write.patch).toEqual({
+      arrangement: "document",
+    });
+  });
+});
+
 describe("canvas writes against their model", () => {
   const commands = (["a", "b"] as const).flatMap((client) => [
     { _tag: "Change", client } as const,
+    { _tag: "Reapply", client: "a" } as const,
     { _tag: "Send", client } as const,
     { _tag: "Commit", client } as const,
     { _tag: "Respond", client } as const,
@@ -176,15 +201,18 @@ describe("canvas writes against their model", () => {
     ({ commands: steps }) =>
       Effect.gen(function* () {
         const model = yield* Effect.promise(() => fresh());
-        // A file that a writer replaces only while it is the revision the writer read.
+        // A canvas that a writer replaces only while it is the revision the writer read.
         const file = { canvas: Canvas.empty, etag: 0 };
         const install = (next: Staged) => {
           if (next.on !== file.etag) {
-            return false;
+            return null;
           }
-          file.canvas = next.canvas;
-          file.etag += 1;
-          return true;
+          // An app config's etag names its content, so an equal canvas keeps it.
+          if (!Equal.equals(next.canvas, file.canvas)) {
+            file.canvas = next.canvas;
+            file.etag += 1;
+          }
+          return file.etag;
         };
         const clients = { a: browser(), b: browser() };
         const agent = { staged: null as Staged | null, done: false };
@@ -205,6 +233,13 @@ describe("canvas writes against their model", () => {
                 );
               }
               break;
+            case "Reapply":
+              model.reapply();
+              if (!client.changed) {
+                client.changed = true;
+                client.state = CanvasWrites.change(client.state, {});
+              }
+              break;
             case "Send": {
               model.send(name);
               const sent = CanvasWrites.send(client.state, String(client.seen));
@@ -216,24 +251,28 @@ describe("canvas writes against their model", () => {
                     on: file.etag,
                   };
                 } else {
-                  client.answer = false;
+                  client.answer = "stale";
                 }
               }
               break;
             }
             case "Commit":
-              model.commit(name);
+              model.commitByContent(name);
               if (client.staged !== null) {
-                client.answer = install(client.staged);
+                client.answer = install(client.staged) ?? "stale";
                 client.staged = null;
               }
               break;
             case "Respond":
               model.respond(name);
               if (client.answer !== null) {
-                client.state = client.answer
-                  ? CanvasWrites.succeeded(client.state, String(client.seen))
-                  : CanvasWrites.failed(client.state, true);
+                client.state =
+                  client.answer === "stale"
+                    ? CanvasWrites.failed(client.state, true)
+                    : CanvasWrites.succeeded(client.state, {
+                        written: String(client.answer),
+                        shown: String(client.seen),
+                      });
                 client.answer = null;
               }
               break;
@@ -258,7 +297,7 @@ describe("canvas writes against their model", () => {
             case "AgentWrite":
               model.agentWrite();
               if (agent.staged !== null) {
-                agent.done = install(agent.staged);
+                agent.done = install(agent.staged) !== null;
                 agent.staged = null;
               }
               break;
@@ -308,7 +347,7 @@ const browser = () => ({
   state: CanvasWrites.initial,
   seen: 0,
   staged: null as Staged | null,
-  answer: null as boolean | null,
+  answer: null as number | "stale" | null,
   changed: false,
 });
 
