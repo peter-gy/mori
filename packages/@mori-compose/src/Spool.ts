@@ -67,10 +67,11 @@ export interface Blob {
 /** Where an engine out of the composite's process reads and writes blobs. */
 export interface Files {
   /**
-   * The directory `notebookId`'s export cells write their temporary files into,
-   * created on first use. The child's attempt settles by removing what is left there.
+   * Opens the directory `notebookId`'s export cells write their temporary files into,
+   * for the lifetime of the scope. The child's attempt settles by removing what is left
+   * there, and the directory goes with the child.
    */
-  readonly incoming: (notebookId: string) => Effect.Effect<string>;
+  readonly incoming: (notebookId: string) => Effect.Effect<string, never, Scope.Scope>;
   /** The file of the installed blob a digest names. */
   readonly path: (digest: string) => string;
 }
@@ -659,40 +660,39 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       ),
     files: {
       incoming: (notebookId) =>
-        serial(
-          Effect.gen(function* () {
-            const known = external.get(notebookId);
-            if (known !== undefined) {
-              return known;
-            }
-            const directory = NodePath.join(
-              incoming,
-              `x-${Buffer.from(notebookId, "utf8").toString("hex")}`,
-            );
-            yield* Effect.promise(() =>
-              NodeFs.mkdir(directory, { recursive: true, mode: 0o700 }),
-            );
-            external.set(notebookId, directory);
-            return directory;
-          }),
+        Effect.acquireRelease(
+          serial(
+            Effect.gen(function* () {
+              const directory = NodePath.join(
+                incoming,
+                `x-${Buffer.from(notebookId, "utf8").toString("hex")}`,
+              );
+              yield* Effect.promise(() =>
+                NodeFs.mkdir(directory, { recursive: true, mode: 0o700 }),
+              );
+              external.set(notebookId, directory);
+              return directory;
+            }),
+          ),
+          (directory) =>
+            Effect.andThen(
+              spool.settle(notebookId),
+              serial(
+                Effect.promise(async () => {
+                  external.delete(notebookId);
+                  // A directory that stays goes with the instance directory.
+                  await NodeFs.rm(directory, { recursive: true, force: true }).catch(
+                    () => {},
+                  );
+                }),
+              ),
+            ),
         ),
       path: pathOf,
     },
     sampleDirectory: Effect.gen(function* () {
       const notebookId = "sampler-" + NodeCrypto.randomUUID();
-      const directory = yield* Effect.acquireRelease(
-        spool.files.incoming(notebookId),
-        (path) =>
-          Effect.andThen(
-            spool.settle(notebookId),
-            serial(
-              Effect.promise(async () => {
-                external.delete(notebookId);
-                await NodeFs.rm(path, { recursive: true, force: true });
-              }),
-            ),
-          ),
-      );
+      const directory = yield* spool.files.incoming(notebookId);
       yield* spool.stage(notebookId, [], 1);
       return { notebookId, incoming: directory };
     }),

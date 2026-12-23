@@ -202,7 +202,9 @@ live("the stock marimo sampler", () => {
         const directory = NodePath.join(marimo.root, ".spool");
         const spool = await Effect.runPromise(Spool.make({ directory, budget: 1 }));
         const entries = () => NodeFs.readdir(NodePath.join(directory, "incoming"));
-        const projection = await Effect.runPromise(spool.files.incoming("projection"));
+        const projection = await Effect.runPromise(
+          spool.files.incoming("projection").pipe(Scope.provide(scope)),
+        );
         const baseline = await entries();
         const resolved = await sources.resolve(
           marimo.path,

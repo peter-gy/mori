@@ -244,6 +244,28 @@ describe("the spool", () => {
       }),
   );
 
+  it.effect("removes the directory of a child out of the process with the child", () =>
+    Effect.gen(function* () {
+      const { spool, directory } = yield* setup({ budget: 10, limit: 4 });
+      const entries = () => NodeFs.readdir(NodePath.join(directory, "incoming"));
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const own = yield* spool.files.incoming("py");
+
+          yield* spool.stage("py", [], 1);
+          yield* Effect.promise(() =>
+            NodeFs.writeFile(NodePath.join(own, "left.part"), "1"),
+          );
+          expect(yield* Effect.promise(entries)).toHaveLength(1);
+        }),
+      );
+
+      expect(yield* Effect.promise(entries)).toEqual([]);
+      expect(spool.resident()).toBe(0);
+    }),
+  );
+
   it.effect(
     "reserves room for the exports of a child out of the process before they write",
     () =>
