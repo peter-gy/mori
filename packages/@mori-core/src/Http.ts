@@ -47,6 +47,7 @@ import {
   HttpServerResponse,
 } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
+import * as Access from "./Access.ts";
 import * as Value from "./Value.ts";
 import * as Host from "./Host.ts";
 import * as Protocol from "./Protocol.ts";
@@ -54,12 +55,7 @@ import { Problems } from "./Protocol.ts";
 import * as StreamLog from "./StreamLog.ts";
 
 /** The connection a request arrived on, for transports that do not report it. */
-export interface Connection {
-  /** The peer's address, such as `127.0.0.1` or `::1`. */
-  readonly remoteAddress?: string | undefined;
-  /** The port the server accepted the connection on, which `Host` must name. */
-  readonly localPort?: number | undefined;
-}
+export type Connection = Access.Connection;
 
 /** The connection of the current request. Defaults to an unknown peer, which is refused. */
 export const Connection = Context.Reference<Connection>("@mori/core/Http/Connection", {
@@ -173,78 +169,30 @@ function route(routes: ReadonlyArray<Route>, method: string, pathname: string) {
 
 // ---- access -----------------------------------------------------------
 
-function isLoopback(address: string | undefined): boolean {
-  if (address === undefined) {
-    return false;
+/** The answer to a request {@link Access.refuse} refused. */
+const refused = (refusal: Access.Refusal) => {
+  switch (refusal) {
+    case "peer":
+      return problem(
+        new Problems.ForbiddenProblem({
+          detail: "This server answers only this machine",
+        }),
+      );
+    case "host":
+      return problem(
+        new Problems.ForbiddenProblem({
+          detail: "This server answers only its own address",
+        }),
+      );
+    case "token":
+      return problem(
+        new Problems.UnauthorizedProblem({
+          detail: "Send this server's token as `Authorization: Bearer <token>`",
+        }),
+        { "www-authenticate": "Bearer" },
+      );
   }
-  const name = address.toLowerCase().replaceAll(/^\[|\]$/g, "");
-
-  if (name === "localhost" || name === "::1") {
-    return true;
-  }
-  const v4 = name.startsWith("::ffff:") ? name.slice("::ffff:".length) : name;
-
-  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(v4);
-}
-
-/** Whether a `Host` header names a loopback address and, when known, the server's port. */
-function hostHeaderOk(header: string | undefined, port: number | undefined): boolean {
-  if (header === undefined) {
-    return false;
-  }
-  let name: string;
-  let given: string;
-
-  if (header.startsWith("[")) {
-    const end = header.indexOf("]");
-
-    if (end === -1) {
-      return false;
-    }
-    name = header.slice(1, end);
-    const after = header.slice(end + 1);
-
-    if (after !== "" && !after.startsWith(":")) {
-      return false;
-    }
-    given = after.slice(1);
-  } else {
-    const colon = header.indexOf(":");
-    name = colon === -1 ? header : header.slice(0, colon);
-    given = colon === -1 ? "" : header.slice(colon + 1);
-  }
-
-  if (!isLoopback(name)) {
-    return false;
-  }
-
-  if (port === undefined) {
-    return given === "" || /^[0-9]{1,5}$/.test(given);
-  }
-
-  return given === ""
-    ? port === 80
-    : /^[0-9]{1,5}$/.test(given) && Number(given) === port;
-}
-
-const digest = (text: string) => NodeCrypto.createHash("sha256").update(text).digest();
-
-/** Compares a bearer credential with the token in constant time. */
-function bearerMatches(authorization: string | undefined, token: string): boolean {
-  if (authorization === undefined) {
-    return false;
-  }
-  const space = authorization.indexOf(" ");
-
-  if (space === -1 || authorization.slice(0, space).toLowerCase() !== "bearer") {
-    return false;
-  }
-
-  return NodeCrypto.timingSafeEqual(
-    digest(authorization.slice(space + 1).trim()),
-    digest(token),
-  );
-}
+};
 
 /** The guard every request passes before it reaches a route. */
 const security = (options: Options) =>
@@ -277,29 +225,21 @@ const security = (options: Options) =>
           const reply = (response: HttpServerResponse.HttpServerResponse) =>
             HttpServerResponse.setHeaders(response, cors);
 
-          const remote = Option.getOrElse(
-            request.remoteAddress,
-            () => connection.remoteAddress,
+          const refusal = Access.refuse(
+            { host: headers.host, authorization: headers.authorization },
+            {
+              remoteAddress: Option.getOrElse(
+                request.remoteAddress,
+                () => connection.remoteAddress,
+              ),
+              localPort: connection.localPort,
+            },
+            token,
           );
 
-          if (!isLoopback(remote)) {
-            return reply(
-              problem(
-                new Problems.ForbiddenProblem({
-                  detail: "The host API answers only this machine",
-                }),
-              ),
-            );
-          }
-
-          if (!hostHeaderOk(headers.host, connection.localPort)) {
-            return reply(
-              problem(
-                new Problems.ForbiddenProblem({
-                  detail: "The host API answers only its own address",
-                }),
-              ),
-            );
+          // A browser sends a preflight without the token, so that check waits for it.
+          if (refusal === "peer" || refusal === "host") {
+            return reply(refused(refusal));
           }
 
           const pathname = new URL(request.url, "http://localhost").pathname;
@@ -330,15 +270,8 @@ const security = (options: Options) =>
             );
           }
 
-          if (!bearerMatches(headers.authorization, token)) {
-            return reply(
-              problem(
-                new Problems.UnauthorizedProblem({
-                  detail: "Send the host record's token as a bearer",
-                }),
-                { "www-authenticate": "Bearer" },
-              ),
-            );
+          if (refusal !== null) {
+            return reply(refused(refusal));
           }
 
           const matched =
@@ -721,6 +654,11 @@ export interface WebHandler {
   readonly admits?: ((headers: Headers, connection: Connection) => boolean) | undefined;
 }
 
+const credentials = (headers: Headers): Access.Credentials => ({
+  host: headers.get("host") ?? undefined,
+  authorization: headers.get("authorization") ?? undefined,
+});
+
 /**
  * Serves a host layer as a `fetch`-style handler.
  *
@@ -743,9 +681,34 @@ export function toWebHandler<E>(
       app.handler(request, Context.make(Connection, connection)),
     dispose: app.dispose,
     admits: (headers, connection) =>
-      isLoopback(connection.remoteAddress) &&
-      hostHeaderOk(headers.get("host") ?? undefined, connection.localPort) &&
-      bearerMatches(headers.get("authorization") ?? undefined, token),
+      Access.refuse(credentials(headers), connection, token) === null,
+  };
+}
+
+/**
+ * Puts the host API's loopback, `Host`, and token checks in front of another handler,
+ * such as an MCP server, so a request without the token never reaches it.
+ *
+ * A refused request answers `403`, or `401` with `WWW-Authenticate: Bearer`, as a
+ * problem.
+ */
+export function guard(
+  web: Pick<WebHandler, "handler" | "dispose">,
+  token: string,
+): WebHandler {
+  const refusal = (headers: Headers, connection: Connection) =>
+    Access.refuse(credentials(headers), connection, token);
+
+  return {
+    handler: async (request, connection = {}) => {
+      const found = refusal(request.headers, connection);
+
+      return found === null
+        ? web.handler(request, connection)
+        : HttpServerResponse.toWeb(refused(found));
+    },
+    dispose: web.dispose,
+    admits: (headers, connection) => refusal(headers, connection) === null,
   };
 }
 

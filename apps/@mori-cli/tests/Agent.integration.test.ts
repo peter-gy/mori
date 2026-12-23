@@ -1,5 +1,6 @@
 import * as NodeChild from "node:child_process";
 import * as NodeFs from "node:fs/promises";
+import * as NodeHttp from "node:http";
 import * as NodeOs from "node:os";
 import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";
@@ -742,86 +743,173 @@ describe("mori mcp", () => {
     }
   }, 60_000);
 
-  it("serves Streamable HTTP MCP when launched with --http", async () => {
-    const child = NodeChild.spawn(
-      "bun",
-      [main, "mcp", "--http", "--port", "0", "--name", "http-agent"],
-      {
-        cwd: state,
-        env: { ...process.env, XDG_STATE_HOME: state },
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    );
-    children.add(child);
+  it("serves Streamable HTTP MCP to clients that send the token it keeps", async () => {
+    const home = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-mcp-"));
     try {
-      const endpoint = await new Promise<string>((resolve, reject) => {
-        let out = "";
-        const timer = setTimeout(
-          () => reject(new Error(`Timed out waiting for HTTP MCP: ${out}`)),
-          30_000,
-        );
-        child.stdout?.setEncoding("utf8").on("data", (chunk: string) => {
-          out += chunk;
-          const match = /http:\/\/127\.0\.0\.1:\d+\/mcp/.exec(out);
-          if (match !== null) {
-            clearTimeout(timer);
-            resolve(match[0]);
-          }
-        });
-        child.once("exit", (code) => {
-          clearTimeout(timer);
-          reject(new Error(`mori mcp --http exited (${code}): ${out}`));
-        });
-      });
+      const first = await mcpHttp(home);
+      const file = NodePath.join(home, "mori", "mcp-token");
+      const token = (await NodeFs.readFile(file, "utf8")).trim();
+      try {
+        expect((await NodeFs.stat(file)).mode & 0o777).toBe(0o600);
+        expect(first.printed).toContain(file);
+        expect(first.printed).not.toContain(token);
 
-      const init = await fetch(endpoint, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          accept: "application/json, text/event-stream",
-        },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 1,
-          method: "initialize",
-          params: {
-            protocolVersion: "2025-11-25",
-            capabilities: {},
-            clientInfo: { name: "http-test", version: "0.0.0" },
+        for (const authorization of [undefined, "Bearer nope", `Basic ${token}`]) {
+          const refused = await initialize(first.endpoint, authorization);
+          expect(refused.status).toBe(401);
+          expect(refused.headers.get("www-authenticate")).toBe("Bearer");
+          expect(refused.headers.get("mcp-session-id")).toBeNull();
+        }
+        expect(await foreignHost(first.endpoint, token)).toBe(403);
+
+        const authorization = `Bearer ${token}`;
+        const init = await initialize(first.endpoint, authorization);
+        expect(init.status).toBe(200);
+        const listed = await fetch(first.endpoint, {
+          method: "POST",
+          headers: {
+            authorization,
+            "content-type": "application/json",
+            accept: "application/json, text/event-stream",
+            "mcp-session-id": init.headers.get("mcp-session-id") ?? "",
+            "mcp-protocol-version": "2025-11-25",
           },
-        }),
-      });
-      expect(init.status).toBe(200);
-      const sessionId = init.headers.get("mcp-session-id");
-      expect(sessionId).toBeTruthy();
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 2,
+            method: "tools/list",
+            params: {},
+          }),
+        });
+        expect(listed.status).toBe(200);
+        const body = await listed.text();
+        expect(body).toContain('"catalog"');
+        expect(body).toContain('"notebook_read"');
+      } finally {
+        await first.close();
+      }
 
-      const listed = await fetch(endpoint, {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          accept: "application/json, text/event-stream",
-          "mcp-session-id": sessionId ?? "",
-          "mcp-protocol-version": "2025-11-25",
-        },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 2,
-          method: "tools/list",
-          params: {},
-        }),
-      });
-      expect(listed.status).toBe(200);
-      const body = await listed.text();
-      expect(body).toContain('"catalog"');
-      expect(body).toContain('"notebook_read"');
-      expect(body).toContain('"data_query"');
-      expect(body).toContain('"notebook_run"');
+      const second = await mcpHttp(home, "--print-token");
+      try {
+        expect(second.printed).toContain(`token       ${token}`);
+        expect((await initialize(second.endpoint, `Bearer ${token}`)).status).toBe(200);
+      } finally {
+        await second.close();
+      }
     } finally {
+      await NodeFs.rm(home, { recursive: true, force: true });
+    }
+  }, 90_000);
+
+  it("takes the MCP token from a private file and refuses one others can read", async () => {
+    const home = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-mcp-"));
+    const file = NodePath.join(home, "chosen");
+    try {
+      await NodeFs.writeFile(file, "chosen-token\n", { mode: 0o600 });
+      const server = await mcpHttp(home, "--mcp-token-file", file);
+      try {
+        expect((await initialize(server.endpoint, "Bearer chosen-token")).status).toBe(
+          200,
+        );
+      } finally {
+        await server.close();
+      }
+
+      await NodeFs.chmod(file, 0o644);
+      await expect(mcpHttp(home, "--mcp-token-file", file)).rejects.toThrow(
+        /chmod 600/,
+      );
+    } finally {
+      await NodeFs.rm(home, { recursive: true, force: true });
+    }
+  }, 90_000);
+});
+
+/** Starts `mori mcp --http` with its state under `home`, and answers what it printed. */
+async function mcpHttp(home: string, ...flags: ReadonlyArray<string>) {
+  const child = NodeChild.spawn(
+    "bun",
+    [main, "mcp", "--http", "--port", "0", "--name", "http-agent", ...flags],
+    {
+      cwd: home,
+      env: { ...process.env, XDG_STATE_HOME: home },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  children.add(child);
+  let printed = "";
+  const endpoint = await new Promise<string>((resolve, reject) => {
+    const timer = setTimeout(
+      () => reject(new Error(`Timed out waiting for HTTP MCP: ${printed}`)),
+      30_000,
+    );
+    const collect = (chunk: string) => {
+      printed += chunk;
+      const match = /listening on (\S+)[\s\S]*claude mcp add/.exec(printed);
+      if (match?.[1] !== undefined) {
+        clearTimeout(timer);
+        resolve(match[1]);
+      }
+    };
+    child.stdout.setEncoding("utf8").on("data", collect);
+    child.stderr.setEncoding("utf8").on("data", collect);
+    child.once("exit", (code) => {
+      clearTimeout(timer);
+      reject(new Error(`mori mcp --http exited (${code}): ${printed}`));
+    });
+  });
+
+  return {
+    endpoint,
+    printed,
+    close: async () => {
       await stop(child);
       children.delete(child);
-    }
-  }, 60_000);
-});
+    },
+  };
+}
+
+const initialize = (endpoint: string, authorization: string | undefined) => {
+  const headers = new Headers({
+    "content-type": "application/json",
+    accept: "application/json, text/event-stream",
+  });
+  if (authorization !== undefined) {
+    headers.set("authorization", authorization);
+  }
+  return fetch(endpoint, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-11-25",
+        capabilities: {},
+        clientInfo: { name: "http-test", version: "0.0.0" },
+      },
+    }),
+  });
+};
+
+/** The status of a request that carries the token under another site's `Host`. */
+const foreignHost = (endpoint: string, token: string) =>
+  new Promise<number | undefined>((resolve, reject) => {
+    NodeHttp.request(
+      endpoint,
+      {
+        method: "POST",
+        headers: { host: "rebound.example", authorization: `Bearer ${token}` },
+      },
+      (response) => {
+        response.resume();
+        resolve(response.statusCode);
+      },
+    )
+      .on("error", reject)
+      .end("{}");
+  });
 
 /** One execution of a run, as tool results report it. */
 const Execution = Schema.Struct({

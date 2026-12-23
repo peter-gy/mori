@@ -395,6 +395,9 @@ export const layer = (options: Options) =>
  * Registers mori's MCP server on an Effect `HttpRouter` over Streamable HTTP (default
  * `/mcp`), sharing the exact same tools, visibility, resources, prompts, and skill as
  * stdio `mori mcp`.
+ *
+ * It answers any request without an `Origin`, so put `Http.guard` from `@mori/core/Http`
+ * in front of it: its tools run code on every host they reach.
  */
 export const layerHttp = (options: HttpOptions) =>
   Layer.unwrap(

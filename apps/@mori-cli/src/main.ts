@@ -6,7 +6,6 @@
  * @module
  */
 import * as NodeFs from "node:fs";
-import * as NodeFiles from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodePath from "node:path";
 import {
@@ -33,6 +32,7 @@ import type { Scope } from "effect";
 import { Argument, CliError, CliOutput, Command, Flag } from "effect/cli";
 import { HttpRouter } from "effect/http";
 import * as Commands from "./Commands.ts";
+import * as Credentials from "./Credentials.ts";
 import type * as Connect from "./Connect.ts";
 import { UsageError } from "./Connect.ts";
 import * as Examples from "./Examples.ts";
@@ -49,48 +49,6 @@ const runAsync = <A>(fn: () => Promise<A>): Effect.Effect<A, Error> =>
     try: fn,
     catch: (error) => (error instanceof Error ? error : new UsageError(String(error))),
   });
-
-async function readCredential(
-  path: string | undefined,
-  flag: "token-file" | "key-file",
-): Promise<string | undefined> {
-  if (path === undefined) {
-    return undefined;
-  }
-
-  try {
-    const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = NodeFs.constants;
-    const file = await NodeFiles.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-
-    try {
-      const stat = await file.stat();
-      if (
-        !stat.isFile() ||
-        stat.uid !== process.getuid?.() ||
-        (stat.mode & 0o077) !== 0
-      ) {
-        throw new UsageError(
-          `--${flag} requires a regular file you own with no group or other permissions. Use chmod 600.`,
-        );
-      }
-
-      const secret = (await file.readFile("utf8")).trim();
-      if (secret === "" || /[\r\n]/.test(secret)) {
-        throw new UsageError(`--${flag} requires a file containing one nonempty line.`);
-      }
-      return secret;
-    } finally {
-      await file.close();
-    }
-  } catch (error) {
-    if (error instanceof UsageError) {
-      throw error;
-    }
-    throw new UsageError(
-      `Could not open the credential file for --${flag}. Use a private regular file.`,
-    );
-  }
-}
 
 /** A composite host's engines, whose `%%hurl` cells reach and read what `http` allows. */
 const composeEngines = (http: HurlEngine.Settings = {}) =>
@@ -418,7 +376,7 @@ const resolveConnection = (
     const token =
       url === undefined
         ? undefined
-        : yield* runAsync(() => readCredential(tokenFile, "token-file"));
+        : yield* runAsync(() => Credentials.read(tokenFile, "token-file"));
     return { url, token };
   });
 
@@ -454,7 +412,7 @@ const runServe = (
   Effect.gen(function* () {
     const host = yield* build;
     const token = yield* runAsync(() =>
-      readCredential(Option.getOrUndefined(common.tokenFile), "token-file"),
+      Credentials.read(Option.getOrUndefined(common.tokenFile), "token-file"),
     );
     yield* untilSignal(
       "serve",
@@ -668,22 +626,45 @@ const mcpCommand = Command.make(
       Flag.withDescription("Serve Streamable HTTP MCP at /mcp instead of stdio"),
     ),
     port: portFlag(2788),
+    mcpTokenFile: Flag.String("mcp-token-file").pipe(
+      Flag.optional,
+      Flag.withMetavar("PATH"),
+      Flag.withDescription(
+        "With --http, read the token MCP clients send from a private file",
+      ),
+    ),
+    printToken: Flag.Boolean("print-token").pipe(
+      Flag.withDefault(false),
+      Flag.withoutNegation,
+      Flag.withDescription("With --http, print the token MCP clients send"),
+    ),
   },
   (config) =>
     Effect.gen(function* () {
       const flags = yield* resolveConnection(config);
       const agentOptions = resolveAgentOptions(config, flags);
+      const tokenFile = Option.getOrUndefined(config.mcpTokenFile);
       if (config.http) {
+        const credential = yield* runAsync(() =>
+          Credentials.mcp(
+            tokenFile === undefined ? undefined : NodePath.resolve(tokenFile),
+          ),
+        );
         yield* untilSignal(
           "mcp",
           Effect.acquireUseRelease(
             Effect.tryPromise(async () => {
               const web = HttpRouter.toWebHandler(AgentMcp.layerHttp(agentOptions));
               const server = NodeHttp.createServer(
-                Http.nodeListener({
-                  handler: (request) => web.handler(request),
-                  dispose: web.dispose,
-                }),
+                Http.nodeListener(
+                  Http.guard(
+                    {
+                      handler: (request) => web.handler(request),
+                      dispose: web.dispose,
+                    },
+                    credential.token,
+                  ),
+                ),
               );
               await new Promise<void>((resolve, reject) => {
                 server.once("error", reject);
@@ -696,14 +677,27 @@ const mcpCommand = Command.make(
                 address !== null && typeof address === "object"
                   ? address.port
                   : config.port;
+              const url = `http://127.0.0.1:${port}/mcp`;
               process.stdout.write(
-                `mori mcp listening on http://127.0.0.1:${port}/mcp\n`,
+                [
+                  `mori mcp listening on ${url}`,
+                  "",
+                  `  token file  ${credential.path}`,
+                  ...(config.printToken ? [`  token       ${credential.token}`] : []),
+                  "",
+                  "Clients send the token as `Authorization: Bearer <token>`. To register the server with Claude Code:",
+                  "",
+                  `  claude mcp add --transport http mori ${url} --header "Authorization: Bearer $(cat ${Credentials.quoted(credential.path)})"`,
+                  "",
+                ].join("\n"),
               );
               return { server, dispose: web.dispose };
             }),
             () => Effect.never,
             ({ server, dispose }) =>
               Effect.promise(async () => {
+                // A client's event stream would otherwise keep the server open.
+                server.closeAllConnections();
                 await new Promise<void>((resolve) => {
                   server.close(() => {
                     resolve();
@@ -714,6 +708,11 @@ const mcpCommand = Command.make(
           ),
         );
         return;
+      }
+      if (tokenFile !== undefined || config.printToken) {
+        return yield* Effect.fail(
+          new UsageError("--mcp-token-file and --print-token require --http."),
+        );
       }
       yield* untilSignal(
         "mcp",
@@ -778,7 +777,7 @@ const webCommand = Command.make(
         Promise.resolve(resolveWebBuild(Option.getOrUndefined(config.web))),
       );
       const launchKey = yield* runAsync(() =>
-        readCredential(Option.getOrUndefined(config.keyFile), "key-file"),
+        Credentials.read(Option.getOrUndefined(config.keyFile), "key-file"),
       );
       yield* untilSignal(
         "web",
@@ -834,7 +833,7 @@ const demoCommand = Command.make(
         Promise.resolve(resolveWebBuild(Option.getOrUndefined(config.web))),
       );
       const launchKey = yield* runAsync(() =>
-        readCredential(Option.getOrUndefined(config.keyFile), "key-file"),
+        Credentials.read(Option.getOrUndefined(config.keyFile), "key-file"),
       );
       yield* Effect.try({
         try: () => checkSqliteNode(),

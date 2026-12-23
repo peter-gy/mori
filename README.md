@@ -159,6 +159,12 @@ args = [
 ]
 ```
 
+`mori mcp --http` serves the same tools at `http://127.0.0.1:2788/mcp` for clients that connect over Streamable HTTP. A caller can run code in every notebook the server reaches, so each request must send `Authorization: Bearer <token>`, and one without it gets `401`. The token is kept in `~/.local/state/mori/mcp-token`, or under `$XDG_STATE_HOME`, in a file only you can read. The first start creates it and later starts reuse it, so a registered client keeps working. Startup prints the file's path and the command that registers the server:
+
+```sh
+claude mcp add --transport http mori http://127.0.0.1:2788/mcp --header "Authorization: Bearer $(cat ~/.local/state/mori/mcp-token)"
+```
+
 Twelve compact tools cover the full host protocol: `catalog`, `notebook_read`, `data_query`, `notebook_render`, `notebook_edit`, `notebook_interact`, `notebook_run`, `runtime_control`, `notebook_save`, `notebook_create`, `notebook_manage`, and `notebook_delete`, paired with MCP resources, workflow prompts (`explore_notebook`, `audit_notebook`, `design_canvas`), and the `mori-notebooks` skill. Each host declares a guide for its runtime and syntax, and `notebook_read` delivers unread guide sections automatically. Connected agents show up in the browser as live attachments named by `--name`, and host tokens never leave the server. Pass `--host <id>` (repeatable) to restrict which hosts an agent can access.
 
 `mori agent` runs the same tools from a shell with JSON input and JSON output. With the demo running, update a live binding or render a cell output to PNG:

@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./Access": "./src/Access.ts",
     "./Backend": "./src/Backend.ts",
     "./CellFile": "./src/CellFile.ts",
     "./Cells": "./src/Cells.ts",

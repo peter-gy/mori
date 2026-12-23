@@ -9,7 +9,7 @@ mori agent                   # the same instructions and tools from a shell
 mori agent notebook_read '{"host": "mori-sql", "notebook": "ecommerce_analytics.duckdb"}'
 ```
 
-The toolkit finds hosts through the private discovery records that `mori serve`, `mori demo`, and `marimo edit` publish, or through `--url` and `--token-file`. Tokens stay inside the process. Every notebook stream the agent opens is an attachment of kind `agent`, so people looking at the same notebook see it beside them.
+The toolkit finds hosts through the private discovery records that `mori serve`, `mori demo`, and `marimo edit` publish, or through `--url` and `--token-file`. Tokens stay inside the process. `mori mcp --http` answers only requests that carry its own bearer token, which it keeps in `~/.local/state/mori/mcp-token` and names at startup. `Mcp.layerHttp` mounts the server without that check, so serve it behind `Http.guard` from `@mori/core/Http`. Every notebook stream the agent opens is an attachment of kind `agent`, so people looking at the same notebook see it beside them.
 
 ## Twelve orthogonal tools
 
