@@ -925,6 +925,7 @@ const demoCommand = Command.make(
             grant: ComposeHost.Grant;
             file: string;
             cells: ReadonlyArray<string> | "all";
+            neededBy: string;
           }> = [];
           const missing: Array<string> = [];
           /** Grants the composite host `file` of the `kind` host, which `neededBy` links. */
@@ -963,7 +964,7 @@ const demoCommand = Command.make(
               operations: [kind === "python" ? "runtime.execute" : "mori.value.read"],
               paths: [path],
             };
-            sources.push({ grant, file, cells });
+            sources.push({ grant, file, cells, neededBy });
           };
           source(
             "sql",
@@ -1012,11 +1013,30 @@ const demoCommand = Command.make(
             "all",
             "conference.mori and marimo.mori",
           );
-          yield* Effect.promise(() =>
-            Promise.all(
-              sources.map(({ grant, file, cells }) => Sources.seed(grant, file, cells)),
-            ),
-          );
+          /** Runs a source, and says which documents do without it when it fails. */
+          const seed = ({
+            grant,
+            file,
+            cells,
+            neededBy,
+          }: Omit<(typeof sources)[number], "grant"> & {
+            grant: Pick<ComposeHost.Grant, "url" | "token">;
+          }) =>
+            Effect.tryPromise({
+              try: () => Sources.seed(grant, file, cells),
+              catch: (error) =>
+                error instanceof Error ? error.message : String(error),
+            }).pipe(
+              Effect.match({
+                onSuccess: () => [],
+                onFailure: (why) => [
+                  `  ${terminalText(`${file} did not run: ${why}`)}. Required by ${neededBy}.`,
+                ],
+              }),
+            );
+          const failed = yield* Effect.forEach(sources, seed, {
+            concurrency: "unbounded",
+          });
           const compose = yield* serveHost({
             host: ComposeHost.layer({
               root: layout.compose,
@@ -1027,10 +1047,13 @@ const demoCommand = Command.make(
             port: 0,
             name: "mori-compose",
           });
-          yield* Effect.promise(() =>
-            Sources.seed({ url: compose.api, token: compose.token }, "coffee.mori", [
-              "hourly",
-            ]),
+          failed.push(
+            yield* seed({
+              grant: { url: compose.api, token: compose.token },
+              file: "coffee.mori",
+              cells: ["hourly"],
+              neededBy: "marimo.mori",
+            }),
           );
           const composed = Engines.engines.filter((engine) =>
             engine.kind === "python"
@@ -1089,6 +1112,7 @@ const demoCommand = Command.make(
               `${paint("bold", "mori")} demo`,
               "",
               ...missing,
+              ...failed.flat(),
               ...hosts.map(
                 (host) => `  ${(host.engine ?? host.name).padEnd(8)}${host.url}`,
               ),

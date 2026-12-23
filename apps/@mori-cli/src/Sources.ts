@@ -77,7 +77,10 @@ export async function granted(
   return grants;
 }
 
-/** Runs the named cells, or every cell, in a demo source notebook before the launcher opens. */
+/**
+ * Runs the named cells, or every cell, in a demo source notebook before the launcher opens.
+ * It rejects with the cells that failed and why.
+ */
 export async function seed(
   grant: Pick<ComposeHost.Grant, "url" | "token">,
   path: string,
@@ -112,7 +115,15 @@ export async function seed(
         finished.state.status !== "completed" ||
         finished.state.outcome.kind !== "succeeded"
       ) {
-        throw new Error("Could not initialize " + path);
+        const failures = [...session.state.executions.values()].flatMap(
+          ({ run_id, cell_id, state }) =>
+            run_id === run.data.id &&
+            state.status === "completed" &&
+            state.outcome.kind === "failed"
+              ? [`${cell_id ?? "a cell"} failed with ${state.outcome.error.message}`]
+              : [],
+        );
+        throw new Error(failures.join(", ") || "its run was cancelled");
       }
     } finally {
       session.close();

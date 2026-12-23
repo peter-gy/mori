@@ -1379,6 +1379,25 @@ describe("mori demo", () => {
     85_000,
   );
 
+  it("starts when an example fails, and says which one and why", async () => {
+    const examples = NodePath.join(await temporary("mori-demo-broken-"), "examples");
+    await (
+      await spawn(["examples", examples])
+    ).exited;
+    await NodeFs.writeFile(
+      NodePath.join(examples, "js/pricing.js"),
+      '// @cell growth\nthrow new Error("no growth this year");\n\n// @cell churn\nconst churn = 1;\n\n// @cell months\nconst months = 1;\n\n// @cell economics\nconst economics = 1;\n',
+    );
+    const run = await launch(
+      ["demo", examples, "--port", "0", "--no-discovery", "--web", await webBuild()],
+      /Ctrl-C to stop/,
+    );
+
+    expect(run.output()).toMatch(
+      /pricing\.js did not run: growth failed with .*no growth this year.*\. Required by members\.mori/,
+    );
+  }, 85_000);
+
   it.skipIf(!process.env.MARIMO_CHECKOUT)(
     "runs the seeded membership and checkout chain through a demo directory alias",
     async () => {
