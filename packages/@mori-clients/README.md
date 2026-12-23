@@ -46,6 +46,8 @@ if (Result.isSuccess(planned)) {
 
 A `Client` makes the `Idempotency-Key` of every mutation. When no answer arrives within 20 seconds, the answer breaks off, or it is a 5xx other than 501, the host may or may not have done the work, so the client sends the request again with the same key, up to three times within a minute. After that the promise rejects, or answers the 5xx, and the outcome is unknown. The client keeps the key for four minutes and gives it to the next identical request, one with the same operation, target and payload, so trying again never does the work twice. Any other answer settles the request and retires its key. Share one `Client` for each host, since another one knows nothing of its keys.
 
+A repeat can also ask for more work. Each `interrupt`, `stop`, `restart` and `cancel` acts on what runs at that moment, so it always gets a key of its own. A `run`, `execute`, `start` or `emit` keeps the key only until a stream of the same client shows a record with it as `request_id`, so running a cell again after its run appeared runs it again.
+
 ```ts
 const run = () => client.notebook("n1").run({ cells: [{ id: "growth" }] });
 

@@ -176,6 +176,11 @@ const web = (response: HttpClientResponse.HttpClientResponse) =>
           ),
       });
 
+/** The request that caused an event, when one did. */
+const decodeCause = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ request_id: Schema.String })),
+);
+
 function follow<A, E>(
   request: (
     cursor: string | undefined,
@@ -184,6 +189,8 @@ function follow<A, E>(
   known: ReadonlySet<string>,
   options: Follow,
   clock: Clock.Clock,
+  /** Called with the key of the request that caused an event. */
+  saw: (key: string) => void,
   /** The notebook the stream is about, whose removal ends it. */
   notebookId?: string,
 ) {
@@ -209,6 +216,10 @@ function follow<A, E>(
             message: `Could not read the host's ${frame.event} event: ${event.failure.message}`,
           }),
         );
+      }
+      const caused = decodeCause(frame.data);
+      if (Option.isSome(caused)) {
+        saw(caused.value.request_id);
       }
       onEvent(event.success);
     } else {
@@ -330,6 +341,12 @@ function follow<A, E>(
   };
 }
 
+/** Sends a request whose repeat asks for more work once the stream showed the first. */
+const unseen = Effect.provideService(Mutations.Repeats, "unseen");
+
+/** Sends a request whose repeat always asks for more work. */
+const anew = Effect.provideService(Mutations.Repeats, "new");
+
 // crypto.randomUUID exists only in secure contexts, while mori's render page and
 // LAN sessions run over plain HTTP.
 const randomSessionId = () =>
@@ -341,9 +358,10 @@ const randomSessionId = () =>
  * A host connection using the API URL the host advertises.
  *
  * The client owns its requests' `Idempotency-Key`s. A mutation whose outcome is
- * uncertain is sent again with the same key, first by the client and later when the
- * caller sends the same request through the same client. Its promise rejects, or
- * answers a 5xx, only when the outcome is still unknown after about a minute.
+ * uncertain is sent again with the same key. Its promise rejects, or answers a 5xx, only
+ * when the outcome is still unknown after about a minute. The same request sent again
+ * through the same client takes that key too, except where a repeat asks for new work, as
+ * `Mutations.Repeats` describes.
  */
 export class Client {
   /** Session prefix carried by every generated `Idempotency-Key` from this client. */
@@ -351,18 +369,20 @@ export class Client {
   readonly #api;
   readonly #fetch;
   readonly #clock;
+  readonly #mutations;
   #sequence = 0;
 
   constructor(url: string | URL, options: ClientOptions = {}) {
     this.sessionId = options.sessionId ?? randomSessionId();
-    this.#api = Effect.runSync(
+    this.#mutations = Effect.runSync(
       HttpClient.HttpClient.pipe(
-        Effect.flatMap((http) =>
-          Contract.make(url, options.token).pipe(
-            Effect.provideService(HttpClient.HttpClient, Mutations.make(http)),
-          ),
-        ),
+        Effect.map(Mutations.make),
         Effect.provide(FetchHttpClient.layer),
+      ),
+    );
+    this.#api = Effect.runSync(
+      Contract.make(url, options.token).pipe(
+        Effect.provideService(HttpClient.HttpClient, this.#mutations.http),
       ),
     );
     this.#clock = options.clock ?? Effect.runSync(Clock.Clock);
@@ -438,6 +458,7 @@ export class Client {
       catalog,
       options,
       this.#clock,
+      this.#mutations.saw,
     );
   }
 
@@ -543,6 +564,7 @@ export class Client {
           notebook,
           options,
           this.#clock,
+          this.#mutations.saw,
           id,
         ),
       querySqlCatalog: (payload: typeof Sql.CatalogQuery.Encoded) =>
@@ -578,20 +600,22 @@ export class Client {
         ),
       run: ({ cells, ...options }: typeof Schemas.RunRequest.Encoded & Mutation) =>
         this.#reply(
-          api.run({
-            ...call(options),
-            payload: Schema.decodeUnknownSync(Schemas.RunRequest)({ cells }),
-          }),
+          unseen(
+            api.run({
+              ...call(options),
+              payload: Schema.decodeUnknownSync(Schemas.RunRequest)({ cells }),
+            }),
+          ),
           options,
         ),
       start: (options: Mutation & typeof Schemas.StartRuntimeRequest.Encoded = {}) =>
         this.#reply(
-          api
-            .start({
+          unseen(
+            api.start({
               ...call(options),
               payload: options.decisions ? { decisions: options.decisions } : {},
-            })
-            .pipe(Effect.map(([result, response]) => [result.body, response])),
+            }),
+          ).pipe(Effect.map(([result, response]) => [result.body, response])),
           options,
         ),
       delete: (options: Mutation = {}) =>
@@ -608,19 +632,22 @@ export class Client {
           }),
           options,
         ),
-      stop: (options: Mutation = {}) => this.#reply(api.stop(call(options)), options),
+      stop: (options: Mutation = {}) =>
+        this.#reply(anew(api.stop(call(options))), options),
       restart: (options: Mutation = {}) =>
-        this.#reply(api.restart(call(options)), options),
+        this.#reply(anew(api.restart(call(options))), options),
       cancel: (options: Mutation & { runId: string }) =>
         this.#reply(
-          api.cancel({
-            ...call(options),
-            params: { ...params, runId: Schemas.RunId.make(options.runId) },
-          }),
+          anew(
+            api.cancel({
+              ...call(options),
+              params: { ...params, runId: Schemas.RunId.make(options.runId) },
+            }),
+          ),
           options,
         ),
       interrupt: (options: Mutation = {}) =>
-        this.#reply(api.interrupt(call(options)), options),
+        this.#reply(anew(api.interrupt(call(options))), options),
       input: (
         inputId: string,
         payload: typeof Schemas.InputReplyRequest.Type,
@@ -651,9 +678,12 @@ export class Client {
           options,
         ),
       emit: (payload: typeof Schemas.EmitRequest.Type, options: Mutation = {}) =>
-        this.#reply(api.emit({ ...call(options), payload }), options),
+        this.#reply(unseen(api.emit({ ...call(options), payload })), options),
       execute: ({ code, ...options }: Mutation & { code: string }) =>
-        this.#reply(api.execute({ ...call(options), payload: { code } }), options),
+        this.#reply(
+          unseen(api.execute({ ...call(options), payload: { code } })),
+          options,
+        ),
       configure: (payload: typeof Configure.Encoded, options: Mutation = {}) =>
         this.#reply(
           this.#api["mori.notebook"].configure({

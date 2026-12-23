@@ -2,7 +2,8 @@ import { assert, describe, it } from "@effect/vitest";
 import { Effect, Fiber } from "effect";
 import { TestClock } from "effect/testing";
 import type { Client } from "../src/Client.ts";
-import { clientOf, flush, pass, run } from "./streams.ts";
+import * as Session from "../src/Session.ts";
+import { clientOf, documentOf, flush, frame, pass, run } from "./streams.ts";
 
 type Answer = (init: RequestInit | undefined) => Response | Promise<Response>;
 
@@ -50,6 +51,20 @@ const runs = (client: Client, cell: string, signal?: AbortSignal) =>
       client.notebook("n1").run({ cells: [{ id: cell }], signal }),
     ),
   );
+
+type Notebook = ReturnType<Client["notebook"]>;
+
+/** Sends one request of the notebook, whatever comes of it. */
+const sends = (client: Client, request: (notebook: Notebook) => Promise<object>) =>
+  Effect.exit(Effect.tryPromise(() => request(client.notebook("n1"))));
+
+const runtime = {
+  id: "rt1",
+  notebook_id: "n1",
+  marimo_version: null,
+  created_at: "2026-12-23T12:00:00Z",
+  state: { status: "ready", started_at: "2026-12-23T12:00:00Z" },
+};
 
 /** Settles `effect` while the test clock runs. */
 const during = <A>(seconds: number, effect: Effect.Effect<A>) =>
@@ -145,6 +160,75 @@ describe("mutations", () => {
       assert.strictEqual(keys[5], first);
       assert.notStrictEqual(keys[6], first);
     }),
+  );
+
+  it.effect.each([
+    ["interrupt", (notebook: Notebook) => notebook.interrupt()],
+    ["stop", (notebook: Notebook) => notebook.stop()],
+    ["restart", (notebook: Notebook) => notebook.restart()],
+    ["cancel", (notebook: Notebook) => notebook.cancel({ runId: "r1" })],
+  ] as const)("asks for each %s anew, whatever became of the last one", ([, request]) =>
+    Effect.gen(function* () {
+      const { client, keys } = yield* scripted(lost, lost, lost, lost, () =>
+        Response.json(runtime, { status: 202 }),
+      );
+      yield* during(8, sends(client, request));
+      yield* sends(client, request);
+
+      // The tries of one call share its key, and the next call has its own.
+      assert.deepStrictEqual(keys, ["me-1", "me-1", "me-1", "me-1", "me-2"]);
+    }),
+  );
+
+  it.effect.each([
+    [
+      "run",
+      (notebook: Notebook) => notebook.run({ cells: [{ id: "a" }] }),
+      { kind: "cells", cell_ids: ["a"] },
+    ],
+    [
+      "scratch execution",
+      (notebook: Notebook) => notebook.execute({ code: "1" }),
+      { kind: "code", code: "1" },
+    ],
+  ] as const)(
+    "starts a %s again once the stream showed the one whose answer was lost",
+    ([, request, origin]) =>
+      Effect.gen(function* () {
+        const keys: Array<string | null> = [];
+        let events: ReadableStreamDefaultController<Uint8Array> | undefined;
+        const send = (text: string) => events?.enqueue(new TextEncoder().encode(text));
+        const client = yield* clientOf((_input, init) => {
+          const key = new Headers(init?.headers).get("idempotency-key");
+          if (key === null) {
+            const body = new ReadableStream<Uint8Array>({
+              start: (controller) => {
+                events = controller;
+              },
+            });
+            return Promise.resolve(
+              new Response(body, { headers: { "content-type": "text/event-stream" } }),
+            );
+          }
+          keys.push(key);
+          return keys.length <= 4
+            ? Promise.reject(new TypeError("fetch failed"))
+            : Promise.resolve(Response.json(run("r2"), { status: 202 }));
+        });
+        const session = new Session.NotebookSession(client.notebook("n1"));
+        yield* flush;
+        send([...documentOf("a"), frame("ready", {}, "1")].join(""));
+        // The host took the request, and its run arrives while the client still tries.
+        const fiber = yield* Effect.forkChild(sends(client, request));
+        yield* flush;
+        send(frame("run", { request_id: "me-1", run: run("r1", origin) }, "2"));
+        yield* pass(8);
+        yield* Fiber.join(fiber);
+        yield* sends(client, request);
+        session.close();
+
+        assert.deepStrictEqual(keys, ["me-1", "me-1", "me-1", "me-1", "me-2"]);
+      }),
   );
 
   it.effect("keeps the key of a request its caller aborted", () =>

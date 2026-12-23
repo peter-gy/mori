@@ -96,7 +96,7 @@ $.run(
 
 A view can edit a live runtime input when the notebook advertises `mori.binding.commit`. Read the controls in `snapshot.bindings` and capture the binding’s `runtime_id` and `revision` when the edit begins. Submit its new JSON value with `Notebook.CommitBinding`. The receipt carries the accepted value, and each attached client sees the new revision on its notebook stream. A changed revision or replaced runtime rejects the stale edit.
 
-An `OperationFailed` with status `0` means that the host never confirmed the operation, so it may already be done. The page's client for a host has by then sent the request several times under one `Idempotency-Key`, and it reuses that key when a command sends the same request again within four minutes, so commands take no keys. [Requests that lose their answer](../@mori-clients/README.md#requests-that-lose-their-answer)
+An `OperationFailed` with status `0` means that the host never confirmed the operation, so it may already be done. The page's client for a host has by then sent the request several times under one `Idempotency-Key`, and it decides whether the same command sent again asks for that work or for more, so commands take no keys. [Requests that lose their answer](../@mori-clients/README.md#requests-that-lose-their-answer)
 
 ## Gateway and hosts
 

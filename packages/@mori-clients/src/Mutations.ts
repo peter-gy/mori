@@ -4,15 +4,17 @@
  * A host does the work of a request once per `Idempotency-Key` and answers a repeat
  * with the original reply. {@link make} wraps an HTTP client so that each request with
  * such a key has a deadline and goes out again with the same key while its outcome is
- * uncertain: no answer arrived, an answer broke off, or it was a 5xx other than 501. A request the
- * client gives up on, or the caller aborts, leaves its key behind. The next request
- * with the same method, address, precondition and body takes that key instead of its
- * own, so a person who tries again never repeats work the host already did. Any other
- * answer is definite and retires the key.
+ * uncertain: no answer arrived, an answer broke off, or it was a 5xx other than 501. Any
+ * other answer is definite and retires the key.
+ *
+ * A request the client gives up on, or the caller aborts, can leave its key to the next
+ * request with the same method, address, precondition and body. {@link Repeats} says when
+ * such a request asks for the same work, so a person who tries an edit again never
+ * repeats it, and one who interrupts another run interrupts it.
  *
  * @module
  */
-import { Clock, Duration, Effect, Exit, Schedule } from "effect";
+import { Clock, Context, Duration, Effect, Exit, Schedule } from "effect";
 import { HttpClient, HttpClientError, HttpClientRequest, UrlParams } from "effect/http";
 import type { HttpClientResponse } from "effect/http";
 
@@ -45,11 +47,27 @@ const retained = 64;
 /** The waits between tries: about 0.5, 1 and 2 seconds, each within ±20%. */
 const backoff = Schedule.exponential("500 millis").pipe(Schedule.jittered);
 
+/**
+ * What an identical request asks for once the outcome of the first is uncertain.
+ *
+ * - `same`: the work the first one asked for, as when someone sends an edit again.
+ * - `unseen`: that work until the notebook's stream shows a record of it, and more of it
+ *   afterwards, as when someone runs a cell again after watching its run.
+ * - `new`: more work, as an interrupt acts on whatever runs now.
+ */
+export type Repeat = "same" | "unseen" | "new";
+
+/** The {@link Repeat} of the requests an effect sends. */
+export const Repeats = Context.Reference<Repeat>("@mori/clients/Mutations/Repeats", {
+  defaultValue: () => "same",
+});
+
 /** A request the host may have accepted. */
 interface Uncertain {
   readonly request: HttpClientRequest.HttpClientRequest;
   readonly key: string;
   readonly since: number;
+  readonly repeat: Repeat;
 }
 
 /**
@@ -106,22 +124,37 @@ const within = (
       ),
   });
 
-/** Wraps `http` so its keyed requests follow this module's policy. Reads pass through. */
-export function make(http: HttpClient.HttpClient): HttpClient.HttpClient {
+/** An HTTP client that follows this module's policy. */
+export interface Mutations {
+  /** Sends requests with a key until their outcome is known. Reads pass through. */
+  readonly http: HttpClient.HttpClient;
+  /** Notes that a stream showed a record of the request that carried `key`. */
+  readonly saw: (key: string) => void;
+}
+
+/** Wraps `http` so its keyed requests follow this module's policy. */
+export function make(http: HttpClient.HttpClient): Mutations {
   let uncertain: ReadonlyArray<Uncertain> = [];
+  /** The requests still being sent, whose keys may outlive them. */
+  const sending = new Set<Uncertain>();
 
   const mutate = Effect.fnUntraced(function* (
     request: HttpClientRequest.HttpClientRequest,
     fresh: string,
   ) {
     const now = yield* Clock.currentTimeMillis;
+    const repeat = yield* Repeats;
     uncertain = uncertain.filter((entry) => now - entry.since < retryWindow);
     const entry = uncertain.find((candidate) => same(candidate.request, request)) ?? {
       request,
       key: fresh,
       since: now,
+      repeat,
     };
     const upload = uploading(request);
+    if (repeat !== "new") {
+      sending.add(entry);
+    }
 
     return yield* http
       .execute(HttpClientRequest.setHeader(request, keyHeader, entry.key))
@@ -143,17 +176,28 @@ export function make(http: HttpClient.HttpClient): HttpClient.HttpClient {
         Effect.onExit((exit) =>
           Effect.sync(() => {
             const others = uncertain.filter((other) => other !== entry);
-            uncertain = Exit.isSuccess(exit)
-              ? others
-              : [...others, entry].slice(-retained);
+            const kept = sending.delete(entry) && !Exit.isSuccess(exit);
+            uncertain = kept ? [...others, entry].slice(-retained) : others;
           }),
         ),
         Effect.catchTag("ServerFailed", ({ response }) => Effect.succeed(response)),
       );
   });
 
-  return HttpClient.transform(http, (sent, request) => {
-    const key = request.headers[keyHeader];
-    return key === undefined ? sent : mutate(request, key);
-  });
+  return {
+    http: HttpClient.transform(http, (sent, request) => {
+      const key = request.headers[keyHeader];
+      return key === undefined ? sent : mutate(request, key);
+    }),
+    saw: (key) => {
+      const shown = (entry: Uncertain) =>
+        entry.repeat === "unseen" && entry.key === key;
+      uncertain = uncertain.filter((entry) => !shown(entry));
+      for (const entry of sending) {
+        if (shown(entry)) {
+          sending.delete(entry);
+        }
+      }
+    },
+  };
 }
