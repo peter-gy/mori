@@ -21,6 +21,7 @@
  *
  * @module
  */
+import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs";
 import * as NodeFsPromises from "node:fs/promises";
 import * as NodePath from "node:path";
@@ -133,6 +134,46 @@ export const hosts = (options: Options) =>
     ),
   );
 
+const hasCode = (error: unknown, code: string) =>
+  Predicate.hasProperty(error, "code") && error.code === code;
+
+/**
+ * Puts `bytes` at `path` in one step, so a write that fails leaves what was there. The
+ * file a link at `path` leads to is the one replaced, and it keeps its mode.
+ */
+const install = async (path: string, bytes: Uint8Array, overwrite: boolean) => {
+  const known = overwrite
+    ? await NodeFsPromises.realpath(path).catch(() => undefined)
+    : undefined;
+  const target = known ?? path;
+  const mode = known === undefined ? 0o666 : (await NodeFsPromises.stat(known)).mode;
+  const suffix = `.${NodeCrypto.randomUUID()}.tmp`;
+  const draft = `${target}${suffix}`;
+  try {
+    await NodeFsPromises.writeFile(draft, bytes, { flag: "wx", mode });
+    if (overwrite) {
+      await NodeFsPromises.rename(draft, target);
+    } else {
+      // A rename would replace a file that took the name since. A link does not, and
+      // neither does the copy for a file system without links.
+      await NodeFsPromises.link(draft, target).catch((error: unknown) => {
+        if (hasCode(error, "EEXIST")) {
+          throw error;
+        }
+        return NodeFsPromises.copyFile(draft, target, NodeFs.constants.COPYFILE_EXCL);
+      });
+    }
+  } catch (error) {
+    // The caller asked for the target, and has never heard of the file beside it.
+    throw error instanceof Error
+      ? Object.assign(error, { message: error.message.replaceAll(suffix, "") })
+      : error;
+  } finally {
+    // Why the write failed says more than why its leftover could not be removed.
+    await NodeFsPromises.rm(draft, { force: true }).catch(() => undefined);
+  }
+};
+
 /** Files on this machine's disk. */
 export const files = Layer.succeed(
   Files.Service,
@@ -150,14 +191,15 @@ export const files = Layer.succeed(
             "Pass the `path` of a file on this machine.",
           ),
       }),
-    write: (path, bytes, { overwrite }) =>
-      Effect.tryPromise({
+    write: (given, bytes, { overwrite }) => {
+      const path = NodePath.resolve(given);
+      return Effect.tryPromise({
         try: async () => {
-          await NodeFsPromises.writeFile(path, bytes, { flag: overwrite ? "w" : "wx" });
+          await install(path, bytes, overwrite);
           return path;
         },
         catch: (error) =>
-          Predicate.hasProperty(error, "code") && error.code === "EEXIST"
+          hasCode(error, "EEXIST")
             ? Failure.local(
                 "The file exists",
                 `${path} is already there.`,
@@ -168,7 +210,8 @@ export const files = Layer.succeed(
                 String(error),
                 "Pass a writable `path`.",
               ),
-      }),
+      });
+    },
   }),
 );
 
