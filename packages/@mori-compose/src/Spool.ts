@@ -501,6 +501,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
             Table.sqlRelation(
               held.chunks,
               Math.min(Value.arrowLimit, budget - resident()),
+              request.dialect,
             ),
           catch: (cause) => refused(describe(cause)),
         });

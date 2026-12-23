@@ -13,12 +13,11 @@ import type { CatalogRelation, Column } from "./Render.ts";
 import { quote } from "@mori/sql-language/Lexer";
 import { attachmentPath } from "./internal/attachment.ts";
 import type { Attachment } from "./internal/attachment.ts";
-import { attempt } from "./internal/session.ts";
-import type { Driver } from "./internal/session.ts";
-import * as RelationFiles from "./internal/relationFiles.ts";
+import { attempt, settled } from "./internal/driver.ts";
+import type { Driver } from "./internal/driver.ts";
+import type * as RelationFiles from "./internal/relationFiles.ts";
 import * as Relations from "./internal/duckdbRelations.ts";
 import * as Preview from "./internal/duckdbPreview.ts";
-import * as Parquet from "./internal/parquet.ts";
 import { queryCatalog } from "./internal/relationQuery.ts";
 
 function text(value: unknown): string {
@@ -28,6 +27,16 @@ function text(value: unknown): string {
 
   return value;
 }
+
+/** The parse error DuckDB serializes for a statement it rejects. */
+const decodeIssue = Schema.decodeUnknownSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      error_message: Schema.optionalKey(Schema.String),
+      position: Schema.optionalKey(Schema.Union([Schema.String, Schema.Number])),
+    }),
+  ),
+);
 
 const literal = (value: string) => "'" + value.replaceAll("'", "''") + "'";
 const databaseFilter = (names: ReadonlyArray<string>, temporary = false) =>
@@ -154,7 +163,7 @@ export const open = Effect.fnUntraced(function* (
   path: string,
   readWrite = false,
   attachments: ReadonlyArray<Attachment> = [],
-  retain: RelationFiles.Retention = RelationFiles.retention,
+  retain?: RelationFiles.Retention,
 ) {
   const names = attachments.map(({ alias }) => alias);
   const instance = yield* Effect.acquireRelease(
@@ -195,13 +204,16 @@ export const open = Effect.fnUntraced(function* (
   let execution = yield* attempt(() => instance.connect());
   yield* Effect.addFinalizer(() => Effect.sync(() => execution.closeSync()));
   const meta = yield* attempt(() => inspect(analysis));
-  const files = yield* RelationFiles.open();
+  const results = yield* Results.open(retain);
 
-  const stream = async (sql: string, signal?: AbortSignal) => {
-    signal?.throwIfAborted();
+  /** Runs session work, whose statement an interrupted caller stops. */
+  const session = <A>(work: (signal: AbortSignal) => Promise<A>) =>
+    settled((signal) => Relations.interruptible(execution, signal, () => work(signal)));
+  const stream = async (sql: string, signal: AbortSignal) => {
+    signal.throwIfAborted();
     const prepared = await execution.prepare(sql);
     try {
-      signal?.throwIfAborted();
+      signal.throwIfAborted();
       // startStream registers the query on this connection synchronously, so an
       // interrupt can reach it even while getResult is queued on a native worker.
       if (
@@ -216,15 +228,40 @@ export const open = Effect.fnUntraced(function* (
     }
   };
 
+  /** Whether two reads of the transaction id agree, or the transaction refuses them. */
+  const inTransaction = async () => {
+    // In autocommit each statement runs in a transaction of its own, so two reads of
+    // the transaction id agree only inside an explicit one. An aborted transaction
+    // refuses the read. The qualified name reaches the built-in function past a macro
+    // a notebook defines with the same name.
+    try {
+      const ids: Array<string> = [];
+
+      for (let read = 0; read < 2; read += 1) {
+        const reader = await execution.runAndReadAll(
+          "SELECT system.main.txid_current()",
+        );
+        ids.push(String(reader.getRows()[0]?.[0]));
+      }
+
+      return ids[0] === ids[1];
+    } catch (error) {
+      if (error instanceof Error && /transaction is aborted/i.test(error.message)) {
+        return true;
+      }
+      throw error;
+    }
+  };
+
   const tables = new Set<string>();
-  const discard = async (name: string, signal?: AbortSignal) => {
+  const discard = async (name: string, signal: AbortSignal) => {
     const kind = tables.has(name) ? "TABLE" : "VIEW";
     await stream("DROP " + kind + " IF EXISTS temp.main." + quote(name), signal);
     tables.delete(name);
   };
   const driver: Driver = {
     catalog: { engine: "duckdb", path, ...meta },
-    async inspect() {
+    inspect: settled(async () => {
       const connection = await instance.connect();
       try {
         await connection.run("BEGIN TRANSACTION");
@@ -232,186 +269,151 @@ export const open = Effect.fnUntraced(function* (
       } finally {
         connection.closeSync();
       }
-    },
-    inspectTemporary: () => inspectRelations(execution, [], true),
-    async selectionSources(signal) {
-      signal.throwIfAborted();
-      return (await definitions(execution, databaseFilter(names, true)))
+    }),
+    inspectTemporary: session(() => inspectRelations(execution, [], true)),
+    selectionSources: session(async () =>
+      (await definitions(execution, databaseFilter(names, true)))
         .getRowObjectsJson()
         .map((object) => ({
           reference: [object.database_name, object.schema_name, object.name].map(text),
           kind: object.kind === "view" ? "view" : "table",
           sql: text(object.sql),
-        }));
-    },
+        })),
+    ),
     // DuckDB records each overload's stability. A name replays when every overload is
     // built in, none is volatile, and one is consistent. Names whose overloads only
     // hold within a query, such as now() and current_date, read the clock. A user's
     // macro can shadow a built-in name, so the catalog is read on each check.
-    async stableFunctions(names, signal) {
-      signal.throwIfAborted();
-      const result = await execution.runAndReadAll(
-        "SELECT function_name FROM duckdb_functions() WHERE lower(function_name) IN (SELECT unnest(CAST(? AS VARCHAR[]))) GROUP BY function_name HAVING bool_and(internal AND stability IS NOT NULL AND stability <> 'VOLATILE') AND bool_or(stability = 'CONSISTENT')",
-        [listValue(names)],
-      );
-      return result
-        .getRowObjectsJson()
-        .map((row) => text(row.function_name).toLowerCase());
-    },
-    async readTable(name, signal) {
-      return Results.table(
-        await stream("SELECT * FROM " + quote(name), signal),
-        signal,
-      );
-    },
-    async execute(sql, signal, revision) {
-      const result = await stream(sql, signal);
-      if (revision && result.returnType === ResultReturnType.QUERY_RESULT) {
-        return files.capture(revision, (path) =>
-          Relations.capture(path, revision, result, signal, retain),
+    stableFunctions: (names) =>
+      session(async () => {
+        const result = await execution.runAndReadAll(
+          "SELECT function_name FROM duckdb_functions() WHERE lower(function_name) IN (SELECT unnest(CAST(? AS VARCHAR[]))) GROUP BY function_name HAVING bool_and(internal AND stability IS NOT NULL AND stability <> 'VOLATILE') AND bool_or(stability = 'CONSISTENT')",
+          [listValue(names)],
         );
-      }
-      return Relations.consume(result, signal);
-    },
-    async queryCatalog(relation, request, signal) {
-      const temporary = relation.schema === "temp" && relation.database === undefined;
-      const db = temporary ? execution : await instance.connect();
-      try {
-        if (!temporary) {
-          await db.run("BEGIN TRANSACTION");
-        }
-        return await Relations.withRead(db, signal, (read) =>
-          queryCatalog("duckdb", relation, request, read),
-        );
-      } finally {
-        if (!temporary) {
-          db.closeSync();
-        }
-      }
-    },
-    previewSqlDraft: Preview.preview(instance),
-    queryRelation: (relation, request, signal) =>
-      Relations.read(files.path(relation.revision), relation, request, signal),
-    exportRelation: (relation, request, destination, signal) =>
-      Parquet.exportDuckDb(
-        files.path(relation.revision),
-        relation,
-        request,
-        destination,
-        signal,
+        return result
+          .getRowObjectsJson()
+          .map((row) => text(row.function_name).toLowerCase());
+      }),
+    readTable: (name) =>
+      session(async (signal) =>
+        Results.table(await stream("SELECT * FROM " + quote(name), signal), signal),
       ),
-    releaseRelation: files.release,
-    async bind(name, sql, signal) {
-      if (tables.has(name)) {
-        await discard(name, signal);
-      }
-      const query = /^(?:DESCRIBE|SUMMARIZE|SHOW)\b/i.test(sql)
-        ? "SELECT * FROM (" + sql + ")"
-        : sql;
-
-      await stream(
-        "CREATE OR REPLACE TEMP VIEW " + quote(name) + " AS " + query,
-        signal,
-      );
-    },
-    async materialize(name, sql, signal) {
-      if (!tables.has(name)) {
-        await discard(name, signal);
-      }
-      await stream(
-        "CREATE OR REPLACE TEMP TABLE " + quote(name) + " AS " + sql,
-        signal,
-      );
-      tables.add(name);
-    },
-    discard,
-    // In autocommit each statement runs in a transaction of its own, so two reads of
-    // the transaction id agree only inside an explicit one. An aborted transaction
-    // refuses the read. The qualified name reaches the built-in function past a macro
-    // a notebook defines with the same name.
-    async transaction() {
-      try {
-        const ids: Array<string> = [];
-
-        for (let read = 0; read < 2; read += 1) {
-          const reader = await execution.runAndReadAll(
-            "SELECT system.main.txid_current()",
+    execute: (sql, revision) =>
+      session(async (signal) => {
+        const result = await stream(sql, signal);
+        return revision !== undefined &&
+          result.returnType === ResultReturnType.QUERY_RESULT
+          ? results.capture(revision, result, signal)
+          : Relations.consume(result, signal);
+      }),
+    queryCatalog: (relation, request) =>
+      settled(async (signal) => {
+        const temporary = relation.schema === "temp" && relation.database === undefined;
+        const db = temporary ? execution : await instance.connect();
+        try {
+          if (!temporary) {
+            await db.run("BEGIN TRANSACTION");
+          }
+          return await Relations.withRead(db, signal, (read) =>
+            queryCatalog("duckdb", relation, request, read),
           );
-          ids.push(String(reader.getRows()[0]?.[0]));
+        } finally {
+          if (!temporary) {
+            db.closeSync();
+          }
         }
+      }),
+    previewSqlDraft: Preview.preview(instance),
+    queryRelation: (relation, request) =>
+      settled((signal) => results.query(relation, request, signal)),
+    exportRelation: (relation, selection, destination) =>
+      settled((signal) => results.export(relation, selection, destination, signal)),
+    releaseRelation: (revision) => settled(() => results.release(revision)),
+    bind: (name, sql) =>
+      session(async (signal) => {
+        if (tables.has(name)) {
+          await discard(name, signal);
+        }
+        const query = /^(?:DESCRIBE|SUMMARIZE|SHOW)\b/i.test(sql)
+          ? "SELECT * FROM (" + sql + ")"
+          : sql;
 
-        return ids[0] === ids[1];
-      } catch (error) {
-        if (error instanceof Error && /transaction is aborted/i.test(error.message)) {
-          return true;
+        await stream(
+          "CREATE OR REPLACE TEMP VIEW " + quote(name) + " AS " + query,
+          signal,
+        );
+      }),
+    materialize: (name, sql) =>
+      session(async (signal) => {
+        if (!tables.has(name)) {
+          await discard(name, signal);
         }
-        throw error;
-      }
-    },
-    interrupt: () => execution.interrupt(),
-    async reset() {
+        await stream(
+          "CREATE OR REPLACE TEMP TABLE " + quote(name) + " AS " + sql,
+          signal,
+        );
+        tables.add(name);
+      }),
+    discard: (name) => session((signal) => discard(name, signal)),
+    transaction: session(inTransaction),
+    interrupt: Effect.sync(() => execution.interrupt()),
+    reset: settled(async () => {
       const next = await instance.connect();
       execution.closeSync();
       execution = next;
       tables.clear();
-    },
-    async validate(sql) {
-      try {
-        await analysis.extractStatements(sql);
+    }),
+    // An interrupt stops the statement alone and the connection keeps its session.
+    watchSession: () => Effect.void,
+    validate: (sql) =>
+      settled(async () => {
+        try {
+          await analysis.extractStatements(sql);
 
-        return;
-      } catch (error) {
-        const result = await analysis.runAndReadAll(
-          "SELECT json_serialize_sql(CAST(? AS VARCHAR))",
-          [sql],
-        );
+          return;
+        } catch (error) {
+          const result = await analysis.runAndReadAll(
+            "SELECT json_serialize_sql(CAST(? AS VARCHAR))",
+            [sql],
+          );
+          const issue = decodeIssue(text(result.getRowsJson()[0][0]));
 
-        const issue = Schema.decodeUnknownSync(
-          Schema.fromJsonString(
-            Schema.Struct({
-              error_message: Schema.optionalKey(Schema.String),
-              position: Schema.optionalKey(
-                Schema.Union([Schema.String, Schema.Number]),
-              ),
-            }),
-          ),
-        )(text(result.getRowsJson()[0][0]));
+          const offset =
+            issue.position === undefined
+              ? {}
+              : {
+                  // DuckDB counts Unicode code points in parser diagnostics.
+                  offset: Array.from(sql).slice(0, Number(issue.position)).join("")
+                    .length,
+                };
 
-        const offset =
-          issue.position === undefined
-            ? {}
-            : {
-                // DuckDB counts Unicode code points in parser diagnostics.
-                offset: Array.from(sql).slice(0, Number(issue.position)).join("")
-                  .length,
-              };
-
-        return {
-          kind: "syntax",
-          message: issue.error_message ?? String(error),
-          ...offset,
-        };
-      }
-    },
-    async copy(target) {
-      if (path === ":memory:") {
-        throw new Error("Fork a file-backed DuckDB database.");
-      }
-
-      if (readWrite) {
-        await execution.run("CHECKPOINT");
-      }
-      await Fs.copyFile(path, target, Fs.constants.COPYFILE_EXCL);
-      await Fs.copyFile(
-        path + ".wal",
-        target + ".wal",
-        Fs.constants.COPYFILE_EXCL,
-      ).catch((error: unknown) => {
-        if (!Predicate.hasProperty(error, "code") || error.code !== "ENOENT") {
-          throw error;
+          return {
+            kind: "syntax",
+            message: issue.error_message ?? String(error),
+            ...offset,
+          };
         }
-      });
-    },
+      }),
+    copy: (target) =>
+      settled(async () => {
+        if (path === ":memory:") {
+          throw new Error("Fork a file-backed DuckDB database.");
+        }
+
+        if (readWrite) {
+          await execution.run("CHECKPOINT");
+        }
+        await Fs.copyFile(path, target, Fs.constants.COPYFILE_EXCL);
+        await Fs.copyFile(
+          path + ".wal",
+          target + ".wal",
+          Fs.constants.COPYFILE_EXCL,
+        ).catch((error: unknown) => {
+          if (!Predicate.hasProperty(error, "code") || error.code !== "ENOENT") {
+            throw error;
+          }
+        });
+      }),
   };
 
   return driver;

@@ -172,3 +172,12 @@ it("orders a table replacement after its definition and preserves the consumer e
   });
   expect(graph.read.parents).toEqual(["owner"]);
 });
+
+it.each([
+  ["CREATE TEMP TABLE t(x); INSERT INTO t VALUES (1)", false],
+  ["CREATE TABLE t(x); INSERT INTO t VALUES (1)", true],
+  ["CREATE TEMP TABLE t(x); INSERT INTO main.t VALUES (1)", true],
+  ["INSERT INTO t VALUES (1)", true],
+])("decides whether `%s` changes anything persistent", (sql, mutating) => {
+  expect(Sql.analyzeCell(sql, "sqlite").mutating).toBe(mutating);
+});

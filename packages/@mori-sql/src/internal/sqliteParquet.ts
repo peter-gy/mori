@@ -2,9 +2,11 @@
 import * as DuckDB from "@duckdb/node-api";
 import type * as Relations from "@mori/protocol/Relations";
 import * as Path from "node:path";
-import type { SQLOutputValue } from "node:sqlite";
+import { isUint8Array } from "node:util/types";
 import { alias, copy, withWriter } from "./parquet.ts";
 import { field, selectRows } from "./relationQuery.ts";
+import { columnKinds, convert } from "./sqliteKinds.ts";
+import type { Kind } from "./sqliteKinds.ts";
 import { open, prepare } from "./sqliteRelations.ts";
 
 const mixed = DuckDB.STRUCT({
@@ -14,65 +16,30 @@ const mixed = DuckDB.STRUCT({
   blob: DuckDB.BLOB,
 });
 
-function emptyType(declaration: string) {
-  const type = declaration.toUpperCase();
-  if (type.includes("INT")) {
-    return DuckDB.BIGINT;
-  }
-  if (/CHAR|CLOB|TEXT/.test(type)) {
-    return DuckDB.VARCHAR;
-  }
-  if (type.includes("BLOB")) {
-    return DuckDB.BLOB;
-  }
-  if (/REAL|FLOA|DOUB/.test(type)) {
-    return DuckDB.DOUBLE;
-  }
-  return DuckDB.VARCHAR;
-}
+const types: Record<Kind, DuckDB.DuckDBType> = {
+  integer: DuckDB.BIGINT,
+  real: DuckDB.DOUBLE,
+  text: DuckDB.VARCHAR,
+  blob: DuckDB.BLOB,
+  mixed,
+};
 
-function columnType(observed: SQLOutputValue, declared: string) {
-  switch (observed) {
-    case null:
-      return emptyType(declared);
-    case "integer:integer":
-      return DuckDB.BIGINT;
-    case "real:real":
-      return DuckDB.DOUBLE;
-    case "blob:blob":
-      return DuckDB.BLOB;
-    case "text:text":
-      return DuckDB.VARCHAR;
-    default:
-      return mixed;
-  }
-}
-
-function append(
-  appender: DuckDB.DuckDBAppender,
-  type: DuckDB.DuckDBType,
-  value: SQLOutputValue,
-) {
+function append(appender: DuckDB.DuckDBAppender, value: ReturnType<typeof convert>) {
   if (value === null) {
     appender.appendNull();
-  } else if (type === mixed) {
-    appender.appendStruct(
-      {
-        integer: typeof value === "bigint" ? value : null,
-        real: typeof value === "number" ? value : null,
-        text: typeof value === "string" ? value : null,
-        blob: typeof value === "object" ? DuckDB.blobValue(value) : null,
-      },
-      mixed,
-    );
   } else if (typeof value === "bigint") {
     appender.appendBigInt(value);
   } else if (typeof value === "number") {
     appender.appendDouble(value);
   } else if (typeof value === "string") {
     appender.appendVarchar(value);
-  } else {
+  } else if (isUint8Array(value)) {
     appender.appendBlob(value);
+  } else {
+    appender.appendStruct(
+      { ...value, blob: value.blob && DuckDB.blobValue(value.blob) },
+      mixed,
+    );
   }
 }
 
@@ -85,26 +52,11 @@ export async function exportSqlite(
   using sqlite = open(path);
   const { columns, where, order, values } = selectRows("sqlite", relation, selection);
   const fields = columns.map(field);
-  const kinds = fields
-    .map((name) => {
-      const kind = `nullif(typeof(${name}), 'null')`;
-      return `min(${kind}) || ':' || max(${kind})`;
-    })
-    .join(", ");
-  const statistics = prepare(sqlite, `SELECT ${kinds} FROM data${where}`).get(
-    ...values,
-  );
-  if (!statistics) {
-    throw new Error("Could not determine SQLite column types");
-  }
-  const types = Object.values(statistics);
+  const kinds = columnKinds(sqlite, relation.columns, columns, where, values);
 
   const duckPath = Path.join(Path.dirname(destination), "staging.duckdb");
   await withWriter(duckPath, destination, false, async (db) => {
-    const projectedTypes = columns.map((i, index) =>
-      columnType(types[index], relation.columns[i].type),
-    );
-    const schema = fields.map((name, i) => `${name} ${projectedTypes[i]}`).join(", ");
+    const schema = fields.map((name, i) => `${name} ${types[kinds[i]]}`).join(", ");
     await db.run(`CREATE TABLE data(${schema})`);
     const appender = await db.createAppender("data");
     try {
@@ -114,7 +66,7 @@ export async function exportSqlite(
       );
       for (const row of rows.iterate(...values)) {
         Object.values(row).forEach((value, i) =>
-          append(appender, projectedTypes[i], value),
+          append(appender, convert(value, kinds[i])),
         );
         appender.endRow();
       }

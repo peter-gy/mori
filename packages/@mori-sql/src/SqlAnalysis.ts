@@ -442,6 +442,8 @@ export function analyzeCell(code: string, dialect?: Dialect) {
   let target: string | undefined;
   let tempView: { name: string; sql: string; offset: number } | undefined;
   const local = new Set<string>();
+  /** The temporary relations earlier statements of this cell made. */
+  const temporary = new Set<string>();
   const binding = bindingName(parsed);
 
   if (binding) {
@@ -509,6 +511,9 @@ export function analyzeCell(code: string, dialect?: Dialect) {
       for (const n of info.definitions) {
         defs.add(n);
         local.add(n.toLowerCase());
+        if (info.temp) {
+          temporary.add(n.toLowerCase());
+        }
       }
 
       target = [...info.definitions][0];
@@ -522,7 +527,12 @@ export function analyzeCell(code: string, dialect?: Dialect) {
         writes.add(n);
       }
 
-      if (info.kind !== "select" && !info.temp) {
+      // A write into the cell's own temporary relation persists nothing.
+      const fills =
+        info.writes.size > 0 &&
+        [...info.writes].every((n) => temporary.has(n.toLowerCase()));
+
+      if (info.kind !== "select" && !info.temp && !fills) {
         mutating = true;
       }
     }

@@ -232,17 +232,30 @@ function text(value: unknown) {
   throw new Error("Expected SQL result text");
 }
 
-/** Binds aggregate and page parameters and interrupts native reads on disconnect. */
-export async function withRead<A>(
+/** Runs `work` on a connection whose statement stops when the signal aborts. */
+export async function interruptible<A>(
   db: DuckDBConnection,
   signal: AbortSignal,
-  work: (read: Read) => Promise<A>,
+  work: () => Promise<A>,
 ) {
   signal.throwIfAborted();
   const interrupt = () => db.interrupt();
   signal.addEventListener("abort", interrupt, { once: true });
   try {
-    return await work(async (sql, parameters, encoding, fits) => {
+    return await work();
+  } finally {
+    signal.removeEventListener("abort", interrupt);
+  }
+}
+
+/** Binds aggregate and page parameters and interrupts native reads on disconnect. */
+export const withRead = <A>(
+  db: DuckDBConnection,
+  signal: AbortSignal,
+  work: (read: Read) => Promise<A>,
+) =>
+  interruptible(db, signal, () =>
+    work(async (sql, parameters, encoding, fits) => {
       signal.throwIfAborted();
       const statement = await db.prepare(sql);
       try {
@@ -274,8 +287,5 @@ export async function withRead<A>(
       } finally {
         statement.destroySync();
       }
-    });
-  } finally {
-    signal.removeEventListener("abort", interrupt);
-  }
-}
+    }),
+  );

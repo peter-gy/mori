@@ -7,7 +7,7 @@ import { quote, tokenize } from "@mori/sql-language/Lexer";
 export type Parameter = string | number | bigint;
 /**
  * Runs one statement. With `fits`, the reader stops before the first row of text cells
- * that `fits` rejects.
+ * that `fits` rejects. A SQLite reader answers every cell as text.
  */
 export type Read = (
   sql: string,
@@ -26,14 +26,14 @@ const operators = { eq: "=", ne: "<>", lt: "<", lte: "<=", gt: ">", gte: ">=" };
 
 export const field = (ordinal: number) => `c${ordinal}`;
 
+const hexadecimal = (value: string) => `('0x' || lower(hex(${value})))`;
+
+/** Spells a value as text. The SQLite reader spells values itself, by storage class. */
 function display(engine: Engine, type: string, value: string) {
   if (engine === "sqlite") {
-    return `mori_text(${value})`;
+    return value;
   }
-  if (type === "BLOB") {
-    return `('0x' || lower(hex(${value})))`;
-  }
-  return `CAST(${value} AS VARCHAR)`;
+  return type === "BLOB" ? hexadecimal(value) : `CAST(${value} AS VARCHAR)`;
 }
 
 function contains(engine: Engine, type: string, value: string) {
@@ -126,7 +126,7 @@ function compare(
       /^\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?\s*$/i.test(value) ||
       /^[+-]?Infinity$/.test(value);
     return {
-      sql: `CASE typeof(${name}) WHEN 'integer' THEN ${integer.sql} WHEN 'real' THEN ${real ? `${name} ${operators[op]} ?` : "FALSE"} WHEN 'blob' THEN mori_text(${name}) ${operators[op]} ? ELSE ${name} ${operators[op]} ? END`,
+      sql: `CASE typeof(${name}) WHEN 'integer' THEN ${integer.sql} WHEN 'real' THEN ${real ? `${name} ${operators[op]} ?` : "FALSE"} WHEN 'blob' THEN ${hexadecimal(name)} ${operators[op]} ? ELSE ${name} ${operators[op]} ? END`,
       values: [...integer.values, ...(real ? [Number(value)] : []), value, value],
     };
   }
@@ -382,14 +382,15 @@ async function profile(
     engine === "sqlite"
       ? `, count(CASE WHEN typeof(${name}) IN ('integer','real') THEN 1 END), count(CASE WHEN typeof(${name}) = 'integer' THEN 1 END)`
       : "";
-  const [[total, nonnull, distinct, minimum, maximum, numeric, integers]] = await read(
-    `SELECT count(*), count(${name}), count(DISTINCT ${name}), ${minText}, ${maxText}${typeCounts} FROM data${sql}`,
+  const [[minimum, maximum, ...counts]] = await read(
+    `SELECT ${minText}, ${maxText}, count(*), count(${name}), count(DISTINCT ${name})${typeCounts} FROM data${sql}`,
     values,
   );
+  const [total, nonnull, distinct, numeric, integers] = counts.map(Number);
   const present = sql ? " AND " : " WHERE ";
   const filtered = sql + present + `${name} IS NOT NULL`;
   const top =
-    distinct === 0n || distinct === 0
+    distinct === 0
       ? []
       : await read(
           `SELECT ${columnText}, count(*) AS frequency FROM data${filtered} GROUP BY ${name} ORDER BY frequency DESC, ${name} LIMIT 10`,
@@ -400,9 +401,9 @@ async function profile(
   const result: Relations.Profile = {
     kind: "profile",
     column,
-    total: Number(total),
-    distinct: Number(distinct),
-    nulls: Number(total) - Number(nonnull),
+    total,
+    distinct,
+    nulls: total - nonnull,
     min,
     max,
     top: top.map(([value, count]) => ({ value: String(value), count: Number(count) })),
@@ -436,13 +437,13 @@ async function profile(
       values: [...from.values, ...to.values],
     };
   });
-  const [counts] = await read(
+  const [frequencies] = await read(
     `SELECT ${binPredicates.map((bin) => bin.sql).join(", ")} FROM data${filtered}`,
     [...binPredicates.flatMap((bin) => bin.values), ...values],
   );
   return {
     ...result,
-    bins: bounds.map((bin, i) => ({ ...bin, count: Number(counts[i]) })),
+    bins: bounds.map((bin, i) => ({ ...bin, count: Number(frequencies[i]) })),
   };
 }
 

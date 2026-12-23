@@ -3,6 +3,7 @@ import * as DuckDB from "@duckdb/node-api";
 import type * as Relations from "@mori/protocol/Relations";
 import * as Path from "node:path";
 import { quote } from "@mori/sql-language/Lexer";
+import { interruptible } from "./duckdbRelations.ts";
 import { field, selectRows } from "./relationQuery.ts";
 import type { Parameter } from "./relationQuery.ts";
 
@@ -90,11 +91,8 @@ export async function exportDuckDb(
   signal: AbortSignal,
 ) {
   signal.throwIfAborted();
-  await withWriter(path, destination, true, async (db) => {
-    signal.throwIfAborted();
-    const interrupt = () => db.interrupt();
-    signal.addEventListener("abort", interrupt, { once: true });
-    try {
+  await withWriter(path, destination, true, (db) =>
+    interruptible(db, signal, async () => {
       const { columns, order, values, where } = selectRows(
         "duckdb",
         relation,
@@ -118,8 +116,6 @@ export async function exportDuckDb(
         signal,
       );
       signal.throwIfAborted();
-    } finally {
-      signal.removeEventListener("abort", interrupt);
-    }
-  });
+    }),
+  );
 }

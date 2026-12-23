@@ -29,9 +29,11 @@ Open a listed database document to query that database and save the document to 
 
 ## Temporary relations
 
-The catalog includes temporary tables and views from the active SQL execution connection under the `temp` schema. Stop or restart the document's runtime to clear them. If SQLite interrupts a query by closing its worker, the next execution on a fresh worker restores committed temporary view definitions. Temporary tables live for the lifetime of the worker that created them.
+The catalog includes temporary tables and views from the active SQL execution connection under the `temp` schema. Stop or restart the document's runtime to clear them.
 
-Choosing a relation in the **Database** pane reads its rows and column profiles through the catalog. Reads of persistent relations run beside a running cell on their own connection and see the database's committed state. A DuckDB read opens a new connection in a read transaction. In SQLite, reads of a database file, a join document's attachments, or an in-memory document's `main` schema run in a separate reader process, and cancelling one stops that process at once. An in-memory document's reader opens the state of its last committed statement. A `temp` relation exists only on the session connection, so its reads wait for the running cell and then run there. While a cell runs, the Database pane lists the temp relations from before the run. Node.js cannot interrupt a running SQLite statement, so a cancelled read of a `temp` relation finishes before the document's next query starts.
+Cancelling a DuckDB cell keeps its session. A running SQLite statement stops only with the process that runs it, so cancelling a SQLite cell ends the session and the next cell starts a new one. The new session restores the committed temporary views, which include the results other cells read by name, and an in-memory database as of its last committed statement. It loses temporary tables, `PRAGMA` settings, and the work of an open transaction. Mori unbinds the names whose cells made those tables or ran inside that transaction, so the results that read them become outdated, and running a cell that needs one runs its source cell again. Run a cell that sets a `PRAGMA` again after such a cancellation. Results stored in the database file stay current.
+
+Choosing a relation in the **Database** pane reads its rows and column profiles through the catalog. Reads of persistent relations run beside a running cell on their own connection and see the database's committed state. A DuckDB read opens a new connection in a read transaction. In SQLite, reads of a database file, a join document's attachments, or an in-memory document's `main` schema run in a separate reader process, and cancelling one stops that process at once. An in-memory document's reader opens the state of its last committed statement. A `temp` relation exists only on the session connection, so its reads wait for the running cell and then run there. While a cell runs, the Database pane lists the temp relations from before the run. A cancelled read of a `temp` relation leaves the session as it is and finishes before the document's next query starts. A client that leaves during `mori.value.read` ends that read within a few thousand rows. **Interrupt** stops either one at once, at the cost of the session.
 
 ## Data sources
 
@@ -55,7 +57,7 @@ The attachments have fixed aliases for the document's lifetime. The document sur
 
 A SQL host retains each displayed result so the viewer can page, sort, filter, profile, and export it without rerunning the query. A result keeps its first 1,000,000 rows and stops growing once its stored copy passes about 256 MiB. When a longer result stops early, its `mori.relation` record carries `truncated: true` and `rows` counts the retained rows. The cell then reads **First 1,000,000 rows of a larger result**, or the retained count for a byte-bound result. Sorts, filters, profiles, and exports cover the retained rows. Selection SQL replays the source query, so it covers every row. A read of an older revision returns 412.
 
-Pages, profiles, and exports of retained results run beside a running cell and beside each other, because each result's stored copy never changes. SQLite serves pages and profiles from one reader process and exports from another, so a long export leaves scrolling responsive. Selection SQL checks the source against the session's definitions, so it waits for the running cell.
+Pages, profiles, and exports of retained results run beside a running cell and beside each other, because each result's stored copy never changes. SQLite serves pages and profiles from one reader process and exports from another, so a long export leaves scrolling responsive. Selection SQL checks the source against the session's definitions, so it waits for the running cell. The generated query is plain SQL for its engine, with one exception. A search or a `contains` filter in SQLite calls `mori_contains`, which matches the text the viewer shows in any script's upper and lower case. Mori registers that function on its own connections, and SQLite has no built-in equal to it for use elsewhere.
 
 ## Parquet export
 
@@ -72,13 +74,15 @@ containing one of those types is written as DuckDB's text representation.
 `BIGNUM`, `BIT`, and `ENUM` also read back as text. Decimal and nanosecond
 timestamp columns retain their precision.
 
-SQLite chooses a Parquet type for each column from the selected rows. Integer,
-real, text, and blob values become `BIGINT`, `DOUBLE`, `VARCHAR`, and `BLOB`,
-respectively. A column with multiple storage classes becomes a struct with
-`integer`, `real`, `text`, and `blob` fields. Each non-null cell populates
-its matching field. A SQL null remains null. For an empty or all-null column,
-the SQL result's declared or inferred type supplies the schema. Other empty or
-all-null columns use `VARCHAR`.
+SQLite does not enforce declared types, so Mori chooses a Parquet type for each
+column from the values in the selected rows. Integer, real, text, and blob
+values become `BIGINT`, `DOUBLE`, `VARCHAR`, and `BLOB`, respectively. Integers
+and reals in one column become `DOUBLE` while every integer is within ±2⁵³,
+where a double is exact. Any other mixture becomes a struct with `integer`,
+`real`, `text`, and `blob` fields, and each value fills the field of its
+storage class. A SQL null remains null. For an empty or all-null column, the SQL
+result's declared or inferred type supplies the schema. Other empty or all-null
+columns use `VARCHAR`.
 
 ## SQLite execution
 
@@ -95,6 +99,12 @@ DuckDB relations can transfer integers through 64 bits as well as floating-point
 decimal, boolean, text, enum, date, microsecond timestamp, and binary columns. Lists, arrays, and
 structs can contain fields of those types. For a `HUGEINT` or `TIMESTAMP_NS`
 column, cast to `VARCHAR` when the consumer can use text and needs all digits.
+
+A SQLite relation follows the [Parquet rules](#parquet-export), so a `DATE` column
+that holds text transfers as text and a mixed column as a struct. A cell in another
+engine that imports a mixed column asks for a cast to one type first. A table
+imported into SQLite keeps integers, reals, text, and blobs. Its dates,
+timestamps, decimals, and integers past 64 signed bits arrive as text.
 
 ```sql
 SELECT CAST(large_id AS VARCHAR) AS large_id, CAST(observed_at AS VARCHAR) AS observed_at

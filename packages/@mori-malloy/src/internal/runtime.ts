@@ -493,7 +493,11 @@ export const make = (options: Options): Backend.Make =>
         }
         if (form.handle.endsWith(".arrow") && spool.loadTable) {
           const table = await spooled(
-            spool.loadTable({ notebookId: ctx.notebookId, handle: form.handle }),
+            spool.loadTable({
+              notebookId: ctx.notebookId,
+              handle: form.handle,
+              dialect: "duckdb",
+            }),
           );
 
           signal.throwIfAborted();

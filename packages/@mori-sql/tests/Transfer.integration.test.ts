@@ -174,7 +174,8 @@ it("loads a staged table with its column types and the source's wall-clock times
   const s = await setup("duckdb", {
     spool: {
       ...spool().stand,
-      loadTable: () => Effect.sync(() => Table.sqlRelation(staged, 1 << 20)),
+      loadTable: ({ dialect }) =>
+        Effect.sync(() => Table.sqlRelation(staged, 1 << 20, dialect)),
     },
   });
 

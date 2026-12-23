@@ -21,8 +21,9 @@ import { markdownLiteral, reference } from "./Render.ts";
 import { fileIdentity, sameFile } from "./internal/attachment.ts";
 import type { Attachment } from "./internal/attachment.ts";
 import { quote } from "@mori/sql-language/Lexer";
-import { attempt } from "./internal/session.ts";
-import type { Options as RuntimeOptions, Driver } from "./internal/session.ts";
+import { attempt } from "./internal/driver.ts";
+import type { Driver } from "./internal/driver.ts";
+import type { Options as RuntimeOptions } from "./internal/session.ts";
 import { makeRuntime, seed } from "./internal/runtime.ts";
 import * as DataFile from "./internal/dataFile.ts";
 import * as Scratch from "./internal/scratch.ts";
@@ -380,7 +381,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
       const lifetime = yield* Scope.fork(owner);
       return yield* Effect.gen(function* () {
         const driver = yield* open(engine, ":memory:", true, attachments);
-        const { relations } = yield* attempt(driver.inspect);
+        const { relations } = yield* driver.inspect;
         const examples = attachments.map(({ alias }) =>
           relations.find(
             (relation) => (relation.database ?? relation.schema) === alias,

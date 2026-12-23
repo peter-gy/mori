@@ -14,9 +14,10 @@ import type * as Relations from "@mori/protocol/Relations";
 import * as DuckDb from "../src/DuckDbBackend.ts";
 import * as Sqlite from "../src/SqliteBackend.ts";
 import { makeRuntime, seed } from "../src/internal/runtime.ts";
-import type { Driver } from "../src/internal/session.ts";
+import { settled } from "../src/internal/driver.ts";
+import type { Driver } from "../src/internal/driver.ts";
 
-const signal = new AbortController().signal;
+const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
 
 it("retains a lower-bound count for large DuckDB queries and an exact count at the preview limit", async () => {
   await Effect.runPromise(
@@ -25,7 +26,7 @@ it("retains a lower-bound count for large DuckDB queries and an exact count at t
         const db = yield* DuckDb.open(":memory:");
 
         const large = yield* Effect.promise(() =>
-          db.execute("SELECT i FROM range(10000000) t(i)", signal),
+          run(db.execute("SELECT i FROM range(10000000) t(i)")),
         );
 
         expect(large.rows).toHaveLength(100);
@@ -33,7 +34,7 @@ it("retains a lower-bound count for large DuckDB queries and an exact count at t
         expect(large.truncated).toBe(true);
 
         const exact = yield* Effect.promise(() =>
-          db.execute("SELECT * FROM range(100)", signal),
+          run(db.execute("SELECT * FROM range(100)")),
         );
 
         expect(exact.count).toBe(100);
@@ -46,25 +47,25 @@ it("retains a lower-bound count for large DuckDB queries and an exact count at t
 it.live("cancels a DuckDB write before its native worker executes it", () =>
   Effect.gen(function* () {
     const db = yield* DuckDb.open(":memory:");
-    yield* Effect.promise(async () => {
-      await db.execute("SET threads = 1", signal);
-      await db.execute("CREATE TABLE writes(n INTEGER)", signal);
-      const controller = new AbortController();
-      const getResult = DuckDBPendingResult.prototype.getResult;
-      using queued = vi.spyOn(DuckDBPendingResult.prototype, "getResult");
-      queued.mockImplementationOnce(function (this: DuckDBPendingResult) {
-        controller.abort();
-        db.interrupt();
-        return getResult.call(this);
+    yield* db.execute("SET threads = 1");
+    yield* db.execute("CREATE TABLE writes(n INTEGER)");
+    const getResult = DuckDBPendingResult.prototype.getResult;
+    const queued = Promise.withResolvers<void>();
+    using pending = vi.spyOn(DuckDBPendingResult.prototype, "getResult");
+    pending.mockImplementationOnce(async function (this: DuckDBPendingResult) {
+      queued.resolve();
+      // The query is registered but its native worker starts only after the cancellation.
+      await new Promise((resolve) => {
+        setTimeout(resolve, 20);
       });
-
-      await expect(
-        db.execute("INSERT INTO writes VALUES (1)", controller.signal),
-      ).rejects.toThrow();
-      expect((await db.execute("SELECT count(*) FROM writes", signal)).rows).toEqual([
-        ["0"],
-      ]);
+      return getResult.call(this);
     });
+
+    const write = yield* Effect.forkChild(db.execute("INSERT INTO writes VALUES (1)"));
+    yield* Effect.promise(() => queued.promise);
+    yield* Fiber.interrupt(write);
+
+    expect((yield* db.execute("SELECT count(*) FROM writes")).rows).toEqual([["0"]]);
   }).pipe(Effect.scoped),
 );
 
@@ -83,7 +84,7 @@ it.each(["sqlite", "duckdb"] as const)(
               ? "SELECT repeat('x',10000), from_hex(repeat('ff',10000))"
               : "SELECT printf('%.*c',10000,'x'), zeroblob(10000)";
 
-          const result = yield* Effect.promise(() => db.execute(sql, signal));
+          const result = yield* Effect.promise(() => run(db.execute(sql)));
           expect(result.rows[0]).toEqual([
             "x".repeat(256) + "…",
             "0x" + (engine === "duckdb" ? "ff" : "00").repeat(64) + "…",
@@ -108,13 +109,11 @@ it("restores SQLite execution after a failed worker open", async () => {
           const driver = yield* Sqlite.open(path);
           yield* Effect.promise(async () => {
             await Fs.rename(path, path + ".bak");
-            await expect(
-              driver.execute("SELECT n FROM scores", signal),
-            ).rejects.toThrow();
+            await expect(run(driver.execute("SELECT n FROM scores"))).rejects.toThrow();
             await Fs.rename(path + ".bak", path);
-            expect((await driver.execute("SELECT n FROM scores", signal)).rows).toEqual(
-              [["7"]],
-            );
+            expect((await run(driver.execute("SELECT n FROM scores"))).rows).toEqual([
+              ["7"],
+            ]);
           });
         }),
       ),
@@ -130,19 +129,15 @@ it("permits SQLite schema changes after a temporary view loses its source", asyn
       Effect.gen(function* () {
         const db = yield* Sqlite.open(":memory:");
         yield* Effect.promise(async () => {
-          await db.execute("CREATE TABLE src(n)", signal);
-          await db.execute("CREATE TABLE other(n)", signal);
-          await db.bind("preview", "SELECT n FROM src", signal);
-          await db.execute("DROP TABLE src", signal);
-          await db.execute("ALTER TABLE other RENAME TO renamed", signal);
-          await db.execute("INSERT INTO renamed VALUES (4)", signal);
+          await run(db.execute("CREATE TABLE src(n)"));
+          await run(db.execute("CREATE TABLE other(n)"));
+          await run(db.bind("preview", "SELECT n FROM src"));
+          await run(db.execute("DROP TABLE src"));
+          await run(db.execute("ALTER TABLE other RENAME TO renamed"));
+          await run(db.execute("INSERT INTO renamed VALUES (4)"));
           expect(
-            (
-              await db.execute(
-                "WITH x AS (SELECT n FROM renamed) SELECT n FROM x",
-                signal,
-              )
-            ).rows,
+            (await run(db.execute("WITH x AS (SELECT n FROM renamed) SELECT n FROM x")))
+              .rows,
           ).toEqual([["4"]]);
         });
       }),
@@ -156,11 +151,11 @@ it("runs the next SQLite statement on a fresh worker right after an interrupt", 
       Effect.gen(function* () {
         const db = yield* Sqlite.open(":memory:");
         yield* Effect.promise(async () => {
-          await db.execute("SELECT 1", signal);
+          await run(db.execute("SELECT 1"));
           // A cancellation that lands before the run reaches the worker stops the idle
           // worker, and the run finishes before that process has closed.
-          db.interrupt();
-          expect((await db.execute("SELECT 42", signal)).rows).toEqual([["42"]]);
+          Effect.runSync(db.interrupt);
+          expect((await run(db.execute("SELECT 42"))).rows).toEqual([["42"]]);
         });
       }),
     ),
@@ -173,30 +168,28 @@ it("stops a cancelled in-memory SQLite catalog read and keeps the session's temp
       Effect.gen(function* () {
         const db = yield* Sqlite.open(":memory:");
         yield* Effect.promise(async () => {
-          await db.execute("CREATE TEMP TABLE kept(n)", signal);
-          await db.execute("INSERT INTO kept VALUES (1)", signal);
-          await db.execute(
-            "CREATE VIEW endless AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n",
-            signal,
+          await run(db.execute("CREATE TEMP TABLE kept(n)"));
+          await run(db.execute("INSERT INTO kept VALUES (1)"));
+          await run(
+            db.execute(
+              "CREATE VIEW endless AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n",
+            ),
           );
-          const endless = (await db.inspect()).relations.find(
+          const endless = (await run(db.inspect)).relations.find(
             ({ name }) => name === "endless",
           );
-          if (!endless || !db.queryCatalog) {
+          if (!endless) {
             throw new Error("Expected an in-memory SQLite catalog view");
           }
-          const controller = new AbortController();
-          const read = db.queryCatalog(
-            endless,
-            { kind: "profile", column: 0 },
-            controller.signal,
-          );
-          setTimeout(() => controller.abort(), 200);
-          await expect(read).rejects.toThrow();
+          await expect(
+            run(
+              db
+                .queryCatalog(endless, { kind: "profile", column: 0 })
+                .pipe(Effect.timeout(200)),
+            ),
+          ).rejects.toThrow();
           // A read left on the session worker would hold it for as long as the view runs.
-          expect((await db.execute("SELECT n FROM kept", signal)).rows).toEqual([
-            ["1"],
-          ]);
+          expect((await run(db.execute("SELECT n FROM kept"))).rows).toEqual([["1"]]);
         });
       }),
     ),
@@ -209,33 +202,31 @@ it("reads the in-memory SQLite session's committed rows through the catalog", as
       Effect.gen(function* () {
         const db = yield* Sqlite.open(":memory:");
         yield* Effect.promise(async () => {
-          await db.execute("CREATE TABLE items(n)", signal);
-          await db.execute("INSERT INTO items VALUES (1), (2)", signal);
-          const items = (await db.inspect()).relations.find(
+          await run(db.execute("CREATE TABLE items(n)"));
+          await run(db.execute("INSERT INTO items VALUES (1), (2)"));
+          const items = (await run(db.inspect)).relations.find(
             ({ name }) => name === "items",
           );
-          if (!items || !db.queryCatalog) {
+          if (!items) {
             throw new Error("Expected an in-memory SQLite catalog table");
           }
           const total = async () => {
-            const result = await db.queryCatalog?.(
-              items,
-              { kind: "page", offset: 0, limit: 10 },
-              signal,
+            const result = await run(
+              db.queryCatalog(items, { kind: "page", offset: 0, limit: 10 }),
             );
-            return result?.total;
+            return result.total;
           };
           expect(await total()).toBe(2);
-          await db.execute("BEGIN", signal);
-          await db.execute("INSERT INTO items VALUES (3)", signal);
+          await run(db.execute("BEGIN"));
+          await run(db.execute("INSERT INTO items VALUES (3)"));
           expect(await total()).toBe(2);
-          await db.execute("COMMIT", signal);
+          await run(db.execute("COMMIT"));
           expect(await total()).toBe(3);
-          await db.execute("BEGIN", signal);
-          await db.execute("INSERT INTO items VALUES (4)", signal);
-          await db.execute("ROLLBACK", signal);
+          await run(db.execute("BEGIN"));
+          await run(db.execute("INSERT INTO items VALUES (4)"));
+          await run(db.execute("ROLLBACK"));
           expect(await total()).toBe(3);
-          await db.execute("DELETE FROM items WHERE n = 1", signal);
+          await run(db.execute("DELETE FROM items WHERE n = 1"));
           expect(await total()).toBe(2);
         });
       }),
@@ -246,22 +237,34 @@ it("reads the in-memory SQLite session's committed rows through the catalog", as
 it("closes a runtime whose driver never settles the interrupted query", async () => {
   const started = Promise.withResolvers<void>();
 
+  const idle = Effect.void;
+  const unused = Effect.die(new Error("The run never gets this far"));
   const driver: Driver = {
     catalog: { engine: "duckdb", version: "test", path: ":memory:", relations: [] },
-    inspect: async () => ({ relations: [], schemas: [] }),
-    inspectTemporary: async () => [],
-    transaction: async () => false,
-    execute: () => {
-      started.resolve();
+    inspect: Effect.succeed({ relations: [], schemas: [] }),
+    inspectTemporary: Effect.succeed([]),
+    selectionSources: Effect.succeed([]),
+    stableFunctions: () => Effect.succeed([]),
+    readTable: () => unused,
+    transaction: Effect.succeed(false),
+    execute: () =>
+      settled(() => {
+        started.resolve();
 
-      return new Promise(() => {});
-    },
-    bind: async () => {},
-    discard: async () => {},
-    interrupt: () => {},
-    reset: async () => {},
-    validate: async () => undefined,
-    copy: async () => {},
+        return new Promise(() => {});
+      }),
+    queryCatalog: () => unused,
+    queryRelation: () => unused,
+    exportRelation: () => unused,
+    releaseRelation: () => idle,
+    bind: () => idle,
+    materialize: () => idle,
+    discard: () => idle,
+    interrupt: idle,
+    reset: idle,
+    watchSession: () => idle,
+    validate: () => Effect.succeed(undefined),
+    copy: () => idle,
   };
 
   const doc = Document.make({
@@ -309,11 +312,15 @@ it("invalidates a large SQLite table after an update beyond the sample budget", 
         Effect.gen(function* () {
           const driver = yield* Sqlite.open(path);
           yield* Effect.promise(async () => {
-            expect(await driver.changes!()).toEqual([]);
-            await driver.observe!("readings");
+            const external = driver.external;
+            if (!external) {
+              throw new Error("Expected change detection for a database file");
+            }
+            expect(await run(external.changes)).toEqual([]);
+            await run(external.observe("readings"));
             writer.exec("UPDATE readings SET n=-1 WHERE rowid=10000");
-            expect(await driver.changes!()).toEqual(["readings"]);
-            expect(await driver.changes!()).toEqual([]);
+            expect(await run(external.changes)).toEqual(["readings"]);
+            expect(await run(external.changes)).toEqual([]);
           });
         }),
       ),
@@ -453,9 +460,9 @@ it.live(
       );
 
       const driver = yield* Sqlite.open(path);
-      const changes = driver.changes;
+      const external = driver.external;
 
-      if (changes === undefined) {
+      if (external === undefined) {
         return yield* Effect.die(new Error("The SQLite driver reports no changes"));
       }
 
@@ -464,13 +471,16 @@ it.live(
       const gate = Promise.withResolvers<void>();
       const gated: Driver = {
         ...driver,
-        changes: async () => {
-          const waiting = held;
+        external: {
+          ...external,
+          changes: Effect.suspend(() => {
+            const waiting = held;
 
-          held = null;
-          await waiting;
-
-          return changes();
+            held = null;
+            return Effect.promise(async () => waiting).pipe(
+              Effect.andThen(external.changes),
+            );
+          }),
         },
       };
       const { cells, relations } = seed(driver.catalog);
@@ -539,12 +549,10 @@ it.live(
 );
 
 async function total(db: Driver, relation: Relations.Descriptor) {
-  const page = await db.queryRelation?.(
-    relation,
-    { kind: "page", offset: 0, limit: 1 },
-    signal,
+  const page = await run(
+    db.queryRelation(relation, { kind: "page", offset: 0, limit: 1 }),
   );
-  return page?.kind === "page" ? page.total : undefined;
+  return page.total;
 }
 
 describe.each([
@@ -569,7 +577,7 @@ describe.each([
     sql: string,
     retain: { rows: number; bytes: number },
     check: (
-      result: Awaited<ReturnType<Driver["execute"]>>,
+      result: Effect.Success<ReturnType<Driver["execute"]>>,
       db: Driver,
     ) => Promise<void>,
   ) =>
@@ -578,11 +586,11 @@ describe.each([
         Effect.gen(function* () {
           const db = yield* open(":memory:", true, [], retain);
           yield* Effect.promise(async () => {
-            const result = await db.execute(sql, signal, "budget");
+            const result = await run(db.execute(sql, "budget"));
             try {
               await check(result, db);
             } finally {
-              await db.releaseRelation?.("budget");
+              await run(db.releaseRelation("budget"));
             }
           });
         }),
@@ -657,14 +665,10 @@ describe.each([
       const driver = await Effect.runPromise(
         open(":memory:", true).pipe(Scope.provide(scope)),
       );
-      const exportRelation = driver.exportRelation;
-      if (!exportRelation) {
-        throw new Error("Expected retained exports");
-      }
       const held: Driver = {
         ...driver,
-        exportRelation: (relation, selection, _destination, abort) =>
-          exportRelation(relation, selection, fifo, abort),
+        exportRelation: (relation, selection) =>
+          driver.exportRelation(relation, selection, fifo),
       };
       const doc = Document.make({
         notebookId: Protocol.Schemas.NotebookId.make("db"),
@@ -713,7 +717,7 @@ describe.each([
       await done.promise;
       const [first, second] = shown;
       const page = { kind: "page", offset: 0, limit: 10 } as const;
-      if (!first || !second || !backend.exportRelation || !backend.queryRelation) {
+      if (!first || !second) {
         throw new Error("Expected two retained results");
       }
 

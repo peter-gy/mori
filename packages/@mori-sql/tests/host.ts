@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import * as Fs from "node:fs/promises";
 import * as Os from "node:os";
 import * as Path from "node:path";
@@ -205,6 +206,9 @@ export async function interrupted(
   try {
     const submitted = data(await s.notebook.run({ cells: [{ id: "slow" }] }));
     await running.promise;
+    // A cell reports that it runs before its statement does, and only a running statement
+    // costs a SQLite session its process.
+    await delay(50);
 
     if (mode === "cancel") {
       data(await s.notebook.cancel({ runId: submitted.id }));

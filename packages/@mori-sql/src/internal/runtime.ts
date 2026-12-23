@@ -1,5 +1,4 @@
 /** Runs database sessions behind the core notebook event interface. @module */
-import * as Crypto from "node:crypto";
 import * as Backend from "@mori/core/Backend";
 import * as Features from "../Features.ts";
 import * as Document from "@mori/core/Document";
@@ -8,17 +7,23 @@ import * as Protocol from "@mori/core/Protocol";
 import * as Value from "@mori/core/Value";
 import * as Transfer from "@mori/core/Transfer";
 import * as Relations from "@mori/protocol/Relations";
-import * as Sql from "@mori/protocol/Sql";
+import type * as Sql from "@mori/protocol/Sql";
 import * as SelectionSource from "./selectionSource.ts";
 import { selectionSql } from "./relationQuery.ts";
-import { Context, Effect, Option, Result, Scope, Semaphore } from "effect";
+import { Cause, Context, Effect, Exit, Result, Scope, Semaphore } from "effect";
+import type { Fiber } from "effect";
 import * as Analysis from "../SqlAnalysis.ts";
 import * as Cell from "../SqlCell.ts";
 import * as Render from "../Render.ts";
 import { qualified, quote } from "@mori/sql-language/Lexer";
 
-import { attempt, backendError, evaluate, SqlFailure } from "./session.ts";
-import type { Driver, Source, Options } from "./session.ts";
+import * as Bindings from "./bindings.ts";
+import * as Catalog from "./catalog.ts";
+import { backendError } from "./driver.ts";
+import type { Driver } from "./driver.ts";
+import * as Retained from "./retained.ts";
+import { evaluate, SqlFailure } from "./session.ts";
+import type { Evaluated, Source, Options } from "./session.ts";
 
 /** The SQL literal of a scalar another engine captured, or undefined for a table or a list. */
 function literalOf(value: unknown): Cell.Literal | undefined {
@@ -69,11 +74,6 @@ function cellById(document: Document.State, id: string) {
   return cell;
 }
 
-const catalogReference = (relation: Render.CatalogRelation) =>
-  Render.reference(relation).map(quote).join(".");
-const temporaryRelation = (relation: Render.CatalogRelation) =>
-  relation.schema === "temp" && relation.database === undefined;
-
 /** Builds the overview and dependency-ordered relation cells for a catalog.
  * Relation IDs derive from schema and name so saved edits match reopened databases.
  */
@@ -92,9 +92,7 @@ export function seed(catalog: Render.Catalog, format: Cell.CellFormat = "mo-sql"
 
   for (const relation of catalog.relations) {
     const parts =
-      catalog.engine === "sqlite" || relation.schema === "main"
-        ? [relation.name]
-        : [relation.schema, relation.name];
+      relation.schema === "main" ? [relation.name] : [relation.schema, relation.name];
 
     const binding = Cell.cellName(qualified(parts), used);
 
@@ -130,14 +128,22 @@ export function seed(catalog: Render.Catalog, format: Cell.CellFormat = "mo-sql"
 
 const snapshot = (reason: string): Sql.SelectionQuery => ({ kind: "snapshot", reason });
 
-/** More concurrent reads of one retained result than any client issues. */
-const sharedReads = 1024;
+/** Runs a step a cancellation can end, and answers undefined once one did. */
+const cancellable = <A, E>(step: Effect.Effect<A, E>) =>
+  Effect.interruptible(step).pipe(
+    Effect.result,
+    Effect.exit,
+    Effect.flatMap((exit) =>
+      Exit.isSuccess(exit)
+        ? Effect.succeed(exit.value)
+        : Cause.hasInterruptsOnly(exit.cause)
+          ? Effect.succeed(undefined)
+          : Effect.failCause(exit.cause),
+    ),
+  );
 
-/** The temp relations an inspection found, and the session generation it saw. */
-interface TemporaryCatalog {
-  generation: number;
-  relations: ReadonlyArray<Render.CatalogRelation>;
-}
+/** How a run ended, with why when no execution's error says so. */
+type Outcome = Pick<Extract<Backend.Event, { _tag: "RunDone" }>, "outcome" | "message">;
 
 export const makeRuntime = Effect.fnUntraced(function* (
   driver: Driver,
@@ -147,41 +153,16 @@ export const makeRuntime = Effect.fnUntraced(function* (
   save: Backend.Backend["save"],
 ) {
   const scope = yield* Scope.Scope;
-  // This child scope closes after the interrupt finalizer has settled native work.
-  const runs = yield* Scope.fork(scope);
-  /** The execution connection: cell runs, temp relations, bindings, and the session's own reads. */
+  /** The execution session: cell runs, temp relations, bindings, and the session's own reads. */
   const permit = yield* Semaphore.make(1);
   const watcher = yield* Semaphore.make(1);
-  /**
-   * Each retained result's files are immutable, so any number of reads share them. A
-   * read takes one of its entry's permits and `forget` takes them all, after removing
-   * the entry so that no new read can find it.
-   */
-  const retained = new Map<
-    Protocol.ExecutionId,
-    {
-      runId: Protocol.RunId;
-      relation: Relations.Descriptor;
-      source?: { source: SelectionSource.Source; identity: string } | undefined;
-      cell?: { id: Protocol.CellId; fingerprint: string } | undefined;
-      generation: number;
-      reads: Semaphore.Semaphore;
-    }
-  >();
-  /** The temp relations listed while the execution connection was last free. */
-  let temporaryCatalog: TemporaryCatalog = { generation: -1, relations: [] };
-  const revisions = new Map<string, Protocol.Revision>();
-  const owners = new Map<string, string>();
-  const parameters = new Map<string, Cell.Literal>();
-  const views = new Map<string, string>();
-
-  const results = new Map<
-    string,
-    { fingerprint: string; inputs: Record<string, Protocol.Revision | null> }
-  >();
-
+  const retained = Retained.make(driver.releaseRelation);
+  const bindings = Bindings.make();
   const { catalog } = driver;
-  let active: { id: Protocol.RunId; controller: AbortController } | undefined;
+  /** The run the notebook handed over last, until it is done. */
+  let active:
+    | { id: Protocol.RunId; fiber: Fiber.Fiber<void>; holdsSession: boolean }
+    | undefined;
   /**
    * Whether a runtime is live, and a count that each start and stop advance. A change
    * sample belongs to the generation it was taken in, so one that finishes after its
@@ -192,51 +173,55 @@ export const makeRuntime = Effect.fnUntraced(function* (
   /** The runtime the engine serves, whose namespace variable reports describe. */
   let current: Protocol.RuntimeId | null = null;
   const report = ctx.report;
-  const release = (revision: string) =>
-    attempt(async () => driver.releaseRelation?.(revision)).pipe(
-      Effect.catch((error) =>
-        Effect.logWarning("Could not release SQL result", error.message),
-      ),
-    );
+  const { query: queryCatalog, describe } = Catalog.make({
+    driver,
+    permit,
+    relations,
+    session: () => (live ? generation : null),
+  });
+
+  yield* driver.watchSession((lost) => {
+    const runtimeId = current;
+    if (!live || runtimeId === null) {
+      return;
+    }
+    for (const name of bindings.lose(lost)) {
+      Effect.runSync(report(Backend.Event.VariableUnbound({ runtimeId, name })));
+    }
+  });
 
   const display = (
     runId: Protocol.RunId,
     executionId: Protocol.ExecutionId,
-    media: Protocol.Media | null,
-    relation?: Relations.Descriptor,
-    source?: Effect.Success<ReturnType<typeof evaluate>>["source"],
+    { media, relation, source }: Pick<Evaluated, "media" | "relation" | "source">,
     cell?: { id: Protocol.CellId; fingerprint: string },
   ) =>
     Effect.suspend(() => {
       if (relation) {
-        retained.set(executionId, {
+        retained.add(executionId, {
           runId,
           relation,
           source,
-          cell,
+          ...(cell && { cell }),
           generation,
-          reads: Semaphore.makeUnsafe(sharedReads),
         });
       }
       return report(Backend.Event.OutputDisplayed({ executionId, media, relation }));
     });
 
-  const interrupt = Effect.sync(() => {
-    if (active) {
-      active.controller.abort();
-      driver.interrupt();
-    }
+  /** Ends the active run. A statement of its own is stopped, which may cost the session. */
+  const cancel = Effect.suspend(() => {
+    active?.fiber.interruptUnsafe();
+    return active?.holdsSession === true ? driver.interrupt : Effect.void;
   });
+  /** Ends the active run and whatever else the session is running. */
+  const interrupt = Effect.andThen(cancel, driver.interrupt);
 
   const update = Effect.fnUntraced(function* (
     name: string,
     exemptCell?: Protocol.CellId,
   ) {
-    const revision = revisions.get(name);
-
-    if (revision) {
-      revisions.set(name, { ...revision, update: revision.update + 1 });
-    }
+    bindings.update(name);
     if (current !== null) {
       yield* report(
         Backend.Event.VariableUpdated({ runtimeId: current, name, exemptCell }),
@@ -245,11 +230,11 @@ export const makeRuntime = Effect.fnUntraced(function* (
   });
 
   const readChanges = Effect.fnUntraced(function* (exemptCell?: Protocol.CellId) {
-    if (!driver.changes || !live) {
+    if (!driver.external || !live) {
       return;
     }
     const sampled = generation;
-    const changed = yield* attempt(driver.changes);
+    const changed = yield* driver.external.changes;
 
     for (const source of relations.values()) {
       if (changed.includes(source.name)) {
@@ -270,7 +255,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
   const refresh = (cell?: Protocol.CellId) => watcher.withPermits(1)(readChanges(cell));
   const checkExternalChanges = () => refresh();
 
-  if (driver.changes && (options.pollIntervalMs ?? 1000) > 0) {
+  if (driver.external && (options.pollIntervalMs ?? 1000) > 0) {
     yield* Effect.sleep(options.pollIntervalMs ?? 1000).pipe(
       Effect.andThen(checkExternalChanges().pipe(Effect.catch(() => Effect.void))),
       Effect.forever,
@@ -315,12 +300,13 @@ export const makeRuntime = Effect.fnUntraced(function* (
     return graph;
   };
 
+  const inTransaction = Effect.orElseSucceed(driver.transaction, () => false);
+
   /** Binds an import's staged scalar as a parameter view of the literal's type. */
   const load = Effect.fnUntraced(function* (
     parsed: Extract<Cell.ParsedCell, { kind: "import" }>,
     spool: Transfer.Spool,
-    signal: AbortSignal,
-  ) {
+  ): Effect.fn.Return<Evaluated, SqlFailure> {
     const fail = (message: string) =>
       new SqlFailure({ message, statement: parsed.text, kind: "transfer" });
 
@@ -330,17 +316,20 @@ export const makeRuntime = Effect.fnUntraced(function* (
 
     if (parsed.handle.endsWith(".arrow") && spool.loadTable) {
       const rel = yield* spool
-        .loadTable({ notebookId: ctx.notebookId, handle: parsed.handle })
+        .loadTable({
+          notebookId: ctx.notebookId,
+          handle: parsed.handle,
+          dialect: catalog.engine,
+        })
         .pipe(Effect.mapError((error) => fail(error.message)));
-      const bind = driver.materialize ?? driver.bind;
-      yield* attempt(() => bind(parsed.name, rel.sql, signal)).pipe(
-        Effect.mapError((error) => fail(error.message)),
-      );
+      yield* driver
+        .materialize(parsed.name, rel.sql)
+        .pipe(Effect.mapError((error) => fail(error.message)));
       return {
         media: { mimetype: "text/plain", data: rel.count + " rows" },
         count: rel.count,
         views: [parsed.name],
-        literal: undefined,
+        open: yield* inTransaction,
       };
     }
     const json = yield* spool
@@ -360,18 +349,15 @@ export const makeRuntime = Effect.fnUntraced(function* (
       );
     }
 
-    yield* attempt(() =>
-      driver.bind(
-        parsed.name,
-        "SELECT " + literal.sql + " AS " + quote(parsed.name),
-        signal,
-      ),
-    ).pipe(Effect.mapError((error) => fail(error.message)));
+    yield* driver
+      .bind(parsed.name, "SELECT " + literal.sql + " AS " + quote(parsed.name))
+      .pipe(Effect.mapError((error) => fail(error.message)));
 
     return {
       media: { mimetype: "text/plain", data: literal.preview },
       count: 1,
       views: [parsed.name],
+      open: yield* inTransaction,
       literal,
     };
   });
@@ -380,26 +366,24 @@ export const makeRuntime = Effect.fnUntraced(function* (
   const capture = Effect.fnUntraced(function* (
     parsed: Extract<Cell.ParsedCell, { kind: "export" }>,
     spool: Transfer.Spool,
-    signal: AbortSignal,
-  ) {
+  ): Effect.fn.Return<Evaluated, SqlFailure> {
     const fail = (message: string) =>
       new SqlFailure({ message, statement: parsed.text, kind: "transfer" });
     const name = parsed.exported;
-    const literal = parameters.get(name);
+    const literal = bindings.parameters.get(name);
 
     if (literal === undefined) {
-      if (driver.readTable && spool.captureTable && revisions.has(name)) {
-        const read = driver.readTable;
-        const table = yield* attempt(() => read(name, signal)).pipe(
-          Effect.mapError((error) => fail(error.message)),
-        );
+      if (spool.captureTable && bindings.revision(name) !== null) {
+        const table = yield* driver
+          .readTable(name)
+          .pipe(Effect.mapError((error) => fail(error.message)));
         const media = yield* spool
           .captureTable({ notebookId: ctx.notebookId, name, chunks: table.chunks })
           .pipe(Effect.mapError((error) => fail(error.message)));
-        return { media, count: 0, views: [], literal: undefined };
+        return { media, count: 0, views: [], open: yield* inTransaction };
       }
       return yield* fail(
-        views.has(name)
+        bindings.views.has(name)
           ? name + " is a relation, and only scalar parameters cross engines"
           : name + " is not bound in sql",
       );
@@ -415,14 +399,14 @@ export const makeRuntime = Effect.fnUntraced(function* (
       .capture({ notebookId: ctx.notebookId, name, json: json.success })
       .pipe(Effect.mapError((error) => fail(error.message)));
 
-    return { media, count: 0, views: [], literal: undefined };
+    return { media, count: 0, views: [], open: yield* inTransaction };
   });
 
   const analyze = Effect.fnUntraced(function* (doc: Document.State) {
     const graph = graphOf(doc);
     const kinds = new Map<string, Cell.Literal["type"]>();
 
-    for (const [name, literal] of parameters) {
+    for (const [name, literal] of bindings.parameters) {
       kinds.set(name, literal.type);
     }
     for (const cell of doc.cells.values()) {
@@ -459,9 +443,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
         const statement = Analysis.analyzeCell(stmt.sql, catalog.engine);
         const validate = statement.tempView?.sql ?? stmt.sql;
 
-        const issue = yield* attempt(() => driver.validate(validate)).pipe(
-          Effect.uninterruptible,
-        );
+        const issue = yield* driver.validate(validate);
 
         if (statement.target) {
           local.add(statement.target.toLowerCase());
@@ -510,35 +492,10 @@ export const makeRuntime = Effect.fnUntraced(function* (
   function plan(run: Backend.CellRun) {
     const graph = graphOf(run.document);
 
-    const memo = new Map<string, boolean>();
-
-    function current(id: string): boolean {
-      const known = memo.get(id);
-
-      if (known !== undefined) {
-        return known;
-      }
-      memo.set(id, false);
-
-      const cell = cellById(run.document, id),
-        last = results.get(id);
-
-      const valid =
-        !graph[id].diagnostics.some((d) => d.severity === "error") &&
-        last?.fingerprint === cell.code_fingerprint &&
-        Object.entries(last.inputs).every(([name, read]) => {
-          const now = revisions.get(name);
-
-          return (
-            now?.execution_id === read?.execution_id && now?.update === read?.update
-          );
-        }) &&
-        (graph[id].parents ?? []).every(current);
-
-      memo.set(id, valid);
-
-      return valid;
-    }
+    const current = bindings.currency(
+      graph,
+      (id) => cellById(run.document, id).code_fingerprint,
+    );
 
     const cells = Analysis.executionOrder(
       graph,
@@ -571,18 +528,15 @@ export const makeRuntime = Effect.fnUntraced(function* (
     graph: ReturnType<typeof plan>["graph"],
     plannedCells: Set<string>,
   ) {
-    for (const [name, owner] of views) {
+    for (const [name, owner] of bindings.views) {
       if (
         !plannedCells.has(owner) &&
         graph[owner]?.defs.some((n) => n === name || n === qualified([name]))
       ) {
         continue;
       }
-      yield* attempt(() => driver.discard(name));
-      parameters.delete(name);
-      views.delete(name);
-      owners.delete(name);
-      revisions.delete(name);
+      yield* driver.discard(name);
+      bindings.drop(name);
 
       if (!plannedCells.has(owner) && current !== null) {
         yield* report(Backend.Event.VariableUnbound({ runtimeId: current, name }));
@@ -590,26 +544,13 @@ export const makeRuntime = Effect.fnUntraced(function* (
     }
   });
 
-  const execute = Effect.fnUntraced(function* (
-    run: Backend.CellRun,
-    signal: AbortSignal,
-    { graph, cells }: ReturnType<typeof plan>,
-  ) {
+  const execute = Effect.fnUntraced(function* (run: Backend.CellRun) {
+    const { graph, cells } = plan(run);
     const plannedCells = new Set<string>(cells.map((c) => c.id));
     const discarded = yield* discard(graph, plannedCells).pipe(Effect.result);
 
     if (discarded._tag === "Failure") {
-      return yield* report(
-        Backend.Event.RunDone({
-          runId: run.runId,
-          outcome: "failed",
-          message: discarded.failure.message,
-        }),
-      );
-    }
-
-    for (const cell of cells) {
-      results.delete(cell.id);
+      return { outcome: "failed", message: discarded.failure.message } as const;
     }
 
     const executions = cells.map((c) => ({
@@ -619,16 +560,10 @@ export const makeRuntime = Effect.fnUntraced(function* (
     }));
 
     yield* report(Backend.Event.Planned({ runId: run.runId, executions }));
-
-    for (const [name, owner] of owners) {
-      if (plannedCells.has(owner)) {
-        revisions.delete(name);
-        owners.delete(name);
-      }
-    }
+    bindings.replace(plannedCells);
 
     const skipped = new Set<string>();
-    let outcome: "succeeded" | "failed" | "cancelled" = "succeeded";
+    let failed = false;
 
     for (const [index, cell] of cells.entries()) {
       const executionId = executions[index].id;
@@ -637,17 +572,16 @@ export const makeRuntime = Effect.fnUntraced(function* (
         (p) => skipped.has(p) || run.document.cells.get(p)?.config.disabled,
       );
 
-      // Checking for a cancellation and reporting the cell's skip or start are one
-      // synchronous step, so a cancellation either comes first and the cell neither
-      // skips nor starts, or finds that reported.
-      const decided = yield* Effect.sync(() => {
-        if (signal.aborted) {
-          return "cancelled" as const;
-        }
+      // A cancellation either comes before this step, and the cell neither skips nor
+      // starts, or finds its report made.
+      const decided = yield* cancellable(
+        Effect.suspend(() => {
+          if (!cell.config.disabled && blocked.length === 0) {
+            return Effect.as(report(Backend.Event.Started({ executionId })), true);
+          }
 
-        if (cell.config.disabled || blocked.length) {
           skipped.add(cell.id);
-          Effect.runSync(
+          return Effect.as(
             report(
               Backend.Event.Completed({
                 executionId,
@@ -666,22 +600,16 @@ export const makeRuntime = Effect.fnUntraced(function* (
                 },
               }),
             ),
+            false,
           );
+        }),
+      );
 
-          return "skipped" as const;
-        }
-
-        Effect.runSync(report(Backend.Event.Started({ executionId })));
-
-        return "started" as const;
-      });
-
-      if (decided === "cancelled") {
-        outcome = "cancelled";
-        break;
+      if (decided === undefined) {
+        return { outcome: "cancelled" } as const;
       }
 
-      if (decided === "skipped") {
+      if (Result.isFailure(decided) || !decided.success) {
         continue;
       }
 
@@ -691,52 +619,33 @@ export const makeRuntime = Effect.fnUntraced(function* (
       const source = relations.get(cell.id);
       const relation = Analysis.catalogSource(source, parsed.text, catalog.engine);
       const binding = Analysis.bindingName(parsed, cell.name);
-
-      const dependsOn = Object.fromEntries(
-        node.refs.map((n) => [n, revisions.get(n) ?? null]),
-      );
-
+      const dependsOn = bindings.inputs(node.refs);
       const info = Analysis.analyzeCell(cell.code, catalog.engine);
-
       const spool = options.spool;
       const diagnosed = node.diagnostics.some((d) => d.severity === "error");
 
-      const executed =
+      const executed = yield* cancellable(
         spool !== undefined && !diagnosed && parsed.kind === "import"
-          ? yield* Effect.result(load(parsed, spool, signal))
+          ? load(parsed, spool)
           : spool !== undefined && !diagnosed && parsed.kind === "export"
-            ? yield* Effect.result(capture(parsed, spool, signal))
-            : yield* evaluate(driver, {
+            ? capture(parsed, spool)
+            : evaluate(driver, {
                 parsed,
                 binding,
                 info,
                 relation,
                 diagnostics: node.diagnostics,
                 readWrite: options.readWrite === true,
-                parameters,
-                signal,
+                parameters: bindings.parameters,
                 revision: executionId,
-              }).pipe(
-                Effect.map((done) => ({
-                  ...done,
-                  literal: parsed.kind === "parameter" ? parsed.literal : undefined,
-                })),
-                Effect.result,
-              );
+              }),
+      );
 
-      if (signal.aborted) {
-        if (
-          executed._tag === "Success" &&
-          "relation" in executed.success &&
-          executed.success.relation
-        ) {
-          yield* release(executed.success.relation.revision);
-        }
-        outcome = "cancelled";
-        break;
+      if (executed === undefined) {
+        return { outcome: "cancelled" } as const;
       }
 
-      if (executed._tag === "Failure") {
+      if (Result.isFailure(executed)) {
         const { message, statement, kind = "sql" } = executed.failure;
         yield* report(
           Backend.Event.OutputDisplayed({
@@ -758,27 +667,27 @@ export const makeRuntime = Effect.fnUntraced(function* (
             },
           }),
         );
-        outcome = "failed";
         skipped.add(cell.id);
+        failed = true;
         continue;
       }
 
-      const { media, count, literal } = executed.success;
+      const done = executed.success;
+      const { count, literal } = done;
 
-      for (const name of executed.success.views) {
-        views.set(name, cell.id);
+      for (const name of done.views) {
+        bindings.bindView(name, cell.id);
       }
-      yield* display(
-        run.runId,
-        executionId,
-        media,
-        "relation" in executed.success ? executed.success.relation : undefined,
-        "source" in executed.success ? executed.success.source : undefined,
-        { id: cell.id, fingerprint: cell.code_fingerprint },
-      );
+      if (parsed.kind !== "markdown") {
+        bindings.transaction(done.open, cell.id);
+      }
+      yield* display(run.runId, executionId, done, {
+        id: cell.id,
+        fingerprint: cell.code_fingerprint,
+      });
 
       if (literal !== undefined && binding) {
-        parameters.set(binding, literal);
+        bindings.bindLiteral(binding, literal);
       }
 
       const type =
@@ -790,8 +699,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
               : "QUERY"));
 
       for (const name of node.defs) {
-        owners.set(name, cell.id);
-        revisions.set(name, { execution_id: executionId, update: 0 });
+        bindings.bind(name, cell.id, executionId);
         yield* report(
           Backend.Event.VariableBound({
             executionId,
@@ -803,17 +711,14 @@ export const makeRuntime = Effect.fnUntraced(function* (
                 : type +
                   " (" +
                   count.toLocaleString("en-US") +
-                  ("truncated" in executed.success &&
-                  executed.success.truncated === true
-                    ? "+"
-                    : "") +
+                  (done.truncated === true ? "+" : "") +
                   " rows)",
           }),
         );
       }
 
       if (!relation && info.mutating) {
-        if (driver.changes) {
+        if (driver.external) {
           yield* refresh(cell.id).pipe(Effect.catch(() => Effect.void));
         } else {
           for (const parent of node.parents ?? []) {
@@ -834,12 +739,10 @@ export const makeRuntime = Effect.fnUntraced(function* (
           }
         }
 
-        for (const name of node.refs) {
-          dependsOn[name] = revisions.get(name) ?? null;
-        }
+        Object.assign(dependsOn, bindings.inputs(node.refs));
       }
 
-      results.set(cell.id, { fingerprint: cell.code_fingerprint, inputs: dependsOn });
+      bindings.succeed(cell.id, cell.code_fingerprint, dependsOn);
       yield* report(
         Backend.Event.Completed({
           executionId,
@@ -849,13 +752,10 @@ export const makeRuntime = Effect.fnUntraced(function* (
       );
     }
 
-    yield* report(Backend.Event.RunDone({ runId: run.runId, outcome }));
+    return { outcome: failed ? "failed" : "succeeded" } as const;
   });
 
-  const executeCode = Effect.fnUntraced(function* (
-    run: Backend.CodeRun,
-    signal: AbortSignal,
-  ) {
+  const executeCode = Effect.fnUntraced(function* (run: Backend.CodeRun) {
     const executionId = Ids.execution();
     yield* report(
       Backend.Event.Planned({
@@ -871,52 +771,46 @@ export const makeRuntime = Effect.fnUntraced(function* (
         ],
       }),
     );
-    if (signal.aborted) {
-      return yield* report(
-        Backend.Event.RunDone({ runId: run.runId, outcome: "cancelled" }),
-      );
-    }
-    yield* report(Backend.Event.Started({ executionId }));
 
     const info = Analysis.analyzeCell(run.code, catalog.engine);
     const readWrite = options.readWrite === true;
-    const result = yield* evaluate(driver, {
-      parsed: {
-        kind: "sql",
-        text: run.code,
-        output: true,
-        name: null,
-        placeholders: [],
-        offset: (i) => i,
-      },
-      binding: null,
-      info,
-      relation: undefined,
-      diagnostics:
-        !readWrite && info.mutating
-          ? [
-              Analysis.diagnostic(
-                run.code,
-                "Persistent changes require a read-write workspace.",
-                "read-only",
-              ),
-            ]
-          : info.diagnostics,
-      readWrite,
-      parameters,
-      signal,
-      revision: executionId,
-    }).pipe(Effect.result);
+    const result = yield* cancellable(
+      report(Backend.Event.Started({ executionId })).pipe(
+        Effect.andThen(
+          evaluate(driver, {
+            parsed: {
+              kind: "sql",
+              text: run.code,
+              output: true,
+              name: null,
+              placeholders: [],
+              offset: (i) => i,
+            },
+            binding: null,
+            info,
+            relation: undefined,
+            diagnostics:
+              !readWrite && info.mutating
+                ? [
+                    Analysis.diagnostic(
+                      run.code,
+                      "Persistent changes require a read-write workspace.",
+                      "read-only",
+                    ),
+                  ]
+                : info.diagnostics,
+            readWrite,
+            parameters: bindings.parameters,
+            revision: executionId,
+          }),
+        ),
+      ),
+    );
 
-    if (signal.aborted) {
-      if (result._tag === "Success" && result.success.relation) {
-        yield* release(result.success.relation.revision);
-      }
-      return yield* report(
-        Backend.Event.RunDone({ runId: run.runId, outcome: "cancelled" }),
-      );
+    if (result === undefined) {
+      return { outcome: "cancelled" } as const;
     }
-    if (result._tag === "Failure") {
+    if (Result.isFailure(result)) {
       const { message, statement } = result.failure;
       yield* report(
         Backend.Event.Completed({
@@ -932,23 +826,16 @@ export const makeRuntime = Effect.fnUntraced(function* (
           },
         }),
       );
-      return yield* report(
-        Backend.Event.RunDone({ runId: run.runId, outcome: "failed" }),
-      );
+      return { outcome: "failed" } as const;
     }
 
-    yield* display(
-      run.runId,
-      executionId,
-      result.success.media,
-      result.success.relation,
-      result.success.source,
-    );
+    bindings.transaction(result.success.open, null);
+    yield* display(run.runId, executionId, result.success);
     if (info.mutating) {
-      if (driver.changes) {
+      if (driver.external) {
         yield* refresh().pipe(Effect.catch(() => Effect.void));
       } else {
-        for (const name of revisions.keys()) {
+        for (const name of bindings.names()) {
           if (
             info.writes.some((target) => target.toLowerCase() === name.toLowerCase())
           ) {
@@ -960,33 +847,46 @@ export const makeRuntime = Effect.fnUntraced(function* (
     yield* report(
       Backend.Event.Completed({
         executionId,
-        dependsOn: Object.fromEntries(
-          info.refs.map((name) => [name, revisions.get(name) ?? null]),
-        ),
+        dependsOn: bindings.inputs(info.refs),
         outcome: { kind: "succeeded" },
       }),
     );
-    yield* report(Backend.Event.RunDone({ runId: run.runId, outcome: "succeeded" }));
+    return { outcome: "succeeded" } as const;
   });
 
-  const activate = (
-    id: Protocol.RunId,
-    work: (signal: AbortSignal) => Effect.Effect<void>,
-  ) =>
+  /**
+   * Starts a run that holds the session until it is done. The fiber yields only to a
+   * cancellation of its wait for the session or of a `cancellable` step, so it always
+   * reports how the run ended.
+   */
+  const activate = (id: Protocol.RunId, work: Effect.Effect<Outcome>) =>
     Effect.gen(function* () {
-      const controller = new AbortController();
-      active = { id, controller };
-      yield* work(controller.signal).pipe(
-        permit.withPermits(1),
-        Effect.ensuring(
-          Effect.sync(() => {
+      const fiber = yield* Effect.interruptible(permit.take(1)).pipe(
+        Effect.andThen(
+          Effect.suspend(() => {
             if (active?.id === id) {
-              active = undefined;
+              active.holdsSession = true;
             }
+            return work.pipe(Effect.ensuring(permit.release(1)));
           }),
         ),
-        Effect.forkIn(runs),
+        Effect.catchCause((cause) =>
+          Effect.succeed<Outcome>(
+            Cause.hasInterruptsOnly(cause)
+              ? { outcome: "cancelled" }
+              : { outcome: "failed", message: String(Cause.squash(cause)) },
+          ),
+        ),
+        Effect.flatMap((ended) => {
+          if (active?.id === id) {
+            active = undefined;
+          }
+          return report(Backend.Event.RunDone({ runId: id, ...ended }));
+        }),
+        // The finalizer below ends the run, and waits for it no longer than it must.
+        Effect.forkDetach({ uninterruptible: true }),
       );
+      active = { id, fiber, holdsSession: false };
     });
 
   yield* Effect.addFinalizer(() =>
@@ -999,122 +899,22 @@ export const makeRuntime = Effect.fnUntraced(function* (
     ),
   );
 
-  function readRetained<A>(
+  const selection = (
+    document: Document.State,
     executionId: Protocol.ExecutionId,
     revision: string,
-    read: (relation: Relations.Descriptor, signal: AbortSignal) => Promise<A>,
-  ) {
-    return Effect.suspend(() => {
-      const entry = retained.get(executionId);
-      if (entry?.relation.revision !== revision) {
-        return Effect.succeed(null);
-      }
-      return entry.reads.withPermits(1)(
-        Effect.callback<A | null, Backend.BackendError>((resume, signal) => {
-          if (retained.get(executionId) !== entry) {
-            resume(Effect.succeed(null));
-            return;
-          }
-          const running = read(entry.relation, signal).then(
-            (result) => resume(Effect.succeed(result)),
-            (error: unknown) => resume(Effect.fail(backendError(error))),
-          );
-          // Cancellation closes the native read before `forget` removes its files.
-          return Effect.promise(() => running);
-        }),
-      );
-    });
-  }
-
-  const inspectTemporary = Effect.uninterruptible(
-    attempt(driver.inspectTemporary),
-  ).pipe(
-    Effect.tap((relations) =>
-      Effect.sync(() => {
-        const listed: TemporaryCatalog = { generation, relations };
-        temporaryCatalog = listed;
-      }),
-    ),
-  );
-
-  /** Reads a catalog relation, answering for the revision current before and after it. */
-  const readCatalog = Effect.fnUntraced(function* (
-    relation: Render.CatalogRelation,
-    request: Sql.CatalogQuery,
-    find: Effect.Effect<Render.CatalogRelation | undefined, Backend.BackendError>,
-  ) {
-    const revision = catalogRevision(relation);
-    if (revision !== request.revision) {
-      return yield* new Sql.StaleCatalogRelationProblem({ revision });
-    }
-    if (
-      relation.columns.length === 0 ||
-      !Relations.admits(relation.columns.length, request.query)
-    ) {
-      return yield* new Protocol.Problems.InvalidRequestProblem({
-        detail: "Expected a catalog relation and valid column ordinals.",
-      });
-    }
-    const query = queryCatalog;
-    if (!query) {
-      return yield* new Protocol.Problems.NotFoundProblem({
-        detail: "The catalog relation is unavailable.",
-      });
-    }
-    const result = yield* Effect.callback<Relations.Result, Backend.BackendError>(
-      (resume, signal) => {
-        const running = query(relation, request.query, signal).then(
-          (value) => resume(Effect.succeed(value)),
-          (error: unknown) => resume(Effect.fail(backendError(error))),
-        );
-        return Effect.promise(() => running);
-      },
-    ).pipe(Effect.result);
-    const after = yield* find;
-    if (after === undefined) {
-      return yield* new Protocol.Problems.NotFoundProblem({
-        detail: "The catalog relation is unavailable.",
-      });
-    }
-    if (catalogRevision(after) !== revision) {
-      return yield* new Sql.StaleCatalogRelationProblem({
-        revision: catalogRevision(after),
-      });
-    }
-    if (Result.isFailure(result)) {
-      return yield* Effect.fail(result.failure);
-    }
-    return result.success;
-  });
-
-  const catalogRevision = (relation: Render.CatalogRelation) =>
-    Sql.Revision.make(
-      Crypto.createHash("sha256")
-        .update(
-          JSON.stringify([
-            catalogReference(relation),
-            relation.kind,
-            relation.sql,
-            relation.columns,
-            temporaryRelation(relation) ? generation : null,
-          ]),
-        )
-        .digest("hex"),
-    );
-
-  const { queryCatalog, queryRelation, exportRelation, selectionSources } = driver;
-  const selection: Features.SqlEngine["Service"]["selection"] =
-    selectionSources &&
-    ((document, executionId, revision, selection) =>
-      permit.withPermits(1)(
-        readRetained(executionId, revision, async (relation, signal) => {
-          const result = retained.get(executionId);
-          const source = result?.source?.source;
-          if (!source) {
+    request: Relations.ExportSelection,
+  ) =>
+    retained
+      .read(executionId, revision, (result) =>
+        Effect.gen(function* () {
+          const { relation, cell, source: held } = result;
+          if (!held) {
             return snapshot(
               "Mori could not verify a reusable SQL source for this result.",
             );
           }
+          const { source, identity } = held;
           if (!live || result.generation !== generation) {
             return snapshot("This result belongs to a previous SQL session.");
           }
@@ -1122,65 +922,33 @@ export const makeRuntime = Effect.fnUntraced(function* (
           if (labels.includes("") || new Set(labels).size !== labels.length) {
             return snapshot("This result has empty or duplicate column names.");
           }
-          if (source.kind === "select" && source.binding !== undefined) {
-            const cell = result.cell;
-            if (
-              !cell ||
-              views.get(source.binding) !== cell.id ||
-              results.get(cell.id)?.fingerprint !== cell.fingerprint ||
-              document.cells.get(cell.id)?.code_fingerprint !== cell.fingerprint
-            ) {
-              return snapshot("The source query binding has changed.");
-            }
+          if (
+            source.kind === "select" &&
+            source.binding !== undefined &&
+            (!cell ||
+              bindings.views.get(source.binding) !== cell.id ||
+              !bindings.ran(cell.id, cell.fingerprint) ||
+              document.cells.get(cell.id)?.code_fingerprint !== cell.fingerprint)
+          ) {
+            return snapshot("The source query binding has changed.");
           }
-          const replay = await SelectionSource.liveSource(
+          const replay = yield* SelectionSource.liveSource(
             catalog.engine,
             source,
-            { selectionSources, stableFunctions: driver.stableFunctions },
-            signal,
+            driver,
           );
-          if (replay === undefined || replay.identity !== result.source?.identity) {
+          if (replay === undefined || replay.identity !== identity) {
             return snapshot(
               "Mori could not verify the current SQL source for this result.",
             );
           }
-          const sql = selectionSql(catalog.engine, relation, selection, replay.from);
+          const sql = selectionSql(catalog.engine, relation, request, replay.from);
 
-          return { kind: "sql", sql, code: sql };
+          return { kind: "sql", sql, code: sql } satisfies Sql.SelectionQuery;
         }),
-      ));
-  const catalogQuery: Features.SqlEngine["Service"]["queryCatalog"] = queryCatalog
-    ? (request) => {
-        const matches = (item: Render.CatalogRelation) =>
-          catalogReference(item) === request.reference;
-        const persistent = attempt(driver.inspect).pipe(
-          Effect.map(({ relations }) => relations.find(matches)),
-        );
-        // A temp relation exists only on the execution connection, so it waits for the run.
-        const temporary = Effect.suspend(() =>
-          live
-            ? inspectTemporary.pipe(Effect.map((found) => found.find(matches)))
-            : Effect.succeed(undefined),
-        );
-        return Effect.gen(function* () {
-          const relation = yield* persistent;
-          if (relation !== undefined) {
-            return yield* readCatalog(relation, request, persistent);
-          }
-          return yield* permit.withPermits(1)(
-            Effect.gen(function* () {
-              const session = yield* temporary;
-              if (session === undefined) {
-                return yield* new Protocol.Problems.NotFoundProblem({
-                  detail: "The catalog relation is unavailable.",
-                });
-              }
-              return yield* readCatalog(session, request, temporary);
-            }),
-          );
-        });
-      }
-    : undefined;
+      )
+      .pipe(permit.withPermits(1));
+
   const preview = driver.previewSqlDraft;
   /** Previews a draft with the parameters the document's cells declare now. */
   const previewDraft: Features.SqlEngine["Service"]["preview"] =
@@ -1196,101 +964,51 @@ export const makeRuntime = Effect.fnUntraced(function* (
           }
           return preview(code, declared);
         };
-  const readCatalogMetadata: Features.SqlEngine["Service"]["catalog"] = (document) =>
-    Effect.gen(function* () {
-      const { relations: fresh, schemas } = yield* attempt(driver.inspect);
-      const session = generation;
-      // While a cell runs, list the temp relations from before the run.
-      const sessionRelations = live
-        ? Option.getOrElse(
-            yield* Semaphore.withPermitsIfAvailable(
-              permit,
-              1,
-            )(Effect.suspend(() => (live ? inspectTemporary : Effect.succeed([])))),
-            () =>
-              temporaryCatalog.generation === session ? temporaryCatalog.relations : [],
-          )
-        : [];
-      const temporary = live && generation === session ? sessionRelations : [];
-      return {
-        dialect: catalog.engine,
-        version: catalog.version,
-        schemas: temporary.length ? [...schemas, "temp"] : schemas,
-        relations: [...fresh, ...temporary].map((relation) => {
-          const schema = qualified(Render.reference(relation));
-          const cell = document.cells.get("rel-" + encodeURIComponent(schema));
-          const source = cell && relations.get(cell.id);
-          return {
-            schema: Render.schemaLabel(relation),
-            name: relation.name,
-            kind: relation.kind,
-            reference: catalogReference(relation),
-            ...(queryCatalog && { revision: catalogRevision(relation) }),
-            definition: relation.sql,
-            columns: relation.columns,
-            cell:
-              cell &&
-              source &&
-              Analysis.catalogSource(
-                source,
-                Cell.parseSqlCell(cell.code).text,
-                catalog.engine,
-              )
-                ? { id: cell.id, etag: cell.etag }
-                : null,
-          };
-        }),
-      };
-    });
-  const backend: Backend.Backend = {
+  const backend = {
     prepare: () => Effect.void,
-    queryRelation: queryRelation
-      ? (executionId, revision, query) =>
-          readRetained(executionId, revision, async (relation, signal) => {
-            if (!Relations.admits(relation.columns.length, query)) {
-              throw new Error("Column is outside the relation");
-            }
-            return await queryRelation(relation, query, signal);
-          })
-      : undefined,
-    exportRelation: exportRelation
-      ? (executionId, revision, selection, destination) =>
-          readRetained(executionId, revision, async (relation, signal) => {
-            await exportRelation(relation, selection, destination, signal);
-            return true;
-          }).pipe(Effect.map((written) => written === true))
-      : undefined,
+    queryRelation: (executionId, revision, query) =>
+      retained.read(executionId, revision, ({ relation }) =>
+        Relations.admits(relation.columns.length, query)
+          ? driver.queryRelation(relation, query)
+          : Effect.fail(backendError("Column is outside the relation")),
+      ),
+    exportRelation: (executionId, revision, selection, destination) =>
+      retained
+        .read(executionId, revision, ({ relation }) =>
+          Effect.as(driver.exportRelation(relation, selection, destination), true),
+        )
+        .pipe(Effect.map((written) => written === true)),
     services: Context.make(Features.SqlEngine, {
       selection,
       preview: previewDraft,
-      catalog: readCatalogMetadata,
-      queryCatalog: catalogQuery,
+      catalog: describe,
+      queryCatalog,
     }),
     readValue: (name, revision, accept) =>
-      permit.withPermits(1)(
-        attempt(async () => {
-          const current = revisions.get(name);
+      Effect.suspend(
+        (): Effect.Effect<Value.ReadResult | null, Backend.BackendError> => {
+          const held = bindings.revision(name);
           if (
             !live ||
-            current?.execution_id !== revision.execution_id ||
-            current.update !== revision.update
+            held?.execution_id !== revision.execution_id ||
+            held.update !== revision.update
           ) {
-            return null;
+            return Effect.succeed(null);
           }
-          const literal = parameters.get(name);
+          const literal = bindings.parameters.get(name);
           if (literal) {
             return Value.accepts(accept, "json")
-              ? Value.json(valueOf(literal))
-              : { encoding: "json" as const, mode: "sample" as const };
-          }
-          if (!driver.readTable) {
-            return null;
+              ? Effect.try({
+                  try: () => Value.json(valueOf(literal)),
+                  catch: backendError,
+                })
+              : Effect.succeed({ encoding: "json", mode: "sample" });
           }
           return Value.accepts(accept, "arrow")
             ? driver.readTable(name)
-            : { encoding: "arrow" as const, mode: "sample" as const };
-        }),
-      ),
+            : Effect.succeed({ encoding: "arrow", mode: "sample" });
+        },
+      ).pipe(permit.withPermits(1)),
     start: (id) =>
       Effect.suspend(() => {
         live = true;
@@ -1306,50 +1024,39 @@ export const makeRuntime = Effect.fnUntraced(function* (
         live = false;
         generation += 1;
         yield* interrupt;
-        yield* permit
-          .withPermits(1)(attempt(driver.reset))
-          .pipe(
-            Effect.matchEffect({
-              onSuccess: () => {
-                results.clear();
-                views.clear();
-                parameters.clear();
-                owners.clear();
-                revisions.clear();
+        yield* driver.reset.pipe(
+          permit.withPermits(1),
+          Effect.matchEffect({
+            onSuccess: () => {
+              bindings.clear();
 
-                return report(Backend.Event.Stopped({ runtimeId: id }));
-              },
-              onFailure: (e) =>
-                report(Backend.Event.Exited({ runtimeId: id, reason: e.message })),
-            }),
-          );
+              return report(Backend.Event.Stopped({ runtimeId: id }));
+            },
+            onFailure: (e) =>
+              report(Backend.Event.Exited({ runtimeId: id, reason: e.message })),
+          }),
+        );
       }),
-    runCells: (run) => activate(run.runId, (signal) => execute(run, signal, plan(run))),
-    execute: (run) => activate(run.runId, (signal) => executeCode(run, signal)),
+    runCells: (run) =>
+      activate(
+        run.runId,
+        Effect.suspend(() => execute(run)),
+      ),
+    execute: (run) => activate(run.runId, executeCode(run)),
     interrupt,
-    cancel: (id) => Effect.suspend(() => (active?.id === id ? interrupt : Effect.void)),
+    cancel: (id) => Effect.suspend(() => (active?.id === id ? cancel : Effect.void)),
     replyInput: (inputId) =>
       Effect.fail(
         new Protocol.Problems.NotFoundProblem({ detail: `No input ${inputId}` }),
       ),
-    forget: (runId) =>
-      Effect.gen(function* () {
-        for (const [executionId, result] of retained) {
-          if (result.runId === runId) {
-            retained.delete(executionId);
-            yield* result.reads.withPermits(sharedReads)(
-              release(result.relation.revision),
-            );
-          }
-        }
-      }),
+    forget: retained.forget,
     analyze,
     save,
-  };
+  } satisfies Backend.Backend;
 
   return {
     backend,
     checkExternalChanges,
-    copy: (path: string) => permit.withPermits(1)(attempt(() => driver.copy(path))),
+    copy: (path: string) => driver.copy(path).pipe(permit.withPermits(1)),
   };
 });

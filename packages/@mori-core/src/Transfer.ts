@@ -41,6 +41,8 @@ export interface Spool {
   readonly loadTable?: (request: {
     readonly notebookId: string;
     readonly handle: string;
+    /** The engine that will run the relation's SQL. */
+    readonly dialect: "duckdb" | "sqlite";
   }) => Effect.Effect<{ sql: string; count: number }, TransferError>;
   /** Captures Arrow IPC from a table-producing engine. */
   readonly captureTable?: (request: {

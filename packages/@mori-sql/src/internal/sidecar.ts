@@ -6,7 +6,7 @@ import * as FileStore from "@mori/core/FileStore";
 import type * as Backend from "@mori/core/Backend";
 import * as Protocol from "@mori/core/Protocol";
 import { Effect, Predicate, Schema, Semaphore } from "effect";
-import { attempt } from "./session.ts";
+import { attempt } from "./driver.ts";
 
 export const overlay = Schema.Struct({
   version: Schema.Literal(1),

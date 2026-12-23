@@ -8,29 +8,8 @@ import {
   tokenize,
 } from "@mori/sql-language/Lexer";
 import type { Dialect, Token } from "@mori/sql-language/Lexer";
-
-export interface Definition {
-  readonly reference: ReadonlyArray<string>;
-  readonly sql: string;
-  readonly kind: "table" | "view";
-}
-
-/** Reads the catalog a selection replays against. */
-export interface Catalog {
-  readonly selectionSources: (
-    signal: AbortSignal,
-  ) => Promise<ReadonlyArray<Definition>>;
-  /**
-   * Answers which of the named functions the engine guarantees return the same
-   * result for the same arguments. Lowercase names in, lowercase names out.
-   */
-  readonly stableFunctions?:
-    | ((
-        names: ReadonlyArray<string>,
-        signal: AbortSignal,
-      ) => Promise<ReadonlyArray<string>>)
-    | undefined;
-}
+import { Effect } from "effect";
+import type { Definition, Driver } from "./driver.ts";
 
 export type Source =
   | { readonly kind: "catalog"; readonly reference: ReadonlyArray<string> }
@@ -293,13 +272,12 @@ function resolve(definitions: ReadonlyArray<Definition>, name: ReadonlyArray<str
  * Resolves `source` against the current catalog, or answers undefined when Mori cannot
  * verify that replaying it reads the same relation.
  */
-export async function liveSource(
+export const liveSource = Effect.fnUntraced(function* (
   dialect: Dialect,
   source: Source,
-  catalog: Catalog,
-  signal: AbortSignal,
+  catalog: Pick<Driver, "selectionSources" | "stableFunctions">,
 ) {
-  const definitions = await catalog.selectionSources(signal);
+  const definitions = yield* catalog.selectionSources;
   const names = new Set(
     [
       source.kind === "select" ? source.sql : "",
@@ -307,9 +285,7 @@ export async function liveSource(
     ].flatMap((sql) => calls(sql, dialect)),
   );
   const stable = new Set(
-    names.size > 0 && catalog.stableFunctions
-      ? await catalog.stableFunctions([...names], signal)
-      : [],
+    names.size > 0 ? yield* catalog.stableFunctions([...names]) : [],
   );
   const checked = new Map<Definition, boolean>();
   const isStable = (definition: Definition): boolean => {
@@ -377,4 +353,4 @@ export async function liveSource(
     isStable(relation)
     ? verified(quote(source.binding))
     : undefined;
-}
+});

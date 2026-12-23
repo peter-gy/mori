@@ -40,8 +40,8 @@ import * as RelationFiles from "./internal/relationFiles.ts";
 export interface Store {
   /**
    * Copies the leading rows of `result` under `revision` and answers its preview and
-   * relation. A result keeps its first 1,000,000 rows and stops growing past about
-   * 256 MiB, and then carries `truncated`.
+   * relation. A result that passes the store's bounds carries `truncated`. A failed
+   * capture keeps nothing.
    */
   readonly capture: (
     revision: string,
@@ -65,14 +65,24 @@ export interface Store {
   readonly release: (revision: string) => Promise<void>;
 }
 
-/** Opens a store whose files live in a temporary directory until the scope closes. */
-export const open = Effect.fnUntraced(function* () {
+/**
+ * Opens a store whose files live in a temporary directory until the scope closes. By
+ * default a result keeps its first 1,000,000 rows and stops growing past about 256 MiB.
+ */
+export const open = Effect.fnUntraced(function* (
+  retain: RelationFiles.Retention = RelationFiles.retention,
+) {
   const files = yield* RelationFiles.open();
   const store: Store = {
-    capture: (revision, result, signal) =>
-      files.capture(revision, (path) =>
-        Retained.capture(path, revision, result, signal, RelationFiles.retention),
-      ),
+    async capture(revision, result, signal) {
+      const path = await files.create(revision);
+      try {
+        return await Retained.capture(path, revision, result, signal, retain);
+      } catch (error) {
+        await files.release(revision);
+        throw error;
+      }
+    },
     query: (relation, request, signal) =>
       Retained.read(files.path(relation.revision), relation, request, signal),
     export: (relation, selection, destination, signal) =>

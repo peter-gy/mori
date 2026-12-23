@@ -615,7 +615,7 @@ const integers = new Map([
   [32, "INTEGER"],
   [64, "BIGINT"],
 ]);
-/** The SQL type of a bridged column, or undefined for nested columns, whose values imply it. */
+/** The DuckDB type of a bridged column, or undefined for one whose values imply it. */
 function columnType(type: Arrow.DataType): string | undefined {
   if (Arrow.DataType.isDictionary(type)) {
     const dictionary: unknown = type.dictionary;
@@ -643,6 +643,9 @@ function columnType(type: Arrow.DataType): string | undefined {
   ) {
     return "VARCHAR";
   }
+  if (Arrow.DataType.isBinary(type) || Arrow.DataType.isLargeBinary(type)) {
+    return "BLOB";
+  }
   if (Arrow.DataType.isDate(type)) {
     return "DATE";
   }
@@ -651,16 +654,93 @@ function columnType(type: Arrow.DataType): string | undefined {
   }
   return undefined;
 }
+
+/** Reads one value of a bridged column, with dates, times, and decimals as text. */
+function scalar(name: string, type: Arrow.DataType, vector: Arrow.Vector, i: number) {
+  const value: unknown = vector.get(i);
+  if (value === null || Predicate.isUint8Array(value) || typeof value === "bigint") {
+    return value;
+  }
+  if (Arrow.DataType.isStruct(type) || Arrow.DataType.isList(type)) {
+    throw new Error("Cast " + name + " to a SQL scalar before importing");
+  }
+  if (Arrow.DataType.isDecimal(type)) {
+    const raw = String(value);
+    if (!/^-?\d+$/.test(raw)) {
+      throw new Error("Invalid decimal in " + name);
+    }
+    const digits = raw.replace("-", "").padStart(type.scale + 1, "0");
+    const scaled = type.scale
+      ? digits.slice(0, -type.scale) + "." + digits.slice(-type.scale)
+      : digits;
+    return (raw.startsWith("-") ? "-" : "") + scaled;
+  }
+  if (Arrow.DataType.isTimestamp(type)) {
+    const text = recordsField(name, vector, i);
+    if (typeof text !== "string") {
+      throw new Error("Invalid timestamp in " + name);
+    }
+    // Both engines spell a wall-clock time this way.
+    return text.replace("T", " ").replace(/\.?0*Z$/, "");
+  }
+  const item = recordValue(name, type, value);
+  if (
+    typeof item === "number" ||
+    typeof item === "boolean" ||
+    typeof item === "string"
+  ) {
+    return item;
+  }
+  throw new Error("Cast " + name + " to a SQL scalar before importing");
+}
+
 /**
- * Builds a SQL relation for a staged Arrow stream whose columns keep their Arrow types,
- * with exact decimal and int64 values.
- *
- * A timestamp becomes a `TIMESTAMP` holding its UTC wall-clock time. The SQL host stages
- * a zoneless timestamp as a UTC instant, so the relation reads back the source's own
- * values whatever the session's time zone.
+ * Spells values for DuckDB, which reads each back as its column's type, and for SQLite,
+ * which has integers, reals, text, and blobs. SQLite keeps dates, timestamps, decimals,
+ * and integers past 64 signed bits as text, as a tabular file loaded into it does.
  */
-export function sqlRelation(bytes: ReadonlyArray<Uint8Array>, limit: number) {
+const dialects = {
+  duckdb: {
+    literal: (value: NonNullable<ReturnType<typeof scalar>>) =>
+      typeof value === "string"
+        ? string(value)
+        : Predicate.isUint8Array(value)
+          ? "from_hex('" + Buffer.from(value).toString("hex") + "')"
+          : String(value).toUpperCase(),
+    column: (value: string, type: Arrow.DataType) => {
+      const cast = columnType(type);
+      return cast === undefined ? value : "CAST(" + value + " AS " + cast + ")";
+    },
+  },
+  sqlite: {
+    literal: (value: NonNullable<ReturnType<typeof scalar>>) =>
+      typeof value === "string"
+        ? string(value)
+        : Predicate.isUint8Array(value)
+          ? "X'" + Buffer.from(value).toString("hex") + "'"
+          : typeof value === "bigint" && BigInt.asIntN(64, value) !== value
+            ? string(String(value))
+            : String(value).toUpperCase(),
+    column: (value: string, type: Arrow.DataType) =>
+      Arrow.DataType.isFloat(type) ? "CAST(" + value + " AS REAL)" : value,
+  },
+};
+
+/**
+ * Builds a SQL relation for a staged Arrow stream, in the SQL of the engine that reads
+ * it, with exact decimal and int64 values.
+ *
+ * In DuckDB each column keeps its Arrow type. A timestamp becomes a `TIMESTAMP` holding
+ * its UTC wall-clock time. The SQL host stages a zoneless timestamp as a UTC instant, so
+ * the relation reads back the source's own values whatever the session's time zone.
+ */
+export function sqlRelation(
+  bytes: ReadonlyArray<Uint8Array>,
+  limit: number,
+  dialect: keyof typeof dialects,
+) {
   const table = Arrow.tableFromIPC(bytes);
+  const { literal, column } = dialects[dialect];
   const columns = table.schema.fields.map((field, i) => {
     const vector = table.getChildAt(i);
     if (!vector) {
@@ -669,7 +749,7 @@ export function sqlRelation(bytes: ReadonlyArray<Uint8Array>, limit: number) {
     const type = Schema.decodeUnknownSync(Schema.instanceOf(Arrow.DataType))(
       vector.type,
     );
-    return { name: field.name, type, vector, sql: columnType(type) };
+    return { name: field.name, type, vector };
   });
   if (!columns.length) {
     throw new Error("A SQL relation needs at least one column");
@@ -681,42 +761,8 @@ export function sqlRelation(bytes: ReadonlyArray<Uint8Array>, limit: number) {
       "(" +
       columns
         .map(({ name, type, vector }) => {
-          const value: unknown = vector.get(i);
-          if (value === null) {
-            return "NULL";
-          }
-          if (Arrow.DataType.isDecimal(type)) {
-            const raw = String(value);
-            if (!/^-?\d+$/.test(raw)) {
-              throw new Error("Invalid decimal in " + name);
-            }
-            const digits = raw.replace("-", "").padStart(type.scale + 1, "0");
-            const scaled = type.scale
-              ? digits.slice(0, -type.scale) + "." + digits.slice(-type.scale)
-              : digits;
-            return string((raw.startsWith("-") ? "-" : "") + scaled);
-          }
-          if (Arrow.DataType.isTimestamp(type)) {
-            const text = recordsField(name, vector, i);
-            if (typeof text !== "string") {
-              throw new Error("Invalid timestamp in " + name);
-            }
-            return string(text.replace(/Z$/, ""));
-          }
-          if (typeof value === "bigint") {
-            return value.toString();
-          }
-          const item = recordValue(name, type, value);
-          if (typeof item === "number") {
-            return String(item);
-          }
-          if (typeof item === "boolean") {
-            return item ? "TRUE" : "FALSE";
-          }
-          if (typeof item === "string") {
-            return string(item);
-          }
-          throw new Error("Cast " + name + " to a SQL scalar before importing");
+          const value = scalar(name, type, vector, i);
+          return value === null ? "NULL" : literal(value);
         })
         .join(",") +
       ")";
@@ -726,16 +772,16 @@ export function sqlRelation(bytes: ReadonlyArray<Uint8Array>, limit: number) {
     }
     rows.push(row);
   }
-  const typed = (value: string, c: (typeof columns)[number]) =>
-    (c.sql ? "CAST(" + value + " AS " + c.sql + ")" : value) + " AS " + quoted(c.name);
+  const project = (value: string, c: (typeof columns)[number]) =>
+    column(value, c.type) + " AS " + quoted(c.name);
   const sql = rows.length
     ? "WITH records(" +
       columns.map((c) => quoted(c.name)).join(",") +
       ") AS (VALUES " +
       rows.join(",") +
       ") SELECT " +
-      columns.map((c) => typed(quoted(c.name), c)).join(",") +
+      columns.map((c) => project(quoted(c.name), c)).join(",") +
       " FROM records"
-    : "SELECT " + columns.map((c) => typed("NULL", c)).join(",") + " WHERE FALSE";
+    : "SELECT " + columns.map((c) => project("NULL", c)).join(",") + " WHERE FALSE";
   return { sql, count: table.numRows };
 }

@@ -3,7 +3,7 @@ import * as Fs from "node:fs/promises";
 import * as Os from "node:os";
 import * as Path from "node:path";
 import { Effect } from "effect";
-import { attempt } from "./session.ts";
+import { attempt } from "./driver.ts";
 
 /** How much of a result a SQL host retains for the viewer. */
 export interface Retention {
@@ -34,14 +34,10 @@ export const open = Effect.fnUntraced(function* () {
   return {
     path,
     release,
-    async capture<A>(revision: string, write: (path: string) => Promise<A>) {
+    /** Makes room for a revision's files and answers the path to write. */
+    async create(revision: string) {
       await Fs.mkdir(directory(revision));
-      try {
-        return await write(path(revision));
-      } catch (error) {
-        await release(revision);
-        throw error;
-      }
+      return path(revision);
     },
   };
 });
