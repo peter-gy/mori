@@ -263,6 +263,24 @@ describe("composite runs", () => {
     }
   }, 60_000);
 
+  it("fails a run whose Markdown cannot render, and goes on to the next one", async () => {
+    const { s, notebook, stream } = await setup(
+      document({ deep: `%%md\n${">".repeat(20_000)} x`, note: "%%md\n# Note" }),
+    );
+
+    try {
+      expect((await notebook.run("deep")).state).toMatchObject({
+        outcome: { kind: "failed", message: expect.stringMatching(/call stack/i) },
+      });
+      expect((await notebook.run("note")).state).toMatchObject({
+        outcome: { kind: "succeeded" },
+      });
+    } finally {
+      stream.close();
+      await s.close();
+    }
+  });
+
   it("reports cross-engine conflicts, cycles, and cells no engine runs", async () => {
     const { s, notebook, stream } = await setup(
       document({

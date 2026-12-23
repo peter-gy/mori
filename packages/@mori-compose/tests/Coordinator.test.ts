@@ -4,6 +4,7 @@ import * as NodePath from "node:path";
 import type * as Backend from "@mori/core/Backend";
 import * as Document from "@mori/core/Document";
 import * as Protocol from "@mori/core/Protocol";
+import * as EngineContract from "@mori/core/testing/EngineContract";
 import { describe, expect, it } from "@effect/vitest";
 import { Deferred, Effect, Fiber } from "effect";
 import * as Coordinator from "../src/Coordinator.ts";
@@ -165,3 +166,30 @@ describe("the coordinator's preparation", () => {
     }).pipe(Effect.scoped),
   );
 });
+
+EngineContract.runs(
+  "composite",
+  Effect.gen(function* () {
+    const directory = yield* Effect.acquireRelease(
+      Effect.promise(() =>
+        NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-coordinator-")),
+      ),
+      (path) => Effect.promise(() => NodeFs.rm(path, { recursive: true, force: true })),
+    );
+    const cells = ["note", "aside"].map((id) => ({
+      id: Protocol.Schemas.CellId.make(id),
+      code: `%%md\n# ${id}`,
+    }));
+
+    return {
+      make: Coordinator.make({
+        languages: new Map(),
+        engines: [],
+        spool: yield* Spool.make({ directory }),
+        instance: "host-test",
+        onCellChange: "autorun",
+      }),
+      cells,
+    };
+  }),
+);

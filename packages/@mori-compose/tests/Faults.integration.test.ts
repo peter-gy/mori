@@ -1,8 +1,18 @@
+import * as NodeFs from "node:fs/promises";
+import * as NodeOs from "node:os";
+import * as NodePath from "node:path";
 import * as NodeTimers from "node:timers/promises";
+import type * as Backend from "@mori/core/Backend";
+import * as Document from "@mori/core/Document";
+import * as Ids from "@mori/core/Ids";
+import * as Protocol from "@mori/core/Protocol";
 import type * as Records from "@mori/core/Records";
 import { Effect } from "effect";
 import { describe, expect, it } from "vite-plus/test";
+import * as Coordinator from "../src/Coordinator.ts";
 import { Engines } from "../src/index.ts";
+import { embed } from "../src/internal/engines.ts";
+import * as Spool from "../src/Spool.ts";
 import { cancelled, clock, controlled, edited } from "./faults.ts";
 import type { Call, Controlled } from "./faults.ts";
 import { data, document, follow, latest, open, until } from "./host.ts";
@@ -478,6 +488,74 @@ describe("faults in a child engine", () => {
       await s.close();
     }
   }, 60_000);
+});
+
+describe("a child record the composite cannot apply", () => {
+  it("ends the runtime and the run that waits for the record", async () => {
+    const reports: Array<Backend.Event> = [];
+    let broken = false;
+    const notebookId = Protocol.Schemas.NotebookId.make("n1");
+    const cellId = Protocol.Schemas.CellId.make("one");
+    const document = Document.make({
+      notebookId,
+      cells: [{ id: cellId, code: "%%js\nconst one = 1;" }],
+    });
+
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const root = yield* Effect.acquireRelease(
+          Effect.promise(() =>
+            NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-record-")),
+          ),
+          (path) =>
+            Effect.promise(() => NodeFs.rm(path, { recursive: true, force: true })),
+        );
+        const spool = yield* Spool.make({ directory: NodePath.join(root, "spool") });
+        const engine = yield* embed(Engines.js);
+
+        if (engine === undefined) {
+          throw new Error("JavaScript has no implementation");
+        }
+        const connection = yield* engine.launch({
+          root,
+          directory: NodePath.join(root, "js"),
+          spool: spool.engine,
+          files: spool.files,
+        });
+        const backend = yield* Coordinator.make({
+          languages: new Map([["js", "javascript"]]),
+          engines: [{ engine, connection }],
+          spool,
+          instance: "host-test",
+          onCellChange: "autorun",
+        })({
+          notebookId,
+          document,
+          report: (event) =>
+            Effect.suspend(() => {
+              if (event._tag === "Completed" && !broken) {
+                broken = true;
+
+                return Effect.die(new Error("The record is broken"));
+              }
+              reports.push(event);
+
+              return Effect.void;
+            }),
+        });
+
+        yield* backend.start(Ids.runtime(), yield* backend.prepare(undefined));
+        yield* backend.runCells({ runId: Ids.run(), document, cellIds: [cellId] });
+        yield* Effect.promise(() =>
+          until(() => reports.some((event) => event._tag === "Exited")),
+        );
+      }).pipe(Effect.scoped),
+    );
+
+    expect(reports.filter((event) => event._tag === "RunDone")).toMatchObject([
+      { outcome: "failed", message: expect.stringMatching(/js engine.*broken/) },
+    ]);
+  });
 });
 
 /** Whether the runtime of an engine's execution child has ended. */

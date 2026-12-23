@@ -111,7 +111,7 @@ export const runs = (
         event._tag === "RunDone" && event.runId === runId ? [event] : [],
       );
 
-    yield* backend.start(runtimeId, undefined);
+    yield* backend.start(runtimeId, yield* backend.prepare(undefined));
     yield* until(() => reports.some(running(runtimeId)));
 
     return {

@@ -32,6 +32,8 @@
  * child runtime it started has ended. Both go through one shutdown, which releases the
  * links and reports the engines ended.
  *
+ * An accepted run ends with one `RunDone`, also when its orchestration breaks off.
+ *
  * @module
  */
 import * as Backend from "@mori/core/Backend";
@@ -41,6 +43,7 @@ import * as Trace from "@mori/core/Trace";
 import type * as Bindings from "@mori/protocol/Bindings";
 import { Features } from "@mori/sql/host";
 import {
+  Cause,
   Context,
   Deferred,
   Duration,
@@ -151,6 +154,9 @@ const offered = (
   Effect.map(child.bindings ?? Effect.succeed([]), (bindings) =>
     bindings.find((binding) => binding.id === id && binding.runtime_id === runtime),
   );
+
+const describe = (error: unknown) =>
+  error instanceof Error ? error.message : String(error);
 
 const now = () => Protocol.Schemas.Timestamp.make(new Date().toISOString());
 
@@ -629,7 +635,23 @@ export const make =
             notebookId: ctx.notebookId,
             engine,
             connection,
-            observe: (record) => observe(engine.kind, record),
+            // A record that cannot be applied would end the child's feed, and with it
+            // every run that waits for a later record.
+            observe: (record) =>
+              Effect.catchDefect(observe(engine.kind, record), (defect) =>
+                Effect.logError("mori.engine.record_failed", Cause.die(defect)).pipe(
+                  Effect.annotateLogs({
+                    notebook_id: ctx.notebookId,
+                    engine: engine.kind,
+                    record: record._tag,
+                  }),
+                  Effect.andThen(
+                    fault(
+                      `A record of the ${engine.kind} engine could not be applied: ${describe(defect)}`,
+                    ),
+                  ),
+                ),
+              ),
             locked,
           }),
         );
@@ -1208,6 +1230,36 @@ export const make =
         );
       });
 
+      /**
+       * Ends a run whose orchestration broke off, as `failed` with what went wrong, or as
+       * `cancelled` when its runtime ended first. The engines let go of its child runs
+       * before, as they do before a cancelled run ends.
+       */
+      const abandon = Effect.fnUntraced(function* (
+        run: RunState,
+        cause: Cause.Cause<never>,
+      ) {
+        if (Cause.hasInterruptsOnly(cause)) {
+          return yield* finish(run, "cancelled");
+        }
+
+        yield* Effect.logError("mori.run.died", cause).pipe(
+          Effect.annotateLogs({ run_id: run.id }),
+        );
+        const mine = [...attempts].filter((attempt) => attempt.run === run);
+
+        yield* locked(
+          Effect.andThen(
+            Effect.sync(() => Run.fence(run)),
+            revoke((attempt) => mine.includes(attempt)),
+          ),
+        );
+        yield* Effect.forEach(mine, (attempt) => Deferred.await(attempt.done), {
+          discard: true,
+        });
+        yield* finish(run, "failed", describe(Cause.squash(cause)));
+      });
+
       const orchestrate = Effect.fnUntraced(function* (run: RunState) {
         const analysis = yield* unlessFenced(run, analyzer.hold(run.document)).pipe(
           Effect.result,
@@ -1741,6 +1793,9 @@ export const make =
             runs.set(runId, run);
             yield* orchestrate(run).pipe(
               Effect.scoped,
+              Effect.onExit((exit) =>
+                Exit.isFailure(exit) ? abandon(run, exit.cause) : Effect.void,
+              ),
               Effect.andThen(pruneLive),
               Effect.forkIn(current.scope),
             );
