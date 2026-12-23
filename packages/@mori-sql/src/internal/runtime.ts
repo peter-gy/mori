@@ -4,14 +4,14 @@ import * as Features from "../Features.ts";
 import * as Document from "@mori/core/Document";
 import * as Ids from "@mori/core/Ids";
 import * as Protocol from "@mori/core/Protocol";
+import * as Runner from "@mori/core/Runner";
 import * as Value from "@mori/core/Value";
 import * as Transfer from "@mori/core/Transfer";
 import * as Relations from "@mori/protocol/Relations";
 import type * as Sql from "@mori/protocol/Sql";
 import * as SelectionSource from "./selectionSource.ts";
 import { selectionSql } from "./relationQuery.ts";
-import { Cause, Context, Effect, Exit, Result, Scope, Semaphore } from "effect";
-import type { Fiber } from "effect";
+import { Context, Effect, Exit, Fiber, Result, Scope, Semaphore } from "effect";
 import * as Analysis from "../SqlAnalysis.ts";
 import * as Cell from "../SqlCell.ts";
 import * as Render from "../Render.ts";
@@ -128,22 +128,29 @@ export function seed(catalog: Render.Catalog, format: Cell.CellFormat = "mo-sql"
 
 const snapshot = (reason: string): Sql.SelectionQuery => ({ kind: "snapshot", reason });
 
-/** Runs a step a cancellation can end, and answers undefined once one did. */
-const cancellable = <A, E>(step: Effect.Effect<A, E>) =>
-  Effect.interruptible(step).pipe(
-    Effect.result,
-    Effect.exit,
-    Effect.flatMap((exit) =>
-      Exit.isSuccess(exit)
-        ? Effect.succeed(exit.value)
-        : Cause.hasInterruptsOnly(exit.cause)
-          ? Effect.succeed(undefined)
-          : Effect.failCause(exit.cause),
-    ),
-  );
+const aborted = (signal: AbortSignal) =>
+  Effect.callback<void>((resume) => {
+    const stop = () => resume(Effect.void);
 
-/** How a run ended, with why when no execution's error says so. */
-type Outcome = Pick<Extract<Backend.Event, { _tag: "RunDone" }>, "outcome" | "message">;
+    signal.addEventListener("abort", stop, { once: true });
+
+    return Effect.sync(() => signal.removeEventListener("abort", stop));
+  });
+
+/**
+ * Runs a step that ends once `signal` aborts, and answers undefined then. The step has
+ * settled in either case.
+ */
+const abortable = <A, E>(signal: AbortSignal, step: Effect.Effect<A, E>) =>
+  Effect.suspend(() =>
+    signal.aborted
+      ? Effect.undefined
+      : Effect.raceFirst(Effect.result(step), aborted(signal)).pipe(
+          Effect.map((ended) =>
+            signal.aborted || ended === undefined ? undefined : ended,
+          ),
+        ),
+  );
 
 export const makeRuntime = Effect.fnUntraced(function* (
   driver: Driver,
@@ -159,10 +166,12 @@ export const makeRuntime = Effect.fnUntraced(function* (
   const retained = Retained.make(driver.releaseRelation);
   const bindings = Bindings.make();
   const { catalog } = driver;
-  /** The run the notebook handed over last, until it is done. */
-  let active:
-    | { id: Protocol.RunId; fiber: Fiber.Fiber<void>; holdsSession: boolean }
-    | undefined;
+  // The runs have a scope of their own, so the backend can close without a run whose
+  // statement never settles.
+  const runs = yield* Scope.make();
+  const runner = yield* Runner.make({ report: ctx.report }).pipe(Scope.provide(runs));
+  /** Whether the active run holds the session, so its own statement may be running. */
+  let holdsSession = false;
   /**
    * Whether a runtime is live, and a count that each start and stop advance. A change
    * sample belongs to the generation it was taken in, so one that finishes after its
@@ -209,10 +218,13 @@ export const makeRuntime = Effect.fnUntraced(function* (
       return report(Backend.Event.OutputDisplayed({ executionId, media, relation }));
     });
 
-  /** Ends the active run. A statement of its own is stopped, which may cost the session. */
+  /**
+   * Ends the active run. A run that holds the session has its own statement stopped, which
+   * may cost the session, and one that waits for the session leaves whoever holds it alone.
+   */
   const cancel = Effect.suspend(() => {
-    active?.fiber.interruptUnsafe();
-    return active?.holdsSession === true ? driver.interrupt : Effect.void;
+    runner.active()?.controller.abort();
+    return holdsSession ? driver.interrupt : runner.halt;
   });
   /** Ends the active run and whatever else the session is running. */
   const interrupt = Effect.andThen(cancel, driver.interrupt);
@@ -544,14 +556,14 @@ export const makeRuntime = Effect.fnUntraced(function* (
     }
   });
 
-  const execute = Effect.fnUntraced(function* (run: Backend.CellRun) {
+  const execute = Effect.fnUntraced(function* (
+    run: Backend.CellRun,
+    signal: AbortSignal,
+  ): Effect.fn.Return<Runner.Outcome> {
     const { graph, cells } = plan(run);
     const plannedCells = new Set<string>(cells.map((c) => c.id));
-    const discarded = yield* discard(graph, plannedCells).pipe(Effect.result);
-
-    if (discarded._tag === "Failure") {
-      return { outcome: "failed", message: discarded.failure.message } as const;
-    }
+    // Without its old names gone, the session would answer the run with stale values.
+    yield* Effect.orDie(discard(graph, plannedCells));
 
     const executions = cells.map((c) => ({
       id: Ids.execution(),
@@ -572,46 +584,37 @@ export const makeRuntime = Effect.fnUntraced(function* (
         (p) => skipped.has(p) || run.document.cells.get(p)?.config.disabled,
       );
 
-      // A cancellation either comes before this step, and the cell neither skips nor
-      // starts, or finds its report made.
-      const decided = yield* cancellable(
-        Effect.suspend(() => {
-          if (!cell.config.disabled && blocked.length === 0) {
-            return Effect.as(report(Backend.Event.Started({ executionId })), true);
-          }
-
-          skipped.add(cell.id);
-          return Effect.as(
-            report(
-              Backend.Event.Completed({
-                executionId,
-                dependsOn: {},
-                outcome: {
-                  kind: "skipped",
-                  reason: cell.config.disabled ? "disabled" : "ancestor",
-                  message: cell.config.disabled
-                    ? "Cell disabled"
-                    : "An upstream cell did not complete.",
-                  related: blocked.map((id) => ({
-                    cell_id: id,
-                    range: null,
-                    message: "Upstream cell",
-                  })),
-                },
-              }),
-            ),
-            false,
-          );
-        }),
-      );
-
-      if (decided === undefined) {
-        return { outcome: "cancelled" } as const;
+      // From this check to the report of the cell's skip or start nothing yields, so a
+      // cancellation either comes first and the cell neither skips nor starts, or finds
+      // that reported.
+      if (signal.aborted) {
+        return "cancelled";
       }
 
-      if (Result.isFailure(decided) || !decided.success) {
+      if (cell.config.disabled || blocked.length > 0) {
+        skipped.add(cell.id);
+        yield* report(
+          Backend.Event.Completed({
+            executionId,
+            dependsOn: {},
+            outcome: {
+              kind: "skipped",
+              reason: cell.config.disabled ? "disabled" : "ancestor",
+              message: cell.config.disabled
+                ? "Cell disabled"
+                : "An upstream cell did not complete.",
+              related: blocked.map((id) => ({
+                cell_id: id,
+                range: null,
+                message: "Upstream cell",
+              })),
+            },
+          }),
+        );
         continue;
       }
+
+      yield* report(Backend.Event.Started({ executionId }));
 
       const parsed = Cell.parseSqlCell(cell.code),
         node = graph[cell.id];
@@ -624,7 +627,8 @@ export const makeRuntime = Effect.fnUntraced(function* (
       const spool = options.spool;
       const diagnosed = node.diagnostics.some((d) => d.severity === "error");
 
-      const executed = yield* cancellable(
+      const executed = yield* abortable(
+        signal,
         spool !== undefined && !diagnosed && parsed.kind === "import"
           ? load(parsed, spool)
           : spool !== undefined && !diagnosed && parsed.kind === "export"
@@ -642,7 +646,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
       );
 
       if (executed === undefined) {
-        return { outcome: "cancelled" } as const;
+        return "cancelled";
       }
 
       if (Result.isFailure(executed)) {
@@ -752,10 +756,13 @@ export const makeRuntime = Effect.fnUntraced(function* (
       );
     }
 
-    return { outcome: failed ? "failed" : "succeeded" } as const;
+    return failed ? "failed" : "succeeded";
   });
 
-  const executeCode = Effect.fnUntraced(function* (run: Backend.CodeRun) {
+  const executeCode = Effect.fnUntraced(function* (
+    run: Backend.CodeRun,
+    signal: AbortSignal,
+  ): Effect.fn.Return<Runner.Outcome> {
     const executionId = Ids.execution();
     yield* report(
       Backend.Event.Planned({
@@ -772,43 +779,45 @@ export const makeRuntime = Effect.fnUntraced(function* (
       }),
     );
 
+    if (signal.aborted) {
+      return "cancelled";
+    }
+    yield* report(Backend.Event.Started({ executionId }));
+
     const info = Analysis.analyzeCell(run.code, catalog.engine);
     const readWrite = options.readWrite === true;
-    const result = yield* cancellable(
-      report(Backend.Event.Started({ executionId })).pipe(
-        Effect.andThen(
-          evaluate(driver, {
-            parsed: {
-              kind: "sql",
-              text: run.code,
-              output: true,
-              name: null,
-              placeholders: [],
-              offset: (i) => i,
-            },
-            binding: null,
-            info,
-            relation: undefined,
-            diagnostics:
-              !readWrite && info.mutating
-                ? [
-                    Analysis.diagnostic(
-                      run.code,
-                      "Persistent changes require a read-write workspace.",
-                      "read-only",
-                    ),
-                  ]
-                : info.diagnostics,
-            readWrite,
-            parameters: bindings.parameters,
-            revision: executionId,
-          }),
-        ),
-      ),
+    const result = yield* abortable(
+      signal,
+      evaluate(driver, {
+        parsed: {
+          kind: "sql",
+          text: run.code,
+          output: true,
+          name: null,
+          placeholders: [],
+          offset: (i) => i,
+        },
+        binding: null,
+        info,
+        relation: undefined,
+        diagnostics:
+          !readWrite && info.mutating
+            ? [
+                Analysis.diagnostic(
+                  run.code,
+                  "Persistent changes require a read-write workspace.",
+                  "read-only",
+                ),
+              ]
+            : info.diagnostics,
+        readWrite,
+        parameters: bindings.parameters,
+        revision: executionId,
+      }),
     );
 
     if (result === undefined) {
-      return { outcome: "cancelled" } as const;
+      return "cancelled";
     }
     if (Result.isFailure(result)) {
       const { message, statement } = result.failure;
@@ -826,7 +835,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
           },
         }),
       );
-      return { outcome: "failed" } as const;
+      return "failed";
     }
 
     bindings.transaction(result.success.open, null);
@@ -851,50 +860,40 @@ export const makeRuntime = Effect.fnUntraced(function* (
         outcome: { kind: "succeeded" },
       }),
     );
-    return { outcome: "succeeded" } as const;
+    return "succeeded";
   });
 
-  /**
-   * Starts a run that holds the session until it is done. The fiber yields only to a
-   * cancellation of its wait for the session or of a `cancellable` step, so it always
-   * reports how the run ended.
-   */
-  const activate = (id: Protocol.RunId, work: Effect.Effect<Outcome>) =>
-    Effect.gen(function* () {
-      const fiber = yield* Effect.interruptible(permit.take(1)).pipe(
-        Effect.andThen(
-          Effect.suspend(() => {
-            if (active?.id === id) {
-              active.holdsSession = true;
-            }
-            return work.pipe(Effect.ensuring(permit.release(1)));
+  /** Hands a run to the runner, which holds the session until its work is done. */
+  const accept = (
+    runId: Protocol.RunId,
+    work: (signal: AbortSignal) => Effect.Effect<Runner.Outcome>,
+  ) =>
+    runner.accept(runId, (signal) =>
+      Effect.suspend(() => {
+        holdsSession = true;
+        return work(signal);
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            holdsSession = false;
           }),
         ),
-        Effect.catchCause((cause) =>
-          Effect.succeed<Outcome>(
-            Cause.hasInterruptsOnly(cause)
-              ? { outcome: "cancelled" }
-              : { outcome: "failed", message: String(Cause.squash(cause)) },
-          ),
-        ),
-        Effect.flatMap((ended) => {
-          if (active?.id === id) {
-            active = undefined;
-          }
-          return report(Backend.Event.RunDone({ runId: id, ...ended }));
-        }),
-        // The finalizer below ends the run, and waits for it no longer than it must.
-        Effect.forkDetach({ uninterruptible: true }),
-      );
-      active = { id, fiber, holdsSession: false };
-    });
+        permit.withPermits(1),
+      ),
+    );
 
+  // Closing waits for the active run and whoever else holds the session, but no longer
+  // than two seconds, since a driver may never settle an interrupted statement.
   yield* Effect.addFinalizer(() =>
     interrupt.pipe(
       Effect.andThen(
-        permit
-          .withPermits(1)(Effect.void)
-          .pipe(Effect.interruptible, Effect.timeoutOption(2000)),
+        Scope.close(runs, Exit.void).pipe(
+          Effect.andThen(permit.withPermits(1)(Effect.void)),
+          Effect.forkDetach,
+        ),
+      ),
+      Effect.flatMap((closing) =>
+        Fiber.await(closing).pipe(Effect.interruptible, Effect.timeoutOption(2000)),
       ),
     ),
   );
@@ -1024,8 +1023,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
         live = false;
         generation += 1;
         yield* interrupt;
-        yield* driver.reset.pipe(
-          permit.withPermits(1),
+        yield* runner.whenIdle(permit.withPermits(1)(driver.reset)).pipe(
           Effect.matchEffect({
             onSuccess: () => {
               bindings.clear();
@@ -1037,14 +1035,11 @@ export const makeRuntime = Effect.fnUntraced(function* (
           }),
         );
       }),
-    runCells: (run) =>
-      activate(
-        run.runId,
-        Effect.suspend(() => execute(run)),
-      ),
-    execute: (run) => activate(run.runId, executeCode(run)),
+    runCells: (run) => accept(run.runId, (signal) => execute(run, signal)),
+    execute: (run) => accept(run.runId, (signal) => executeCode(run, signal)),
     interrupt,
-    cancel: (id) => Effect.suspend(() => (active?.id === id ? cancel : Effect.void)),
+    cancel: (id) =>
+      Effect.suspend(() => (runner.active()?.runId === id ? cancel : Effect.void)),
     replyInput: (inputId) =>
       Effect.fail(
         new Protocol.Problems.NotFoundProblem({ detail: `No input ${inputId}` }),

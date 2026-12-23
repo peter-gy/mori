@@ -231,16 +231,16 @@ const doubled = total * 2;
 
 `Cells.implement` serves engines whose documents are files of marked cells and whose cells share one namespace per runtime, as JavaScript, Lua, and R do. An engine that evaluates in a worker thread starts its session with `Worker.session` from `@mori/core/Worker`, which owns the thread and stops a busy cell, as JavaScript and Lua do. An engine of another shape implements `Engine.Implementation` itself and takes the pieces it can use:
 
-| Piece                           | Module                | Used by                          |
-| ------------------------------- | --------------------- | -------------------------------- |
-| Cell file format                | `@mori/core/CellFile` | JavaScript, Lua, R, Hurl         |
-| Documents as files in a project | `@mori/core/FileHost` | JavaScript, Lua, R, Hurl, Malloy |
-| Dependency graph and currency   | `@mori/core/Graph`    | JavaScript, Lua, R, Hurl, Malloy |
-| One end for every run           | `@mori/core/Runner`   | JavaScript, Lua, R, Hurl, Malloy |
-| Rows of displayed tables        | `@mori/core/Retained` | JavaScript, Lua, R, Hurl         |
-| Console entries                 | `@mori/core/Console`  | JavaScript, Lua, R, Hurl         |
-| Run loop over a session         | `@mori/core/Cells`    | JavaScript, Lua, R               |
-| Worker thread supervisor        | `@mori/core/Worker`   | JavaScript, Lua                  |
+| Piece                           | Module                | Used by                               |
+| ------------------------------- | --------------------- | ------------------------------------- |
+| Cell file format                | `@mori/core/CellFile` | JavaScript, Lua, R, Hurl              |
+| Documents as files in a project | `@mori/core/FileHost` | JavaScript, Lua, R, Hurl, Malloy      |
+| Dependency graph and currency   | `@mori/core/Graph`    | JavaScript, Lua, R, Hurl, Malloy      |
+| One end for every run           | `@mori/core/Runner`   | JavaScript, Lua, R, Hurl, Malloy, SQL |
+| Rows of displayed tables        | `@mori/core/Retained` | JavaScript, Lua, R, Hurl              |
+| Console entries                 | `@mori/core/Console`  | JavaScript, Lua, R, Hurl              |
+| Run loop over a session         | `@mori/core/Cells`    | JavaScript, Lua, R                    |
+| Worker thread supervisor        | `@mori/core/Worker`   | JavaScript, Lua                       |
 
 A run that never reports `RunDone` blocks every later run of its notebook, so an engine with a run loop of its own hands each run to `Runner.accept`, which reports the end once, however the work ends. `Graph.Results` holds what a runtime's executions bound and read, and `Graph.plan` and `Graph.skip` decide what a run evaluates from it. Register `EngineContract.runs` from `@mori/core/testing/EngineContract` in the engine's tests, which stops runs at different moments and breaks them, and `EngineContract.suite` when its variables also change outside runs.
 
