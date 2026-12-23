@@ -401,8 +401,10 @@ export interface Backend<Prepared = void> {
    * Applies a value to the named live binding. A successful return acknowledges the
    * mutation. An InvalidRequestProblem leaves the previous value intact, and a
    * NotFoundProblem says that the live value left the runtime, which the backend also
-   * reports as {@link Event.BindingRemoved}. Core advances the revision and any
-   * same-named variable. A backend owns dependent scheduling.
+   * reports as {@link Event.BindingRemoved}. Core advances the binding's revision. A
+   * backend that changes a bound variable of the same name reports it as
+   * {@link Event.VariableUpdated} before it returns, since only it knows whether the
+   * name was bound as the value arrived. A backend owns dependent scheduling.
    */
   readonly commitBinding?:
     | ((

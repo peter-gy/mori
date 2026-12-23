@@ -1,5 +1,5 @@
 import { expect, it } from "@effect/vitest";
-import { Effect } from "effect";
+import { Deferred, Effect } from "effect";
 import type * as Backend from "../src/Backend.ts";
 import * as Cells from "../src/Cells.ts";
 import * as Document from "../src/Document.ts";
@@ -100,5 +100,91 @@ it.live("reports a session that ended as it launched as exited alone", () =>
 
     yield* start;
     expect(reports.map((event) => event._tag)).toEqual(["Exited"]);
+  }).pipe(Effect.scoped),
+);
+
+it.live("loads a live value again when a client commits another during its load", () =>
+  Effect.gen(function* () {
+    const reports: Array<Backend.Event> = [];
+    const loaded: Array<string> = [];
+    const assigned: Array<string> = [];
+    const loading = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const notebookId = Schemas.NotebookId.make("n1");
+    const cellId = Schemas.CellId.make("gravity");
+    const document = Document.make({
+      notebookId,
+      cells: [{ id: cellId, code: "live" }],
+    });
+    const control = { kind: "number", min: 0, max: 20, step: 1 } as const;
+    const backend = yield* Cells.backend(
+      engine,
+      {
+        comment: "#",
+        parse: () => ({
+          defs: ["gravity"],
+          reads: [],
+          error: null,
+          form: { kind: "live", name: "gravity", value: 1, control, problem: null },
+        }),
+        launch: () =>
+          Effect.succeed({
+            ...session,
+            load: ({ name, text }) =>
+              Effect.gen(function* () {
+                loaded.push(text);
+                yield* Deferred.succeed(loading, undefined);
+                yield* Deferred.await(release);
+
+                return {
+                  result: {
+                    status: "succeeded",
+                    output: null,
+                    variables: [{ name, type: "number", preview: text }],
+                  },
+                  updated: [],
+                };
+              }),
+            assign: (_name, text) =>
+              Effect.sync(() => {
+                assigned.push(text);
+              }),
+          }),
+        forms: { accepts: () => false, load: () => "", export: () => "" },
+      },
+      { onCellChange: "autorun" },
+    )({
+      notebookId,
+      document,
+      report: (event) =>
+        Effect.sync(() => {
+          reports.push(event);
+        }),
+    });
+    const commit = backend.commitBinding ?? (() => Effect.die("No commits"));
+    const ended = () => reports.some((event) => event._tag === "RunDone");
+
+    yield* backend.start(Ids.runtime(), undefined);
+    yield* Effect.repeat(Effect.yieldNow, { times: 20 });
+    yield* backend.runCells({ runId: Ids.run(), document, cellIds: [cellId] });
+    yield* Deferred.await(loading);
+    yield* commit("gravity", 5);
+    yield* Deferred.succeed(release, undefined);
+    yield* Effect.repeat(Effect.yieldNow, { until: ended });
+    yield* commit("gravity", 7);
+
+    expect(loaded).toEqual(["1", "5"]);
+    expect(assigned).toEqual(["7"]);
+    // Each change of the variable is reported, in the order it reached the namespace.
+    expect(
+      reports.flatMap((event) =>
+        event._tag === "VariableBound" || event._tag === "VariableUpdated"
+          ? [[event._tag, event.preview]]
+          : [],
+      ),
+    ).toEqual([
+      ["VariableBound", "5"],
+      ["VariableUpdated", "7"],
+    ]);
   }).pipe(Effect.scoped),
 );

@@ -46,11 +46,6 @@ export interface Options {
   readonly projections: ReadonlyMap<string, Projection.Projection>;
   readonly spool: Spool.Spool;
   readonly results: Results.Results;
-  /**
-   * The child bindings the runtime forwards now, by name. The composite's own commit
-   * already advanced each public update a child reports for one of these.
-   */
-  readonly bindings: Pick<ReadonlyMap<string, unknown>, "has">;
   /** The live attempt whose child run is `childRun` on `kind`. */
   readonly attempt: (kind: string, childRun: string) => Attempt | undefined;
   readonly report: (event: Backend.Event) => Effect.Effect<void>;
@@ -584,10 +579,6 @@ export function make(options: Options): Mirror {
         // A later frame of the same binding describes its value better, as marimo's
         // preview of a value it formatted after binding it does.
         return yield* results.bind(exec, details, held.revision);
-      }
-
-      if (options.bindings.has(variable.name)) {
-        return results.follow(variable.name, update);
       }
 
       return yield* results.update(details, update);

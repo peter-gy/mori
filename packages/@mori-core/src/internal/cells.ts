@@ -227,14 +227,21 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
       released: pruneDeleted,
     });
 
+    /** The JSON a live cell binds: what its binding holds, or else what its code says. */
+    const liveText = (form: Extract<Graph.Form, { kind: "live" }>) =>
+      JSON.stringify(
+        live.get(form.name)?.binding.value ??
+          (form.problem === null ? form.value : null),
+      );
+
     /**
-     * Runs a cell form: an import binds the JSON its spool holds for the handle, an
-     * export captures what the session serialized, whose receipt becomes the
-     * execution's output, and a live value binds the value its binding holds.
+     * Runs an import or export form: an import binds the JSON its spool holds for the
+     * handle, and an export captures what the session serialized, whose receipt becomes
+     * the execution's output.
      */
     const transfer = Effect.fnUntraced(function* (
       cell: C,
-      form: Graph.Form,
+      form: Exclude<Graph.Form, { kind: "live" }>,
       executionId: Protocol.ExecutionId,
       token: number,
     ) {
@@ -243,21 +250,6 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
 
       if (running === null) {
         return cancelledRun.result;
-      }
-
-      if (form.kind === "live") {
-        if (form.problem !== null) {
-          return refused(form.problem);
-        }
-        const { result } = yield* running.load({
-          executionId,
-          token,
-          name: form.name,
-          cell,
-          text: JSON.stringify(live.get(form.name)?.binding.value ?? form.value),
-        });
-
-        return result;
       }
 
       if (spool === undefined) {
@@ -354,22 +346,42 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
         return "failed" as const;
       }
 
+      const { form } = parsed;
       const running = session;
-      const result =
-        parsed.form !== null
-          ? yield* transfer(parsed, parsed.form, executionId, token)
-          : running === null
-            ? cancelledRun.result
-            : (yield* running.run({
-                executionId,
-                token,
-                code: cell.code,
-                cell: parsed,
-                label: label(cell),
-                inputs: refs.filter((name) => results.revision(name) !== undefined),
-                outputs: parsed.defs,
-                track: [],
-              })).result;
+      let result: Cells.Result;
+
+      if (running === null) {
+        result = cancelledRun.result;
+      } else if (form === null) {
+        ({ result } = yield* running.run({
+          executionId,
+          token,
+          code: cell.code,
+          cell: parsed,
+          label: label(cell),
+          inputs: refs.filter((name) => results.revision(name) !== undefined),
+          outputs: parsed.defs,
+          track: [],
+        }));
+      } else if (form.kind === "live") {
+        let loaded: string;
+
+        // A client can commit another value while the session loads one, which no name
+        // holds yet, so the cell loads again. Nothing yields between the last comparison
+        // and the binding, and a commit after it assigns the bound name.
+        do {
+          loaded = liveText(form);
+          ({ result } = yield* running.load({
+            executionId,
+            token,
+            name: form.name,
+            cell: parsed,
+            text: loaded,
+          }));
+        } while (result.status === "succeeded" && liveText(form) !== loaded);
+      } else {
+        result = yield* transfer(parsed, form, executionId, token);
+      }
 
       switch (result.status) {
         case "succeeded": {
@@ -704,6 +716,13 @@ export const make = <C extends Cells.Cell>(options: Options<C>): Backend.Make =>
             return;
           }
           yield* running.assign(id, JSON.stringify(value), held.cell);
+          report(
+            Backend.Event.VariableUpdated({
+              runtimeId: current,
+              name: id,
+              preview: typeof value === "string" ? value : JSON.stringify(value),
+            }),
+          );
 
           // Under `lazy`, an owner such as a composite host runs the readers itself.
           if (options.onCellChange !== "autorun" || ctx.schedule === undefined) {

@@ -2186,15 +2186,6 @@ export const make = Effect.fnUntraced(function* (options: Options) {
                     }
                     const next = { ...before, revision: before.revision + 1, value };
                     records.put("mori.binding", next, requestId);
-                    yield* apply(
-                      executions.update(
-                        id,
-                        undefined,
-                        typeof value === "string" ? value : JSON.stringify(value),
-                        undefined,
-                        requestId,
-                      ),
-                    );
                     return next;
                   }),
                 );

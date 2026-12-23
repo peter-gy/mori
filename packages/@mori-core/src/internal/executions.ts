@@ -649,7 +649,6 @@ export class Executions {
     type: string | null | undefined,
     preview: string | null | undefined,
     exemptCell: Protocol.CellId | undefined,
-    requestId?: string | null,
   ): Array<Change> {
     const bound = this.#names.get(name);
     const result = bound && this.#results.get(bound.executionId);
@@ -667,10 +666,7 @@ export class Executions {
     };
 
     result.variables.set(item.id, item);
-    const changed = this.#item("variable", result, item);
-    const changes: Array<Change> = [
-      requestId === undefined ? changed : { ...changed, requestId },
-    ];
+    const changes: Array<Change> = [this.#item("variable", result, item)];
 
     if (exemptCell !== undefined) {
       changes.push(...this.#keepCurrent(exemptCell, previous.revision, item));

@@ -137,8 +137,6 @@ export interface Results {
   ) => Effect.Effect<void>;
   /** Advances a bound name to `update`, publishing each update between. */
   readonly update: (value: Value, update: number) => Effect.Effect<void>;
-  /** Advances a bound name to an update the notebook published itself. */
-  readonly follow: (name: string, update: number) => void;
   /** Unbinds `name` while `execution` binds it. */
   readonly unbind: (
     name: string,
@@ -401,19 +399,17 @@ export function make({ report, release }: Options): Results {
           binding !== undefined && runtime !== null && binding.revision.update < update;
           binding = bindings.get(value.name)
         ) {
-          results.follow(value.name, binding.revision.update + 1);
+          const revision = {
+            ...binding.revision,
+            update: binding.revision.update + 1,
+          };
+
+          bindings.set(value.name, { ...binding, revision });
           yield* report(
             Backend.Event.VariableUpdated({ runtimeId: runtime, ...value }),
           );
         }
       }),
-    follow: (name, update) => {
-      const binding = bindings.get(name);
-
-      if (binding !== undefined) {
-        bindings.set(name, { ...binding, revision: { ...binding.revision, update } });
-      }
-    },
     unbind: (name, execution) =>
       Effect.suspend(() => {
         if (runtime === null || bindings.get(name)?.execution !== execution) {

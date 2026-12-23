@@ -1504,6 +1504,8 @@ export const make =
                   "@mori/compose/ChildError": (error) => Effect.die(error),
                 }),
               );
+            // The change the child reported counts before any reader is planned.
+            yield* locked(drain);
 
             if (options.onCellChange !== "autorun" || ctx.schedule === undefined) {
               return;
@@ -1690,7 +1692,6 @@ export const make =
                 projections,
                 spool: options.spool,
                 results,
-                bindings: forwarded,
                 attempt: attemptOf,
                 report,
                 publishSegment,

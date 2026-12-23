@@ -258,9 +258,9 @@ acknowledges the submitted value. Reject an inadmissible change with
 Core checks the generation, revision and control domain and serializes commits with
 other backend commands. Report `Backend.Event.BindingRemoved({ runtimeId, id })` when a
 value stops being writable while its runtime goes on, as when its cell was deleted. Core
-then withdraws the binding, and a commit to it answers `404`. Core publishes the accepted value,
-increments the revision of a same-named variable, and answers retries. A backend
-can use `schedule` to request a dependent evaluation. The
+then withdraws the binding, and a commit to it answers `404`. Core publishes the accepted value
+and answers retries. A backend whose commit changes a bound variable of the same name
+reports `Backend.Event.VariableUpdated` before it returns. It can use `schedule` to request a dependent evaluation. The
 [wire contract](../@mori-protocol/extensions/bindings/spec.md) describes the
 operations a client sees.
 

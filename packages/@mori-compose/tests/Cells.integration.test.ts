@@ -2,10 +2,13 @@
  * What a composite document does with the cells of each engine that can do it: describe
  * a cell with the engine's own parser, and forward the engine's live values.
  */
+import * as NodeTimers from "node:timers/promises";
+import * as Freshness from "@mori/clients/Freshness";
 import * as Session from "@mori/clients/Session";
+import { Effect } from "effect";
 import { expect, it } from "vite-plus/test";
 import { Engines } from "../src/index.ts";
-import { document, open } from "./host.ts";
+import { data, document, open } from "./host.ts";
 
 const engines = [Engines.sql, Engines.js, Engines.lua, Engines.r, Engines.malloy];
 
@@ -168,11 +171,11 @@ const adjustable = async ({ live, fall }: (typeof lives)[number]) => {
   return {
     notebook,
     session,
-    /** Commits a value to `gravity` as the runtime first declared it. */
-    commit: (value: number, runtimeId = runtime.id) =>
+    /** Commits a value to `gravity`, by default as the runtime first declared it. */
+    commit: (value: number, runtimeId: string = runtime.id, revision = 0) =>
       session.client.commitBinding("gravity", {
         runtime_id: runtimeId,
-        revision: 0,
+        revision,
         value,
       }),
     close: async () => {
@@ -181,6 +184,51 @@ const adjustable = async ({ live, fall }: (typeof lives)[number]) => {
     },
   };
 };
+
+it.each(lives)(
+  "keeps a value committed at any moment of a $engine live cell's rerun",
+  async (cells) => {
+    const { notebook, session, commit, close } = await adjustable({
+      ...cells,
+      fall: '%%sql\nfall = mo.sql(f"""SELECT {gravity} * 2 AS total""")',
+    });
+
+    try {
+      await notebook.run("gravity");
+      const runtime = session.state.runtime?.id;
+      const etag = session.state.cells.get("gravity")?.etag ?? "";
+
+      for (let turns = 0; turns < 16; turns++) {
+        const value = turns + 1;
+        const rerun = data(
+          await notebook.client.run({ cells: [{ id: "gravity", etag }] }),
+        );
+
+        await NodeTimers.setTimeout(turns);
+        expect(await commit(value, runtime, turns)).toMatchObject({ ok: true });
+        await notebook.finish(rerun.id);
+        await session.waitFor(
+          (state) =>
+            Number(preview(state, "gravity")) === value &&
+            [...state.runs.values()].every((run) => run.state.status === "completed") &&
+            Freshness.compute(state).get("fall")?.status === "current",
+          5000,
+        );
+        const held = [...session.state.variables.values()].find(
+          ({ name }) => name === "gravity",
+        );
+        const read = await Effect.runPromise(
+          session.client.readValue("gravity", held!.revision),
+        );
+
+        expect([read.status, await read.json()]).toEqual([200, value]);
+      }
+    } finally {
+      await close();
+    }
+  },
+  60_000,
+);
 
 it.each(lives)(
   "withdraws a $engine live value when its cell is deleted, without a run",

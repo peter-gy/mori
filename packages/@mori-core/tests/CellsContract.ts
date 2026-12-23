@@ -24,7 +24,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import type * as Engine from "../src/Engine.ts";
 import type * as Protocol from "../src/Protocol.ts";
-import { cellFile, open, result, until } from "./Served.ts";
+import { cellFile, data, open, result, until } from "./Served.ts";
 import type { Notebook } from "./Served.ts";
 import * as Console from "../src/Console.ts";
 import { read, table } from "./ValueContract.ts";
@@ -295,6 +295,48 @@ export const suite = (name: string, subject: Subject) => {
         expect(result(await notebook.state(), "label").output?.data).toContain(
           "Fall: 19.6",
         );
+      } finally {
+        await s.close();
+      }
+    });
+
+    it("keeps a value committed at any moment of its cell's rerun", async () => {
+      const s = await open(implementation, { [path("scene")]: file(live) });
+
+      try {
+        const notebook = await s.notebook(path("scene"));
+
+        await notebook.start();
+        await notebook.run("gravity");
+        const runtime = await running(notebook);
+        const cell = (await notebook.state()).cells.find(({ id }) => id === "gravity");
+
+        for (let turns = 0; turns < 20; turns++) {
+          const value = turns + 1;
+          const rerun = await notebook.client.run({
+            cells: [{ id: "gravity", etag: cell?.etag ?? "" }],
+          });
+
+          await Effect.runPromise(Effect.repeat(Effect.yieldNow, { times: turns * 2 }));
+          await Effect.runPromise(
+            s.host.commitBinding({
+              key: `turn-${turns}`,
+              notebookId: notebook.id,
+              body: { id: "gravity", runtime_id: runtime.id, revision: turns, value },
+            }),
+          );
+          await notebook.finish(data(rerun).id);
+          await until(async () => {
+            const { output } = result(await notebook.state(), "label");
+
+            return output?.data.includes(`Fall: ${(value * 2).toFixed(1)}`) ?? false;
+          });
+          // The revision the stream shows is the one the engine holds.
+          const gravity = named((await notebook.state()).variables, "gravity");
+          const held = await read(s.url, s.token, notebook.id, gravity);
+
+          expect([held.status, await held.json()]).toEqual([200, value]);
+        }
       } finally {
         await s.close();
       }
