@@ -734,6 +734,9 @@ it("reads the rows a person filtered in one pane through workspace_read and data
     await workspace(page, "records");
     await call(page, "notebook_run");
     const [cell, other, second] = await ids(page, ["records", "rate", "second"]);
+    // The tool reports what the page shows, and the page follows the run on a stream of
+    // its own.
+    await page.getByRole("region", { name: "Table output for records" }).waitFor();
     const opened = await call(page, "workspace_show", {
       cell,
       panes: ["notebook", "results"],
