@@ -229,6 +229,41 @@ group("a runtime's preparation", () => {
       }).pipe(Effect.scoped),
   );
 
+  it.live("answers the starts it held not-found when the notebook is removed", () =>
+    Effect.gen(function* () {
+      const entered = yield* Deferred.make<void>();
+      const { host } = yield* world({
+        wrap: (backend) => ({
+          ...backend,
+          prepare: () =>
+            Effect.andThen(Deferred.succeed(entered, undefined), Effect.never),
+        }),
+      });
+      const starting = yield* host.start(call).pipe(Effect.flip, Effect.forkChild);
+
+      yield* Deferred.await(entered);
+      yield* host.removeNotebook(n1);
+
+      expect(yield* Fiber.join(starting)).toMatchObject({
+        _tag: "NotFoundProblem",
+        detail: "No document n1",
+      });
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("tells who waits for a start at once when the runtime is stopping", () =>
+    Effect.gen(function* () {
+      const { host, handle, stream } = yield* world({ mock: { stopDelay: 1000 } });
+      const { runtime } = yield* host.start(call);
+
+      yield* stream.until((entry) => describe(entry) === "runtime:ready");
+      yield* host.stop(call);
+      yield* handle.awaitRuntime(runtime.id).pipe(Effect.timeout(200));
+
+      expect((yield* handle.runtime)?.state.status).toBe("stopping");
+    }).pipe(Effect.scoped),
+  );
+
   it.live("ends a runtime failed when its preparation fails", () =>
     Effect.gen(function* () {
       const { host, stream } = yield* world({

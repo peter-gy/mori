@@ -26,7 +26,7 @@
  * tables and media before the first execution retires.
  *
  * @covers packages/@mori-core/src/internal/executions.ts 469101175b868dfb
- * @covers packages/@mori-core/src/Notebook.ts f14abf8a23519224
+ * @covers packages/@mori-core/src/Notebook.ts 9246df50297fd963
  * @covers packages/@mori-clients/src/Session.ts cacf3ffc584680b3
  * @covers packages/@mori-view/src/Snapshot.ts 29d56fc2d8411b89
  * @bounds one edit in either order, one rerun that displays tables r2 and r3 and media at most once each, then retires the first execution

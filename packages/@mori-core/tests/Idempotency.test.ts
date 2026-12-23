@@ -1,5 +1,6 @@
 import { describe as group, expect, it } from "@effect/vitest";
 import { Effect, Fiber } from "effect";
+import { TestClock } from "effect/testing";
 import * as Host from "../src/Host.ts";
 import * as Idempotency from "../src/Idempotency.ts";
 import type * as Protocol from "../src/Protocol.ts";
@@ -172,7 +173,7 @@ group("receipts", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.live("starts a lifecycle receipt's window once its runtime is ready", () =>
+  it.effect("starts a lifecycle receipt's window once its runtime is ready", () =>
     Effect.gen(function* () {
       const { host } = yield* setup({
         host: { window: "100 millis" },
@@ -181,7 +182,7 @@ group("receipts", () => {
 
       const other = yield* host.forkNotebook(n1);
       const started = yield* host.start({ key: "s", notebookId: n1, body: {} });
-      yield* Effect.sleep(200);
+      yield* TestClock.adjust(200);
 
       const pending = yield* host
         .start({ key: "s", notebookId: other.id, body: {} })
@@ -191,7 +192,9 @@ group("receipts", () => {
       expect(yield* host.start({ key: "s", notebookId: n1, body: {} })).toEqual(
         started,
       );
-      yield* Effect.sleep(300);
+      // The runtime is ready 300 milliseconds after its start, and the window follows.
+      yield* TestClock.adjust(100);
+      yield* TestClock.adjust(100);
       const reused = yield* host.start({ key: "s", notebookId: other.id, body: {} });
       expect(reused.started).toBe(true);
     }).pipe(Effect.scoped),
@@ -212,7 +215,7 @@ group("disconnects", () => {
     window: "1 minute",
   });
 
-  it.live("answers a retry after the caller that claimed the key disconnected", () =>
+  it.effect("answers a retry after the caller that claimed the key disconnected", () =>
     Effect.gen(function* () {
       const receipts = yield* store;
       let runs = 0;
@@ -223,26 +226,25 @@ group("disconnects", () => {
       );
 
       const first = yield* Effect.forkChild(receipts.execute(request(1), work));
-      yield* Effect.sleep(10);
+      yield* TestClock.adjust(10);
       yield* Fiber.interrupt(first);
 
-      const retried = yield* receipts
-        .execute(request(1), work)
-        .pipe(Effect.timeout("1 second"));
+      const retried = yield* Effect.forkChild(receipts.execute(request(1), work));
+      yield* TestClock.adjust(40);
 
-      expect(retried).toBe("done");
+      expect(yield* Fiber.join(retried)).toBe("done");
       expect(runs).toBe(1);
     }).pipe(Effect.scoped),
   );
 
-  it.live("frees the key when work fails after its caller disconnected", () =>
+  it.effect("frees the key when work fails after its caller disconnected", () =>
     Effect.gen(function* () {
       const receipts = yield* store;
       const failing = Effect.sleep(30).pipe(Effect.andThen(Effect.fail("boom")));
       const first = yield* Effect.forkChild(receipts.execute(request(1), failing));
-      yield* Effect.sleep(10);
+      yield* TestClock.adjust(10);
       yield* Fiber.interrupt(first);
-      yield* Effect.sleep(60);
+      yield* TestClock.adjust(20);
       const other = yield* receipts.execute(request(2), Effect.succeed("other"));
       expect(other).toBe("other");
     }).pipe(Effect.scoped),
@@ -250,7 +252,7 @@ group("disconnects", () => {
 });
 
 group("lifecycle receipts", () => {
-  it.live("keeps a stop receipt until its runtime has ended", () =>
+  it.effect("keeps a stop receipt until its runtime has ended", () =>
     Effect.gen(function* () {
       const { host } = yield* setup({
         host: { window: "100 millis" },
@@ -263,15 +265,16 @@ group("lifecycle receipts", () => {
       yield* host.start({ key: "start", notebookId: n1, body: {} });
       yield* stream.until((entry) => describe(entry) === "runtime:ready");
       yield* host.stop({ key: "k", notebookId: n1, body: {} });
-      yield* Effect.sleep(250);
+      yield* TestClock.adjust(250);
 
       const pending = yield* host
         .start({ key: "k", notebookId: other.id, body: {} })
         .pipe(Effect.flip);
 
       expect(pending._tag).toBe("ConflictProblem");
+      yield* TestClock.adjust(150);
       yield* stream.until((entry) => describe(entry) === "runtime:ended:stopped");
-      yield* Effect.sleep(200);
+      yield* TestClock.adjust(100);
       const reused = yield* host.start({ key: "k", notebookId: other.id, body: {} });
       expect(reused.started).toBe(true);
     }).pipe(Effect.scoped),

@@ -20,7 +20,7 @@
  * if the live runtime executed it and holds the values it bound and read.
  *
  * @covers packages/@mori-clients/src/Freshness.ts 116efe58e6b76b64
- * @covers packages/@mori-core/src/Notebook.ts f14abf8a23519224
+ * @covers packages/@mori-core/src/Notebook.ts 9246df50297fd963
  * @covers packages/@mori-core/src/internal/executions.ts 469101175b868dfb
  * @covers packages/@mori-core/src/Worker.ts a58f2b1803f6f0e6
  * @bounds two cells, two runtimes, three executions, one edit of `a`
@@ -44,7 +44,7 @@ interface Execution {
 
 const cells: ReadonlyArray<CellId> = ["a", "b"];
 
-// The notebook's runtime as `setRuntime` publishes it, with how many have started.
+// The notebook's runtime as `advance` publishes it, with how many have started.
 let runtime = "none";
 let status: Status = "ended";
 let runtimes = 0;
