@@ -46,7 +46,7 @@ export const eventType = "mori.audit.completed";
 const convergencePasses = 3;
 
 /** The auditor could not finish, because a request or a wait failed. */
-class AuditError extends Schema.TaggedError<AuditError>()("AuditError", {
+class AuditError extends Schema.TaggedError<AuditError>()("@mori/cli/AuditError", {
   message: Schema.String,
   cause: Schema.Defect(),
 }) {}

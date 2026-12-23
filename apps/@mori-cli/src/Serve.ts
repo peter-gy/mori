@@ -33,10 +33,13 @@ import * as Protocol from "@mori/core/Protocol";
 import { Effect, Layer, Schema } from "effect";
 
 /** The server could not start. */
-export class ServeError extends Schema.TaggedError<ServeError>()("ServeError", {
-  message: Schema.String,
-  cause: Schema.Defect(),
-}) {}
+export class ServeError extends Schema.TaggedError<ServeError>()(
+  "@mori/cli/ServeError",
+  {
+    message: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {}
 
 /** How to serve a host. */
 export interface Options<E = never> {

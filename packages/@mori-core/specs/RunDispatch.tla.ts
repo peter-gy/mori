@@ -14,7 +14,7 @@
  * actions take. A restart reserves a second runtime, which takes over once the first has
  * ended, as one does after a reset, and whose `start` the next holder of control sends. No runs go to it.
  *
- * @covers packages/@mori-core/src/Notebook.ts beb4556dc899b8d7
+ * @covers packages/@mori-core/src/Notebook.ts 222cd9a9de8bb47c
  * @covers packages/@mori-core/src/internal/lifecycle.ts 6ad76eabb62e57c9
  * @covers packages/@mori-core/src/internal/executions.ts 469101175b868dfb
  * @bounds two runs, one restart or reset, each run accepted at most once

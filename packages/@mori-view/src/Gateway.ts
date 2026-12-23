@@ -48,17 +48,20 @@ export type HostSummary = typeof HostSummary.Type;
 
 /** The browser has no session with the gateway: open the printed launch link. */
 export class SessionRequired extends Schema.TaggedError<SessionRequired>()(
-  "SessionRequired",
+  "@mori/view/SessionRequired",
   { message: Schema.String },
 ) {}
 
 /** The gateway did not answer, or answered with something unexpected. */
-export class Unreachable extends Schema.TaggedError<Unreachable>()("Unreachable", {
-  message: Schema.String,
-}) {}
+export class Unreachable extends Schema.TaggedError<Unreachable>()(
+  "@mori/view/Unreachable",
+  {
+    message: Schema.String,
+  },
+) {}
 
 /** The gateway refused a request, with the reason it gave. */
-export class Rejected extends Schema.TaggedError<Rejected>()("Rejected", {
+export class Rejected extends Schema.TaggedError<Rejected>()("@mori/view/Rejected", {
   message: Schema.String,
 }) {}
 
@@ -405,7 +408,7 @@ export class ResolveNotebook extends Command.Service<ResolveNotebook>()(
           Effect.retry({
             schedule: Schedule.spaced("1 second"),
             times: 2,
-            while: (error) => error._tag === "Unreachable",
+            while: (error) => error._tag === "@mori/view/Unreachable",
           }),
         );
     }),

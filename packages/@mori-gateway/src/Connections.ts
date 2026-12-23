@@ -60,10 +60,13 @@ interface Connection {
 }
 
 /** This machine's discovery records could not be scanned. */
-class DiscoveryFailed extends Schema.TaggedError<DiscoveryFailed>()("DiscoveryFailed", {
-  message: Schema.String,
-  cause: Schema.Defect(),
-}) {}
+class DiscoveryFailed extends Schema.TaggedError<DiscoveryFailed>()(
+  "@mori/gateway/DiscoveryFailed",
+  {
+    message: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {}
 
 /** No host has the id, or the one that had it stopped. */
 class HostUnavailable extends Schema.TaggedError<HostUnavailable>()("HostUnavailable", {
@@ -95,7 +98,7 @@ export function refused(error: Refusal | CatalogUnavailable): Answer {
   const { message } = error;
 
   switch (error._tag) {
-    case "DiscoveryFailed":
+    case "@mori/gateway/DiscoveryFailed":
       return { status: 503, body: { code: "discovery-failed", error: message } };
     case "HostUnavailable":
       return { status: 404, body: { code: "host-unavailable", error: message } };

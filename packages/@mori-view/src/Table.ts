@@ -78,7 +78,7 @@ export function source(
 
 /** A failed page, profile, or export. */
 export class Unavailable extends Schema.TaggedError<Unavailable>()(
-  "RelationUnavailable",
+  "@mori/view/RelationUnavailable",
   {
     message: Schema.String,
     stale: Schema.optionalKey(Schema.Boolean),

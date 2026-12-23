@@ -48,7 +48,7 @@ export const stateDir = (env: NodeJS.ProcessEnv = process.env): string => {
 
 /** The record could not be written. */
 export class DiscoveryError extends Schema.TaggedError<DiscoveryError>()(
-  "DiscoveryError",
+  "@mori/core/DiscoveryError",
   {
     message: Schema.String,
     cause: Schema.Defect(),

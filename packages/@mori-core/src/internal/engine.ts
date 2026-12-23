@@ -28,14 +28,14 @@ import type * as Document from "../Document.ts";
 import type * as Protocol from "../Protocol.ts";
 
 /** A backend call that threw, died, or failed, or that came after the engine retired. */
-export class Fault extends Data.TaggedError("Fault")<{
+export class Fault extends Data.TaggedError("@mori/core/Fault")<{
   readonly operation: string;
   readonly message: string;
 }> {}
 
 /** Whether a failure is a {@link Fault}. */
 export const isFault = (error: unknown): error is Fault =>
-  Predicate.isTagged(error, "Fault");
+  Predicate.isTagged(error, "@mori/core/Fault");
 
 /** A backend's commands, each answering what went wrong as a {@link Fault}. */
 export interface Engine {

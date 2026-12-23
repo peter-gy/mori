@@ -29,7 +29,7 @@ import type * as Protocol from "./Protocol.ts";
 
 /** A value that could not cross, or a capture or load the spool refused. */
 export class TransferError extends Schema.TaggedError<TransferError>()(
-  "TransferError",
+  "@mori/core/TransferError",
   {
     message: Schema.String,
   },

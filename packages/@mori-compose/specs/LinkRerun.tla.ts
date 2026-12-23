@@ -16,9 +16,9 @@
  * the link, which then holds the revision the source has at that moment, or is
  * cancelled before it gets there. Either way the run completes and the link learns it.
  *
- * @covers packages/@mori-compose/src/Links.ts 84ce6bf17af480ab
+ * @covers packages/@mori-compose/src/Links.ts 7f6c7f21f9e49b85
  * @covers packages/@mori-compose/src/internal/rerun.ts 5c3b97ed17c78954
- * @covers packages/@mori-core/src/Notebook.ts beb4556dc899b8d7
+ * @covers packages/@mori-core/src/Notebook.ts 222cd9a9de8bb47c
  * @bounds one link, one name, one reader cell, two source revisions, two edits, one cancellation
  * @module
  */

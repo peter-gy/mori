@@ -240,7 +240,7 @@ export const sql = Feature.make(SqlApi, {
                     );
                   }
                   return yield* queryCatalog(payload).pipe(
-                    Effect.catchTag("BackendError", (error) =>
+                    Effect.catchTag("@mori/core/BackendError", (error) =>
                       Effect.fail(internal(error)),
                     ),
                   );

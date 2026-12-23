@@ -217,7 +217,7 @@ export const serve = Effect.fnUntraced(function* (options: Options) {
           internal(
             relative +
               ": " +
-              (Predicate.isTagged(cause, "BackendError")
+              (Predicate.isTagged(cause, "@mori/core/BackendError")
                 ? cause.message
                 : cause.detail),
           ),

@@ -33,12 +33,12 @@ import { Duration, Effect, FileSystem, Layer, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 /** Hurl is not installed where mori looks for it. */
-class HurlMissing extends Schema.TaggedError<HurlMissing>()("HurlMissing", {
+class HurlMissing extends Schema.TaggedError<HurlMissing>()("@mori/hurl/HurlMissing", {
   message: Schema.String,
 }) {}
 
 /** Hurl could not run, or answered something mori cannot read. */
-class HurlError extends Schema.TaggedError<HurlError>()("HurlError", {
+class HurlError extends Schema.TaggedError<HurlError>()("@mori/hurl/HurlError", {
   message: Schema.String,
 }) {}
 
@@ -530,6 +530,8 @@ export const run = (binaries: Binaries, request: Request) =>
     }),
   ).pipe(
     Effect.mapError((cause) =>
-      cause._tag === "HurlError" ? cause : new HurlError({ message: cause.message }),
+      cause._tag === "@mori/hurl/HurlError"
+        ? cause
+        : new HurlError({ message: cause.message }),
     ),
   );

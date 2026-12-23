@@ -69,7 +69,7 @@ interface Link {
  * Why a link did not bind its names, with `link-cycle` for a sample that fed back and
  * `moved` for a source that bound a name again meanwhile.
  */
-export class LinkError extends Data.TaggedError("LinkError")<{
+export class LinkError extends Data.TaggedError("@mori/compose/LinkError")<{
   readonly kind: "link" | "link-cycle" | "moved";
   readonly message: string;
 }> {}

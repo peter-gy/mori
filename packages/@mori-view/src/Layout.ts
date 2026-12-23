@@ -25,13 +25,16 @@ export const Layout = Schema.Struct({
 export type Layout = typeof Layout.Type;
 
 /** The gateway did not answer with a layout. */
-export class LayoutFailed extends Schema.TaggedError<LayoutFailed>()("LayoutFailed", {
-  /** The HTTP status, or 0 when the gateway did not answer. */
-  status: Schema.Number,
-  /** The gateway's code for the refusal, such as `layout-unavailable`. */
-  code: Schema.NullOr(Schema.String),
-  message: Schema.String,
-}) {}
+export class LayoutFailed extends Schema.TaggedError<LayoutFailed>()(
+  "@mori/view/LayoutFailed",
+  {
+    /** The HTTP status, or 0 when the gateway did not answer. */
+    status: Schema.Number,
+    /** The gateway's code for the refusal, such as `layout-unavailable`. */
+    code: Schema.NullOr(Schema.String),
+    message: Schema.String,
+  },
+) {}
 
 /** What a view knows of the notebook's canvas file. */
 export const State = Schema.Union([

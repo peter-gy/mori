@@ -13,7 +13,9 @@ import { Data, Effect, Predicate } from "effect";
 /** How much of the file a guide carries, in UTF-16 code units. */
 const limit = 16_000;
 
-class Unreadable extends Data.TaggedError("Unreadable")<{ readonly cause: unknown }> {}
+class Unreadable extends Data.TaggedError("@mori/core/Unreadable")<{
+  readonly cause: unknown;
+}> {}
 
 /** The file as last read. `stamp` tells whether it changed since. */
 type Known =

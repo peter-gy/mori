@@ -1026,7 +1026,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
             },
             key,
           ).pipe(
-            Effect.catchTag("BackendError", (error) =>
+            Effect.catchTag("@mori/core/BackendError", (error) =>
               Effect.fail(new Problems.InternalProblem({ detail: error.message })),
             ),
           );

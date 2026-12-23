@@ -1441,7 +1441,7 @@ export const make =
                     Effect.fail(refuse(`The engine's binding ${id} changed`)),
                   NotFoundProblem: () => Effect.fail(gone(id)),
                   // The child may have applied the value, so the runtime ends.
-                  ChildError: (error) => Effect.die(error),
+                  "@mori/compose/ChildError": (error) => Effect.die(error),
                 }),
               );
 
@@ -1763,7 +1763,7 @@ export const make =
             }
 
             return locked(target.child.reply(target.input, value)).pipe(
-              Effect.catchTag("ChildError", (error) =>
+              Effect.catchTag("@mori/compose/ChildError", (error) =>
                 Effect.die(new Error(error.message)),
               ),
             );

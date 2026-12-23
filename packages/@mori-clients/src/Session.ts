@@ -169,13 +169,13 @@ class Listeners<State, Event> {
 
 /** The stream stopped before the state a caller waited for arrived. */
 export class SessionClosed extends Schema.TaggedError<SessionClosed>()(
-  "SessionClosed",
+  "@mori/clients/SessionClosed",
   { message: Schema.String },
 ) {}
 
 /** A wait on a session timed out before its predicate held. */
 export class SessionTimeout extends Schema.TaggedError<SessionTimeout>()(
-  "SessionTimeout",
+  "@mori/clients/SessionTimeout",
   { timeoutMs: Schema.Number, message: Schema.String },
 ) {}
 
@@ -1230,7 +1230,7 @@ export interface RuntimeOptions {
 
 /** A runtime request was refused, or the stream could not confirm readiness. */
 export class RuntimeStartFailed extends Schema.TaggedError<RuntimeStartFailed>()(
-  "RuntimeStartFailed",
+  "@mori/clients/RuntimeStartFailed",
   {
     message: Schema.String,
     problem: Schema.NullOr(Schema.Union([Schemas.Problem, UnknownProblem])),

@@ -27,7 +27,7 @@ import type * as Projection from "./Projection.ts";
 
 /** A composite analysis that could not be computed. */
 export class AnalysisError extends Schema.TaggedError<AnalysisError>()(
-  "AnalysisError",
+  "@mori/compose/AnalysisError",
   {
     message: Schema.String,
   },

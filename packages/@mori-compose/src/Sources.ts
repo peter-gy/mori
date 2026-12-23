@@ -41,7 +41,7 @@ import type * as Spool from "./Spool.ts";
  * A source that bound the name again while the link read it has `moved`, and the link
  * reads it again. Every other failure leaves the source `unavailable` to the link.
  */
-export class SourceError extends Data.TaggedError("SourceError")<{
+export class SourceError extends Data.TaggedError("@mori/compose/SourceError")<{
   readonly kind: "moved" | "unavailable";
   readonly message: string;
 }> {}

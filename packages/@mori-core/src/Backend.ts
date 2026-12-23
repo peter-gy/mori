@@ -53,9 +53,12 @@ import type * as Document from "./Document.ts";
 import type * as Protocol from "./Protocol.ts";
 
 /** A backend failure that is not the client's to resolve. */
-export class BackendError extends Schema.TaggedError<BackendError>()("BackendError", {
-  message: Schema.String,
-}) {}
+export class BackendError extends Schema.TaggedError<BackendError>()(
+  "@mori/core/BackendError",
+  {
+    message: Schema.String,
+  },
+) {}
 
 /** A cell execution the runtime scheduled, reported before any of the run's executions starts. */
 export interface PlannedExecution {

@@ -92,9 +92,12 @@ export const importable = (catalog: Catalog): ReadonlyArray<Project> =>
 const CatalogTag = Query.Tag("@mori/view/Host/catalog");
 
 /** The host did not send its catalog. */
-export class Disconnected extends Schema.TaggedError<Disconnected>()("Disconnected", {
-  message: Schema.String,
-}) {}
+export class Disconnected extends Schema.TaggedError<Disconnected>()(
+  "@mori/view/CatalogDisconnected",
+  {
+    message: Schema.String,
+  },
+) {}
 
 const millis = (iso: string | null) =>
   iso === null
@@ -394,7 +397,7 @@ export type NotebookAction = typeof NotebookAction.Type;
 
 /** A failed catalog operation. A partial copy carries the id of its destination. */
 export class NotebookActionFailed extends Schema.TaggedError<NotebookActionFailed>()(
-  "NotebookActionFailed",
+  "@mori/view/NotebookActionFailed",
   {
     message: Schema.String,
     status: Schema.Number,

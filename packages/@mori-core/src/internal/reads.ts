@@ -126,7 +126,9 @@ export function make({ engine, executions, live, settled }: Options): Reads {
         isSelection(selection) && Relations.admits(retained.columns.length, selection)
           ? write(executionId, revision, selection, destination).pipe(
               Effect.map((written) => (written ? true : null)),
-              Effect.catchTag("Fault", (fault) => Effect.fail(internal(fault))),
+              Effect.catchTag("@mori/core/Fault", (fault) =>
+                Effect.fail(internal(fault)),
+              ),
             )
           : Effect.fail(
               new Problems.InvalidRequestProblem({

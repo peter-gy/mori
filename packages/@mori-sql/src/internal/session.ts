@@ -48,7 +48,7 @@ export interface Options {
 export type Source = Analysis.Relation & Render.CatalogRelation;
 
 /** A cell that failed, with the statement that failed and the diagnostic kind it reports. */
-export class SqlFailure extends Data.TaggedError("SqlFailure")<{
+export class SqlFailure extends Data.TaggedError("@mori/sql/SqlFailure")<{
   message: string;
   statement: string;
   kind?: string;

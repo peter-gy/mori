@@ -451,7 +451,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
       }).pipe(
         Scope.provide(lifetime),
         Effect.onError(() => Scope.close(lifetime, Exit.void)),
-        Effect.catchTag("BackendError", (error) =>
+        Effect.catchTag("@mori/core/BackendError", (error) =>
           Effect.fail(new Protocol.Problems.ConflictProblem({ detail: error.message })),
         ),
       );
@@ -701,7 +701,7 @@ export const make = Effect.fnUntraced(function* (options: Options = {}) {
                   Files.remove(root, Path.relative(root, path), identity),
                 ).pipe(Effect.catch((error) => Effect.logWarning(error.detail))),
               ),
-              Effect.catchTag("BackendError", (error) =>
+              Effect.catchTag("@mori/core/BackendError", (error) =>
                 Effect.fail(
                   new Protocol.Problems.InvalidRequestProblem({
                     detail: "Could not open " + file.filename + ": " + error.message,

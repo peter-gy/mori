@@ -1374,7 +1374,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
 
       yield* faulted(
         runtime.id,
-        failure._tag === "Fault"
+        failure._tag === "@mori/core/Fault"
           ? failure
           : new Engine.Fault({
               operation: "prepare",
@@ -1404,7 +1404,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
       Effect.matchEffect({
         onSuccess: (value) => Deferred.succeed(done, Result.succeed(value)),
         onFailure: (failure) =>
-          failure._tag === "Fault"
+          failure._tag === "@mori/core/Fault"
             ? Deferred.succeed(done, Result.fail(failure))
             : Effect.andThen(discard(preparation), Deferred.fail(done, failure)),
       }),
@@ -1759,7 +1759,11 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         const saved = engine.save
           ? yield* engine
               .save(saving, decisions)
-              .pipe(Effect.catchTag("Fault", (fault) => Effect.fail(internal(fault))))
+              .pipe(
+                Effect.catchTag("@mori/core/Fault", (fault) =>
+                  Effect.fail(internal(fault)),
+                ),
+              )
           : undefined;
 
         return yield* locked(
@@ -2119,7 +2123,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
                 }
                 const value = structuredClone(commit.value);
                 yield* write(id, structuredClone(value)).pipe(
-                  Effect.catchTag("Fault", (fault) =>
+                  Effect.catchTag("@mori/core/Fault", (fault) =>
                     faulted(before.runtime_id, fault).pipe(
                       Effect.andThen(Effect.fail(internal(fault))),
                     ),
@@ -2187,7 +2191,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
               Effect.matchEffect({
                 onSuccess: () => Effect.as(publishAnswer(input, requestId), null),
                 onFailure: (error) =>
-                  error._tag === "Fault"
+                  error._tag === "@mori/core/Fault"
                     ? publishAnswer(input, requestId).pipe(
                         Effect.andThen(undelivered(input, error)),
                         Effect.as(null),

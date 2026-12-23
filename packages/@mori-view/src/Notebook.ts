@@ -66,11 +66,14 @@ export const Target = Schema.Struct({ host: Schema.String, notebook: Schema.Stri
 export type Target = typeof Target.Type;
 
 /** The notebook's stream stopped, with a sentence for the person who was watching it. */
-export class Disconnected extends Schema.TaggedError<Disconnected>()("Disconnected", {
-  /** `removed` when the notebook is gone, `failed` when only the stream is. */
-  reason: Schema.Literals(["removed", "failed"]),
-  message: Schema.String,
-}) {}
+export class Disconnected extends Schema.TaggedError<Disconnected>()(
+  "@mori/view/NotebookDisconnected",
+  {
+    /** `removed` when the notebook is gone, `failed` when only the stream is. */
+    reason: Schema.Literals(["removed", "failed"]),
+    message: Schema.String,
+  },
+) {}
 
 /** Says why a session's stream stopped. */
 const disconnected = (error: unknown) => {
@@ -110,7 +113,7 @@ export type Decision = typeof Decision.Type;
 
 /** The host refused an operation, with its problem, or never confirmed it. */
 export class OperationFailed extends Schema.TaggedError<OperationFailed>()(
-  "OperationFailed",
+  "@mori/view/OperationFailed",
   {
     operation: Schema.String,
     /** The HTTP status, or 0 when nobody knows whether the host did the work. */

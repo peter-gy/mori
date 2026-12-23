@@ -126,7 +126,7 @@ describe("Gateway.authenticate", () => {
     return Effect.gen(function* () {
       const error = yield* Gateway.authenticate(null).pipe(Effect.flip);
 
-      assert.strictEqual(error._tag, "SessionRequired");
+      assert.strictEqual(error._tag, "@mori/view/SessionRequired");
     }).pipe(Effect.provide(Gateway.layer({ origin, identity: "tab", fetch })));
   });
 });
@@ -176,7 +176,7 @@ describe("Gateway.ResolveNotebook", () => {
       const fiber = yield* Effect.forkChild(Effect.flip(resolve(gateway.fetch)));
       yield* TestClock.adjust("2 seconds");
 
-      assert.strictEqual((yield* Fiber.join(fiber))._tag, "Unreachable");
+      assert.strictEqual((yield* Fiber.join(fiber))._tag, "@mori/view/Unreachable");
       assert.strictEqual(gateway.asked(), 3);
     }),
   );
@@ -186,7 +186,7 @@ describe("Gateway.ResolveNotebook", () => {
       const gateway = answering([404]);
       const error = yield* Effect.flip(resolve(gateway.fetch));
 
-      assert.strictEqual(error._tag, "Rejected");
+      assert.strictEqual(error._tag, "@mori/view/Rejected");
       assert.strictEqual(gateway.asked(), 1);
     }),
   );

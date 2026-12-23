@@ -84,7 +84,7 @@ export class Authenticate extends Command.Service<Authenticate>()("web/Authentic
                 return AppMessage.SucceededAuthenticate(access);
               },
               onFailure: (error) => {
-                const session = error._tag === "SessionRequired";
+                const session = error._tag === "@mori/view/SessionRequired";
                 if (session) {
                   pending = null;
                 }

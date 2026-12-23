@@ -58,9 +58,12 @@ import type * as Engines from "./internal/engines.ts";
 import * as Python from "./Python.ts";
 
 /** marimo did not start. */
-export class MarimoError extends Schema.TaggedError<MarimoError>()("MarimoError", {
-  message: Schema.String,
-}) {}
+export class MarimoError extends Schema.TaggedError<MarimoError>()(
+  "@mori/compose/MarimoError",
+  {
+    message: Schema.String,
+  },
+) {}
 
 /** How to run `marimo edit`. */
 export interface ServeOptions {

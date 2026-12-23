@@ -27,9 +27,12 @@ import { Deferred, Effect, Exit, Queue, Result, Schema } from "effect";
 import type * as Engines from "./internal/engines.ts";
 
 /** A request the child's host refused, or a child the owner can no longer use. */
-export class ChildError extends Schema.TaggedError<ChildError>()("ChildError", {
-  message: Schema.String,
-}) {}
+export class ChildError extends Schema.TaggedError<ChildError>()(
+  "@mori/compose/ChildError",
+  {
+    message: Schema.String,
+  },
+) {}
 
 /** A decoded record of the child's log, as the owner observes it. */
 export type Record =
