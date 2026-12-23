@@ -20,7 +20,7 @@ const Cell = Schema.Struct({
   }),
   width: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 240, maximum: 1600 })).annotate({
-      description: "CSS pixels to lay out at. Defaults to 720.",
+      description: "CSS pixels. Defaults to 720.",
     }),
   ),
   format: Schema.optionalKey(
@@ -29,7 +29,6 @@ const Cell = Schema.Struct({
     }),
   ),
 }).annotate({
-  identifier: "cell",
   description: "A cell's output.",
   messageUnexpectedKey: "Unexpected key. `cell` takes kind, cell, width, format",
 });
@@ -41,13 +40,11 @@ const Frame = Schema.Struct({
     Schema.Literals(["png", "html"]).annotate({ description: "Defaults to png." }),
   ),
 }).annotate({
-  identifier: "frame",
-  description: "A frame of the canvas.",
+  description: "One frame.",
   messageUnexpectedKey: "Unexpected key. `frame` takes kind, frame, format",
 });
 
 const Canvas = Schema.Struct({ kind: Schema.Literal("canvas") }).annotate({
-  identifier: "canvas",
   description: "The whole canvas, as png.",
   messageUnexpectedKey: "Unexpected key. `canvas` takes only kind",
 });

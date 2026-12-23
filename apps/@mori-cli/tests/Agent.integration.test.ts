@@ -1042,7 +1042,9 @@ describe("guides for agents", () => {
       expect(Buffer.byteLength(session.instructions)).toBeLessThan(2048);
       const listed = await session.listed();
       expect(listed.tools.length).toBeLessThanOrEqual(14);
-      expect(Buffer.byteLength(JSON.stringify(listed))).toBeLessThan(26_000);
+      // Decoded as JSON, because the size that counts includes every input schema.
+      const whole = await session.request(Schema.Json, "tools/list");
+      expect(Buffer.byteLength(JSON.stringify(whole))).toBeLessThan(22_000);
       for (const tool of listed.tools) {
         expect(tool.description.length, tool.name).toBeLessThan(150);
       }

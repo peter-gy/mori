@@ -4,20 +4,22 @@ import { Context, Effect, Schema } from "effect";
 import { Tool } from "effect/ai";
 import * as Tools from "../src/Tools.ts";
 
-const Definition = Schema.Struct({
-  properties: Schema.Record(Schema.String, Schema.Json),
-  additionalProperties: Schema.optionalKey(Schema.Boolean),
-  description: Schema.optionalKey(Schema.String),
+const Job = Schema.Struct({
+  properties: Schema.StructWithRest(
+    Schema.Struct({
+      kind: Schema.Struct({ enum: Schema.Tuple([Schema.String]) }),
+    }),
+    [Schema.Record(Schema.String, Schema.Json)],
+  ),
+  additionalProperties: Schema.Literal(false),
+  description: Schema.NonEmptyString,
 });
 const Input = Schema.Struct({
   type: Schema.Literal("object"),
   properties: Schema.Record(Schema.String, Schema.Json),
   additionalProperties: Schema.Literal(false),
-  $defs: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
 });
-const Tagged = Schema.Struct({
-  anyOf: Schema.NonEmptyArray(Schema.Struct({ $ref: Schema.String })),
-});
+const Several = Schema.Struct({ anyOf: Schema.NonEmptyArray(Schema.Json) });
 
 /** The unions tagged on `kind`, with the tools that take them. */
 const jobs = {
@@ -106,18 +108,16 @@ describe("a tool's input", () => {
   for (const [name, tool] of Object.entries(Tools.toolkit.tools)) {
     it(`${name} is one closed object whose jobs are closed, named, and described`, () => {
       const input = Schema.decodeUnknownSync(Input)(Tools.inputSchema(tool));
-      for (const property of Object.values(input.properties)) {
-        if (!Schema.is(Tagged)(property)) {
-          continue;
-        }
-        for (const { $ref } of property.anyOf) {
-          const kind = $ref.replace("#/$defs/", "");
-          const definition = Schema.decodeUnknownSync(Definition)(input.$defs?.[kind]);
-          expect(definition.properties.kind, kind).toMatchObject({ enum: [kind] });
-          expect(definition.additionalProperties, kind).toBe(false);
-          expect(definition.description, kind).toBeTruthy();
-        }
-      }
+      const listed = Object.values(input.properties).flatMap((property) =>
+        Schema.is(Several)(property)
+          ? property.anyOf.map((job) => Schema.decodeUnknownSync(Job)(job))
+          : [],
+      );
+      const kinds = listed.map((job) => job.properties.kind.enum[0]);
+      const known = new Map(Object.entries(jobs)).get(name);
+      expect(kinds).toEqual(
+        known?.members.map((member) => member.fields.kind.literal) ?? kinds,
+      );
       expect(tool.description?.length ?? 0).toBeLessThan(150);
     });
   }

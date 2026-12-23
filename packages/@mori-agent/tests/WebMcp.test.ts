@@ -159,7 +159,7 @@ it.live("registers on W3C window.toolManager with naturalLanguageProperties", ()
     );
 
     const read = fake.registered.get("notebook_read")?.tool;
-    expect(read?.naturalLanguageProperties.title).toBe("Read or follow a notebook");
+    expect(read?.naturalLanguageProperties.title).toBe("Read notebook");
     expect(read?.naturalLanguageProperties.annotations).toEqual({
       readOnlyHint: true,
       untrustedContentHint: true,

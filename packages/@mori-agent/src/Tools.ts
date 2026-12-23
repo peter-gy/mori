@@ -57,7 +57,6 @@ const variant = <
 ) =>
   Object.assign(
     Schema.Struct({ kind: Schema.Literal(kind), ...fields }).annotate({
-      identifier: kind,
       description,
       messageUnexpectedKey: `Unexpected key. \`${kind}\` takes ${["kind", ...Object.keys(fields)].join(", ")}`,
     }),
@@ -147,16 +146,16 @@ const texts = (description: string) =>
   Schema.Array(Schema.String).annotate({ description });
 const optional = Schema.optionalKey;
 
-const host = text("From catalog.");
-const target = { host, notebook: text("Its id, path, or name.") };
+const host = Schema.String;
+const target = { host, notebook: Schema.String };
 const table = {
-  execution_id: text("From a result's `table`."),
-  revision: text("From the same `table`."),
+  execution_id: text("With `revision`, from a result's `table`."),
+  revision: Schema.String,
 };
 const query = optional(Inputs.Query);
 const decisions = optional(
   Schema.Record(Schema.String, Schema.String).annotate({
-    description: "Decision id to option id, after a decision-required problem.",
+    description: "Option ids by decision id, after a decision-required problem.",
   }),
 );
 
@@ -164,7 +163,7 @@ const decisions = optional(
 export const Listing = Schema.Union([
   variant(
     "hosts",
-    "Hosts with their projects, notebooks, and permitted operations.",
+    "Hosts with their projects and notebooks.",
     {
       include_sources: optional(
         Schema.Boolean.annotate({
@@ -174,30 +173,28 @@ export const Listing = Schema.Union([
     },
     access([], ["mori.sql.sources", "mori.files.formats"]),
   ),
-  variant(
-    "guide",
-    "How to work with these notebooks: the shared rules, or everything for one host or notebook.",
-    { notebook: optional(text("A notebook on `host`.")) },
-  ),
+  variant("guide", "The shared rules, or everything for one host or notebook.", {
+    notebook: optional(text("A notebook on `host`.")),
+  }),
 ]);
 
 /** Lists hosts, projects, notebooks, and data sources, or returns guides. */
 export const Catalog = defineTool(
   "catalog",
-  "Lists the running hosts and their notebooks, or returns the guide to work with them. Start here.",
+  "Lists the running hosts and their notebooks, or the guide to work with them. Start here.",
   {
     host: optional(text("Only this host.")),
     show: optional(Listing.annotate({ description: "Defaults to hosts." })),
   },
   Listing.members,
-  { title: "List hosts, notebooks, and guides", readonly: true },
+  { title: "List notebooks", readonly: true },
 );
 
 /** What notebook_read returns. */
 export const View = Schema.Union([
   variant(
     "overview",
-    "Every cell's status, names, and a line of output, with the runtime, bindings, canvas, unread guidance, and a cursor.",
+    "A line per cell, with the runtime, bindings, canvas, unread guidance, and a cursor.",
     {},
   ),
   variant("cells", "Cells with their code and full results, which an edit needs.", {
@@ -225,13 +222,14 @@ export const View = Schema.Union([
 /** Reads a notebook, some of its cells, its changes, or one whole output. */
 export const NotebookRead = defineTool(
   "notebook_read",
-  "Reads a notebook: an overview, cells with code and results, changes since a cursor, or a whole output.",
+  "Reads or follows a notebook.",
   {
-    ...target,
+    host: text("From catalog."),
+    notebook: text("Its id, path, or name."),
     view: optional(View.annotate({ description: "Defaults to overview." })),
   },
   View.members,
-  { title: "Read or follow a notebook", readonly: true },
+  { title: "Read notebook", readonly: true },
 );
 
 /** What data_query reads. */
@@ -255,12 +253,12 @@ export const Source = Schema.Union([
       name: Schema.String,
       offset: optional(
         Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
-          description: "First row. Defaults to 0.",
+          description: "Defaults to 0.",
         }),
       ),
       limit: optional(
         Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 1000 })).annotate({
-          description: "Rows to return. Defaults to 50.",
+          description: "Defaults to 50.",
         }),
       ),
     },
@@ -270,9 +268,7 @@ export const Source = Schema.Union([
     "schema",
     "The database's relations.",
     {
-      relations: optional(
-        texts("Relations to describe in full. Defaults to every relation's name."),
-      ),
+      relations: optional(texts("Describes these in full. Defaults to every name.")),
     },
     access(["mori.sql.catalog"]),
   ),
@@ -280,8 +276,8 @@ export const Source = Schema.Union([
     "relation",
     "Rows or a column profile of a database relation.",
     {
-      reference: text("From `schema` with `relations`."),
-      revision: text("From the same relation."),
+      reference: text("With `revision`, from `schema` with `relations`."),
+      revision: Schema.String,
       query,
     },
     access(["mori.sql.catalog.query"]),
@@ -297,23 +293,23 @@ export const Source = Schema.Union([
 /** Queries tables, variables, database schemas, and SQL drafts. */
 export const DataQuery = defineTool(
   "data_query",
-  "Reads data: a result's table, a runtime variable, the database schema or a relation, or a SQL draft.",
+  "Reads tables, variables, and the database.",
   { ...target, source: Source.annotateKey(missing(Source.members)) },
   Source.members,
-  { title: "Query tables, variables, and SQL", readonly: true },
+  { title: "Query data", readonly: true },
 );
 
 /** Renders a cell's output, a frame, or the canvas. */
 export const NotebookRender = defineTool(
   "notebook_render",
-  "Draws what a person sees of a cell, a canvas frame, or the whole canvas.",
+  "Draws what a person sees.",
   {
     ...target,
     show: RenderApi.Show.annotateKey(missing(RenderApi.Show.members)),
     ...RenderApi.options,
   },
   [],
-  { title: "Render a cell, frame, or canvas", readonly: true },
+  { title: "Render", readonly: true },
 );
 
 /** What notebook_edit changes. */
@@ -325,7 +321,7 @@ export const Edit = Schema.Union([
       changes: Schema.Array(Inputs.Change).check(Schema.isMinLength(1)),
       run: optional(
         Schema.Boolean.annotate({
-          description: "Then run the created and changed cells, except manual ones.",
+          description: "Then runs the changed cells, except manual ones.",
         }),
       ),
     },
@@ -371,7 +367,7 @@ export const Edit = Schema.Union([
     "host_config",
     "Changes a marimo host's own configuration.",
     {
-      source_id: text("A writable source of the notebook's configuration."),
+      source_id: text("From `config_sources`."),
       set: optional(
         Schema.Array(
           Schema.Struct({ path: Schema.Array(Schema.String), value: Schema.Json }),
@@ -390,17 +386,17 @@ export const Edit = Schema.Union([
 /** Edits cells, the canvas, or configuration. */
 export const NotebookEdit = defineTool(
   "notebook_edit",
-  "Changes a notebook's cells, canvas, guidance, or configuration. The reply's `undo` is the edit that puts back what this one replaced.",
+  "Makes one edit. The reply's `undo` is the edit that puts back what it replaced.",
   { ...target, edit: Edit.annotateKey(missing(Edit.members)) },
   Edit.members,
-  { title: "Edit cells, canvas, or config", openWorld: true },
+  { title: "Edit notebook", openWorld: true },
 );
 
 /** What notebook_interact does. */
 export const Interaction = Schema.Union([
   variant(
     "binding",
-    "Sets a live value, starting the runtime if needed, and returns the cells that reran.",
+    "Sets a live value, starting the runtime if needed, and answers with its `undo`.",
     {
       id: text("From `bindings`."),
       value: Schema.Json,
@@ -418,7 +414,7 @@ export const Interaction = Schema.Union([
     "Tells the people and agents in the notebook something.",
     {
       text: Schema.String,
-      to: optional(text("Whom it is for. Defaults to everyone.")),
+      to: optional(text("Defaults to everyone.")),
     },
     access(["notebook.emit"]),
   ),
@@ -433,10 +429,10 @@ export const Interaction = Schema.Union([
 /** Sets live values, answers inputs, and talks to who is attached. */
 export const NotebookInteract = defineTool(
   "notebook_interact",
-  "Works with a live notebook without editing it: set a binding, answer an input, or send a message.",
+  "Works with a live notebook without editing it.",
   { ...target, action: Interaction.annotateKey(missing(Interaction.members)) },
   Interaction.members,
-  { title: "Set bindings, answer input, or message", openWorld: true },
+  { title: "Interact", openWorld: true },
 );
 
 const running = access(["runtime.run"], ["runtime.start"]);
@@ -501,10 +497,10 @@ export const Control = Schema.Union([
 /** Starts, stops, and interrupts a notebook's runtime. */
 export const RuntimeControl = defineTool(
   "runtime_control",
-  "Starts, stops, restarts, or interrupts a notebook's runtime, or cancels one run.",
+  "Controls a notebook's runtime.",
   { ...target, action: Control.annotateKey(missing(Control.members)) },
   Control.members,
-  { title: "Control the runtime" },
+  { title: "Control runtime" },
 );
 
 /** Writes the document to the host's store. */
@@ -527,7 +523,7 @@ export const Origin = Schema.Union([
   variant(
     "join",
     "A SQL notebook over two data sources, read-only.",
-    { left: text("A source id from catalog."), right: Schema.String },
+    { left: text("A source from catalog."), right: Schema.String },
     access(["mori.sql.join"]),
   ),
   variant(
@@ -541,14 +537,14 @@ export const Origin = Schema.Union([
 /** Creates a notebook. */
 export const NotebookCreate = defineTool(
   "notebook_create",
-  "Creates a notebook in a project: blank, over two SQL sources, or from a data file.",
+  "Creates a notebook in a project.",
   {
     host,
     project: optional(text("Defaults to the host's only project.")),
     from: Origin.annotateKey(missing(Origin.members)),
   },
   Origin.members,
-  { title: "Create or import a notebook" },
+  { title: "Create notebook" },
 );
 
 /** What notebook_manage does. */
@@ -574,7 +570,7 @@ export const NotebookManage = defineTool(
   "Moves, renames, or opens a notebook.",
   { ...target, action: Manage.annotateKey(missing(Manage.members)) },
   Manage.members,
-  { title: "Move, rename, or open a notebook" },
+  { title: "Manage notebook" },
 );
 
 /** Writes a result's table to a file. */
@@ -586,18 +582,18 @@ export const DataExport = defineTool(
     ...table,
     path: text("Where to write it on this machine."),
     columns: optional(
-      Schema.Array(Schema.Int).check(Schema.isMinLength(1)).annotate({
+      Schema.Array(Schema.Finite).check(Schema.isMinLength(1)).annotate({
         description: "Zero-based ordinals. Defaults to every column.",
       }),
     ),
     overwrite: optional(
       Schema.Boolean.annotate({
-        description: "Replace a file that is already there. Defaults to false.",
+        description: "Replaces a file that is already there.",
       }),
     ),
   },
   [exporting],
-  { title: "Export a table", destructive: true, idempotent: true },
+  { title: "Export table", destructive: true, idempotent: true },
 );
 
 /** Deletes a notebook. */
