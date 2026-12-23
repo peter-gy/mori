@@ -32,7 +32,6 @@ import type * as Backend from "@mori/core/Backend";
 import type * as Document from "@mori/core/Document";
 import * as Feature from "@mori/core/Feature";
 import * as Host from "@mori/core/Host";
-import * as Http from "@mori/core/Http";
 import type * as Notebook from "@mori/core/Notebook";
 import * as Protocol from "@mori/core/Protocol";
 import { FilesApi, SqlApi } from "@mori/protocol";
@@ -98,12 +97,17 @@ export class SqlProject extends Context.Service<
   SqlProject,
   {
     /** The project's data notebooks that a join can attach. */
-    readonly sources: Effect.Effect<ReadonlyArray<Sql.Source>, Host.Problem>;
+    readonly sources: Effect.Effect<ReadonlyArray<Sql.Source>>;
     /** Opens a notebook over two sources and answers its record. */
     readonly join: (
       selection: Sql.Join,
       key: string,
-    ) => Effect.Effect<Protocol.NotebookRecord, Host.Problem>;
+    ) => Effect.Effect<
+      Protocol.NotebookRecord,
+      | Host.StoreProblem
+      | Protocol.Problems.ForbiddenProblem
+      | Protocol.Problems.NotFoundProblem
+    >;
   }
 >()("@mori/sql/SqlProject") {}
 
@@ -123,7 +127,10 @@ export class FileImport extends Context.Service<
     /** Imports a file and publishes its notebook. */
     readonly import: (
       upload: Upload,
-    ) => Effect.Effect<Protocol.NotebookRecord, Host.Problem>;
+    ) => Effect.Effect<
+      Protocol.NotebookRecord,
+      Host.StoreProblem | Protocol.Problems.NotFoundProblem
+    >;
   }
 >()("@mori/sql/FileImport") {}
 
@@ -182,29 +189,26 @@ export const sql = Feature.make(SqlApi, {
 
         return handlers
           .handle("sources", ({ params }) =>
-            host.project(params.projectId, "mori.sql.sources", SqlProject).pipe(
-              Effect.flatMap((project) => project.sources),
-              Http.declared(),
-            ),
+            host
+              .project(params.projectId, "mori.sql.sources", SqlProject)
+              .pipe(Effect.flatMap((project) => project.sources)),
           )
           .handle("join", ({ params, payload, headers }) =>
-            host
-              .mutate(
-                {
-                  operation: "mori.sql.join",
-                  notebookId: null,
-                  key: headers.idempotencyKey,
-                  payload: { projectId: params.projectId, selection: payload },
-                },
-                host
-                  .project(params.projectId, "mori.sql.join", SqlProject)
-                  .pipe(
-                    Effect.flatMap((project) =>
-                      project.join(payload, headers.idempotencyKey),
-                    ),
+            host.mutate(
+              {
+                operation: "mori.sql.join",
+                notebookId: null,
+                key: headers.idempotencyKey,
+                payload: { projectId: params.projectId, selection: payload },
+              },
+              host
+                .project(params.projectId, "mori.sql.join", SqlProject)
+                .pipe(
+                  Effect.flatMap((project) =>
+                    project.join(payload, headers.idempotencyKey),
                   ),
-              )
-              .pipe(Http.declared()),
+                ),
+            ),
           );
       }),
     ),
@@ -341,14 +345,11 @@ export const files = Feature.make(FilesApi, {
               formats: files.formats,
               max_bytes: maxUploadBytes,
             })),
-            Http.declared(),
           ),
         )
         .handleRaw("import", ({ params, query, headers, request }) =>
           Effect.gen(function* () {
-            const files = yield* importer(params.projectId, "mori.files.import").pipe(
-              Http.declared(),
-            );
+            const files = yield* importer(params.projectId, "mori.files.import");
 
             if (
               request.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !==
@@ -375,25 +376,23 @@ export const files = Feature.make(FilesApi, {
               });
             }
 
-            return yield* host
-              .mutate(
-                {
-                  operation: "mori.files.import",
-                  notebookId: null,
-                  key: headers.idempotencyKey,
-                  payload: {
-                    projectId: params.projectId,
-                    filename: query.filename,
-                    digest: NodeCrypto.createHash("sha256").update(bytes).digest("hex"),
-                  },
-                },
-                files.import({
+            return yield* host.mutate(
+              {
+                operation: "mori.files.import",
+                notebookId: null,
+                key: headers.idempotencyKey,
+                payload: {
+                  projectId: params.projectId,
                   filename: query.filename,
-                  bytes,
-                  key: headers.idempotencyKey,
-                }),
-              )
-              .pipe(Http.declared());
+                  digest: NodeCrypto.createHash("sha256").update(bytes).digest("hex"),
+                },
+              },
+              files.import({
+                filename: query.filename,
+                bytes,
+                key: headers.idempotencyKey,
+              }),
+            );
           }),
         );
     }),

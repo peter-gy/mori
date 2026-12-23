@@ -1034,7 +1034,7 @@ group("no deadlock across the host, notebook and coordinator locks", () => {
         const call = { key: null, notebookId: n1, body: {} };
         const runCell = (id: string) =>
           host.run({ ...call, body: { cells: [{ id: cellId(id) }] } });
-        const acting = yield* Effect.gen(function* () {
+        const acting: Fiber.Fiber<void, unknown> = yield* Effect.gen(function* () {
           if (command === "start") {
             return yield* Effect.forkChild(Effect.asVoid(host.start(call)));
           }

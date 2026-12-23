@@ -45,17 +45,11 @@ import { Problems, Schemas } from "./Protocol.ts";
 import type * as Protocol from "./Protocol.ts";
 import * as Records from "./Records.ts";
 
-/** A failure a notebook command answers with. */
-export type Problem =
-  | Protocol.Problems.InvalidRequestProblem
-  | Protocol.Problems.ForbiddenProblem
-  | Protocol.Problems.NotFoundProblem
-  | Protocol.Problems.ConflictProblem
-  | Protocol.Problems.NoRuntimeProblem
-  | Protocol.Problems.PreconditionFailedProblem
-  | Protocol.Problems.DecisionRequiredProblem
-  | Protocol.Problems.UnsupportedOperationProblem
-  | Protocol.Problems.InternalProblem;
+/** The notebook is gone, or it has no runtime. */
+export type Absent = Problems.NotFoundProblem | Problems.NoRuntimeProblem;
+
+/** The notebook has no runtime, or one that is not ready. */
+export type Unready = Absent | Problems.ConflictProblem;
 
 /** Who opened a notebook stream, as its `Marimo-Attachment-*` headers say. */
 export interface AttachmentInput {
@@ -93,7 +87,14 @@ export interface Interface {
     id: string,
     commit: Bindings.Commit,
     requestId: string | null,
-  ) => Effect.Effect<Bindings.Binding, Problem | Bindings.StaleBindingProblem>;
+  ) => Effect.Effect<
+    Bindings.Binding,
+    | Unready
+    | Problems.InvalidRequestProblem
+    | Problems.UnsupportedOperationProblem
+    | Problems.InternalProblem
+    | Bindings.StaleBindingProblem
+  >;
   /**
    * Runs `read` against the table the execution displays at `revision`.
    *
@@ -166,7 +167,12 @@ export interface Interface {
   readonly edit: (
     changes: ReadonlyArray<Protocol.Change>,
     requestId: string | null,
-  ) => Effect.Effect<Protocol.EditResponse, Problem>;
+  ) => Effect.Effect<
+    Protocol.EditResponse,
+    | Problems.NotFoundProblem
+    | Problems.InvalidRequestProblem
+    | Problems.PreconditionFailedProblem
+  >;
   /**
    * Sets and removes top-level app config keys if the app config is still the one
    * `baseEtag` names, and publishes the document.
@@ -178,7 +184,13 @@ export interface Interface {
     baseEtag: string,
     change: Config.Change,
     requestId: string | null,
-  ) => Effect.Effect<Protocol.EditResponse, Problem>;
+  ) => Effect.Effect<
+    Protocol.EditResponse,
+    | Problems.NotFoundProblem
+    | Problems.InvalidRequestProblem
+    | Problems.ForbiddenProblem
+    | Problems.PreconditionFailedProblem
+  >;
   /**
    * Writes the document to the store, or records it as saved without a store.
    *
@@ -188,7 +200,13 @@ export interface Interface {
     readonly ifMatch?: ReadonlyArray<string> | undefined;
     readonly decisions?: Readonly<Record<string, string>> | undefined;
     readonly requestId: string | null;
-  }) => Effect.Effect<Protocol.EditResponse, Problem>;
+  }) => Effect.Effect<
+    Protocol.EditResponse,
+    | Problems.NotFoundProblem
+    | Problems.PreconditionFailedProblem
+    | Problems.DecisionRequiredProblem
+    | Problems.InternalProblem
+  >;
   /**
    * Starts a runtime unless one is live. `started` says whether this call started it.
    *
@@ -200,7 +218,9 @@ export interface Interface {
     decisions?: Readonly<Record<string, string>>,
   ) => Effect.Effect<
     { readonly runtime: Protocol.Runtime; readonly started: boolean },
-    Problem
+    | Problems.NotFoundProblem
+    | Problems.ConflictProblem
+    | Problems.DecisionRequiredProblem
   >;
   /**
    * Stops the live runtime, which ends once the backend reports it stopped, and answers
@@ -212,7 +232,7 @@ export interface Interface {
    * `prepare` is interrupted and its scope closes, so what it acquired is released
    * before the next preparation begins.
    */
-  readonly stop: (requestId: string | null) => Effect.Effect<Protocol.Runtime, Problem>;
+  readonly stop: (requestId: string | null) => Effect.Effect<Protocol.Runtime, Absent>;
   /**
    * Stops a ready runtime and answers with its replacement, `starting`.
    *
@@ -222,7 +242,7 @@ export interface Interface {
    */
   readonly restart: (
     requestId: string | null,
-  ) => Effect.Effect<Protocol.Runtime, Problem>;
+  ) => Effect.Effect<Protocol.Runtime, Unready>;
   /** Queues a run of the requested cells. A stale cell etag is a precondition failure. */
   readonly runCells: (
     cells: ReadonlyArray<{
@@ -230,16 +250,19 @@ export interface Interface {
       readonly etag?: string | undefined;
     }>,
     requestId: string | null,
-  ) => Effect.Effect<Protocol.Run, Problem>;
+  ) => Effect.Effect<
+    Protocol.Run,
+    Unready | Problems.InvalidRequestProblem | Problems.PreconditionFailedProblem
+  >;
   /** Queues scratch code on the runtime. */
   readonly execute: (
     code: string,
     requestId: string | null,
-  ) => Effect.Effect<Protocol.Run, Problem>;
+  ) => Effect.Effect<Protocol.Run, Unready | Problems.UnsupportedOperationProblem>;
   /** Ends queued runs and interrupts active work, keeping the runtime alive. */
   readonly interrupt: (
     requestId: string | null,
-  ) => Effect.Effect<Protocol.Runtime, Problem>;
+  ) => Effect.Effect<Protocol.Runtime, Unready>;
   /**
    * Cancels one queued or running run, and answers with the run as the stream last
    * published it once the cancellation took effect.
@@ -252,18 +275,21 @@ export interface Interface {
   readonly cancel: (
     runId: string,
     requestId: string | null,
-  ) => Effect.Effect<Protocol.Run, Problem>;
+  ) => Effect.Effect<Protocol.Run, Problems.NotFoundProblem | Problems.ConflictProblem>;
   /** Delivers the answer to a pending input and publishes it `answered`. */
   readonly replyInput: (
     inputId: string,
     value: string,
     requestId: string | null,
-  ) => Effect.Effect<Protocol.Input, Problem>;
+  ) => Effect.Effect<
+    Protocol.Input,
+    Problems.NotFoundProblem | Problems.ConflictProblem
+  >;
   /** Publishes a custom event on the notebook stream. */
   readonly emit: (
     custom: { readonly type: string; readonly data: Protocol.Json },
     requestId: string | null,
-  ) => Effect.Effect<void, Problem>;
+  ) => Effect.Effect<void, Problems.NotFoundProblem>;
   /** Waits for a run to complete, returning it completed, or undefined if it is gone. */
   readonly awaitRun: (runId: string) => Effect.Effect<Protocol.Run | undefined>;
   /** Waits until a runtime is ready, has ended, or was dropped before it started. */

@@ -31,7 +31,6 @@
  *
  * @module
  */
-import type * as Bindings from "@mori/protocol/Bindings";
 import * as NodeCrypto from "node:crypto";
 import * as NodeFs from "node:fs";
 import * as NodeOs from "node:os";
@@ -91,44 +90,6 @@ const problem = (
     contentType: "application/problem+json",
     headers,
   });
-
-type MutationProblem = Host.Problem | Bindings.StaleBindingProblem;
-
-const mutationTags = [
-  "InvalidRequestProblem",
-  "ForbiddenProblem",
-  "NotFoundProblem",
-  "InternalProblem",
-  "ConflictProblem",
-  "UnsupportedOperationProblem",
-] as const;
-
-/**
- * Keeps the problems an endpoint declares and reports any other as `internal`.
- *
- * Host operations share one failure type, while each endpoint lists the problems it
- * can answer with. Every endpoint declares the problems of a mutation, and `tags`
- * name the others it declares.
- */
-export const declared = <const Tags extends ReadonlyArray<MutationProblem["_tag"]>>(
-  ...tags: Tags
-) => {
-  type Declared = Extract<
-    MutationProblem,
-    { readonly _tag: Tags[number] | (typeof mutationTags)[number] }
-  >;
-
-  const names = new Set<string>([...mutationTags, ...tags]);
-  const isDeclared = (error: MutationProblem): error is Declared =>
-    names.has(error._tag);
-
-  return <A>(effect: Effect.Effect<A, MutationProblem>): Effect.Effect<A, Declared> =>
-    Effect.mapError(effect, (error): Declared =>
-      isDeclared(error)
-        ? error
-        : new Problems.InternalProblem({ detail: `Unexpected ${error._tag}` }),
-    );
-};
 
 // ---- routes -----------------------------------------------------------
 
@@ -353,7 +314,7 @@ const hostGroup = (options: Options) =>
 
       return handlers
         .handle("create", ({ headers, payload }) =>
-          host.create({ key: headers.idempotencyKey, body: payload }).pipe(declared()),
+          host.create({ key: headers.idempotencyKey, body: payload }),
         )
         .handle("events", ({ query, headers }) =>
           host
@@ -375,21 +336,17 @@ const notebookGroup = (options: Options) =>
 
       return handlers.handleAll({
         delete: ({ params, headers }) =>
-          host
-            .delete({
-              key: headers.idempotencyKey,
-              notebookId: params.notebookId,
-              body: {},
-            })
-            .pipe(declared()),
+          host.delete({
+            key: headers.idempotencyKey,
+            notebookId: params.notebookId,
+            body: {},
+          }),
         edit: ({ params, headers, payload }) =>
-          host
-            .edit({
-              key: headers.idempotencyKey,
-              notebookId: params.notebookId,
-              body: payload,
-            })
-            .pipe(declared("PreconditionFailedProblem")),
+          host.edit({
+            key: headers.idempotencyKey,
+            notebookId: params.notebookId,
+            body: payload,
+          }),
         events: ({ params, query, headers }) =>
           host
             .events({
@@ -405,61 +362,47 @@ const notebookGroup = (options: Options) =>
             })
             .pipe(Effect.map((stream) => events(stream, options))),
         open: ({ params, headers }) =>
-          host
-            .open({
-              key: headers.idempotencyKey,
-              notebookId: params.notebookId,
-              body: {},
-            })
-            .pipe(declared()),
+          host.open({
+            key: headers.idempotencyKey,
+            notebookId: params.notebookId,
+            body: {},
+          }),
         reply: ({ params, headers, payload }) =>
-          host
-            .reply({
-              key: headers.idempotencyKey,
-              notebookId: params.notebookId,
-              body: { inputId: params.inputId, value: payload.value },
-            })
-            .pipe(declared()),
+          host.reply({
+            key: headers.idempotencyKey,
+            notebookId: params.notebookId,
+            body: { inputId: params.inputId, value: payload.value },
+          }),
         interrupt: ({ params, headers }) =>
-          host
-            .interrupt({
-              key: headers.idempotencyKey,
-              notebookId: params.notebookId,
-              body: {},
-            })
-            .pipe(declared("NoRuntimeProblem")),
+          host.interrupt({
+            key: headers.idempotencyKey,
+            notebookId: params.notebookId,
+            body: {},
+          }),
         cancel: ({ params, headers }) =>
-          host
-            .cancel({
-              key: headers.idempotencyKey,
-              notebookId: params.notebookId,
-              body: { runId: params.runId },
-            })
-            .pipe(declared()),
+          host.cancel({
+            key: headers.idempotencyKey,
+            notebookId: params.notebookId,
+            body: { runId: params.runId },
+          }),
         restart: ({ params, headers }) =>
-          host
-            .restart({
-              key: headers.idempotencyKey,
-              notebookId: params.notebookId,
-              body: {},
-            })
-            .pipe(declared("NoRuntimeProblem")),
+          host.restart({
+            key: headers.idempotencyKey,
+            notebookId: params.notebookId,
+            body: {},
+          }),
         run: ({ params, headers, payload }) =>
-          host
-            .run({
-              key: headers.idempotencyKey,
-              notebookId: params.notebookId,
-              body: payload,
-            })
-            .pipe(declared("NoRuntimeProblem", "PreconditionFailedProblem")),
+          host.run({
+            key: headers.idempotencyKey,
+            notebookId: params.notebookId,
+            body: payload,
+          }),
         execute: ({ params, headers, payload }) =>
-          host
-            .execute({
-              key: headers.idempotencyKey,
-              notebookId: params.notebookId,
-              body: payload,
-            })
-            .pipe(declared("NoRuntimeProblem")),
+          host.execute({
+            key: headers.idempotencyKey,
+            notebookId: params.notebookId,
+            body: payload,
+          }),
         start: ({ params, headers, payload }) =>
           host
             .start({
@@ -468,7 +411,6 @@ const notebookGroup = (options: Options) =>
               body: { decisions: payload.decisions },
             })
             .pipe(
-              declared("DecisionRequiredProblem"),
               Effect.map(({ runtime, started }) =>
                 started
                   ? { status: 202 as const, body: runtime }
@@ -476,40 +418,32 @@ const notebookGroup = (options: Options) =>
               ),
             ),
         stop: ({ params, headers }) =>
-          host
-            .stop({
-              key: headers.idempotencyKey,
-              notebookId: params.notebookId,
-              body: {},
-            })
-            .pipe(declared("NoRuntimeProblem")),
+          host.stop({
+            key: headers.idempotencyKey,
+            notebookId: params.notebookId,
+            body: {},
+          }),
         save: ({ params, headers, payload }) =>
-          host
-            .save({
-              key: headers.idempotencyKey,
-              notebookId: params.notebookId,
-              body: {
-                decisions: payload.decisions,
-                ifMatch: ifMatch(headers.expectedEtag),
-              },
-            })
-            .pipe(declared("PreconditionFailedProblem", "DecisionRequiredProblem")),
+          host.save({
+            key: headers.idempotencyKey,
+            notebookId: params.notebookId,
+            body: {
+              decisions: payload.decisions,
+              ifMatch: ifMatch(headers.expectedEtag),
+            },
+          }),
         update: ({ params, headers, payload }) =>
-          host
-            .update({
-              key: headers.idempotencyKey,
-              notebookId: params.notebookId,
-              body: payload,
-            })
-            .pipe(declared()),
+          host.update({
+            key: headers.idempotencyKey,
+            notebookId: params.notebookId,
+            body: payload,
+          }),
         emit: ({ params, headers, payload }) =>
-          host
-            .emit({
-              key: headers.idempotencyKey,
-              notebookId: params.notebookId,
-              body: payload,
-            })
-            .pipe(declared()),
+          host.emit({
+            key: headers.idempotencyKey,
+            notebookId: params.notebookId,
+            body: payload,
+          }),
       });
     }),
   );
@@ -521,13 +455,11 @@ const extensionGroups = Layer.mergeAll(
       const host = yield* Host.Service;
       return handlers.handle("configure", ({ params, payload, headers }) => {
         const { base_etag: baseEtag, ...change } = payload;
-        return host
-          .configure({
-            key: headers.idempotencyKey,
-            notebookId: params.notebookId,
-            body: { baseEtag, change },
-          })
-          .pipe(declared("PreconditionFailedProblem"));
+        return host.configure({
+          key: headers.idempotencyKey,
+          notebookId: params.notebookId,
+          body: { baseEtag, change },
+        });
       });
     }),
   ),
@@ -535,13 +467,11 @@ const extensionGroups = Layer.mergeAll(
     Effect.gen(function* () {
       const host = yield* Host.Service;
       return handlers.handle("commit", ({ params, payload, headers }) =>
-        host
-          .commitBinding({
-            key: headers.idempotencyKey,
-            notebookId: params.notebookId,
-            body: { ...payload, id: params.id },
-          })
-          .pipe(declared("NoRuntimeProblem", "StaleBindingProblem")),
+        host.commitBinding({
+          key: headers.idempotencyKey,
+          notebookId: params.notebookId,
+          body: { ...payload, id: params.id },
+        }),
       );
     }),
   ),

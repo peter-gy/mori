@@ -169,12 +169,17 @@ group("runtime lifecycle", () => {
       const { host } = yield* setup();
       const call = { notebookId: n1, body: {} };
 
-      const attempts: ReadonlyArray<Effect.Effect<unknown, Host.Problem>> = [
-        host.stop({ key: "a", ...call }),
-        host.restart({ key: "b", ...call }),
-        host.interrupt({ key: "c", ...call }),
-        host.run({ key: "d", notebookId: n1, body: { cells: [{ id: cellId("a") }] } }),
-      ];
+      const attempts: ReadonlyArray<Effect.Effect<unknown, { readonly _tag: string }>> =
+        [
+          host.stop({ key: "a", ...call }),
+          host.restart({ key: "b", ...call }),
+          host.interrupt({ key: "c", ...call }),
+          host.run({
+            key: "d",
+            notebookId: n1,
+            body: { cells: [{ id: cellId("a") }] },
+          }),
+        ];
 
       for (const attempt of attempts) {
         expect((yield* Effect.flip(attempt))._tag).toBe("NoRuntimeProblem");

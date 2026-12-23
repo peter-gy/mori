@@ -79,8 +79,23 @@ export const operations = [
   "mori.value.read",
 ] as const;
 
-/** A failure a host operation answers with. */
-export type Problem = Notebook.Problem | Idempotency.Rejection;
+/** Why a project's store did not create, remove, or move a notebook. */
+export type StoreProblem =
+  | Problems.InvalidRequestProblem
+  | Problems.ConflictProblem
+  | Problems.InternalProblem;
+
+/** What a mutation adds to its own failures: a refused request, or an unknown notebook. */
+type Unaccepted = Idempotency.Rejection | Problems.NotFoundProblem;
+
+/** The failures of the mutation that calls one of a notebook's methods. */
+type Failure<Method extends keyof Notebook.Interface> =
+  | Unaccepted
+  | (Notebook.Interface[Method] extends (
+      ...args: never
+    ) => Effect.Effect<unknown, infer E>
+      ? E
+      : never);
 
 /** Fresh content for a notebook a project creates. */
 export interface Seed {
@@ -110,7 +125,7 @@ export interface ProjectOptions {
     | ((request: {
         readonly path?: string | undefined;
         readonly name?: string | undefined;
-      }) => Effect.Effect<Seed, Problem>)
+      }) => Effect.Effect<Seed, StoreProblem>)
     | undefined;
   /**
    * Removes the stored notebook for `notebook.delete` and `removeNotebook` with `store`.
@@ -120,7 +135,7 @@ export interface ProjectOptions {
    * was listed, so a notebook created at the same path since keeps its file.
    */
   readonly delete?:
-    | ((notebook: Protocol.NotebookRecord) => Effect.Effect<void, Problem>)
+    | ((notebook: Protocol.NotebookRecord) => Effect.Effect<void, StoreProblem>)
     | undefined;
   /** Moves or renames the stored notebook for `notebook.update`. */
   readonly update?:
@@ -132,12 +147,12 @@ export interface ProjectOptions {
         },
       ) => Effect.Effect<
         { readonly path: string | null; readonly name: string },
-        Problem
+        StoreProblem
       >)
     | undefined;
   /** Shows the notebook in the host's own interface and returns the URL it used. */
   readonly open?:
-    | ((notebook: Protocol.NotebookRecord) => Effect.Effect<string, Problem>)
+    | ((notebook: Protocol.NotebookRecord) => Effect.Effect<string, StoreProblem>)
     | undefined;
   /**
    * Services the project offers to host features, such as the sources a SQL join
@@ -167,6 +182,12 @@ export interface Registration {
   readonly fingerprint?: Document.Fingerprint | undefined;
   readonly backend: Backend.Make;
 }
+
+/** The project is unknown, the id is taken, or the backend could not be built. */
+export type RegistrationError =
+  | Problems.NotFoundProblem
+  | Problems.ConflictProblem
+  | Backend.BackendError;
 
 /** What a stream request asks for. */
 export interface EventsRequest {
@@ -206,7 +227,7 @@ export interface Interface {
   /** Places a notebook in the catalog and loads it. */
   readonly registerNotebook: (
     registration: Registration,
-  ) => Effect.Effect<Notebook.Interface, Problem | Backend.BackendError>;
+  ) => Effect.Effect<Notebook.Interface, RegistrationError>;
   /**
    * Places a copy of a notebook's document in the catalog as a new notebook.
    *
@@ -220,7 +241,7 @@ export interface Interface {
       readonly projectId?: Protocol.ProjectId | undefined;
       readonly backend?: Backend.Make | undefined;
     },
-  ) => Effect.Effect<Notebook.Interface, Problem | Backend.BackendError>;
+  ) => Effect.Effect<Notebook.Interface, RegistrationError>;
   /**
    * Removes a notebook and its state, whatever its runtime is doing.
    *
@@ -311,39 +332,41 @@ export interface Interface {
   readonly check: (
     operation: string,
     notebookId: string | null,
-  ) => Effect.Effect<void, Problem>;
+  ) => Effect.Effect<void, Idempotency.Refusal>;
 
   readonly create: (call: {
     readonly key: string | null;
     readonly body: Protocol.Of<typeof Schemas.CreateNotebookRequest>;
-  }) => Effect.Effect<Protocol.NotebookRecord, Problem>;
-  readonly delete: (call: Call) => Effect.Effect<void, Problem>;
+  }) => Effect.Effect<Protocol.NotebookRecord, Unaccepted | StoreProblem>;
+  readonly delete: (call: Call) => Effect.Effect<void, Unaccepted | StoreProblem>;
   readonly update: (
     call: Call<Protocol.Of<typeof Schemas.UpdateNotebookRequest>>,
-  ) => Effect.Effect<Protocol.NotebookRecord, Problem>;
-  readonly open: (call: Call) => Effect.Effect<{ readonly url: string }, Problem>;
+  ) => Effect.Effect<Protocol.NotebookRecord, Unaccepted | StoreProblem>;
+  readonly open: (
+    call: Call,
+  ) => Effect.Effect<{ readonly url: string }, Unaccepted | StoreProblem>;
   readonly edit: (
     call: Call<{ readonly changes: ReadonlyArray<Protocol.Change> }>,
-  ) => Effect.Effect<Protocol.EditResponse, Problem>;
+  ) => Effect.Effect<Protocol.EditResponse, Failure<"edit">>;
   readonly save: (
     call: Call<{
       readonly decisions?: Readonly<Record<string, string>> | undefined;
       readonly ifMatch?: ReadonlyArray<string> | undefined;
     }>,
-  ) => Effect.Effect<Protocol.EditResponse, Problem>;
+  ) => Effect.Effect<Protocol.EditResponse, Failure<"save">>;
   /** Publishes a custom event to the notebook's subscribers. */
   readonly emit: (
     call: Call<{ readonly type: string; readonly data: Protocol.Json }>,
-  ) => Effect.Effect<void, Problem>;
+  ) => Effect.Effect<void, Failure<"emit">>;
   /** Starts a runtime, handing the backend the client's `decisions`. */
   readonly start: (
     call: Call<{ readonly decisions?: Readonly<Record<string, string>> | undefined }>,
   ) => Effect.Effect<
     { readonly runtime: Protocol.Runtime; readonly started: boolean },
-    Problem
+    Failure<"start">
   >;
-  readonly stop: (call: Call) => Effect.Effect<Protocol.Runtime, Problem>;
-  readonly restart: (call: Call) => Effect.Effect<Protocol.Runtime, Problem>;
+  readonly stop: (call: Call) => Effect.Effect<Protocol.Runtime, Failure<"stop">>;
+  readonly restart: (call: Call) => Effect.Effect<Protocol.Runtime, Failure<"restart">>;
   readonly run: (
     call: Call<{
       readonly cells: ReadonlyArray<{
@@ -351,25 +374,27 @@ export interface Interface {
         readonly etag?: string | undefined;
       }>;
     }>,
-  ) => Effect.Effect<Protocol.Run, Problem>;
+  ) => Effect.Effect<Protocol.Run, Failure<"runCells">>;
   readonly execute: (
     call: Call<{ readonly code: string }>,
-  ) => Effect.Effect<Protocol.Run, Problem>;
-  readonly interrupt: (call: Call) => Effect.Effect<Protocol.Runtime, Problem>;
+  ) => Effect.Effect<Protocol.Run, Failure<"execute">>;
+  readonly interrupt: (
+    call: Call,
+  ) => Effect.Effect<Protocol.Runtime, Failure<"interrupt">>;
   readonly cancel: (
     call: Call<{ readonly runId: string }>,
-  ) => Effect.Effect<Protocol.Run, Problem>;
+  ) => Effect.Effect<Protocol.Run, Failure<"cancel">>;
   /** Sets and removes app config keys if the app config is still the one the client read. */
   readonly configure: (
     call: Call<{ readonly baseEtag: string; readonly change: Config.Change }>,
-  ) => Effect.Effect<Protocol.EditResponse, Problem>;
+  ) => Effect.Effect<Protocol.EditResponse, Failure<"configure">>;
   /** Commits a value to a named binding if its runtime and revision still match. */
   readonly commitBinding: (
     call: Call<Bindings.Commit & { readonly id: string }>,
-  ) => Effect.Effect<Bindings.Binding, Problem | Bindings.StaleBindingProblem>;
+  ) => Effect.Effect<Bindings.Binding, Failure<"commitBinding">>;
   readonly reply: (
     call: Call<{ readonly inputId: string; readonly value: string }>,
-  ) => Effect.Effect<Protocol.Input, Problem>;
+  ) => Effect.Effect<Protocol.Input, Failure<"replyInput">>;
 }
 
 /** The host service. */

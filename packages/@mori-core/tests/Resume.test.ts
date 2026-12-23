@@ -276,14 +276,14 @@ const play = Effect.fnUntraced(function* (
         break;
       case "run":
       case "execute": {
-        const accepted = yield* Effect.option(
-          command === "execute"
-            ? notebook.execute("print scratch", `run-${serial}`)
-            : notebook.runCells(
+        const accepted = yield* command === "execute"
+          ? Effect.option(notebook.execute("print scratch", `run-${serial}`))
+          : Effect.option(
+              notebook.runCells(
                 chosen === undefined ? [] : [{ id: chosen }],
                 `run-${serial}`,
               ),
-        );
+            );
         run = accepted._tag === "Some" ? accepted.value.id : run;
         break;
       }

@@ -47,10 +47,12 @@ export interface Hooks<A> {
   readonly current?: ((reply: A) => Effect.Effect<A>) | undefined;
 }
 
+/** Why {@link check} refuses an operation. */
+export type Refusal = Problems.UnsupportedOperationProblem | Problems.ForbiddenProblem;
+
 /** The failures {@link Interface.execute} adds to the work's own. */
 export type Rejection =
-  | Problems.UnsupportedOperationProblem
-  | Problems.ForbiddenProblem
+  | Refusal
   | Problems.InvalidRequestProblem
   | Problems.ConflictProblem;
 
