@@ -42,6 +42,8 @@ export type Record =
   | { readonly _tag: "Input"; readonly input: Protocol.Input }
   | { readonly _tag: "Variable"; readonly variable: Protocol.Variable }
   | { readonly _tag: "VariableRemoved"; readonly id: Protocol.ItemId }
+  /** A live value left the child's runtime, or the runtime that declared it ended. */
+  | { readonly _tag: "BindingRemoved"; readonly id: string }
   /** The child applied every record it held, so nothing more follows for now. */
   | { readonly _tag: "Idle" }
   /** A record that does not decode, which breaks the protocol. */
@@ -102,7 +104,7 @@ export interface Child {
     revision: Protocol.Revision,
     accept?: string,
   ) => Effect.Effect<ReadResult | null, ChildError>;
-  /** The bindings the child's runtime declared, at their current values. */
+  /** The bindings the child's runtime holds, at their current values. */
   readonly bindings?: Effect.Effect<ReadonlyArray<Bindings.Binding>>;
   /**
    * Commits a value to a binding of the child's runtime. A refusal is the problem the
@@ -199,6 +201,7 @@ const decoders = {
   analysis: Schema.decodeUnknownResult(
     Schema.Struct({ analysis: Protocol.Schemas.Analysis }),
   ),
+  bindingRemoved: Schema.decodeUnknownResult(Schema.Struct({ id: Schema.String })),
   executionRemoved: Schema.decodeUnknownResult(
     Schema.Struct({ id: Protocol.Schemas.ExecutionId }),
   ),
@@ -271,6 +274,11 @@ export function decodeSafely(entry: Entry): Decoded | undefined {
     case "variable.removed":
       return unwrap(event, decoders.itemRemoved(data), ({ id }) => ({
         _tag: "VariableRemoved",
+        id,
+      }));
+    case "mori.binding.removed":
+      return unwrap(event, decoders.bindingRemoved(data), ({ id }) => ({
+        _tag: "BindingRemoved",
         id,
       }));
     case "analysis":

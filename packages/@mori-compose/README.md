@@ -60,7 +60,7 @@ threshold = 500
 const speed = 3;
 ```
 
-A runtime declares the runtime bindings of its engines when it becomes ready, such as a `%%js` cell's `const rate = mori.live(0.5, { min: 0, max: 1, step: 0.1 })` or a `%%lua` cell's `local gravity = mori.live(240, { min = 40, max = 800, step = 10 })`. An engine whose cells declare a binding starts with every cell of its kind, so its runtime sees each declaration. A commit reaches the engine at its own runtime and revision, then the composite runs the cells that read the binding across engines, without running the declaring cell. [Live values](../@mori-js/README.md#live-values)
+A runtime declares the runtime bindings of its engines when it becomes ready, such as a `%%js` cell's `const rate = mori.live(0.5, { min: 0, max: 1, step: 0.1 })` or a `%%lua` cell's `local gravity = mori.live(240, { min = 40, max = 800, step = 10 })`. An engine whose cells declare a binding starts with every cell of its kind, so its runtime sees each declaration. A commit reaches the engine at its own runtime and revision, then the composite runs the cells that read the binding across engines, without running the declaring cell. When a live value leaves its engine, because its cell was deleted or other code binds the name, the composite withdraws the binding and a later commit to it answers `404`. A cell deleted during a run keeps its binding until the run ends. A live value declared again binds its source value and becomes adjustable once the runtime restarts. [Live values](../@mori-js/README.md#live-values)
 
 ## Runs and values
 

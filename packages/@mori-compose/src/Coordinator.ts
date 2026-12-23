@@ -101,6 +101,12 @@ interface Prepared {
   readonly adopt: () => void;
 }
 
+/** A child's binding that the composite runtime forwards, and the runtime that holds it. */
+interface Forwarded {
+  readonly child: Child.Child;
+  readonly runtime: Protocol.RuntimeId;
+}
+
 /** The composite runtime: the child runtimes it started and the records it mirrors. */
 interface Runtime {
   readonly id: Protocol.RuntimeId;
@@ -116,11 +122,11 @@ interface Runtime {
    * the cells that read it current.
    */
   readonly loaded: Map<string, Map<string, Staged>>;
-  /** The child that declared each binding the runtime forwards, with its runtime. */
-  readonly bindings: ReadonlyMap<
-    string,
-    { readonly child: Child.Child; readonly runtime: Protocol.RuntimeId }
-  >;
+  /**
+   * The child that declared each binding the runtime forwards, with its runtime. An entry
+   * leaves with the child's binding, and none joins later.
+   */
+  readonly bindings: Map<string, Forwarded>;
   /**
    * `live` until a stop or a fault. A `stopping` runtime still mirrors what its children
    * report as they end, and an `ended` one mirrors nothing.
@@ -131,6 +137,19 @@ interface Runtime {
 /** Refuses a binding commit the runtime cannot forward to an engine. */
 const refuse = (detail: string) =>
   new Protocol.Problems.InvalidRequestProblem({ detail });
+
+/** Answers a commit to a binding that left its engine's runtime. */
+const gone = (id: string) =>
+  new Protocol.Problems.NotFoundProblem({ detail: `The runtime has no binding ${id}` });
+
+/** The binding `id` as the child that declared it holds it now, if it still does. */
+const offered = (
+  { child, runtime }: Forwarded,
+  id: string,
+): Effect.Effect<Bindings.Binding | undefined> =>
+  Effect.map(child.bindings ?? Effect.succeed([]), (bindings) =>
+    bindings.find((binding) => binding.id === id && binding.runtime_id === runtime),
+  );
 
 const now = () => Protocol.Schemas.Timestamp.make(new Date().toISOString());
 
@@ -160,6 +179,8 @@ export const make =
       const lock = yield* Semaphore.make(1);
       const locked = <A, E>(effect: Effect.Effect<A, E>) => lock.withPermits(1)(effect);
       const report = ctx.report;
+      /** Held while a running child's document is read and written, so edits never cross. */
+      const writing = yield* Semaphore.make(1);
 
       const results = Results.make({ report, release: options.spool.release });
       const attempts = new Set<Attempt>();
@@ -536,6 +557,25 @@ export const make =
           }
         });
 
+      /** Withdraws the binding `id` once the child of `kind` that declared it lost it. */
+      const withdraw = (current: Runtime, kind: string, id: string) =>
+        Effect.gen(function* () {
+          const target = current.bindings.get(id);
+
+          // Another engine can hold the same name, and an earlier runtime of the child
+          // can have lost it, so the child's own records decide.
+          if (
+            target === undefined ||
+            target.child !== projections.get(kind)?.running() ||
+            (yield* offered(target, id)) !== undefined
+          ) {
+            return;
+          }
+
+          current.bindings.delete(id);
+          yield* report(Backend.Event.BindingRemoved({ runtimeId: current.id, id }));
+        });
+
       /** Handles one record of an execution child's log, in log order. */
       const observe = (kind: string, record: Child.Record) =>
         Effect.gen(function* () {
@@ -565,6 +605,10 @@ export const make =
             return;
           }
 
+          if (record._tag === "BindingRemoved") {
+            return yield* withdraw(current, kind, record.id);
+          }
+
           if (record._tag !== "Run") {
             return yield* current.mirror.observe(kind, record);
           }
@@ -590,6 +634,66 @@ export const make =
       }
 
       const analyzer = yield* Analysis.make(projections, options.languages);
+
+      /**
+       * Deletes the live values whose cells left the document from the children that hold
+       * them, unless a run is using them. A child otherwise learns of a deletion with the
+       * next run of its engine, and clients could change a value that no cell declares.
+       * The child withdraws the binding, which withdraws the forwarded one.
+       */
+      const pruneLive = Effect.suspend(() => {
+        const current = live();
+
+        if (
+          current === null ||
+          current.bindings.size === 0 ||
+          runs.values().some((run) => !run.done)
+        ) {
+          return Effect.void;
+        }
+
+        return Effect.forEach(
+          [...current.children.keys()].flatMap((kind) => projections.get(kind) ?? []),
+          (projection) => {
+            const child = projection.running();
+
+            return child?.bindings === undefined
+              ? Effect.void
+              : writing.withPermits(1)(removeLive(projection, child));
+          },
+          { discard: true },
+        );
+      });
+
+      /** Deletes from `child` the live cells that the document no longer holds. */
+      const removeLive = Effect.fnUntraced(function* (
+        projection: Projection.Projection,
+        child: Child.Child,
+      ) {
+        const document = ctx.currentDocument?.() ?? statusDocument;
+        const deleted = [...(yield* child.document).cells.values()].filter((cell) => {
+          const owner = projection.owner(cell.id);
+
+          return (
+            owner?.kind === "cell" &&
+            !document.cells.has(owner.id) &&
+            projection.engine.forms.declares(cell.code)
+          );
+        });
+
+        if (deleted.length > 0) {
+          // The next run writes the whole document, so a refused edit is made up for.
+          yield* Effect.ignore(
+            child.edit(
+              deleted.map((cell) => ({
+                kind: "delete_cell",
+                id: Protocol.Schemas.CellId.make(cell.id),
+                base_etag: cell.etag,
+              })),
+            ),
+          );
+        }
+      });
 
       // ---- orchestration -------------------------------------------------
 
@@ -957,7 +1061,9 @@ export const make =
           })),
         ];
 
-        const written = yield* projection.write(child, entries).pipe(Effect.result);
+        const written = yield* writing
+          .withPermits(1)(projection.write(child, entries))
+          .pipe(Effect.result);
 
         if (Result.isFailure(written)) {
           return yield* failAll(written.failure.message);
@@ -1317,15 +1423,10 @@ export const make =
           Effect.gen(function* () {
             const current = live();
             const target = current?.bindings.get(id);
-            if (!current || !target?.child.bindings || !target.child.commitBinding) {
-              return yield* refuse(`No engine of this runtime offers ${id}`);
-            }
-            const held = (yield* target.child.bindings).find(
-              (binding) => binding.id === id && binding.runtime_id === target.runtime,
-            );
+            const held = target && (yield* offered(target, id));
 
-            if (held === undefined) {
-              return yield* refuse(`The engine's runtime no longer offers ${id}`);
+            if (!current || !target?.child.commitBinding || held === undefined) {
+              return yield* gone(id);
             }
             yield* target.child
               .commitBinding(id, {
@@ -1338,8 +1439,7 @@ export const make =
                   InvalidRequestProblem: (problem) => Effect.fail(problem),
                   StaleBindingProblem: () =>
                     Effect.fail(refuse(`The engine's binding ${id} changed`)),
-                  NotFoundProblem: () =>
-                    Effect.fail(refuse(`The engine's runtime no longer offers ${id}`)),
+                  NotFoundProblem: () => Effect.fail(gone(id)),
                   // The child may have applied the value, so the runtime ends.
                   ChildError: (error) => Effect.die(error),
                 }),
@@ -1489,10 +1589,7 @@ export const make =
           }),
         start: (runtimeId, prepared) =>
           Effect.gen(function* () {
-            const forwarded = new Map<
-              string,
-              { readonly child: Child.Child; readonly runtime: Protocol.RuntimeId }
-            >();
+            const forwarded = new Map<string, Forwarded>();
             const declared: Array<Pick<Bindings.Binding, "id" | "value" | "control">> =
               [];
 
@@ -1519,7 +1616,7 @@ export const make =
                 projections,
                 spool: options.spool,
                 results,
-                bindings: new Set(forwarded.keys()),
+                bindings: forwarded,
                 attempt: attemptOf,
                 report,
                 publishSegment,
@@ -1620,7 +1717,11 @@ export const make =
             };
 
             runs.set(runId, run);
-            yield* orchestrate(run).pipe(Effect.scoped, Effect.forkIn(current.scope));
+            yield* orchestrate(run).pipe(
+              Effect.scoped,
+              Effect.andThen(pruneLive),
+              Effect.forkIn(current.scope),
+            );
           }),
         cancel: (runId) =>
           locked(
@@ -1691,6 +1792,7 @@ export const make =
                 }),
               ),
             ),
+            Effect.tap(() => pruneLive),
             Effect.map((result) => {
               graph = result;
               return result.cells;

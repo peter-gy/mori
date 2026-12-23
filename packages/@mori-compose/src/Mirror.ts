@@ -38,7 +38,7 @@ type Related = Protocol.CellAnalysis["diagnostics"][number]["related"];
 /** The records a mirror translates: a child's executions and their items. */
 type Translated = Exclude<
   Child.Record,
-  { readonly _tag: "Runtime" | "Run" | "Invalid" | "Lost" }
+  { readonly _tag: "Runtime" | "Run" | "BindingRemoved" | "Invalid" | "Lost" }
 >;
 
 /** What a mirror translates between: a runtime's children and the public results. */
@@ -47,10 +47,10 @@ export interface Options {
   readonly spool: Spool.Spool;
   readonly results: Results.Results;
   /**
-   * The names of the child bindings the runtime forwards. The composite's own commit
+   * The child bindings the runtime forwards now, by name. The composite's own commit
    * already advanced each public update a child reports for one of these.
    */
-  readonly bindings: ReadonlySet<string>;
+  readonly bindings: Pick<ReadonlyMap<string, unknown>, "has">;
   /** The live attempt whose child run is `childRun` on `kind`. */
   readonly attempt: (kind: string, childRun: string) => Attempt | undefined;
   readonly report: (event: Backend.Event) => Effect.Effect<void>;

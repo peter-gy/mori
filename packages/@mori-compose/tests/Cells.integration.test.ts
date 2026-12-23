@@ -136,3 +136,133 @@ it.each([
   },
   60_000,
 );
+
+const lives = [
+  {
+    engine: "JavaScript",
+    live: "%%js\nconst gravity = mori.live(9.8, { min: 0, max: 20, step: 0.1 });",
+    plain: "%%js\nconst gravity = 5;",
+    fall: "%%js\nconst fall = gravity * 2;",
+  },
+  {
+    engine: "Lua",
+    live: "%%lua\nlocal gravity = mori.live(9.8, { min = 0, max = 20, step = 0.1 })",
+    plain: "%%lua\nlocal gravity = 5",
+    fall: "%%lua\nlocal fall = gravity * 2",
+  },
+];
+
+/** Starts a document whose `gravity` is live, with a session that follows it. */
+const adjustable = async ({ live, fall }: (typeof lives)[number]) => {
+  const source = await open(
+    { "scene.mori": document({ gravity: live, fall }) },
+    { engines },
+  );
+  const notebook = await source.notebook("scene.mori");
+  const session = connect(source.client.url, notebook.id);
+
+  await session.ready;
+  const runtime = await notebook.start();
+  await session.waitFor((state) => state.bindings.has("gravity"));
+
+  return {
+    notebook,
+    session,
+    /** Commits a value to `gravity` as the runtime first declared it. */
+    commit: (value: number, runtimeId = runtime.id) =>
+      session.client.commitBinding("gravity", {
+        runtime_id: runtimeId,
+        revision: 0,
+        value,
+      }),
+    close: async () => {
+      session.close();
+      await source.close();
+    },
+  };
+};
+
+it.each(lives)(
+  "withdraws a $engine live value when its cell is deleted, without a run",
+  async (cells) => {
+    const { notebook, session, commit, close } = await adjustable(cells);
+
+    try {
+      const etag = session.state.cells.get("gravity")?.etag ?? "";
+      const edited = await notebook.client.edit([
+        { kind: "delete_cell", id: "gravity", base_etag: etag },
+      ]);
+
+      expect(edited.ok).toBe(true);
+      await session.waitFor((state) => !state.bindings.has("gravity"));
+      expect(await commit(12)).toMatchObject({ ok: false, problem: { status: 404 } });
+    } finally {
+      await close();
+    }
+  },
+  60_000,
+);
+
+it.each(lives)(
+  "withdraws a $engine live value that other code binds until the runtime restarts",
+  async (cells) => {
+    const { notebook, session, commit, close } = await adjustable(cells);
+
+    try {
+      await notebook.replace("gravity", cells.plain);
+      await notebook.run("gravity");
+      await session.waitFor(
+        (state) => preview(state, "fall") === "10" && !state.bindings.has("gravity"),
+      );
+      expect(await commit(12)).toMatchObject({ ok: false, problem: { status: 404 } });
+
+      // Declared again, it binds its source value and is no control of this runtime.
+      await notebook.replace("gravity", cells.live);
+      await notebook.run("gravity");
+      await session.waitFor((state) => preview(state, "fall") === "19.6");
+      expect(session.state.bindings.has("gravity")).toBe(false);
+      expect(await commit(12)).toMatchObject({ ok: false, problem: { status: 404 } });
+
+      const restarted = await notebook.restart();
+      await session.waitFor((state) => state.bindings.has("gravity"));
+      expect(await commit(12, restarted.id)).toMatchObject({
+        ok: true,
+        data: { revision: 1, value: 12 },
+      });
+    } finally {
+      await close();
+    }
+  },
+  60_000,
+);
+
+it("withdraws a live value deleted during a run once the run ended", async () => {
+  const { notebook, session, commit, close } = await adjustable({
+    engine: "JavaScript",
+    live: "%%js\nconst gravity = mori.live(9.8, { min: 0, max: 20, step: 0.1 });",
+    plain: "",
+    fall: "%%js\nawait new Promise((resolve) => setTimeout(resolve, 1000));\nconst fall = gravity * 2;",
+  });
+
+  try {
+    const running = notebook.run("gravity");
+    await session.waitFor((state) =>
+      [...state.executions.values()].some(
+        (execution) =>
+          execution.cell_id === "fall" && execution.state.status === "running",
+      ),
+    );
+    const etag = session.state.cells.get("gravity")?.etag ?? "";
+    await notebook.client.edit([
+      { kind: "delete_cell", id: "gravity", base_etag: etag },
+    ]);
+
+    expect(await running).toMatchObject({
+      state: { status: "completed", outcome: { kind: "succeeded" } },
+    });
+    await session.waitFor((state) => !state.bindings.has("gravity"));
+    expect(await commit(12)).toMatchObject({ ok: false, problem: { status: 404 } });
+  } finally {
+    await close();
+  }
+}, 60_000);
