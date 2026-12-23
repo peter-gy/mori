@@ -313,7 +313,7 @@ const play = Effect.fnUntraced(function* (
       case "composite":
         yield* report(
           Backend.Event.Composite({
-            composite: { notebook_id: n1, document_etag: etag, engines: {} },
+            composite: { id: n1, document_etag: etag, engines: {} },
           }),
         );
         break;
@@ -352,7 +352,7 @@ const play = Effect.fnUntraced(function* (
           yield* (
             mock.instances.get(n2)?.report(
               Backend.Event.Composite({
-                composite: { notebook_id: n2, document_etag: described, engines: {} },
+                composite: { id: n2, document_etag: described, engines: {} },
               }),
             ) ?? Effect.void
           );
@@ -415,4 +415,35 @@ group("a resumed stream", () => {
       { timeout: 60_000, arbitrary: { runs: 150, seed: 7 } },
     );
   }
+
+  it.effect.each(["notebook", "runtime", "mori.composite"])(
+    "tells a catalog reader of %s alone that a notebook left",
+    (kinds) =>
+      Effect.gen(function* () {
+        const w = yield* world(undefined);
+        yield* play(w, [
+          { command: "start", pick: 0 },
+          { command: "composite", pick: 0 },
+        ]);
+        const request: Host.EventsRequest = { kinds };
+        const live = yield* Effect.flatMap(w.host.events(request), watch);
+        const before = yield* read(w.host, request);
+        const cursor = String(before.at(-1)?.id);
+
+        expect(Object.keys(comparable(fold(empty, before)))).toHaveLength(1);
+
+        yield* w.host.removeNotebook(n1);
+        yield* settle;
+
+        const resumed = yield* read(w.host, { ...request, cursor });
+
+        expect(resumed.map(({ event }) => event)).toEqual([
+          `${kinds}.removed`,
+          "ready",
+        ]);
+        expect(comparable(fold(fold(empty, before), resumed))).toEqual({});
+        expect(comparable(fold(empty, yield* live.drain))).toEqual({});
+        expect(comparable(fold(empty, yield* read(w.host, request)))).toEqual({});
+      }).pipe(Effect.scoped),
+  );
 });

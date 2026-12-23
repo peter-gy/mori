@@ -2344,6 +2344,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           records.remove("attachment", id);
         }
         yield* advance(Lifecycle.close(state, requestId));
+        records.remove("mori.composite", notebookId, requestId);
 
         if (preparation !== null) {
           Deferred.doneUnsafe(preparation.done, Exit.fail(gone));

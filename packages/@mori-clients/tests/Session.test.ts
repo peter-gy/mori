@@ -221,6 +221,27 @@ describe("reset", () => {
       session.close();
     }),
   );
+
+  it.effect("drops a notebook's engines when the catalog says they left", () =>
+    Effect.gen(function* () {
+      const { client, connections } = yield* streaming;
+      const session = new Session.HostSession(client);
+      const composite = { id: "n1", document_etag: "e1", engines: {} };
+      yield* flush;
+      connections[0]?.send(
+        listed("n1"),
+        frame("mori.composite", { "mori.composite": composite }),
+        ready("1"),
+      );
+      yield* flush;
+
+      assert.deepStrictEqual([...session.state.composites], [["n1", composite]]);
+      connections[0]?.send(frame("mori.composite.removed", { id: "n1" }, "2"));
+      yield* flush;
+      assert.deepStrictEqual([...session.state.composites], []);
+      session.close();
+    }),
+  );
 });
 
 describe("requests", () => {

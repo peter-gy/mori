@@ -208,7 +208,7 @@ export const make =
             ),
         );
         const composite: Protocol.Composite = {
-          notebook_id: ctx.notebookId,
+          id: ctx.notebookId,
           document_etag: statusDocument.etag,
           engines: Object.fromEntries(
             [...engines].map((kind) => [

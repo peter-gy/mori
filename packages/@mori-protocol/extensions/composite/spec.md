@@ -9,7 +9,7 @@ messages.
 
 | Object           | Streams            | Identity            | Removal                                               |
 | ---------------- | ------------------ | ------------------- | ----------------------------------------------------- |
-| `mori.composite` | catalog, notebook  | one per notebook    | with the notebook                                     |
+| `mori.composite` | catalog, notebook  | the notebook's `id` | `mori.composite.removed` when the notebook is removed |
 | `mori.links`     | notebook           | one per notebook    | with the notebook                                     |
 | `mori.segment`   | notebook, with run | `id` within its run | `mori.segment.removed` when the host releases the run |
 
@@ -105,6 +105,9 @@ describe an earlier document than the snapshot does. A client MUST compare `docu
 with the notebook's document before it reads a record as a description of the current cells.
 A client that receives `reset` MUST discard both and rebuild them from the snapshot that
 follows, which carries the current samples with their provenance.
+
+When a composite notebook is removed, the host MUST send `mori.composite.removed` before
+`notebook.removed`, so a catalog stream filtered to `mori.composite` drops the record too.
 
 A runtime that stops or fails releases every link's binding. The host MUST then report each
 link cell `unresolved` with no samples until it runs again. A host that restarts publishes a

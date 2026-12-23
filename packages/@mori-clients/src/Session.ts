@@ -340,13 +340,10 @@ function reduceCatalog(
       return { ...s, phase: "live" };
     case "host":
       return { ...s, host: e.data.host };
-    case "mori.composite": {
-      const composite = e.data["mori.composite"];
-      return {
-        ...s,
-        composites: new Map(s.composites).set(composite.notebook_id, composite),
-      };
-    }
+    case "mori.composite":
+      return { ...s, composites: put(s.composites, e.data["mori.composite"]) };
+    case "mori.composite.removed":
+      return { ...s, composites: drop(s.composites, e.data.id) };
     case "mori.guide":
       return { ...s, guides: put(s.guides, e.data["mori.guide"]) };
     case "mori.guide.removed":
@@ -716,6 +713,8 @@ function reduceNotebook(
       return { ...s, analysis: e.data.analysis };
     case "mori.composite":
       return { ...s, composite: e.data["mori.composite"] };
+    case "mori.composite.removed":
+      return { ...s, composite: null };
     case "mori.binding":
       return { ...s, bindings: put(s.bindings, e.data["mori.binding"]) };
     case "mori.binding.removed":

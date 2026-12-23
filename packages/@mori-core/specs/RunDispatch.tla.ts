@@ -15,7 +15,7 @@
  * ended, as one does after a reset. Its `start` goes out under control once it is
  * prepared, which `Preparation.tla.ts` describes. No runs go to it.
  *
- * @covers packages/@mori-core/src/Notebook.ts 1efbbe0589d74aa2
+ * @covers packages/@mori-core/src/Notebook.ts 3922e6a635fe1204
  * @covers packages/@mori-core/src/internal/lifecycle.ts 1e6039aa5f01c798
  * @covers packages/@mori-core/src/internal/executions.ts 469101175b868dfb
  * @bounds two runs, one restart or reset, each run accepted at most once

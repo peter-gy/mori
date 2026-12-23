@@ -92,7 +92,7 @@ const definitions: Definitions = {
   document: { id: byNotebook, owner: inNotebook },
   analysis: { id: byNotebook, owner: inNotebook },
   "mori.syntax": { id: byNotebook, owner: inNotebook },
-  "mori.composite": { id: byNotebook, owner: inNotebook },
+  "mori.composite": { id: byId, owner: ({ id }) => key("notebook", id) },
   runtime: { id: byId, owner: inNotebook },
   attachment: { id: byId, owner: inNotebook },
   "mori.links": { id: byNotebook, owner: inNotebook },

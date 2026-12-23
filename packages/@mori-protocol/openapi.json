@@ -2814,6 +2814,51 @@
         ],
         "description": "The data of the `mori.segment.removed` event. The id of the mori.segment to delete from the client's view."
       },
+      "MoriCompositeRemovedEvent": {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "enum": [
+              "mori.composite.removed"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The resume cursor. Omitted on snapshot and reset events."
+          },
+          "data": {
+            "$ref": "#/components/schemas/MoriCompositeRemovedMessage"
+          }
+        },
+        "required": [
+          "event",
+          "data"
+        ],
+        "description": "The `mori.composite.removed` event, carried by the catalog and notebook streams."
+      },
+      "MoriCompositeRemovedMessage": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "description": "The `Idempotency-Key` of the request that caused this event. Omitted when no request did, and on snapshots unless that request's work is still in progress."
+          },
+          "time": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "When the host published this event. Present on live and replayed events; omitted on snapshots."
+          },
+          "id": {
+            "$ref": "#/components/schemas/NotebookId",
+            "description": "The id of the notebook whose engines the record lists."
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "description": "The data of the `mori.composite.removed` event. The id of the mori.composite to delete from the client's view."
+      },
       "MoriBindingRemovedEvent": {
         "type": "object",
         "properties": {
@@ -3574,9 +3619,9 @@
       "MoriComposite": {
         "type": "object",
         "properties": {
-          "notebook_id": {
+          "id": {
             "$ref": "#/components/schemas/NotebookId",
-            "description": "The notebook this record belongs to."
+            "description": "The id of the notebook whose engines the record lists."
           },
           "document_etag": {
             "$ref": "#/components/schemas/Etag",
@@ -3591,7 +3636,7 @@
           }
         },
         "required": [
-          "notebook_id",
+          "id",
           "document_etag",
           "engines"
         ],

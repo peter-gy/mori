@@ -42,8 +42,8 @@ const Engine = Schema.Struct({
 
 /** The engines one revision of a composite document uses. */
 export const Composite = Schema.Struct({
-  notebook_id: NotebookId.annotateKey({
-    description: "The notebook this record belongs to.",
+  id: NotebookId.annotateKey({
+    description: "The id of the notebook whose engines the record lists.",
   }),
   document_etag: Etag.annotateKey({
     description:
@@ -323,6 +323,7 @@ export default defineHostExtension({
       kind: "mori.composite",
       put: Composite,
       streams: ["catalog", "notebook"],
+      delete: true,
     },
     {
       kind: "mori.links",

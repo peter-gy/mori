@@ -1495,7 +1495,8 @@ stream.
 
 ```ts
 export const Composite = Schema.Struct({
-  notebook_id: NotebookId,
+  /** The notebook's id. */
+  id: NotebookId,
   /** The document revision whose engine markers the entries describe. */
   document_etag: Etag,
   engines: Schema.Record(Schema.String, EngineState),

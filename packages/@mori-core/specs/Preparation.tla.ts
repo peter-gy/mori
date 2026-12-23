@@ -12,7 +12,7 @@
  * name. What it acquired is held until its scope has closed, which a fiber of the
  * notebook's does after the step that gave it up.
  *
- * @covers packages/@mori-core/src/Notebook.ts 1efbbe0589d74aa2
+ * @covers packages/@mori-core/src/Notebook.ts 3922e6a635fe1204
  * @covers packages/@mori-core/src/internal/lifecycle.ts 1e6039aa5f01c798
  * @bounds two starts, one restart, one stop, one removal, three preparations
  * @module
