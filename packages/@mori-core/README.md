@@ -137,7 +137,8 @@ The notebook owns the protocol state, so a backend only runs work. A runtime sta
 in two steps: `prepare` acquires what it needs before anything is public and may
 fail with `DecisionRequiredProblem` to ask the client, then `start` adopts the
 preparation once the runtime is published. A restart prepares its replacement with
-the decisions the old runtime started with. Runs reach
+the decisions the old runtime started with. A stop interrupts `prepare`, so an engine
+that never finishes starting can still be stopped and its notebook deleted. Runs reach
 `runCells` one at a time in the order the host accepted them, with the document
 as it was when each was accepted. Cancelling a run the backend has not received,
 or interrupting while runs wait, completes them without calling the backend.

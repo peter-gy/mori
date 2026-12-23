@@ -230,17 +230,17 @@ export interface Interface {
    *
    * Queued runs are cancelled at once, and none is handed to the backend afterwards.
    * With no live runtime but a start's preparation under way, it cancels the
-   * preparation, whose starts answer `conflict`, and answers `no-runtime`. The backend's
-   * `prepare` is interrupted and its scope closes, so what it acquired is released
-   * before the next preparation begins.
+   * preparation, whose starts answer `conflict`, and answers `no-runtime`. A replacement
+   * that still prepares ends `stopped` at once, and the backend is never asked to start
+   * it. In both cases the backend's `prepare` is interrupted and its scope closes.
    */
   readonly stop: (requestId: string | null) => Effect.Effect<Protocol.Runtime, Absent>;
   /**
    * Stops a ready runtime and answers with its replacement, `starting`.
    *
-   * The replacement starts once the runtime has ended and the backend's `stop` has
-   * returned, so no backend command of one runtime overlaps one of the other. Queued
-   * runs are cancelled at once, as for {@link Interface.stop}.
+   * The replacement prepares once the runtime has ended, and starts once the backend's
+   * `stop` has returned too, so no backend command of one runtime overlaps one of the
+   * other. Queued runs are cancelled at once, as for {@link Interface.stop}.
    */
   readonly restart: (
     requestId: string | null,
@@ -395,7 +395,7 @@ interface Runner {
 /** What a runtime keeps from before it is published until it has ended. */
 interface Resources {
   readonly runner: Runner;
-  /** Holds what the backend's preparation acquired for the runtime. */
+  /** The scope of the runtime's preparation. See {@link Preparation.scope}. */
   readonly preparation: Scope.Closeable;
 }
 
@@ -409,9 +409,8 @@ const internal = (fault: Engine.Fault) =>
 /** A runtime's preparation, from the start that asked for it until a runtime adopts it. */
 interface Preparation {
   readonly decisions: Lifecycle.Decisions;
+  /** Closing it stops the backend's `prepare`, then releases what that acquired. */
   readonly scope: Scope.Closeable;
-  /** The backend's `prepare`, which a stop interrupts. */
-  readonly fiber: Fiber.Fiber<unknown>;
   /**
    * Done once the backend prepared, or failed to, which a start reports. Whatever ends
    * the preparation before that fails it with the problem its starts answer.
@@ -422,6 +421,8 @@ interface Preparation {
     | Problems.ConflictProblem
     | Problems.NotFoundProblem
   >;
+  /** The starts that wait for it. The last to leave gives it up, unless one adopted it. */
+  waiting: number;
   /** The runtime that adopted it, which every start that shared it answers with. */
   adopted: Protocol.Runtime | null;
 }
@@ -441,10 +442,6 @@ const whenIdle = (owner: Runner) =>
 
     return Deferred.await(owner.idle);
   });
-
-type Decided<A> =
-  | { readonly _tag: "Ran"; readonly value: A }
-  | { readonly _tag: "Owed"; readonly replacement: Starting };
 
 /**
  * Creates a notebook and its backend in the current scope.
@@ -475,11 +472,8 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   records.put("document", Document.record(options.document));
 
   let state: State = Lifecycle.none;
-  /**
-   * Waits until what the cancelled preparations acquired is released, so what the
-   * backend acquires anew is never what an earlier one is still releasing.
-   */
-  let undone: Effect.Effect<unknown> = Effect.void;
+  /** The closings of preparations no runtime keeps, until each has released everything. */
+  const releasing = new Set<Fiber.Fiber<void>>();
   /** The latest published state of each run a cancellation is answering for. */
   const answering = new Map<string, Protocol.Run>();
   /** The description of each cell code the current document holds. */
@@ -730,6 +724,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     });
 
   const gone = new Problems.NotFoundProblem({ detail: `No document ${notebookId}` });
+  const deleting = new Problems.ConflictProblem({
+    detail: `Document ${notebookId} is being deleted`,
+  });
   const require = Effect.suspend(() =>
     state._tag === "Closed" ? Effect.fail(gone) : Effect.void,
   );
@@ -893,6 +890,21 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   };
 
   /**
+   * Closes a preparation's scope in a fiber of its own, since that may call the backend,
+   * which no one waits for under the lock. The next preparation waits for it.
+   */
+  const release = (preparation: Scope.Closeable) =>
+    Scope.close(preparation, Exit.void).pipe(
+      Effect.forkIn(scope, { uninterruptible: true }),
+      Effect.flatMap((fiber) =>
+        Effect.sync(() => {
+          releasing.add(fiber);
+          fiber.addObserver(() => releasing.delete(fiber));
+        }),
+      ),
+    );
+
+  /**
    * Takes the runtime to its next state under the lock: publishes what the step shows,
    * then tells who waits for it, and lets go of what no runtime keeps any more. A waiter
    * resumes at once, so everything it may read is in place by then.
@@ -909,11 +921,10 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         }
       }
 
-      // The runner may be in a backend call, and closing a preparation may make one,
-      // which no one waits for under the lock, so each closes in a fiber of its own.
+      // The runner may be in a backend call, which no one waits for under the lock.
       for (const { runner, preparation } of step.released) {
         yield* Scope.close(runner.scope, Exit.void).pipe(Effect.forkIn(scope));
-        yield* Scope.close(preparation, Exit.void).pipe(Effect.forkIn(scope));
+        yield* release(preparation);
       }
 
       return step.state;
@@ -1010,9 +1021,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   /**
    * Ends the runtime with its runs, as `step` says from the time it ends at.
    *
-   * A replacement that took over is owed its `start`, which goes to the backend under
-   * control, from a fiber of its own unless a command takes control first and sends it,
-   * so it waits for every call the old runtime's commands still have out.
+   * A replacement that took over prepares, and is then sent its `start`.
    */
   const finish = Effect.fnUntraced(function* (
     failure: string | null,
@@ -1028,9 +1037,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     const next = yield* advance(step(at));
 
     if (next._tag === "Starting") {
-      yield* controlled(decide(Effect.void, () => Effect.void)).pipe(
-        Effect.forkIn(scope),
-      );
+      yield* launch(next);
     }
   });
 
@@ -1330,156 +1337,161 @@ export const make = Effect.fnUntraced(function* (options: Options) {
    *
    * Waiting for the lock can be interrupted. Once the lock is held, the step, the lock's
    * release, and the call run to their end, so the stream never shows a decision whose
-   * call never reached the backend. A start the backend is owed is claimed and sent the
-   * same way before the step, so no command reaches the backend ahead of it. Only the
-   * holder of control runs it.
+   * call never reached the backend. A call that waits for something else than the backend
+   * takes `restore`, which lets that wait be interrupted.
    */
   const decide = <A, B, E, E2 = never>(
     step: Effect.Effect<A, E>,
-    call: (decided: A) => Effect.Effect<B, E2>,
+    call: (
+      decided: A,
+      restore: <A2, E3>(effect: Effect.Effect<A2, E3>) => Effect.Effect<A2, E3>,
+    ) => Effect.Effect<B, E2>,
   ): Effect.Effect<readonly [A, B], E | E2> =>
     Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
-        for (;;) {
-          const decided: Decided<A> = yield* Effect.scoped(
-            Effect.gen(function* () {
-              yield* restore(lock.takeScoped(1));
+        const decided = yield* Effect.scoped(
+          Effect.andThen(restore(lock.takeScoped(1)), step),
+        );
 
-              if (state._tag === "Starting" && state.owed) {
-                const replacement = state;
-                state = Lifecycle.claim(replacement);
-
-                return { _tag: "Owed", replacement } as const;
-              }
-
-              return { _tag: "Ran", value: yield* step } as const;
-            }),
-          );
-
-          if (decided._tag === "Ran") {
-            return [decided.value, yield* call(decided.value)] as const;
-          }
-
-          yield* relaunch(decided.replacement);
-        }
+        return [decided, yield* call(decided, restore)] as const;
       }),
     );
 
   /**
-   * Prepares and starts a restart's replacement with the decisions the runtime it
-   * replaces started with. Runs under control. A preparation that asks for a new
-   * decision ends the replacement `failed`, naming it, and the client answers it with
-   * an explicit start.
+   * Has the backend prepare in a fiber of the preparation's scope `own`, outside control,
+   * once every earlier preparation has released what it acquired, and hands `next` the
+   * outcome.
+   *
+   * What the backend acquires is in a scope `own` holds from before the fiber, and a scope
+   * closes what it holds last first. So closing `own` stops the backend's `prepare`
+   * before it releases anything.
    */
-  const relaunch = ({ runtime, decisions, resources }: Starting) =>
-    Effect.gen(function* () {
-      const ready = yield* engine
-        .prepare(decisions)
-        .pipe(Scope.provide(resources.preparation), Effect.result);
+  const preparing = Effect.fnUntraced(function* (
+    own: Scope.Closeable,
+    decisions: Lifecycle.Decisions,
+    next: (
+      prepared: Result.Result<
+        Engine.Prepared,
+        Engine.Fault | Problems.DecisionRequiredProblem
+      >,
+    ) => Effect.Effect<unknown>,
+  ) {
+    const acquired = yield* Scope.fork(own);
 
-      if (Result.isSuccess(ready)) {
-        return yield* engine
-          .start(runtime.id, ready.success)
-          .pipe(Effect.catch((error) => faulted(runtime.id, error)));
+    yield* Effect.suspend(() => Fiber.awaitAll([...releasing])).pipe(
+      Effect.andThen(
+        engine.prepare(decisions).pipe(Scope.provide(acquired), Effect.result),
+      ),
+      Effect.flatMap(next),
+      Effect.forkIn(own),
+    );
+  });
+
+  /**
+   * Prepares a replacement with the decisions the runtime it replaces started with, then
+   * sends the backend its `start` under control, so after every call the old runtime's
+   * commands still have out. A stop meanwhile withdraws the replacement. A preparation
+   * that asks for a new decision ends the replacement `failed`, naming it, and the client
+   * answers it with an explicit start.
+   */
+  const launch = ({ runtime, decisions, resources }: Starting): Effect.Effect<void> =>
+    preparing(resources.preparation, decisions, (prepared) => {
+      if (Result.isFailure(prepared)) {
+        const { failure } = prepared;
+
+        return faulted(
+          runtime.id,
+          failure._tag === "@mori/core/Fault"
+            ? failure
+            : new Engine.Fault({
+                operation: "prepare",
+                message: `The runtime needs a decision: ${failure.decisions
+                  .map((decision) => decision.id)
+                  .join(", ")}`,
+              }),
+        );
       }
-      const failure = ready.failure;
 
-      yield* faulted(
-        runtime.id,
-        failure._tag === "@mori/core/Fault"
-          ? failure
-          : new Engine.Fault({
-              operation: "prepare",
-              message: `The runtime needs a decision: ${failure.decisions
-                .map((decision) => decision.id)
-                .join(", ")}`,
-            }),
+      return controlled(
+        decide(
+          Effect.sync(() => {
+            if (
+              state._tag !== "Starting" ||
+              !state.owed ||
+              state.runtime.id !== runtime.id
+            ) {
+              return false;
+            }
+            state = Lifecycle.claim(state);
+
+            return true;
+          }),
+          (claimed) =>
+            claimed
+              ? engine
+                  .start(runtime.id, prepared.success)
+                  .pipe(Effect.catch((error) => faulted(runtime.id, error)))
+              : Effect.void,
+        ),
       );
     });
 
   /**
    * Begins the preparation a start adopts, shared with every start that arrives while
-   * it runs. It runs in a fiber of the notebook's own, outside control, so a client that
-   * goes away leaves it to the others, and a request for decisions fails every start
-   * that shared it.
+   * it runs. A request for decisions fails every start that shared it.
    */
   const prepare = Effect.fnUntraced(function* (
     previous: Lifecycle.None | Lifecycle.Ended,
     decisions: Lifecycle.Decisions,
   ) {
-    const own = yield* Scope.fork(scope);
     const done: Preparation["done"] = Deferred.makeUnsafe();
-    const fiber = yield* Effect.andThen(
-      undone,
-      engine.prepare(decisions).pipe(Scope.provide(own)),
-    ).pipe(
-      Effect.matchEffect({
-        onSuccess: (value) => Deferred.succeed(done, Result.succeed(value)),
-        onFailure: (failure) =>
-          failure._tag === "@mori/core/Fault"
-            ? Deferred.succeed(done, Result.fail(failure))
-            : Effect.andThen(discard(preparation), Deferred.fail(done, failure)),
-      }),
-      Effect.onInterrupt(() => Deferred.interrupt(done)),
-      Effect.forkIn(scope),
-    );
+    const own = yield* Scope.fork(scope);
     const preparation: Preparation = {
       decisions,
       scope: own,
-      fiber,
       done,
+      waiting: 0,
       adopted: null,
     };
     state = Lifecycle.prepare(previous, preparation);
+
+    // A start that still waits as the host closes stops waiting.
+    yield* Scope.addFinalizer(own, Deferred.interrupt(done));
+    yield* preparing(own, decisions, (prepared) => {
+      if (Result.isSuccess(prepared)) {
+        return Deferred.succeed(done, Result.succeed(prepared.success));
+      }
+      const { failure } = prepared;
+
+      return failure._tag === "@mori/core/Fault"
+        ? Deferred.succeed(done, Result.fail(failure))
+        : giveUp(preparation, failure);
+    });
 
     return preparation;
   });
 
   /**
-   * Cancels the preparation under way, which no runtime adopted, for a stop. The starts
-   * that share it answer `conflict`, and its scope closes once the backend's `prepare`
-   * has stopped, so the release in the scope undoes what it acquired. Answers whether
-   * there was one to cancel.
-   *
-   * It runs under the lock, and the interruption and the scope's close may call the
-   * backend, so they run in a fiber of their own.
+   * Gives up a preparation no runtime adopted, so no later start adopts it. The starts
+   * that still wait for it answer `problem`. Answers whether there was one to give up.
    */
-  const cancelPreparation = Effect.gen(function* () {
-    const preparation = Lifecycle.preparation(state);
-
-    if (preparation === null) {
-      return false;
-    }
-    state = Lifecycle.abandon(state);
-    Deferred.doneUnsafe(
-      preparation.done,
-      Exit.fail(
-        new Problems.ConflictProblem({
-          detail: "A stop cancelled the runtime's preparation",
-        }),
-      ),
-    );
-    const releasing = yield* Fiber.interrupt(preparation.fiber).pipe(
-      Effect.andThen(Scope.close(preparation.scope, Exit.void)),
-      // An earlier one may still be releasing what it acquired.
-      Effect.andThen(undone),
-      Effect.forkIn(scope),
-    );
-    undone = Fiber.await(releasing);
-
-    return true;
-  });
-
-  /** Closes a preparation no runtime adopted, so no later start adopts it. */
-  const discard = (preparation: Preparation) =>
+  const giveUp = (
+    preparation: Preparation | null,
+    problem: Problems.DecisionRequiredProblem | Problems.ConflictProblem,
+  ) =>
     Effect.suspend(() => {
-      if (Lifecycle.preparation(state) !== preparation) {
-        return Effect.void;
+      if (preparation === null || Lifecycle.preparation(state) !== preparation) {
+        return Effect.succeed(false);
       }
       state = Lifecycle.abandon(state);
+      Deferred.doneUnsafe(preparation.done, Exit.fail(problem));
 
-      return Scope.close(preparation.scope, Exit.void);
+      return Effect.as(release(preparation.scope), true);
     });
+
+  const cancelled = new Problems.ConflictProblem({
+    detail: "A stop cancelled the runtime's preparation",
+  });
 
   /**
    * Publishes an input `answered`, once the backend arranged its delivery, then lets the
@@ -1827,39 +1839,9 @@ export const make = Effect.fnUntraced(function* (options: Options) {
         );
       }),
 
-    start: (requestId, decisions) =>
-      Effect.gen(function* () {
-        const admitted = yield* locked(
-          Effect.gen(function* () {
-            switch (state._tag) {
-              case "Closed":
-                return yield* gone;
-              case "Deleting":
-                return yield* new Problems.ConflictProblem({
-                  detail: `Document ${notebookId} is being deleted`,
-                });
-              case "None":
-              case "Ended":
-                yield* markUsed;
-
-                return {
-                  _tag: "Prepares",
-                  preparation: yield* prepare(state, decisions),
-                } as const;
-              case "Preparing":
-                return { _tag: "Prepares", preparation: state.preparation } as const;
-              default:
-                yield* markUsed;
-
-                return { _tag: "Live", runtime: state.runtime } as const;
-            }
-          }),
-        );
-
-        if (admitted._tag === "Live") {
-          return { runtime: admitted.runtime, started: false };
-        }
-        const { preparation } = admitted;
+    start: (requestId, decisions) => {
+      /** Publishes the runtime that adopts `preparation` and starts it, unless another start did. */
+      const adopt = Effect.fnUntraced(function* (preparation: Preparation) {
         const ready = yield* Deferred.await(preparation.done);
 
         const [began] = yield* controlled(
@@ -1868,8 +1850,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
               yield* require;
 
               // A start that shared the preparation answers with the runtime that
-              // adopted it, or with the one that is live since another start gave the
-              // preparation up.
+              // adopted it, or with the one that is live since a stop cancelled it.
               const live = Lifecycle.live(state);
               const found = preparation.adopted ?? live?.runtime;
 
@@ -1878,12 +1859,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
               }
 
               if (state._tag !== "Preparing" || state.preparation !== preparation) {
-                return yield* new Problems.ConflictProblem({
-                  detail:
-                    state._tag === "Deleting"
-                      ? `Document ${notebookId} is being deleted`
-                      : "Another start gave up the runtime's preparation",
-                });
+                return yield* state._tag === "Deleting" ? deleting : cancelled;
               }
               const next = yield* reserveRuntime(preparation.scope);
               preparation.adopted = next.runtime;
@@ -1902,10 +1878,56 @@ export const make = Effect.fnUntraced(function* (options: Options) {
                       .pipe(Effect.catch((error) => faulted(next.id, error)))
                   : faulted(next.id, ready.failure),
           ),
-        ).pipe(Effect.ensuring(discard(preparation)));
+        );
 
         return began;
-      }),
+      });
+
+      return decide(
+        Effect.gen(function* () {
+          switch (state._tag) {
+            case "Closed":
+              return yield* gone;
+            case "Deleting":
+              return yield* deleting;
+            case "None":
+            case "Ended":
+            case "Preparing": {
+              yield* markUsed;
+              const preparation =
+                state._tag === "Preparing"
+                  ? state.preparation
+                  : yield* prepare(state, decisions);
+              preparation.waiting += 1;
+
+              return { _tag: "Prepares", preparation } as const;
+            }
+            default:
+              yield* markUsed;
+
+              return { _tag: "Live", runtime: state.runtime } as const;
+          }
+        }),
+        (admitted, restore) => {
+          if (admitted._tag === "Live") {
+            return Effect.succeed({ runtime: admitted.runtime, started: false });
+          }
+          const { preparation } = admitted;
+
+          return restore(adopt(preparation)).pipe(
+            Effect.ensuring(
+              Effect.suspend(() => {
+                preparation.waiting -= 1;
+
+                return preparation.waiting === 0
+                  ? giveUp(preparation, cancelled)
+                  : Effect.void;
+              }),
+            ),
+          );
+        },
+      ).pipe(Effect.map(([, answer]) => answer));
+    },
 
     stop: (requestId) =>
       controlled(
@@ -1913,13 +1935,22 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           Effect.gen(function* () {
             // A runtime still preparing is not public yet, so the stop cancels the
             // preparation and answers that there is no runtime.
-            if (yield* cancelPreparation) {
+            if (yield* giveUp(Lifecycle.preparation(state), cancelled)) {
               return yield* new Problems.NoRuntimeProblem({
                 detail: `Document ${notebookId} has no runtime. The stop cancelled the one being prepared.`,
               });
             }
 
             const live = yield* requireLive;
+
+            // The backend does not know a replacement that still prepares.
+            if (live._tag === "Starting" && live.owed) {
+              const { runtime: answer } = yield* advance(
+                Lifecycle.withdraw(live, requestId, now()),
+              );
+
+              return { answer, stopping: false };
+            }
             const stopping = live._tag === "Starting" || live._tag === "Ready";
             const { runtime: answer } = yield* advance(Lifecycle.stop(live, requestId));
 

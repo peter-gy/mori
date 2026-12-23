@@ -1077,6 +1077,8 @@ export const engine = Effect.fnUntraced(function* (options: EngineOptions) {
           Effect.fail(unavailable(error.message)),
         ),
       ),
+      // No later open finds a process whose probe a stop interrupted, so it ends here.
+      Effect.onInterrupt(() => retire(generation, "its start was interrupted")),
     );
 
     current = generation;

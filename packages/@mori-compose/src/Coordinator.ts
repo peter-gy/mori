@@ -1510,6 +1510,8 @@ export const make =
         prepare: () =>
           Effect.gen(function* () {
             const children: Array<Prepared["children"][number]> = [];
+            /** The children this preparation started or found running, or began to start. */
+            const begun: Array<Child.Child> = [];
             const kinds = new Set<string>();
             let adopted = false;
 
@@ -1517,15 +1519,13 @@ export const make =
               adopted
                 ? Effect.void
                 : Effect.forEach(
-                    children,
-                    ({ child }) =>
+                    begun,
+                    (child) =>
                       Effect.ignore(child.stop, {
                         log: "Warn",
                         message: "mori.composite.stop_failed",
                       }),
-                    {
-                      discard: true,
-                    },
+                    { discard: true },
                   ).pipe(
                     Effect.andThen(
                       Effect.sync(() => {
@@ -1557,28 +1557,33 @@ export const make =
               });
               yield* publishState;
 
-              // A child's start and its place among the children are one step, so an
-              // interrupted preparation stops every child runtime it started.
-              yield* Effect.gen(function* () {
-                const child = yield* projection.execution;
-                let runtime = yield* child.live;
+              // An engine may take long to open and to start, or never do so, and a stop
+              // interrupts it meanwhile. The child is listed before its start, so the
+              // preparation's scope stops whatever that left running.
+              yield* Effect.uninterruptibleMask((restore) =>
+                Effect.gen(function* () {
+                  const child = yield* restore(projection.execution);
+                  let runtime = yield* child.live;
 
-                if (runtime === null) {
-                  // A child's runtime declares the bindings of the cells its document
-                  // holds when it starts, so it starts with every cell of its engine.
-                  const cells = engineCells(kind);
+                  begun.push(child);
 
-                  if (
-                    child.bindings !== undefined &&
-                    cells.some((cell) => projection.engine.forms.declares(cell.code))
-                  ) {
-                    yield* projection.write(child, cells);
+                  if (runtime === null) {
+                    // A child's runtime declares the bindings of the cells its document
+                    // holds when it starts, so it starts with every cell of its engine.
+                    const cells = engineCells(kind);
+
+                    if (
+                      child.bindings !== undefined &&
+                      cells.some((cell) => projection.engine.forms.declares(cell.code))
+                    ) {
+                      yield* projection.write(child, cells);
+                    }
+                    runtime = yield* restore(child.start);
                   }
-                  runtime = yield* child.start;
-                }
 
-                children.push({ kind, child, runtime });
-              }).pipe(
+                  children.push({ kind, child, runtime });
+                }),
+              ).pipe(
                 Effect.tapError((error) =>
                   Effect.sync(() =>
                     engineStates.set(kind, {
@@ -1594,7 +1599,6 @@ export const make =
                       message: `The ${kind} engine could not start: ${error.message}`,
                     }),
                 ),
-                Effect.uninterruptible,
               );
             }
 

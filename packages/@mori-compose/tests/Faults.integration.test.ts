@@ -532,4 +532,54 @@ describe("a stop while a runtime prepares", () => {
       await s.close();
     }
   }, 60_000);
+
+  it.each(["start", "restart"] as const)(
+    "answers a stop and a deletion while an engine never finishes its %s",
+    async (stuck) => {
+      const time = clock();
+      const js = controlled(Engines.js, time);
+      const s = await open(
+        { "doc.mori": tier },
+        { engines: [controlled(Engines.sql, time).engine, js.engine] },
+      );
+      const never = new Promise<void>(() => {});
+      const starts = () => js.calls.filter((call) => call.operation === "start").length;
+
+      try {
+        const notebook = await s.notebook("doc.mori");
+
+        if (stuck === "restart") {
+          await notebook.start();
+        }
+        const before = starts();
+
+        js.inject({ operation: "start", kind: "hold", until: never });
+        const starting =
+          stuck === "restart" ? notebook.client.restart() : notebook.client.start();
+
+        await until(() => starts() > before);
+        const stopped = await notebook.client.stop();
+
+        expect(stopped.ok ? stopped.data.state.status : stopped.problem.type).toBe(
+          stuck === "restart" ? "ended" : "urn:marimo:problem:no-runtime",
+        );
+        await starting;
+        await notebook.start();
+        expect((await notebook.run("threshold")).state).toMatchObject({
+          outcome: { kind: "succeeded" },
+        });
+
+        js.inject({ operation: "start", kind: "hold", until: never });
+        const running = starts();
+
+        data(await notebook.client.restart());
+        await until(() => starts() > running);
+        data(await notebook.client.stop());
+        data(await notebook.client.delete());
+      } finally {
+        await s.close();
+      }
+    },
+    60_000,
+  );
 });

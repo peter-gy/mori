@@ -432,10 +432,13 @@ export interface Backend<Prepared = void> {
    * `runtime.start` with it and publishes nothing, or with a `BackendError`, which
    * publishes the runtime and ends it `failed` with the message.
    *
-   * The notebook calls it outside its control, so a command may run meanwhile. Two
-   * starts that arrive while one preparation runs share it. The scope closes once the
-   * runtime the preparation was handed to has ended, or at once when it was handed to
-   * none, so a release in the scope undoes a preparation no runtime adopted.
+   * The notebook calls it outside its control, so a command may run meanwhile, and
+   * begins it once the scope of every earlier preparation has closed. Starts that arrive
+   * while one preparation runs share it. A stop, the notebook's removal, and the last of
+   * those starts going away interrupt it, so let whatever may take long be interrupted.
+   * The scope closes once the runtime the preparation was handed to has ended, or at once
+   * when it was handed to none, so a release in the scope undoes a preparation no runtime
+   * adopted.
    */
   prepare(
     decisions: Readonly<Record<string, string>> | undefined,

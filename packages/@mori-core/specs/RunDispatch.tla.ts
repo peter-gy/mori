@@ -12,10 +12,11 @@
  *
  * The runtime's state is the shipped `internal/lifecycle.ts`, whose transitions the
  * actions take. A restart reserves a second runtime, which takes over once the first has
- * ended, as one does after a reset, and whose `start` the next holder of control sends. No runs go to it.
+ * ended, as one does after a reset. Its `start` goes out under control once it is
+ * prepared, which `Preparation.tla.ts` describes. No runs go to it.
  *
- * @covers packages/@mori-core/src/Notebook.ts a64adaf4e62c6a09
- * @covers packages/@mori-core/src/internal/lifecycle.ts 6ad76eabb62e57c9
+ * @covers packages/@mori-core/src/Notebook.ts 1efbbe0589d74aa2
+ * @covers packages/@mori-core/src/internal/lifecycle.ts 1e6039aa5f01c798
  * @covers packages/@mori-core/src/internal/executions.ts 469101175b868dfb
  * @bounds two runs, one restart or reset, each run accepted at most once
  * @module
@@ -109,8 +110,8 @@ const advance = (step: Lifecycle.Step<Lifecycle.State<string, string>, string>) 
   }
 };
 
-// Whether a command may take its step: decide() first sends a start the backend is owed.
-const commands = () => control === "free" && !(state._tag === "Starting" && state.owed);
+// Whether a command may take its step.
+const commands = () => control === "free";
 
 // cancelPending(), from interrupt, stop, and restart.
 const cancelPending = () => {
@@ -179,9 +180,9 @@ export const send = () => {
   control = "free";
 };
 
-// decide(): the next holder of control sends the start a replacement is owed.
+// launch(): sends the start a replacement is owed, once it is prepared.
 export const sendOwedStart = () => {
-  if (control !== "free" || state._tag !== "Starting" || !state.owed) {
+  if (!commands() || state._tag !== "Starting" || !state.owed) {
     return;
   }
   state = Lifecycle.claim(state);
@@ -213,10 +214,16 @@ export const interrupt = () => {
   cancelPending();
 };
 
-// stop(): drops a reserved replacement and cancels every pending run.
+// stop(): withdraws a replacement that still prepares, or stops the runtime, which drops
+// a reserved replacement, and cancels every pending run.
 export const stop = () => {
   const live = Lifecycle.live(state);
   if (!commands() || live === null) {
+    return;
+  }
+  if (live._tag === "Starting" && live.owed) {
+    // @ts-expect-error SAFETY: only the protocol's schemas make a timestamp.
+    advance(Lifecycle.withdraw(live, null, "t2"));
     return;
   }
   advance(Lifecycle.stop(live, null));

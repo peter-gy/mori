@@ -64,6 +64,62 @@ const world = Effect.fnUntraced(function* (
   return { host, handle, stream, instance };
 });
 
+/**
+ * A backend whose preparations record in `log` when each acquired and released what it
+ * holds, and do `work` for the nth one in between. A release takes as long as `releasing`.
+ */
+const holding =
+  (
+    log: Array<string>,
+    work: (nth: number) => Effect.Effect<void, Problems.DecisionRequiredProblem>,
+    releasing: Effect.Effect<void> = Effect.void,
+  ) =>
+  (backend: Backend.Backend<unknown>): Backend.Backend<unknown> => {
+    let made = 0;
+
+    return {
+      ...backend,
+      prepare: (decisions) =>
+        Effect.suspend(() => {
+          const nth = (made += 1);
+
+          return Effect.acquireRelease(
+            Effect.sync(() => log.push(`acquired ${nth}`)),
+            () =>
+              Effect.andThen(
+                releasing,
+                Effect.sync(() => log.push(`released ${nth}`)),
+              ),
+          ).pipe(Effect.andThen(work(nth)), Effect.andThen(backend.prepare(decisions)));
+        }),
+    };
+  };
+
+/** A notebook whose replacement, after a restart or a reset, prepares without end. */
+const replacing = Effect.fnUntraced(function* (replaced: "restart" | "reset") {
+  const log: Array<string> = [];
+  const entered = yield* Deferred.make<void>();
+  const w = yield* world({
+    wrap: holding(log, (nth) =>
+      nth === 2
+        ? Effect.andThen(Deferred.succeed(entered, undefined), Effect.never)
+        : Effect.void,
+    ),
+  });
+  const { runtime } = yield* w.host.start(call);
+
+  yield* w.handle.awaitRuntime(runtime.id);
+  yield* replaced === "restart" ? w.host.restart(call) : w.instance.reset("lost");
+  yield* Deferred.await(entered);
+  const replacement = yield* w.handle.runtime;
+
+  if (replacement === null || replacement.id === runtime.id) {
+    return yield* Effect.die(new Error("No replacement took over"));
+  }
+
+  return { ...w, log, replacement: replacement.id };
+});
+
 group("a runtime's preparation", () => {
   it.live("asks for a decision before it publishes a runtime", () =>
     Effect.gen(function* () {
@@ -249,6 +305,130 @@ group("a runtime's preparation", () => {
         detail: "No document n1",
       });
     }).pipe(Effect.scoped),
+  );
+
+  for (const replaced of ["restart", "reset"] as const) {
+    it.live(`cancels the preparation of a ${replaced}'s replacement for a stop`, () =>
+      Effect.gen(function* () {
+        const w = yield* replacing(replaced);
+        const stopped = yield* w.host
+          .stop({ ...call, key: "stop" })
+          .pipe(Effect.timeout(1000));
+
+        expect(stopped).toMatchObject({
+          id: w.replacement,
+          state: { status: "ended", outcome: { kind: "stopped" } },
+        });
+        // The backend never heard of the replacement, so it is sent no stop for it.
+        expect(w.instance.calls.filter((made) => made.includes(w.replacement))).toEqual(
+          [],
+        );
+
+        const again = yield* w.host.start({ ...call, key: "again" });
+
+        expect(again.started).toBe(true);
+        yield* w.handle.awaitRuntime(again.runtime.id);
+        expect((yield* w.handle.runtime)?.state.status).toBe("ready");
+        expect(w.log).toEqual([
+          "acquired 1",
+          "released 1",
+          "acquired 2",
+          "released 2",
+          "acquired 3",
+        ]);
+      }).pipe(Effect.scoped),
+    );
+
+    it.live(`removes a notebook while a ${replaced}'s replacement prepares`, () =>
+      Effect.gen(function* () {
+        const w = yield* replacing(replaced);
+
+        yield* w.host.removeNotebook(n1).pipe(Effect.timeout(1000));
+
+        expect(w.host.record(n1)).toBeUndefined();
+        expect(w.log).toEqual(["acquired 1", "released 1", "acquired 2", "released 2"]);
+      }).pipe(Effect.scoped),
+    );
+  }
+
+  it.live("discards a preparation once no start waits for it", () =>
+    Effect.gen(function* () {
+      const log: Array<string> = [];
+      const { host, handle, instance } = yield* world({
+        wrap: holding(log, () => Effect.sleep(50)),
+      });
+      const start = (kernel: string) =>
+        host.start({ ...call, body: { decisions: { kernel } } });
+      const leaving = yield* Effect.forkChild(start("old"));
+
+      yield* Effect.sleep(10);
+      yield* Fiber.interrupt(leaving);
+
+      const { runtime, started } = yield* start("new");
+
+      expect(started).toBe(true);
+      yield* handle.awaitRuntime(runtime.id);
+      expect(instance.decisions).toEqual([{ kernel: "new" }]);
+      expect(log).toEqual(["acquired 1", "released 1", "acquired 2"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("leaves a preparation to the starts that still wait for it", () =>
+    Effect.gen(function* () {
+      const log: Array<string> = [];
+      const { host, instance } = yield* world({
+        wrap: holding(log, () => Effect.sleep(50)),
+      });
+      const start = host.start({ ...call, body: { decisions: { kernel: "shared" } } });
+      const leaving = yield* Effect.forkChild(start);
+      const staying = yield* Effect.forkChild(start);
+
+      yield* Effect.sleep(10);
+      yield* Fiber.interrupt(leaving);
+
+      expect((yield* Fiber.join(staying)).started).toBe(true);
+      expect(instance.decisions).toEqual([{ kernel: "shared" }]);
+      expect(log).toEqual(["acquired 1"]);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live.each(["restart", "stop", "refusal"] as const)(
+    "begins no preparation before the one a %s gave up was released",
+    (given) =>
+      Effect.gen(function* () {
+        const log: Array<string> = [];
+        const { host, handle } = yield* world({
+          wrap: holding(
+            log,
+            (nth) =>
+              given === "refusal" && nth === 1
+                ? Effect.fail(
+                    new Problems.DecisionRequiredProblem({ decisions: [kernel] }),
+                  )
+                : Effect.void,
+            Effect.sleep(50),
+          ),
+        });
+        const first = yield* Effect.forkChild(Effect.option(host.start(call)));
+
+        // By now the first runtime is ready, or its preparation asked for a decision and
+        // is still releasing what it acquired.
+        yield* Effect.sleep(20);
+
+        if (given !== "refusal") {
+          yield* Fiber.join(first);
+        }
+        const next =
+          given === "restart"
+            ? yield* host.restart(call)
+            : yield* (given === "stop" ? host.stop(call) : Effect.void).pipe(
+                Effect.andThen(host.start(call)),
+                Effect.map(({ runtime }) => runtime),
+              );
+
+        yield* handle.awaitRuntime(next.id);
+        expect(log).toEqual(["acquired 1", "released 1", "acquired 2"]);
+      }).pipe(Effect.scoped),
   );
 
   it.live("tells who waits for a start at once when the runtime is stopping", () =>

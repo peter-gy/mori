@@ -49,7 +49,6 @@ type Step =
   | "answer"
   | "turn"
   | "grant"
-  | "claim"
   | "decision"
   | "entry"
   | "exit";
@@ -339,7 +338,7 @@ const prepare = Effect.fnUntraced(function* (
     case "owed start": {
       // The restart's stop returns without stopping, so the test ends the old runtime
       // while the notebook's lock is held: its end queues first, then a command that holds
-      // control, which finds the replacement's start owed once the lock is free.
+      // control, which the replacement's start waits for.
       w.gate.swallow = true;
       yield* w.host.restart(call);
 
@@ -353,11 +352,7 @@ const prepare = Effect.fnUntraced(function* (
  * and issues `issued` while the lock is still held, so it holds control as the
  * replacement's start becomes owed.
  */
-const owing = Effect.fnUntraced(function* (
-  w: World,
-  issued: Effect.Effect<void>,
-  behind?: (fiber: Fiber.Fiber<void>) => Effect.Effect<void>,
-) {
+const owing = Effect.fnUntraced(function* (w: World, issued: Effect.Effect<void>) {
   const runtime = w.entries
     .filter((entry) => entry.event === "runtime")
     .map((entry) => body<Protocol.Runtime>(entry))
@@ -376,11 +371,6 @@ const owing = Effect.fnUntraced(function* (
       const fiber = yield* Effect.forkChild(issued);
 
       yield* Effect.sleep(20);
-
-      if (behind !== undefined) {
-        yield* Effect.forkChild(behind(fiber));
-        yield* Effect.sleep(20);
-      }
 
       return fiber;
     }),
@@ -517,24 +507,6 @@ const interruptAt = Effect.fnUntraced(function* (
 
       return;
     }
-    case "claim": {
-      // A fiber waits for the lock behind the command, so it runs as the command
-      // releases the lock it claimed the owed start under, and interrupts it then.
-      const fiber = yield* owing(w, issued, (claimer) =>
-        lockOf(w.handle).withPermits(1)(
-          Effect.sync(() => {
-            if (claimer.pollUnsafe() === undefined) {
-              w.probe.hits += 1;
-              claimer.interruptUnsafe();
-            }
-          }),
-        ),
-      );
-
-      yield* Fiber.await(fiber).pipe(within(w, `${command} at its claim`));
-
-      return;
-    }
     case "decision":
     case "entry":
     case "exit": {
@@ -666,7 +638,7 @@ const steps: ReadonlyArray<readonly [Command, ReadonlyArray<Step>]> = [
 const cases: ReadonlyArray<Case> = steps.flatMap(([command, each]) =>
   each.flatMap((step): ReadonlyArray<Case> =>
     step === "turn"
-      ? Array.from({ length: command === "owed start" ? 65 : 9 }, (_, turns) => ({
+      ? Array.from({ length: 9 }, (_, turns) => ({
           command,
           step,
           turns,
@@ -687,20 +659,16 @@ const decisions: Record<Command, (entry: Records.Entry) => boolean> = {
   reply: (entry) => describe(entry) === "input:answered",
   run: (entry) => describe(entry) === "run:queued",
   execute: (entry) => describe(entry) === "run:queued",
-  // The replacement is published as the old runtime's end is applied, while the
-  // command that will send its start waits for the lock.
+  // The replacement is published as the old runtime's end is applied, while a command
+  // that holds control waits for the lock.
   "owed start": (entry) => describe(entry) === "runtime:starting",
 };
 
-/** The backend call each command makes, which the entry and exit probes watch. */
-const probed: Partial<Record<Command, string>> = { ...made, "owed start": "start" };
-
 const phases: ReadonlyArray<Case> = steps.flatMap(([command]) =>
-  (["grant", "claim", "decision", "entry", "exit"] as const).flatMap(
+  (["grant", "decision", "entry", "exit"] as const).flatMap(
     (step): ReadonlyArray<Case> =>
       (step === "grant" && command === "owed start") ||
-      (step === "claim" && command !== "owed start") ||
-      ((step === "entry" || step === "exit") && probed[command] === undefined)
+      ((step === "entry" || step === "exit") && made[command] === undefined)
         ? []
         : [{ command, step, turns: 0, name: `${command} at its ${step}` }],
   ),
@@ -716,14 +684,13 @@ group("an interrupted command", () => {
 
         if (step === "decision" || step === "entry" || step === "exit") {
           w.probe.at = step;
-          w.probe.call = probed[command] ?? null;
+          w.probe.call = made[command] ?? null;
           w.probe.event = decisions[command];
         }
         yield* interruptAt(w, command, issue, step, turns);
 
         if (
           step === "grant" ||
-          step === "claim" ||
           step === "decision" ||
           step === "entry" ||
           step === "exit"

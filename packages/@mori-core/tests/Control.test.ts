@@ -683,61 +683,50 @@ group("no backend command of one runtime overlaps one of the next", () => {
       }).pipe(Effect.scoped),
   );
 
-  it.live(
-    "sends a replacement's start ahead of a command that took control first",
-    () =>
-      Effect.gen(function* () {
-        const seen = trace();
-        // The engine ends a runtime on its own once its stop call returned.
-        const engine = reachable((context) =>
-          Effect.map(planning({ starts: false, ends: false })(context), (backend) => ({
-            ...backend,
-            stop: () => Effect.void,
-          })),
-        );
-        const { host, stream, runtime } = yield* ready(
-          traced(engine.backend, seen),
-          [],
-        );
-        const handle = yield* host.notebook(n1);
-        const replacement = yield* handle.restart(null);
+  it.live("never sends a replacement's start once a stop took control first", () =>
+    Effect.gen(function* () {
+      const seen = trace();
+      // The engine ends a runtime on its own once its stop call returned.
+      const engine = reachable((context) =>
+        Effect.map(planning({ starts: false, ends: false })(context), (backend) => ({
+          ...backend,
+          stop: () => Effect.void,
+        })),
+      );
+      const { host, stream, runtime } = yield* ready(traced(engine.backend, seen), []);
+      const handle = yield* host.notebook(n1);
+      const replacement = yield* handle.restart(null);
 
-        // With the notebook's lock held, the old runtime's end queues for it first, then a stop
-        // that holds control. So the notebook publishes the replacement while the stop
-        // waits, and the stop finds the replacement's start owed.
-        const stopping = yield* lockOf(handle).withPermits(1)(
-          Effect.gen(function* () {
-            yield* engine.report(Backend.Event.Stopped({ runtimeId: runtime.id }));
-            yield* Effect.sleep(50);
+      // With the notebook's lock held, the old runtime's end queues for it first, then a stop
+      // that holds control. So the notebook publishes the replacement while the stop
+      // waits, and the replacement's start waits for the control the stop holds.
+      const stopping = yield* lockOf(handle).withPermits(1)(
+        Effect.gen(function* () {
+          yield* engine.report(Backend.Event.Stopped({ runtimeId: runtime.id }));
+          yield* Effect.sleep(50);
 
-            const stopping = yield* Effect.forkChild(handle.stop(null));
+          const stopping = yield* Effect.forkChild(handle.stop(null));
 
-            yield* Effect.sleep(50);
+          yield* Effect.sleep(50);
 
-            return stopping;
-          }),
-        );
-        const answer = yield* Fiber.join(stopping);
+          return stopping;
+        }),
+      );
+      const answer = yield* Fiber.join(stopping);
 
-        expect(answer.id).toBe(replacement.id);
-        expect(
-          (yield* stream.until(
-            (entry) =>
-              describe(entry) === "runtime:stopping" &&
-              body<Protocol.Runtime>(entry).id === replacement.id,
-          )).some((entry) => describe(entry) === "runtime:starting"),
-        ).toBe(true);
-        expect(seen.calls).toEqual([
-          "start",
-          "start returned",
-          "stop",
-          "stop returned",
-          "start",
-          "start returned",
-          "stop",
-          "stop returned",
-        ]);
-      }).pipe(Effect.scoped),
+      expect(answer).toMatchObject({
+        id: replacement.id,
+        state: { status: "ended", outcome: { kind: "stopped" } },
+      });
+      expect(
+        (yield* stream.until(
+          (entry) =>
+            describe(entry) === "runtime:ended:stopped" &&
+            body<Protocol.Runtime>(entry).id === replacement.id,
+        )).some((entry) => describe(entry) === "runtime:starting"),
+      ).toBe(true);
+      expect(seen.calls).toEqual(["start", "start returned", "stop", "stop returned"]);
+    }).pipe(Effect.scoped),
   );
 
   it.live(

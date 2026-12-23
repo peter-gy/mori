@@ -500,14 +500,15 @@ runtime while an earlier one's shutdown is under way.
 From slice 2, starting has a preparation phase before anything is public. `@mori/core` calls
 `Backend.prepare(decisions)` outside the notebook lock and inside the request's receipt. The
 composite starts each needed engine's execution projection in a fixed order. Each child
-starts and joins the scope `prepare` returns in one uninterruptible step, so the scope's
-release stops every child the preparation started.
+joins the scope of `prepare` before it starts, so the scope's release stops every child the
+preparation started or was starting. An engine that never finishes starting holds up
+neither a stop nor a deletion.
 
-| During `prepare`                          | Answer to `runtime.start`                                                                                                  | Children                                                                                                                  |
-| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| every needed child answers `202` or `200` | `202`, with the public runtime `starting`. `@mori/core` then calls `start(runtimeId, prepared)`, which adopts the children | owned by the public runtime                                                                                               |
-| a `runtime.stop` arrives                  | `409 conflict`, and the stop answers `no-runtime`                                                                          | `prepare` is interrupted between children, and the children started so far are stopped before the next preparation begins |
-| a child fails to start                    | `202`, then `ended` with outcome `failed` and a message naming the engine                                                  | the others are stopped                                                                                                    |
+| During `prepare`                          | Answer to `runtime.start`                                                                                                  | Children                                                                                                             |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| every needed child answers `202` or `200` | `202`, with the public runtime `starting`. `@mori/core` then calls `start(runtimeId, prepared)`, which adopts the children | owned by the public runtime                                                                                          |
+| a `runtime.stop` arrives                  | `409 conflict`, and the stop answers `no-runtime`                                                                          | `prepare` is interrupted, and the children it started or was starting are stopped before the next preparation begins |
+| a child fails to start                    | `202`, then `ended` with outcome `failed` and a message naming the engine                                                  | the others are stopped                                                                                               |
 
 After the runtime is public:
 
@@ -528,7 +529,8 @@ differently keyed starts share one preparation. A `runtime.stop` during it cance
 preparation: the starts that share it answer `409 conflict`, the stop answers `no-runtime`,
 since no runtime is public yet, and `@mori/core` interrupts `prepare` and closes its scope,
 which stops what it acquired. The next preparation begins once that release has ended, so it
-never adopts a child runtime the cancelled one is still stopping.
+never adopts a child runtime the cancelled one is still stopping. A restart's replacement is
+public while it prepares, so a `runtime.stop` during that ends it `stopped` and answers with it.
 
 The composite asks for no decisions and forwards none, because no child can ask for one
 where the coordinator calls it. The SQL and JavaScript backends prepare nothing, marimo's

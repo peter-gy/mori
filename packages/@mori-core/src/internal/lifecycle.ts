@@ -60,8 +60,8 @@ export interface Starting<R> {
   /** The key of the request that started it. */
   readonly request: string | null;
   /**
-   * Whether the backend's `start` is still to go out, as for a replacement just
-   * published. The next holder of control sends it before anything else.
+   * Whether the backend's `start` is still to go out, as while a replacement prepares.
+   * The backend does not know the runtime until then.
    */
   readonly owed: boolean;
   readonly decisions: Decisions;
@@ -243,11 +243,29 @@ export const adopt = <P, R>(
   released: [],
 });
 
-/** Takes on sending the `start` a replacement is owed. */
+/** Takes on sending the `start` a prepared replacement is owed. */
 export const claim = <R>(state: Starting<R>): Starting<R> => ({
   ...state,
   owed: false,
 });
+
+/** Ends a runtime whose `start` never went out, for a stop, so no backend is asked to. */
+export function withdraw<R>(
+  { runtime, resources }: Starting<R>,
+  request: string | null,
+  at: Protocol.Timestamp,
+): Step<Ended, R> {
+  const withdrawn: In<"ended"> = {
+    ...runtime,
+    state: { status: "ended", ended_at: at, outcome: { kind: "stopped" } },
+  };
+
+  return {
+    state: { _tag: "Ended", runtime: withdrawn },
+    published: [put(withdrawn, request)],
+    released: [resources],
+  };
+}
 
 /** Publishes how far a start has come. */
 export function progress<R>(
@@ -352,8 +370,8 @@ export function restart<R>(
 }
 
 /**
- * Ends the runtime. The replacement a restart reserved takes over at once, and the
- * backend is then owed its `start`.
+ * Ends the runtime. The replacement a restart reserved takes over at once and prepares,
+ * and the backend is owed its `start` until then.
  */
 export function end<R>(
   state: Live<R>,
