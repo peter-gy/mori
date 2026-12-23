@@ -23,8 +23,8 @@ afterEach(async () => {
   }
 });
 
-/** A host with one notebook whose cell shows text, which only a browser draws. */
-const host = () => {
+/** A host with one notebook, `id`, whose cell shows text, which only a browser draws. */
+const host = (id = "n1") => {
   const mock = MockBackend.make();
   const projectId = Protocol.Schemas.ProjectId.make("p1");
   const seeded = Layer.effectDiscard(
@@ -43,7 +43,7 @@ const host = () => {
       );
       yield* service.registerNotebook({
         projectId,
-        id: Protocol.Schemas.NotebookId.make("n1"),
+        id: Protocol.Schemas.NotebookId.make(id),
         name: "Orders",
         cells: [
           {
@@ -79,7 +79,12 @@ async function serve() {
   cleanup.push(() => Effect.runPromise(Scope.close(scope, Exit.void)));
   return Effect.runPromise(
     Effect.gen(function* () {
-      const served = yield* serveHost({ host: host(), port: 0, discovery: false });
+      const running = yield* Scope.fork(scope);
+      const served = yield* serveHost({
+        host: host(),
+        port: 0,
+        discovery: false,
+      }).pipe(Scope.provide(running));
       const pages = yield* Queue.unbounded<"started" | "stopped">();
       const gate = yield* Deferred.make<void>();
       const renderer = yield* Layer.build(
@@ -121,17 +126,29 @@ async function serve() {
         ).token;
       });
       return {
+        /** Stops the host the gateway reaches. */
+        stop: () => Effect.runPromise(Scope.close(running, Exit.void)),
+        /** Serves another host in its place, whose notebook has another id. */
+        restart: () =>
+          Effect.runPromise(
+            serveHost({
+              host: host("n2"),
+              port: Number(new URL(served.api).port),
+              token: served.token,
+              discovery: false,
+            }).pipe(Scope.provide(scope)),
+          ),
         /** What the browser did next. */
         next: () => Effect.runPromise(Queue.take(pages)),
         seen: () => Effect.runPromise(Queue.size(pages)),
         draw: () => Effect.runPromise(Deferred.succeed(gate, undefined)),
-        render: (signal?: AbortSignal) =>
+        render: (signal?: AbortSignal, format: "png" | "html" = "png") =>
           fetch(`${gateway.origin}/api/hosts/lab/render`, {
             method: "POST",
             headers: { authorization: `Bearer ${session}`, origin: gateway.origin },
             body: JSON.stringify({
-              notebook: "n1",
-              show: { kind: "cell", cell: "notes" },
+              notebook: "Orders",
+              show: { kind: "cell", cell: "notes", format },
             }),
             signal: signal ?? null,
           }),
@@ -172,4 +189,23 @@ describe("a render request", () => {
     // One page drew the picture for both.
     expect(await served.seen()).toBe(0);
   });
+
+  it("draws nothing of a host that stopped, and draws again once one is back", async () => {
+    const served = await serve();
+    const render = () => served.render(undefined, "html");
+
+    expect((await render()).status).toBe(200);
+    await served.stop();
+    // The gateway learns that the stream ended a moment after the host does.
+    await expect
+      .poll(async () => (await render()).status, { timeout: 10_000, interval: 50 })
+      .toBe(503);
+    const refused = await render();
+    expect(await refused.json()).toMatchObject({
+      problem: { title: "The host does not answer" },
+    });
+
+    await served.restart();
+    expect((await render()).status).toBe(200);
+  }, 60_000);
 });

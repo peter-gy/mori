@@ -11,7 +11,7 @@
  * `prepare` and `commitBinding` are copied from the code, because the schemas they check
  * values with import Effect at runtime.
  *
- * @covers packages/@mori-core/src/Notebook.ts 3922e6a635fe1204
+ * @covers packages/@mori-core/src/Notebook.ts 4cd06c06d932d699
  * @covers packages/@mori-core/src/internal/bindings.ts f4f15c2642a490ca
  * @bounds two editors with one gesture each, one removal, one replacement of the runtime
  * @module

@@ -6,7 +6,9 @@
  * notebook's stream on the host with the host's own credentials, renders the state
  * the stream shows, and reads table rows through the same connection, so a render
  * needs nothing from the caller but the request. Streams stay open between renders
- * of the same notebook for {@link idle}, so a run of renders shares one. A request whose
+ * of the same notebook for {@link idle}, so a run of renders shares one. A render waits a
+ * moment for a stream that broke off, and otherwise says that the host does not answer
+ * rather than draw what the notebook held before. A request whose
  * caller leaves stops waiting, and its render stops with the last request that wants it.
  *
  * @example
@@ -30,6 +32,9 @@ import { RenderProblem } from "./Render.ts";
 
 /** How long a notebook's stream stays open after its last render. */
 export const idle = Duration.seconds(30);
+
+/** How long a render waits for a stream that broke off to catch up again. */
+const recovery = Duration.seconds(3);
 
 /** The host a request renders on, with the credentials the gateway holds for it. */
 export interface Host {
@@ -82,6 +87,15 @@ const unreachable = (detail: string) =>
     title: "The notebook stream did not open",
     detail,
     next: "Check the host is still running, then render again.",
+  });
+
+/** A stream opened for an earlier render no longer follows its host. */
+const stale = () =>
+  new RenderProblem({
+    title: "The host does not answer",
+    detail: `The document's stream ended and did not come back within ${Duration.format(recovery)}.`,
+    next: "Check the host is still running, then render again.",
+    status: 503,
   });
 
 interface Opened {
@@ -198,6 +212,39 @@ export const make: Effect.Effect<Handler, never, Render.Service | Scope.Scope> =
       idleTimeToLive: idle,
     });
 
+    /** The stream of `key`, once it shows what the notebook holds now. */
+    const followed = (key: StreamKey) =>
+      RcMap.get(streams, key).pipe(
+        Effect.tap(({ session }) =>
+          Effect.tryPromise({
+            try: (signal) =>
+              session.waitFor(
+                (state) => state.status === "connected" && state.phase === "live",
+                Duration.toMillis(recovery),
+                signal,
+              ),
+            catch: stale,
+          }),
+        ),
+      );
+
+    /** Opens the stream anew when it ended, as for a host that came back with new ids. */
+    const current = (key: StreamKey) =>
+      followed(key).pipe(
+        Effect.catch((error) =>
+          Effect.gen(function* () {
+            const { session } = yield* RcMap.get(streams, key);
+
+            if (session.state.status !== "closed") {
+              return yield* error;
+            }
+            yield* RcMap.invalidate(streams, key);
+
+            return yield* followed(key);
+          }),
+        ),
+      );
+
     const answer = Effect.fnUntraced(function* (
       host: Host,
       text: string,
@@ -217,7 +264,7 @@ export const make: Effect.Effect<Handler, never, Render.Service | Scope.Scope> =
       const key = keyOf(host, notebook, attachment);
       return yield* Effect.scoped(
         Effect.gen(function* () {
-          const opened = yield* RcMap.get(streams, key);
+          const opened = yield* current(key);
           const snapshot = yield* placed(
             host,
             Snapshot.fromState(opened.session.state),
