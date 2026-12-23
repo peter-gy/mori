@@ -96,7 +96,7 @@ mori query <document> $'%%js\nfee * 12'
 
 ### Audit a document
 
-`mori audit <document>` prints the report and runs stale cells when the runtime is ready. Use `--no-run` to inspect existing results. Add `--patch` to create or replace the `mori_audit` summary in a marimo, Python, SQL or composite document. If someone changes that cell during the audit, their edit stays in place and the report still prints.
+`mori audit <document>` prints the report and runs stale cells when the runtime is ready. Use `--no-run` to inspect existing results. Add `--patch` to create or replace the `mori_audit` summary in a marimo, Python, SQL or composite document. If someone changes that cell during the audit, their edit stays in place and the report still prints. If they only change the order, the audit tries the insertion again. A document that permits `notebook.emit` also gets the report as a `mori.audit.completed` event, which every attached client receives.
 
 ### Connect to a host
 

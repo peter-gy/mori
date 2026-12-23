@@ -1,5 +1,6 @@
 {
   "apps/@mori-cli/tests/Agent.integration.test.ts": 105.9,
+  "apps/@mori-cli/tests/AuditorAgent.integration.test.ts": 0.5,
   "apps/@mori-cli/tests/CatalogOverview.browser.test.ts": 15,
   "apps/@mori-cli/tests/CellOrder.browser.test.ts": 8.2,
   "apps/@mori-cli/tests/CellStability.browser.test.ts": 36.7,
@@ -36,7 +37,6 @@
   "apps/@mori-web/tests/SqlCompletions.play.test.ts": 0.3,
   "apps/@mori-web/tests/SqlEditing.test.ts": 0,
   "examples/hosts/arithmetic.integration.test.ts": 0.4,
-  "packages/@mori-clients/tests/AuditorAgent.integration.test.ts": 0.5,
   "packages/@mori-clients/tests/Freshness.integration.test.ts": 0.6,
   "packages/@mori-clients/tests/MarimoSyntax.test.ts": 0,
   "packages/@mori-clients/tests/RuntimeFreshness.integration.test.ts": 0.9,

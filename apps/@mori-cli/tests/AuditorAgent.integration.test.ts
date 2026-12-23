@@ -1,11 +1,11 @@
 import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import * as AuditorAgent from "../src/AuditorAgent.ts";
-import * as Freshness from "../src/Freshness.ts";
-import * as Session from "../src/Session.ts";
-import * as MarimoSyntax from "../src/MarimoSyntax.ts";
-import { notebookId, serve, token } from "./fixtures.ts";
-import type { Served } from "./fixtures.ts";
+import * as Freshness from "@mori/clients/Freshness";
+import * as Session from "@mori/clients/Session";
+import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
+import { notebookId, serve, token } from "@mori/clients/testing/Served";
+import type { Served } from "@mori/clients/testing/Served";
 
 const cleanup: Array<() => void | Promise<void>> = [];
 

@@ -8,13 +8,13 @@
  */
 import type { NotebookStreamEvent } from "@mori/clients/Client";
 import * as AsciiGraph from "@mori/clients/AsciiGraph";
-import * as AuditorAgent from "@mori/clients/AuditorAgent";
 import * as Edit from "@mori/clients/Edit";
 import * as Freshness from "@mori/clients/Freshness";
 import * as Graph from "@mori/clients/Graph";
 import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
 import * as Session from "@mori/clients/Session";
 import { Effect, Result } from "effect";
+import * as AuditorAgent from "./AuditorAgent.ts";
 import * as Connect from "./Connect.ts";
 import * as Signals from "./Signals.ts";
 import { clip, color, media, paint, table, terminalLabel } from "./Terminal.ts";

@@ -21,7 +21,7 @@
  * @example
  * ```ts
  * import { Effect } from "effect";
- * import * as AuditorAgent from "@mori/clients/AuditorAgent";
+ * import * as AuditorAgent from "./AuditorAgent.ts";
  *
  * const report = await Effect.runPromise(
  *   AuditorAgent.audit({ url, token, notebookId: "n1" }),
@@ -33,20 +33,20 @@
  */
 import type { NotebookClient, Result as Reply } from "@mori/clients/Client";
 import { Effect, Result, Schema } from "effect";
-import * as Edit from "./Edit.ts";
-import * as Freshness from "./Freshness.ts";
-import * as Graph from "./Graph.ts";
-import * as Session from "./Session.ts";
-import * as MarimoSyntax from "./MarimoSyntax.ts";
+import * as Edit from "@mori/clients/Edit";
+import * as Freshness from "@mori/clients/Freshness";
+import * as Graph from "@mori/clients/Graph";
+import * as Session from "@mori/clients/Session";
+import * as MarimoSyntax from "@mori/clients/MarimoSyntax";
 
 /** The custom event type the auditor publishes its report under. */
 export const eventType = "mori.audit.completed";
 
 /** How many runs the auditor starts at most while stale cells remain. */
-export const convergencePasses = 3;
+const convergencePasses = 3;
 
 /** The auditor could not finish, because a request or a wait failed. */
-export class AuditError extends Schema.TaggedError<AuditError>()("AuditError", {
+class AuditError extends Schema.TaggedError<AuditError>()("AuditError", {
   message: Schema.String,
   cause: Schema.Defect(),
 }) {}
@@ -157,7 +157,7 @@ export interface Findings {
 }
 
 /** A connected auditor whose steps can run one at a time. */
-export interface Auditor {
+interface Auditor {
   readonly session: Session.NotebookSession;
   readonly summaryCell: string;
   /** Audits the notebook as the session last saw it. */
@@ -202,7 +202,7 @@ const accepted = <
       );
 
 /** The stale cells in dependency order: parents before the cells that read them. */
-export function runOrder(findings: Findings): ReadonlyArray<string> {
+function runOrder(findings: Findings): ReadonlyArray<string> {
   const layer = new Map(findings.graph.nodes.map((node) => [node.id, node.layer]));
 
   return [...findings.stale].sort((a, b) => (layer.get(a) ?? 0) - (layer.get(b) ?? 0));
@@ -213,10 +213,7 @@ export function runOrder(findings: Findings): ReadonlyArray<string> {
  *
  * Ignores the summary cell, whose content is the previous report.
  */
-export function inspect(
-  state: Session.NotebookState,
-  summaryCell = "mori_audit",
-): Findings {
+function inspect(state: Session.NotebookState, summaryCell = "mori_audit"): Findings {
   const order = Session.cells(state)
     .map((cell) => cell.id)
     .filter((id) => id !== summaryCell);
@@ -315,7 +312,7 @@ export function report(
 }
 
 /** The Markdown the summary cell shows for a report. */
-export function summarize(report: Report): string {
+function summarize(report: Report): string {
   const rows = report.cells.map(
     (cell) => `| \`${cell.name}\` | ${cell.freshness} | ${cell.detail ?? ""} |`,
   );
