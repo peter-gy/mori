@@ -120,6 +120,58 @@ describe("value read authority", () => {
   });
 });
 
+describe("percent-encoded paths", () => {
+  // The host offers these to notebooks, and `n1` permits none of them.
+  const reads: ReadonlyArray<readonly [string, string, RequestInit]> = [
+    ["mori.value.read", "/value?name=x&execution_id=e1&update=0", {}],
+    ["mori.output.read", "/outputs/o1/text?revision=r1", {}],
+    [
+      "mori.relation.query",
+      "/executions/e1/query",
+      json({ revision: "r1", query: { kind: "page", offset: 0, limit: 1 } }),
+    ],
+    [
+      "mori.relation.export",
+      "/executions/e1/export",
+      json({ revision: "r1", format: "parquet", selection: {} }),
+    ],
+  ];
+
+  it.each(reads)("checks %s for the notebook an encoded id names", async (...read) => {
+    const [operation, path, init] = read;
+    const request = serve({}, {}, ["notebook.edit"]);
+    const extension = operation.split(".").slice(0, 2).join(".");
+    const at = (id: string) =>
+      request(`/extensions/${extension}/notebooks/${id}${path}`, init);
+
+    expect((await at("n1")).status).toBe(403);
+    expect((await at("%6E1")).status).toBe(403);
+    expect((await at("%6e%31")).status).toBe(403);
+    // Only one decoding applies, so this names the notebook `%6E1`, which is not here.
+    expect((await at("%256E1")).status).not.toBe(403);
+  });
+
+  it("answers an encoded id as the plain one when the notebook permits the operation", async () => {
+    const request = serve();
+    const edited = await request("/notebooks/%6E1/edits", json({ changes: [] }));
+
+    expect(edited.status).toBe(200);
+  });
+
+  it("answers 404 for an escape that decodes to nothing", async () => {
+    const request = serve();
+
+    for (const id of ["%", "%zz", "%ff", "n1%"]) {
+      const response = await request(`/notebooks/${id}/edits`, json({ changes: [] }));
+
+      expect(response.status, id).toBe(404);
+      expect(await problem(response)).toMatchObject({
+        type: "urn:marimo:problem:not-found",
+      });
+    }
+  });
+});
+
 function withBindings(
   applyValue: (
     value: unknown,

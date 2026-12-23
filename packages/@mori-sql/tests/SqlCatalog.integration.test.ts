@@ -11,6 +11,7 @@ type Host = Awaited<ReturnType<typeof setup>>;
 const endpoint = (s: Host, id: string = s.handle.id) =>
   `${s.url}/extensions/mori.sql/notebooks/${id}/catalog`;
 const headers = { authorization: "Bearer local-sql" };
+const ran = () => Effect.die("A SQL read ran before permission was checked");
 
 async function catalog(s: Host) {
   const response = await fetch(endpoint(s), { headers });
@@ -183,7 +184,7 @@ describe.each(["duckdb", "sqlite"] as const)("%s SQL catalog", (engine) => {
     }
   });
 
-  it("checks the notebook's catalog permission before reading metadata", async () => {
+  it("checks the notebook's permission before any read, however its id is encoded", async () => {
     const s = await setup(engine);
     try {
       const { backend } = MockBackend.make();
@@ -197,16 +198,45 @@ describe.each(["duckdb", "sqlite"] as const)("%s SQL catalog", (engine) => {
               Effect.map((base) => ({
                 ...base,
                 services: Context.make(Features.SqlEngine, {
-                  catalog: () =>
-                    Effect.die("The catalog reader ran before permission was checked"),
+                  catalog: ran,
+                  queryCatalog: ran,
+                  preview: ran,
+                  selection: ran,
                 }),
               })),
             ),
         }),
       );
-      expect(await fetch(endpoint(s, restricted.id), { headers })).toMatchObject({
-        status: 403,
+      const encoded = Buffer.from(restricted.id)
+        .toString("hex")
+        .replaceAll(/../g, "%$&");
+      const send = (body: unknown) => ({
+        method: "POST",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify(body),
       });
+      const reads: ReadonlyArray<readonly [string, RequestInit]> = [
+        ["catalog", { headers }],
+        [
+          "catalog/query",
+          send({
+            reference: '"main"."t"',
+            revision: "r1",
+            query: { kind: "page", offset: 0, limit: 1 },
+          }),
+        ],
+        ["preview", send({ code: "SELECT 1" })],
+        ["executions/e1/selection", send({ revision: "r1", selection: {} })],
+      ];
+      for (const id of [restricted.id, encoded]) {
+        for (const [read, init] of reads) {
+          const response = await fetch(
+            `${s.url}/extensions/mori.sql/notebooks/${id}/${read}`,
+            init,
+          );
+          expect(response.status, `${read} of ${id}`).toBe(403);
+        }
+      }
     } finally {
       await s.close();
     }

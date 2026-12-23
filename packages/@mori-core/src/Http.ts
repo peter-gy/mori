@@ -129,12 +129,24 @@ const compile = (api: Protocol.Routes): ReadonlyArray<Route> =>
     ),
   }));
 
-/** The route a path and method name, or why none does. */
+/** The parameters a path matched, decoded as the handlers read them, or null when one is malformed. */
+function decoded(groups: Readonly<Record<string, string>>) {
+  try {
+    return Object.fromEntries(
+      Object.entries(groups).map(([name, value]) => [name, decodeURIComponent(value)]),
+    );
+  } catch {
+    return null;
+  }
+}
+
+/** The route a path and method name with its parameters, or why none does. */
 function route(routes: ReadonlyArray<Route>, method: string, pathname: string) {
   const candidates = routes.flatMap((candidate) => {
     const match = candidate.pattern.exec(pathname);
+    const params = match && decoded(match.groups ?? {});
 
-    return match ? [{ ...candidate, params: match.groups ?? {} }] : [];
+    return params ? [{ ...candidate, params }] : [];
   });
 
   if (candidates.length === 0) {
