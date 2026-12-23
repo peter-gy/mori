@@ -102,7 +102,7 @@ describe("rendering a cell", () => {
   it.layer(RenderLive)((it) => {
     it.effect("draws an SVG output with resvg at twice its CSS size", () =>
       Effect.gen(function* () {
-        const rendered = yield* render({ cell: "scene" });
+        const rendered = yield* render({ show: { kind: "cell", cell: "scene" } });
         expect(rendered.metadata).toMatchObject({
           format: "png",
           renderer: "resvg",
@@ -120,7 +120,9 @@ describe("rendering a cell", () => {
       "finds a cell by a variable it defines and treats a lone inline SVG as SVG",
       () =>
         Effect.gen(function* () {
-          const rendered = yield* render({ cell: "figure", width: 240 });
+          const rendered = yield* render({
+            show: { kind: "cell", cell: "figure", width: 240 },
+          });
           expect(rendered.metadata.target).toMatchObject({ kind: "cell", id: "chart" });
           expect(rendered.metadata.renderer).toBe("resvg");
           expect(Png.size(rendered.data)).toEqual({ width: 480, height: 270 });
@@ -129,7 +131,7 @@ describe("rendering a cell", () => {
 
     it.effect("passes a PNG through unchanged", () =>
       Effect.gen(function* () {
-        const rendered = yield* render({ cell: "plot" });
+        const rendered = yield* render({ show: { kind: "cell", cell: "plot" } });
         expect(rendered.metadata).toMatchObject({
           renderer: "image",
           width: 2,
@@ -141,14 +143,17 @@ describe("rendering a cell", () => {
 
     it.effect("cuts a tall output into bands at the long edge", () =>
       Effect.gen(function* () {
-        const first = yield* render({ cell: "strip" });
+        const first = yield* render({ show: { kind: "cell", cell: "strip" } });
         expect(first.metadata).toMatchObject({
           width: 800,
           height: 1568,
           clipped: true,
           next_offset: 784,
         });
-        const second = yield* render({ cell: "strip", offset: 784 });
+        const second = yield* render({
+          show: { kind: "cell", cell: "strip" },
+          offset: 784,
+        });
         expect(second.metadata).toMatchObject({ height: 832, clipped: false });
         expect(second.metadata.key).not.toBe(first.metadata.key);
       }),
@@ -156,7 +161,9 @@ describe("rendering a cell", () => {
 
     it.effect("returns an SVG output's own document as svg", () =>
       Effect.gen(function* () {
-        const rendered = yield* render({ cell: "chart", format: "svg" });
+        const rendered = yield* render({
+          show: { kind: "cell", cell: "chart", format: "svg" },
+        });
         expect(rendered.metadata.mime_type).toBe("image/svg+xml");
         expect(new TextDecoder().decode(rendered.data)).toContain(
           "<title>Fireflies at dusk</title>",
@@ -166,14 +173,18 @@ describe("rendering a cell", () => {
 
     it.effect("saves Markdown and errors as a standalone HTML document", () =>
       Effect.gen(function* () {
-        const notes = yield* render({ cell: "notes", format: "html" });
+        const notes = yield* render({
+          show: { kind: "cell", cell: "notes", format: "html" },
+        });
         const page = new TextDecoder().decode(notes.data);
         expect(notes.metadata.mime_type).toBe("text/html");
         expect(page).toMatch(/<h1[^>]*>Coffee<\/h1>/);
         expect(page).toContain("--surface");
         expect(page).not.toContain("<script");
         expect(notes.metadata.alt).toBe("notes: Coffee Cups by hour.");
-        const broken = yield* render({ cell: "broken", format: "html" });
+        const broken = yield* render({
+          show: { kind: "cell", cell: "broken", format: "html" },
+        });
         expect(new TextDecoder().decode(broken.data)).toContain("ValueError: no cups");
         expect(broken.metadata.alt).toBe("broken failed with ValueError: no cups");
       }),
@@ -181,7 +192,9 @@ describe("rendering a cell", () => {
 
     it.effect("says why a skipped cell shows nothing, and which cell failed", () =>
       Effect.gen(function* () {
-        const after = yield* render({ cell: "after", format: "html" });
+        const after = yield* render({
+          show: { kind: "cell", cell: "after", format: "html" },
+        });
         const why = "Skipped: broken failed upstream with ValueError: no cups";
         expect(new TextDecoder().decode(after.data)).toContain(why);
         expect(after.metadata.alt).toBe(`after: ${why}`);
@@ -191,19 +204,23 @@ describe("rendering a cell", () => {
 
     it.effect("says what to do when an output needs a browser it doesn't have", () =>
       Effect.gen(function* () {
-        const problem = yield* Effect.flip(render({ cell: "notes" }));
+        const problem = yield* Effect.flip(
+          render({ show: { kind: "cell", cell: "notes" } }),
+        );
         expect(problem.title).toBe("This output needs a browser to render");
       }),
     );
 
     it.effect("draws a Vega-Lite chart as SVG, titled from its spec", () =>
       Effect.gen(function* () {
-        const rendered = yield* render({ cell: "altair" });
+        const rendered = yield* render({ show: { kind: "cell", cell: "altair" } });
         expect(rendered.metadata).toMatchObject({
           renderer: "resvg",
           alt: "Cups by hour",
         });
-        const svg = yield* render({ cell: "altair", format: "svg" });
+        const svg = yield* render({
+          show: { kind: "cell", cell: "altair", format: "svg" },
+        });
         expect(new TextDecoder().decode(svg.data)).toContain(
           "<title>Cups by hour</title>",
         );
@@ -212,7 +229,7 @@ describe("rendering a cell", () => {
 
     it.effect("draws the SVG a bundle carries beside its HTML", () =>
       Effect.gen(function* () {
-        const rendered = yield* render({ cell: "charted" });
+        const rendered = yield* render({ show: { kind: "cell", cell: "charted" } });
         expect(rendered.metadata).toMatchObject({
           renderer: "resvg",
           alt: "Fireflies at dusk. Twelve lights over a field",
@@ -222,16 +239,25 @@ describe("rendering a cell", () => {
 
     it.effect("names an unknown cell", () =>
       Effect.gen(function* () {
-        const problem = yield* Effect.flip(render({ cell: "missing" }));
+        const problem = yield* Effect.flip(
+          render({ show: { kind: "cell", cell: "missing" } }),
+        );
         expect(problem.title).toBe("Unknown cell");
       }),
     );
 
     it.effect("keeps a render by what it depends on, and answers it again", () =>
       Effect.gen(function* () {
-        const light = yield* render({ cell: "scene", width: 300 });
-        const again = yield* render({ cell: "scene", width: 300 });
-        const dark = yield* render({ cell: "scene", width: 300, theme: "dark" });
+        const light = yield* render({
+          show: { kind: "cell", cell: "scene", width: 300 },
+        });
+        const again = yield* render({
+          show: { kind: "cell", cell: "scene", width: 300 },
+        });
+        const dark = yield* render({
+          show: { kind: "cell", cell: "scene", width: 300 },
+          theme: "dark",
+        });
         expect(light.metadata.cached).toBe(false);
         expect(again.metadata).toEqual({ ...light.metadata, cached: true });
         expect(again.data).toEqual(light.data);
@@ -242,7 +268,9 @@ describe("rendering a cell", () => {
 
     it.effect("draws a large picture at one device pixel per CSS pixel", () =>
       Effect.gen(function* () {
-        const rendered = yield* render({ cell: "noise", width: 760 });
+        const rendered = yield* render({
+          show: { kind: "cell", cell: "noise", width: 760 },
+        });
         expect(rendered.metadata.bytes).toBeLessThanOrEqual(Render.maxBytes);
         expect(rendered.metadata.scale).toBe(1);
         expect(rendered.metadata.notes.join(" ")).toContain("one device pixel");
@@ -290,16 +318,18 @@ describe("an SVG that crashes resvg", () => {
       );
       expect(crash).toMatchObject({ _tag: "@mori/render/Crashed" });
       expect(crash.detail).toContain("resvg panicked");
-      expect((yield* render({ cell: "scene" })).metadata.renderer).toBe("resvg");
+      expect(
+        (yield* render({ show: { kind: "cell", cell: "scene" } })).metadata.renderer,
+      ).toBe("resvg");
     }).pipe(Effect.provide(RenderLive), Effect.provide(Raster.layerSvg)),
   );
 
   it.effect("draws the output in the browser instead", () =>
     Effect.gen(function* () {
       const browser = pages();
-      const rendered = yield* render({ cell: "physics", width: 900 }).pipe(
-        Effect.provide(drawingIn(browser.page)),
-      );
+      const rendered = yield* render({
+        show: { kind: "cell", cell: "physics", width: 900 },
+      }).pipe(Effect.provide(drawingIn(browser.page)));
       expect(rendered.metadata).toMatchObject({ format: "png", renderer: "chromium" });
       expect(rendered.metadata.alt).toBe(
         "Bouncing balls at gravity 240. 7 balls of radius 12 units in a 640 by 280 box, losing 14% of their speed at each bounce.",
@@ -311,7 +341,9 @@ describe("an SVG that crashes resvg", () => {
 
   it.effect("says why when no browser can draw it either", () =>
     Effect.gen(function* () {
-      const problem = yield* Effect.flip(render({ cell: "physics", width: 900 }));
+      const problem = yield* Effect.flip(
+        render({ show: { kind: "cell", cell: "physics", width: 900 } }),
+      );
       expect(problem.title).toBe("The SVG did not render");
       expect(problem.detail).toContain("resvg");
     }).pipe(Effect.provide(RenderLive)),
@@ -339,7 +371,7 @@ const glance = (snapshot: typeof fixture) =>
     renderer.render({
       target: { host: "h", notebook: "n" },
       snapshot,
-      request: { frame: "glance" },
+      request: { show: { kind: "frame", frame: "glance" } },
     }),
   );
 
@@ -375,7 +407,7 @@ describe("a frame's picture", () => {
         renderer.render({
           target: { host: "h", notebook: "n" },
           snapshot,
-          request: { frame: "glance" },
+          request: { show: { kind: "frame", frame: "glance" } },
         });
       const narrow = yield* Effect.forkChild(draw(framed(400)));
       yield* Effect.yieldNow;
@@ -513,27 +545,32 @@ describe("a picture's key", () => {
     "follows the edges a canvas draws and the operations its tables read by",
     () =>
       Effect.gen(function* () {
-        const canvas = yield* key(base, { canvas: true });
-        const unlinked = yield* key({ ...base, edges: [] }, { canvas: true });
+        const canvas = yield* key(base, { show: { kind: "canvas" } });
+        const unlinked = yield* key(
+          { ...base, edges: [] },
+          { show: { kind: "canvas" } },
+        );
         expect(unlinked.key).not.toBe(canvas.key);
-        const queried = yield* key(table(["mori.relation.query"]), { canvas: true });
-        const plain = yield* key(table([]), { canvas: true });
+        const queried = yield* key(table(["mori.relation.query"]), {
+          show: { kind: "canvas" },
+        });
+        const plain = yield* key(table([]), { show: { kind: "canvas" } });
         expect(plain.key).not.toBe(queried.key);
       }),
   );
 
-  it.effect("changes with whatever the page is given, and with nothing else", () =>
-    Effect.gen(function* () {
-      const drawable = {
-        ...base,
-        cells: base.cells.filter(({ id }) => id === "notes"),
-      };
-      const requests: ReadonlyArray<Api.Request> = [
-        { cell: "notes" },
-        { frame: "glance" },
-        { canvas: true },
-      ];
-      for (const asked of requests) {
+  it.effect.each<Api.Request>([
+    { show: { kind: "cell", cell: "notes" } },
+    { show: { kind: "frame", frame: "glance" } },
+    { show: { kind: "canvas" } },
+  ])(
+    "changes with whatever the page is given, and with nothing else ($show.kind)",
+    (asked) =>
+      Effect.gen(function* () {
+        const drawable = {
+          ...base,
+          cells: base.cells.filter(({ id }) => id === "notes"),
+        };
         const first = yield* key(drawable, asked);
         for (const { field, snapshot } of variants(drawable)) {
           const next = yield* key(snapshot, asked);
@@ -545,14 +582,18 @@ describe("a picture's key", () => {
             expect(next.key, field).toBe(first.key);
           }
         }
-      }
-    }),
+      }),
   );
 
   it.effect("changes with the web build that draws the page", () =>
     Effect.gen(function* () {
-      const before = yield* key(base, { frame: "glance" });
-      const after = yield* key(base, { frame: "glance" }, pages(), "newer");
+      const before = yield* key(base, { show: { kind: "frame", frame: "glance" } });
+      const after = yield* key(
+        base,
+        { show: { kind: "frame", frame: "glance" } },
+        pages(),
+        "newer",
+      );
       expect(after.key).not.toBe(before.key);
     }),
   );
@@ -560,11 +601,15 @@ describe("a picture's key", () => {
   it.effect("changes once an HTTP response outlives its lifetime", () =>
     Effect.gen(function* () {
       const snapshot = notebook([{ id: "orders", output: fetched }]);
-      const fresh = yield* key(snapshot, { cell: "orders" });
+      const fresh = yield* key(snapshot, { show: { kind: "cell", cell: "orders" } });
       yield* TestClock.adjust("9 minutes");
-      expect((yield* key(snapshot, { cell: "orders" })).key).toBe(fresh.key);
+      expect(
+        (yield* key(snapshot, { show: { kind: "cell", cell: "orders" } })).key,
+      ).toBe(fresh.key);
       yield* TestClock.adjust("2 minutes");
-      expect((yield* key(snapshot, { cell: "orders" })).key).not.toBe(fresh.key);
+      expect(
+        (yield* key(snapshot, { show: { kind: "cell", cell: "orders" } })).key,
+      ).not.toBe(fresh.key);
     }),
   );
 });
@@ -578,7 +623,7 @@ describe("a picture whose data did not load", () => {
       const draw = renderer.render({
         target: { host: "h", notebook: "n" },
         snapshot: fixture,
-        request: { cell: "notes" },
+        request: { show: { kind: "cell", cell: "notes" } },
       });
       const partial = yield* draw;
       expect(partial.metadata).toMatchObject({ partial: true, cached: false });
@@ -608,7 +653,7 @@ describe("a picture whose data did not load", () => {
       const draw = renderer.render({
         target: { host: "h", notebook: "n" },
         snapshot: table(["mori.relation.query"]),
-        request: { cell: "sales", format: "html" },
+        request: { show: { kind: "cell", cell: "sales", format: "html" } },
       });
       const partial = yield* draw;
       expect(partial.metadata).toMatchObject({ partial: true, cached: false });
@@ -635,7 +680,7 @@ describe("a render nobody waits for", () => {
       const draw = renderer.render({
         target: { host: "h", notebook: "n" },
         snapshot: framed(400),
-        request: { frame: "glance" },
+        request: { show: { kind: "frame", frame: "glance" } },
       });
       const first = yield* Effect.forkChild(draw);
       yield* Deferred.await(started);

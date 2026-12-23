@@ -180,13 +180,13 @@ describe("one edit model", () => {
       (
         await agent(served, "notebook_read", {
           notebook: "agent",
-          cells: ["growth", "forecast"],
+          view: { kind: "cells", cells: ["growth", "forecast"] },
         })
       ).ok,
     ).toBe(true);
     const edited = await agent(served, "notebook_edit", {
       notebook: "agent",
-      changes: [replace],
+      edit: { kind: "cells", changes: [replace] },
     });
     expect(edited.ok, edited.output).toBe(true);
     await Commands.query(
@@ -230,13 +230,17 @@ describe("one edit model", () => {
       (
         await agent(served, "notebook_read", {
           notebook: "agent",
-          cells: ["growth", "forecast"],
+          view: { kind: "cells", cells: ["growth", "forecast"] },
         })
       ).ok,
     ).toBe(true);
     expect(
-      (await agent(served, "notebook_edit", { notebook: "agent", changes: [create] }))
-        .ok,
+      (
+        await agent(served, "notebook_edit", {
+          notebook: "agent",
+          edit: { kind: "cells", changes: [create] },
+        })
+      ).ok,
     ).toBe(true);
     const [webCreate, agentCreate] = edits.slice(3).map((edit) => edit.body);
     expect(webCreate).toEqual(agentCreate);
@@ -287,7 +291,7 @@ describe("a change another client made first", () => {
       (
         await agent(served, "notebook_read", {
           notebook: "n1",
-          cells: ["growth", "forecast"],
+          view: { kind: "cells", cells: ["growth", "forecast"] },
         })
       ).ok,
     ).toBe(true);
@@ -295,9 +299,12 @@ describe("a change another client made first", () => {
 
     const refused = await agent(served, "notebook_edit", {
       notebook: "n1",
-      changes: [
-        { kind: "replace_cell", cell: { id: "growth", code: "let growth = 11" } },
-      ],
+      edit: {
+        kind: "cells",
+        changes: [
+          { kind: "replace_cell", cell: { id: "growth", code: "let growth = 11" } },
+        ],
+      },
     });
     expect(refused.ok).toBe(false);
     const failure = Schema.decodeUnknownSync(
@@ -316,7 +323,7 @@ describe("a change another client made first", () => {
       (
         await agent(served, "notebook_read", {
           notebook: "n1",
-          cells: ["growth", "forecast"],
+          view: { kind: "cells", cells: ["growth", "forecast"] },
         })
       ).ok,
     ).toBe(true);
@@ -330,7 +337,12 @@ describe("a change another client made first", () => {
     ).toBe("Success");
     const edited = await agent(served, "notebook_edit", {
       notebook: "n1",
-      changes: [{ kind: "replace_cell", cell: { id: "forecast", code: "show peak" } }],
+      edit: {
+        kind: "cells",
+        changes: [
+          { kind: "replace_cell", cell: { id: "forecast", code: "show peak" } },
+        ],
+      },
     });
     expect(edited.ok, edited.output).toBe(true);
     const state = await observe(served, "n1");
@@ -383,7 +395,12 @@ describe("edits reach only the cell an id names", () => {
   it("refuses the agent's change to a cell a peer deleted, leaving the cell that matches its name", async () => {
     const served = await serve(["n1"], plotted);
     expect(
-      (await agent(served, "notebook_read", { notebook: "n1", cells: ["a", "b"] })).ok,
+      (
+        await agent(served, "notebook_read", {
+          notebook: "n1",
+          view: { kind: "cells", cells: ["a", "b"] },
+        })
+      ).ok,
     ).toBe(true);
     const definer = (await observe(served, "n1")).cells.get("b");
     await peerDelete(served, "n1", "a");
@@ -392,7 +409,7 @@ describe("edits reach only the cell an id names", () => {
     for (const id of ["a", "plot"]) {
       const refused = await agent(served, "notebook_edit", {
         notebook: "n1",
-        changes: [{ kind: "delete_cell", id }],
+        edit: { kind: "cells", changes: [{ kind: "delete_cell", id }] },
       });
       expect(refused.ok).toBe(false);
       expect(refused.output).toContain("Unknown cell");
@@ -456,17 +473,20 @@ describe("stale runs", () => {
     const served = await serve(["n1"]);
     const failing = await agent(served, "notebook_read", {
       notebook: "n1",
-      cells: ["growth", "forecast"],
+      view: { kind: "cells", cells: ["growth", "forecast"] },
     });
     expect(failing.ok).toBe(true);
     expect(
       (
         await agent(served, "notebook_edit", {
           notebook: "n1",
-          changes: [
-            { kind: "replace_cell", cell: { id: "forecast", code: "fail broken" } },
-          ],
-          run: true,
+          edit: {
+            kind: "cells",
+            changes: [
+              { kind: "replace_cell", cell: { id: "forecast", code: "fail broken" } },
+            ],
+            run: true,
+          },
         })
       ).ok,
     ).toBe(true);

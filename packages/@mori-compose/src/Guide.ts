@@ -24,6 +24,6 @@ A \`%%link\` cell binds names from a notebook on another host: \`%%link sql:../s
 
 A run across engines returns \`engines\`, the engines its plan used in order, which answers which engines a change reran. notebook_render draws a frame or the whole canvas, every engine's results side by side as people see them. Use \`bindings\` to inspect live inputs and notebook_interact (\`input\`) to answer a pending prompt.
 
-This host does not evaluate scratch \`code\` in notebook_run: explore with a new cell, run it, and delete it when you are done.`,
+This host has no notebook_execute: explore with a new cell, run it, and delete it when you are done.`,
   };
 }

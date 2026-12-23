@@ -9,8 +9,7 @@
  */
 import { Schema } from "effect";
 
-/** A failed tool call: the problem, the next step, and whether it may have applied. */
-export const Failure = Schema.Struct({
+const shared = {
   problem: Schema.Struct({
     type: Schema.String,
     title: Schema.String,
@@ -18,15 +17,32 @@ export const Failure = Schema.Struct({
     detail: Schema.NullOr(Schema.String),
   }),
   next: Schema.String,
-  /** `refused` when nothing changed, `unknown` when the host may have applied it. */
-  outcome: Schema.Literals(["refused", "unknown"]),
   /** What the host holds now, when a precondition failed or a decision is needed. */
   current: Schema.NullOr(Schema.Json),
-}).annotate({ identifier: "MoriAgentFailure" });
+};
+
+/**
+ * A failed tool call: the problem, the next step, and what became of the request.
+ *
+ * `refused` changed nothing. `partial` did the first step of a call, which `applied`
+ * describes, and failed at the next. `unknown` got no definite answer, so the host may
+ * have done it.
+ */
+export const Failure = Schema.Union([
+  Schema.Struct({ ...shared, outcome: Schema.Literals(["refused", "unknown"]) }),
+  Schema.Struct({
+    ...shared,
+    outcome: Schema.Literal("partial"),
+    applied: Schema.Json,
+  }),
+]).annotate({ identifier: "MoriAgentFailure" });
 export type Failure = typeof Failure.Type;
 
 const steps = new Map([
-  ["not-found", "Call catalog to list the hosts and their notebooks."],
+  [
+    "not-found",
+    "Call notebook_read for what this notebook has now, or catalog when the notebook itself is gone.",
+  ],
   [
     "forbidden",
     "This notebook does not permit the operation. Check its `operations` in catalog.",
@@ -39,11 +55,11 @@ const steps = new Map([
     "precondition-failed",
     "Someone changed it since you read it. Call notebook_read, apply your change to what is there now, and retry.",
   ],
-  ["no-runtime", 'Call runtime_control with `action: "start"`, then retry.'],
+  ["no-runtime", 'Call runtime_control with `action: {"kind": "start"}`, then retry.'],
   ["conflict", "Call notebook_read to see the notebook's current state, then decide."],
   [
     "decision-required",
-    "Call the tool again with `decisions`, mapping each decision id in `current` to an option id.",
+    "Choose an option for each decision in `current`. Pass `decisions`, a map from decision id to option id, to notebook_save for a save, or to runtime_control's `start` for a runtime.",
   ],
   ["invalid-request", "Change the request as the detail says and send it again."],
   [
@@ -52,7 +68,7 @@ const steps = new Map([
   ],
   [
     "stale-binding",
-    "The binding moved on. Call notebook_read for its current runtime_id and revision, then commit again.",
+    "The binding changed. `current` holds it now. Commit again if your value still applies.",
   ],
 ]);
 
@@ -101,17 +117,29 @@ export const unreachable = (error: unknown): Failure => ({
   current: null,
 });
 
-/** A request whose answer never arrived, so the host may have applied it. */
-export const unknown = (error: unknown): Failure => ({
-  problem: {
-    type: "urn:mori:agent:unreachable",
-    title: "The host did not answer",
-    status: 0,
-    detail: error instanceof Error ? error.message : String(error),
-  },
+/** A change the host may have applied, after `problem` left that open. */
+export const uncertain = (problem: Failure["problem"]): Failure => ({
+  problem,
   next: "The host may have applied this request. Call notebook_read before you retry it.",
   outcome: "unknown",
   current: null,
+});
+
+/** A change whose answer never arrived. */
+export const unknown = (error: unknown): Failure =>
+  uncertain(unreachable(error).problem);
+
+/** A call whose first step did `applied` and whose next one failed with `failure`. */
+export const partial = (
+  failure: Failure,
+  applied: Schema.Json,
+  next: string,
+): Failure => ({
+  problem: failure.problem,
+  current: failure.current,
+  next,
+  outcome: "partial",
+  applied,
 });
 
 /** A call the person in the page declined, so nothing changed. */

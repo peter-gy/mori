@@ -1264,7 +1264,7 @@ const configureAsAgent = (site: Site, notebook: string, canvas: Schema.Json) =>
       const results = yield* toolkit.handle("notebook_edit", {
         host: "direct",
         notebook,
-        canvas,
+        edit: { kind: "canvas", patch: canvas },
       });
       return yield* Stream.runLast(results);
     }).pipe(

@@ -321,7 +321,7 @@ const attached = async (page: Playwright.Page, path: string) =>
           notebooks: Schema.Array(
             Schema.Struct({
               path: Schema.NullOr(Schema.String),
-              attached: Schema.Array(Schema.String),
+              attached: Schema.optionalKey(Schema.Array(Schema.String)),
             }),
           ),
         }),
@@ -329,7 +329,7 @@ const attached = async (page: Playwright.Page, path: string) =>
     }),
   )(await call(page, "catalog", { host: "js" })).hosts.flatMap((host) =>
     host.notebooks.flatMap((notebook) =>
-      notebook.path === path ? notebook.attached : [],
+      notebook.path === path ? (notebook.attached ?? []) : [],
     ),
   );
 
@@ -415,7 +415,7 @@ it("runs the notebook through notebook_run and the Notebook view shows its run",
         { timeout: 30_000 },
       )
       .toEqual(["current", "current", "current"]);
-    await call(page, "runtime_control", { action: "stop" });
+    await call(page, "runtime_control", { action: { kind: "stop" } });
   } finally {
     await page.close();
   }
@@ -483,7 +483,7 @@ it("swaps the tools when the tab moves to another notebook", async () => {
     await call(page, "notebook_manage", {
       host: "memory",
       notebook: "Scratch",
-      action: "open",
+      action: { kind: "open" },
     });
     await expect
       .poll(async () => (await tools(page)).map((tool) => tool.name), {
@@ -686,7 +686,7 @@ it("asks the person before an agent runs a manual cell, an unknown one, or code 
       "An agent asks to run a manual cell",
     );
     await decline(
-      "notebook_run",
+      "notebook_execute",
       {
         code: 'POST {{github}}/repos/marimo-team/marimo/issues\n{"title": "Again"}\nHTTP 201',
       },
@@ -792,7 +792,8 @@ it("reads the rows a person filtered in one pane through workspace_read and data
       throw new Error("Expected the Results pane's table");
     }
     const address = {
-      table: {
+      source: {
+        kind: "table",
         execution_id: filtered.execution_id,
         revision: filtered.revision,
         query: Schema.encodeSync(Relations.Query)(filtered.query),
@@ -840,7 +841,8 @@ it("reads the rows a person filtered in one pane through workspace_read and data
     expect(scrolled.query).toMatchObject({ offset: 50 });
     const next = Schema.decodeUnknownSync(Relations.Page)(
       await call(page, "data_query", {
-        table: {
+        source: {
+          kind: "table",
           execution_id: scrolled.execution_id,
           revision: scrolled.revision,
           query: Schema.encodeSync(Relations.Query)(scrolled.query),
@@ -881,7 +883,10 @@ it("reports each copy of the selected table in a Canvas frame and a cell", async
     await call(page, "notebook_run");
     const [cell] = await ids(page, ["records"]);
     const edited = await call(page, "notebook_edit", {
-      canvas: { frames: [{ id: "totals", title: "Totals", layout: "records" }] },
+      edit: {
+        kind: "canvas",
+        patch: { frames: [{ id: "totals", title: "Totals", layout: "records" }] },
+      },
     });
     expect(edited).toMatchObject({ canvas: { frames: [{ id: "totals" }] } });
     await call(page, "workspace_show", { cell, panes: ["canvas"] });

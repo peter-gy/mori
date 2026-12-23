@@ -91,7 +91,7 @@ it("asks for a fresh read once the agent's own notebook stream resets", async ()
       const toolkit = yield* Tools.toolkit;
       const hosts = yield* Hosts.Service;
       yield* toolkit
-        .handle("notebook_read", { ...target, full: true })
+        .handle("notebook_read", { ...target, view: { kind: "cells" } })
         .pipe(Effect.flatMap(Stream.runLast));
       const opened = yield* hosts.open(target);
       const reset = new Promise<void>((resolve) => {
@@ -110,7 +110,7 @@ it("asks for a fresh read once the agent's own notebook stream resets", async ()
       const edited = yield* toolkit
         .handle("notebook_edit", {
           ...target,
-          changes: [{ kind: "delete_cell", id: "tax" }],
+          edit: { kind: "cells", changes: [{ kind: "delete_cell", id: "tax" }] },
         })
         .pipe(Effect.flatMap(Stream.runLast));
       const result = edited._tag === "Some" ? edited.value.encodedResult : null;

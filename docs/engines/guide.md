@@ -151,7 +151,7 @@ The session's side of the work comes with three promises, which `@mori/core/test
 
 `forms` writes the import and export cells a composite host puts into the engine's private documents, which `parse` reads back as the cell's `form`.
 
-The declaration carries what clients show without loading the engine: its name, the LSP language of its cells, the logos `@mori/design` draws for it, the extensions of its files, and the guides agents read through `catalog` (`guide: true`). `comment` gives the line comment of its files, so a Sums document is a plain file whose cells start at `# @cell` lines:
+The declaration carries what clients show without loading the engine: its name, the LSP language of its cells, the logos `@mori/design` draws for it, the extensions of its files, and the guides agents read through `catalog` (`guide`). `comment` gives the line comment of its files, so a Sums document is a plain file whose cells start at `# @cell` lines:
 
 ```text
 # @cell price

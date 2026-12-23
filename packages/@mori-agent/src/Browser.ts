@@ -149,7 +149,7 @@ const nowhere = new Set(["layout-unavailable", "layout-not-shared"]);
 const layoutFailure = (title: string, { message }: Layout.LayoutFailed) =>
   Failure.local(title, message, "Call notebook_read, then try again.");
 
-const targetOf = (opened: Hosts.Opened) => ({
+const targetOf = (opened: Hosts.Watched) => ({
   host: opened.host.id,
   notebook: opened.record.id,
 });

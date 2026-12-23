@@ -409,13 +409,6 @@ export const make = Effect.gen(function* () {
     }
 
     if (shown._tag === "Canvas") {
-      if (format !== "png") {
-        return yield* new RenderProblem({
-          title: "The canvas renders as an image only",
-          detail: "Its layout comes from the browser that arranges it.",
-          next: "Render it as png, or render its frames and cells as html.",
-        });
-      }
       const image = yield* raster.page(
         { html: "", state: {}, relay, canvas: { target, snapshot: shown.snapshot } },
         { width, scale: 1, theme, offset },

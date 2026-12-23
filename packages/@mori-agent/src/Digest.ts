@@ -20,7 +20,7 @@ import * as Guide from "@mori/protocol/Guide";
 import * as Svg from "@mori/render/Svg";
 import type * as Http from "@mori/protocol/Http";
 import * as Events from "@mori/clients/Events";
-import type { MediaOutput } from "@mori/protocol/Schemas";
+import type { CellOutput, MediaOutput } from "@mori/protocol/Schemas";
 
 /** How many characters of text one output carries. */
 const textLimit = 3000;
@@ -36,6 +36,20 @@ const consoleLimit = 2000;
  * output such as `help(cm)` puts what matters.
  */
 const scratchLimit = 12_000;
+
+const isEmpty = (value: unknown) => Array.isArray(value) && value.length === 0;
+
+/** `fields` without the ones that say nothing: null, missing, and empty lists. */
+export const said = <A extends object>(fields: A): Partial<A> => {
+  const kept: Partial<A> = { ...fields };
+  for (const key in fields) {
+    const value = fields[key];
+    if (value === undefined || value === null || isEmpty(value)) {
+      delete kept[key];
+    }
+  }
+  return kept;
+};
 
 const clip = (text: string, limit = textLimit) =>
   text.length > limit
@@ -165,49 +179,57 @@ function results(state: State, execution: Events.Execution) {
   return {
     execution_id: execution.id,
     status: execution.state.status,
-    outcome:
-      execution.state.status === "completed"
-        ? Events.kindOf(execution.state.outcome)
-        : null,
-    output:
-      output === null
-        ? null
-        : media(shown?.media ?? null, relation === undefined ? textLimit : tableLimit),
-    http: exchange ?? null,
-    full_output:
-      preview === undefined || output === null
-        ? null
-        : { output_id: output.id, revision: preview.revision, bytes: preview.bytes },
-    table:
-      relation === undefined
-        ? null
-        : {
-            execution_id: relation.execution_id,
-            revision: relation.revision,
-            columns: relation.columns.map((column) => `${column.name}: ${column.type}`),
-            rows: relation.rows,
-            truncated: relation.truncated === true,
-            export: relation.export ?? [],
-          },
-    console:
-      console === ""
-        ? null
-        : execution.cell_id === null
-          ? clip(console, scratchLimit).text
-          : console.length > consoleLimit
-            ? `…${console.slice(-consoleLimit)}`
-            : console,
-    error: failure(execution),
-    pending_inputs: produced.inputs.flatMap((input) =>
-      input.status === "pending"
-        ? [{ id: input.id, prompt: input.prompt, password: input.password }]
-        : [],
-    ),
-    binds: produced.variables.map((variable) => ({
-      name: variable.name,
-      type: variable.type,
-      preview: variable.preview === null ? null : clip(variable.preview, 200).text,
-    })),
+    ...said({
+      outcome:
+        execution.state.status === "completed"
+          ? Events.kindOf(execution.state.outcome)
+          : null,
+      output:
+        output === null
+          ? null
+          : media(
+              shown?.media ?? null,
+              relation === undefined ? textLimit : tableLimit,
+            ),
+      http: exchange ?? null,
+      full_output:
+        preview === undefined || output === null
+          ? null
+          : { output_id: output.id, revision: preview.revision, bytes: preview.bytes },
+      table:
+        relation === undefined
+          ? null
+          : {
+              execution_id: relation.execution_id,
+              revision: relation.revision,
+              columns: relation.columns.map(
+                (column) => `${column.name}: ${column.type}`,
+              ),
+              rows: relation.rows,
+              ...(relation.truncated === true && { truncated: true }),
+            },
+      console:
+        console === ""
+          ? null
+          : execution.cell_id === null
+            ? clip(console, scratchLimit).text
+            : console.length > consoleLimit
+              ? `…${console.slice(-consoleLimit)}`
+              : console,
+      error: failure(execution),
+      pending_inputs: produced.inputs.flatMap((input) =>
+        input.status === "pending"
+          ? [{ id: input.id, prompt: input.prompt, password: input.password }]
+          : [],
+      ),
+      binds: produced.variables.map(({ name, type, preview }) =>
+        said({
+          name,
+          type,
+          preview: preview === null ? null : clip(preview, 200).text,
+        }),
+      ),
+    }),
   };
 }
 
@@ -295,14 +317,6 @@ export function unmatched(state: State, reference: string): string {
   }
   const names = cells.map((cell) => (cell.name === "_" ? cell.id : cell.name));
   return `No cell is named \`${reference}\` or defines it. The cells are ${names.slice(0, 30).join(", ")}${names.length > 30 ? ", …" : ""}.`;
-}
-
-/** What to read of a notebook. */
-export interface Options {
-  /** The ids of the cells to read in full. */
-  readonly cells?: ReadonlyArray<string> | undefined;
-  /** Whether to read every cell in full. */
-  readonly full?: boolean | undefined;
 }
 
 /**
@@ -498,11 +512,21 @@ const outline = (state: State, entry: Described) =>
     name: entry.cell.name,
     language: entry.description?.language ?? MarimoSyntax.language,
     status: Freshness.describe(entry.fresh, entry.held),
-    defines: entry.defines,
-    reads: entry.reads,
-    parameters: parameters(entry),
-    output: entry.result === undefined ? null : summary(state, entry.result),
+    ...said({
+      defines: entry.defines,
+      reads: entry.reads,
+      parameters: parameters(entry),
+      output: entry.result === undefined ? null : summary(state, entry.result),
+    }),
   });
+
+/** The settings of a cell that differ from a new cell's, or null when none do. */
+const settings = (config: CellOutput["config"]) => {
+  const set = Object.entries(config).filter(
+    ([, value]) => value !== null && value !== false,
+  );
+  return set.length === 0 ? null : Object.fromEntries(set);
+};
 
 /** A cell read in full: its code, etag, settings, parameters, and latest result. */
 const detail = (state: State, entry: Described) =>
@@ -510,20 +534,21 @@ const detail = (state: State, entry: Described) =>
     id: entry.cell.id,
     name: entry.cell.name,
     language: entry.description?.language ?? MarimoSyntax.language,
-    embeds_sql: entry.description?.sql !== null && entry.description?.sql !== undefined,
     code: entry.cell.code,
     etag: entry.cell.etag,
-    config: entry.cell.config,
     status: Freshness.describe(entry.fresh, entry.held),
-    outdated_because: entry.fresh.status === "outdated" ? entry.fresh.detail : null,
-    defines: entry.defines,
-    reads: entry.reads,
-    parameters: parameters(entry),
-    result: entry.result === undefined ? null : results(state, entry.result),
-    running:
-      entry.latest !== undefined && entry.latest !== entry.result
-        ? { execution_id: entry.latest.id, status: entry.latest.state.status }
-        : null,
+    ...said({
+      config: settings(entry.cell.config),
+      outdated_because: entry.fresh.status === "outdated" ? entry.fresh.detail : null,
+      defines: entry.defines,
+      reads: entry.reads,
+      parameters: parameters(entry),
+      result: entry.result === undefined ? null : results(state, entry.result),
+      running:
+        entry.latest !== undefined && entry.latest !== entry.result
+          ? { execution_id: entry.latest.id, status: entry.latest.state.status }
+          : null,
+    }),
   });
 
 /**
@@ -543,85 +568,100 @@ export function page<A>(items: ReadonlyArray<A>, limit = budget) {
   return { taken, rest: [] as ReadonlyArray<A> };
 }
 
-/**
- * The cells a read returns. Without `cells` or `full`, an overview of every cell. With
- * them, those cells in full, as many as {@link budget} allows, with the ids of the
- * cells left for the next read in `more`.
- */
-export function cells(state: State, options: Options = {}) {
-  const all = described(state);
-  const wanted = new Set(options.cells ?? []);
-  if (options.full !== true && wanted.size === 0) {
-    return {
-      overview: true,
-      cells: all.map((entry) => outline(state, entry)),
-      more: [] as ReadonlyArray<string>,
-    };
-  }
-  const chosen = all.filter(
-    (entry) => options.full === true || wanted.has(entry.cell.id),
-  );
-  const { taken, rest } = page(chosen.map((entry) => detail(state, entry)));
-  return { overview: false, cells: taken, more: rest.map((cell) => cell.id) };
-}
+/** Every cell as a line: what it is, what it defines and reads, and what it shows. */
+const overview = (state: State) =>
+  described(state).map((entry) => outline(state, entry));
 
-/** A run with each of its executions' results. */
-export function run(state: State, record: Events.Run) {
-  const executions = [...state.executions.values()].filter(
-    (execution) => execution.run_id === record.id,
-  );
-  const names = new Map([...state.cells.values()].map((cell) => [cell.id, cell.name]));
+/**
+ * The cells `ids` names in full, or every cell without it: as many as {@link budget}
+ * allows, with the ids of the cells left for the next read in `more`.
+ */
+export function cells(state: State, ids?: ReadonlyArray<string>) {
+  const wanted = ids === undefined ? undefined : new Set(ids);
+  const chosen = described(state).filter((entry) => wanted?.has(entry.cell.id) ?? true);
+  const { taken, rest } = page(chosen.map((entry) => detail(state, entry)));
   return {
-    id: record.id,
-    status: record.state.status,
-    outcome: record.state.status === "completed" ? record.state.outcome.kind : null,
-    message:
-      record.state.status === "completed" && record.state.outcome.kind === "failed"
-        ? record.state.outcome.message
-        : null,
-    executions: executions.map((execution) => ({
-      cell_id: execution.cell_id,
-      cell: execution.cell_id === null ? null : (names.get(execution.cell_id) ?? null),
-      ...results(state, execution),
-    })),
-    engines: [
-      ...new Set(
-        state.segments
-          .values()
-          .filter((segment) => segment.run_id === record.id)
-          .map((segment) => segment.engine),
-      ),
-    ],
+    cells: taken,
+    more: rest.map((cell) => cell.id),
+    next:
+      rest.length === 0
+        ? null
+        : `${rest.length} more ${rest.length === 1 ? "cell" : "cells"} did not fit. Call notebook_read (\`cells\`) with \`cells\` set to \`more\` for them.`,
   };
 }
 
+const failed = (execution: Events.Execution | undefined) =>
+  execution?.state.status === "completed" &&
+  Events.kindOf(execution.state.outcome) === "failed";
+
 /**
- * The runs one change caused, read as one run: every execution in order, the engines
- * they used, and the worst outcome. Its id is the first run still going, or the last
- * run once all completed, so notebook_read with `cursor` can wait on it. Null for no runs.
+ * Runs read as one: the worst outcome, the engines they used, and each execution's
+ * result. Results that outgrow {@link budget} shrink to the line an overview shows,
+ * failures last, and `more` names their cells for notebook_read.
+ *
+ * The id is the first run still going, or the last run once all completed, so
+ * notebook_read (`changes`) can wait on it. Null for no runs.
  */
-export function combined(state: State, records: ReadonlyArray<Events.Run>) {
-  const runs = records.map((record) => run(state, record));
-  const going = runs.find((entry) => entry.status !== "completed");
-  const last = runs.at(-1);
+export function runs(state: State, records: ReadonlyArray<Events.Run>) {
+  const going = records.find((record) => record.state.status !== "completed");
+  const last = records.at(-1);
   if (last === undefined) {
     return null;
   }
-  const ended = (kind: string) => runs.some((entry) => entry.outcome === kind);
+  const ids = new Set(records.map((record) => record.id));
+  const outcomes = records.flatMap((record) =>
+    record.state.status === "completed" ? [record.state.outcome] : [],
+  );
+  const executions = [...state.executions.values()].filter(({ run_id }) =>
+    ids.has(run_id ?? ""),
+  );
+  const entries = executions.map((execution) => ({
+    ...(execution.cell_id !== null && {
+      cell_id: execution.cell_id,
+      cell: state.cells.get(execution.cell_id)?.name ?? null,
+    }),
+    ...results(state, execution),
+  }));
+  const isFailed = new Set(entries.filter((_, index) => failed(executions[index])));
+  const { rest } = page([
+    ...isFailed,
+    ...entries.filter((entry) => !isFailed.has(entry)),
+  ]);
+  const cut = new Set(rest);
   return {
     id: (going ?? last).id,
-    status: going?.status ?? "completed",
-    outcome:
-      going !== undefined
-        ? null
-        : ended("failed")
-          ? "failed"
-          : ended("cancelled")
-            ? "cancelled"
-            : "succeeded",
-    message: runs.find((entry) => entry.message !== null)?.message ?? null,
-    executions: runs.flatMap((entry) => entry.executions),
-    engines: [...new Set(runs.flatMap((entry) => entry.engines))],
+    status: going?.state.status ?? "completed",
+    ...said({
+      outcome:
+        going === undefined
+          ? (["failed", "cancelled"].find((kind) =>
+              outcomes.some((outcome) => outcome.kind === kind),
+            ) ?? "succeeded")
+          : null,
+      message:
+        outcomes.flatMap((outcome) =>
+          outcome.kind === "failed" ? [outcome.message] : [],
+        )[0] ?? null,
+      engines: [
+        ...new Set(
+          state.segments
+            .values()
+            .filter((segment) => ids.has(segment.run_id))
+            .map((segment) => segment.engine),
+        ),
+      ],
+    }),
+    executions: entries.map((entry, index) => {
+      const execution = executions[index];
+      if (!cut.has(entry) || execution === undefined) {
+        return entry;
+      }
+      const { cell_id, cell, outcome } = entry;
+      return said({ cell_id, cell, outcome, line: summary(state, execution) });
+    }),
+    ...said({
+      more: rest.flatMap(({ cell_id: id }) => (id === undefined ? [] : [id])),
+    }),
   };
 }
 
@@ -675,6 +715,22 @@ export function arrow(bytes: Uint8Array, offset: number, limit: number) {
     count: table.numRows,
     rows,
   };
+}
+
+/** `ids` and every cell that reads them, directly or through another cell. */
+export function dependents(
+  state: State,
+  ids: ReadonlyArray<string>,
+): ReadonlySet<string> {
+  const { nodes } = Graph.build(state.document?.order ?? [], state.analysis);
+  const children = new Map(nodes.map((node) => [node.id, node.children]));
+  const reached = new Set(ids);
+  for (const id of reached) {
+    for (const child of children.get(id) ?? []) {
+      reached.add(child);
+    }
+  }
+  return reached;
 }
 
 /** Whether an execution of the notebook's current runtime bound `name`. */
@@ -732,18 +788,10 @@ function canvas(state: State): Canvas.Canvas {
   return Canvas.read(state.document?.app_config ?? {});
 }
 
-/** What to call next after a read that left cells out or gave only the overview. */
-const next = (read: ReturnType<typeof cells>) =>
-  read.overview
-    ? "Pass `cells` with ids or names for their code, etag, and full result, which notebook_edit needs, or `full: true` for every cell."
-    : read.more.length === 0
-      ? null
-      : `${read.more.length} more ${read.more.length === 1 ? "cell" : "cells"} did not fit. Call notebook_read with \`cells\` set to \`more\` for them.`;
-
-/** The whole notebook as an agent reads it. */
-export function notebook(state: State, options: Options = {}) {
+/** The whole notebook as an agent reads it first. */
+export function notebook(state: State) {
   const document = state.document;
-  const read = cells(state, options);
+  const { configuration, breakpoints } = state;
   return {
     notebook: state.notebook,
     document:
@@ -753,7 +801,6 @@ export function notebook(state: State, options: Options = {}) {
             etag: document.etag,
             saved: document.saved_etag === document.etag,
             order_etag: document.order_etag,
-            app_config_etag: document.app_config_etag,
             app_config: Object.fromEntries(
               Object.entries(document.app_config).filter(
                 // The canvas and the guide have fields of their own.
@@ -769,8 +816,7 @@ export function notebook(state: State, options: Options = {}) {
         ? null
         : { id: state.runtime.id, status: state.runtime.state.status },
     languages: languages(state),
-    cells: read.cells,
-    more: read.more,
+    cells: overview(state),
     bindings: [...state.bindings.values()],
     runs: state.runs
       .values()
@@ -788,10 +834,16 @@ export function notebook(state: State, options: Options = {}) {
       ),
     })),
     canvas: canvas(state),
+    ...(breakpoints !== null && { breakpoints: breakpoints.cells }),
+    ...(configuration !== null && {
+      config_sources: configuration.sources.flatMap((source) =>
+        source.writable ? [source.id] : [],
+      ),
+    }),
     attachments: [...state.attachments.values()].map((attachment) => ({
       kind: attachment.kind,
       name: attachment.name,
     })),
-    next: next(read),
+    next: "Call notebook_read (`cells`) with ids or names for their code and full results, which notebook_edit needs.",
   };
 }

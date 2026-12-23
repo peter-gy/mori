@@ -44,6 +44,16 @@ export interface Opened {
   readonly session: Session.NotebookSession;
 }
 
+/**
+ * An open notebook without its host's clients, as handlers get it: they reach the host
+ * only through the operations their tool declares.
+ */
+export interface Watched {
+  readonly host: Omit<Host, "client">;
+  readonly record: NotebookOutput;
+  readonly session: Omit<Session.NotebookSession, "client">;
+}
+
 /** A host that was found but could not be read. */
 export interface Unreachable {
   readonly id: string;

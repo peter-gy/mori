@@ -19,8 +19,8 @@ export interface Call {
   readonly tool: string;
   readonly host: string | null;
   readonly notebook: string | null;
-  /** The action parameter for multi-action tools such as `notebook_manage`. */
-  readonly action?: string | null | undefined;
+  /** The `kind` of the call's `action`, such as `open` for `notebook_manage`. */
+  readonly action: string | null;
   /** The cells the call named or ran, by id, name, or a variable they define. */
   readonly cells: ReadonlyArray<string>;
   readonly failed: boolean;

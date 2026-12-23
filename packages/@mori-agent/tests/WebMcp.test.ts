@@ -58,6 +58,7 @@ const toolkit = Toolkit.make(
   Tools.Catalog,
   Tools.NotebookRead,
   Tools.NotebookRun,
+  Tools.NotebookExecute,
   Tools.NotebookSave,
   Tools.NotebookDelete,
   Tools.NotebookCreate,
@@ -83,16 +84,16 @@ const handlers = (calls: Array<string>, run: Effect.Effect<void> = Effect.void) 
   toolkit.toLayer({
     catalog: (params) => Effect.succeed({ tool: "catalog", ...params }),
     notebook_read: ({ host, notebook }) => Effect.succeed({ host, notebook }),
-    notebook_run: ({ host, notebook, cells, code }) =>
-      code !== undefined
-        ? Effect.as(run, { host, notebook, executed: code })
-        : Effect.as(run, {
-            host,
-            notebook,
-            run: {
-              executions: (cells ?? []).map((cell) => ({ cell_id: `id-${cell}` })),
-            },
-          }),
+    notebook_run: ({ host, notebook, cells }) =>
+      Effect.as(run, {
+        host,
+        notebook,
+        run: {
+          executions: (cells ?? []).map((cell) => ({ cell_id: `id-${cell}` })),
+        },
+      }),
+    notebook_execute: ({ host, notebook, code }) =>
+      Effect.succeed({ host, notebook, executed: code }),
     notebook_save: ({ decisions }) =>
       decisions === undefined ? Effect.fail(decision) : Effect.succeed({ saved: true }),
     notebook_delete: ({ notebook }) =>
@@ -129,6 +130,7 @@ it.live("registers every tool while the scope is open and unregisters on close",
       "catalog",
       "notebook_read",
       "notebook_run",
+      "notebook_execute",
       "notebook_save",
       "notebook_delete",
       "notebook_create",
@@ -243,39 +245,38 @@ it.live(
       const run = fake.registered.get("notebook_run")?.tool.inputSchema;
       const catalog = fake.registered.get("catalog")?.tool.inputSchema;
 
-      expect(Object.keys(run?.properties ?? {})).toEqual([
-        "cells",
-        "code",
-        "wait",
-        "timeout_ms",
-      ]);
+      expect(Object.keys(run?.properties ?? {})).toEqual(["cells"]);
       expect(run?.required).toEqual([]);
       // Optional discovery filters remain intact on `catalog`.
-      expect(Object.keys(catalog?.properties ?? {})).toEqual([
-        "host",
-        "notebook",
-        "guide",
-        "include_sources",
-      ]);
+      expect(Object.keys(catalog?.properties ?? {})).toEqual(["host", "show"]);
       expect(yield* Effect.promise(() => fake.execute("catalog", {}))).toEqual({
         tool: "catalog",
       });
-      // `catalog({ guide: true })` inside a workspace defaults to the bound notebook.
+      // A guide without a target is the one for the notebook the page shows.
       expect(
-        yield* Effect.promise(() => fake.execute("catalog", { guide: true })),
+        yield* Effect.promise(() =>
+          fake.execute("catalog", { show: { kind: "guide" } }),
+        ),
       ).toEqual({
         tool: "catalog",
-        guide: true,
         host: "sql",
-        notebook: "n1",
+        show: { kind: "guide", notebook: "n1" },
       });
+      expect(
+        yield* Effect.promise(() =>
+          fake.execute("catalog", { host: "lua", show: { kind: "guide" } }),
+        ),
+      ).toEqual({ tool: "catalog", host: "lua", show: { kind: "guide" } });
       expect(yield* Effect.promise(() => fake.execute("notebook_read"))).toEqual({
         host: "sql",
         notebook: "n1",
       });
       expect(
         yield* Effect.promise(() =>
-          fake.execute("notebook_create", { host: "elsewhere", notebook: "x" }),
+          fake.execute("notebook_create", {
+            host: "elsewhere",
+            from: { kind: "blank", path: "x.sql" },
+          }),
         ),
       ).toEqual({ created: true });
     }),
@@ -299,8 +300,9 @@ it.live("hints at what each call does from the tool's annotations", () =>
     });
     expect(hints("notebook_delete")?.consequentialHint).toBe(true);
     expect(hints("notebook_save")?.consequentialHint).toBe(true);
+    expect(hints("notebook_execute")?.consequentialHint).toBe(true);
     expect(hints("notebook_create")?.consequentialHint).toBe(false);
-    expect(fake.registered.get("catalog")?.tool.description).toContain("catalog lists");
+    expect(fake.registered.get("catalog")?.tool.description).toContain("Call catalog");
   }),
 );
 
@@ -486,7 +488,7 @@ it.live("asks the person before a run that names cells or runs scratch code", ()
     answer = { _tag: "Declined" };
     const code = 'POST {{github}}/repos/marimo-team/marimo/issues\n{"title": "Hello"}';
     expect(
-      yield* Effect.promise(() => fake.execute("notebook_run", { code })),
+      yield* Effect.promise(() => fake.execute("notebook_execute", { code })),
     ).toMatchObject({ problem: { type: "urn:mori:agent:declined" } });
     expect(questions.at(-1)).toEqual({
       _tag: "Execute",
@@ -552,7 +554,9 @@ it.live("publishes each call with the cells and action it named or ran", () =>
       Effect.provide(calls),
     );
     yield* Effect.promise(() => fake.execute("notebook_run", { cells: ["chart"] }));
-    yield* Effect.promise(() => fake.execute("notebook_manage", { action: "open" }));
+    yield* Effect.promise(() =>
+      fake.execute("notebook_manage", { action: { kind: "open" } }),
+    );
     expect(yield* Fiber.join(seen)).toEqual([
       {
         tool: "notebook_run",

@@ -110,7 +110,7 @@ export const workspaceRoute = (target: Notebook.Target) =>
 /**
  * Registers the catalog's tools while the launcher shows, those of operations that
  * some host advertises. A notebook an agent opens with `notebook_manage`
- * (`action: "open"`) becomes `opened`, so the tab shows it.
+ * (`open`) becomes `opened`, so the tab shows it.
  */
 export const launcher = <Msg>(opened: (target: Notebook.Target) => Msg) =>
   Subscription.make(

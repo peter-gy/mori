@@ -150,7 +150,7 @@ const canvasOf = (snapshot: Snapshot.Snapshot): Shown => ({
   },
 });
 
-/** Resolves the one target `request` names in `snapshot`, as it shows at `now`. */
+/** Resolves what `request` shows in `snapshot`, as it shows at `now`. */
 export const of = Effect.fnUntraced(function* (
   input: {
     readonly target: Notebook.Target;
@@ -160,21 +160,12 @@ export const of = Effect.fnUntraced(function* (
   now: Date,
 ): Effect.fn.Return<Scene, RenderProblem> {
   const { target, snapshot, request } = input;
-  const named = [request.cell, request.frame, request.canvas].filter(
-    (value) => value !== undefined,
-  ).length;
-  if (named !== 1) {
-    return yield* new RenderProblem({
-      title: "Name one target",
-      detail: "A render takes exactly one of `cell`, `frame` and `canvas`.",
-      next: "Pass a cell's id or name, a frame id, or canvas: true.",
-    });
-  }
+  const { show } = request;
   const shown: Shown =
-    request.cell !== undefined
-      ? { _tag: "Cell", cell: yield* cellOf(snapshot, request.cell) }
-      : request.frame !== undefined
-        ? yield* frameOf(snapshot, request.frame)
+    show.kind === "cell"
+      ? { _tag: "Cell", cell: yield* cellOf(snapshot, show.cell) }
+      : show.kind === "frame"
+        ? yield* frameOf(snapshot, show.frame)
         : canvasOf(snapshot);
   return {
     target,
@@ -188,9 +179,9 @@ export const of = Effect.fnUntraced(function* (
           : [],
       ),
     },
-    width: request.width ?? defaultWidth,
+    width: show.kind === "cell" ? (show.width ?? defaultWidth) : defaultWidth,
     theme: request.theme ?? "light",
-    format: request.format ?? "png",
+    format: show.kind === "canvas" ? "png" : (show.format ?? "png"),
     offset: request.offset ?? 0,
   };
 });

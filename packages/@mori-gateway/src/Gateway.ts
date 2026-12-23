@@ -47,6 +47,7 @@ import * as NodePath from "node:path";
 import * as NodeUtil from "node:util";
 import * as NodeZlib from "node:zlib";
 import { proxyAllowlist } from "@mori/protocol";
+import type * as Canvas from "@mori/protocol/Canvas";
 import { parquetMediaType } from "@mori/protocol/Relations";
 import * as Access from "@mori/core/Access";
 import { stateDir } from "@mori/core/Discovery";
@@ -94,6 +95,11 @@ export interface RenderHost {
   readonly id: string;
   readonly url: string;
   readonly token: string;
+  /** Reads a notebook's canvas file, null without one, as {@link Layouts.canvas} does. */
+  readonly layout: (
+    notebook: string,
+    signal: AbortSignal,
+  ) => Promise<Canvas.Canvas | null>;
 }
 
 /** Who a render's notebook stream says is attached, from the request's headers. */
@@ -838,7 +844,15 @@ function createHandler(options: Serving) {
         return typeof value === "string" ? value : undefined;
       };
       const rendered = await options.render(
-        { id: host.summary.id, url: host.summary.url, token: host.token },
+        {
+          id: host.summary.id,
+          url: host.summary.url,
+          token: host.token,
+          layout: (notebook, stopped) =>
+            run(Layouts.canvas(connections, { host: host.summary.id, notebook }), {
+              signal: stopped,
+            }),
+        },
         body.toString("utf8"),
         {
           kind: header("marimo-attachment-kind") ?? "browser",

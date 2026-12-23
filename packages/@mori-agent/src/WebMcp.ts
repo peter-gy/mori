@@ -204,7 +204,7 @@ export type Question =
       readonly host: string;
       readonly notebook: string;
       /**
-       * The scratch code `notebook_run` (`code`) runs. The page asks the person when
+       * The scratch code `notebook_execute` runs. The page asks the person when
        * such code may change something outside the notebook, as an HTTP POST does.
        */
       readonly code: string;
@@ -279,13 +279,7 @@ const defaultOutputSchema: JsonSchema.JsonSchema = {
  * and the fields stripped from incoming caller inputs.
  */
 export const inputOf = (tool: Tool.Any, bound: Bound | undefined) => {
-  const document = Schema.toJsonSchemaDocument(tool.parametersSchema, {
-    onExcessProperty: "ignore",
-  });
-  const schema: JsonSchema.JsonSchema = { ...document.schema };
-  if (Object.keys(document.definitions).length > 0) {
-    schema.$defs = document.definitions;
-  }
+  const schema: JsonSchema.JsonSchema = { ...Tools.inputSchema(tool) };
   const { properties = {}, required = [] } = decodeShape(schema);
   const requiredSet = new Set(required);
   // Only bind required target fields so optional discovery filters on `catalog` stay intact.
@@ -315,14 +309,15 @@ export const inputOf = (tool: Tool.Any, bound: Bound | undefined) => {
  *
  * Every result carries text that a notebook's author or its host wrote, such as cell
  * names, code, outputs, values, guides, and the details of a host's problem, so every
- * tool hints that its content is untrusted.
+ * tool hints that its content is untrusted. A call is consequential when it can remove
+ * what nothing gives back, or run code that reaches past the notebook.
  */
 export const annotationsOf = (tool: Tool.Any): Annotations => ({
   readOnlyHint: Context.get(tool.annotations, Tool.Readonly),
   untrustedContentHint: true,
   consequentialHint:
-    Context.getOrUndefined(tool.annotations, Tool.Destructive) === true ||
-    Context.get(tool.annotations, Tools.Consequential),
+    Context.get(tool.annotations, Tool.Destructive) ||
+    Context.get(tool.annotations, Tool.OpenWorld),
 });
 
 /** Human-facing tool title for native WebMCP UI. */
@@ -339,7 +334,22 @@ const descriptionOf = (name: string, tool: Tool.Any): string => {
 
 const decodeStrings = Schema.decodeUnknownOption(Schema.Array(Schema.String));
 const decodeString = Schema.decodeUnknownOption(Schema.String);
-const decodeChanges = Schema.decodeUnknownOption(Schema.Array(Edit.Change));
+
+/** The parts of a call that name cells, and the job a tool with several does. */
+const Named = Schema.Struct({
+  cells: Schema.optionalKey(Schema.Array(Schema.String)),
+  view: Schema.optionalKey(
+    Schema.Struct({ cells: Schema.optionalKey(Schema.Array(Schema.String)) }),
+  ),
+  show: Schema.optionalKey(Schema.Struct({ cell: Schema.optionalKey(Schema.String) })),
+  edit: Schema.optionalKey(
+    Schema.Struct({ changes: Schema.optionalKey(Schema.Array(Edit.Change)) }),
+  ),
+  action: Schema.optionalKey(Schema.Struct({ kind: Schema.String })),
+});
+const decodeNamed = Schema.decodeUnknownOption(Named);
+const namedIn = (input: Schema.JsonObject): typeof Named.Type =>
+  Option.getOrElse(decodeNamed(input), () => ({}));
 const decodeRun = Schema.decodeUnknownOption(
   Schema.Struct({
     run: Schema.Struct({
@@ -352,22 +362,21 @@ const decodeRun = Schema.decodeUnknownOption(
 
 /** The cells a call names in its input or ran according to its result. */
 const touched = (input: Schema.JsonObject, result: Schema.Json) => {
-  const named = Option.getOrElse(decodeChanges(input.changes), () => []).flatMap(
-    (change) => {
-      switch (change.kind) {
-        case "create_cell":
-          return [change.cell.id ?? change.cell.name ?? []].flat();
-        case "replace_cell":
-          return [change.cell.id];
-        case "set_parameter":
-          return [change.cell];
-        case "delete_cell":
-          return [change.id];
-        default:
-          return [];
-      }
-    },
-  );
+  const { cells = [], view, show, edit } = namedIn(input);
+  const changed = (edit?.changes ?? []).flatMap((change) => {
+    switch (change.kind) {
+      case "create_cell":
+        return [change.cell.id ?? change.cell.name ?? []].flat();
+      case "replace_cell":
+        return [change.cell.id];
+      case "set_parameter":
+        return [change.cell];
+      case "delete_cell":
+        return [change.id];
+      default:
+        return [];
+    }
+  });
   const ran = Option.match(decodeRun(result), {
     onNone: () => [],
     onSome: ({ run }) =>
@@ -377,26 +386,37 @@ const touched = (input: Schema.JsonObject, result: Schema.Json) => {
   });
   return [
     ...new Set([
-      ...Option.getOrElse(decodeStrings(input.cells), () => []),
-      ...Option.toArray(decodeString(input.cell)),
-      ...named,
+      ...cells,
+      ...(view?.cells ?? []),
+      ...(show?.cell === undefined ? [] : [show.cell]),
+      ...changed,
       ...ran,
     ]),
   ];
 };
 
-/** What a call answers, and whether it failed. */
-interface Outcome {
-  readonly result: Schema.Json;
-  readonly failed: boolean;
-}
+/** Whether a catalog call asks for a guide and names no target. */
+const asksGuide = Schema.is(
+  Schema.Struct({
+    host: Schema.optionalKey(Schema.Never),
+    show: Schema.Struct({
+      kind: Schema.Literal("guide"),
+      notebook: Schema.optionalKey(Schema.Never),
+    }),
+  }),
+);
 
-const decodeJson = Schema.decodeUnknownOption(Schema.Json);
+/** The catalog call for the guide of what the page shows. */
+const guideHere = ({ host, notebook }: Bound): Schema.JsonObject => ({
+  host,
+  show: notebook === undefined ? { kind: "guide" } : { kind: "guide", notebook },
+});
+
 const isFailure = Schema.is(Failure.Failure);
 const isDecisionRequired = (value: unknown): value is Failure.Failure =>
   isFailure(value) && value.problem.type.endsWith("decision-required");
 
-const declined = (detail: string): Outcome => ({
+const declined = (detail: string): Tools.Outcome => ({
   result: Failure.declined(detail),
   failed: true,
 });
@@ -412,9 +432,9 @@ const declined = (detail: string): Outcome => ({
  * With `Calls` in context, each call is published there once its result is in.
  */
 export const register = Effect.fnUntraced(function* <
-  Tools extends Record<string, Tool.Any>,
+  ToolSet extends Record<string, Tool.Any>,
   R = never,
->(toolkit: Toolkit.Toolkit<Tools>, options: Options<R> = {}) {
+>(toolkit: Toolkit.Toolkit<ToolSet>, options: Options<R> = {}) {
   const provider = yield* CurrentProvider;
   if (provider === undefined) {
     return;
@@ -431,42 +451,20 @@ export const register = Effect.fnUntraced(function* <
   const handled = yield* toolkit;
   const published = yield* Effect.serviceOption(Calls);
   const run =
-    yield* FiberSet.makeRuntimePromise<Tool.HandlerServices<Tools[keyof Tools]>>();
+    yield* FiberSet.makeRuntimePromise<Tool.HandlerServices<ToolSet[keyof ToolSet]>>();
   const ask =
     options.ask ?? ((): Effect.Effect<Answer> => Effect.succeed({ _tag: "Declined" }));
 
-  const handle = (name: keyof Tools & string, params: Schema.JsonObject) =>
-    handled.handle(name, params).pipe(
-      Effect.flatMap(Stream.runLast),
-      Effect.map((last): Outcome =>
-        Option.match(last, {
-          onNone: () => ({ result: null, failed: true }),
-          onSome: (value) => ({
-            result: Option.getOrNull(decodeJson(value.encodedResult)),
-            failed: value.isFailure,
-          }),
-        }),
-      ),
-      Effect.catch((error) =>
-        Effect.succeed<Outcome>({
-          result: Failure.local(
-            "The parameters do not match the tool",
-            String(error),
-            "Read the tool's input schema and call it again.",
-          ),
-          failed: true,
-        }),
-      ),
-    );
+  const handle = (name: keyof ToolSet & string, params: Schema.JsonObject) =>
+    Tools.settle(name, handled.handle(name, params, undefined, Tools.strict));
 
   const confirmed = Effect.fnUntraced(function* (
-    tool: Tool.Any,
-    name: keyof Tools & string,
+    name: keyof ToolSet & string,
     params: Schema.JsonObject,
   ) {
     const host = Option.getOrElse(decodeString(params.host), () => "");
     const notebook = Option.getOrElse(decodeString(params.notebook), () => "");
-    if (Context.getOrUndefined(tool.annotations, Tool.Destructive) === true) {
+    if (name === Tools.NotebookDelete.name) {
       const answer = yield* ask({ _tag: "Delete", host, notebook });
       return answer._tag === "Declined"
         ? declined(`The person kept ${notebook}.`)
@@ -485,7 +483,7 @@ export const register = Effect.fnUntraced(function* <
     }
     const code = Option.getOrUndefined(decodeString(params.code));
     if (
-      name === Tools.NotebookRun.name &&
+      name === Tools.NotebookExecute.name &&
       code !== undefined &&
       options.ask !== undefined
     ) {
@@ -510,7 +508,7 @@ export const register = Effect.fnUntraced(function* <
   });
 
   /** Registers `name` in a scope of its own, which unregisters it when it closes. */
-  const add = Effect.fnUntraced(function* (name: keyof Tools & string) {
+  const add = Effect.fnUntraced(function* (name: keyof ToolSet & string) {
     const tool: Tool.Any = toolkit.tools[name];
     const { schema, filled, withheld } = inputOf(tool, options.bound);
     const own = yield* Scope.fork(scope);
@@ -523,33 +521,22 @@ export const register = Effect.fnUntraced(function* <
     const description = descriptionOf(name, tool);
     const annotations = annotationsOf(tool);
     const execute: Execute = (input, call) => {
-      const entries: Array<[string, Schema.Json]> = [
-        ...Object.entries(input).filter(([field]) => !withheld.has(field)),
-        ...Object.entries(filled),
-      ];
-      // Inside a workspace, `catalog({ guide: true })` without target defaults to the open notebook.
-      if (
-        name === Tools.Catalog.name &&
-        input.guide === true &&
-        input.host === undefined &&
-        input.notebook === undefined &&
-        options.bound !== undefined
-      ) {
-        entries.push(["host", options.bound.host]);
-        if (options.bound.notebook !== undefined) {
-          entries.push(["notebook", options.bound.notebook]);
-        }
-      }
-      const params: Schema.JsonObject = Object.fromEntries(entries);
+      const params: Schema.JsonObject =
+        name === Tools.Catalog.name && asksGuide(input) && options.bound !== undefined
+          ? guideHere(options.bound)
+          : Object.fromEntries([
+              ...Object.entries(input).filter(([field]) => !withheld.has(field)),
+              ...Object.entries(filled),
+            ]);
       return run(
         Effect.gen(function* () {
-          const { result, failed } = yield* confirmed(tool, name, params);
+          const { result, failed } = yield* confirmed(name, params);
           if (Option.isSome(published)) {
             yield* PubSub.publish(published.value, {
               tool: name,
               host: Option.getOrNull(decodeString(params.host)),
               notebook: Option.getOrNull(decodeString(params.notebook)),
-              action: Option.getOrNull(decodeString(params.action)),
+              action: namedIn(params).action?.kind ?? null,
               cells: touched(params, result),
               failed,
             });
@@ -600,9 +587,9 @@ export const register = Effect.fnUntraced(function* <
     return own;
   });
 
-  const names: ReadonlyArray<keyof Tools & string> = Object.keys(toolkit.tools).filter(
-    (name) => options.only === undefined || options.only.includes(name),
-  );
+  const names: ReadonlyArray<keyof ToolSet & string> = Object.keys(
+    toolkit.tools,
+  ).filter((name) => options.only === undefined || options.only.includes(name));
   const registered = new Map<string, Scope.Closeable>();
   const reconcile = Effect.fnUntraced(function* (
     offered: ReadonlySet<string> | undefined,

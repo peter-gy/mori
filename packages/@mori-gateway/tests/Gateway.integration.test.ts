@@ -295,14 +295,19 @@ describe("Gateway.serve", () => {
         "marimo-attachment-kind": "agent",
         "marimo-attachment-identity": "agent-1",
       },
-      body: '{"notebook":"n1","cell":"chart"}',
+      body: '{"notebook":"n1","show":{"kind":"canvas"}}',
     });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ render: "ok" });
     expect(calls).toEqual([
       {
-        host: { id: "lab", url: "http://127.0.0.1:9/api", token: "secret" },
-        body: '{"notebook":"n1","cell":"chart"}',
+        host: {
+          id: "lab",
+          url: "http://127.0.0.1:9/api",
+          token: "secret",
+          layout: expect.any(Function),
+        },
+        body: '{"notebook":"n1","show":{"kind":"canvas"}}',
         attachment: { kind: "agent", name: "mori-web", identity: "agent-1" },
       },
     ]);

@@ -23,7 +23,7 @@ interface Written {
 }
 
 /** The refusal to change the canvas of a notebook that keeps none, for `why`. */
-export const nowhere = (opened: Hosts.Opened, why: string): Failure.Failure =>
+export const nowhere = (opened: Hosts.Watched, why: string): Failure.Failure =>
   Failure.local(
     "This notebook keeps no canvas",
     `Host ${opened.host.id} does not offer mori.notebook.configure. ${why}`,
@@ -38,14 +38,14 @@ export interface Interface {
    * file or the host did not read, since either may hold a canvas.
    */
   readonly read: (
-    opened: Hosts.Opened,
+    opened: Hosts.Watched,
   ) => Effect.Effect<Canvas.Canvas | null, Failure.Failure>;
   /**
    * Applies `change` to the canvas in the notebook's layout file and writes it, reading
    * the file again when someone else changed it first.
    */
   readonly edit: (
-    opened: Hosts.Opened,
+    opened: Hosts.Watched,
     change: (canvas: Canvas.Canvas) => Canvas.Canvas,
   ) => Effect.Effect<Written, Failure.Failure>;
 }

@@ -28,7 +28,7 @@ export const engine: Engine.Engine = {
 
 A literal declaration such as \`const growth = 0.06;\` is a source parameter: change it with notebook_edit set_parameter. \`mori.live(0.03, { min: 0, max: 0.12, step: 0.0025 })\` declares a runtime binding, which shows under \`bindings\` while the runtime runs: change it with notebook_interact (\`binding\`), which reruns its readers and leaves the source as written.
 
-notebook_run (\`code\`) runs scratch JavaScript against the current values, and data_query (\`variable\`) returns a variable as JSON, with an array of row objects as a page of rows. notebook_save writes the .js file with each cell under a \`// @cell <name>\` line.`,
+notebook_execute runs scratch JavaScript against the current values, and data_query (\`variable\`) returns a variable as JSON, with an array of row objects as a page of rows. notebook_save writes the .js file with each cell under a \`// @cell <name>\` line.`,
     },
     cells: `\`%%js\` cells are reactive JavaScript: a top-level \`const\` is a variable, tables from other engines arrive as arrays of row objects, and \`mori.live(value, { min, max, step })\` declares a runtime binding you change with notebook_interact (\`binding\`). \`md\` and \`html\` templates render the output.`,
   },

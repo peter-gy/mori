@@ -12,7 +12,7 @@ import * as Api from "@mori/render/Api";
 import { Context, Option, Schema } from "effect";
 import type { Effect } from "effect";
 import * as Failure from "./Failure.ts";
-import type * as Hosts from "./Hosts.ts";
+import type { Watched } from "./Hosts.ts";
 
 /** What `notebook_render` returns: the render's metadata and its bytes in base64. */
 export const Result = Schema.Struct({ ...Api.Metadata.fields, data: Schema.String });
@@ -25,7 +25,7 @@ export const decodeResult = (value: unknown): Result | undefined =>
 export interface Interface {
   /** Renders `request` on `host`, announcing the agent as `attachment`. */
   readonly render: (
-    host: Hosts.Host,
+    host: Watched["host"],
     request: Api.Body,
     attachment: { readonly name: string; readonly identity: string },
   ) => Effect.Effect<Api.Reply, Failure.Failure>;

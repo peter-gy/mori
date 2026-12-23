@@ -118,6 +118,9 @@ function failed(error: Failure): Connections.Answer {
   }
 }
 
+/** The refusals that say a notebook keeps its canvas in no file on this machine. */
+const nowhere = new Set(["layout-not-shared", "layout-unavailable"]);
+
 const answered = (
   layout: LayoutFile.Layout,
   readOnly: string | null,
@@ -136,6 +139,22 @@ export const read = (
       Effect.map(LayoutFile.read(root, path), (layout) => answered(layout, readOnly)),
     ),
     Effect.catch((error) => Effect.succeed(failed(error))),
+  );
+
+/**
+ * The canvas a render of the notebook draws: the one its file holds, or null when the
+ * notebook has no file on this machine to keep one beside.
+ */
+export const canvas = (
+  connections: Connections.Interface,
+  target: Target,
+): Effect.Effect<Canvas.Canvas | null, Failure> =>
+  locate(connections, target, "read").pipe(
+    Effect.flatMap(({ root, path }) => LayoutFile.read(root, path)),
+    Effect.map((layout) => layout.canvas),
+    Effect.catchTag("LayoutRefused", (refusal) =>
+      nowhere.has(refusal.code) ? Effect.succeed(null) : Effect.fail(refusal),
+    ),
   );
 
 /** Replaces the canvas with the one `body` holds while it is still the revision it names. */

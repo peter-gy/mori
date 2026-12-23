@@ -1,0 +1,467 @@
+/**
+ * What the tools do to a notebook that a person works on too, called in process on a
+ * host with scripted cells.
+ */
+import { describe, expect, it } from "@effect/vitest";
+import type { Client } from "@mori/clients/Client";
+import * as Session from "@mori/clients/Session";
+import * as Host from "@mori/core/Host";
+import * as Http from "@mori/core/Http";
+import * as Protocol from "@mori/core/Protocol";
+import * as MockBackend from "@mori/core/testing/MockBackend";
+import * as Canvas from "@mori/protocol/Canvas";
+import * as Guide from "@mori/protocol/Guide";
+import { Effect, Fiber, Layer, Schema } from "effect";
+import * as Failure from "../src/Failure.ts";
+import * as Files from "../src/Files.ts";
+import * as Handlers from "../src/Handlers.ts";
+import * as Hosts from "../src/Hosts.ts";
+import * as Layouts from "../src/Layouts.ts";
+import * as Reads from "../src/Reads.ts";
+import * as Renders from "../src/Renders.ts";
+import * as Tools from "../src/Tools.ts";
+
+const token = "handlers";
+const target = { host: "lab", notebook: "n1" };
+
+const absent = <A>(what: string) =>
+  Effect.fail(Failure.local(what, "The test has none.", "")) as Effect.Effect<
+    A,
+    Failure.Failure
+  >;
+
+/** Part of a tool's input, before the toolkit decodes it. */
+type Input = Parameters<typeof JSON.stringify>[0];
+
+interface Options {
+  readonly backend?: MockBackend.Options;
+  readonly operations?: ReadonlyArray<string>;
+  /** Answers one of the agent's requests in place of the host. */
+  readonly intercept?: (path: string) => Response | undefined;
+}
+
+const cell = (id: string, code: string) => ({
+  id: Protocol.Schemas.CellId.make(id),
+  code,
+  name: id,
+});
+
+/** The agent's tools and a person's client on one notebook with three cells. */
+const open = (options: Options = {}) =>
+  Effect.gen(function* () {
+    const { backend } = MockBackend.make(options.backend);
+    const projectId = Protocol.Schemas.ProjectId.make("p1");
+    const seeded = Layer.effectDiscard(
+      Effect.gen(function* () {
+        const host = yield* Host.Service;
+        yield* host.addProject(
+          {
+            id: projectId,
+            name: "Scratch",
+            root: null,
+            status: "indexed",
+            message: null,
+            operations: [],
+          },
+          { backend },
+        );
+        yield* host.registerNotebook({
+          projectId,
+          id: Protocol.Schemas.NotebookId.make("n1"),
+          name: "Prices",
+          cells: [
+            cell("price", "let price = 1"),
+            cell("tax", "let tax = 2"),
+            cell("total", "use price\nuse tax\nlet total = 3"),
+          ],
+          backend,
+          operations: options.operations,
+        });
+      }),
+    );
+    const app = yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        Http.toWebHandler(Layer.provideMerge(seeded, Host.layer()), { token }),
+      ),
+      (served) => Effect.promise(() => served.dispose()),
+    );
+    const sent: Array<string> = [];
+    const connect = (attachment: Session.Attachment, agent: boolean): Client =>
+      Session.connect({
+        url: `http://127.0.0.1:2718${Protocol.basePath}`,
+        token,
+        attachment,
+        fetch: (input, init) => {
+          const request = new Request(input, init);
+          request.headers.set("host", "127.0.0.1:2718");
+          const path = new URL(request.url).pathname;
+          if (agent && request.method !== "GET") {
+            sent.push(path);
+            const answer = options.intercept?.(path);
+            if (answer !== undefined) {
+              return Promise.resolve(answer);
+            }
+          }
+          return app.handler(request, { remoteAddress: "127.0.0.1", localPort: 2718 });
+        },
+      });
+
+    const services = Layer.mergeAll(
+      Reads.memory,
+      Layer.effect(
+        Hosts.Service,
+        Hosts.make(
+          { name: "agent" },
+          Effect.succeed([
+            {
+              id: "lab",
+              name: "lab",
+              url: "http://127.0.0.1",
+              token,
+              sharesDisk: false,
+              connect: (attachment) => connect(attachment, true),
+            },
+          ]),
+        ),
+      ),
+      Layer.succeed(
+        Files.Service,
+        Files.Service.of({ read: () => absent("file"), write: () => absent("file") }),
+      ),
+      Layer.succeed(
+        Layouts.Service,
+        Layouts.Service.of({
+          read: () => absent("layout"),
+          edit: () => absent("layout"),
+        }),
+      ),
+      Layer.succeed(
+        Renders.Service,
+        Renders.Service.of({ render: () => absent("render") }),
+      ),
+    );
+    const context = yield* Layer.build(
+      Handlers.layer.pipe(Layer.provideMerge(services)),
+    );
+    const toolkit = yield* Tools.toolkit.pipe(Effect.provide(context));
+
+    const call = (name: keyof typeof Tools.toolkit.tools, input: Input) =>
+      Tools.settle(
+        name,
+        toolkit.handle(name, { ...target, ...input }, undefined, Tools.strict),
+      ).pipe(Effect.provide(context));
+    /** Calls a tool that should work and decodes its reply. */
+    const ok = <A, I>(
+      schema: Schema.Codec<A, I>,
+      name: keyof typeof Tools.toolkit.tools,
+      input: Input,
+    ) =>
+      Effect.flatMap(call(name, input), ({ result, failed }) => {
+        expect(failed, JSON.stringify(result)).toBe(false);
+        return Schema.decodeUnknownEffect(schema)(result);
+      });
+    /** Calls a tool that should fail and decodes its failure. */
+    const refused = (name: keyof typeof Tools.toolkit.tools, input: Input) =>
+      Effect.flatMap(call(name, input), ({ result, failed }) => {
+        expect(failed, JSON.stringify(result)).toBe(true);
+        return Schema.decodeUnknownEffect(Failure.Failure)(result);
+      });
+
+    const person = yield* Effect.acquireRelease(
+      Effect.sync(
+        () =>
+          new Session.NotebookSession(
+            connect({ kind: "browser", name: "person" }, false).notebook("n1"),
+          ),
+      ),
+      (session) => Effect.sync(() => session.close()),
+    );
+    yield* Effect.promise(() => person.ready);
+    /** Waits until the agent's stream shows a change a person made. */
+    const reaches = (predicate: (state: Session.NotebookState) => boolean) =>
+      Effect.flatMap(Hosts.Service, (hosts) => hosts.open(target)).pipe(
+        Effect.flatMap(({ session }) =>
+          Effect.promise(() => session.waitFor(predicate)),
+        ),
+        Effect.provide(context),
+      );
+    return { call: ok, refused, person, reaches, sent };
+  });
+
+const Any = Schema.Record(Schema.String, Schema.Json);
+const Edited = Schema.Struct({
+  cells: Schema.Array(Schema.Struct({ id: Schema.String })),
+  undo: Any,
+  run: Schema.NullOr(Any),
+});
+
+const cells = (...changes: ReadonlyArray<Input>) => ({
+  edit: { kind: "cells", changes },
+});
+const replace = (id: string, code: string) => ({
+  kind: "replace_cell",
+  cell: { id, code },
+});
+const everything = { view: { kind: "cells" } };
+
+/** What a person sees of the cells, in order. */
+const shape = (state: Session.NotebookState) =>
+  Session.cells(state).map(({ id, name, code }) => ({ id, name, code }));
+
+/** Sets the notebook's guide as a person does, and answers once everyone sees it. */
+const guide = (person: Session.NotebookSession, text: string) =>
+  Effect.promise(async () => {
+    const answer = await person.client.configure({
+      base_etag: person.state.document?.app_config_etag ?? "*",
+      set: { [Guide.key]: text },
+    });
+    expect(answer.ok).toBe(true);
+    await person.waitFor((state) => state.document?.app_config[Guide.key] === text);
+  });
+
+describe("an edit", () => {
+  for (const [what, edit] of [
+    ["a cell", cells(replace("tax", "let tax = 3"))],
+    ["the canvas", { edit: { kind: "canvas", patch: { arrangement: "across" } } }],
+  ] as const) {
+    it.live(`of ${what} leaves a person's guide unread`, () =>
+      Effect.gen(function* () {
+        const { call, refused, person } = yield* open();
+        yield* call(Any, "notebook_read", {});
+        yield* call(Any, "notebook_read", everything);
+        yield* guide(person, "Prices are in euros.");
+        yield* call(Any, "notebook_edit", edit);
+
+        const failure = yield* refused("notebook_edit", {
+          edit: { kind: "guide", text: "Prices are in dollars." },
+        });
+
+        expect(failure).toMatchObject({ outcome: "refused", problem: { status: 412 } });
+        expect(person.state.document?.app_config[Guide.key]).toBe(
+          "Prices are in euros.",
+        );
+      }).pipe(Effect.scoped),
+    );
+  }
+
+  it.live("leaves an order a person set unread", () =>
+    Effect.gen(function* () {
+      const { call, refused, person, reaches } = yield* open();
+      yield* call(Any, "notebook_read", {});
+      yield* Effect.promise(() =>
+        person.client.edit([
+          {
+            kind: "set_order",
+            base_etag: person.state.document?.order_etag ?? "",
+            order: ["total", "tax", "price"],
+          },
+        ]),
+      );
+      yield* reaches((state) => state.document?.order[0] === "total");
+      const made = yield* call(
+        Edited,
+        "notebook_edit",
+        cells({ kind: "create_cell", cell: { code: "show hi" }, after: "tax" }),
+      );
+      const id = made.cells[0]?.id ?? "";
+
+      const failure = yield* refused(
+        "notebook_edit",
+        cells({ kind: "set_order", order: ["price", "tax", "total", id] }),
+      );
+
+      expect(failure.problem.status).toBe(412);
+      // The new cell went where it was asked, in the order the person had set.
+      yield* Effect.promise(() =>
+        person.waitFor(
+          (state) => state.document?.order.join() === `total,tax,${id},price`,
+        ),
+      );
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("knows what it wrote, so the next one needs no read", () =>
+    Effect.gen(function* () {
+      const { call, person } = yield* open();
+      yield* call(Any, "notebook_read", {});
+      yield* call(Any, "notebook_read", everything);
+      const made = yield* call(
+        Edited,
+        "notebook_edit",
+        cells(replace("tax", "let tax = 3"), {
+          kind: "create_cell",
+          cell: { code: "show hi" },
+        }),
+      );
+      const id = made.cells[1]?.id ?? "";
+      yield* call(
+        Edited,
+        "notebook_edit",
+        cells(replace("tax", "let tax = 4"), replace(id, "show ho"), {
+          kind: "set_order",
+          order: [id, "price", "tax", "total"],
+        }),
+      );
+      yield* call(Any, "notebook_edit", { edit: { kind: "guide", text: "Mine." } });
+      yield* call(Any, "notebook_edit", { edit: { kind: "guide", text: null } });
+      yield* Effect.promise(() =>
+        person.waitFor(
+          (state) => state.document?.order[0] === id && state.cells.size === 4,
+        ),
+      );
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("answers the edit that puts back what it replaced", () =>
+    Effect.gen(function* () {
+      const { call, person } = yield* open();
+      yield* call(Any, "notebook_read", {});
+      yield* call(Any, "notebook_read", everything);
+      const before = shape(person.state);
+
+      const changed = yield* call(
+        Edited,
+        "notebook_edit",
+        cells(
+          { kind: "delete_cell", id: "price" },
+          { kind: "delete_cell", id: "tax" },
+          replace("total", "show gone"),
+          { kind: "create_cell", cell: { id: "extra", code: "show hi" } },
+        ),
+      );
+      yield* Effect.promise(() => person.waitFor((state) => state.cells.has("extra")));
+      yield* call(Edited, "notebook_edit", { edit: changed.undo });
+      yield* Effect.promise(() => person.waitFor((state) => !state.cells.has("extra")));
+      expect(shape(person.state)).toEqual(before);
+
+      const frame = { id: "f", title: "Sum", layout: "total" };
+      const Drawn = Schema.Struct({ undo: Any, canvas: Canvas.Canvas });
+      const arranged = yield* call(Drawn, "notebook_edit", {
+        edit: {
+          kind: "canvas",
+          patch: {
+            arrangement: "free",
+            frames: [frame],
+            positions: { price: { x: 1, y: 2 } },
+          },
+        },
+      });
+      expect(arranged.canvas.frames).toEqual([frame]);
+      const restored = yield* call(Drawn, "notebook_edit", { edit: arranged.undo });
+      expect(restored.canvas).toEqual(Canvas.empty);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("reports no run a person started", () =>
+    Effect.gen(function* () {
+      const { call, person } = yield* open();
+      yield* Effect.promise(() => person.client.start());
+      yield* Effect.promise(() =>
+        person.waitFor((state) => state.runtime?.state.status === "ready"),
+      );
+      yield* call(Any, "notebook_read", everything);
+      const editing = yield* Effect.forkChild(
+        call(Edited, "notebook_edit", cells(replace("tax", "let tax = 3"))),
+      );
+      const ran = yield* Effect.promise(async () => {
+        await person.waitFor((state) => state.cells.get("tax")?.code === "let tax = 3");
+        return person.client.run({ cells: [{ id: "tax" }] });
+      });
+      expect(ran.ok).toBe(true);
+
+      expect((yield* Fiber.join(editing)).run).toBeNull();
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("whose run fails says what it applied", () =>
+    Effect.gen(function* () {
+      const { call, refused, person } = yield* open({
+        backend: { failStart: "no kernel" },
+      });
+      yield* call(Any, "notebook_read", everything);
+      const { edit } = cells(replace("tax", "let tax = 3"));
+
+      const failure = yield* refused("notebook_edit", { edit: { ...edit, run: true } });
+
+      expect(failure).toMatchObject({
+        outcome: "partial",
+        applied: { cells: [{ id: "tax" }], undo: { kind: "cells" } },
+      });
+      expect(failure.next).toContain("do not send it again");
+      yield* Effect.promise(() =>
+        person.waitFor((state) => state.cells.get("tax")?.code === "let tax = 3"),
+      );
+    }).pipe(Effect.scoped),
+  );
+});
+
+describe("a call the notebook does not permit", () => {
+  it.live("sends nothing and names the operation", () =>
+    Effect.gen(function* () {
+      const { call, refused, sent } = yield* open({
+        operations: ["notebook.edit", "runtime.start"],
+      });
+      yield* call(Any, "notebook_read", everything);
+      const { edit } = cells(replace("tax", "let tax = 3"));
+      for (const [name, input, operation] of [
+        ["notebook_edit", { edit: { ...edit, run: true } }, "runtime.run"],
+        ["notebook_run", {}, "runtime.run"],
+        ["notebook_execute", { code: "show hi" }, "runtime.execute"],
+        [
+          "notebook_edit",
+          { edit: { kind: "guide", text: "x" } },
+          "mori.notebook.configure",
+        ],
+        [
+          "notebook_interact",
+          { action: { kind: "message", text: "hi" } },
+          "notebook.emit",
+        ],
+        ["runtime_control", { action: { kind: "stop" } }, "runtime.stop"],
+        [
+          "data_query",
+          { source: { kind: "variable", name: "tax" } },
+          "mori.value.read",
+        ],
+        ["notebook_delete", {}, "notebook.delete"],
+      ] as const) {
+        const failure = yield* refused(name, input);
+        expect(failure.outcome).toBe("refused");
+        expect(failure.problem.detail).toContain(operation);
+      }
+      expect(sent).toEqual([]);
+    }).pipe(Effect.scoped),
+  );
+});
+
+/** What an agent hears of a save the host answered with a problem of `status`. */
+const saved = Effect.fnUntraced(function* (status: number) {
+  const { refused } = yield* open({
+    intercept: () =>
+      Response.json(
+        { type: "urn:test:problem:down", title: "Down", status },
+        { status, headers: { "content-type": "application/problem+json" } },
+      ),
+  });
+  return (yield* refused("notebook_save", {})).outcome;
+});
+
+describe("a change the host answers", () => {
+  it.live(
+    "with a 5xx may have been done",
+    () =>
+      Effect.gen(function* () {
+        const [down, missing, rejected] = yield* Effect.all(
+          [saved(503), saved(501), saved(409)],
+          { concurrency: "unbounded" },
+        );
+        expect({ down, missing, rejected }).toEqual({
+          down: "unknown",
+          missing: "refused",
+          rejected: "refused",
+        });
+      }).pipe(Effect.scoped),
+    // The client asks four times before it leaves the outcome open.
+    15_000,
+  );
+});

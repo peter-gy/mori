@@ -2,7 +2,7 @@
  * Serves the agent toolkit as an MCP server over stdio (`mori mcp`) or Streamable HTTP
  * (`mori mcp --http`).
  *
- * {@link registrations} declares the shared MCP surface once: the 12-tool toolkit with
+ * {@link registrations} declares the shared MCP surface once: the toolkit with
  * dynamic visibility filtering, live `notifications/tools/list_changed` polling,
  * Markdown guide and canvas schema resources with host/notebook completions, the
  * SEP-2640 `mori-notebooks` skill, and reusable workflow prompts. {@link layer} mounts
@@ -55,7 +55,7 @@ export const protocols = [
 /**
  * What an agent reads when it connects: what mori is, the hosts running now with the
  * guides each declares, and where to start. The rules and guides themselves come from
- * `catalog` (`guide: true`) and `notebook_read`, so first contact stays short.
+ * `catalog` (`guide`) and `notebook_read`, so first contact stays short.
  */
 export function instructions({ hosts, failure }: Hosts.Look): string {
   const listed =
@@ -153,8 +153,8 @@ const rendered = (result: Schema.Json): McpSchema.CallToolResult["content"] => {
 };
 
 /**
- * Lists core reading tools always, and operation-backed tools only while a connected
- * host advertises at least one operation the tool covers.
+ * Lists a tool while a connected host advertises what one of its jobs needs, and the
+ * tools with a job that needs nothing always.
  */
 const advertisedOnly = McpServer.visibility(
   Effect.gen(function* () {
@@ -214,7 +214,7 @@ const completeNotebook = (hosts: Hosts.Interface, prefix: string) =>
   );
 
 /**
- * Shared MCP registrations: the 12-tool toolkit, dynamic visibility, host-change
+ * Shared MCP registrations: the toolkit, dynamic visibility, host-change
  * notifications, guide and canvas schema resources, workflow prompts, and the
  * `mori-notebooks` skill.
  */
@@ -261,7 +261,7 @@ export const registrations = (
       uri: "mori://canvas/schema",
       name: "canvas schema",
       description:
-        "The JSON Schema of mori.canvas and of the canvas patch `notebook_edit` (`canvas`) takes.",
+        "The JSON Schema of mori.canvas and of the canvas patch notebook_edit (`canvas`) takes.",
       mimeType: "application/json",
       content: Effect.sync(() =>
         JSON.stringify({
@@ -288,7 +288,7 @@ export const registrations = (
           [
             `Inspect notebook \`${notebook}\` on host \`${host}\`:`,
             "1. Call `notebook_read` for the graph overview, unread guidance, bindings, and canvas.",
-            "2. For any SQL host, inspect schema relations with `data_query` (`catalog: {}`).",
+            "2. On a SQL host, list the database's relations with `data_query` (`schema`).",
             "3. Inspect key cells in full with `notebook_read` (`cells`) and verify chart outputs visually with `notebook_render`.",
             "4. Summarize the computation graph, live inputs, key outputs, and any stale or failed cells.",
           ].join("\n"),
@@ -337,7 +337,7 @@ export const registrations = (
             `Design a clear canvas for notebook \`${notebook}\` on host \`${host}\`:`,
             "1. Call `notebook_read` to see existing cells, outputs, and current `canvas` frames.",
             '2. Group complementary outputs into concise frames via `notebook_edit` (`canvas`), placing frames with relative positions like `{"right_of": "cells"}`.',
-            "3. Call `notebook_render` (`canvas: true` or `frame`) to visually inspect alignment, readability, and contrast, and refine if needed.",
+            "3. Call `notebook_render` (`canvas` or `frame`) to visually inspect alignment, readability, and contrast, and refine if needed.",
           ].join("\n"),
         ),
     }),

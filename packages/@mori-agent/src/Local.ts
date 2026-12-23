@@ -33,7 +33,16 @@ import * as Chromium from "@mori/render/Chromium";
 import * as Endpoint from "@mori/render/Endpoint";
 import * as Raster from "@mori/render/Raster";
 import * as Render from "@mori/render/Render";
-import { Context, Duration, Effect, Exit, Layer, Schema, Scope } from "effect";
+import {
+  Context,
+  Duration,
+  Effect,
+  Exit,
+  Layer,
+  Predicate,
+  Schema,
+  Scope,
+} from "effect";
 import * as Failure from "./Failure.ts";
 import * as Files from "./Files.ts";
 import * as Hosts from "./Hosts.ts";
@@ -141,24 +150,30 @@ export const files = Layer.succeed(
             "Pass the `path` of a file on this machine.",
           ),
       }),
-    write: (path, bytes) =>
+    write: (path, bytes, { overwrite }) =>
       Effect.tryPromise({
         try: async () => {
-          await NodeFsPromises.writeFile(path, bytes);
+          await NodeFsPromises.writeFile(path, bytes, { flag: overwrite ? "w" : "wx" });
           return path;
         },
         catch: (error) =>
-          Failure.local(
-            "Could not write the file",
-            String(error),
-            "Pass a writable `path`.",
-          ),
+          Predicate.hasProperty(error, "code") && error.code === "EEXIST"
+            ? Failure.local(
+                "The file exists",
+                `${path} is already there.`,
+                "Pass another `path`, or `overwrite: true` to replace it.",
+              )
+            : Failure.local(
+                "Could not write the file",
+                String(error),
+                "Pass a writable `path`.",
+              ),
       }),
   }),
 );
 
 /** The project directory and path of a notebook whose layout file is on this disk. */
-const located = (opened: Hosts.Opened) => {
+const located = (opened: Pick<Hosts.Watched, "host" | "record">) => {
   const root = opened.host.catalog.state.projects.get(opened.record.project_id)?.root;
   const { path } = opened.record;
   return !opened.host.sharesDisk || root === undefined || root === null || path === null
@@ -243,6 +258,16 @@ interface Served {
   readonly registered: Map<string, string>;
 }
 
+/** The canvas file of a notebook on a host this agent found, for a render to draw. */
+const drawn = (host: Hosts.Watched["host"] | undefined, notebook: string) => {
+  const record = host?.catalog.state.notebooks.get(notebook);
+  const at =
+    host === undefined || record === undefined ? null : located({ host, record });
+  return at === null
+    ? Effect.succeed(null)
+    : Effect.map(LayoutFile.read(at.root, at.path), ({ canvas }) => canvas);
+};
+
 const post = (
   served: Served,
   path: string,
@@ -268,7 +293,7 @@ const post = (
   });
 
 /** The gateway's id for `host`, registering it on first use. */
-const registered = (gateway: Served, host: Hosts.Host) =>
+const registered = (gateway: Served, host: Hosts.Watched["host"]) =>
   Effect.gen(function* () {
     const known = gateway.registered.get(host.url);
     if (known !== undefined) {
@@ -301,13 +326,28 @@ const registered = (gateway: Served, host: Hosts.Host) =>
 const makeRenders = Effect.gen(function* () {
   const scope = yield* Scope.Scope;
   const handler = yield* Endpoint.make;
+  /** The hosts rendered on, by URL, which know where their notebooks' files are. */
+  const hosts = new Map<string, Hosts.Watched["host"]>();
 
   const start = Effect.gen(function* () {
     const gateway = yield* Gateway.serve({
       web: null,
       port: 0,
       discover: false,
-      render: handler,
+      // This gateway knows the agent's hosts only by URL, so the agent reads the files.
+      render: (host, body, attachment, signal) =>
+        handler(
+          {
+            ...host,
+            layout: (notebook, stopped) =>
+              Effect.runPromise(drawn(hosts.get(host.url), notebook), {
+                signal: stopped,
+              }),
+          },
+          body,
+          attachment,
+          signal,
+        ),
     }).pipe(Scope.provide(scope));
     const session = yield* Effect.tryPromise({
       try: async () => {
@@ -338,6 +378,7 @@ const makeRenders = Effect.gen(function* () {
     render: (host, request, attachment) =>
       Effect.gen(function* () {
         const gateway = yield* served;
+        hosts.set(host.url, host);
         const id = yield* registered(gateway, host);
         const answer = yield* post(
           gateway,
@@ -374,26 +415,34 @@ export const renders: Layer.Layer<Renders.Service> = Layer.unwrap(
 );
 
 /**
- * Reads kept in a private file, so separate `mori agent` calls share them.
+ * Reads kept in a private file, so separate `mori agent` calls share them, also when
+ * they run side by side.
  *
  * The file holds etags and guide section keys, never notebook content, and is
  * written with mode `0600`.
  */
 export const reads = (path: string) =>
-  Layer.sync(Reads.Service, () => {
-    let initial = Reads.nothing;
-    try {
-      initial = Schema.decodeUnknownSync(Reads.StoredJson)(
-        NodeFs.readFileSync(path, "utf8"),
-      );
-    } catch {
-      // A missing or unreadable file starts with nothing read.
-    }
-    return Reads.make(initial, (all) => {
-      NodeFs.mkdirSync(NodePath.dirname(path), { recursive: true, mode: 0o700 });
-      NodeFs.writeFileSync(path, JSON.stringify(all), { mode: 0o600 });
-    });
-  });
+  Layer.sync(Reads.Service, () =>
+    Reads.make({
+      load: () => {
+        try {
+          return Schema.decodeUnknownSync(Reads.StoredJson)(
+            NodeFs.readFileSync(path, "utf8"),
+          );
+        } catch {
+          // A missing or unreadable file starts with nothing read.
+          return Reads.nothing;
+        }
+      },
+      save: (all) => {
+        NodeFs.mkdirSync(NodePath.dirname(path), { recursive: true, mode: 0o700 });
+        // Another call never reads a file that is half written.
+        const draft = `${path}.${process.pid}`;
+        NodeFs.writeFileSync(draft, JSON.stringify(all), { mode: 0o600 });
+        NodeFs.renameSync(draft, path);
+      },
+    }),
+  );
 
 /** Hosts, files, layouts and renders on this machine. */
 export const layer = (options: Options) =>

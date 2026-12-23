@@ -101,16 +101,13 @@ const answer = (agent: number | null, result: Bridge.Answer) =>
 
 const declined: Bridge.Answer = { _tag: "Declined" };
 
-const saved = (etag: string): Bridge.Answer => ({
-  _tag: "Confirmed",
-  result: { saved: true, document: { etag } },
-});
+const saved: Bridge.Answer = { _tag: "Confirmed", result: { saved: true } };
 
 /** How a save the person finished failed, as the agent reads it. */
 const failed = (error: Notebook.OperationFailed): Bridge.Answer => ({
   _tag: "Confirmed",
   result:
-    error.status === 0
+    error.status === 0 || error.status >= 500
       ? Failure.unknown(error.detail ?? error.title)
       : Failure.local(
           error.title,
@@ -244,7 +241,7 @@ export const SaveDecisionProvider = Html.component({
           requests,
           submitted: next.submitted,
           pending: next.pending,
-        }).run(...answer(next.agent, saved(etag)));
+        }).run(...answer(next.agent, saved));
       },
       FailedSave: ({ request, error }) => {
         const next = settled(request);

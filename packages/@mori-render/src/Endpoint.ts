@@ -13,12 +13,13 @@
  * ```sh
  * curl -s "$GATEWAY/api/hosts/compose/render" \
  *   -H "Authorization: Bearer $SESSION" -H "Origin: $GATEWAY" \
- *   -d '{"notebook": "coffee.mori", "cell": "chart"}' | jq -r .data | base64 -d > chart.png
+ *   -d '{"notebook": "coffee.mori", "show": {"kind": "cell", "cell": "chart"}}' | jq -r .data | base64 -d > chart.png
  * ```
  *
  * @module
  */
 import * as Session from "@mori/clients/Session";
+import type * as Canvas from "@mori/protocol/Canvas";
 import type { NotebookOutput } from "@mori/protocol/Schemas";
 import * as Gateway from "@mori/view/Gateway";
 import * as Snapshot from "@mori/view/Snapshot";
@@ -36,6 +37,15 @@ export interface Host {
   readonly id: string;
   readonly url: string;
   readonly token: string;
+  /**
+   * Reads the canvas file of the notebook with this id, for a host that keeps no canvas
+   * in its notebooks. Answers null for a notebook with no such file to read, and rejects
+   * with the reason when the file is there and does not read.
+   */
+  readonly layout: (
+    notebook: string,
+    signal: AbortSignal,
+  ) => Promise<Canvas.Canvas | null>;
 }
 
 /** Who the render's notebook stream says is attached, from the caller's request. */
@@ -124,6 +134,27 @@ const keyOf = (host: Host, notebook: string, attachment: Attachment) =>
     identity: attachment.identity,
   });
 
+/** `snapshot` with the canvas its layout file holds, when the notebook keeps none itself. */
+const placed = (
+  host: Host,
+  snapshot: Snapshot.Snapshot,
+  notebook: string,
+  show: Api.Show,
+) =>
+  show.kind === "cell" || snapshot.operations.includes("mori.notebook.configure")
+    ? Effect.succeed(snapshot)
+    : Effect.tryPromise({
+        try: (signal) => host.layout(notebook, signal),
+        catch: (cause) =>
+          new RenderProblem({
+            title: "The canvas could not be read",
+            detail: cause instanceof Error ? cause.message : String(cause),
+            next: "Render a cell, or repair the canvas file and render again.",
+          }),
+      }).pipe(
+        Effect.map((canvas) => (canvas === null ? snapshot : { ...snapshot, canvas })),
+      );
+
 /**
  * Builds the handler. It renders with the {@link Render.Service} in context, and
  * closes the streams it holds when the scope closes.
@@ -198,7 +229,7 @@ export const make: Effect.Effect<Handler, never, Render.Service | Scope.Scope> =
             new RenderProblem({
               title: "The request does not match the render endpoint",
               detail: error.message,
-              next: "Send a notebook and one of cell, frame and canvas.",
+              next: "Send a notebook and what to `show`: a cell, a frame, or the canvas.",
             }),
         ),
       );
@@ -207,7 +238,12 @@ export const make: Effect.Effect<Handler, never, Render.Service | Scope.Scope> =
       return yield* Effect.scoped(
         Effect.gen(function* () {
           const opened = yield* RcMap.get(streams, key);
-          const snapshot = Snapshot.fromState(opened.session.state);
+          const snapshot = yield* placed(
+            host,
+            Snapshot.fromState(opened.session.state),
+            opened.session.state.notebook?.id ?? notebook,
+            request.show,
+          );
           const gateway = Gateway.Service.of({
             origin: host.url,
             identity: attachment.identity ?? "mori-render",

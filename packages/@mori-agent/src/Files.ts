@@ -1,6 +1,6 @@
 /**
  * The files a tool reads and writes for the agent: a data file `notebook_create` sends to
- * a host, and the Parquet `notebook_manage` writes.
+ * a host, and the Parquet `data_export` writes.
  *
  * `mori mcp` and `mori agent` work with files on this machine through
  * `Local.files`. A page works with the person's browser through `Browser.files`, where
@@ -22,10 +22,14 @@ interface Read {
 export interface Interface {
   /** Reads the file at `path`. */
   readonly read: (path: string) => Effect.Effect<Read, Failure.Failure>;
-  /** Writes `bytes` to `path` and answers where they went. */
+  /**
+   * Writes `bytes` to `path` and answers where they went. Fails when a file is already
+   * there, unless `overwrite` says to replace it.
+   */
   readonly write: (
     path: string,
     bytes: Uint8Array,
+    options: { readonly overwrite: boolean },
   ) => Effect.Effect<string, Failure.Failure>;
 }
 

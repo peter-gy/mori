@@ -213,7 +213,7 @@ it.layer(layer, { buildPerTest: true })("the save decision dialog", (it) => {
           id: 7,
           answer: {
             _tag: "Confirmed",
-            result: { saved: true, document: { etag: "etag-saved" } },
+            result: { saved: true },
           },
         },
       ]);
@@ -267,7 +267,7 @@ it.layer(layer, { buildPerTest: true })("the save decision dialog", (it) => {
             id: 7,
             answer: {
               _tag: "Confirmed",
-              result: { saved: true, document: { etag: "etag-saved" } },
+              result: { saved: true },
             },
           },
         ]);
@@ -294,7 +294,7 @@ it.layer(layer, { buildPerTest: true })("the save decision dialog", (it) => {
             id: 7,
             answer: {
               _tag: "Confirmed",
-              result: { saved: true, document: { etag: "etag-saved" } },
+              result: { saved: true },
             },
           },
         ]);

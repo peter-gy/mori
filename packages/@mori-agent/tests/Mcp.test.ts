@@ -1,7 +1,6 @@
 /**
- * In-process MCP contract verification using Effect's `McpTest.makeClient`: verifies
- * the compact 12-tool surface, truthful MCP annotations, dynamic visibility filtering,
- * resources, workflow prompts, completions, and SEP-2640 skill exposure.
+ * The tools, hints, resources, and prompts an MCP client sees, through an in-process
+ * client of `McpTest.makeClient`.
  */
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Layer } from "effect";
@@ -71,74 +70,75 @@ const stubServices = (advertisedOps: ReadonlySet<string>) => {
 };
 
 describe("McpServer registrations", () => {
-  it.effect(
-    "exposes all 12 tools with truthful MCP annotations when all operations are advertised",
-    () =>
-      Effect.gen(function* () {
-        const allOps = new Set(Tools.contract.keys());
-        const stub = stubServices(allOps);
-        const client = yield* McpTest.makeClient(
-          Mcp.registrations(stub.hosts, [], { announceChanges: false }).pipe(
-            Layer.provide(stub.layer),
-          ),
-          {
-            protocols: [McpProtocol.v2025_11_25],
-            name: Mcp.server.name,
-            version: Mcp.server.version,
-          },
-        );
+  it.effect("lists every tool with hints that hold for all it can do", () =>
+    Effect.gen(function* () {
+      const allOps = new Set(Tools.contract);
+      const stub = stubServices(allOps);
+      const client = yield* McpTest.makeClient(
+        Mcp.registrations(stub.hosts, [], { announceChanges: false }).pipe(
+          Layer.provide(stub.layer),
+        ),
+        {
+          protocols: [McpProtocol.v2025_11_25],
+          name: Mcp.server.name,
+          version: Mcp.server.version,
+        },
+      );
 
-        const listed = yield* client.listTools();
-        const names = listed.tools.map((tool) => tool.name);
-        expect(names).toEqual([
-          "catalog",
-          "notebook_read",
-          "data_query",
-          "notebook_render",
-          "notebook_edit",
-          "notebook_interact",
-          "notebook_run",
-          "runtime_control",
-          "notebook_save",
-          "notebook_create",
-          "notebook_manage",
-          "notebook_delete",
-        ]);
+      const listed = yield* client.listTools();
+      const names = listed.tools.map((tool) => tool.name);
+      expect(names).toEqual([
+        "catalog",
+        "notebook_read",
+        "data_query",
+        "notebook_render",
+        "notebook_edit",
+        "notebook_interact",
+        "notebook_run",
+        "notebook_execute",
+        "runtime_control",
+        "notebook_save",
+        "notebook_create",
+        "notebook_manage",
+        "data_export",
+        "notebook_delete",
+      ]);
 
-        const byName = new Map(listed.tools.map((tool) => [tool.name, tool]));
+      const byName = new Map(listed.tools.map((tool) => [tool.name, tool]));
 
-        // Read-only tools must never claim destructive or open-world side effects.
-        for (const ro of [
-          "catalog",
-          "notebook_read",
-          "data_query",
-          "notebook_render",
-        ]) {
-          expect(byName.get(ro)?.annotations).toMatchObject({
-            readOnlyHint: true,
-            destructiveHint: false,
-            idempotentHint: true,
-            openWorldHint: false,
-          });
-        }
+      // Read-only tools must never claim destructive or open-world side effects.
+      for (const ro of ["catalog", "notebook_read", "data_query", "notebook_render"]) {
+        expect(byName.get(ro)?.annotations).toMatchObject({
+          readOnlyHint: true,
+          destructiveHint: false,
+          idempotentHint: true,
+          openWorldHint: false,
+        });
+      }
 
-        // Only notebook_delete is destructive; only notebook_run is openWorld.
-        expect(
-          listed.tools
-            .filter((tool) => tool.annotations?.destructiveHint === true)
-            .map((tool) => tool.name),
-        ).toEqual(["notebook_delete"]);
-        expect(
-          listed.tools
-            .filter((tool) => tool.annotations?.openWorldHint === true)
-            .map((tool) => tool.name),
-        ).toEqual(["notebook_run"]);
+      const hinting = (hint: "destructiveHint" | "openWorldHint" | "idempotentHint") =>
+        listed.tools
+          .filter((tool) => tool.annotations?.[hint] === true)
+          .map((tool) => tool.name);
+      // A file's earlier content is gone after these, and a notebook after the last.
+      expect(hinting("destructiveHint")).toEqual([
+        "notebook_save",
+        "data_export",
+        "notebook_delete",
+      ]);
+      // These can run notebook code.
+      expect(hinting("openWorldHint")).toEqual([
+        "notebook_edit",
+        "notebook_interact",
+        "notebook_run",
+        "notebook_execute",
+      ]);
 
-        // Every tool advertises a human-readable title.
-        for (const tool of listed.tools) {
-          expect(tool.annotations?.title).toBeTruthy();
-        }
-      }).pipe(Effect.scoped),
+      // Every tool advertises a human-readable title.
+      for (const tool of listed.tools) {
+        expect(tool.annotations?.title).toBeTruthy();
+      }
+    }).pipe(Effect.scoped),
   );
 
   it.effect(
@@ -197,9 +197,20 @@ describe("McpServer registrations", () => {
 
         const result = yield* client.callTool({
           name: "catalog",
-          arguments: { guide: true },
+          arguments: { show: { kind: "guide" } },
         });
         expect(result.isError).not.toBe(true);
+
+        const wrong = yield* client.callTool({
+          name: "notebook_edit",
+          arguments: { host: "h", notebook: "n", changes: [] },
+        });
+        expect(wrong.isError).toBe(true);
+        expect(wrong.content[0]).toMatchObject({
+          text: expect.stringMatching(
+            /notebook_edit takes host, notebook, edit[^]*`kind` of cells, canvas, guide, app_config, breakpoints, host_config/,
+          ),
+        });
       }).pipe(Effect.scoped),
   );
 });

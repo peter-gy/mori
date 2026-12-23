@@ -129,7 +129,10 @@ async function serve() {
           fetch(`${gateway.origin}/api/hosts/lab/render`, {
             method: "POST",
             headers: { authorization: `Bearer ${session}`, origin: gateway.origin },
-            body: JSON.stringify({ notebook: "n1", cell: "notes" }),
+            body: JSON.stringify({
+              notebook: "n1",
+              show: { kind: "cell", cell: "notes" },
+            }),
             signal: signal ?? null,
           }),
       };

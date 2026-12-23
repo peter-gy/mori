@@ -17,7 +17,7 @@
 import * as NodeFs from "node:fs/promises";
 import * as NodePath from "node:path";
 import * as Cache from "@mori/render/Cache";
-import { Effect, Layer, Result, Schema, Stream } from "effect";
+import { Effect, Layer, Result, Schema } from "effect";
 import { Tool } from "effect/ai";
 import * as Handlers from "./Handlers.ts";
 import * as Hosts from "./Hosts.ts";
@@ -131,7 +131,7 @@ export const run = (options: Options, args: ReadonlyArray<string>) =>
       const tool = Tools.toolkit.tools[requested];
       return {
         ok: true,
-        output: `${requested}\n\n${Tool.getDescription(tool) ?? ""}\n\nParameters\n${JSON.stringify(Tool.getJsonSchema(tool), null, 2)}\n`,
+        output: `${requested}\n\n${Tool.getDescription(tool) ?? ""}\n\nParameters\n${JSON.stringify(Tools.inputSchema(tool), null, 2)}\n`,
       } satisfies Outcome;
     }
     if (!isName(first)) {
@@ -148,35 +148,14 @@ export const run = (options: Options, args: ReadonlyArray<string>) =>
       } satisfies Outcome;
     }
     const toolkit = yield* Tools.toolkit;
-    const outcome = yield* toolkit.handle(first, decoded.success).pipe(
-      Effect.flatMap(Stream.runLast),
-      Effect.flatMap((last) =>
-        last._tag === "None"
-          ? Effect.succeed({ ok: false, output: "The tool returned nothing.\n" })
-          : Effect.map(written(last.value.encodedResult), (result) => ({
-              ok: !last.value.isFailure,
-              output: `${JSON.stringify(result)}\n`,
-            })),
-      ),
-      Effect.catch((error) =>
-        Effect.succeed({
-          ok: false,
-          output: `${JSON.stringify(
-            {
-              problem: {
-                type: "urn:mori:agent:invalid-parameters",
-                title: "The parameters do not match the tool",
-                detail: error.message,
-              },
-              next: `Run \`mori agent help ${first}\` for its parameters.`,
-            },
-            null,
-            2,
-          )}\n`,
-        }),
-      ),
+    const { result, failed } = yield* Tools.settle(
+      first,
+      toolkit.handle(first, decoded.success, undefined, Tools.strict),
     );
-    return outcome satisfies Outcome;
+    return {
+      ok: !failed,
+      output: `${JSON.stringify(failed ? result : yield* written(result))}\n`,
+    } satisfies Outcome;
   }).pipe(
     Effect.provide(
       Handlers.layer.pipe(

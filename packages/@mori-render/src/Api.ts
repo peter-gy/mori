@@ -13,41 +13,61 @@ import { Schema } from "effect";
 export const Theme = Schema.Literals(["light", "dark"]);
 export type Theme = typeof Theme.Type;
 
-/** What to render and how. Exactly one of `cell`, `frame` and `canvas` names the target. */
-export const Request = Schema.Struct({
-  cell: Schema.optionalKey(
-    Schema.String.annotate({
-      description: "A cell's id or name, or a variable it defines.",
-    }),
-  ),
-  frame: Schema.optionalKey(
-    Schema.String.annotate({ description: "A frame id from the notebook's canvas." }),
-  ),
-  canvas: Schema.optionalKey(
-    Schema.Literal(true).annotate({
-      description:
-        "Render the whole canvas, at a zoom its text reads at when it fits, in bands.",
-    }),
-  ),
+const Cell = Schema.Struct({
+  kind: Schema.Literal("cell"),
+  cell: Schema.String.annotate({
+    description: "A cell's id or name, or a variable it defines.",
+  }),
   width: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 240, maximum: 1600 })).annotate({
-      description: "CSS pixels a cell's output lays out at. Defaults to 720.",
+      description: "CSS pixels to lay out at. Defaults to 720.",
     }),
   ),
-  theme: Schema.optionalKey(Theme.annotate({ description: "Defaults to light." })),
   format: Schema.optionalKey(
     Schema.Literals(["png", "svg", "html"]).annotate({
-      description:
-        "png, the image to look at, which every output renders as. svg returns an SVG output's document and html the page's markup with its styles, both as text. Defaults to png.",
+      description: "Defaults to png. svg and html return text.",
     }),
   ),
+}).annotate({
+  identifier: "cell",
+  description: "A cell's output.",
+  messageUnexpectedKey: "Unexpected key. `cell` takes kind, cell, width, format",
+});
+
+const Frame = Schema.Struct({
+  kind: Schema.Literal("frame"),
+  frame: Schema.String.annotate({ description: "A frame's id on the canvas." }),
+  format: Schema.optionalKey(
+    Schema.Literals(["png", "html"]).annotate({ description: "Defaults to png." }),
+  ),
+}).annotate({
+  identifier: "frame",
+  description: "A frame of the canvas.",
+  messageUnexpectedKey: "Unexpected key. `frame` takes kind, frame, format",
+});
+
+const Canvas = Schema.Struct({ kind: Schema.Literal("canvas") }).annotate({
+  identifier: "canvas",
+  description: "The whole canvas, as png.",
+  messageUnexpectedKey: "Unexpected key. `canvas` takes only kind",
+});
+
+/** What a render shows: a cell's output, a frame, or the whole canvas. */
+export const Show = Schema.Union([Cell, Frame, Canvas]);
+export type Show = typeof Show.Type;
+
+/** What a render takes beside what it shows. */
+export const options = {
+  theme: Schema.optionalKey(Theme.annotate({ description: "Defaults to light." })),
   offset: Schema.optionalKey(
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
-      description:
-        "CSS pixels to skip from the top, the `next_offset` of a clipped render.",
+      description: "A clipped render's `next_offset`.",
     }),
   ),
-});
+};
+
+/** What to render and how. */
+export const Request = Schema.Struct({ show: Show, ...options });
 export type Request = typeof Request.Type;
 
 /** How a render's pixels came about. */
