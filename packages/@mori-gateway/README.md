@@ -58,6 +58,7 @@ A host such as `marimo edit` keeps no `mori.canvas` in its documents, so the gat
 
 | Status | `code`                                      | Meaning                                                                    |
 | ------ | ------------------------------------------- | -------------------------------------------------------------------------- |
+| `400`  | `layout-invalid`                            | The body is not `{ base, canvas }` with a valid canvas                     |
 | `403`  | `layout-read-only`                          | The notebook does not permit `notebook.edit`, so a `PUT` changes nothing   |
 | `403`  | `layout-not-shared`                         | The host is `manual`, so its paths may name another machine's disk         |
 | `404`  | `layout-unavailable`                        | The notebook has no file yet                                               |

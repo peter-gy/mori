@@ -117,7 +117,7 @@
   "packages/@mori-protocol/tests/Composite.test.ts": 0,
   "packages/@mori-protocol/tests/Contract.test.ts": 0,
   "packages/@mori-protocol/tests/Decimal.test.ts": 0,
-  "packages/@mori-protocol/tests/Features.test.ts": 0,
+  "packages/@mori-protocol/tests/Extensions.test.ts": 0,
   "packages/@mori-protocol/tests/Guide.test.ts": 0,
   "packages/@mori-protocol/tests/NumberGrid.test.ts": 0,
   "packages/@mori-protocol/tests/Syntax.test.ts": 0,

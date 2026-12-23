@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from contract import ended, problem
 from mori_fixtures import extension_path, mori_problem, ran, validate
-from test_host import notebook_path, require
+from test_host import edit, notebook_path, require
 
 
 async def binding(host, scratch, program):
@@ -131,3 +131,22 @@ async def test_stop_removes_the_bindings_before_the_runtime_stops(host, scratch,
     removed = [f.message()["id"] for f in frames if f.event == "mori.binding.removed"]
     assert record["id"] in removed
     problem(await commit(host, scratch, record, 0.6), 409, "no-runtime")
+
+
+async def test_deleting_its_cell_removes_the_binding(host, scratch, program):
+    require(scratch, "mori.binding.commit", "notebook.edit")
+    record = await binding(host, scratch, program)
+    path = notebook_path(scratch)
+
+    async with host.watch(path + "/events") as watch:
+        opened = await watch.ready()
+        cells = [frame.message()["cell"] for frame in opened if frame.event == "cell"]
+        cell = next(cell for cell in cells if cell["code"] == program("binding"))
+        deleted = {"kind": "delete_cell", "id": cell["id"], "base_etag": cell["etag"]}
+        response = await edit(host, path, [deleted], key=uuid4().hex)
+        assert response.status_code == 200, response.text
+        frames = await watch.until(lambda frame: frame.event == "mori.binding.removed")
+
+    assert frames[-1].message()["id"] == record["id"]
+    assert not any(frame.event == "runtime" for frame in frames), "the runtime changed"
+    problem(await commit(host, scratch, record, 0.6), 404, "not-found")

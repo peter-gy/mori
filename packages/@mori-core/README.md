@@ -260,8 +260,8 @@ operations a client sees.
 
 ## Serve a feature beside the core routes
 
-Core serves the routes in `Protocol.Api`, the core protocol with mori's protocol
-features. A host package that offers a host API extension, such as `mori.sql`, or a
+Core serves the routes in `Protocol.Api`, the core protocol with the extensions every
+mori host serves. A host package that offers a host API extension, such as `mori.sql`, or a
 route of its own supplies its handlers as a `Feature` and passes it to `Host.make` or
 `Host.layer`, and `Http` mounts it beside the core routes behind the same token,
 loopback, and permission checks. A host that mounts no handler for a route answers

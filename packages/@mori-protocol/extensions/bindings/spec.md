@@ -16,7 +16,7 @@ A ready runtime publishes each binding on the notebook stream as a `mori.binding
 }
 ```
 
-An id starts with an ASCII letter or underscore, followed by ASCII letters, digits, underscores, periods, or hyphens. It names one input for as long as its runtime lives. A runtime declares its bindings when it becomes ready, which fixes each `control` and sets `revision` to zero.
+An id starts with an ASCII letter or underscore, followed by ASCII letters, digits, underscores, periods, or hyphens. It names one input from the moment its runtime is ready until the binding is removed or the runtime ends. A runtime declares its bindings when it becomes ready, which fixes each `control` and sets `revision` to zero.
 
 | Control kind | Accepted value                                                                                                                                                                          |
 | ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -62,6 +62,7 @@ The engine chooses which cells to evaluate again. The host queues them as a run 
 
 - A notebook snapshot MUST carry the current bindings of the ready runtime.
 - The host MUST send `mori.binding.removed` for each binding before it publishes the runtime as anything but `ready`.
+- When a value stops being writable while its runtime goes on, as when its cell is deleted, the host MUST send `mori.binding.removed` for it, and MUST answer a later commit to it with `not-found`.
 - A new runtime MAY declare the same id again at revision zero, so a client compares the runtime id and the revision.
 
 The [TLA+ model](Binding.tla) and its [configuration](Binding.cfg) check competing edits, delayed delivery, retries, and runtime replacement. The [conformance tests](conformance/test_bindings.py) hold a host to these requirements, and the [client tests](../../../@mori-view/tests/Bindings.test.ts) cover the captured revision and the reused key.
