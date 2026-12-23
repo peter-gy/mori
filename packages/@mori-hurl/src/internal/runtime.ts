@@ -508,9 +508,9 @@ export const make = (options: Options): Backend.Make =>
         report(tables.show({ ...execution, media, rows }));
       }
 
-      const assert = entries
-        .flatMap((entry) => entry.asserts)
-        .find((item) => !item.success);
+      // Each try of a request that retries is an entry of its own, and Hurl stops at the
+      // entry that failed for good.
+      const assert = entries.at(-1)?.asserts.find((item) => !item.success);
 
       if (ran.code !== 0) {
         if (assert !== undefined) {

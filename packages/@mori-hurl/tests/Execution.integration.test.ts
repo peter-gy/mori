@@ -193,6 +193,42 @@ describe("failures", () => {
     }
   });
 
+  it("names the request that failed, not a try that a retry made good", async () => {
+    let asked = 0;
+    const server = await answering((path) =>
+      path === "/run"
+        ? {
+            status: 200,
+            body: JSON.stringify({ status: (asked += 1) < 3 ? "queued" : "completed" }),
+          }
+        : { status: 404, body: "{}" },
+    );
+    const s = await open({
+      "retry.hurl": notebookFile({
+        run: `GET ${server.url}/run\n[Options]\nretry: 5\nretry-interval: 10ms\nHTTP 200\n[Asserts]\njsonpath "$.status" == "completed"\n\nGET ${server.url}/moved\nHTTP 200`,
+      }),
+    });
+
+    try {
+      const notebook = await s.notebook("retry.hurl");
+
+      await notebook.start();
+      expect(outcome(await notebook.run("run"))).toBe("failed");
+      expect(asked).toBe(3);
+      expect(result(await notebook.state(), "run").outcome).toMatchObject({
+        kind: "failed",
+        error: {
+          name: "AssertError",
+          message: expect.stringContaining("actual value is <404>"),
+          range: { start: { line: 9 } },
+        },
+      });
+    } finally {
+      await s.close();
+      await server.close();
+    }
+  });
+
   it("fails a request whose response is larger than a cell reads, and joins its commands", async () => {
     const server = await local(
       { "content-type": "text/plain" },
@@ -528,11 +564,23 @@ async function signIn() {
  * A loopback server answering every request with `headers` and `body`, which records
  * the paths it was asked for.
  */
-async function local(headers: Readonly<Record<string, string>> = {}, body = "{}") {
+const local = (headers: Readonly<Record<string, string>> = {}, body = "{}") =>
+  answering(() => ({ status: 200, headers, body }));
+
+/** A loopback server that answers each path as `answer` says, with JSON by default. */
+async function answering(
+  answer: (path: string) => {
+    readonly status: number;
+    readonly headers?: Readonly<Record<string, string>>;
+    readonly body: string;
+  },
+) {
   const paths: Array<string> = [];
   const server = NodeHttp.createServer((request, response) => {
-    paths.push(request.url ?? "");
-    response.writeHead(200, { "content-type": "application/json", ...headers });
+    const path = request.url ?? "";
+    paths.push(path);
+    const { status, headers, body } = answer(path);
+    response.writeHead(status, { "content-type": "application/json", ...headers });
     response.end(body);
   });
 
