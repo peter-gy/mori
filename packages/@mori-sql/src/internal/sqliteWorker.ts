@@ -237,9 +237,11 @@ const handlers: Handlers = {
     if (/^ALTER\s+TABLE\b/i.test(sql)) {
       dropBrokenViews();
     }
-    const result = Snapshots.consume(db.prepare(sql), destination);
+    const statement = db.prepare(sql);
+    // Set first, since a statement such as `INSERT OR FAIL` keeps the rows it changed
+    // before it failed.
     changed = reads ? "nothing" : "database";
-    return result;
+    return Snapshots.consume(statement, destination);
   },
   async "catalog-query"({ relation, query }) {
     db.exec("SAVEPOINT mori_catalog_read");
@@ -258,17 +260,23 @@ const handlers: Handlers = {
   hash: ({ names }) => hash(names),
 };
 
+const failed = (error: unknown) => ({
+  error: error instanceof Error ? error.message : String(error),
+});
+
 async function answer<K extends Op>(
   id: number,
   op: K,
   request: Calls[K]["request"],
 ): Promise<Answer<K>> {
   changed = "nothing";
+  const outcome = await Promise.resolve()
+    .then(() => handlers[op](request, id))
+    .then((reply) => ({ reply }), failed);
   try {
-    const reply = await handlers[op](request, id);
-    return { id, reply, ...(changed !== "nothing" && { session: session() }) };
+    return { id, ...outcome, ...(changed !== "nothing" && { session: session() }) };
   } catch (error) {
-    return { id, error: error instanceof Error ? error.message : String(error) };
+    return { id, ...failed(error) };
   }
 }
 

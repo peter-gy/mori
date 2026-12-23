@@ -370,6 +370,24 @@ describe("a lost SQLite session", () => {
       }).pipe(Effect.scoped),
   );
 
+  it.live("keeps the rows a statement stored in memory before it failed", () =>
+    Effect.gen(function* () {
+      const s = yield* start("sqlite", {
+        made: "CREATE TABLE kept(x UNIQUE)",
+        partial: "INSERT OR FAIL INTO kept VALUES (1), (2), (2)",
+        slow: endless,
+        count: "SELECT count(*) AS n FROM kept",
+      });
+      // The cells that read or write the table run with the one that makes it.
+      expect((yield* s.run("made")).outcome).toBe("failed");
+      yield* s.run("count");
+      expect(yield* s.read("count")).toEqual({ rows: 1, first: "2" });
+      yield* cancelEndless(s);
+      yield* s.run("count");
+      expect(yield* s.read("count")).toEqual({ rows: 1, first: "2" });
+    }).pipe(Effect.scoped),
+  );
+
   it.live("forgets the results an open transaction held", () =>
     Effect.gen(function* () {
       const s = yield* start("sqlite", {

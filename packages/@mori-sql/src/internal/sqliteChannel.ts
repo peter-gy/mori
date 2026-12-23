@@ -89,12 +89,12 @@ export const make = (options: Options) => {
       if (answer.id !== id) {
         return;
       }
+      if (answer.session) {
+        options.onSession?.(answer.session);
+      }
       if ("error" in answer) {
         answered.reject(new Error(answer.error));
         return;
-      }
-      if (answer.session) {
-        options.onSession?.(answer.session);
       }
       answered.resolve(answer.reply);
     };

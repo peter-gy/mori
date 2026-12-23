@@ -80,11 +80,8 @@ export type Message<K extends Op = Op> =
   | { readonly abandon: number };
 
 /** The answer to the call with the same id. */
-export type Answer<K extends Op = Op> = { readonly id: number } & (
-  | { readonly error: string }
-  | {
-      readonly reply: Calls[K]["reply"];
-      /** Present when the call changed the session. */
-      readonly session?: Session | undefined;
-    }
-);
+export type Answer<K extends Op = Op> = {
+  readonly id: number;
+  /** Present when the call may have changed the session, whether or not it failed. */
+  readonly session?: Session | undefined;
+} & ({ readonly error: string } | { readonly reply: Calls[K]["reply"] });
