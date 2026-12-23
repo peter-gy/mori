@@ -1,5 +1,5 @@
 import { UnknownProblem } from "@mori/protocol";
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { describe, expect, it } from "vite-plus/test";
 import { Client, isDefinitiveRejection } from "../src/Client.ts";
 import type { NotebookStreamEvent } from "../src/Client.ts";
@@ -158,5 +158,48 @@ describe("Client protocol forward compatibility and attribution", () => {
     } finally {
       session.close();
     }
+  });
+});
+
+describe("a refused read of a value or a file", () => {
+  it("leaves the host's problem for the caller to read", async () => {
+    const problem = {
+      type: "urn:marimo:problem:not-found",
+      title: "Not found",
+      status: 404,
+      detail: "The execution has no retained table",
+    };
+    const notebook = new Client("http://localhost/api/marimo/v1", {
+      fetch: () =>
+        Promise.resolve(
+          Response.json(problem, {
+            status: 404,
+            headers: { "content-type": "application/problem+json" },
+          }),
+        ),
+    }).notebook("n1");
+
+    const refused = await Effect.runPromise(notebook.exportRelation("e1", "r1", {}));
+
+    expect(refused.status).toBe(404);
+    expect(await refused.json()).toEqual(problem);
+  });
+});
+
+describe("a change's reply", () => {
+  it("names the key the host took the request under", async () => {
+    const keys: Array<string | null> = [];
+    const notebook = new Client("http://localhost/api/marimo/v1", {
+      sessionId: "agent",
+      fetch: (input, init) => {
+        keys.push(new Request(input, init).headers.get("idempotency-key"));
+        return Promise.resolve(new Response(null, { status: 204 }));
+      },
+    }).notebook("n1");
+
+    const sent = await notebook.emit({ type: "x.y", data: null });
+
+    expect(sent).toMatchObject({ ok: true, requestId: keys[0] });
+    expect(keys[0]).toMatch(/^agent-/);
   });
 });

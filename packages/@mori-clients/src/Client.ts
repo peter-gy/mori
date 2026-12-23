@@ -41,7 +41,16 @@ export type SetConfigurationPayload = Parameters<
   ApiClient["marimo.configuration"]["setConfiguration"]
 >[0]["payload"];
 export type Result<A, P = Problem> =
-  | { readonly ok: true; readonly data: A; readonly status: number }
+  | {
+      readonly ok: true;
+      readonly data: A;
+      readonly status: number;
+      /**
+       * The `Idempotency-Key` the host took the request under, which the events it caused
+       * carry as `request_id`. Null for a read.
+       */
+      readonly requestId: string | null;
+    }
   | { readonly ok: false; readonly problem: P; readonly status: number };
 
 export interface ClientOptions {
@@ -160,6 +169,30 @@ const backoff = Schedule.min([
     Effect.succeed(Sse.Retry.is(input) ? input.duration : duration),
   ),
 );
+
+/** The web response behind `response`, whose body the caller reads. */
+const web = (response: HttpClientResponse.HttpClientResponse) =>
+  response.status >= 400
+    ? // The contract's client reads a refusal to see its problem type, and keeps the text.
+      response.text.pipe(
+        Effect.orElseSucceed(() => ""),
+        Effect.map(
+          (text) =>
+            new Response(text, { status: response.status, headers: response.headers }),
+        ),
+      )
+    : Option.match(HttpClientResponse.toWeb(response), {
+        onSome: Effect.succeed,
+        onNone: () =>
+          Effect.fail(
+            new UnknownProblem({
+              type: "urn:mori:client:response-unavailable",
+              title: "The response body is unavailable",
+              status: response.status,
+              extensions: {},
+            }),
+          ),
+      });
 
 function follow<A, E>(
   request: (
@@ -389,6 +422,8 @@ export class Client {
           ok: true as const,
           data,
           status: response.status,
+          // A retry can carry the key of an earlier request, so the one sent counts.
+          requestId: response.request.headers["idempotency-key"] ?? null,
         })),
         Effect.catch((error) =>
           Schema.is(Schemas.Problem)(error) ||
@@ -718,22 +753,7 @@ export class Client {
             },
             responseMode: "response-only",
           }),
-        ).pipe(
-          Effect.flatMap((response) =>
-            Option.match(HttpClientResponse.toWeb(response), {
-              onSome: Effect.succeed,
-              onNone: () =>
-                Effect.fail(
-                  new UnknownProblem({
-                    type: "urn:mori:client:response-unavailable",
-                    title: "The response body is unavailable",
-                    status: response.status,
-                    extensions: {},
-                  }),
-                ),
-            }),
-          ),
-        ),
+        ).pipe(Effect.flatMap(web)),
       readOutput: (id: string, revision: string) =>
         this.#send(
           this.#api["mori.output"].read({
@@ -757,22 +777,7 @@ export class Client {
             headers: { accept },
             responseMode: "response-only",
           }),
-        ).pipe(
-          Effect.flatMap((response) =>
-            Option.match(HttpClientResponse.toWeb(response), {
-              onSome: Effect.succeed,
-              onNone: () =>
-                Effect.fail(
-                  new UnknownProblem({
-                    type: "urn:mori:client:response-unavailable",
-                    title: "The response body is unavailable",
-                    status: response.status,
-                    extensions: {},
-                  }),
-                ),
-            }),
-          ),
-        ),
+        ).pipe(Effect.flatMap(web)),
     };
   }
 }
