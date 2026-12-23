@@ -298,8 +298,26 @@ const unread = (
     next,
   );
 
-/** Why the planner refused the agent's changes, as the agent reads it. */
-const invalid = (error: CellEdit.InvalidEditError) => {
+/** Refuses a change to `what`, which holds `current` and not what the agent last saw. */
+const changedSince = (
+  what: string,
+  known: boolean,
+  current: Schema.Json,
+  unkept: string | null,
+) =>
+  Failure.local(
+    known ? "It changed since you read it" : "Read it first",
+    `${what} ${known ? "changed since you last read it" : "holds something you have not read"}. \`current\` has what is there now.`,
+    unkept ??
+      "Call notebook_read, apply your change to what is there now, and retry only what still holds.",
+    current,
+  );
+
+/**
+ * Why the planner refused the agent's changes, as the agent reads it. `unkept` is what to
+ * do when nothing the agent reads is recorded.
+ */
+const invalid = (error: CellEdit.InvalidEditError, unkept: string | null) => {
   const subject = error.subject ?? "";
   switch (error.reason) {
     case "unknown-cell":
@@ -310,8 +328,8 @@ const invalid = (error: CellEdit.InvalidEditError) => {
       );
     case "unread":
       return error.subject === null
-        ? unread("the cell order", "Call notebook_read, then retry the edit.")
-        : unread(`cell ${subject}`);
+        ? unread("the cell order", unkept ?? "Call notebook_read, then retry the edit.")
+        : unread(`cell ${subject}`, unkept ?? undefined);
     case "withheld-code":
       return Failure.local(
         "The host withholds this cell's code",
@@ -679,8 +697,13 @@ export const layer = Tools.toolkit.toLayer(
     const readConfig = ({ opened, key }: Open) =>
       Effect.flatMap(reads.get(key), ({ appConfig: base }) =>
         base === null
-          ? Effect.fail(
-              unread("the app config", "Call notebook_read, then retry the edit."),
+          ? Effect.flatMap(reads.unkept, (unkept) =>
+              Effect.fail(
+                unread(
+                  "the app config",
+                  unkept ?? "Call notebook_read, then retry the edit.",
+                ),
+              ),
             )
           : Effect.succeed({
               base,
@@ -720,7 +743,7 @@ export const layer = Tools.toolkit.toLayer(
           changes,
         );
         if (Result.isFailure(planned)) {
-          return yield* Effect.fail(invalid(planned.failure));
+          return yield* Effect.fail(invalid(planned.failure, yield* reads.unkept));
         }
         const sent = planned.success.changes;
         const touched = sent.flatMap((change) =>
@@ -787,11 +810,25 @@ export const layer = Tools.toolkit.toLayer(
         };
       });
 
-    /** Applies a patch to whatever canvas is current, in the notebook or its file. */
+    /**
+     * Applies a patch to whatever canvas is current, in the notebook or its file, while
+     * the parts it changes are as the agent last saw them.
+     */
     const editCanvas = (notebook: Open, edit: Input<typeof Tools.Edit, "canvas">) =>
       Effect.gen(function* () {
-        const { opened } = notebook;
+        const { opened, key } = notebook;
         const operations = yield* notebook.permit(Tools.jobOf(Tools.Edit, edit));
+        const { canvas: seen } = yield* reads.get(key);
+        const unkept = yield* reads.unkept;
+        const patched = (current: Canvas.Canvas) => {
+          const conflict = Reads.canvasConflict(seen, current, edit.patch);
+          return conflict === null
+            ? Result.succeed(Canvas.apply(current, edit.patch))
+            : Result.fail(changedSince("The canvas", seen !== null, conflict, unkept));
+        };
+        /** The reply shows the whole canvas, so the agent knows it from then on. */
+        const known = (canvas: Canvas.Canvas) =>
+          reads.update(key, (read) => ({ ...read, canvas: Reads.canvasSeen(canvas) }));
         const undo = (canvas: Canvas.Canvas) => ({
           kind: "canvas",
           patch: Undo.canvas(canvas, edit.patch),
@@ -800,23 +837,27 @@ export const layer = Tools.toolkit.toLayer(
           let replaced = Canvas.empty;
           const { canvas, stored } = yield* layouts.edit(opened, (current) => {
             replaced = current;
-            return Canvas.apply(current, edit.patch);
+            return patched(current);
           });
+          yield* known(canvas);
           return { canvas, undo: undo(replaced), stored, next: null };
         }
         for (let attempt = 0; ; attempt++) {
           const { document } = opened.session.state;
           const base = document?.app_config_etag ?? "*";
           const current = Canvas.read(document?.app_config ?? {});
+          const next = yield* Effect.fromResult(patched(current));
           const outcome = yield* Effect.result(
             configure(notebook, operations, base, {
-              set: { [Canvas.key]: json(Canvas.apply(current, edit.patch)) },
+              set: { [Canvas.key]: json(next) },
             }),
           );
           if (Result.isSuccess(outcome)) {
             const { document: changed, saved } = outcome.success;
+            const canvas = Canvas.read(changed.app_config);
+            yield* known(canvas);
             return {
-              canvas: Canvas.read(changed.app_config),
+              canvas,
               undo: undo(current),
               saved,
               next: toSave(saved),
@@ -959,6 +1000,17 @@ export const layer = Tools.toolkit.toLayer(
             }
             case "overview": {
               const { notebook: record, ...digest } = Digest.notebook(state);
+              // A canvas file that did not read leaves the rest of the notebook readable.
+              const canvas = permitted(opened).has("mori.notebook.configure")
+                ? {}
+                : yield* layouts.read(opened).pipe(
+                    Effect.match({
+                      onSuccess: (stored) =>
+                        stored === null ? {} : { canvas: stored },
+                      onFailure: (canvas_failure) => ({ canvas: null, canvas_failure }),
+                    }),
+                  );
+              const shownCanvas = "canvas" in canvas ? canvas.canvas : digest.canvas;
               yield* reads.update(key, (read) => ({
                 ...read,
                 parameters: Object.fromEntries(
@@ -973,17 +1025,9 @@ export const layer = Tools.toolkit.toLayer(
                 ),
                 order: state.document?.order_etag ?? null,
                 appConfig: state.document?.app_config_etag ?? null,
+                canvas: shownCanvas === null ? null : Reads.canvasSeen(shownCanvas),
+                breakpoints: Reads.digest(json(state.breakpoints?.cells ?? {})),
               }));
-              // A canvas file that did not read leaves the rest of the notebook readable.
-              const canvas = permitted(opened).has("mori.notebook.configure")
-                ? {}
-                : yield* layouts.read(opened).pipe(
-                    Effect.match({
-                      onSuccess: (stored) =>
-                        stored === null ? {} : { canvas: stored },
-                      onFailure: (canvas_failure) => ({ canvas: null, canvas_failure }),
-                    }),
-                  );
               return json({
                 host: opened.host.id,
                 notebook: record === null ? null : brief(record),
@@ -1064,7 +1108,7 @@ export const layer = Tools.toolkit.toLayer(
       notebook_edit: ({ host, notebook: name, edit }) =>
         Effect.gen(function* () {
           const notebook = yield* open({ host, notebook: name });
-          const { opened, permit } = notebook;
+          const { opened, key, permit } = notebook;
           switch (edit.kind) {
             case "cells":
               return json(yield* editCells(notebook, edit));
@@ -1102,12 +1146,36 @@ export const layer = Tools.toolkit.toLayer(
             case "breakpoints": {
               const operations = yield* permit(Tools.jobOf(Tools.Edit, edit));
               const before = opened.session.state.breakpoints?.cells ?? {};
+              const { breakpoints: seen } = yield* reads.get(key);
+              // A list nobody has set holds nothing to lose.
+              if (
+                Reads.digest(json(before)) !== seen &&
+                (seen !== null || Object.keys(before).length > 0)
+              ) {
+                return yield* Effect.fail(
+                  changedSince(
+                    "The list of breakpoints",
+                    seen !== null,
+                    json({ breakpoints: before }),
+                    yield* reads.unkept,
+                  ),
+                );
+              }
               const lines: Record<string, ReadonlyArray<number>> = {};
               for (const [reference, wanted] of Object.entries(edit.lines)) {
                 lines[(yield* cellOf(opened, reference)).id] = wanted;
               }
               const { cells } =
                 yield* operations["notebook.extensions.breakpoints.replace"](lines);
+              const set = Reads.digest(json(cells));
+              yield* reads.update(key, (read) => ({ ...read, breakpoints: set }));
+              // The next edit compares with the list the agent's stream shows.
+              yield* Runs.until(
+                opened,
+                ({ breakpoints }) =>
+                  Reads.digest(json(breakpoints?.cells ?? {})) === set,
+                2000,
+              );
               return json({
                 breakpoints: cells,
                 undo: { kind: "breakpoints", lines: before },

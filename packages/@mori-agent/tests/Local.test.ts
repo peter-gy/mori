@@ -107,3 +107,54 @@ it.effect("keeps what calls that run side by side read", () =>
     expect([...(yield* one.seen)]).toEqual(["guide"]);
   }).pipe(Effect.scoped),
 );
+
+it.live("keeps what processes that write at once read", () =>
+  Effect.gen(function* () {
+    const path = NodePath.join(yield* directory, "reads", "agent.json");
+    const script = (cell: number) => `
+      import { Effect } from "effect";
+      import * as Local from "@mori/agent/Local";
+      import * as Reads from "@mori/agent/Reads";
+      const record = Effect.flatMap(Reads.Service, (reads) =>
+        Effect.forEach(Array.from({ length: 40 }, (_, index) => index), (index) =>
+          reads.update("sql", (read) => ({
+            ...read,
+            cells: { ...read.cells, ["c${cell}-" + index]: "e1" },
+          }))));
+      await Effect.runPromise(record.pipe(Effect.provide(Local.reads(${JSON.stringify(path)}))));
+    `;
+    yield* Effect.promise(() =>
+      Promise.all(
+        [1, 2, 3].map(
+          (cell) =>
+            new Promise<void>((resolve, reject) => {
+              NodeChild.execFile(
+                "bun",
+                ["-e", script(cell)],
+                { cwd: NodePath.join(import.meta.dirname, "..") },
+                (error) => (error === null ? resolve() : reject(error)),
+              );
+            }),
+        ),
+      ),
+    );
+
+    const reads = yield* Reads.Service.pipe(Effect.provide(Local.reads(path)));
+    expect(Object.keys((yield* reads.get("sql")).cells)).toHaveLength(120);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("goes on when it cannot record a read, and says why an edit is refused", () =>
+  Effect.gen(function* () {
+    const folder = yield* directory;
+    yield* Effect.promise(() => NodeFs.writeFile(NodePath.join(folder, "file"), ""));
+    const path = NodePath.join(folder, "file", "agent.json");
+    const reads = yield* Reads.Service.pipe(Effect.provide(Local.reads(path)));
+
+    yield* reads.update("sql", saw("since"));
+    yield* reads.see(["guide"]);
+    yield* reads.forget("sql");
+
+    expect(yield* reads.unkept).toContain(path);
+  }).pipe(Effect.scoped),
+);

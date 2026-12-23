@@ -52,13 +52,17 @@ const Reply = Schema.Struct({
 });
 const Hosts = Schema.Array(Schema.Struct({ id: Schema.String, engine: Schema.String }));
 
-/** Runs `mori agent` against the demo's hosts. */
+/** Runs `mori agent` against the demo's hosts, under one name so its edits know its reads. */
 async function agent(tool: string, params: unknown) {
-  const child = NodeChild.spawn("bun", [main, "agent", tool, JSON.stringify(params)], {
-    cwd: directory,
-    env: { ...process.env, XDG_STATE_HOME: directory },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const child = NodeChild.spawn(
+    "bun",
+    [main, "agent", "--name", "renderer", tool, JSON.stringify(params)],
+    {
+      cwd: directory,
+      env: { ...process.env, XDG_STATE_HOME: directory },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
   let output = "";
   child.stdout.setEncoding("utf8").on("data", (chunk: string) => (output += chunk));
   child.stderr.setEncoding("utf8").on("data", (chunk: string) => (output += chunk));

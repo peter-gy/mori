@@ -97,11 +97,16 @@ export function fromProblem(problem: Problem, current: Schema.Json = null): Fail
 }
 
 /** A failure the agent surface found before asking a host. */
-export const local = (title: string, detail: string, next: string): Failure => ({
+export const local = (
+  title: string,
+  detail: string,
+  next: string,
+  current: Schema.Json = null,
+): Failure => ({
   problem: { type: "urn:mori:agent:refused", title, status: 400, detail },
   next,
   outcome: "refused",
-  current: null,
+  current,
 });
 
 /** A read whose answer never arrived. Reads change nothing, so nothing applied. */

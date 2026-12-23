@@ -259,7 +259,9 @@ const agentFlags = {
   name: Flag.String("name").pipe(
     Flag.optional,
     Flag.withMetavar("NAME"),
-    Flag.withDescription("Attachment name shown to people"),
+    Flag.withDescription(
+      "Name people see, which `mori agent` also keeps what you read under",
+    ),
   ),
 };
 
@@ -384,6 +386,10 @@ const resolveConnection = (
     return { url, token };
   });
 
+/** The name an agent gave itself, or undefined when it gave none. */
+const agentName = ({ name }: { readonly name: Option.Option<string> }) =>
+  Option.getOrUndefined(name) || process.env.MORI_AGENT_NAME || undefined;
+
 const resolveAgentOptions = (
   values: ConnectionFlagValues & {
     readonly hosts: ReadonlyArray<string>;
@@ -394,7 +400,7 @@ const resolveAgentOptions = (
   url: flags.url,
   token: flags.token,
   only: values.hosts.length > 0 ? values.hosts : undefined,
-  name: Option.getOrUndefined(values.name) ?? process.env.MORI_AGENT_NAME ?? "agent",
+  name: agentName(values) ?? "agent",
   web: Web.built(),
 });
 
@@ -755,17 +761,21 @@ const agentCommand = Command.make(
     Effect.gen(function* () {
       const flags = yield* resolveConnection(config);
       const options = resolveAgentOptions(config, flags);
+      const name = agentName(config);
       const outcome = yield* AgentShell.run(
         {
           ...options,
           identity: `${options.name}-shell`,
           // Each agent name keeps its own reads, so one agent's read never vouches for another's edit.
-          reads: NodePath.join(
-            NodePath.dirname(stateDir()),
-            "mori",
-            "agent-reads",
-            `${encodeURIComponent(options.name)}.json`,
-          ),
+          reads:
+            name === undefined
+              ? undefined
+              : NodePath.join(
+                  NodePath.dirname(stateDir()),
+                  "mori",
+                  "agent-reads",
+                  `${encodeURIComponent(name)}.json`,
+                ),
         },
         config.args,
       );

@@ -1618,6 +1618,51 @@ describe("mori mcp drives every host type", () => {
   }, 120_000);
 
   it.skipIf(!checkout)(
+    "leaves breakpoints and a canvas file that changed since the agent read them",
+    async () => {
+      const [agent, person] = await Promise.all([mcp(), mcp()]);
+      try {
+        const target = { host: "marimo", notebook: "queueing.py" };
+        const edit = (change: Schema.Json) => ({ ...target, edit: change });
+        const Undone = Schema.Struct({ undo: Schema.Json });
+        const read = await agent.call(Read, "notebook_read", target);
+        await person.call(Read, "notebook_read", target);
+        const [first, second] = read.cells.map((cell) => cell.id);
+        const lines = (...ids: ReadonlyArray<string | undefined>) =>
+          edit({
+            kind: "breakpoints",
+            lines: Object.fromEntries(ids.map((id) => [id ?? "", [1]])),
+          });
+
+        const mine = await agent.call(Undone, "notebook_edit", lines(first));
+        await person.call(Schema.Json, "notebook_read", target);
+        await person.call(Undone, "notebook_edit", lines(first, second));
+        const kept = await agent.fail("notebook_edit", edit(mine.undo));
+        expect(kept.problem.title).toBe("It changed since you read it");
+        await agent.call(Schema.Json, "notebook_read", target);
+        await agent.call(Undone, "notebook_edit", lines());
+
+        const arrange = (arrangement: string) =>
+          edit({ kind: "canvas", patch: { arrangement } });
+        const across = await agent.call(Undone, "notebook_edit", arrange("across"));
+        await person.call(Schema.Json, "notebook_read", target);
+        await person.call(Undone, "notebook_edit", arrange("free"));
+        const undone = await agent.fail("notebook_edit", edit(across.undo));
+        expect(undone.next).toContain("notebook_read");
+        const Arranged = Schema.Struct({
+          canvas: Schema.Struct({ arrangement: Schema.String }),
+        });
+        const now = await agent.call(Arranged, "notebook_read", target);
+        expect(now.canvas.arrangement).toBe("free");
+        await agent.call(Undone, "notebook_edit", arrange("down"));
+      } finally {
+        await Promise.all([agent.close(), person.close()]);
+      }
+    },
+    120_000,
+  );
+
+  it.skipIf(!checkout)(
     "arranges a marimo notebook's canvas when stock marimo is the only host",
     async () => {
       const home = await NodeFs.mkdtemp(NodePath.join(NodeOs.tmpdir(), "mori-stock-"));
@@ -1928,59 +1973,44 @@ describe("mori agent", () => {
     expect(failed.next).toContain("catalog");
   }, 60_000);
 
-  it("checks an edit against a read from an earlier call", async () => {
+  it("checks an edit against a read from an earlier call of the same agent", async () => {
     const target = { host: "mori-js", notebook: "orbits.js" };
-    // Another agent's read finds the cell, and vouches for nothing this agent edits.
+    const read = Schema.decodeUnknownSync(Schema.fromJsonString(Read));
+    const refusal = Schema.decodeUnknownSync(Schema.fromJsonString(Failed));
+    const setYears = (cell: string, value: number) =>
+      JSON.stringify({
+        ...target,
+        edit: {
+          kind: "cells",
+          changes: [{ kind: "set_parameter", cell, name: "years", value }],
+        },
+      });
     const scouted = await agent(
       "--name",
       "scout",
       "notebook_read",
-      JSON.stringify({ ...target }),
+      JSON.stringify(target),
     );
-    const years = declaring(
-      Schema.decodeUnknownSync(Schema.fromJsonString(Read))(scouted.stdout),
-      "years",
-    );
-    const refused = await agent(
-      "notebook_edit",
-      JSON.stringify({
-        ...target,
-        edit: {
-          kind: "cells",
-          changes: [{ kind: "set_parameter", cell: years, name: "years", value: 2 }],
-        },
-      }),
-    );
-    expect(refused.code).toBe(1);
-    expect(
-      Schema.decodeUnknownSync(Schema.fromJsonString(Failed))(refused.stderr).next,
-    ).toContain("notebook_read");
-    const read = await agent("notebook_read", JSON.stringify({ ...target }));
-    expect(read.code).toBe(0);
-    const overview = Schema.decodeUnknownSync(Schema.fromJsonString(Read))(read.stdout);
-    const declared = overview.cells.find((cell) =>
-      cell.parameters?.some((entry) => entry.kind === "number"),
-    );
-    const parameter = declared?.parameters?.find((entry) => entry.kind === "number");
-    const edited = await agent(
-      "notebook_edit",
-      JSON.stringify({
-        ...target,
-        edit: {
-          kind: "cells",
-          changes: [
-            {
-              kind: "set_parameter",
-              cell: declared?.id ?? "",
-              name: parameter?.name ?? "",
-              value: 2,
-            },
-          ],
-        },
-      }),
-    );
-    expect(edited.code).toBe(0);
-  }, 60_000);
+    const years = declaring(read(scouted.stdout), "years");
+
+    // A read vouches for nothing another agent edits, whether that one has a name or not.
+    const other = await agent("--name", "other", "notebook_edit", setYears(years, 2));
+    expect(other.code).toBe(1);
+    expect(refusal(other.stderr).next).toContain("notebook_read");
+    expect((await agent("notebook_read", JSON.stringify(target))).code).toBe(0);
+    const unnamed = await agent("notebook_edit", setYears(years, 2));
+    expect(unnamed.code).toBe(1);
+    expect(refusal(unnamed.stderr).next).toContain("mori agent --name <name>");
+
+    const edited = await agent("--name", "scout", "notebook_edit", setYears(years, 2));
+    expect(edited.code, edited.stderr).toBe(0);
+    // Another agent that reads and edits now leaves the first one's read out of date.
+    await agent("--name", "other", "notebook_read", JSON.stringify(target));
+    const theirs = await agent("--name", "other", "notebook_edit", setYears(years, 4));
+    expect(theirs.code, theirs.stderr).toBe(0);
+    const stale = await agent("--name", "scout", "notebook_edit", setYears(years, 3));
+    expect(refusal(stale.stderr).problem.status).toBe(412);
+  }, 90_000);
 });
 
 const Block = Schema.Struct({

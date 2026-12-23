@@ -36,6 +36,8 @@ type Input = Parameters<typeof JSON.stringify>[0];
 interface Options {
   readonly backend?: MockBackend.Options;
   readonly operations?: ReadonlyArray<string>;
+  /** Where the agent's reads are kept. Defaults to memory. */
+  readonly reads?: Layer.Layer<Reads.Service>;
   /** Answers one of the agent's requests in place of the host. */
   readonly intercept?: (path: string) => Response | undefined;
 }
@@ -107,7 +109,7 @@ const open = (options: Options = {}) =>
       });
 
     const services = Layer.mergeAll(
-      Reads.memory,
+      options.reads ?? Reads.memory,
       Layer.effect(
         Hosts.Service,
         Hosts.make(
@@ -202,6 +204,7 @@ const replace = (id: string, code: string) => ({
   kind: "replace_cell",
   cell: { id, code },
 });
+const canvas = (patch: Input) => ({ edit: { kind: "canvas", patch } });
 const everything = { view: { kind: "cells" } };
 
 /** What a person sees of the cells, in order. */
@@ -217,6 +220,18 @@ const guide = (person: Session.NotebookSession, text: string) =>
     });
     expect(answer.ok).toBe(true);
     await person.waitFor((state) => state.document?.app_config[Guide.key] === text);
+  });
+
+/** Replaces the notebook's canvas as a person's page does. */
+const draw = (person: Session.NotebookSession, drawn: Canvas.Canvas) =>
+  Effect.promise(async () => {
+    const answer = await person.client.configure({
+      base_etag: person.state.document?.app_config_etag ?? "*",
+      set: { [Canvas.key]: Schema.decodeUnknownSync(Schema.Json)(drawn) },
+    });
+    expect(answer.ok).toBe(true);
+    const etag = answer.ok ? answer.data.document.app_config_etag : "";
+    await person.waitFor((state) => state.document?.app_config_etag === etag);
   });
 
 describe("an edit", () => {
@@ -349,6 +364,75 @@ describe("an edit", () => {
       expect(arranged.canvas.frames).toEqual([frame]);
       const restored = yield* call(Drawn, "notebook_edit", { edit: arranged.undo });
       expect(restored.canvas).toEqual(Canvas.empty);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("of the canvas touches only what the agent saw", () =>
+    Effect.gen(function* () {
+      const { call, refused, person, reaches } = yield* open();
+      const sum = { id: "sum", title: "Sum", layout: "total" };
+      const theirs = { id: "theirs", title: "Mine", layout: "tax" };
+      yield* call(Any, "notebook_read", {});
+      const made = yield* call(Any, "notebook_edit", canvas({ frames: [sum] }));
+
+      // A person goes on with the agent's frame, adds one, and moves a cell.
+      const drawn: Canvas.Canvas = {
+        ...Canvas.empty,
+        arrangement: "across",
+        frames: [{ ...sum, title: "Sum with tax" }, theirs],
+        positions: { price: { x: 5, y: 5 } },
+      };
+      yield* draw(person, drawn);
+      yield* reaches(
+        (state) =>
+          state.document?.app_config[Canvas.key] !== undefined &&
+          Canvas.read(state.document.app_config).arrangement === "across",
+      );
+
+      for (const [patch, current] of [
+        [{ frames: [{ ...theirs, title: "Taken" }] }, { frames: { theirs } }],
+        [{ remove_frames: ["sum"] }, { frames: { sum: drawn.frames[0] } }],
+        [{ arrangement: "free" }, { arrangement: "across" }],
+        [{ positions: { price: null } }, { positions: { price: { x: 5, y: 5 } } }],
+      ] as const) {
+        const failure = yield* refused("notebook_edit", canvas(patch));
+        expect(failure).toMatchObject({ outcome: "refused", current });
+        expect(failure.next).toContain("notebook_read");
+      }
+      const undone = yield* refused("notebook_edit", { edit: made.undo ?? null });
+      expect(undone.current).toEqual({ frames: { sum: drawn.frames[0] } });
+      expect(Canvas.read(person.state.document?.app_config ?? {})).toEqual(drawn);
+
+      // What nobody else has touched still changes, and so does the rest after a read.
+      yield* call(Any, "notebook_edit", canvas({ positions: { tax: { x: 1, y: 1 } } }));
+      yield* call(Any, "notebook_read", {});
+      yield* call(Any, "notebook_edit", canvas({ remove_frames: ["sum"] }));
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("works without a record of its reads, and says how to keep one", () =>
+    Effect.gen(function* () {
+      const { call, refused, person, reaches } = yield* open({ reads: Reads.unnamed });
+      yield* draw(person, { ...Canvas.empty, arrangement: "across" });
+      yield* reaches((state) => state.document?.app_config[Canvas.key] !== undefined);
+      yield* call(Any, "notebook_read", {});
+      yield* call(Any, "notebook_read", everything);
+      yield* call(
+        Edited,
+        "notebook_edit",
+        cells({ kind: "create_cell", cell: { code: "show hi" } }),
+      );
+
+      for (const edit of [
+        cells(replace("tax", "let tax = 3")).edit,
+        cells({ kind: "set_order", order: ["tax", "price", "total"] }).edit,
+        { kind: "guide", text: "Mine." },
+        { kind: "canvas", patch: { arrangement: "free" } },
+      ]) {
+        const failure = yield* refused("notebook_edit", { edit });
+        expect(failure.outcome).toBe("refused");
+        expect(failure.next).toContain("--name");
+      }
     }).pipe(Effect.scoped),
   );
 

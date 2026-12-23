@@ -189,9 +189,13 @@ export const layouts = Layer.effect(
                 : layoutFailure("The canvas could not be read", error),
             })),
           );
+          const changed = yield* Effect.mapError(
+            Effect.fromResult(change(canvas)),
+            (failure): Refusal => ({ stale: false, failure }),
+          );
           const written = yield* Layout.write(gateway, target, {
             base: etag,
-            canvas: change(canvas),
+            canvas: changed,
           }).pipe(
             Effect.mapError((error): Refusal => ({
               stale: error.status === 412,

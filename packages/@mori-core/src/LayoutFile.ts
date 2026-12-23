@@ -218,7 +218,8 @@ const contention = Schedule.min([
 
 /**
  * Applies `change` to the canvas the file holds and writes the result, reading again
- * when another writer got there first.
+ * when another writer got there first. A `change` that answers null leaves the file as it
+ * is, and the edit answers what it holds.
  *
  * It fails with {@link LayoutStale} once other writers won twenty times in a row.
  */
@@ -226,11 +227,15 @@ export const edit = Effect.fnUntraced(
   function* (
     project: string,
     notebook: string,
-    change: (canvas: Canvas.Canvas) => Canvas.Canvas,
+    change: (canvas: Canvas.Canvas) => Canvas.Canvas | null,
   ) {
     const current = yield* held(project, notebook);
+    const { path, canvas, etag } = current;
+    const changed = change(canvas);
 
-    return yield* replace(project, notebook, current, change(current.canvas));
+    return changed === null
+      ? ({ path, canvas, etag } satisfies Layout)
+      : yield* replace(project, notebook, current, changed);
   },
   Effect.retry({
     schedule: contention,

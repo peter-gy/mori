@@ -32,12 +32,12 @@ Every command accepts `--help` (`-h`), `--version` (`-v`), `--log-level`, and `-
 
 ## Connect an agent
 
-`mori mcp` serves the agent toolkit over MCP on stdio for a harness to launch (or over Streamable HTTP with `--http --port 2788`), and `mori agent` runs the same tools from a shell. Both find hosts through local discovery, or connect to one host with `--url` and `--token-file`. `--host <id>` limits them to the hosts you name, and `--name` sets the name people see on the agent's attachment, which defaults to `MORI_AGENT_NAME` or `agent`.
+`mori mcp` serves the agent toolkit over MCP on stdio for a harness to launch (or over Streamable HTTP with `--http --port 2788`), and `mori agent` runs the same tools from a shell. Both find hosts through local discovery, or connect to one host with `--url` and `--token-file`. `--host <id>` limits them to the hosts you name, and `--name` sets the name people see on the agent's attachment, which defaults to `MORI_AGENT_NAME` or `agent`. Give `mori agent` one name that no other agent uses for a whole session, because it keeps what the agent read under that name and refuses to replace anything it did not read.
 
 With `--http`, a client sends the server's token as `Authorization: Bearer <token>`. `mori mcp` keeps the token in `mori/mcp-token` under `$XDG_STATE_HOME`, or `~/.local/state`, creates it on the first start, and reuses it after a restart, because an MCP client's configuration holds it. Delete the file and restart the server to replace the token. `--mcp-token-file <path>` reads it from a private file of your own instead, and `--print-token` prints it at startup.
 
 ```sh
-mori agent catalog '{"host": "mori-sql"}'
+mori agent --name rates-k3xq catalog '{"host": "mori-sql"}'
 ```
 
 prints the SQL host's projects and documents, each with its runtime, who is attached, and the operations it permits, and the guides the host declares. `mori agent notebook_render` writes what a person sees of a cell, a frame, or the canvas to a PNG in `~/.cache/mori/renders` and prints its path, drawing in a headless Chromium it installs on first use when the output needs a browser. [Connecting an agent](../../README.md#connect-an-agent) shows how to register `mori mcp` with a harness.

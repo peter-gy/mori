@@ -177,11 +177,11 @@ claude mcp add --transport http mori http://127.0.0.1:2788/mcp --header "Authori
 
 The tools cover the full host protocol: `catalog`, `notebook_read`, `data_query`, `notebook_render`, `notebook_edit`, `notebook_interact`, `notebook_run`, `notebook_execute`, `runtime_control`, `notebook_save`, `notebook_create`, `notebook_manage`, `data_export`, and `notebook_delete`. A tool with several jobs takes one field tagged on `kind`, so a call does one thing. They come with MCP resources, workflow prompts (`explore_notebook`, `audit_notebook`, `design_canvas`), and the `mori-notebooks` skill. Each host declares a guide for its runtime and syntax, and `notebook_read` delivers unread guide sections automatically. Connected agents show up in the browser as live attachments named by `--name`, and host tokens never leave the server. Pass `--host <id>` (repeatable) to restrict which hosts an agent can access.
 
-`mori agent` runs the same tools from a shell with JSON input and JSON output. With the demo running, update a live binding or render a cell output to PNG:
+`mori agent` runs the same tools from a shell with JSON input and JSON output. Pass one `--name` that no other agent uses on every call of a session, because an edit replaces only what an earlier call under that name read. With the demo running, update a live binding or render a cell output to PNG:
 
 ```sh
-pixi run mori agent notebook_interact '{"host": "mori-lua", "notebook": "physics.lua", "action": {"kind": "binding", "id": "gravity", "value": 120}}'
-pixi run mori agent notebook_render '{"host": "mori-compose", "notebook": "coffee.mori", "show": {"kind": "cell", "cell": "chart"}}'
+pixi run mori agent --name physics-k3xq notebook_interact '{"host": "mori-lua", "notebook": "physics.lua", "action": {"kind": "binding", "id": "gravity", "value": 120}}'
+pixi run mori agent --name physics-k3xq notebook_render '{"host": "mori-compose", "notebook": "coffee.mori", "show": {"kind": "cell", "cell": "chart"}}'
 ```
 
 The first command starts the Lua runtime if needed, commits `gravity` at revision 1 with value `120`, and prints the JSON run results for every dependent cell (`simulate`, `scene`, `heights`, and `summary`) while leaving the cell's source unchanged. The second renders the `chart` cell to a PNG under `~/.cache/mori/renders` and prints its dimensions, alt text, and `path`. `notebook_render` also shows a `frame` or the whole `canvas`. See [@mori/agent](packages/@mori-agent/README.md) and [@mori/render](packages/@mori-render/README.md) for details.

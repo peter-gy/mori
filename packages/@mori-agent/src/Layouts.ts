@@ -12,7 +12,7 @@
  */
 import type * as Canvas from "@mori/protocol/Canvas";
 import { Context } from "effect";
-import type { Effect } from "effect";
+import type { Effect, Result } from "effect";
 import * as Failure from "./Failure.ts";
 import type * as Hosts from "./Hosts.ts";
 
@@ -42,11 +42,12 @@ export interface Interface {
   ) => Effect.Effect<Canvas.Canvas | null, Failure.Failure>;
   /**
    * Applies `change` to the canvas in the notebook's layout file and writes it, reading
-   * the file again when someone else changed it first.
+   * the file again when someone else changed it first. A `change` that fails leaves the
+   * file as it is.
    */
   readonly edit: (
     opened: Hosts.Watched,
-    change: (canvas: Canvas.Canvas) => Canvas.Canvas,
+    change: (canvas: Canvas.Canvas) => Result.Result<Canvas.Canvas, Failure.Failure>,
   ) => Effect.Effect<Written, Failure.Failure>;
 }
 

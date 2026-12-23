@@ -6,8 +6,10 @@
 mori mcp                     # MCP server on stdio for a harness to launch
 mori mcp --http --port 2788  # Streamable HTTP MCP server at http://127.0.0.1:2788/mcp
 mori agent                   # the same instructions and tools from a shell
-mori agent notebook_read '{"host": "mori-sql", "notebook": "ecommerce_analytics.duckdb"}'
+mori agent --name rates-k3xq notebook_read '{"host": "mori-sql", "notebook": "ecommerce_analytics.duckdb"}'
 ```
+
+Pass `mori agent` one `--name` that no other agent uses, or set `MORI_AGENT_NAME`, for a whole session. An edit replaces only what the agent read, and separate shell calls find those reads by name in `~/.local/state/mori/agent-reads`. A call without a name reads, creates, and runs as usual, and is refused an edit that replaces something. `mori mcp` keeps its reads for the life of the process.
 
 The toolkit finds hosts through the private discovery records that `mori serve`, `mori demo`, and `marimo edit` publish, or through `--url` and `--token-file`. Tokens stay inside the process. `mori mcp --http` answers only requests that carry its own bearer token, which it keeps in `~/.local/state/mori/mcp-token` and names at startup. `Mcp.layerHttp` mounts the server without that check, so serve it behind `Http.guard` from `@mori/core/Http`. Every notebook stream the agent opens is an attachment of kind `agent`, so people looking at the same notebook see it beside them.
 
@@ -16,7 +18,7 @@ The toolkit finds hosts through the private discovery records that `mori serve`,
 A tool with several jobs takes one field tagged on `kind`, so a call does one thing and cannot mix two:
 
 ```sh
-mori agent notebook_edit '{"host": "mori-js", "notebook": "pricing.js", "edit": {
+mori agent --name rates-k3xq notebook_edit '{"host": "mori-js", "notebook": "pricing.js", "edit": {
   "kind": "cells",
   "changes": [{"kind": "set_parameter", "cell": "growth", "name": "growth", "value": 0.07}],
   "run": true

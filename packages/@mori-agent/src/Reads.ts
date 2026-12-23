@@ -7,14 +7,20 @@
  * the host's `412` decides whether the read is current. {@link after} says what an
  * accepted edit adds to them.
  *
+ * A canvas and the breakpoints have no etag for each part, so a read keeps a digest of
+ * every part it showed instead. {@link canvasConflict} finds the parts of a patch that
+ * hold something else now.
+ *
  * The service also remembers which guide sections the agent was given, so a later
  * read gives only the guidance it has not seen. {@link memory} keeps both for one
- * session, and `Local.reads` in a file that separate `mori agent` calls share.
+ * session, `Local.reads` in a file that one agent's separate `mori agent` calls share,
+ * and {@link unnamed} nowhere, for a call that does not say whose it is.
  *
  * @module
  */
 import * as Edit from "@mori/clients/Edit";
 import type { NotebookState } from "@mori/clients/Session";
+import * as Canvas from "@mori/protocol/Canvas";
 import type { Change, DocumentOutput } from "@mori/protocol/Schemas";
 import { Context, Effect, Hash, Layer, Schema } from "effect";
 
@@ -26,10 +32,21 @@ export const Read = Schema.Struct({
    * lets it set one of them and not replace the cell.
    */
   parameters: Schema.Record(Schema.String, Schema.String),
+  /** A digest of each part of the canvas, or null before the canvas was read. */
+  canvas: Schema.NullOr(Schema.Record(Schema.String, Schema.String)),
+  /** A digest of the breakpoints, or null before they were read. */
+  breakpoints: Schema.NullOr(Schema.String),
 });
 export type Read = typeof Read.Type;
 
-const empty: Read = { cells: {}, parameters: {}, order: null, appConfig: null };
+const empty: Read = {
+  cells: {},
+  parameters: {},
+  order: null,
+  appConfig: null,
+  canvas: null,
+  breakpoints: null,
+};
 
 /** Reads by notebook, keyed by host URL and notebook id. */
 export interface Interface {
@@ -45,6 +62,13 @@ export interface Interface {
   readonly seen: Effect.Effect<ReadonlySet<string>>;
   /** Records guide sections as given. */
   readonly see: (sections: Iterable<string>) => Effect.Effect<void>;
+  /**
+   * What to do when nothing the agent reads is recorded, or null while it is. A read
+   * that was not recorded only makes a later edit ask for it again, so
+   * {@link Interface.update}, {@link Interface.forget} and {@link Interface.see} never
+   * fail a call that did its work.
+   */
+  readonly unkept: Effect.Effect<string | null>;
 }
 
 export class Service extends Context.Service<Service, Interface>()(
@@ -69,6 +93,88 @@ export const sectionKey = (section: {
   (Hash.string(JSON.stringify([section.source, section.title, section.body])) >>> 0)
     .toString(16)
     .padStart(8, "0");
+
+const isObject = (value: Schema.Json): value is Schema.JsonObject =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** A digest of `value`, the same whatever order its keys come in. */
+export const digest = (value: Schema.Json) =>
+  (
+    Hash.string(
+      JSON.stringify(value, (_, nested: Schema.Json) =>
+        isObject(nested)
+          ? Object.fromEntries(
+              Object.entries(nested).toSorted(([a], [b]) => (a < b ? -1 : 1)),
+            )
+          : nested,
+      ),
+    ) >>> 0
+  ).toString(16);
+
+const json = Schema.decodeUnknownSync(Schema.Json);
+
+/**
+ * The parts of a canvas that a patch changes one by one. The arrangement every canvas
+ * starts with is no part, so a canvas nobody arranged holds nothing to lose.
+ */
+const partsOf = ({ arrangement, positions, frames }: Canvas.Canvas) =>
+  new Map<string, Schema.Json>([
+    ...(arrangement === Canvas.empty.arrangement
+      ? []
+      : [["arrangement", arrangement] as const]),
+    ...Object.entries(positions).map(
+      ([node, place]) => [`place ${node}`, json(place)] as const,
+    ),
+    ...frames.map((frame) => [`frame ${frame.id}`, json(frame)] as const),
+  ]);
+
+/** What an agent that was shown `canvas` knows of it. */
+export const canvasSeen = (canvas: Canvas.Canvas): Read["canvas"] =>
+  Object.fromEntries(
+    [...partsOf(canvas)].map(([part, value]) => [part, digest(value)]),
+  );
+
+/**
+ * The parts of the canvas `now` that `patch` would change and that are not as the agent
+ * last saw them, with what each holds, or null when there are none. A part that is gone
+ * holds null.
+ */
+export function canvasConflict(
+  seen: Read["canvas"],
+  now: Canvas.Canvas,
+  {
+    arrangement,
+    positions = {},
+    frames = [],
+    remove_frames: removed = [],
+  }: Canvas.Patch,
+): Schema.JsonObject | null {
+  const parts = partsOf(now);
+  const changed = (part: string) => {
+    const value = parts.get(part);
+    return (value === undefined ? undefined : digest(value)) !== seen?.[part];
+  };
+  const held = (kind: "place" | "frame", names: Iterable<string>) => {
+    const found = [...new Set(names)].filter((name) => changed(`${kind} ${name}`));
+    return found.length === 0
+      ? undefined
+      : Object.fromEntries(
+          found.map((name) => [name, parts.get(`${kind} ${name}`) ?? null]),
+        );
+  };
+  const places = held("place", [
+    ...Object.keys(positions),
+    ...removed.map((id) => Canvas.nodeOf(id)),
+  ]);
+  const views = held("frame", [...frames.map(({ id }) => id), ...removed]);
+  const conflict = {
+    ...(arrangement !== undefined &&
+      changed("arrangement") && { arrangement: now.arrangement }),
+    ...(places !== undefined && { positions: places }),
+    ...(views !== undefined && { frames: views }),
+  };
+  return Object.keys(conflict).length === 0 ? null : conflict;
+}
 
 const same = (a: ReadonlyArray<string>, b: ReadonlyArray<string>) =>
   a.length === b.length && a.every((id, index) => id === b[index]);
@@ -158,41 +264,49 @@ export function after(read: Read, { state, changes, sent, response }: Accepted):
 interface Store {
   /** What is kept now, which another process may have changed since the last load. */
   readonly load: () => Stored;
-  readonly save: (all: Stored) => void;
+  /** Puts what `change` makes of what is kept in its place, as one step. */
+  readonly change: (change: (all: Stored) => Stored) => void;
+  /** What to do when `change` throws `error`. */
+  readonly explain: (error: unknown) => string;
 }
 
 /** Builds the service over a store it loads before every use. */
-export const make = ({ load, save }: Store) =>
-  Service.of({
+export const make = ({ load, change, explain }: Store) => {
+  const attempt = (step: (all: Stored) => Stored) =>
+    Effect.try({ try: () => change(step), catch: explain });
+  return Service.of({
     get: (notebook) => Effect.sync(() => load().notebooks[notebook] ?? empty),
-    update: (notebook, change) =>
-      Effect.sync(() => {
-        const all = load();
-        save({
+    update: (notebook, next) =>
+      Effect.ignore(
+        attempt((all) => ({
           ...all,
           notebooks: {
             ...all.notebooks,
-            [notebook]: change(all.notebooks[notebook] ?? empty),
+            [notebook]: next(all.notebooks[notebook] ?? empty),
           },
-        });
-      }),
+        })),
+      ),
     forget: (notebook) =>
-      Effect.sync(() => {
-        const { [notebook]: known, ...notebooks } = load().notebooks;
-        if (known !== undefined) {
-          save({ ...load(), notebooks });
-        }
-      }),
+      Effect.ignore(
+        attempt((all) => {
+          const { [notebook]: _, ...notebooks } = all.notebooks;
+          return { ...all, notebooks };
+        }),
+      ),
     seen: Effect.sync(() => new Set(load().guides)),
     see: (sections) =>
-      Effect.sync(() => {
-        const all = load();
-        const guides = new Set([...all.guides, ...sections]);
-        if (guides.size !== all.guides.length) {
-          save({ ...all, guides: [...guides] });
-        }
-      }),
+      Effect.ignore(
+        attempt((all) => ({
+          ...all,
+          guides: [...new Set([...all.guides, ...sections])],
+        })),
+      ),
+    unkept: Effect.match(
+      attempt((all) => all),
+      { onSuccess: () => null, onFailure: (why) => why },
+    ),
   });
+};
 
 /** Nothing read yet. */
 export const nothing: Stored = { notebooks: {}, guides: [] };
@@ -202,8 +316,27 @@ export const memory = Layer.sync(Service, () => {
   let kept = nothing;
   return make({
     load: () => kept,
-    save: (all) => {
-      kept = all;
+    change: (step) => {
+      kept = step(kept);
     },
+    explain: String,
   });
 });
+
+/**
+ * Records nothing, for a `mori agent` call without a name. Two agents would share what
+ * such calls record, and one would replace what only the other had read.
+ */
+export const unnamed = Layer.succeed(
+  Service,
+  Service.of({
+    get: () => Effect.succeed(empty),
+    update: () => Effect.void,
+    forget: () => Effect.void,
+    seen: Effect.succeed(new Set<string>()),
+    see: () => Effect.void,
+    unkept: Effect.succeed(
+      "mori agent keeps what you read under your name, and this call has none. Choose one no other agent uses, such as `--name <task>-<4 random letters>`. Read again as `mori agent --name <name> notebook_read …`, then retry, and pass the same --name on every call.",
+    ),
+  }),
+);

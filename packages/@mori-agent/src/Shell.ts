@@ -4,12 +4,13 @@
  * `mori agent` is this module. With no arguments it prints the instructions `mori mcp`
  * sends at connect, followed by every tool. `mori agent help <tool>` prints a tool's
  * parameters as JSON Schema, and `mori agent <tool> '<json>'` calls it and prints its
- * result. Separate calls share what the agent read through a private file, so an edit
- * in one call is checked against a read in an earlier one.
+ * result. Calls with the same `--name` share what the agent read through a private file,
+ * so an edit in one call is checked against a read in an earlier one. A call without a
+ * name records nothing and may not replace anything.
  *
  * @example
  * ```sh
- * mori agent notebook_read '{"host": "mori-sql", "notebook": "ecommerce_analytics.duckdb"}'
+ * mori agent --name rates-k3xq notebook_read '{"host": "mori-sql", "notebook": "ecommerce_analytics.duckdb"}'
  * ```
  *
  * @module
@@ -23,6 +24,7 @@ import * as Handlers from "./Handlers.ts";
 import * as Hosts from "./Hosts.ts";
 import * as Local from "./Local.ts";
 import * as Mcp from "./Mcp.ts";
+import * as Reads from "./Reads.ts";
 import * as Renders from "./Renders.ts";
 import * as Skill from "./Skill.ts";
 import * as Tools from "./Tools.ts";
@@ -35,8 +37,11 @@ export interface Outcome {
 
 /** How `mori agent` reaches hosts and where it keeps what it read. */
 export interface Options extends Local.Options {
-  /** The file that keeps the etags earlier calls read. */
-  readonly reads: string;
+  /**
+   * The file that keeps what this agent's earlier calls read. Without it the call records
+   * nothing, because nobody can tell whose read it was.
+   */
+  readonly reads: string | undefined;
   /** The built web app. Without it, notebook_render draws only images and SVG. */
   readonly web?: string | undefined;
 }
@@ -61,7 +66,8 @@ const usage = (tools: ReadonlyArray<Name>) => {
         `  ${name.padEnd(width)}${firstSentence(Tool.getDescription(Tools.toolkit.tools[name]))}`,
     ),
     "",
-    "Run `mori agent <tool> '<json>'`. `mori agent help <tool>` prints a tool's parameters, and `mori agent skill <dir>` writes the mori-notebooks skill.",
+    "Run `mori agent --name <name> <tool> '<json>'`. Choose a name no other agent uses, such as `<task>-<4 random letters>`, and pass it on every call: an edit replaces only what an earlier call under that name read.",
+    "`mori agent help <tool>` prints a tool's parameters, and `mori agent skill <dir>` writes the mori-notebooks skill.",
   ].join("\n");
 };
 
@@ -159,7 +165,9 @@ export const run = (options: Options, args: ReadonlyArray<string>) =>
   }).pipe(
     Effect.provide(
       Handlers.layer.pipe(
-        Layer.provideMerge(Local.reads(options.reads)),
+        Layer.provideMerge(
+          options.reads === undefined ? Reads.unnamed : Local.reads(options.reads),
+        ),
         Layer.provideMerge(Local.layer(options)),
         Layer.provideMerge(Layer.succeed(Local.Web, options.web)),
       ),

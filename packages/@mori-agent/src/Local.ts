@@ -41,6 +41,7 @@ import {
   Exit,
   Layer,
   Predicate,
+  Result,
   Schema,
   Scope,
 } from "effect";
@@ -275,9 +276,18 @@ export const layouts = Layer.succeed(
           ),
         );
       }
-      return LayoutFile.edit(at.root, at.path, change).pipe(
-        Effect.map(({ canvas, path }) => ({ canvas, stored: path })),
+      let refused: Failure.Failure | undefined;
+      return LayoutFile.edit(at.root, at.path, (canvas) => {
+        const changed = change(canvas);
+        refused = Result.isFailure(changed) ? changed.failure : undefined;
+        return Result.getOrNull(changed);
+      }).pipe(
         Effect.mapError((error) => layoutFailure("The canvas was not saved", error)),
+        Effect.flatMap(({ canvas, path }) =>
+          refused === undefined
+            ? Effect.succeed({ canvas, stored: path })
+            : Effect.fail(refused),
+        ),
       );
     },
   }),
@@ -457,33 +467,75 @@ export const renders: Layer.Layer<Renders.Service> = Layer.unwrap(
   ),
 );
 
+/** How long a call waits for another one to finish with the reads file, in milliseconds. */
+const readsPatience = 2000;
+
 /**
- * Reads kept in a private file, so separate `mori agent` calls share them, also when
- * they run side by side.
+ * Runs `work` while no other process does so for `path`. A lock that outlives
+ * {@link readsPatience} belongs to a process that died, so the next one takes it over.
+ */
+const exclusively = (path: string, work: () => void) => {
+  const lock = `${path}.lock`;
+  const pause = new Int32Array(new SharedArrayBuffer(4));
+  for (;;) {
+    try {
+      NodeFs.closeSync(NodeFs.openSync(lock, "wx", 0o600));
+      break;
+    } catch (error) {
+      if (!hasCode(error, "EEXIST")) {
+        throw error;
+      }
+    }
+    const held = NodeFs.statSync(lock, { throwIfNoEntry: false });
+    if (held !== undefined && Date.now() - held.mtimeMs > readsPatience) {
+      NodeFs.rmSync(lock, { force: true });
+    } else {
+      Atomics.wait(pause, 0, 0, 2);
+    }
+  }
+  try {
+    work();
+  } finally {
+    NodeFs.rmSync(lock, { force: true });
+  }
+};
+
+/** What the reads file at `path` holds. */
+const recorded = (path: string) => {
+  try {
+    return Schema.decodeUnknownSync(Reads.StoredJson)(
+      NodeFs.readFileSync(path, "utf8"),
+    );
+  } catch {
+    // A missing or unreadable file starts with nothing read.
+    return Reads.nothing;
+  }
+};
+
+/**
+ * Reads kept in a private file, so one agent's separate `mori agent` calls share them,
+ * also when they run side by side.
  *
- * The file holds etags and guide section keys, never notebook content, and is
+ * The file holds etags, digests and guide section keys, never notebook content, and is
  * written with mode `0600`.
  */
 export const reads = (path: string) =>
   Layer.sync(Reads.Service, () =>
     Reads.make({
-      load: () => {
-        try {
-          return Schema.decodeUnknownSync(Reads.StoredJson)(
-            NodeFs.readFileSync(path, "utf8"),
-          );
-        } catch {
-          // A missing or unreadable file starts with nothing read.
-          return Reads.nothing;
-        }
-      },
-      save: (all) => {
+      load: () => recorded(path),
+      change: (step) => {
         NodeFs.mkdirSync(NodePath.dirname(path), { recursive: true, mode: 0o700 });
-        // Another call never reads a file that is half written.
-        const draft = `${path}.${process.pid}`;
-        NodeFs.writeFileSync(draft, JSON.stringify(all), { mode: 0o600 });
-        NodeFs.renameSync(draft, path);
+        exclusively(path, () => {
+          // Another call never reads a file that is half written.
+          const draft = `${path}.${process.pid}`;
+          NodeFs.writeFileSync(draft, JSON.stringify(step(recorded(path))), {
+            mode: 0o600,
+          });
+          NodeFs.renameSync(draft, path);
+        });
       },
+      explain: (error) =>
+        `mori cannot record what you read in ${path}: ${String(error)}. Make that file writable, or set XDG_STATE_HOME to a folder that is. Then read again and retry.`,
     }),
   );
 

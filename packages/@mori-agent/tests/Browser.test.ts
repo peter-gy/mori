@@ -3,7 +3,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Session from "@mori/clients/Session";
 import * as Canvas from "@mori/protocol/Canvas";
 import * as Gateway from "@mori/view/Gateway";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Result } from "effect";
 import * as Browser from "../src/Browser.ts";
 import * as Hosts from "../src/Hosts.ts";
 import * as Layouts from "../src/Layouts.ts";
@@ -93,7 +93,9 @@ describe("Browser.layouts", () => {
         const written: Array<string> = [];
         let round = 0;
         const edited = yield* Effect.flatMap(Layouts.Service, (service) =>
-          service.edit(opened, (canvas) => ({ ...canvas, arrangement: "across" })),
+          service.edit(opened, (canvas) =>
+            Result.succeed({ ...canvas, arrangement: "across" as const }),
+          ),
         ).pipe(
           Effect.provide(
             layouts((method) => {

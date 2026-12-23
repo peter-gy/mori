@@ -189,6 +189,15 @@ export const agentRead = () => {
   agentStaged = { canvas: new Map([...canvas, ["n1", "agent"]]), on: etag };
 };
 
+// LayoutFile.edit(): a change that answers null, because the file holds something the
+// agent has not seen, ends the edit with nothing written, so the agent made no move.
+export const agentDecline = () => {
+  if (agent === "idle") {
+    agent = "done";
+    moved.get("n1")?.delete("agent");
+  }
+};
+
 // LayoutFile.edit(): replace(), which a changed file sends back to the read.
 export const agentWrite = () => {
   const next = agentStaged;
