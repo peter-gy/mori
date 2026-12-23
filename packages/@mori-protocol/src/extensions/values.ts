@@ -4,18 +4,24 @@
 import { Schema } from "effect";
 import { HttpApiEndpoint, HttpApiError, HttpApiSchema, OpenApi } from "effect/http-api";
 import * as Problems from "@marimo-team/host-protocol/Problems";
-import { ExecutionId, NotebookId, Variable } from "@marimo-team/host-protocol/Schemas";
+import { ExecutionId, Timestamp, Variable } from "@marimo-team/host-protocol/Schemas";
 import { defineHostExtension, notebookGroup } from "../defineHostExtension.ts";
+import * as P from "../Parameters.ts";
 
+/** A form a host writes a value in. */
 export const Encoding = Schema.Literals(["arrow", "json"]).annotate({
-  identifier: "ValueEncoding",
+  identifier: "MoriValueEncoding",
+  description:
+    "`json` for `application/json`, `arrow` for a table as an Apache Arrow IPC stream.",
 });
 
+/** The media type of each {@link Encoding}. */
 export const mediaTypes = {
   arrow: "application/vnd.apache.arrow.stream",
   json: "application/json",
 } as const;
 
+/** The name holds another revision than the request names. */
 export class StaleRevisionProblem extends HttpApiError.Problem<StaleRevisionProblem>()(
   "StaleRevisionProblem",
   { type: "urn:mori:problem:stale-revision", status: 412, title: "Stale revision" },
@@ -27,6 +33,7 @@ export class StaleRevisionProblem extends HttpApiError.Problem<StaleRevisionProb
   { description: "The name does not hold the requested revision." },
 ) {}
 
+/** The request accepts none of the encodings the value has. */
 export class NotAcceptableProblem extends HttpApiError.Problem<NotAcceptableProblem>()(
   "NotAcceptableProblem",
   { type: "urn:mori:problem:not-acceptable", status: 406, title: "Not acceptable" },
@@ -43,13 +50,15 @@ export class NotAcceptableProblem extends HttpApiError.Problem<NotAcceptableProb
 ) {}
 
 const read = HttpApiEndpoint.get("read", "/value", {
-  params: Schema.Struct({ notebookId: NotebookId }).pipe(
-    Schema.encodeKeys({ notebookId: "notebook_id" }),
-  ),
+  params: P.notebook,
   query: Schema.Struct({
-    name: Schema.String,
-    executionId: ExecutionId,
-    update: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    name: Schema.String.annotateKey({ description: "The variable's name." }),
+    executionId: ExecutionId.annotateKey({
+      description: "The `execution_id` of the variable's published revision.",
+    }),
+    update: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).annotateKey({
+      description: "The `update` of the variable's published revision.",
+    }),
   }).pipe(
     Schema.encodeKeys({
       name: "name",
@@ -57,7 +66,14 @@ const read = HttpApiEndpoint.get("read", "/value", {
       update: "update",
     }),
   ),
-  headers: Schema.Struct({ accept: Schema.optionalKey(Schema.String) }),
+  headers: Schema.Struct({
+    accept: Schema.optionalKey(
+      Schema.String.annotateKey({
+        description:
+          "The media types the client reads. Omitted, the host sends the value's own.",
+      }),
+    ),
+  }),
   success: [
     HttpApiSchema.StreamUint8Array({ contentType: mediaTypes.arrow }),
     HttpApiSchema.WithHeaders(
@@ -73,16 +89,16 @@ const read = HttpApiEndpoint.get("read", "/value", {
         description: "A JSON scalar, array, or object.",
       }),
       {
-        "mori-capture": Schema.Literals(["sample", "snapshot"]),
+        "mori-capture": Schema.Literals(["sample", "snapshot"]).annotate({
+          description:
+            "`sample` when the live runtime gave the bytes, `snapshot` when the host kept them.",
+        }),
         "mori-digest": Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)).annotate(
           {
             description: "SHA-256 of the response bytes in lowercase hexadecimal.",
           },
         ),
-        "mori-captured-at": Schema.String.annotate({
-          format: "date-time",
-          description: "Time when the host captured the bytes.",
-        }),
+        "mori-captured-at": Timestamp,
       },
     ),
   ],
@@ -96,7 +112,7 @@ const read = HttpApiEndpoint.get("read", "/value", {
 })
   .annotate(
     OpenApi.Description,
-    "Pass the execution_id and nonnegative integer update of the variable's published revision.",
+    "Answers the value the variable held at the revision the stream published. Another revision answers `stale-revision` with the variable as it now is.",
   )
   .annotate(OpenApi.Identifier, "mori.value.read")
   .annotate(OpenApi.Summary, "Read a variable's value at a revision");

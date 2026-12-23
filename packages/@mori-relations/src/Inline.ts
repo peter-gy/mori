@@ -1,6 +1,6 @@
 /** Read self-contained table media without asking the host to execute code or fetch a file. @module */
 import * as Bundle from "@mori/protocol/Bundle";
-import type * as Relations from "@mori/protocol/Relations";
+import * as Relations from "@mori/protocol/Relations";
 import { Predicate, Schema } from "effect";
 import * as Query from "./Query.ts";
 import * as Rows from "./Rows.ts";
@@ -251,7 +251,7 @@ export function decode(media: Media): Inline | null {
       const table = tableFrom(type, media.data);
       if (table?.columns.length) {
         inline = {
-          revision: revision(type, media.data),
+          revision: Relations.Revision.make(revision(type, media.data)),
           columns: table.columns,
           rows: table.data.length,
           query: (request) => Query.query(table, request),

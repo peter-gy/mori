@@ -69,7 +69,7 @@ const scripted = () => {
           yield* emit(
             Backend.Event.OutputDisplayed({
               executionId,
-              relation: { revision: "r1", columns, rows: 1 },
+              relation: { revision: Relations.Revision.make("r1"), columns, rows: 1 },
             }),
           );
           yield* emit(
@@ -107,7 +107,7 @@ const scripted = () => {
       emit(
         Backend.Event.OutputDisplayed({
           executionId: rerun().execution,
-          relation: { revision, columns, rows: 1 },
+          relation: { revision: Relations.Revision.make(revision), columns, rows: 1 },
         }),
       ),
     /** Displays plain text for the rerun. */

@@ -482,7 +482,10 @@ export class Executions {
           media,
           decoder.decode(buffer.subarray(0, written)) + suffix,
         );
-        result.fullOutput = { preview: { id, revision: Ids.item(), bytes }, text };
+        result.fullOutput = {
+          preview: { id, revision: Output.Revision.make(Ids.item()), bytes },
+          text,
+        };
       }
     }
 

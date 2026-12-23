@@ -69,7 +69,14 @@ export default Vite.defineConfig({
       reportOnFailure: true,
     },
   },
-  fmt: { printWidth: 88, ignorePatterns: ["pixi.lock", "packages/*/examples/**"] },
+  fmt: {
+    printWidth: 88,
+    ignorePatterns: [
+      "pixi.lock",
+      "packages/*/examples/**",
+      "packages/@mori-protocol/openapi.json",
+    ],
+  },
   lint: {
     extends: [cloudflare],
     env: cloudflare.env,

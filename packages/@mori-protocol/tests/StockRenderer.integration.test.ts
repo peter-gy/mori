@@ -59,7 +59,7 @@ const tabs = async (media: Bundle.Media) => {
 };
 
 const descriptor: Relations.Descriptor = {
-  revision: "r1",
+  revision: Relations.Revision.make("r1"),
   columns: [{ name: "a", type: "BIGINT" }],
   rows: 2,
   export: ["parquet"],

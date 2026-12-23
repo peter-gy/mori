@@ -8,6 +8,7 @@
  *
  * @module
  */
+import * as Relations from "@mori/protocol/Relations";
 import type * as Rows from "@mori/relations";
 import { unviewed } from "@mori/relations/Html";
 import * as Query from "@mori/relations/Query";
@@ -98,7 +99,7 @@ export function make(capacity: number = limit): Tables {
         executionId,
         media,
         relation: {
-          revision: executionId,
+          revision: Relations.Revision.make(executionId),
           columns: rows.columns,
           rows: rows.data.length,
         },

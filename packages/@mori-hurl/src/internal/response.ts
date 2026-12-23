@@ -14,6 +14,7 @@
 import type * as Protocol from "@mori/core/Protocol";
 import * as Bundle from "@mori/protocol/Bundle";
 import * as Http from "@mori/protocol/Http";
+import { Schemas } from "@mori/protocol/Schemas";
 import * as Rows from "@mori/relations";
 import { renderTable, unviewed } from "@mori/relations/Html";
 import { Option, Schema } from "effect";
@@ -58,8 +59,11 @@ function seconds(directives: ReadonlyArray<string>, name: string) {
   return directive !== undefined && Number.isFinite(value) ? value : undefined;
 }
 
+const timestamp = (time: number) =>
+  Schemas.Timestamp.make(new Date(time).toISOString());
+
 /** When the response stops being fresh, after RFC 9111, or null when it gives no lifetime. */
-function expiry(call: Hurl.Call): string | null {
+function expiry(call: Hurl.Call): typeof Schemas.Timestamp.Type | null {
   const arrived = Date.parse(call.timings.end_call);
   const directives = (header(call, "cache-control") ?? "")
     .toLowerCase()
@@ -67,23 +71,21 @@ function expiry(call: Hurl.Call): string | null {
     .map((entry) => entry.trim());
 
   if (directives.includes("no-store") || directives.includes("no-cache")) {
-    return new Date(arrived).toISOString();
+    return timestamp(arrived);
   }
   // `s-maxage` binds shared caches only, and a notebook's runtime is a private one.
   const lifetime = seconds(directives, "max-age");
 
   if (lifetime !== undefined) {
-    return new Date(arrived + lifetime * 1000).toISOString();
+    return timestamp(arrived + lifetime * 1000);
   }
   const expires = Date.parse(header(call, "expires") ?? "");
   const date = Date.parse(header(call, "date") ?? "");
 
   if (Number.isNaN(expires)) {
-    return header(call, "expires") === null ? null : new Date(arrived).toISOString();
+    return header(call, "expires") === null ? null : timestamp(arrived);
   }
-  return new Date(
-    Number.isNaN(date) ? expires : arrived + (expires - date),
-  ).toISOString();
+  return timestamp(Number.isNaN(date) ? expires : arrived + (expires - date));
 }
 
 /** The exchange `mori.http` describes, for the cell's last request. */
@@ -98,7 +100,7 @@ function exchange(
     status: call.response.status,
     content_type: contentType(call),
     bytes: body?.byteLength ?? 0,
-    started_at: new Date(Date.parse(call.timings.begin_call)).toISOString(),
+    started_at: timestamp(Date.parse(call.timings.begin_call)),
     duration_ms: call.timings.total / 1000,
     first_byte_ms: call.timings.start_transfer / 1000,
     requests,

@@ -61,9 +61,11 @@ describe("mori's host contract", () => {
           description: "SHA-256 of the response bytes in lowercase hexadecimal.",
         },
       },
-      "mori-captured-at": { required: true, schema: { format: "date-time" } },
+      "mori-captured-at": {
+        required: true,
+        schema: { $ref: "#/components/schemas/Timestamp" },
+      },
     });
-    expect(operation?.description).toContain("nonnegative integer update");
     expect(operation?.responses).toHaveProperty("412");
   });
 

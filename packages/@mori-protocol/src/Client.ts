@@ -8,12 +8,14 @@ import { ClientApi, decodeUnknownProblem } from "./Contract.ts";
 import { Schemas } from "./Schemas.ts";
 import { StaleBindingProblem } from "./extensions/bindings.ts";
 import { StaleRelationProblem } from "./extensions/relations.ts";
+import { StaleCatalogRelationProblem } from "./extensions/sql.ts";
 import { NotAcceptableProblem, StaleRevisionProblem } from "./extensions/values.ts";
 
 const knownProblems = new Set<string>([
   ...Schemas.Problem.members.map((problem) => problem.fields.type.schema.literal),
   StaleBindingProblem.fields.type.schema.literal,
   StaleRelationProblem.fields.type.schema.literal,
+  StaleCatalogRelationProblem.fields.type.schema.literal,
   NotAcceptableProblem.fields.type.schema.literal,
   StaleRevisionProblem.fields.type.schema.literal,
 ]);

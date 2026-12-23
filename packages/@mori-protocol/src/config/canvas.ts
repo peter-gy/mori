@@ -44,30 +44,49 @@ export const Arrangement = Schema.Literals([
   "engines",
   "document",
   "free",
-]);
+]).annotate({
+  identifier: "MoriCanvasArrangement",
+  description:
+    "How the canvas places cells: by dependency layers `down` or `across`, by `engines`, in `document` order, or `free` where people dragged them.",
+});
 export type Arrangement = typeof Arrangement.Type;
 
 /** A place in canvas units. */
-export const Position = Schema.Struct({ x: Schema.Finite, y: Schema.Finite });
+export const Position = Schema.Struct({
+  x: Schema.Finite.annotateKey({ description: "Units to the right of the origin." }),
+  y: Schema.Finite.annotateKey({ description: "Units below the origin." }),
+}).annotate({
+  identifier: "MoriCanvasPosition",
+  description: "A place in canvas units.",
+});
 export type Position = typeof Position.Type;
 
 /**
  * A node a relative place names: `cells` for the box around every cell, a cell's name,
  * or `frame:<id>`.
  */
-const Anchor = Schema.String.annotate({
-  description: "cells, a cell name, or frame:<id>",
+const Anchor = Schema.String.annotateKey({
+  description: "`cells`, a cell name, or `frame:<id>`.",
 });
 
 /** A frame's place beside a node, which follows the arrangement. */
 export const Relative = Schema.Union([
-  Schema.Struct({ right_of: Anchor }),
-  Schema.Struct({ below: Anchor }),
+  Schema.Struct({ right_of: Anchor }).annotate({
+    identifier: "MoriCanvasRightOf",
+    description: "To the right of a node, top-aligned.",
+  }),
+  Schema.Struct({ below: Anchor }).annotate({
+    identifier: "MoriCanvasBelow",
+    description: "Below a node, left-aligned.",
+  }),
 ]);
 export type Relative = typeof Relative.Type;
 
 /** Where a node sits: a point, or for a frame, a place relative to another node. */
-export const Place = Schema.Union([Position, Relative]);
+export const Place = Schema.Union([Position, Relative]).annotate({
+  identifier: "MoriCanvasPlace",
+  description: "Where a node sits: a point, or for a frame, beside another node.",
+});
 export type Place = typeof Place.Type;
 
 /** Whether a place is a point rather than relative to another node. */
@@ -103,46 +122,79 @@ const nested = Schema.Array(Schema.suspend((): Schema.Codec<Layout> => Layout));
 export const Layout: Schema.Codec<Layout> = Schema.Union([
   Schema.String,
   Schema.Struct({
-    cell: Schema.String,
+    cell: Schema.String.annotateKey({ description: "The cell's name or id." }),
     width: Schema.optionalKey(
-      Schema.Finite.check(Schema.isBetween({ minimum: 160, maximum: 2400 })),
+      Schema.Finite.check(
+        Schema.isBetween({ minimum: 160, maximum: 2400 }),
+      ).annotateKey({
+        description: "The tile's width in canvas units. Omitted, its content decides.",
+      }),
     ),
-  }),
-  Schema.Struct({ row: nested }),
-  Schema.Struct({ column: nested }),
+  }).annotate({ identifier: "MoriCanvasTile", description: "One cell's output." }),
   Schema.Struct({
-    grid: nested,
-    columns: Schema.optionalKey(
-      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 12 })),
-    ),
+    row: nested.annotateKey({ description: "The layouts from left to right." }),
+  }).annotate({
+    identifier: "MoriCanvasRow",
+    description: "Layouts side by side, top-aligned.",
   }),
-]);
+  Schema.Struct({
+    column: nested.annotateKey({ description: "The layouts from top to bottom." }),
+  }).annotate({
+    identifier: "MoriCanvasColumn",
+    description: "Layouts stacked, left-aligned.",
+  }),
+  Schema.Struct({
+    grid: nested.annotateKey({ description: "The layouts in reading order." }),
+    columns: Schema.optionalKey(
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 12 })).annotateKey({
+        description: "How many layouts a row holds. Omitted, three.",
+      }),
+    ),
+  }).annotate({
+    identifier: "MoriCanvasGrid",
+    description: "Layouts in rows of the same length.",
+  }),
+]).annotate({
+  identifier: "MoriCanvasLayout",
+  description:
+    "What a frame shows: a cell name or id, a tile, or a row, column, or grid of layouts.",
+});
 
 /** A frame: a titled view of a few cells' outputs. Its place is `positions["frame:<id>"]`. */
 export const Frame = Schema.Struct({
-  id: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]+$/)),
-  title: Schema.String,
-  layout: Layout,
+  id: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]+$/)).annotateKey({
+    description: "Names the frame, unique within the canvas.",
+  }),
+  title: Schema.String.annotateKey({ description: "The title above the frame." }),
+  layout: Layout.annotateKey({ description: "The cells it shows and how." }),
+}).annotate({
+  identifier: "MoriCanvasFrame",
+  description:
+    'A titled view of a few cells\' outputs. Its place is `positions["frame:<id>"]`.',
 });
 export type Frame = typeof Frame.Type;
 
 /** A notebook's canvas: its arrangement, free positions, and frames. */
 export const Canvas = Schema.Struct({
-  version: Schema.Literal(1),
-  arrangement: Arrangement,
-  /**
-   * Places by cell name, by id for a cell without a name, or by `frame:<id>`. A point
-   * holds in the free arrangement, and a relative frame place holds in every one.
-   */
-  positions: Schema.Record(Schema.String, Place),
-  frames: Schema.Array(Frame).check(
-    Schema.makeFilter(
-      (frames) =>
-        new Set(frames.map((frame) => frame.id)).size === frames.length ||
-        "Each frame needs an id of its own",
-    ),
-  ),
-}).annotate({ identifier: "MoriCanvas" });
+  version: Schema.Literal(1).annotateKey({ description: "The version of this shape." }),
+  arrangement: Arrangement.annotateKey({ description: "How the cells are placed." }),
+  positions: Schema.Record(Schema.String, Place).annotateKey({
+    description:
+      "Places by cell name, by id for a cell without a name, or by `frame:<id>`. A point holds in the free arrangement, and a relative frame place holds in every one.",
+  }),
+  frames: Schema.Array(Frame)
+    .check(
+      Schema.makeFilter(
+        (frames) =>
+          new Set(frames.map((frame) => frame.id)).size === frames.length ||
+          "Each frame needs an id of its own",
+      ),
+    )
+    .annotateKey({ description: "The frames, each with an id of its own." }),
+}).annotate({
+  identifier: "MoriCanvas",
+  description: "How a notebook lays its cells and frames out, under `mori.canvas`.",
+});
 export type Canvas = typeof Canvas.Type;
 
 /** The canvas of a notebook that keeps none: dependency layers down, no frames. */
@@ -183,14 +235,28 @@ export const read = (appConfig: Readonly<Record<string, Schema.Json>>): Canvas =
  * whose write meets a newer canvas applies its patch to that canvas and sends it again.
  */
 export const Patch = Schema.Struct({
-  arrangement: Schema.optionalKey(Arrangement),
-  /** New places by node key. Null forgets a node's place. */
-  positions: Schema.optionalKey(Schema.Record(Schema.String, Schema.NullOr(Place))),
-  /** Frames to add, or to replace when a frame with the same id exists. */
-  frames: Schema.optionalKey(Schema.Array(Frame)),
-  /** Frames to remove by id, with their places. */
-  remove_frames: Schema.optionalKey(Schema.Array(Schema.String)),
-}).annotate({ identifier: "MoriCanvasPatch" });
+  arrangement: Schema.optionalKey(
+    Arrangement.annotateKey({ description: "The new arrangement." }),
+  ),
+  positions: Schema.optionalKey(
+    Schema.Record(Schema.String, Schema.NullOr(Place)).annotateKey({
+      description: "New places by node key. Null forgets a node's place.",
+    }),
+  ),
+  frames: Schema.optionalKey(
+    Schema.Array(Frame).annotateKey({
+      description: "Frames to add, or to replace when a frame with the same id exists.",
+    }),
+  ),
+  remove_frames: Schema.optionalKey(
+    Schema.Array(Schema.String).annotateKey({
+      description: "Frames to remove by id, with their places.",
+    }),
+  ),
+}).annotate({
+  identifier: "MoriCanvasPatch",
+  description: "A change that applies to whatever canvas is current.",
+});
 export type Patch = typeof Patch.Type;
 
 /** The canvas with `patch` applied. */

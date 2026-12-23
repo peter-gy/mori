@@ -38,7 +38,11 @@ it("uses a retained descriptor only for the displayed execution and advertised o
     ...next,
     state: { status: "running", started_at: next.created_at },
   });
-  const descriptor = { revision: "previous-table", columns, rows: 300 };
+  const descriptor = {
+    revision: Relations.Revision.make("previous-table"),
+    columns,
+    rows: 300,
+  };
   const output = Schema.decodeUnknownSync(Schemas.Output)({
     id: "output",
     execution_id: execution.id,
@@ -60,7 +64,7 @@ it("uses a retained descriptor only for the displayed execution and advertised o
   const visible = projected(results).cells[0].output;
   assert.equal(projected(results).cells[0].execution, "next");
   assert.deepEqual(Table.source(visible, tableActions), {
-    revision: "previous-table",
+    revision: Relations.Revision.make("previous-table"),
     columns,
     rows: 300,
     source: { kind: "host", execution: "previous", revision: "previous-table" },
@@ -115,7 +119,7 @@ it("offers Parquet only for a table whose descriptor lists it", () => {
       ]),
     }).cells[0].output;
   const operations = ["mori.relation.query", "mori.relation.export"];
-  const descriptor = { revision: "t1", columns, rows: 2 };
+  const descriptor = { revision: Relations.Revision.make("t1"), columns, rows: 2 };
 
   assert.deepEqual(Table.source(shown(descriptor), operations)?.source, {
     kind: "host",
@@ -138,7 +142,11 @@ it("projects a descriptor when the output describes a table and nothing to draw"
   const output = Schema.decodeUnknownSync(Schemas.Output)({
     id: "result",
     execution_id: execution.id,
-    media: Relations.attach(null, { revision: "query-table", columns, rows: 13 }),
+    media: Relations.attach(null, {
+      revision: Relations.Revision.make("query-table"),
+      columns,
+      rows: 13,
+    }),
   });
   const current = state({ cells: [source], graph: {}, executions: [execution] });
   if (current.notebook === null) {

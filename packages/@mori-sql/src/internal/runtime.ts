@@ -8,7 +8,7 @@ import * as Protocol from "@mori/core/Protocol";
 import * as Value from "@mori/core/Value";
 import * as Transfer from "@mori/core/Transfer";
 import * as Relations from "@mori/protocol/Relations";
-import type * as Sql from "@mori/protocol/Sql";
+import * as Sql from "@mori/protocol/Sql";
 import * as SelectionSource from "./selectionSource.ts";
 import { selectionSql } from "./relationQuery.ts";
 import { Context, Effect, Option, Result, Scope, Semaphore } from "effect";
@@ -1045,7 +1045,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
   ) {
     const revision = catalogRevision(relation);
     if (revision !== request.revision) {
-      return yield* new Relations.StaleRelationProblem({ revision });
+      return yield* new Sql.StaleCatalogRelationProblem({ revision });
     }
     if (
       relation.columns.length === 0 ||
@@ -1077,7 +1077,7 @@ export const makeRuntime = Effect.fnUntraced(function* (
       });
     }
     if (catalogRevision(after) !== revision) {
-      return yield* new Relations.StaleRelationProblem({
+      return yield* new Sql.StaleCatalogRelationProblem({
         revision: catalogRevision(after),
       });
     }
@@ -1088,17 +1088,19 @@ export const makeRuntime = Effect.fnUntraced(function* (
   });
 
   const catalogRevision = (relation: Render.CatalogRelation) =>
-    Crypto.createHash("sha256")
-      .update(
-        JSON.stringify([
-          catalogReference(relation),
-          relation.kind,
-          relation.sql,
-          relation.columns,
-          temporaryRelation(relation) ? generation : null,
-        ]),
-      )
-      .digest("hex");
+    Sql.Revision.make(
+      Crypto.createHash("sha256")
+        .update(
+          JSON.stringify([
+            catalogReference(relation),
+            relation.kind,
+            relation.sql,
+            relation.columns,
+            temporaryRelation(relation) ? generation : null,
+          ]),
+        )
+        .digest("hex"),
+    );
 
   const { queryCatalog, queryRelation, exportRelation, selectionSources } = driver;
   const selection: Features.SqlEngine["Service"]["selection"] =

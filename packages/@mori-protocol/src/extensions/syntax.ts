@@ -14,87 +14,150 @@ import { Etag, NotebookId, Range } from "@marimo-team/host-protocol/Schemas";
 import { Schema } from "effect";
 import { defineHostExtension } from "../defineHostExtension.ts";
 
+const kind = <const Kind extends string>(name: Kind) =>
+  Schema.Literal(name).annotateKey({
+    description: "The kind of value the literal holds, which a rewrite keeps.",
+  });
+
+const NumberLiteral = Schema.Struct({
+  kind: kind("number"),
+  value: Schema.Finite.annotateKey({ description: "The number the literal spells." }),
+  integer: Schema.Boolean.annotateKey({
+    description:
+      "Whether the literal is an integer, which a rewrite keeps for a whole value.",
+  }),
+}).annotate({
+  identifier: "MoriSyntaxNumber",
+  description: "A decimal number literal.",
+});
+
+const BooleanLiteral = Schema.Struct({
+  kind: kind("boolean"),
+  value: Schema.Boolean.annotateKey({ description: "The boolean the literal spells." }),
+  spelling: Schema.Tuple([Schema.String, Schema.String]).annotateKey({
+    description: "How the language spells false and true, in that order.",
+  }),
+}).annotate({
+  identifier: "MoriSyntaxBoolean",
+  description: "A boolean literal.",
+});
+
+const TextLiteral = Schema.Struct({
+  kind: kind("text"),
+  value: Schema.String.annotateKey({ description: "The string the literal spells." }),
+  quote: Schema.Literals(['"', "'"]).annotateKey({
+    description: "The quote that delimits the literal, which a rewrite keeps.",
+  }),
+}).annotate({
+  identifier: "MoriSyntaxText",
+  description: "A string literal on one line.",
+});
+
 /** A literal a client may replace with another value of the same kind. */
 export const Literal = Schema.Union([
-  Schema.Struct({
-    kind: Schema.Literal("number"),
-    value: Schema.Finite,
-    /** Whether the literal is an integer, which a rewrite keeps for a whole value. */
-    integer: Schema.Boolean,
-  }),
-  Schema.Struct({
-    kind: Schema.Literal("boolean"),
-    value: Schema.Boolean,
-    /** How the language spells false and true, in that order. */
-    spelling: Schema.Tuple([Schema.String, Schema.String]),
-  }),
-  Schema.Struct({
-    kind: Schema.Literal("text"),
-    value: Schema.String,
-    /** The quote that delimits the literal, which a rewrite keeps. */
-    quote: Schema.Literals(['"', "'"]),
-  }),
-]).annotate({ identifier: "MoriSyntaxLiteral" });
+  NumberLiteral,
+  BooleanLiteral,
+  TextLiteral,
+]).annotate({
+  identifier: "MoriSyntaxLiteral",
+  description: "A literal a client may replace with another value of the same kind.",
+});
 export type Literal = typeof Literal.Type;
 
 /** A literal that initializes a name, and where it is written in the cell. */
 export const Parameter = Schema.Struct({
-  /** The name the literal initializes. */
-  name: Schema.String,
-  /** The literal's span in the cell's code, delimiters included. */
-  range: Range,
-  literal: Literal,
-}).annotate({ identifier: "MoriSyntaxParameter" });
+  name: Schema.String.annotateKey({ description: "The name the literal initializes." }),
+  range: Range.annotateKey({
+    description: "The literal's span in the cell's code, delimiters included.",
+  }),
+  literal: Literal.annotateKey({
+    description: "The value now and how the language spells it, tagged on `kind`.",
+  }),
+}).annotate({
+  identifier: "MoriSyntaxParameter",
+  description: "A literal that initializes a name, and where it is written.",
+});
 export type Parameter = typeof Parameter.Type;
 
 /** The string literal that holds embedded text, which decides how the text is escaped. */
 export const Quoted = Schema.Struct({
-  /** The delimiter that closes the literal, such as `"""`. */
-  quote: Schema.NonEmptyString,
-  /** Whether a backslash starts an escape sequence. */
-  escapes: Schema.Boolean,
-  /** Whether a doubled brace stands for one brace, as in a format string. */
-  braces: Schema.Boolean,
-}).annotate({ identifier: "MoriSyntaxQuoted" });
+  quote: Schema.NonEmptyString.annotateKey({
+    description: 'The delimiter that closes the literal, such as `"""`.',
+  }),
+  escapes: Schema.Boolean.annotateKey({
+    description: "Whether a backslash starts an escape sequence.",
+  }),
+  braces: Schema.Boolean.annotateKey({
+    description: "Whether a doubled brace stands for one brace, as in a format string.",
+  }),
+}).annotate({
+  identifier: "MoriSyntaxQuoted",
+  description:
+    "The string literal that holds embedded text, which decides its escapes.",
+});
 export type Quoted = typeof Quoted.Type;
 
 /** Text in another language that a cell embeds. */
 export const Embedded = Schema.Struct({
-  /** The text's span in the cell's code, without the delimiters of a string literal. */
-  range: Range,
-  /** The literal that holds the text, or null when the code holds it verbatim. */
-  quoted: Schema.NullOr(Quoted),
-}).annotate({ identifier: "MoriSyntaxEmbedded" });
+  range: Range.annotateKey({
+    description:
+      "The text's span in the cell's code, without the delimiters of a string literal.",
+  }),
+  quoted: Schema.NullOr(Quoted).annotateKey({
+    description:
+      "The literal that holds the text, or null when the code holds it verbatim.",
+  }),
+}).annotate({
+  identifier: "MoriSyntaxEmbedded",
+  description: "Text in another language that a cell embeds.",
+});
 export type Embedded = typeof Embedded.Type;
 
 /** What a host's parser found in one cell's code. */
 export const Cell = Schema.Struct({
-  /** The etag of the cell this description belongs to, which changes with its code. */
-  etag: Etag,
-  /** The language to edit and highlight the code in, as an LSP language identifier. */
-  language: Schema.String,
-  /** The literals a client may rewrite, in source order. */
-  parameters: Schema.Array(Parameter),
-  /** The SQL the cell evaluates, or null when it has none. */
-  sql: Schema.NullOr(Embedded),
-  /**
-   * Whether the cell runs only when a run names it, because running it changes
-   * something outside the notebook, as an HTTP POST does. The host never runs it as a
-   * dependent or as an ancestor another cell needs, and clients leave it out of the
-   * stale cells they run.
-   */
-  manual: Schema.Boolean,
-}).annotate({ identifier: "MoriSyntaxCell" });
+  etag: Etag.annotateKey({
+    description:
+      "The etag of the cell this description belongs to. A cell with another etag has none.",
+  }),
+  language: Schema.String.annotateKey({
+    description:
+      "The language to edit and highlight the code in, as an LSP language identifier.",
+  }),
+  parameters: Schema.Array(Parameter).annotateKey({
+    description: "The literals a client may rewrite, in source order.",
+  }),
+  sql: Schema.NullOr(Embedded).annotateKey({
+    description: "The SQL the cell evaluates, or null when it has none.",
+  }),
+  manual: Schema.Boolean.annotateKey({
+    description:
+      "Whether the cell runs only when a run names it, because running it changes something outside the notebook, as an HTTP POST does. The host never runs it as a dependent or as an ancestor another cell needs, and clients leave it out of the stale cells they run.",
+  }),
+}).annotate({
+  identifier: "MoriSyntaxCell",
+  description: "What a host's parser found in one cell's code.",
+});
 export type Cell = typeof Cell.Type;
 
 /** The syntax of every cell of one document revision. */
 export const Syntax = Schema.Struct({
-  notebook_id: NotebookId,
-  document_etag: Etag,
-  /** The language of a cell the record does not describe, such as a new one. */
-  language: Schema.String,
-  cells: Schema.Record(Schema.String, Cell),
-}).annotate({ identifier: "MoriSyntax" });
+  notebook_id: NotebookId.annotateKey({
+    description: "The notebook the record describes. It has one record.",
+  }),
+  document_etag: Etag.annotateKey({
+    description: "The document revision the record describes.",
+  }),
+  language: Schema.String.annotateKey({
+    description:
+      "The language of a cell the record does not describe, such as a new one, and of the code `runtime.execute` runs.",
+  }),
+  cells: Schema.Record(Schema.String, Cell).annotateKey({
+    description: "Each described cell by cell id.",
+  }),
+}).annotate({
+  identifier: "MoriSyntax",
+  description: "The syntax of every cell of one document revision.",
+});
 export type Syntax = typeof Syntax.Type;
 
 type Span = typeof Range.Type;

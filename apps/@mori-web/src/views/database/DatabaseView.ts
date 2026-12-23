@@ -5,6 +5,7 @@ import { Html } from "effect/ui/html";
 import { Button, Icon, Logo, Tag, TipButton } from "@mori/design";
 import type { LogoName } from "@mori/design";
 import { CodeTokens } from "@mori/design/Code";
+import * as Relations from "@mori/protocol/Relations";
 import type * as Sql from "@mori/protocol/Sql";
 import * as EditPlan from "@mori/clients/Edit";
 import * as Notebook from "@mori/view/Notebook";
@@ -493,7 +494,9 @@ export const DatabaseView = Def.make({
                                   target: View.target(h.props),
                                   label: selected.name,
                                   data: {
-                                    revision: JSON.stringify([revision, model.reads]),
+                                    revision: Relations.Revision.make(
+                                      JSON.stringify([revision, model.reads]),
+                                    ),
                                     columns: selected.columns,
                                     rows: null,
                                     source: {

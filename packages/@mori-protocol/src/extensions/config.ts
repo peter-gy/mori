@@ -8,10 +8,11 @@
  * @module
  */
 import * as Problems from "@marimo-team/host-protocol/Problems";
-import { EditResponse, Etag, NotebookId } from "@marimo-team/host-protocol/Schemas";
+import { EditResponse, Etag } from "@marimo-team/host-protocol/Schemas";
 import { Schema } from "effect";
 import { HttpApiEndpoint, HttpApiSchema, OpenApi } from "effect/http-api";
 import { defineHostExtension, notebookGroup } from "../defineHostExtension.ts";
+import * as P from "../Parameters.ts";
 
 /**
  * The body of `mori.notebook.configure`. A request names at least one of `set` and
@@ -30,6 +31,7 @@ export const Configure = Schema.Struct({
     description: "Top-level keys to remove. A key the app config lacks is ignored.",
   }),
 })
+  .annotate({ description: "A change to a notebook's top-level app config keys." })
   .check(
     Schema.makeFilter(
       ({ set, remove }) =>
@@ -43,22 +45,15 @@ export const Configure = Schema.Struct({
       },
     ),
   )
-  .annotate({
-    identifier: "MoriConfigure",
-    description: "A change to a notebook's top-level app config keys.",
-  });
+  .annotate({ identifier: "MoriConfigure" });
 export type Configure = typeof Configure.Type;
 
 /** The keys a {@link Configure} sets and removes. */
 export type Change = Pick<Configure, "set" | "remove">;
 
 const configure = HttpApiEndpoint.post("configure", "/app-config", {
-  params: Schema.Struct({ notebookId: NotebookId }).pipe(
-    Schema.encodeKeys({ notebookId: "notebook_id" }),
-  ),
-  headers: Schema.Struct({ idempotencyKey: Schema.NonEmptyString }).pipe(
-    Schema.encodeKeys({ idempotencyKey: "idempotency-key" }),
-  ),
+  params: P.notebook,
+  headers: P.idempotent,
   payload: Configure,
   success: EditResponse.pipe(HttpApiSchema.status(200)),
   error: [...Problems.Mutation.members, Problems.PreconditionFailedProblem],

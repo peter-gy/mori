@@ -19,13 +19,29 @@ import { defineHostExtension, notebookGroup } from "../defineHostExtension.ts";
 /** The metadata key of a preview's description in an output's mimebundle. */
 export const metadataKey = "mori.preview";
 
+/** Names the full text one publication of an output shows the start of. */
+export const Revision = Schema.NonEmptyString.pipe(
+  Schema.brand("MoriOutputRevision"),
+).annotate({
+  identifier: "MoriOutputRevision",
+  description:
+    "Names the full text behind one publication of a capped output. It is opaque, and replacing the output changes it.",
+});
+export type Revision = typeof Revision.Type;
+
 /** The full text behind a capped output, as the output's mimebundle describes it. */
 export const Preview = Schema.Struct({
-  /** The revision of the full text, changed whenever the output is replaced. */
-  revision: ItemId,
-  /** The size of the full text in UTF-8 bytes. */
-  bytes: Schema.Int.check(Schema.isGreaterThan(0)),
-}).annotate({ identifier: "MoriOutputPreview" });
+  revision: Revision.annotateKey({
+    description: "The full text's revision, which `mori.output.read` takes.",
+  }),
+  bytes: Schema.Int.check(Schema.isGreaterThan(0)).annotateKey({
+    description: "The full text's size in UTF-8 bytes.",
+  }),
+}).annotate({
+  identifier: "MoriOutputPreview",
+  description:
+    "The `mori.preview` metadata of an output's mimebundle, whose `text/plain` is the start of a longer text.",
+});
 export type Preview = typeof Preview.Type;
 
 /** A preview as a client addresses it: the full text behind output `id`. */
@@ -56,15 +72,24 @@ export function detach(
 }
 
 const read = HttpApiEndpoint.get("read", "/outputs/:output_id/text", {
-  params: Schema.Struct({ notebookId: NotebookId, outputId: ItemId }).pipe(
-    Schema.encodeKeys({ notebookId: "notebook_id", outputId: "output_id" }),
-  ),
-  query: Schema.Struct({ revision: ItemId }),
+  params: Schema.Struct({
+    notebookId: NotebookId.annotateKey({ description: "The notebook's id." }),
+    outputId: ItemId.annotateKey({ description: "The output's item id." }),
+  }).pipe(Schema.encodeKeys({ notebookId: "notebook_id", outputId: "output_id" })),
+  query: Schema.Struct({
+    revision: Revision.annotateKey({
+      description: "The `revision` of the output's `mori.preview`.",
+    }),
+  }),
   success: Schema.String,
   error: Problems.Common.members,
 })
   .annotate(OpenApi.Identifier, "mori.output.read")
-  .annotate(OpenApi.Summary, "Read the full text behind a retained output preview");
+  .annotate(OpenApi.Summary, "Read the full text behind a retained output preview")
+  .annotate(
+    OpenApi.Description,
+    "Answers the full text as a JSON string. An output that was replaced or is no longer retained answers `not-found`.",
+  );
 
 export default defineHostExtension({
   name: "mori.output",

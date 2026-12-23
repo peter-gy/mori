@@ -62,7 +62,7 @@ export class SqlEngine extends Context.Service<
           | Backend.BackendError
           | Protocol.Problems.NotFoundProblem
           | Protocol.Problems.InvalidRequestProblem
-          | Relations.StaleRelationProblem
+          | Sql.StaleCatalogRelationProblem
         >)
       | undefined;
     /**

@@ -226,7 +226,7 @@ describe("NotebookSession", () => {
           id: id + "-output",
           execution_id: id,
           media: Output.attach("42", {
-            revision: Schemas.ItemId.make(id + "-full"),
+            revision: Output.Revision.make(id + "-full"),
             bytes: 64_000,
           }),
         },

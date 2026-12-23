@@ -12,6 +12,7 @@
  *
  * @module
  */
+import { Timestamp } from "@marimo-team/host-protocol/Schemas";
 import { Option, Schema } from "effect";
 import * as Bundle from "../Bundle.ts";
 
@@ -20,41 +21,60 @@ export const metadataKey = "mori.http";
 
 /** What a response says about how long it stays fresh, after RFC 9111. */
 export const Cache = Schema.Struct({
-  /** The `ETag` validator, or null. */
-  etag: Schema.NullOr(Schema.String),
-  /** The `Last-Modified` validator, or null. */
-  last_modified: Schema.NullOr(Schema.String),
-  /**
-   * When the response stops being fresh, from `Cache-Control: max-age` or `Expires`,
-   * or null when it gives no lifetime. A response marked `no-cache` or `no-store`, or
-   * with `max-age=0`, is stale when it arrives.
-   */
-  expires_at: Schema.NullOr(Schema.String),
-  /** Whether the server answered `304 Not Modified` to a conditional request. */
-  revalidated: Schema.Boolean,
-}).annotate({ identifier: "MoriHttpCache" });
+  etag: Schema.NullOr(Schema.String).annotateKey({
+    description: "The response's `ETag` header as sent, or null.",
+  }),
+  last_modified: Schema.NullOr(Schema.String).annotateKey({
+    description: "The response's `Last-Modified` header as sent, or null.",
+  }),
+  expires_at: Schema.NullOr(Timestamp).annotateKey({
+    description:
+      "When the response stops being fresh, from `Cache-Control: max-age` or `Expires`, or null when it gives no lifetime. A response marked `no-cache` or `no-store`, or with `max-age=0`, is stale when it arrives.",
+  }),
+  revalidated: Schema.Boolean.annotateKey({
+    description:
+      "Whether the server answered `304 Not Modified` to a conditional request.",
+  }),
+}).annotate({
+  identifier: "MoriHttpCache",
+  description: "What a response says about how long it stays fresh, after RFC 9111.",
+});
 export type Cache = typeof Cache.Type;
 
 /** One request and the response the output shows. */
 export const Exchange = Schema.Struct({
-  method: Schema.String,
-  /** The URL of the final request, after any redirects. */
-  url: Schema.String,
-  status: Schema.Int,
-  /** The response's media type without parameters, or null when it names none. */
-  content_type: Schema.NullOr(Schema.String),
-  /** The size of the response body in bytes. */
-  bytes: Schema.Int,
-  /** When the request started, as an RFC 3339 timestamp. */
-  started_at: Schema.String,
-  /** How long the exchange took, in milliseconds. */
-  duration_ms: Schema.Number,
-  /** Milliseconds until the first response byte arrived. */
-  first_byte_ms: Schema.Number,
-  /** How many requests the cell sent, redirects included. */
-  requests: Schema.Int,
-  cache: Cache,
-}).annotate({ identifier: "MoriHttpExchange" });
+  method: Schema.String.annotateKey({
+    description: "The method of the final request, such as `GET`.",
+  }),
+  url: Schema.String.annotateKey({
+    description: "The URL of the final request, after any redirects.",
+  }),
+  status: Schema.Int.annotateKey({ description: "The response's status code." }),
+  content_type: Schema.NullOr(Schema.String).annotateKey({
+    description:
+      "The response's media type without parameters, or null when it names none.",
+  }),
+  bytes: Schema.Int.annotateKey({
+    description: "The size of the response body in bytes.",
+  }),
+  started_at: Timestamp.annotateKey({ description: "When the request started." }),
+  duration_ms: Schema.Number.annotateKey({
+    description: "How long the exchange took, in milliseconds.",
+  }),
+  first_byte_ms: Schema.Number.annotateKey({
+    description: "Milliseconds until the first response byte arrived.",
+  }),
+  requests: Schema.Int.annotateKey({
+    description: "How many requests the cell sent, redirects included.",
+  }),
+  cache: Cache.annotateKey({
+    description: "The response's validators and its lifetime.",
+  }),
+}).annotate({
+  identifier: "MoriHttpExchange",
+  description:
+    "The `mori.http` metadata of an output's mimebundle: the request behind the output and its response.",
+});
 export type Exchange = typeof Exchange.Type;
 
 const decodeExchange = Schema.decodeUnknownOption(Exchange);

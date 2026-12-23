@@ -1,7 +1,7 @@
 import * as DuckDB from "@duckdb/node-api";
 import * as Fs from "node:fs/promises";
 import * as Path from "node:path";
-import type * as Relations from "@mori/protocol/Relations";
+import * as Relations from "@mori/protocol/Relations";
 import { detach, Relation, Result } from "@mori/protocol/Relations";
 import { Schemas } from "@mori/protocol/Schemas";
 import { Catalog, SelectionQuery } from "@mori/protocol/Sql";
@@ -215,7 +215,12 @@ describe.each(["duckdb", "sqlite"] as const)("%s retained results", (engine) => 
         outcome: { kind: "succeeded" },
       });
       const relation = await forCell(s, "exported");
-      const stale = await exportRequest(s, relation, {}, "stale");
+      const stale = await exportRequest(
+        s,
+        relation,
+        {},
+        Relations.Revision.make("stale"),
+      );
       expect(stale.status).toBe(412);
       expect(await stale.json()).toMatchObject({ revision: relation.revision });
       const invalid = await exportRequest(s, relation, { columns: [0, 0] });
@@ -353,8 +358,14 @@ describe.each(["duckdb", "sqlite"] as const)("%s retained results", (engine) => 
         (await request(s, relation, { kind: "page", offset: 0, limit: 1001 })).status,
       ).toBe(400);
       expect(
-        (await request(s, relation, { kind: "page", offset: 0, limit: 1 }, "stale"))
-          .status,
+        (
+          await request(
+            s,
+            relation,
+            { kind: "page", offset: 0, limit: 1 },
+            Relations.Revision.make("stale"),
+          )
+        ).status,
       ).toBe(412);
     } finally {
       await s.close();

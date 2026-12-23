@@ -19,7 +19,7 @@ import type * as Config from "@mori/protocol/Config";
 import * as Guide from "@mori/protocol/Guide";
 import { StaleRelationProblem } from "@mori/protocol/Relations";
 import * as Values from "@mori/protocol/Values";
-import type * as Sql from "@mori/protocol/Sql";
+import * as Sql from "@mori/protocol/Sql";
 import { Effect, Predicate, Result, Schema } from "effect";
 import * as Digest from "./Digest.ts";
 import * as Failure from "./Failure.ts";
@@ -228,7 +228,10 @@ const failure = (error: unknown): Failure.Failure => {
   if (Schema.is(StaleBindingProblem)(error)) {
     return Failure.fromProblem(error, json(error.binding));
   }
-  if (Schema.is(StaleRelationProblem)(error)) {
+  if (
+    Schema.is(StaleRelationProblem)(error) ||
+    Schema.is(Sql.StaleCatalogRelationProblem)(error)
+  ) {
     return Failure.fromProblem(error, json({ revision: error.revision }));
   }
   if (

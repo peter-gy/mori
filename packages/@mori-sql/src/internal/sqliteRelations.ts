@@ -2,7 +2,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { isUint8Array } from "node:util/types";
 import type { StatementSync, SQLOutputValue } from "node:sqlite";
-import type * as Relations from "@mori/protocol/Relations";
+import * as Relations from "@mori/protocol/Relations";
 import { jsonCell } from "@mori/relations";
 import { PREVIEW_LIMIT, previewValue } from "../Render.ts";
 import type { Result } from "../Render.ts";
@@ -99,7 +99,7 @@ export function consume(statement: StatementSync, destination?: Destination): Re
       count,
       ...(truncated && { truncated }),
       relation: {
-        revision: destination.revision,
+        revision: Relations.Revision.make(destination.revision),
         columns,
         rows: count,
         ...(truncated && { truncated: true as const }),

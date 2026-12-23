@@ -1,13 +1,14 @@
 /** Follows mori event streams and calls notebook operations through the Effect contract.
  * @module
  */
-import type * as Relations from "@mori/protocol/Relations";
+import * as Output from "@mori/protocol/Output";
+import * as Relations from "@mori/protocol/Relations";
 import { clientEventNames, clientEvents, UnknownProblem } from "@mori/protocol";
 import { Commit, StaleBindingProblem } from "@mori/protocol/Bindings";
 import { Configure } from "@mori/protocol/Config";
 import * as Contract from "@mori/protocol/Client";
 import { Schemas } from "@mori/protocol/Schemas";
-import type * as Sql from "@mori/protocol/Sql";
+import * as Sql from "@mori/protocol/Sql";
 import {
   Clock,
   Effect,
@@ -527,8 +528,13 @@ export class Client {
           this.#clock,
           id,
         ),
-      querySqlCatalog: (payload: Sql.CatalogQuery) =>
-        this.#send(this.#api["mori.sql"].queryCatalog({ params, payload })),
+      querySqlCatalog: (payload: typeof Sql.CatalogQuery.Encoded) =>
+        this.#send(
+          this.#api["mori.sql"].queryCatalog({
+            params,
+            payload: { ...payload, revision: Sql.Revision.make(payload.revision) },
+          }),
+        ),
       previewSqlDraft: (code: string, options: Mutation = {}) =>
         this.#reply(
           this.#api["mori.sql"].preview({ ...call(options), payload: { code } }),
@@ -683,7 +689,7 @@ export class Client {
         this.#send(
           this.#api["mori.relation"].query({
             params: { ...params, executionId: Schemas.ExecutionId.make(execution) },
-            payload: { revision, query },
+            payload: { revision: Relations.Revision.make(revision), query },
           }),
         ),
       sqlSelectionQuery: (
@@ -694,7 +700,7 @@ export class Client {
         this.#send(
           this.#api["mori.sql"].selection({
             params: { ...params, executionId: Schemas.ExecutionId.make(execution) },
-            payload: { revision, selection },
+            payload: { revision: Relations.Revision.make(revision), selection },
           }),
         ),
       exportRelation: (
@@ -705,7 +711,11 @@ export class Client {
         this.#send(
           this.#api["mori.relation"].export({
             params: { ...params, executionId: Schemas.ExecutionId.make(execution) },
-            payload: { revision, format: "parquet", selection },
+            payload: {
+              revision: Relations.Revision.make(revision),
+              format: "parquet",
+              selection,
+            },
             responseMode: "response-only",
           }),
         ).pipe(
@@ -728,7 +738,7 @@ export class Client {
         this.#send(
           this.#api["mori.output"].read({
             params: { ...params, outputId: Schemas.ItemId.make(id) },
-            query: { revision: Schemas.ItemId.make(revision) },
+            query: { revision: Output.Revision.make(revision) },
           }),
         ),
       readValue: (

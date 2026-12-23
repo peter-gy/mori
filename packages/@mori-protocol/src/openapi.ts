@@ -1,14 +1,16 @@
-/** Prints the protocol document with marimo's schema naming policy.
+/**
+ * Prints the OpenAPI document of mori's hosts, or with `--mori` the part mori adds to
+ * marimo's host protocol, which `openapi.json` records.
+ *
  * @module
  */
-import { referencePolicy } from "@marimo-team/host-protocol/Host";
-import { OpenApi } from "effect/http-api";
-import { Api, FilesApi, SqlApi } from "./Contract.ts";
+import * as NodeUtil from "node:util";
+import { additions, complete } from "./document.ts";
+
+const { values } = NodeUtil.parseArgs({
+  options: { mori: { type: "boolean", default: false } },
+});
 
 process.stdout.write(
-  JSON.stringify(
-    OpenApi.fromApi(Api.addHttpApi(SqlApi).addHttpApi(FilesApi), { referencePolicy }),
-    null,
-    2,
-  ) + "\n",
+  JSON.stringify(values.mori ? additions : complete, null, 2) + "\n",
 );

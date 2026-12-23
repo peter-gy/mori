@@ -1,0 +1,5549 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "mori host extensions",
+    "version": "1.0.0",
+    "description": "The routes and stream records mori's hosts serve beside marimo's host protocol."
+  },
+  "paths": {
+    "/api/marimo/v1/extensions/mori.value/notebooks/{notebook_id}/value": {
+      "get": {
+        "tags": [
+          "mori.value"
+        ],
+        "operationId": "mori.value.read",
+        "parameters": [
+          {
+            "name": "notebook_id",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/NotebookId",
+              "description": "The notebook's id."
+            },
+            "required": true
+          },
+          {
+            "name": "accept",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "description": "The media types the client reads. Omitted, the host sends the value's own."
+            },
+            "required": false
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "description": "The variable's name."
+            },
+            "required": true
+          },
+          {
+            "name": "execution_id",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/ExecutionId",
+              "description": "The `execution_id` of the variable's published revision."
+            },
+            "required": true
+          },
+          {
+            "name": "update",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "pattern": "^[+-]?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:[Ee][+-]?\\d+)?$",
+              "description": "The `update` of the variable's published revision."
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A JSON scalar, array, or object.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoriJsonValue"
+                }
+              },
+              "application/vnd.apache.arrow.stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "x-effect-stream": {
+                  "encoding": "uint8array"
+                }
+              }
+            },
+            "headers": {
+              "mori-capture": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "sample",
+                    "snapshot"
+                  ],
+                  "description": "`sample` when the live runtime gave the bytes, `snapshot` when the host kept them."
+                },
+                "required": true
+              },
+              "mori-digest": {
+                "schema": {
+                  "type": "string",
+                  "description": "SHA-256 of the response bytes in lowercase hexadecimal."
+                },
+                "required": true
+              },
+              "mori-captured-at": {
+                "schema": {
+                  "$ref": "#/components/schemas/Timestamp"
+                },
+                "required": true
+              }
+            }
+          },
+          "400": {
+            "description": "The request is malformed or could not apply to any state.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or wrong.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request did not come from this machine, or the object's `operations` do not permit this client to call the operation.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The requested object or route was not found.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundProblem"
+                }
+              }
+            }
+          },
+          "406": {
+            "description": "The host cannot encode the value in a media type the request accepts.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotAcceptableProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request needs a runtime and the notebook has none, or its runtime has ended.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NoRuntimeProblem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "The name does not hold the requested revision.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaleRevisionProblem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The host failed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalProblem"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The host does not offer this operation. Its `operations` list says which it does.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsupportedOperationProblem"
+                }
+              }
+            }
+          }
+        },
+        "description": "Answers the value the variable held at the revision the stream published. Another revision answers `stale-revision` with the variable as it now is.",
+        "summary": "Read a variable's value at a revision"
+      }
+    },
+    "/api/marimo/v1/extensions/mori.relation/notebooks/{notebook_id}/executions/{execution_id}/query": {
+      "post": {
+        "tags": [
+          "mori.relation"
+        ],
+        "operationId": "mori.relation.query",
+        "parameters": [
+          {
+            "name": "notebook_id",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/NotebookId",
+              "description": "The notebook's id."
+            },
+            "required": true
+          },
+          {
+            "name": "execution_id",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/ExecutionId",
+              "description": "The execution's id."
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The answer to a query, tagged on the same `kind`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoriRelationResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is malformed or could not apply to any state.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or wrong.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request did not come from this machine, or the object's `operations` do not permit this client to call the operation.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The requested object or route was not found.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundProblem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "The table has another revision than the request names.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaleRelationProblem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The host failed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalProblem"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The host does not offer this operation. Its `operations` list says which it does.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsupportedOperationProblem"
+                }
+              }
+            }
+          }
+        },
+        "description": "Pass the revision from the table descriptor in the execution's output. A different current revision returns 412 with that revision. An execution with no retained table returns 404. Column references outside the descriptor return 400.",
+        "summary": "Read or profile an execution's retained table",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoriRelationQueryRequest"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/marimo/v1/extensions/mori.relation/notebooks/{notebook_id}/executions/{execution_id}/export": {
+      "post": {
+        "tags": [
+          "mori.relation"
+        ],
+        "operationId": "mori.relation.export",
+        "parameters": [
+          {
+            "name": "notebook_id",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/NotebookId",
+              "description": "The notebook's id."
+            },
+            "required": true
+          },
+          {
+            "name": "execution_id",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/ExecutionId",
+              "description": "The execution's id."
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/vnd.apache.parquet": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                },
+                "x-effect-stream": {
+                  "encoding": "uint8array"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is malformed or could not apply to any state.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or wrong.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request did not come from this machine, or the object's `operations` do not permit this client to call the operation.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The requested object or route was not found.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundProblem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "The table has another revision than the request names.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaleRelationProblem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The host failed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalProblem"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The host does not offer this operation. Its `operations` list says which it does.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsupportedOperationProblem"
+                }
+              }
+            }
+          }
+        },
+        "description": "Send the relation revision and the desired selection, for a table whose descriptor lists the format in `export`. A successful response streams a completed Parquet file with its Content-Length. A table whose engine cannot export it returns 501.",
+        "summary": "Export the selected rows of an execution's retained table",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoriRelationExportRequest"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/marimo/v1/extensions/mori.output/notebooks/{notebook_id}/outputs/{output_id}/text": {
+      "get": {
+        "tags": [
+          "mori.output"
+        ],
+        "operationId": "mori.output.read",
+        "parameters": [
+          {
+            "name": "notebook_id",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/NotebookId",
+              "description": "The notebook's id."
+            },
+            "required": true
+          },
+          {
+            "name": "output_id",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/ItemId",
+              "description": "The output's item id."
+            },
+            "required": true
+          },
+          {
+            "name": "revision",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/MoriOutputRevision",
+              "description": "The `revision` of the output's `mori.preview`."
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is malformed or could not apply to any state.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or wrong.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request did not come from this machine, or the object's `operations` do not permit this client to call the operation.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The requested object or route was not found.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundProblem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The host failed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalProblem"
+                }
+              }
+            }
+          }
+        },
+        "description": "Answers the full text as a JSON string. An output that was replaced or is no longer retained answers `not-found`.",
+        "summary": "Read the full text behind a retained output preview"
+      }
+    },
+    "/api/marimo/v1/extensions/mori.binding/notebooks/{notebook_id}/bindings/{id}/commit": {
+      "post": {
+        "tags": [
+          "mori.binding"
+        ],
+        "operationId": "mori.binding.commit",
+        "parameters": [
+          {
+            "name": "notebook_id",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/NotebookId",
+              "description": "The notebook's id."
+            },
+            "required": true
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "schema": {
+              "type": "string",
+              "description": "Names the binding within its runtime, such as `gravity`."
+            },
+            "required": true
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "description": "A key the client makes up for this request, such as a UUID. Sending the same request again with its key returns the first answer without doing the work twice, and events the request causes carry the key as `request_id`. Sending the key with another request is a `conflict`."
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "MoriBinding",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoriBinding"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is malformed or could not apply to any state.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or wrong.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request did not come from this machine, or the object's `operations` do not permit this client to call the operation.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The requested object or route was not found.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The current state does not allow the request. | The request needs a runtime and the notebook has none, or its runtime has ended.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictProblem"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NoRuntimeProblem"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "The binding has another runtime or revision than the commit names.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaleBindingProblem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The host failed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalProblem"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The host does not offer this operation. Its `operations` list says which it does.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsupportedOperationProblem"
+                }
+              }
+            }
+          }
+        },
+        "description": "Applies the value if the binding still has the runtime and revision the request names, publishes the binding with the next revision, and runs the cells that read it. A value the binding already holds changes nothing. Anything newer answers `stale-binding` with the current binding.",
+        "summary": "Commit a value to a running engine",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoriBindingCommit"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/marimo/v1/extensions/mori.notebook/notebooks/{notebook_id}/app-config": {
+      "post": {
+        "tags": [
+          "mori.notebook"
+        ],
+        "operationId": "mori.notebook.configure",
+        "parameters": [
+          {
+            "name": "notebook_id",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/NotebookId",
+              "description": "The notebook's id."
+            },
+            "required": true
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "description": "A key the client makes up for this request, such as a UUID. Sending the same request again with its key returns the first answer without doing the work twice, and events the request causes carry the key as `request_id`. Sending the key with another request is a `conflict`."
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The document as an edit or save left it, or at a later revision, and the cells it touched.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EditResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is malformed or could not apply to any state.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or wrong.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request did not come from this machine, or the object's `operations` do not permit this client to call the operation.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The requested object or route was not found.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The current state does not allow the request.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictProblem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "The request named a state the document no longer has. The problem carries the cell and the document as they now are.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreconditionFailedProblem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The host failed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalProblem"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The host does not offer this operation. Its `operations` list says which it does.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsupportedOperationProblem"
+                }
+              }
+            }
+          }
+        },
+        "description": "Replaces the top-level app config keys in `set` and removes those in `remove` if the app config is still the one `base_etag` names, and publishes the document to every client. A stale etag is `precondition-failed` with the document as it now is. The host checks `mori.canvas` and `mori.guide` against their schemas, and refuses other `mori.` keys, which the host itself owns.",
+        "summary": "Change the notebook's app config",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoriConfigure"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/marimo/v1/extensions/mori.sql/notebooks/{notebook_id}/catalog": {
+      "get": {
+        "tags": [
+          "mori.sql"
+        ],
+        "operationId": "mori.sql.catalog",
+        "parameters": [
+          {
+            "name": "notebook_id",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/NotebookId",
+              "description": "The notebook's id."
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What a SQL notebook's database holds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoriSqlCatalog"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is malformed or could not apply to any state.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or wrong.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request did not come from this machine, or the object's `operations` do not permit this client to call the operation.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The requested object or route was not found.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundProblem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The host failed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalProblem"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The host does not offer this operation. Its `operations` list says which it does.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsupportedOperationProblem"
+                }
+              }
+            }
+          }
+        },
+        "description": "Answers the schemas, tables and views from the database's metadata, also while no runtime runs. The stream carries no catalog, so a client reads it again after a run.",
+        "summary": "Read the database schema and relation definitions"
+      }
+    },
+    "/api/marimo/v1/extensions/mori.sql/notebooks/{notebook_id}/preview": {
+      "post": {
+        "tags": [
+          "mori.sql"
+        ],
+        "operationId": "mori.sql.preview",
+        "parameters": [
+          {
+            "name": "notebook_id",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/NotebookId",
+              "description": "The notebook's id."
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A rendered value.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Media"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is malformed or could not apply to any state.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or wrong.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request did not come from this machine, or the object's `operations` do not permit this client to call the operation.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The requested object or route was not found.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The current state does not allow the request.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictProblem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The host failed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalProblem"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The host does not offer this operation. Its `operations` list says which it does.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsupportedOperationProblem"
+                }
+              }
+            }
+          }
+        },
+        "description": "Runs the draft read-only on a connection of its own and answers what it would show. The notebook and its runtime stay as they are. A notebook runs one preview at a time, and another answers `conflict`.",
+        "summary": "Preview a single read-only SQL query from an editor draft",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoriSqlDraft"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/marimo/v1/extensions/mori.sql/notebooks/{notebook_id}/catalog/query": {
+      "post": {
+        "tags": [
+          "mori.sql"
+        ],
+        "operationId": "mori.sql.catalog.query",
+        "parameters": [
+          {
+            "name": "notebook_id",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/NotebookId",
+              "description": "The notebook's id."
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The answer to a query, tagged on the same `kind`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoriRelationResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is malformed or could not apply to any state.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or wrong.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request did not come from this machine, or the object's `operations` do not permit this client to call the operation.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The requested object or route was not found.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundProblem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "The catalog relation has another revision than the request names.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaleCatalogRelationProblem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The host failed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalProblem"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The host does not offer this operation. Its `operations` list says which it does.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsupportedOperationProblem"
+                }
+              }
+            }
+          }
+        },
+        "description": "Send the reference and schema revision returned by the catalog. Pages return a full count for the active filters and at most the requested rows. Profiles aggregate the same selection. Another revision answers `stale-catalog-relation` with the current one.",
+        "summary": "Read a page or profile from a live catalog relation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoriSqlCatalogQuery"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/marimo/v1/extensions/mori.sql/notebooks/{notebook_id}/executions/{execution_id}/selection": {
+      "post": {
+        "tags": [
+          "mori.sql"
+        ],
+        "operationId": "mori.sql.selection",
+        "parameters": [
+          {
+            "name": "notebook_id",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/NotebookId",
+              "description": "The notebook's id."
+            },
+            "required": true
+          },
+          {
+            "name": "execution_id",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/ExecutionId",
+              "description": "The execution's id."
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A selection as SQL, or why it has none, tagged on `kind`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoriSqlSelection"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is malformed or could not apply to any state.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or wrong.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request did not come from this machine, or the object's `operations` do not permit this client to call the operation.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The requested object or route was not found.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundProblem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "The table has another revision than the request names.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StaleRelationProblem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The host failed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalProblem"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The host does not offer this operation. Its `operations` list says which it does.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsupportedOperationProblem"
+                }
+              }
+            }
+          }
+        },
+        "description": "Answers SQL that selects the same rows from the result's source, or the reason to export the retained rows instead. The notebook stays as it is. Another revision answers `stale-relation`.",
+        "summary": "Generate notebook SQL for a retained result selection",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoriSqlSelectionRequest"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/marimo/v1/extensions/mori.sql/projects/{project_id}/sources": {
+      "get": {
+        "tags": [
+          "mori.sql.projects"
+        ],
+        "operationId": "mori.sql.sources",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/ProjectId",
+              "description": "The project's id."
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/MoriSqlSource"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is malformed or could not apply to any state.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or wrong.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request did not come from this machine, or the object's `operations` do not permit this client to call the operation.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The requested object or route was not found.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The current state does not allow the request.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictProblem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The host failed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalProblem"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The host does not offer this operation. Its `operations` list says which it does.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsupportedOperationProblem"
+                }
+              }
+            }
+          }
+        },
+        "description": "Answers the data notebooks `mori.sql.join` takes.",
+        "summary": "List the project's attachable data notebooks"
+      }
+    },
+    "/api/marimo/v1/extensions/mori.sql/projects/{project_id}/join": {
+      "post": {
+        "tags": [
+          "mori.sql.projects"
+        ],
+        "operationId": "mori.sql.join",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/ProjectId",
+              "description": "The project's id."
+            },
+            "required": true
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "description": "A key the client makes up for this request, such as a UUID. Sending the same request again with its key returns the first answer without doing the work twice, and events the request causes carry the key as `request_id`. Sending the key with another request is a `conflict`."
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "A notebook is a document and its results as the host knows them,\nusually backed by a file. Its kernel, when it has one, is a\nseparate object, the runtime.\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Notebook"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is malformed or could not apply to any state.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or wrong.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request did not come from this machine, or the object's `operations` do not permit this client to call the operation.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The requested object or route was not found.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The current state does not allow the request.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictProblem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The host failed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalProblem"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The host does not offer this operation. Its `operations` list says which it does.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsupportedOperationProblem"
+                }
+              }
+            }
+          }
+        },
+        "description": "Creates a notebook that attaches both sources and answers its record, which the catalog stream publishes with this request's key.",
+        "summary": "Create a SQL notebook with two read-only attachments",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoriSqlJoin"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/marimo/v1/extensions/mori.files/projects/{project_id}/formats": {
+      "get": {
+        "tags": [
+          "mori.files.projects"
+        ],
+        "operationId": "mori.files.formats",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/ProjectId",
+              "description": "The project's id."
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "What a project imports.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MoriFileFormats"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is malformed or could not apply to any state.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or wrong.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request did not come from this machine, or the object's `operations` do not permit this client to call the operation.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The requested object or route was not found.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The current state does not allow the request.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictProblem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The host failed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalProblem"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The host does not offer this operation. Its `operations` list says which it does.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsupportedOperationProblem"
+                }
+              }
+            }
+          }
+        },
+        "description": "Answers the extensions the project imports, a name for each, and the largest file it accepts.",
+        "summary": "List the file types a project imports"
+      }
+    },
+    "/api/marimo/v1/extensions/mori.files/projects/{project_id}": {
+      "post": {
+        "tags": [
+          "mori.files.projects"
+        ],
+        "operationId": "mori.files.import",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/ProjectId",
+              "description": "The project's id."
+            },
+            "required": true
+          },
+          {
+            "name": "idempotency-key",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "description": "A key the client makes up for this request, such as a UUID. Sending the same request again with its key returns the first answer without doing the work twice, and events the request causes carry the key as `request_id`. Sending the key with another request is a `conflict`."
+            },
+            "required": true
+          },
+          {
+            "name": "filename",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The file's name without a path. Its extension picks the format and it names the notebook."
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "hostToken": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "A notebook is a document and its results as the host knows them,\nusually backed by a file. Its kernel, when it has one, is a\nseparate object, the runtime.\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Notebook"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is malformed or could not apply to any state.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestProblem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or wrong.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedProblem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The request did not come from this machine, or the object's `operations` do not permit this client to call the operation.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenProblem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The requested object or route was not found.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundProblem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The current state does not allow the request.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictProblem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The host failed.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalProblem"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "The host does not offer this operation. Its `operations` list says which it does.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsupportedOperationProblem"
+                }
+              }
+            }
+          }
+        },
+        "description": "The body is the file itself. The host stores it beside the project's files without overwriting any and registers a notebook for it, which the catalog stream publishes with this request's key.",
+        "summary": "Import a data file and register its notebook",
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "MoriRelationDescriptor": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "$ref": "#/components/schemas/MoriRelationRevision",
+            "description": "The table the output shows, which every request names."
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MoriRelationColumn"
+            },
+            "description": "The columns in order. Requests address them by zero-based ordinal."
+          },
+          "rows": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "How many rows the host retained."
+          },
+          "truncated": {
+            "type": "boolean",
+            "enum": [
+              true
+            ],
+            "description": "Present when the host retained only the leading rows of a larger result."
+          },
+          "export": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MoriRelationExportFormat"
+            },
+            "minItems": 1,
+            "description": "The formats `mori.relation.export` writes for this table. Omitted when it writes none."
+          }
+        },
+        "required": [
+          "revision",
+          "columns",
+          "rows"
+        ],
+        "description": "The `mori.relation` metadata of an output's mimebundle: the table the output shows."
+      },
+      "MoriOutputPreview": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "$ref": "#/components/schemas/MoriOutputRevision",
+            "description": "The full text's revision, which `mori.output.read` takes."
+          },
+          "bytes": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "exclusiveMinimum": 0,
+            "description": "The full text's size in UTF-8 bytes."
+          }
+        },
+        "required": [
+          "revision",
+          "bytes"
+        ],
+        "description": "The `mori.preview` metadata of an output's mimebundle, whose `text/plain` is the start of a longer text."
+      },
+      "MoriHttpExchange": {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "description": "The method of the final request, such as `GET`."
+          },
+          "url": {
+            "type": "string",
+            "description": "The URL of the final request, after any redirects."
+          },
+          "status": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "The response's status code."
+          },
+          "content_type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The response's media type without parameters, or null when it names none."
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "The size of the response body in bytes."
+          },
+          "started_at": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "When the request started."
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "Infinity",
+                  "-Infinity",
+                  "NaN"
+                ]
+              }
+            ],
+            "description": "How long the exchange took, in milliseconds."
+          },
+          "first_byte_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "Infinity",
+                  "-Infinity",
+                  "NaN"
+                ]
+              }
+            ],
+            "description": "Milliseconds until the first response byte arrived."
+          },
+          "requests": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "How many requests the cell sent, redirects included."
+          },
+          "cache": {
+            "$ref": "#/components/schemas/MoriHttpCache",
+            "description": "The response's validators and its lifetime."
+          }
+        },
+        "required": [
+          "method",
+          "url",
+          "status",
+          "content_type",
+          "bytes",
+          "started_at",
+          "duration_ms",
+          "first_byte_ms",
+          "requests",
+          "cache"
+        ],
+        "description": "The `mori.http` metadata of an output's mimebundle: the request behind the output and its response."
+      },
+      "MoriCanvas": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "number",
+            "enum": [
+              1
+            ],
+            "description": "The version of this shape."
+          },
+          "arrangement": {
+            "$ref": "#/components/schemas/MoriCanvasArrangement",
+            "description": "How the cells are placed."
+          },
+          "positions": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/MoriCanvasPlace"
+            },
+            "description": "Places by cell name, by id for a cell without a name, or by `frame:<id>`. A point holds in the free arrangement, and a relative frame place holds in every one."
+          },
+          "frames": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MoriCanvasFrame"
+            },
+            "description": "The frames, each with an id of its own."
+          }
+        },
+        "required": [
+          "version",
+          "arrangement",
+          "positions",
+          "frames"
+        ],
+        "description": "How a notebook lays its cells and frames out, under `mori.canvas`."
+      },
+      "MoriCanvasFrame": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Names the frame, unique within the canvas."
+          },
+          "title": {
+            "type": "string",
+            "description": "The title above the frame."
+          },
+          "layout": {
+            "$ref": "#/components/schemas/MoriCanvasLayout",
+            "description": "The cells it shows and how."
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "layout"
+        ],
+        "description": "A titled view of a few cells' outputs. Its place is `positions[\"frame:<id>\"]`."
+      },
+      "MoriCanvasLayout": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "$ref": "#/components/schemas/MoriCanvasTile"
+          },
+          {
+            "$ref": "#/components/schemas/MoriCanvasRow"
+          },
+          {
+            "$ref": "#/components/schemas/MoriCanvasColumn"
+          },
+          {
+            "$ref": "#/components/schemas/MoriCanvasGrid"
+          }
+        ],
+        "description": "What a frame shows: a cell name or id, a tile, or a row, column, or grid of layouts."
+      },
+      "MoriCanvasGrid": {
+        "type": "object",
+        "properties": {
+          "grid": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MoriCanvasLayout"
+            },
+            "description": "The layouts in reading order."
+          },
+          "columns": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 12,
+            "description": "How many layouts a row holds. Omitted, three."
+          }
+        },
+        "required": [
+          "grid"
+        ],
+        "description": "Layouts in rows of the same length."
+      },
+      "MoriCanvasColumn": {
+        "type": "object",
+        "properties": {
+          "column": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MoriCanvasLayout"
+            },
+            "description": "The layouts from top to bottom."
+          }
+        },
+        "required": [
+          "column"
+        ],
+        "description": "Layouts stacked, left-aligned."
+      },
+      "MoriCanvasRow": {
+        "type": "object",
+        "properties": {
+          "row": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MoriCanvasLayout"
+            },
+            "description": "The layouts from left to right."
+          }
+        },
+        "required": [
+          "row"
+        ],
+        "description": "Layouts side by side, top-aligned."
+      },
+      "MoriCanvasTile": {
+        "type": "object",
+        "properties": {
+          "cell": {
+            "type": "string",
+            "description": "The cell's name or id."
+          },
+          "width": {
+            "type": "number",
+            "minimum": 160,
+            "maximum": 2400,
+            "description": "The tile's width in canvas units. Omitted, its content decides."
+          }
+        },
+        "required": [
+          "cell"
+        ],
+        "description": "One cell's output."
+      },
+      "MoriCanvasPlace": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/MoriCanvasPosition"
+          },
+          {
+            "$ref": "#/components/schemas/MoriCanvasRightOf"
+          },
+          {
+            "$ref": "#/components/schemas/MoriCanvasBelow"
+          }
+        ],
+        "description": "Where a node sits: a point, or for a frame, beside another node."
+      },
+      "MoriCanvasBelow": {
+        "type": "object",
+        "properties": {
+          "below": {
+            "type": "string",
+            "description": "`cells`, a cell name, or `frame:<id>`."
+          }
+        },
+        "required": [
+          "below"
+        ],
+        "description": "Below a node, left-aligned."
+      },
+      "MoriCanvasRightOf": {
+        "type": "object",
+        "properties": {
+          "right_of": {
+            "type": "string",
+            "description": "`cells`, a cell name, or `frame:<id>`."
+          }
+        },
+        "required": [
+          "right_of"
+        ],
+        "description": "To the right of a node, top-aligned."
+      },
+      "MoriCanvasPosition": {
+        "type": "object",
+        "properties": {
+          "x": {
+            "type": "number",
+            "description": "Units to the right of the origin."
+          },
+          "y": {
+            "type": "number",
+            "description": "Units below the origin."
+          }
+        },
+        "required": [
+          "x",
+          "y"
+        ],
+        "description": "A place in canvas units."
+      },
+      "MoriCanvasArrangement": {
+        "type": "string",
+        "enum": [
+          "down",
+          "across",
+          "engines",
+          "document",
+          "free"
+        ],
+        "description": "How the canvas places cells: by dependency layers `down` or `across`, by `engines`, in `document` order, or `free` where people dragged them."
+      },
+      "MoriHttpCache": {
+        "type": "object",
+        "properties": {
+          "etag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The response's `ETag` header as sent, or null."
+          },
+          "last_modified": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The response's `Last-Modified` header as sent, or null."
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the response stops being fresh, from `Cache-Control: max-age` or `Expires`, or null when it gives no lifetime. A response marked `no-cache` or `no-store`, or with `max-age=0`, is stale when it arrives."
+          },
+          "revalidated": {
+            "type": "boolean",
+            "description": "Whether the server answered `304 Not Modified` to a conditional request."
+          }
+        },
+        "required": [
+          "etag",
+          "last_modified",
+          "expires_at",
+          "revalidated"
+        ],
+        "description": "What a response says about how long it stays fresh, after RFC 9111."
+      },
+      "Timestamp": {
+        "type": "string",
+        "description": "A date and time with its offset from UTC, as RFC 3339 writes it.",
+        "format": "date-time"
+      },
+      "MoriOutputRevision": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Names the full text behind one publication of a capped output. It is opaque, and replacing the output changes it."
+      },
+      "MoriRelationExportFormat": {
+        "type": "string",
+        "enum": [
+          "parquet"
+        ],
+        "description": "A file format `mori.relation.export` writes."
+      },
+      "MoriRelationColumn": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The display name, which may repeat or be empty."
+          },
+          "type": {
+            "type": "string",
+            "description": "The engine's own name for the type, such as `DECIMAL(18,2)`."
+          }
+        },
+        "required": [
+          "name",
+          "type"
+        ],
+        "description": "One column of a table, which requests address by its ordinal."
+      },
+      "MoriRelationRevision": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256,
+        "description": "Names one immutable table. It is opaque and compared for equality within one execution, where the same revision always holds the same columns and rows."
+      },
+      "UnsupportedOperationProblem": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "urn:marimo:problem:unsupported-operation"
+            ]
+          },
+          "status": {
+            "type": "integer",
+            "enum": [
+              501
+            ],
+            "default": 501
+          },
+          "title": {
+            "type": "string",
+            "default": "Unsupported operation"
+          }
+        },
+        "required": [
+          "type",
+          "status",
+          "title"
+        ]
+      },
+      "InternalProblem": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "urn:marimo:problem:internal"
+            ]
+          },
+          "status": {
+            "type": "integer",
+            "enum": [
+              500
+            ],
+            "default": 500
+          },
+          "title": {
+            "type": "string",
+            "default": "Internal error"
+          }
+        },
+        "required": [
+          "type",
+          "status",
+          "title"
+        ]
+      },
+      "PreconditionFailedProblem": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "index": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The position of the first stale entry in the request, counted in an edit's `changes` or a run's `cells`. `0` for a save with a stale `If-Match`."
+          },
+          "cell": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Cell"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The cell that entry named, as it now is. Null when the document does not have it, or when the entry named the order or the whole document."
+          },
+          "document": {
+            "$ref": "#/components/schemas/Document",
+            "description": "The document as it now is."
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "urn:marimo:problem:precondition-failed"
+            ]
+          },
+          "status": {
+            "type": "integer",
+            "enum": [
+              412
+            ],
+            "default": 412
+          },
+          "title": {
+            "type": "string",
+            "default": "Precondition failed"
+          }
+        },
+        "required": [
+          "index",
+          "cell",
+          "document",
+          "type",
+          "status",
+          "title"
+        ]
+      },
+      "Document": {
+        "type": "object",
+        "properties": {
+          "notebook_id": {
+            "$ref": "#/components/schemas/NotebookId",
+            "description": "The notebook this document belongs to."
+          },
+          "order": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CellId"
+            },
+            "description": "Cell ids in display order. A permutation of the notebook's cells, each appearing exactly once."
+          },
+          "app_config": {
+            "type": "object",
+            "description": "Notebook-level settings, the keyword arguments to `marimo.App` such as `width` and `app_title`. Informational for now; no change sets it over this protocol."
+          },
+          "etag": {
+            "$ref": "#/components/schemas/Etag",
+            "description": "Identifies the document as currently applied. It changes when the order, the app config, or any cell's `etag` does."
+          },
+          "saved_etag": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Etag"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Identifies the document as last written to the host's store, computed the same way over that state. Equal to `etag` when every accepted change has been persisted. Null when nothing has been persisted, which is the case for a scratch copy."
+          },
+          "order_etag": {
+            "$ref": "#/components/schemas/Etag",
+            "description": "Identifies the order alone. Editing a cell does not change it."
+          },
+          "app_config_etag": {
+            "$ref": "#/components/schemas/Etag",
+            "description": "Identifies the app config alone."
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Counts changes to the cells, the order, or the app config. A save does not advance it. Comparable only within one notebook while it is in the catalog."
+          }
+        },
+        "required": [
+          "notebook_id",
+          "order",
+          "app_config",
+          "etag",
+          "saved_etag",
+          "order_etag",
+          "app_config_etag",
+          "version"
+        ],
+        "description": "The document as a whole, without its cells, which are their own\nobjects: the cell order and app config. One per notebook,\nand removed with it. The order and the app\nconfig carry their own etags, so an edit to one does not conflict\nwith an edit to the other, or with edits to cells.\n"
+      },
+      "Etag": {
+        "type": "string",
+        "minLength": 1,
+        "description": "An identifier a host derives from content, so the same content has the same etag. It is opaque to clients. They read etags from the stream and from responses, and send them back as preconditions."
+      },
+      "CellId": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Identifies a cell within its notebook. Stable while the host serves the notebook; whether it survives a reload of the store depends on the format. `setup` is the setup cell."
+      },
+      "NotebookId": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Identifies a notebook. Unique within the host and unchanged while the notebook exists."
+      },
+      "Cell": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/CellId"
+          },
+          "notebook_id": {
+            "$ref": "#/components/schemas/NotebookId"
+          },
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The cell's source code, with newline line endings, or null when the host does not expose source to this client. An empty string is an empty cell. A host normalizes other line endings when it loads a file. Source availability does not grant editing permission; see the notebook's operations."
+          },
+          "name": {
+            "type": "string",
+            "description": "The cell's name. `_` for an anonymous cell; otherwise a Python identifier, unique within the notebook."
+          },
+          "config": {
+            "$ref": "#/components/schemas/CellConfig"
+          },
+          "etag": {
+            "$ref": "#/components/schemas/Etag",
+            "description": "Precondition for edits and cell runs. Covers exact source, name, and config."
+          },
+          "code_fingerprint": {
+            "$ref": "#/components/schemas/CodeFingerprint",
+            "description": "Fingerprint of the actual source, including when `code` is null. Formatting-only edits may preserve it. Independent of cell name, config, and source visibility."
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The document version at which the cell was created or last changed."
+          }
+        },
+        "required": [
+          "id",
+          "notebook_id",
+          "code",
+          "name",
+          "config",
+          "etag",
+          "code_fingerprint",
+          "version"
+        ],
+        "description": "A unit of code and configuration in the document. A cell event\nfires when its code, name, or config changes. Markdown and SQL\ncells are code that calls `mo.md` or `mo.sql`; a client chooses\nthe editor to show.\n"
+      },
+      "CodeFingerprint": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Opaque code identity assigned by the host. Clients compare cell and execution fingerprints for freshness. Incompatible schemes MUST produce distinct fingerprints."
+      },
+      "CellConfig": {
+        "type": "object",
+        "properties": {
+          "column": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The column the cell sits in, for multi-column layouts. Null in a single column."
+          },
+          "disabled": {
+            "type": "boolean",
+            "description": "Whether the cell is kept from running."
+          },
+          "hide_code": {
+            "type": "boolean",
+            "description": "Whether clients hide the code by default. This is a presentation preference; source availability is represented by `Cell.code`."
+          },
+          "expand_output": {
+            "type": "boolean",
+            "description": "Whether clients show the full output rather than a scrolled box."
+          }
+        },
+        "required": [
+          "column",
+          "disabled",
+          "hide_code",
+          "expand_output"
+        ],
+        "description": "How a cell is laid out and whether it runs. Every field is always present, so a cell's etag is well defined."
+      },
+      "NoRuntimeProblem": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "urn:marimo:problem:no-runtime"
+            ]
+          },
+          "status": {
+            "type": "integer",
+            "enum": [
+              409
+            ],
+            "default": 409
+          },
+          "title": {
+            "type": "string",
+            "default": "No runtime"
+          }
+        },
+        "required": [
+          "type",
+          "status",
+          "title"
+        ]
+      },
+      "ConflictProblem": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "urn:marimo:problem:conflict"
+            ]
+          },
+          "status": {
+            "type": "integer",
+            "enum": [
+              409
+            ],
+            "default": 409
+          },
+          "title": {
+            "type": "string",
+            "default": "Conflict"
+          }
+        },
+        "required": [
+          "type",
+          "status",
+          "title"
+        ]
+      },
+      "NotFoundProblem": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "urn:marimo:problem:not-found"
+            ]
+          },
+          "status": {
+            "type": "integer",
+            "enum": [
+              404
+            ],
+            "default": 404
+          },
+          "title": {
+            "type": "string",
+            "default": "Not found"
+          }
+        },
+        "required": [
+          "type",
+          "status",
+          "title"
+        ]
+      },
+      "ForbiddenProblem": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "urn:marimo:problem:forbidden"
+            ]
+          },
+          "status": {
+            "type": "integer",
+            "enum": [
+              403
+            ],
+            "default": 403
+          },
+          "title": {
+            "type": "string",
+            "default": "Forbidden"
+          }
+        },
+        "required": [
+          "type",
+          "status",
+          "title"
+        ]
+      },
+      "UnauthorizedProblem": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "urn:marimo:problem:unauthorized"
+            ]
+          },
+          "status": {
+            "type": "integer",
+            "enum": [
+              401
+            ],
+            "default": 401
+          },
+          "title": {
+            "type": "string",
+            "default": "Unauthorized"
+          }
+        },
+        "required": [
+          "type",
+          "status",
+          "title"
+        ]
+      },
+      "InvalidRequestProblem": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "urn:marimo:problem:invalid-request"
+            ]
+          },
+          "status": {
+            "type": "integer",
+            "enum": [
+              400
+            ],
+            "default": 400
+          },
+          "title": {
+            "type": "string",
+            "default": "Invalid request"
+          }
+        },
+        "required": [
+          "type",
+          "status",
+          "title"
+        ]
+      },
+      "MoriSegmentRemovedEvent": {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "enum": [
+              "mori.segment.removed"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The resume cursor. Omitted on snapshot and reset events."
+          },
+          "data": {
+            "$ref": "#/components/schemas/MoriSegmentRemovedMessage"
+          }
+        },
+        "required": [
+          "event",
+          "data"
+        ],
+        "description": "The `mori.segment.removed` event, carried by the notebook stream."
+      },
+      "MoriSegmentRemovedMessage": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "description": "The `Idempotency-Key` of the request that caused this event. Omitted when no request did, and on snapshots unless that request's work is still in progress."
+          },
+          "time": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "When the host published this event. Present on live and replayed events; omitted on snapshots."
+          },
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "description": "The data of the `mori.segment.removed` event. The id of the mori.segment to delete from the client's view."
+      },
+      "MoriBindingRemovedEvent": {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "enum": [
+              "mori.binding.removed"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The resume cursor. Omitted on snapshot and reset events."
+          },
+          "data": {
+            "$ref": "#/components/schemas/MoriBindingRemovedMessage"
+          }
+        },
+        "required": [
+          "event",
+          "data"
+        ],
+        "description": "The `mori.binding.removed` event, carried by the notebook stream."
+      },
+      "MoriBindingRemovedMessage": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "description": "The `Idempotency-Key` of the request that caused this event. Omitted when no request did, and on snapshots unless that request's work is still in progress."
+          },
+          "time": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "When the host published this event. Present on live and replayed events; omitted on snapshots."
+          },
+          "id": {
+            "type": "string",
+            "description": "Names the binding within its runtime, such as `gravity`."
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "description": "The data of the `mori.binding.removed` event. The id of the mori.binding to delete from the client's view."
+      },
+      "ItemId": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Identifies an output, console, input, or variable item uniquely within the host. Sending an item again with the same id replaces it."
+      },
+      "ExecutionId": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Identifies an execution. Unique within the host."
+      },
+      "RunId": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Identifies a run independently of the request's `Idempotency-Key`. Events carry the key in `request_id`."
+      },
+      "RuntimeId": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Identifies a runtime. Unique within the host; every start and restart creates a new id."
+      },
+      "MoriSegmentEvent": {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "enum": [
+              "mori.segment"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The resume cursor. Omitted on snapshot and reset events."
+          },
+          "data": {
+            "$ref": "#/components/schemas/MoriSegmentMessage"
+          }
+        },
+        "required": [
+          "event",
+          "data"
+        ],
+        "description": "The `mori.segment` event, carried by the notebook stream."
+      },
+      "MoriSegmentMessage": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "description": "The `Idempotency-Key` of the request that caused this event. Omitted when no request did, and on snapshots unless that request's work is still in progress."
+          },
+          "time": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "When the host published this event. Present on live and replayed events; omitted on snapshots."
+          },
+          "mori.segment": {
+            "$ref": "#/components/schemas/MoriSegment"
+          }
+        },
+        "required": [
+          "mori.segment"
+        ],
+        "description": "The data of the `mori.segment` event. The mori.segment as it now is."
+      },
+      "MoriSegment": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "run_id": {
+            "$ref": "#/components/schemas/RunId"
+          },
+          "engine": {
+            "type": "string"
+          },
+          "execution_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExecutionId"
+            }
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "completed"
+            ]
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "completed_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "inputs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MoriTransfer"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "run_id",
+          "engine",
+          "execution_ids",
+          "state",
+          "started_at",
+          "completed_at",
+          "inputs"
+        ]
+      },
+      "MoriTransfer": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "encoding": {
+            "type": "string",
+            "enum": [
+              "json",
+              "arrow"
+            ]
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "capture_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "Infinity",
+                  "-Infinity",
+                  "NaN"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "materialize_ms": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "Infinity",
+                  "-Infinity",
+                  "NaN"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "revision",
+          "digest",
+          "encoding",
+          "bytes",
+          "capture_ms",
+          "materialize_ms"
+        ]
+      },
+      "Revision": {
+        "type": "object",
+        "properties": {
+          "execution_id": {
+            "$ref": "#/components/schemas/ExecutionId",
+            "description": "The execution whose evaluation produced the value. Usually the variable's `execution_id`, and earlier when the runtime carried the value forward."
+          },
+          "update": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many times the value has been updated since it was produced. Zero at binding."
+          }
+        },
+        "required": [
+          "execution_id",
+          "update"
+        ],
+        "description": "A variable's value at a point in time. Two revisions are equal\nwhen `execution_id` and `update` are equal. Clients compare\nrevisions for equality.\n"
+      },
+      "MoriLinksEvent": {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "enum": [
+              "mori.links"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The resume cursor. Omitted on snapshot and reset events."
+          },
+          "data": {
+            "$ref": "#/components/schemas/MoriLinksMessage"
+          }
+        },
+        "required": [
+          "event",
+          "data"
+        ],
+        "description": "The `mori.links` event, carried by the notebook stream."
+      },
+      "MoriLinksMessage": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "description": "The `Idempotency-Key` of the request that caused this event. Omitted when no request did, and on snapshots unless that request's work is still in progress."
+          },
+          "time": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "When the host published this event. Present on live and replayed events; omitted on snapshots."
+          },
+          "mori.links": {
+            "$ref": "#/components/schemas/MoriLinks"
+          }
+        },
+        "required": [
+          "mori.links"
+        ],
+        "description": "The data of the `mori.links` event. The mori.links as it now is."
+      },
+      "MoriLinks": {
+        "type": "object",
+        "properties": {
+          "notebook_id": {
+            "$ref": "#/components/schemas/NotebookId"
+          },
+          "document_etag": {
+            "$ref": "#/components/schemas/Etag"
+          },
+          "host": {
+            "type": "string"
+          },
+          "links": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "locator": {
+                  "type": "string"
+                },
+                "grant": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "notebook": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "$ref": "#/components/schemas/NotebookId"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "path": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "name",
+                        "path"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "resolving",
+                    "resolved",
+                    "unresolved",
+                    "ambiguous",
+                    "replaced",
+                    "disconnected",
+                    "cyclic"
+                  ]
+                },
+                "message": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "names": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "object",
+                    "properties": {
+                      "source": {
+                        "type": "string"
+                      },
+                      "state": {
+                        "type": "string",
+                        "enum": [
+                          "held",
+                          "pending",
+                          "unbound",
+                          "disconnected",
+                          "ended"
+                        ]
+                      },
+                      "freshness": {
+                        "type": "string",
+                        "enum": [
+                          "current",
+                          "outdated",
+                          "unbound",
+                          "unknown"
+                        ]
+                      },
+                      "samples": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "local_revision": {
+                              "$ref": "#/components/schemas/Revision"
+                            },
+                            "source_revision": {
+                              "$ref": "#/components/schemas/Revision"
+                            },
+                            "digest": {
+                              "type": "string"
+                            },
+                            "capture": {
+                              "type": "string",
+                              "enum": [
+                                "sample",
+                                "snapshot"
+                              ]
+                            },
+                            "captured_at": {
+                              "$ref": "#/components/schemas/Timestamp"
+                            },
+                            "ancestry": {
+                              "type": "array",
+                              "items": {
+                                "$ref": "#/components/schemas/MoriAncestor"
+                              }
+                            },
+                            "depth": {
+                              "type": "integer",
+                              "minimum": 1,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "local_revision",
+                            "source_revision",
+                            "digest",
+                            "capture",
+                            "captured_at",
+                            "ancestry",
+                            "depth"
+                          ]
+                        }
+                      }
+                    },
+                    "required": [
+                      "source",
+                      "state",
+                      "freshness",
+                      "samples"
+                    ]
+                  }
+                }
+              },
+              "required": [
+                "locator",
+                "grant",
+                "notebook",
+                "status",
+                "message",
+                "names"
+              ]
+            }
+          }
+        },
+        "required": [
+          "notebook_id",
+          "document_etag",
+          "host",
+          "links"
+        ]
+      },
+      "MoriAncestor": {
+        "type": "object",
+        "properties": {
+          "host": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "notebook_id": {
+            "$ref": "#/components/schemas/NotebookId"
+          },
+          "cell_id": {
+            "$ref": "#/components/schemas/CellId"
+          },
+          "name": {
+            "type": "string"
+          },
+          "locator": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "host",
+          "notebook_id",
+          "cell_id",
+          "name",
+          "locator"
+        ]
+      },
+      "MoriCompositeEvent": {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "enum": [
+              "mori.composite"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The resume cursor. Omitted on snapshot and reset events."
+          },
+          "data": {
+            "$ref": "#/components/schemas/MoriCompositeMessage"
+          }
+        },
+        "required": [
+          "event",
+          "data"
+        ],
+        "description": "The `mori.composite` event, carried by the catalog and notebook streams."
+      },
+      "MoriCompositeMessage": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "description": "The `Idempotency-Key` of the request that caused this event. Omitted when no request did, and on snapshots unless that request's work is still in progress."
+          },
+          "time": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "When the host published this event. Present on live and replayed events; omitted on snapshots."
+          },
+          "mori.composite": {
+            "$ref": "#/components/schemas/MoriComposite"
+          }
+        },
+        "required": [
+          "mori.composite"
+        ],
+        "description": "The data of the `mori.composite` event. The mori.composite as it now is."
+      },
+      "MoriComposite": {
+        "type": "object",
+        "properties": {
+          "notebook_id": {
+            "$ref": "#/components/schemas/NotebookId"
+          },
+          "document_etag": {
+            "$ref": "#/components/schemas/Etag"
+          },
+          "engines": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "idle",
+                    "starting",
+                    "ready",
+                    "unavailable",
+                    "ended"
+                  ]
+                },
+                "version": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "message": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "status",
+                "version",
+                "message"
+              ]
+            }
+          }
+        },
+        "required": [
+          "notebook_id",
+          "document_etag",
+          "engines"
+        ]
+      },
+      "MoriSyntaxEvent": {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "enum": [
+              "mori.syntax"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The resume cursor. Omitted on snapshot and reset events."
+          },
+          "data": {
+            "$ref": "#/components/schemas/MoriSyntaxMessage"
+          }
+        },
+        "required": [
+          "event",
+          "data"
+        ],
+        "description": "The `mori.syntax` event, carried by the notebook stream."
+      },
+      "MoriSyntaxMessage": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "description": "The `Idempotency-Key` of the request that caused this event. Omitted when no request did, and on snapshots unless that request's work is still in progress."
+          },
+          "time": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "When the host published this event. Present on live and replayed events; omitted on snapshots."
+          },
+          "mori.syntax": {
+            "$ref": "#/components/schemas/MoriSyntax"
+          }
+        },
+        "required": [
+          "mori.syntax"
+        ],
+        "description": "The data of the `mori.syntax` event. The mori.syntax as it now is."
+      },
+      "MoriSyntax": {
+        "type": "object",
+        "properties": {
+          "notebook_id": {
+            "$ref": "#/components/schemas/NotebookId",
+            "description": "The notebook the record describes. It has one record."
+          },
+          "document_etag": {
+            "$ref": "#/components/schemas/Etag",
+            "description": "The document revision the record describes."
+          },
+          "language": {
+            "type": "string",
+            "description": "The language of a cell the record does not describe, such as a new one, and of the code `runtime.execute` runs."
+          },
+          "cells": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/MoriSyntaxCell"
+            },
+            "description": "Each described cell by cell id."
+          }
+        },
+        "required": [
+          "notebook_id",
+          "document_etag",
+          "language",
+          "cells"
+        ],
+        "description": "The syntax of every cell of one document revision."
+      },
+      "MoriSyntaxCell": {
+        "type": "object",
+        "properties": {
+          "etag": {
+            "$ref": "#/components/schemas/Etag",
+            "description": "The etag of the cell this description belongs to. A cell with another etag has none."
+          },
+          "language": {
+            "type": "string",
+            "description": "The language to edit and highlight the code in, as an LSP language identifier."
+          },
+          "parameters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MoriSyntaxParameter"
+            },
+            "description": "The literals a client may rewrite, in source order."
+          },
+          "sql": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MoriSyntaxEmbedded"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The SQL the cell evaluates, or null when it has none."
+          },
+          "manual": {
+            "type": "boolean",
+            "description": "Whether the cell runs only when a run names it, because running it changes something outside the notebook, as an HTTP POST does. The host never runs it as a dependent or as an ancestor another cell needs, and clients leave it out of the stale cells they run."
+          }
+        },
+        "required": [
+          "etag",
+          "language",
+          "parameters",
+          "sql",
+          "manual"
+        ],
+        "description": "What a host's parser found in one cell's code."
+      },
+      "MoriSyntaxEmbedded": {
+        "type": "object",
+        "properties": {
+          "range": {
+            "$ref": "#/components/schemas/Range",
+            "description": "The text's span in the cell's code, without the delimiters of a string literal."
+          },
+          "quoted": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MoriSyntaxQuoted"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The literal that holds the text, or null when the code holds it verbatim."
+          }
+        },
+        "required": [
+          "range",
+          "quoted"
+        ],
+        "description": "Text in another language that a cell embeds."
+      },
+      "MoriSyntaxQuoted": {
+        "type": "object",
+        "properties": {
+          "quote": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The delimiter that closes the literal, such as `\"\"\"`."
+          },
+          "escapes": {
+            "type": "boolean",
+            "description": "Whether a backslash starts an escape sequence."
+          },
+          "braces": {
+            "type": "boolean",
+            "description": "Whether a doubled brace stands for one brace, as in a format string."
+          }
+        },
+        "required": [
+          "quote",
+          "escapes",
+          "braces"
+        ],
+        "description": "The string literal that holds embedded text, which decides its escapes."
+      },
+      "Range": {
+        "type": "object",
+        "properties": {
+          "start": {
+            "$ref": "#/components/schemas/Position"
+          },
+          "end": {
+            "$ref": "#/components/schemas/Position",
+            "description": "Exclusive end. Equal to start when only a point is known."
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "description": "A span within code."
+      },
+      "Position": {
+        "type": "object",
+        "properties": {
+          "line": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Zero-based line within the code."
+          },
+          "character": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Zero-based offset in the line, in UTF-16 code units."
+          }
+        },
+        "required": [
+          "line",
+          "character"
+        ],
+        "description": "A position within code, using LSP coordinates."
+      },
+      "MoriSyntaxParameter": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name the literal initializes."
+          },
+          "range": {
+            "$ref": "#/components/schemas/Range",
+            "description": "The literal's span in the cell's code, delimiters included."
+          },
+          "literal": {
+            "$ref": "#/components/schemas/MoriSyntaxLiteral",
+            "description": "The value now and how the language spells it, tagged on `kind`."
+          }
+        },
+        "required": [
+          "name",
+          "range",
+          "literal"
+        ],
+        "description": "A literal that initializes a name, and where it is written."
+      },
+      "MoriSyntaxLiteral": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/MoriSyntaxNumber"
+          },
+          {
+            "$ref": "#/components/schemas/MoriSyntaxBoolean"
+          },
+          {
+            "$ref": "#/components/schemas/MoriSyntaxText"
+          }
+        ],
+        "description": "A literal a client may replace with another value of the same kind."
+      },
+      "MoriSyntaxText": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "text"
+            ],
+            "description": "The kind of value the literal holds, which a rewrite keeps."
+          },
+          "value": {
+            "type": "string",
+            "description": "The string the literal spells."
+          },
+          "quote": {
+            "type": "string",
+            "enum": [
+              "\"",
+              "'"
+            ],
+            "description": "The quote that delimits the literal, which a rewrite keeps."
+          }
+        },
+        "required": [
+          "kind",
+          "value",
+          "quote"
+        ],
+        "description": "A string literal on one line."
+      },
+      "MoriSyntaxBoolean": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "boolean"
+            ],
+            "description": "The kind of value the literal holds, which a rewrite keeps."
+          },
+          "value": {
+            "type": "boolean",
+            "description": "The boolean the literal spells."
+          },
+          "spelling": {
+            "type": "array",
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "maxItems": 2,
+            "minItems": 2,
+            "description": "How the language spells false and true, in that order."
+          }
+        },
+        "required": [
+          "kind",
+          "value",
+          "spelling"
+        ],
+        "description": "A boolean literal."
+      },
+      "MoriSyntaxNumber": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "number"
+            ],
+            "description": "The kind of value the literal holds, which a rewrite keeps."
+          },
+          "value": {
+            "type": "number",
+            "description": "The number the literal spells."
+          },
+          "integer": {
+            "type": "boolean",
+            "description": "Whether the literal is an integer, which a rewrite keeps for a whole value."
+          }
+        },
+        "required": [
+          "kind",
+          "value",
+          "integer"
+        ],
+        "description": "A decimal number literal."
+      },
+      "MoriBindingEvent": {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "enum": [
+              "mori.binding"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The resume cursor. Omitted on snapshot and reset events."
+          },
+          "data": {
+            "$ref": "#/components/schemas/MoriBindingMessage"
+          }
+        },
+        "required": [
+          "event",
+          "data"
+        ],
+        "description": "The `mori.binding` event, carried by the notebook stream."
+      },
+      "MoriBindingMessage": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "description": "The `Idempotency-Key` of the request that caused this event. Omitted when no request did, and on snapshots unless that request's work is still in progress."
+          },
+          "time": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "When the host published this event. Present on live and replayed events; omitted on snapshots."
+          },
+          "mori.binding": {
+            "$ref": "#/components/schemas/MoriBinding"
+          }
+        },
+        "required": [
+          "mori.binding"
+        ],
+        "description": "The data of the `mori.binding` event. The mori.binding as it now is."
+      },
+      "MoriBinding": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Names the binding within its runtime, such as `gravity`."
+          },
+          "runtime_id": {
+            "$ref": "#/components/schemas/RuntimeId",
+            "description": "The runtime that holds the value. A commit names it."
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Counts the value's changes in this runtime, from zero. A commit names the one it replaces."
+          },
+          "control": {
+            "$ref": "#/components/schemas/MoriBindingControl",
+            "description": "The values the binding takes, fixed when the runtime declares it."
+          },
+          "value": {
+            "description": "The value now, one `control` takes."
+          }
+        },
+        "required": [
+          "id",
+          "runtime_id",
+          "revision",
+          "control",
+          "value"
+        ],
+        "description": "A value of a running engine that a client may change."
+      },
+      "MoriBindingControl": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/MoriNumberControl"
+          },
+          {
+            "$ref": "#/components/schemas/MoriBooleanControl"
+          },
+          {
+            "$ref": "#/components/schemas/MoriTextControl"
+          },
+          {
+            "$ref": "#/components/schemas/MoriJsonControl"
+          }
+        ],
+        "description": "The values a binding takes, tagged on `kind`."
+      },
+      "MoriJsonControl": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "json"
+            ],
+            "description": "Which values the control takes."
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "description": "Any JSON value, null included."
+      },
+      "MoriTextControl": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "text"
+            ],
+            "description": "Which values the control takes."
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "description": "A JSON string."
+      },
+      "MoriBooleanControl": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "boolean"
+            ],
+            "description": "Which values the control takes."
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "description": "A JSON boolean."
+      },
+      "MoriNumberControl": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "number"
+            ],
+            "description": "Which values the control takes."
+          },
+          "min": {
+            "type": "number",
+            "description": "The least value, where the grid starts."
+          },
+          "max": {
+            "type": "number",
+            "description": "The greatest value, inclusive."
+          },
+          "step": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "The distance between two values. Every value is `min + k × step`."
+          }
+        },
+        "required": [
+          "kind",
+          "min",
+          "max",
+          "step"
+        ],
+        "description": "A finite number on a grid between two bounds."
+      },
+      "Variable": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/ItemId"
+          },
+          "execution_id": {
+            "$ref": "#/components/schemas/ExecutionId",
+            "description": "The execution that bound the name."
+          },
+          "name": {
+            "type": "string",
+            "description": "The name in the namespace."
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "type": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The runtime's label for the value's type. A host may leave it null."
+          },
+          "preview": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A short rendering of the value. A host may leave it null."
+          }
+        },
+        "required": [
+          "id",
+          "execution_id",
+          "name",
+          "revision",
+          "type",
+          "preview"
+        ],
+        "description": "A name a cell's execution bound in the notebook's namespace, with\nthe revision of its value. The execution binds it as it ends, and\nthe item is removed when the name is unbound or the execution retires. An update, as when a\nstate setter runs or a UI element's value changes, advances the revision\nwithout binding again, and the producer sends the item again with\nthe same id. Hosts publish a cell execution's variables before its\n`completed` status, and remove its bindings before publishing the cell's next execution. A scratch execution's\nnames live only while it runs, so it publishes no variables.\n"
+      },
+      "Media": {
+        "type": "object",
+        "properties": {
+          "mimetype": {
+            "type": "string",
+            "description": "The format of `data`, such as `text/html` or `image/png`.",
+            "examples": [
+              "text/html"
+            ]
+          },
+          "data": {
+            "type": "string",
+            "description": "The rendered value, embedded so clients can display it independently of the runtime. JSON mimetypes are encoded as text and binary mimetypes as base64."
+          }
+        },
+        "required": [
+          "mimetype",
+          "data"
+        ],
+        "description": "A rendered value."
+      },
+      "Notebook": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/NotebookId"
+          },
+          "project_id": {
+            "$ref": "#/components/schemas/ProjectId"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The file's path relative to the project root, written the way the host's operating system writes paths. Null when the notebook has no file, such as one not yet saved, or one deleted while a runtime still refers to it."
+          },
+          "name": {
+            "type": "string",
+            "description": "A label to show people. Derived from the filename when the host has nothing better."
+          },
+          "operations": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Operations this client may call on the notebook, such as `notebook.edit` or `runtime.start`. A subset of `host.operations` selected by the client's permissions, independently of the notebook's current state. The `runtime` object shows whether a runtime is attached, and preconditions still apply when an operation is called. The host sends the notebook again when it changes."
+          },
+          "modified_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A hint of when the file was last modified, for display and ordering. It can lag, since a host need not send the notebook again when only this value changes. Null when the host does not know."
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "path",
+          "name",
+          "operations",
+          "modified_at"
+        ],
+        "description": "A notebook is a document and its results as the host knows them,\nusually backed by a file. Its kernel, when it has one, is a\nseparate object, the runtime.\n"
+      },
+      "ProjectId": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Identifies a project. Unique within the host and unchanged while the project exists."
+      },
+      "MoriGuideRemovedEvent": {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "enum": [
+              "mori.guide.removed"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The resume cursor. Omitted on snapshot and reset events."
+          },
+          "data": {
+            "$ref": "#/components/schemas/MoriGuideRemovedMessage"
+          }
+        },
+        "required": [
+          "event",
+          "data"
+        ],
+        "description": "The `mori.guide.removed` event, carried by the catalog stream."
+      },
+      "MoriGuideRemovedMessage": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "description": "The `Idempotency-Key` of the request that caused this event. Omitted when no request did, and on snapshots unless that request's work is still in progress."
+          },
+          "time": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "When the host published this event. Present on live and replayed events; omitted on snapshots."
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Stable within the host, such as `mori.sql` or `project:<project id>`. Publishing a guide again under its id replaces it."
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "description": "The data of the `mori.guide.removed` event. The id of the mori.guide to delete from the client's view."
+      },
+      "MoriGuideEvent": {
+        "type": "object",
+        "properties": {
+          "event": {
+            "type": "string",
+            "enum": [
+              "mori.guide"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The resume cursor. Omitted on snapshot and reset events."
+          },
+          "data": {
+            "$ref": "#/components/schemas/MoriGuideMessage"
+          }
+        },
+        "required": [
+          "event",
+          "data"
+        ],
+        "description": "The `mori.guide` event, carried by the catalog stream."
+      },
+      "MoriGuideMessage": {
+        "type": "object",
+        "properties": {
+          "request_id": {
+            "type": "string",
+            "description": "The `Idempotency-Key` of the request that caused this event. Omitted when no request did, and on snapshots unless that request's work is still in progress."
+          },
+          "time": {
+            "$ref": "#/components/schemas/Timestamp",
+            "description": "When the host published this event. Present on live and replayed events; omitted on snapshots."
+          },
+          "mori.guide": {
+            "$ref": "#/components/schemas/MoriGuide"
+          }
+        },
+        "required": [
+          "mori.guide"
+        ],
+        "description": "The data of the `mori.guide` event. The mori.guide as it now is."
+      },
+      "MoriGuide": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/MoriHostGuide"
+          },
+          {
+            "$ref": "#/components/schemas/MoriEngineGuide"
+          },
+          {
+            "$ref": "#/components/schemas/MoriProjectGuide"
+          }
+        ],
+        "description": "Guidance a host declares for agents that work with its notebooks."
+      },
+      "MoriProjectGuide": {
+        "type": "object",
+        "properties": {
+          "layer": {
+            "type": "string",
+            "enum": [
+              "project"
+            ],
+            "description": "Where the guide applies, from the broadest layer to the narrowest: `host`, `engine`, then `project`."
+          },
+          "project_id": {
+            "$ref": "#/components/schemas/ProjectId",
+            "description": "The project the guide covers."
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Stable within the host, such as `mori.sql` or `project:<project id>`. Publishing a guide again under its id replaces it."
+          },
+          "source": {
+            "type": "string",
+            "description": "Who wrote it, such as `@mori/sql` or `AGENTS.md`."
+          },
+          "title": {
+            "type": "string",
+            "description": "The section's title."
+          },
+          "body": {
+            "type": "string",
+            "description": "The guidance as Markdown."
+          }
+        },
+        "required": [
+          "layer",
+          "project_id",
+          "id",
+          "source",
+          "title",
+          "body"
+        ],
+        "description": "Guidance for every notebook of one project."
+      },
+      "MoriEngineGuide": {
+        "type": "object",
+        "properties": {
+          "layer": {
+            "type": "string",
+            "enum": [
+              "engine"
+            ],
+            "description": "Where the guide applies, from the broadest layer to the narrowest: `host`, `engine`, then `project`."
+          },
+          "languages": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The cell languages the guide covers, as `mori.syntax` names them, or null for every notebook of the host."
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Stable within the host, such as `mori.sql` or `project:<project id>`. Publishing a guide again under its id replaces it."
+          },
+          "source": {
+            "type": "string",
+            "description": "Who wrote it, such as `@mori/sql` or `AGENTS.md`."
+          },
+          "title": {
+            "type": "string",
+            "description": "The section's title."
+          },
+          "body": {
+            "type": "string",
+            "description": "The guidance as Markdown."
+          }
+        },
+        "required": [
+          "layer",
+          "languages",
+          "id",
+          "source",
+          "title",
+          "body"
+        ],
+        "description": "Guidance for the cells one of the host's engines runs."
+      },
+      "MoriHostGuide": {
+        "type": "object",
+        "properties": {
+          "layer": {
+            "type": "string",
+            "enum": [
+              "host"
+            ],
+            "description": "Where the guide applies, from the broadest layer to the narrowest: `host`, `engine`, then `project`."
+          },
+          "languages": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The cell languages the guide covers, as `mori.syntax` names them, or null for every notebook of the host."
+          },
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Stable within the host, such as `mori.sql` or `project:<project id>`. Publishing a guide again under its id replaces it."
+          },
+          "source": {
+            "type": "string",
+            "description": "Who wrote it, such as `@mori/sql` or `AGENTS.md`."
+          },
+          "title": {
+            "type": "string",
+            "description": "The section's title."
+          },
+          "body": {
+            "type": "string",
+            "description": "The guidance as Markdown."
+          }
+        },
+        "required": [
+          "layer",
+          "languages",
+          "id",
+          "source",
+          "title",
+          "body"
+        ],
+        "description": "Guidance for the notebooks of a whole host."
+      },
+      "MoriFileFormats": {
+        "type": "object",
+        "properties": {
+          "formats": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MoriFileFormat"
+            },
+            "description": "The file types the project imports."
+          },
+          "max_bytes": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "The largest file it accepts, in bytes."
+          }
+        },
+        "required": [
+          "formats",
+          "max_bytes"
+        ],
+        "description": "What a project imports."
+      },
+      "MoriFileFormat": {
+        "type": "object",
+        "properties": {
+          "extension": {
+            "type": "string",
+            "description": "The filename extension with its leading period, such as `.csv`."
+          },
+          "label": {
+            "type": "string",
+            "description": "The name people know the format by, such as `CSV`."
+          }
+        },
+        "required": [
+          "extension",
+          "label"
+        ],
+        "description": "A file type a project imports."
+      },
+      "MoriSqlJoin": {
+        "type": "object",
+        "properties": {
+          "left": {
+            "$ref": "#/components/schemas/NotebookId",
+            "description": "One source's notebook id."
+          },
+          "right": {
+            "$ref": "#/components/schemas/NotebookId",
+            "description": "The other source's notebook id."
+          }
+        },
+        "required": [
+          "left",
+          "right"
+        ],
+        "additionalProperties": false,
+        "description": "Two data notebooks to attach to a new SQL notebook."
+      },
+      "MoriSqlSource": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/NotebookId",
+            "description": "The notebook to name in a join."
+          },
+          "name": {
+            "type": "string",
+            "description": "The notebook's name."
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The notebook's path in the project, or null without a file."
+          },
+          "dialect": {
+            "type": "string",
+            "enum": [
+              "duckdb",
+              "sqlite"
+            ],
+            "description": "The engine that opens it. A join takes two of the same."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "database",
+              "snapshot"
+            ],
+            "description": "`database` when a join attaches the file as it is, `snapshot` when it attaches the rows the host read from a tabular file."
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "path",
+          "dialect",
+          "mode"
+        ],
+        "description": "A data notebook a join can attach read-only."
+      },
+      "StaleRelationProblem": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/MoriRelationRevision",
+            "description": "The table the execution's output shows now."
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "urn:mori:problem:stale-relation"
+            ]
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              412
+            ]
+          },
+          "title": {
+            "type": "string",
+            "enum": [
+              "Stale relation"
+            ]
+          }
+        },
+        "required": [
+          "revision",
+          "type"
+        ]
+      },
+      "MoriSqlSelection": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/MoriSqlReplayedSelection"
+          },
+          {
+            "$ref": "#/components/schemas/MoriSqlRetainedSelection"
+          }
+        ],
+        "description": "A selection as SQL, or why it has none, tagged on `kind`."
+      },
+      "MoriSqlRetainedSelection": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "snapshot"
+            ],
+            "description": "Only the retained rows hold the selection."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why the host cannot run the result's source again."
+          }
+        },
+        "required": [
+          "kind",
+          "reason"
+        ],
+        "description": "A selection to export from the retained rows."
+      },
+      "MoriSqlReplayedSelection": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "sql"
+            ],
+            "description": "The selection can run again as SQL."
+          },
+          "sql": {
+            "type": "string",
+            "description": "The query."
+          },
+          "code": {
+            "type": "string",
+            "description": "The code of a new cell that runs the query in this notebook."
+          }
+        },
+        "required": [
+          "kind",
+          "sql",
+          "code"
+        ],
+        "description": "SQL that selects the same rows from the result's source."
+      },
+      "MoriSqlSelectionRequest": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "$ref": "#/components/schemas/MoriRelationRevision",
+            "description": "The `revision` of the table's descriptor."
+          },
+          "selection": {
+            "$ref": "#/components/schemas/MoriRelationSelection",
+            "description": "The columns, order and rows to turn into SQL."
+          }
+        },
+        "required": [
+          "revision",
+          "selection"
+        ],
+        "additionalProperties": false,
+        "description": "A selection of one immutable table."
+      },
+      "MoriRelationSelection": {
+        "type": "object",
+        "properties": {
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "minItems": 1,
+            "description": "The ordinals of the columns to return, in order and without repeats. Omitted, every column."
+          },
+          "sort": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MoriRelationSort"
+            },
+            "maxItems": 16,
+            "description": "The sort keys, the first one first, each naming another column. Omitted, the table's own order."
+          },
+          "search": {
+            "type": "string",
+            "maxLength": 4096,
+            "description": "Keeps rows where some cell's display text contains the term, ignoring case."
+          },
+          "filters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MoriRelationFilter"
+            },
+            "maxItems": 32,
+            "description": "Conditions a row meets all of."
+          }
+        },
+        "additionalProperties": false,
+        "description": "The columns, order and rows to take from a table. Empty, all of it."
+      },
+      "MoriRelationFilter": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/MoriRelationComparison"
+          },
+          {
+            "$ref": "#/components/schemas/MoriRelationNullTest"
+          }
+        ],
+        "description": "A condition a row meets to be selected."
+      },
+      "MoriRelationNullTest": {
+        "type": "object",
+        "properties": {
+          "column": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "The column to test."
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              "is_null",
+              "not_null"
+            ],
+            "description": "Whether to keep the null cells or the others."
+          }
+        },
+        "required": [
+          "column",
+          "op"
+        ],
+        "additionalProperties": false,
+        "description": "Keeps rows by whether their cell is null."
+      },
+      "MoriRelationComparison": {
+        "type": "object",
+        "properties": {
+          "column": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "The column to compare."
+          },
+          "op": {
+            "type": "string",
+            "enum": [
+              "eq",
+              "ne",
+              "lt",
+              "lte",
+              "gt",
+              "gte",
+              "contains"
+            ],
+            "description": "How to compare. `contains` tests the display text and ignores case, and the others use the column's order."
+          },
+          "value": {
+            "type": "string",
+            "maxLength": 4096,
+            "description": "The literal to compare with, as text."
+          }
+        },
+        "required": [
+          "column",
+          "op",
+          "value"
+        ],
+        "additionalProperties": false,
+        "description": "Keeps rows whose cell compares to a literal. A null cell never does."
+      },
+      "MoriRelationSort": {
+        "type": "object",
+        "properties": {
+          "column": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "The column to order by."
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "asc",
+              "desc"
+            ],
+            "description": "Which end comes first. Nulls come last either way."
+          }
+        },
+        "required": [
+          "column",
+          "direction"
+        ],
+        "additionalProperties": false,
+        "description": "One key of an ordered, lexicographic sort."
+      },
+      "StaleCatalogRelationProblem": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "revision": {
+            "$ref": "#/components/schemas/MoriSqlCatalogRevision",
+            "description": "The relation's revision now."
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "urn:mori:problem:stale-catalog-relation"
+            ]
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              412
+            ]
+          },
+          "title": {
+            "type": "string",
+            "enum": [
+              "Stale catalog relation"
+            ]
+          }
+        },
+        "required": [
+          "revision",
+          "type"
+        ]
+      },
+      "MoriSqlCatalogRevision": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Names a catalog relation's definition and columns, and for a temporary relation the session that holds it. It is opaque, and says nothing about the rows."
+      },
+      "MoriRelationResult": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/MoriRelationPage"
+          },
+          {
+            "$ref": "#/components/schemas/MoriRelationProfile"
+          }
+        ],
+        "description": "The answer to a query, tagged on the same `kind`."
+      },
+      "MoriRelationProfile": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "profile"
+            ],
+            "description": "Answers a profile query."
+          },
+          "column": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "The column the profile summarizes."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "How many rows the selection has."
+          },
+          "distinct": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "How many different values the column has, nulls aside."
+          },
+          "nulls": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "How many of the rows are null here."
+          },
+          "min": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The least value as display text, or null without one."
+          },
+          "max": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The greatest value as display text, or null without one."
+          },
+          "top": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MoriRelationTopValue"
+            },
+            "maxItems": 100,
+            "description": "The most frequent values, the most frequent first."
+          },
+          "bins": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MoriRelationBin"
+            },
+            "maxItems": 100,
+            "description": "Ordered bins of a numeric column. Omitted for other columns."
+          }
+        },
+        "required": [
+          "kind",
+          "column",
+          "total",
+          "distinct",
+          "nulls",
+          "min",
+          "max",
+          "top"
+        ],
+        "description": "Statistics of one column over the selected rows."
+      },
+      "MoriRelationBin": {
+        "type": "object",
+        "properties": {
+          "low": {
+            "type": "string",
+            "description": "The bin's lower bound."
+          },
+          "high": {
+            "type": "string",
+            "description": "The bin's upper bound."
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "How many rows fall in the bin."
+          }
+        },
+        "required": [
+          "low",
+          "high",
+          "count"
+        ],
+        "description": "A range of a numeric column and how many rows fall in it."
+      },
+      "MoriRelationTopValue": {
+        "type": "object",
+        "properties": {
+          "value": {
+            "type": "string",
+            "description": "The value as display text."
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "How many rows hold it."
+          }
+        },
+        "required": [
+          "value",
+          "count"
+        ],
+        "description": "A value and how often it occurs."
+      },
+      "MoriRelationPage": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "page"
+            ],
+            "description": "Answers a page query."
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "The query's `offset`."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "How many rows the selection has on all pages."
+          },
+          "encoding": {
+            "type": "string",
+            "enum": [
+              "json"
+            ],
+            "description": "`json` when each non-null cell is one JSON value. Omitted, cells are display text."
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "maxItems": 1000,
+            "description": "The rows, each with one cell for each returned column. A page may end before `limit` when its rows reach 4 MiB, and the next starts at `offset` plus the rows it holds."
+          }
+        },
+        "required": [
+          "kind",
+          "offset",
+          "total",
+          "rows"
+        ],
+        "description": "Rows of a table."
+      },
+      "MoriSqlCatalogQuery": {
+        "type": "object",
+        "properties": {
+          "reference": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The relation's `reference` in the catalog."
+          },
+          "revision": {
+            "$ref": "#/components/schemas/MoriSqlCatalogRevision",
+            "description": "The relation's `revision` in the catalog."
+          },
+          "query": {
+            "$ref": "#/components/schemas/MoriRelationQuery",
+            "description": "What to read, tagged on `kind`."
+          }
+        },
+        "required": [
+          "reference",
+          "revision",
+          "query"
+        ],
+        "additionalProperties": false,
+        "description": "A query of a live catalog relation."
+      },
+      "MoriRelationQuery": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/MoriRelationPageQuery"
+          },
+          {
+            "$ref": "#/components/schemas/MoriRelationProfileQuery"
+          }
+        ],
+        "description": "What to read from a table, tagged on `kind`."
+      },
+      "MoriRelationProfileQuery": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "profile"
+            ],
+            "description": "Summarizes a column."
+          },
+          "column": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "The column to summarize."
+          },
+          "search": {
+            "type": "string",
+            "maxLength": 4096,
+            "description": "Keeps rows where some cell's display text contains the term, ignoring case."
+          },
+          "filters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MoriRelationFilter"
+            },
+            "maxItems": 32,
+            "description": "Conditions a row meets all of."
+          }
+        },
+        "required": [
+          "kind",
+          "column"
+        ],
+        "additionalProperties": false,
+        "description": "Summarizes one column over the selected rows."
+      },
+      "MoriRelationPageQuery": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "page"
+            ],
+            "description": "Reads rows."
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "How many selected rows to skip."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "description": "The most rows to return."
+          },
+          "encoding": {
+            "type": "string",
+            "enum": [
+              "json"
+            ],
+            "description": "`json` when each non-null cell is one JSON value. Omitted, cells are display text."
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "minItems": 1,
+            "description": "The ordinals of the columns to return, in order and without repeats. Omitted, every column."
+          },
+          "sort": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MoriRelationSort"
+            },
+            "maxItems": 16,
+            "description": "The sort keys, the first one first, each naming another column. Omitted, the table's own order."
+          },
+          "search": {
+            "type": "string",
+            "maxLength": 4096,
+            "description": "Keeps rows where some cell's display text contains the term, ignoring case."
+          },
+          "filters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MoriRelationFilter"
+            },
+            "maxItems": 32,
+            "description": "Conditions a row meets all of."
+          }
+        },
+        "required": [
+          "kind",
+          "offset",
+          "limit"
+        ],
+        "additionalProperties": false,
+        "description": "Reads the selected rows from `offset`."
+      },
+      "MoriSqlDraft": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "maxLength": 16384,
+            "description": "One `SELECT` statement, as the editor holds it."
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "additionalProperties": false,
+        "description": "A query to try without running a cell."
+      },
+      "MoriSqlCatalog": {
+        "type": "object",
+        "properties": {
+          "dialect": {
+            "type": "string",
+            "description": "The engine, such as `duckdb` or `sqlite`."
+          },
+          "version": {
+            "type": "string",
+            "description": "The engine's version."
+          },
+          "schemas": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The names of the database's schemas."
+          },
+          "relations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MoriSqlRelation"
+            },
+            "description": "The tables and views of every schema."
+          }
+        },
+        "required": [
+          "dialect",
+          "version",
+          "schemas",
+          "relations"
+        ],
+        "description": "What a SQL notebook's database holds."
+      },
+      "MoriSqlRelation": {
+        "type": "object",
+        "properties": {
+          "schema": {
+            "type": "string",
+            "description": "The schema that holds the relation, `temp` for the session's own."
+          },
+          "name": {
+            "type": "string",
+            "description": "The relation's name, unquoted."
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "table",
+              "view"
+            ],
+            "description": "What the relation is in the database."
+          },
+          "reference": {
+            "type": "string",
+            "description": "The name quoted for the dialect, ready to paste into a query."
+          },
+          "revision": {
+            "$ref": "#/components/schemas/MoriSqlCatalogRevision",
+            "description": "What `mori.sql.catalog.query` takes. Omitted when the notebook does not serve it."
+          },
+          "definition": {
+            "type": "string",
+            "description": "The relation's SQL."
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MoriSqlColumn"
+            },
+            "description": "The columns in order."
+          },
+          "cell": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MoriSqlGeneratedCell"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The cell the host generated for the relation, or null."
+          }
+        },
+        "required": [
+          "schema",
+          "name",
+          "kind",
+          "reference",
+          "definition",
+          "columns",
+          "cell"
+        ],
+        "description": "A table or view of the database."
+      },
+      "MoriSqlGeneratedCell": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/CellId",
+            "description": "The cell's id."
+          },
+          "etag": {
+            "$ref": "#/components/schemas/Etag",
+            "description": "The cell's etag when the catalog was read."
+          }
+        },
+        "required": [
+          "id",
+          "etag"
+        ],
+        "description": "The cell the host generated for a relation."
+      },
+      "MoriSqlColumn": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The column's name."
+          },
+          "type": {
+            "type": "string",
+            "description": "The type as the database declares it."
+          },
+          "primary": {
+            "type": "boolean",
+            "description": "Whether the column is part of the primary key. Omitted for no."
+          },
+          "required": {
+            "type": "boolean",
+            "description": "Whether the column refuses null. Omitted for no."
+          },
+          "foreign": {
+            "type": "string",
+            "description": "The column a foreign key points to. Omitted without one."
+          }
+        },
+        "required": [
+          "name",
+          "type"
+        ],
+        "description": "A database column and the constraints on it."
+      },
+      "EditResponse": {
+        "type": "object",
+        "properties": {
+          "document": {
+            "$ref": "#/components/schemas/Document"
+          },
+          "cells": {
+            "type": "object",
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/CellVersion"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "description": "The version of each cell the request created or changed, by id, and null for each cell it deleted."
+          }
+        },
+        "required": [
+          "document",
+          "cells"
+        ],
+        "description": "The document as an edit or save left it, or at a later revision, and the cells it touched."
+      },
+      "CellVersion": {
+        "type": "object",
+        "properties": {
+          "etag": {
+            "$ref": "#/components/schemas/Etag"
+          },
+          "code_fingerprint": {
+            "$ref": "#/components/schemas/CodeFingerprint"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "The cell's version after the edit."
+          }
+        },
+        "required": [
+          "etag",
+          "code_fingerprint",
+          "version"
+        ],
+        "description": "A cell's etag, code fingerprint, and version after an edit."
+      },
+      "MoriConfigure": {
+        "type": "object",
+        "properties": {
+          "base_etag": {
+            "$ref": "#/components/schemas/Etag",
+            "description": "The document's `app_config_etag` as last read, or `*` to change whatever is there."
+          },
+          "set": {
+            "type": "object",
+            "description": "Top-level keys and their new values. Null is a value like any other. Keys left out keep theirs."
+          },
+          "remove": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Top-level keys to remove. A key the app config lacks is ignored."
+          }
+        },
+        "required": [
+          "base_etag"
+        ],
+        "additionalProperties": false,
+        "description": "A change to a notebook's top-level app config keys.",
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "required": [
+                  "set"
+                ]
+              },
+              {
+                "required": [
+                  "remove"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "StaleBindingProblem": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "binding": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MoriBinding"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The binding as it now is, or null when the runtime has none with this id."
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "urn:mori:problem:stale-binding"
+            ]
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              412
+            ]
+          },
+          "title": {
+            "type": "string",
+            "enum": [
+              "Stale binding"
+            ]
+          }
+        },
+        "required": [
+          "binding",
+          "type"
+        ]
+      },
+      "MoriBindingCommit": {
+        "type": "object",
+        "properties": {
+          "runtime_id": {
+            "$ref": "#/components/schemas/RuntimeId",
+            "description": "The binding's `runtime_id` when the gesture started."
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "The binding's `revision` when the gesture started."
+          },
+          "value": {
+            "description": "The new value, which the binding's `control` must take."
+          }
+        },
+        "required": [
+          "runtime_id",
+          "revision",
+          "value"
+        ],
+        "additionalProperties": false,
+        "description": "A new value for the binding at the revision the client saw."
+      },
+      "MoriRelationExportRequest": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "$ref": "#/components/schemas/MoriRelationRevision",
+            "description": "The `revision` of the table's descriptor."
+          },
+          "format": {
+            "$ref": "#/components/schemas/MoriRelationExportFormat",
+            "description": "A format the table's descriptor lists in `export`."
+          },
+          "selection": {
+            "$ref": "#/components/schemas/MoriRelationSelection",
+            "description": "The columns, order and rows to write."
+          }
+        },
+        "required": [
+          "revision",
+          "format",
+          "selection"
+        ],
+        "additionalProperties": false,
+        "description": "An export of one immutable table."
+      },
+      "MoriRelationQueryRequest": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "$ref": "#/components/schemas/MoriRelationRevision",
+            "description": "The `revision` of the table's descriptor."
+          },
+          "query": {
+            "$ref": "#/components/schemas/MoriRelationQuery",
+            "description": "What to read, tagged on `kind`."
+          }
+        },
+        "required": [
+          "revision",
+          "query"
+        ],
+        "additionalProperties": false,
+        "description": "A query of one immutable table."
+      },
+      "NotAcceptableProblem": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "encodings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MoriValueEncoding"
+            },
+            "description": "The encodings the host can produce for this value. Empty when none."
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "urn:mori:problem:not-acceptable"
+            ]
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              406
+            ]
+          },
+          "title": {
+            "type": "string",
+            "enum": [
+              "Not acceptable"
+            ]
+          }
+        },
+        "required": [
+          "encodings",
+          "type"
+        ]
+      },
+      "MoriValueEncoding": {
+        "type": "string",
+        "enum": [
+          "arrow",
+          "json"
+        ],
+        "description": "`json` for `application/json`, `arrow` for a table as an Apache Arrow IPC stream."
+      },
+      "StaleRevisionProblem": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "variable": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Variable"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The variable bound to the name now, or null when no variable is."
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "urn:mori:problem:stale-revision"
+            ]
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              412
+            ]
+          },
+          "title": {
+            "type": "string",
+            "enum": [
+              "Stale revision"
+            ]
+          }
+        },
+        "required": [
+          "variable",
+          "type"
+        ]
+      },
+      "MoriJsonValue": {
+        "anyOf": [
+          {
+            "type": "null"
+          },
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "number"
+          },
+          {
+            "type": "string"
+          },
+          {
+            "type": "array"
+          },
+          {
+            "type": "object"
+          }
+        ],
+        "description": "A JSON scalar, array, or object."
+      }
+    },
+    "securitySchemes": {
+      "hostToken": {
+        "description": "The `token` from a host record, sent as `Authorization: Bearer\n<token>` on every request. Hosts accept the token only in that\nheader and omit CORS headers. Hosts answer only requests that arrive\nover the machine's own loopback interface. Clients disable redirects\nto keep authenticated requests on that interface.\n",
+        "type": "http",
+        "scheme": "Bearer"
+      }
+    }
+  }
+}

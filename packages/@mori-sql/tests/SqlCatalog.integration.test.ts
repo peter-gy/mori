@@ -1,6 +1,6 @@
 import * as MockBackend from "../../@mori-core/tests/MockBackend.ts";
 import * as Relations from "@mori/protocol/Relations";
-import { Catalog } from "@mori/protocol/Sql";
+import { Catalog, Revision } from "@mori/protocol/Sql";
 import { Context, Effect, Schema } from "effect";
 import * as Features from "../src/Features.ts";
 import { describe, expect, it } from "vite-plus/test";
@@ -156,9 +156,10 @@ describe.each(["duckdb", "sqlite"] as const)("%s SQL catalog", (engine) => {
           ],
         });
         expect((await request({ kind: "profile", column: 3 })).status).toBe(400);
-        expect((await request({ kind: "profile", column: 1 }, "stale")).status).toBe(
-          412,
-        );
+        expect(
+          (await request({ kind: "profile", column: 1 }, Revision.make("stale")))
+            .status,
+        ).toBe(412);
       }
       const original = relations.find((item) => item.name === "skewed metrics");
       await execute('ALTER TABLE "skewed metrics" ADD COLUMN extra INTEGER;');

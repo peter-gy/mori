@@ -17,7 +17,7 @@ const notebookId = Schemas.NotebookId.make("table");
 const apiUrl = "http://127.0.0.1:2718/api/marimo/v1";
 const token = "test-token";
 const columns = [{ name: "n", type: "BIGINT" }];
-const descriptor = { revision: "v1", columns, rows: 1 };
+const descriptor = { revision: Relations.Revision.make("v1"), columns, rows: 1 };
 const page = { kind: "page", offset: 0, limit: 1 } satisfies Relations.Query;
 const firstPage = {
   kind: "page",
@@ -196,7 +196,7 @@ it.live(
       yield* report(
         Backend.Event.OutputDisplayed({
           executionId,
-          relation: { ...descriptor, revision: "v2" },
+          relation: { ...descriptor, revision: Relations.Revision.make("v2") },
         }),
       );
       expect(
@@ -227,7 +227,7 @@ it.live(
       yield* report(
         Backend.Event.OutputDisplayed({
           executionId,
-          relation: { ...descriptor, revision: "v3" },
+          relation: { ...descriptor, revision: Relations.Revision.make("v3") },
         }),
       );
       expect(yield* book.queryRelation(executionId, "v3", page)).toEqual(firstPage);
@@ -363,7 +363,7 @@ it.live("rechecks the displayed revision after an in-flight query", () =>
     yield* report(
       Backend.Event.OutputDisplayed({
         executionId,
-        relation: { ...descriptor, revision: "v2" },
+        relation: { ...descriptor, revision: Relations.Revision.make("v2") },
       }),
     );
     yield* Deferred.succeed(release, undefined);
@@ -429,7 +429,7 @@ it.live("discards a Parquet file when the relation changes during export", () =>
     yield* report(
       Backend.Event.OutputDisplayed({
         executionId: relation.execution_id,
-        relation: { ...descriptor, revision: "v2" },
+        relation: { ...descriptor, revision: Relations.Revision.make("v2") },
       }),
     );
     yield* Deferred.succeed(release, undefined);

@@ -7,7 +7,7 @@ import type {
   DuckDBResult,
   DuckDBType,
 } from "@duckdb/node-api";
-import type * as Relations from "@mori/protocol/Relations";
+import * as Relations from "@mori/protocol/Relations";
 import { jsonColumn } from "./duckdbJson.ts";
 import { quote } from "@mori/sql-language/Lexer";
 import { PREVIEW_LIMIT, previewValue } from "../Render.ts";
@@ -186,7 +186,7 @@ export async function capture(
         rows,
         ...(truncated && { truncated }),
         relation: {
-          revision,
+          revision: Relations.Revision.make(revision),
           columns,
           rows: count,
           ...(truncated && { truncated: true as const }),
